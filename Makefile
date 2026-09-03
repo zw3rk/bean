@@ -20,7 +20,7 @@ INTEGRATION_RESULT_DIRS := \
 
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check integration-check test-report test-report-selftest test-pairing-check \
-  tech-debt-check secret-scan push-gate-check \
+  tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
   install-hooks publish release deploy materialize
 
 help:
@@ -35,11 +35,27 @@ help:
 	  'cut-cold-preflight/cut-cold-check  Strict empty-cache dependency and test proof' \
 	  'test-pairing-check  Advisory: report production classes without a matching test (never fails)' \
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
+	  'conformance-index  Regenerate conformance/CATALOGUE.md and conformance/MANIFEST.json' \
+	  'conformance-check  Fail if the conformance index is stale or a vector is malformed' \
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
+
+conformance-index:
+	@python3 conformance/tools/build_manifest.py
+
+# The catalogue prose under conformance/catalogue/ is authoritative; CATALOGUE.md and
+# MANIFEST.json are derived from it. This target fails if they have drifted, so an edited
+# finding cannot silently leave the index describing the previous state.
+conformance-check:
+	@python3 conformance/tools/build_manifest.py --check
+	@python3 -c "import json,glob,sys; \
+	  bad=[f for f in glob.glob('conformance/vectors/*/*.json') \
+	       if not json.load(open(f))]; \
+	  sys.exit('malformed vectors: '+', '.join(bad) if bad else 0)"
+	@printf 'conformance: index fresh, vectors parse\n'
 
 boundary-check:
 	@scripts/test/node-boundary-check-test.sh

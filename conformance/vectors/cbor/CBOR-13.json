@@ -1,0 +1,43 @@
+{
+  "id": "CBOR-13",
+  "title": "Block body hash (Shelley/Allegra/Mary) is Blake2b-256 over three bare concatenated digests",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary"],
+    "protocolVersions": [2, 3, 4]
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py 256 80 80 a0",
+    "verifiedAt": "2026-09-03",
+    "note": "The preimage is fixed by the source (hashShelleySegWits); the digest itself is plain unkeyed Blake2b-256, so it is reproducible without a Haskell toolchain."
+  },
+  "cases": [
+    {
+      "name": "empty-block-body",
+      "given": {
+        "algorithm": "blake2b-256",
+        "preimage": "concat-of-segment-digests",
+        "segments": [
+          { "name": "txBodies", "cbor": "80" },
+          { "name": "txWits", "cbor": "80" },
+          { "name": "txAuxData", "cbor": "a0" }
+        ]
+      },
+      "expect": {
+        "segmentDigests": [
+          "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0",
+          "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0",
+          "d36a2619a672494604e11bb447cbcf5231e9f2ba25c2169177edc941bd50ad6c"
+        ],
+        "preimageHex": "45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c045b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0d36a2619a672494604e11bb447cbcf5231e9f2ba25c2169177edc941bd50ad6c",
+        "preimageLength": 96,
+        "hash": "1033376be025cb705fd8dd02eda11cc73975a062b5d14ffd74d6ff69e69a2ff7"
+      },
+      "discriminates": "An implementation that CBOR-encodes the three digests as a 3-element array before hashing, or that hashes the concatenated segment bytes rather than the concatenated segment digests, produces a different value."
+    }
+  ],
+  "status": "VERIFIED"
+}

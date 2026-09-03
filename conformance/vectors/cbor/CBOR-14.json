@@ -1,0 +1,55 @@
+{
+  "id": "CBOR-14",
+  "title": "Block body hash (Alonzo onwards) has a fourth segment; the empty isValid segment is always hashed",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11]
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "command": "python3 conformance/tools/blake2b.py 256 80 80 a0 80",
+    "verifiedAt": "2026-09-03",
+    "note": "Same primitive as CBOR-13 with a fourth segment. The fourth segment is the CBOR encoding of the list of phase-2-invalid transaction indices, which is the empty list `80` for a block with no invalid transactions."
+  },
+  "cases": [
+    {
+      "name": "empty-block-body",
+      "given": {
+        "algorithm": "blake2b-256",
+        "preimage": "concat-of-segment-digests",
+        "segments": [
+          { "name": "txBodies", "cbor": "80" },
+          { "name": "txWits", "cbor": "80" },
+          { "name": "txAuxData", "cbor": "a0" },
+          { "name": "invalidTransactions", "cbor": "80" }
+        ]
+      },
+      "expect": {
+        "preimageLength": 128,
+        "hash": "29571d16f081709b3c48651860077bebf9340abb3fc7133443c54f1f5a5edcf1"
+      },
+      "discriminates": "An implementation that omits the isValid segment when no transaction is phase-2 invalid produces the Shelley-shaped 96-byte preimage and therefore the CBOR-13 hash 1033376b… instead."
+    },
+    {
+      "name": "differs-from-shelley-shape",
+      "given": {
+        "algorithm": "blake2b-256",
+        "preimage": "concat-of-segment-digests",
+        "segments": [
+          { "name": "txBodies", "cbor": "80" },
+          { "name": "txWits", "cbor": "80" },
+          { "name": "txAuxData", "cbor": "a0" }
+        ]
+      },
+      "expect": {
+        "hash": "1033376be025cb705fd8dd02eda11cc73975a062b5d14ffd74d6ff69e69a2ff7",
+        "mustNotEqual": "29571d16f081709b3c48651860077bebf9340abb3fc7133443c54f1f5a5edcf1"
+      },
+      "discriminates": "Pins the two shapes apart so a single-formula implementation cannot pass both eras."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,1578 @@
+# NET: Node-to-node / node-to-client mini-protocols — conformance edge cases
+
+Scope: handshake, mux SDU framing, ChainSync, BlockFetch, TxSubmission2, KeepAlive,
+PeerSharing, LocalTxMonitor, LocalStateQuery, LocalTxSubmission; wire format, state
+machines, versioning, per-state timeouts and byte limits.
+
+## Source provenance (read this first)
+
+`ouroboros-network` is **not** checked out under `/Users/angerman/Projects/iohk/`.
+I located a complete source tree in the nix store and read it directly:
+
+```
+ON = /nix/store/ckmwnn7y82snjy89z7a1xsrd11lrs84q-ouroboros-network-4b3ab76
+```
+
+It is the `ouroboros-network` monorepo at git rev `4b3ab76`, containing
+`network-mux-0.10.1.0`, `ouroboros-network-1.1.0.0` (sub-libraries `api`,
+`framework`, `protocols`, `tracing`, `orphan-instances`) and `cardano-diffusion-1.0.0.0`,
+with unreleased `changelog.d/` fragments dated up to 2026-06-26
+(`$ON/ouroboros-network/changelog.d/20260626_194958_karl.fb.knutsson_flaky_sockets.md`).
+
+**Caveat:** `cardano-node` master declares `ouroboros-network:{...} ^>= 1.2`
+(`cardano-node/cardano-node.cabal:180`), i.e. a 1.2.x release. The tree I read is the
+1.1.0.0 development tip that 1.2 was cut from. Everything below was read from that tree;
+version numbers, protocol IDs and CBOR tags are stable across that gap, but the *exact*
+values of tuning constants (timeouts, ingress-queue sizes) should be re-checked against
+the pinned 1.2 tarball before being frozen into a conformance suite.
+
+Also read (checked out locally, read-only):
+- `/Users/angerman/Projects/iohk/ouroboros-consensus` (HFC era envelopes, query encoding,
+  Cardano version tables) — abbreviated **`OC`** below.
+- `/Users/angerman/Projects/iohk/cardano-node` (version gating).
+
+**Could not verify from source:** nothing material in scope was missing. The one place
+I stopped short is the Byron `SerialisedHeader` / nested-context envelope
+(`OC/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Node/Serialisation.hs:112-119`),
+which I read but did not chase down to byte level; findings that touch it are marked.
+
+**CDDL (normative, directly usable as conformance input) — all under
+`$ON/cardano-diffusion/protocols/cddl/specs/`:**
+`network.base.cddl`, `handshake-node-to-node-v14.cddl`, `handshake-node-to-client.cddl`,
+`node-to-node-version-data-v14.cddl`, `node-to-node-version-data-v16.cddl`,
+`chain-sync.cddl`, `block-fetch.cddl`, `tx-submission2.cddl`, `keep-alive.cddl`,
+`peer-sharing-v14.cddl`, `local-state-query.cddl`, `local-tx-monitor.cddl`,
+`local-tx-submission.cddl`, `object-diffusion.cddl`, plus `obsolete/` for v11–v13.
+Driver: `$ON/cardano-diffusion/protocols/cddl/Main.hs` (round-trip + `unit_decode*` tests).
+
+---
+
+### NET-01: Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all NtN and NtC versions (framing is unversioned)
+- **Behaviour**: every SDU is `[u32be transmission-time][u16be numAndMode][u16be payloadLen][payload]`.
+  `numAndMode = miniProtocolNum | (0x8000 if sender is the responder)`. The receiver
+  masks with `0x7fff` to get the number and **flips** the direction bit to find its own
+  queue: an SDU marked `ResponderDir` is delivered to the receiver's `InitiatorDir`
+  mini-protocol instance.
+- **Naive-implementation trap**: assuming the bit identifies the *mini-protocol's*
+  client/server role (e.g. always 0 for chain-sync because the consumer "is the client"),
+  or setting it per message direction. On a full-duplex NtN connection both roles of
+  chain-sync run simultaneously, so a wrong bit routes your ChainSync *requests* into the
+  peer's ChainSync *client* and it fails to decode.
+- **Evidence**: `$ON/network-mux/src/Network/Mux/Codec.hs:43-49`
+  ```haskell
+        Bin.putWord32be $ unRemoteClockModel $ msTimestamp sdu
+        Bin.putWord16be $ putNumAndMode (msNum sdu) (msDir sdu)
+        Bin.putWord16be $ fromIntegral $ BL.length $ msBlob sdu
+    putNumAndMode :: MiniProtocolNum -> MiniProtocolDir -> Word16
+    putNumAndMode (MiniProtocolNum n) InitiatorDir = n
+    putNumAndMode (MiniProtocolNum n) ResponderDir = n .|. 0x8000
+  ```
+  and `$ON/network-mux/src/Network/Mux/Ingress.hs:115-118`
+  ```haskell
+      case lookupMiniProtocol dispatchTable (msNum sdu)
+                              -- Notice the mode reversal, ResponderDir is
+                              -- delivered to InitiatorDir and vice versa:
+                              (flipMiniProtocolDir $ msDir sdu) of
+  ```
+- **Consequence if wrong**: silently disconnected (decode failure in the wrong protocol
+  instance tears down the whole mux).
+- **Test vector**: initiator sends ChainSync `MsgRequestNext` at ts `0x01020304`:
+  `01 02 03 04 00 02 00 02 | 81 00`. Responder's `MsgAwaitReply`:
+  `<ts> 80 02 00 02 | 81 01`. Ground truth: run
+  `$ON/network-mux/wireshark-plugin/mux.lua` against a capture, or `cardano-ping`
+  (`$ON/cardano-diffusion/ping/Cardano/Network/Ping.hs`).
+- **Existing golden data**: `$ON/network-mux/wireshark-plugin/mux.lua:107-113` (field offsets).
+
+### NET-02: A zero-length SDU is a hard decode error ("short SDU")
+
+- **Severity**: INTEROP
+- **Applies to**: all versions (framing), as of this revision of `network-mux`
+- **Behaviour**: `decodeSDU` rejects any SDU whose 16-bit length field is `0`. This is a
+  `SDUDecodeError`, which propagates out of the bearer read loop and kills the connection.
+- **Naive-implementation trap**: a reimplementer will naturally emit a 0-length SDU as a
+  keep-the-connection-warm probe, or as the tail of a fragmentation loop when the payload
+  size is an exact multiple of the SDU size, or when flushing an empty egress queue.
+- **Evidence**: `$ON/network-mux/src/Network/Mux/Codec.hs:58-65`
+  ```haskell
+         Right (_, _, h) ->
+           if mhLength h > 0
+             then
+               Right $ SDU {
+                     msHeader = h
+                   , msBlob   = BL.empty
+                   }
+             else Left $ SDUDecodeError "short SDU"
+  ```
+- **Consequence if wrong**: peer drops the connection immediately with no protocol-level
+  reason; from your side it looks like a random RST.
+- **Test vector**: send `00 00 00 00 00 02 00 00` (chain-sync, initiator, len 0) →
+  peer closes. Any non-zero length is accepted.
+- **Existing golden data**: NONE (framing has no CDDL).
+
+### NET-03: Maximum SDU payload is 12288 bytes on TCP, 24576 on a Windows named pipe
+
+- **Severity**: INTEROP
+- **Applies to**: all versions
+- **Behaviour**: the egress side fragments each mini-protocol message into SDUs of at most
+  `sduSize` bytes; for `makeSocketBearer` that is `SDUSize 12_288`. Node-to-client over a
+  unix domain socket uses the *same* socket bearer (12288); only Windows named pipes use
+  24576. The header length field is `Word16`, so 65535 is the absolute protocol ceiling,
+  but a conforming sender never emits more than 12288 on TCP.
+- **Naive-implementation trap**: using 65535 (the field maximum) as the fragment size.
+  Nothing in the receiver rejects that today — but the 30 s `sduTimeout` is sized for
+  `8 + 0xffff` bytes at 17 kbps, and oversized SDUs starve the other mini-protocols
+  because the demuxer processes one whole SDU at a time.
+- **Evidence**: `$ON/network-mux/src/Network/Mux/Bearer.hs:83-87`
+  ```haskell
+  makeSocketBearer' egressInterval = MakeBearer $ pureBearer $ \sduTimeout fd rb ->
+      socketAsBearer size batch rb sduTimeout egressInterval fd
+    where
+      size = SDUSize 12_288
+      batch = 131_072
+  ```
+  `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Snocket.hs:450-457` (local bearer
+  is the socket bearer on non-Windows); `$ON/network-mux/src/Network/Mux/Egress.hs:199-204`
+  (`BL.splitAt (fromIntegral sduSize) d`).
+- **Consequence if wrong**: stall / head-of-line blocking of other mini-protocols; latency
+  regressions that look like the peer is slow.
+- **Test vector**: a 20000-byte BlockFetch `MsgBlock` must appear as two SDUs of 12288 and
+  7712 bytes, both with mini-protocol number 3.
+- **Existing golden data**: NONE.
+
+### NET-04: SDU read timeout is 30 s but is *not* applied to the first header byte
+
+- **Severity**: INTEROP
+- **Applies to**: all versions
+- **Behaviour**: `readSocket` blocks with **no timeout** waiting for the first bytes of the
+  next SDU header; once any byte of the header has arrived, the remainder of the header
+  *and the whole payload* must arrive within `sduTimeout = 30`s. Handshake uses a tighter
+  `sduHandshakeTimeout = 10`s.
+- **Naive-implementation trap**: applying a single idle timeout to the whole read loop
+  (you then disconnect idle-but-healthy peers), or applying no timeout at all (a peer that
+  sends one header byte and stops pins a thread forever).
+- **Evidence**: `$ON/network-mux/src/Network/Mux/Bearer/Socket.hs:73-77`
+  ```haskell
+          -- Wait for the first part of the header without any timeout
+          h0 <- recvAtMost True Mx.msHeaderLength
+          -- Optionally wait at most sduTimeout seconds for the complete SDU.
+          r_m <- timeout sduTimeout $ recvRem h0
+  ```
+  `$ON/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionHandler.hs:94-102`
+  (`sduTimeout = 30`, `sduHandshakeTimeout = 10`).
+- **Consequence if wrong**: you disconnect healthy peers (they legitimately go quiet on
+  `MsgAwaitReply`), or you leak connections.
+- **Test vector**: send an SDU header, then 1 byte of a 100-byte payload, then nothing →
+  peer must close after ~30 s (~10 s during handshake).
+- **Existing golden data**: NONE.
+
+### NET-05: An SDU for a mini-protocol number that was not negotiated kills the connection
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN/NtC versions
+- **Behaviour**: the demuxer's dispatch table is built from the *negotiated* mini-protocol
+  set. An SDU with an unknown number throws `UnknownMiniProtocol`; an SDU for a known
+  number but an unused direction throws `InitiatorOnly`. Both are fatal for the whole mux,
+  not just that protocol.
+- **Naive-implementation trap**: speculatively opening PeerSharing (num 10) when
+  `peerSharing` negotiated to `PeerSharingDisabled` — the protocol is *not in the table*
+  in that case (`Cardano/Network/NodeToNode.hs:314-324`). Same for the Peras protocols
+  (16/17) when `perasSupport` negotiated to `PerasUnsupported`.
+- **Evidence**: `$ON/network-mux/src/Network/Mux/Ingress.hs:119-121`
+  ```haskell
+      Nothing   -> throwIO (UnknownMiniProtocol (msNum sdu))
+      Just MiniProtocolDirUnused ->
+                   throwIO (InitiatorOnly (msNum sdu))
+  ```
+  `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:281-283, 314-324`
+  (Peras and PeerSharing are conditional on negotiated version data).
+- **Consequence if wrong**: peer bans/drops you; you never learn why.
+- **Test vector**: negotiate NtN v14 with `peerSharing = 0`, then send
+  `<ts> 00 0a 00 02 81 02` → connection closes.
+- **Existing golden data**: NONE.
+
+### NET-06: Exceeding a mini-protocol's ingress queue limit kills the connection, not just the protocol
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN versions
+- **Behaviour**: the demuxer accumulates undelivered payload per (protocol, direction). If
+  the accumulated length would exceed `maximumIngressQueue`, it throws
+  `IngressQueueOverRun`. With defaults: ChainSync `300*1400*1.1 = 462000`,
+  BlockFetch `max(20971540, 100*90112)*1.1 = 23068694`, TxSubmission2
+  `10*(44+65540)*1.1 = 721424`, KeepAlive `1408`, PeerSharing `5760`
+  (PeerSharing has **no** safety margin added).
+- **Naive-implementation trap**: pipelining more aggressively than the peer's queue allows
+  — e.g. answering a BlockFetch range with blocks faster than the client drains, or
+  pipelining 400 ChainSync requests because "the limit is per message".
+- **Evidence**: `$ON/network-mux/src/Network/Mux/Ingress.hs:122-134`
+  ```haskell
+      Just (MiniProtocolDispatchInfo q qMax) ->
+        atomically $ do
+          len :!: buf <- readTVar q
+          let !len' = len + BL.length (msBlob sdu)
+          if len' <= fromIntegral qMax
+              then do ...
+              else throwSTM $ IngressQueueOverRun (msNum sdu) (msDir sdu)
+  ```
+  limits: `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:344-345, 366-367,
+  434-435, 441, 452`; margin `:328` (`addSafetyMargin x = x + x \`div\` 10`).
+- **Consequence if wrong**: silently disconnected mid-sync.
+- **Test vector**: with KeepAlive negotiated, send 1409 bytes of KeepAlive payload without
+  the peer reading → close.
+- **Existing golden data**: NONE.
+
+### NET-07: NodeToNode version numbers are exactly 14, 15, 16 — and 16 is not advertised by default
+
+- **Severity**: INTEROP
+- **Applies to**: NtN
+- **Behaviour**: `nodeToNodeVersionCodec` encodes/decodes only `TInt 14`, `TInt 15`,
+  `TInt 16`. 14 = Plomin HF (mandatory on mainnet since 2025-01-29), 15 = SRV support,
+  16 = Peras support (experimental). Consensus maps all three to
+  `CardanoNodeToNodeVersion2`. `latestReleasedNodeVersion` is `(Just NodeToNodeV_15, Just
+  NodeToClientV_23)`, and `cardano-node` truncates the advertised map at that unless
+  `ExperimentalProtocolsEnabled` is set — so a stock mainnet node offers **only {14,15}**.
+- **Naive-implementation trap**: offering 16 unconditionally (harmless — highest-common
+  picks 15), or *requiring* 16 (you will never connect to a stock node), or assuming that
+  because v16 exists you may put the 5th field in the version data at v15.
+- **Evidence**: `$ON/cardano-diffusion/api/lib/Cardano/Network/NodeToNode/Version.hs:100-106`
+  ```haskell
+      encodeTerm NodeToNodeV_14 = CBOR.TInt 14
+      encodeTerm NodeToNodeV_15 = CBOR.TInt 15
+      encodeTerm NodeToNodeV_16 = CBOR.TInt 16
+      decodeTerm (CBOR.TInt 14) = Right NodeToNodeV_14
+      decodeTerm (CBOR.TInt 15) = Right NodeToNodeV_15
+      decodeTerm (CBOR.TInt 16) = Right NodeToNodeV_16
+  ```
+  `OC/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:441-446, 460`;
+  `cardano-node/src/Cardano/Node/Run.hs:555-565`.
+- **Consequence if wrong**: cannot connect.
+- **Test vector**: propose `{16: [...]}` only to a stock node → it replies
+  `MsgRefuse (VersionMismatch [14,15] [])` = `82 02 82 00 82 0e 0f`.
+- **Existing golden data**: `.../cddl/specs/handshake-node-to-node-v14.cddl:21-25`.
+
+### NET-08: NodeToClient version numbers have bit 15 set: 16→32784 … 23→32791
+
+- **Severity**: INTEROP
+- **Applies to**: NtC
+- **Behaviour**: `nodeToClientVersionCodec` encodes version *n* as `TInt (n .|. 0x8000)`
+  and refuses any integer without bit 15 set. Supported: 16..23 → 32784..32791.
+  This is deliberate so that pointing an NtN client at an NtC socket fails in handshake.
+- **Naive-implementation trap**: sending `TInt 16` on the NtC socket. The peer's
+  `decodeTerm` returns `Left`, `decodeVersions` **silently skips** the entry
+  (see NET-13), the version map ends up empty, and you get
+  `MsgRefuse (VersionMismatch <server versions> [])` with no hint that the problem was
+  the missing bit.
+- **Evidence**: `$ON/cardano-diffusion/api/lib/Cardano/Network/NodeToClient/Version.hs:96-125`
+  ```haskell
+          enc :: Int -> CBOR.Term
+          enc = CBOR.TInt . (`setBit` nodeToClientVersionBit)
+          dec (CBOR.TInt x) | x `testBit` nodeToClientVersionBit
+                            = Right (x `clearBit` nodeToClientVersionBit)
+                            | otherwise
+                            = Left (unknownTag x)
+      -- The 16th bit to distinguish `NodeToNodeVersion` and `NodeToClientVersion`.
+      nodeToClientVersionBit = 15
+  ```
+- **Consequence if wrong**: cannot connect; refusal reason is misleading.
+- **Test vector**: propose v23 with mainnet magic and `query=false`:
+  `82 00 a1 19 80 17 82 1a 2d 96 4a 09 f4`.
+- **Existing golden data**: `.../cddl/specs/handshake-node-to-client.cddl:21-23`
+  (`versionNumber = 32784 / 32785 / ... / 32791`).
+
+### NET-09: NtN `VersionData` gains a 5th field at v16 only; sending 4 fields at v16 (or 5 at v15) is a decode error
+
+- **Severity**: INTEROP
+- **Applies to**: NtN v14–v16
+- **Behaviour**: `nodeToNodeCodecCBORTerm` is *versioned*. For v14/v15 the term is
+  `[networkMagic:uint, initiatorOnly:bool, peerSharing:0..1, query:bool]`; for v16 it is
+  that plus `perasSupport:bool`. The decoder matches the 4-element prefix and then
+  requires the tail to be exactly `[]` for <v16 and exactly `[TBool _]` for >=v16 —
+  anything else is `Left`. So this is **not** a "decoder must tolerate extra fields"
+  situation: extra fields are rejected.
+- **Naive-implementation trap**: writing one version-independent encoder that always emits
+  5 fields (breaks v14/v15), or always 4 (breaks v16); or assuming forward-compatible
+  trailing fields are ignored.
+- **Evidence**: `$ON/cardano-diffusion/api/lib/Cardano/Network/NodeToNode/Version.hs:217-223`
+  ```haskell
+            decodePerasSupportOptional = \case
+              []                        | version <  NodeToNodeV_16 -> pure PerasUnsupported
+              [CBOR.TBool perasSupport] | version >= NodeToNodeV_16 -> pure $
+                if perasSupport then PerasSupported else PerasUnsupported
+              l -> err $ "invalid encoding for perasSupport given the version " <> show version <> ": " <> show l
+  ```
+  and `:177-189` (encoder appends the 5th element only for `version >= NodeToNodeV_16`).
+- **Consequence if wrong**: `MsgRefuse (HandshakeDecodeError v "...")` → cannot connect.
+- **Test vector**: mainnet magic 764824073, `InitiatorAndResponder`, PeerSharing off,
+  query off:
+  - v14/v15 data: `84 1a 2d 96 4a 09 f4 00 f4`
+  - v16 data: `85 1a 2d 96 4a 09 f4 00 f4 f4`
+- **Existing golden data**: `.../cddl/specs/node-to-node-version-data-v14.cddl:5`,
+  `node-to-node-version-data-v16.cddl:5`.
+
+### NET-10: `initiatorOnlyDiffusionMode` is a bool where `true` means initiator-only, and negotiation takes the `min`
+
+- **Severity**: INTEROP
+- **Applies to**: NtN all
+- **Behaviour**: the field encodes `InitiatorOnlyDiffusionMode -> True`,
+  `InitiatorAndResponderDiffusionMode -> False`. Negotiation takes
+  `diffusionMode local \`min\` diffusionMode remote` (the `Ord` on `DiffusionMode`), i.e.
+  the connection is duplex only if **both** sides say `False`. `peerSharing` is combined
+  with `<>` (both must be enabled), `query` with `||` (either side asking triggers query
+  mode), `perasSupport` with `min`.
+- **Naive-implementation trap**: reading the bool as "I am a responder" (inverted), or
+  assuming the *server's* value in `MsgAcceptVersion` is a straight echo of yours. The
+  server sends back the *agreed* data, which may differ from what you proposed; the client
+  then re-runs `acceptableVersion` on it and refuses locally with
+  `InvalidServerSelection` if it disagrees.
+- **Evidence**: `$ON/cardano-diffusion/api/lib/Cardano/Network/NodeToNode/Version.hs:134-144`
+  ```haskell
+      acceptableVersion local remote
+        | networkMagic local == networkMagic remote
+        = let acceptedDiffusionMode = diffusionMode local `min` diffusionMode remote
+              acceptedPerasSupport = perasSupport local `min` perasSupport remote
+           in Accept NodeToNodeVersionData
+                { networkMagic = networkMagic local
+                , diffusionMode = acceptedDiffusionMode
+                , peerSharing = peerSharing local <> peerSharing remote
+                , query = query local || query remote
+  ```
+  client-side re-check: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Client.hs:161-172`.
+- **Consequence if wrong**: you open responder-side protocols against an initiator-only
+  peer → `InitiatorOnly` mux error (NET-05) → disconnected.
+- **Test vector**: propose `diffusionMode=False`, peer proposes `True` → accepted data has
+  `True` (the `min`); you must then run initiator-only over that connection.
+- **Existing golden data**: `.../cddl/specs/node-to-node-version-data-v14.cddl:9`.
+
+### NET-11: Version negotiation is "greatest common key", and the *client* also validates the server's choice
+
+- **Severity**: INTEROP
+- **Applies to**: NtN + NtC
+- **Behaviour**: `acceptOrRefuse` intersects the proposed map with the local map and takes
+  `Map.lookupMax` — the numerically **highest** common version. If the intersection is
+  empty → `VersionMismatch <our versions> <undecodable raw tags>`. If the version data
+  fails to decode → `HandshakeDecodeError`. If `acceptableVersion` says no →
+  `Refused`. Those are the only three refusal reasons.
+- **Naive-implementation trap**: picking the highest version *you* support that is <= the
+  peer's highest (wrong when version sets are non-contiguous); or, as the client, blindly
+  accepting whatever `MsgAcceptVersion` names. The reference client rejects a version it
+  did not propose (`NotRecognisedVersion`) — locally, **without telling the peer** — so
+  the peer sees only a closed connection.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Client.hs:201-222`
+  ```haskell
+      case lookupGreatestCommonKey versionMap (getVersions versions) of
+        Nothing -> Left $ VersionMismatch (Map.keys $ getVersions versions) []
+        Just (vNumber, (vParams, Version app vData)) ->
+          case decodeData vNumber vParams of
+            Left err -> Left (HandshakeDecodeError vNumber err)
+            Right vData' -> case acceptVersion vData vData' of
+              Accept agreedData -> Right (app agreedData, vNumber, agreedData)
+              Refuse err -> Left (Refused vNumber err)
+  lookupGreatestCommonKey l r = Map.lookupMax $ Map.intersectionWith (,) l r
+  ```
+  and `:149-152` (`NotRecognisedVersion` when the server names a version we did not offer).
+- **Consequence if wrong**: cannot connect; or you connect at a version whose codecs you
+  then get wrong.
+- **Test vector**: you offer {14,16}, peer offers {14,15} → agreed 14.
+- **Existing golden data**: `$ON/ouroboros-network/protocols/tests-lib/Ouroboros/Network/Protocol/Handshake/Test.hs`.
+
+### NET-12: Handshake message tags: Propose=0(len2), Accept=1(len3), Refuse=2(len2), QueryReply=3(len2)
+
+- **Severity**: INTEROP
+- **Applies to**: NtN + NtC
+- **Behaviour**: exact encodings —
+  `MsgProposeVersions`: `encodeListLen 2, encodeWord 0, <map>`;
+  `MsgAcceptVersion`: `encodeListLen 3, encodeWord 1, <versionTerm>, <dataTerm>`;
+  `MsgRefuse`: `encodeListLen 2, encodeWord 2, <refuseReason>`;
+  `MsgQueryReply`: `encodeListLen 2, encodeWord 3, <map>`.
+  The decoder dispatches on `(state, key, len)` — a wrong list length is a decode failure
+  even with a correct tag. `MsgReplyVersions` has **no distinct tag**: it is tag 0 decoded
+  in `StConfirm` (simultaneous open).
+- **Naive-implementation trap**: emitting `MsgAcceptVersion` with `encodeListLen 2` and a
+  nested pair, or treating tag 0 in `StConfirm` as a protocol error rather than the
+  simultaneous-open reply.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:121-147, 156-179`
+  ```haskell
+        case (stok, key, len) of
+          (SingPropose, 0, 2) -> ... MsgProposeVersions vMap
+          (SingConfirm, 0, 2) -> ... MsgReplyVersions vMap
+          (SingConfirm, 1, 3) -> ... MsgAcceptVersion
+          (SingConfirm, 2, 2) -> ... MsgRefuse
+          (SingConfirm, 3, 2) -> ... MsgQueryReply
+  ```
+- **Consequence if wrong**: cannot connect.
+- **Test vector**: NtN accept of v14 on mainnet:
+  `83 01 0e 84 1a 2d 96 4a 09 f4 00 f4`.
+- **Existing golden data**: `.../cddl/specs/handshake-node-to-node-v14.cddl:10-14`.
+
+### NET-13: `versionTable` must be a **definite-length map with strictly ascending keys**; unknown keys are skipped silently
+
+- **Severity**: INTEROP
+- **Applies to**: NtN + NtC
+- **Behaviour**: `decodeVersions` calls `CBOR.decodeMapLen` (definite only) and then, for
+  each entry, requires `next > prev` where `prev` is the previous **recognised** key.
+  Unrecognised version numbers are dropped without error (`Left _ -> go (pred l) prev vs`)
+  — note `prev` is *not* advanced for a skipped key, so a skipped key does not relax the
+  ordering constraint on the next recognised one. Violating the ordering is a hard
+  `fail "codecHandshake.Propose: unordered version"`.
+- **Naive-implementation trap**: emitting an indefinite-length map (`bf ... ff`), or
+  emitting versions in the order they appear in your config, or in *descending* order
+  ("best first" is a very natural instinct).
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:221-234`
+  ```haskell
+    go 0  _     !vs = return $ Map.fromDistinctAscList $ reverse vs
+    go !l !prev !vs = do
+      vNumberTerm <- CBOR.decodeTerm
+      vParams <- CBOR.decodeTerm
+      case decodeTerm versionNumberCodec vNumberTerm of
+        Left _        -> go (pred l) prev vs
+        Right vNumber -> do
+          let next = Just vNumber
+          unless (next > prev) $ fail "codecHandshake.Propose: unordered version"
+  ```
+  CDDL notes the same: `.../cddl/specs/handshake-node-to-client.cddl:16-18`
+  ("Entries must be sorted by version number. … The codec only accepts definite-length maps.")
+- **Consequence if wrong**: cannot connect; a `fail` in the handshake decoder produces a
+  bare connection close, not a `MsgRefuse`.
+- **Test vector**: `82 00 a2 0f 84 ... 0e 84 ...` (15 before 14) → decode failure/close.
+  Correct: `82 00 a2 0e 84 ... 0f 84 ...`.
+- **Existing golden data**: CDDL above; `$ON/cardano-diffusion/protocols/cddl/Main.hs`
+  mentions a `handshakeFix` used to sort in tests.
+
+### NET-14: Handshake byte limit 5760, time limit 10 s per state, and the whole `MsgProposeVersions` must fit one message
+
+- **Severity**: INTEROP
+- **Applies to**: NtN + NtC
+- **Behaviour**: `byteLimitsHandshake` = `4 * 1440 = 5760` for both `StPropose` and
+  `StConfirm`; `timeLimitsHandshake` = `shortWait = Just 10` seconds for both. Exceeding
+  the byte limit throws `ExceededSizeLimit`; exceeding the time limit throws
+  `ExceededTimeLimit`. Both close the connection with no message to the peer.
+- **Naive-implementation trap**: proposing a large historical version table, or padding
+  the version data; also, taking >10 s to compute your reply.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:51-52, 61-64, 83-84`
+  ```haskell
+  maxTransmissionUnit :: Word
+  maxTransmissionUnit = 4 * 1440
+      stateToLimit SingPropose = maxTransmissionUnit
+      stateToLimit SingConfirm = maxTransmissionUnit
+      stateToLimit SingPropose = shortWait
+      stateToLimit SingConfirm = shortWait
+  ```
+  `shortWait = Just 10`: `$ON/ouroboros-network/api/lib/Ouroboros/Network/Protocol/Limits.hs:134-135`.
+- **Consequence if wrong**: silently disconnected during handshake.
+- **Test vector**: send a `MsgProposeVersions` of 6000 bytes → close without `MsgRefuse`.
+- **Existing golden data**: NONE.
+
+### NET-15: Query mode: set `query=true`, get `MsgQueryReply`, and the connection is then torn down after 20 s
+
+- **Severity**: INTEROP
+- **Applies to**: NtN v14+ (`query` field), NtC v16+
+- **Behaviour**: if either side's version data has `query = True`, the responder replies
+  with `MsgQueryReply <its own full version table>` instead of `MsgAcceptVersion`, and the
+  handshake terminates — no mini-protocols are started. The client turns the reply into
+  `HandshakeQueryResult (Map vNumber (Either Text vData))`, i.e. per-version data that may
+  individually fail to decode. The querying side is expected to hang up;
+  `handshake_QUERY_SHUTDOWN_DELAY = 20` seconds bounds how long the connection lingers.
+- **Naive-implementation trap**: expecting `MsgAcceptVersion` and then starting chain-sync;
+  or setting `query=true` in normal operation (note `query` is OR-combined, so *the peer*
+  can force you into query mode).
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Server.hs:36-44`
+  ```haskell
+      MsgProposeVersions vMap  ->
+        case acceptOrRefuse codec acceptVersion versions vMap of
+          Right (_, _, agreedData) | query agreedData ->
+            Yield (MsgQueryReply $ encodeVersions encodeData versions)
+                  (Done (Right $ decodeQueryResult decodeData vMap))
+  ```
+  `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake.hs:282-283`
+  (`handshake_QUERY_SHUTDOWN_DELAY = 20`).
+- **Consequence if wrong**: stall (you wait forever for `MsgAcceptVersion`).
+- **Test vector**: NtN propose `{14: [764824073, false, 0, true]}` →
+  reply begins `82 03 a2 ...` (tag 3 + the peer's own version map).
+- **Existing golden data**: `.../cddl/specs/handshake-node-to-node-v14.cddl:14`.
+
+### NET-16: Refusal reasons: 0=VersionMismatch(list), 1=HandshakeDecodeError, 2=Refused
+
+- **Severity**: INTEROP
+- **Applies to**: NtN + NtC
+- **Behaviour**: `RefuseReason` is a nested 2- or 3-element array *inside* the
+  `MsgRefuse` payload:
+  `[0, [ *versionNumber ]]`, `[1, versionNumber, tstr]`, `[2, versionNumber, tstr]`.
+  `VersionMismatch` carries only the versions the *sender* supports; the raw undecodable
+  tags in the Haskell value (`[Int]`) are **not** transmitted — the encoder drops them
+  (`encodeRefuseReason ... (VersionMismatch vs _)`). The decoder reconstructs that `[Int]`
+  from version terms it cannot decode.
+- **Naive-implementation trap**: encoding the second `[Int]` field of `VersionMismatch`
+  (making a 3-element array), or using a definite list length for `refuseReason` tag 1/2
+  of 2 instead of 3.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs:240-254`
+  ```haskell
+  encodeRefuseReason versionNumberCodec (VersionMismatch vs _) =
+           CBOR.encodeListLen 2
+        <> CBOR.encodeWord 0
+        <> CBOR.encodeListLen (fromIntegral $ length vs)
+        <> foldMap (CBOR.encodeTerm . encodeTerm versionNumberCodec) vs
+  encodeRefuseReason versionNumberCodec (HandshakeDecodeError vNumber vError) =
+           CBOR.encodeListLen 3 <> CBOR.encodeWord 1 ...
+  ```
+- **Consequence if wrong**: you cannot read the peer's refusal → you retry forever against
+  a peer that will never accept you.
+- **Test vector**: `MsgRefuse (VersionMismatch [14,15] [])` = `82 02 82 00 82 0e 0f`.
+  `MsgRefuse (Refused 14 "nope")` = `82 02 83 02 0e 64 6e 6f 70 65`.
+- **Existing golden data**: `.../cddl/specs/handshake-node-to-node-v14.cddl:27-34`.
+
+### NET-17: Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all
+- **Behaviour**: the number space is shared between NtN and NtC deliberately so a single
+  dissector works for both. There is no protocol 1 in Cardano.
+- **Naive-implementation trap**: assuming keep-alive is 5 (it is 8) or local-tx-monitor is
+  8 (it is 9); assuming NtC chain-sync is 2 (it is 5).
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake.hs:58-59`
+  (`handshakeProtocolNum = Mx.MiniProtocolNum 0`);
+  `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:476, 479, 482, 485, 488, 491, 494`;
+  `$ON/cardano-diffusion/lib/Cardano/Network/NodeToClient.hs:123, 126, 129, 132`.
+- **Consequence if wrong**: `UnknownMiniProtocol` → disconnected (NET-05).
+- **Test vector**: see appendix table (b).
+- **Existing golden data**: `$ON/network-mux/wireshark-plugin/mux.lua:18-20` sanity-checks
+  the range 1..15.
+
+### NET-18: Responder mini-protocols are `StartOnDemand`; keep-alive is `StartOnDemandAny`
+
+- **Severity**: INTEROP
+- **Applies to**: NtN, NtC
+- **Behaviour**: the responder side of every mini-protocol is started lazily, when the
+  *first SDU for that protocol* arrives. KeepAlive is `StartOnDemandAny`: it starts when
+  data arrives for **any** on-demand protocol. So merely opening chain-sync causes the
+  peer's keep-alive responder to spin up (and its 97 s / 60 s timers to become live).
+- **Naive-implementation trap**: waiting for the peer to send you something on a protocol
+  before you send — deadlock, because the peer is also waiting. The initiator must speak
+  first on every mini-protocol. Also: assuming keep-alive is inert until you send a
+  `MsgKeepAlive`.
+- **Evidence**: `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:308-313`
+  ```haskell
+                MiniProtocol {
+                  miniProtocolNum    = keepAliveMiniProtocolNum,
+                  miniProtocolStart  = StartOnDemandAny,
+  ```
+  semantics: `$ON/network-mux/src/Network/Mux/Types.hs:166-176`.
+- **Consequence if wrong**: stall.
+- **Test vector**: after handshake, send nothing → peer sends nothing. Send
+  `<ts> 00 02 00 02 81 00` → peer's chain-sync responder and keep-alive responder both start.
+- **Existing golden data**: NONE.
+
+### NET-19: ChainSync message tags and list lengths (agency-sensitive)
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all NtN/NtC versions
+- **Behaviour**:
+  `MsgRequestNext = [0]` (StIdle→StNext CanAwait, client),
+  `MsgAwaitReply = [1]` (StNext CanAwait→StNext MustReply, **server**),
+  `MsgRollForward = [2, header, tip]` (StNext any→StIdle),
+  `MsgRollBackward = [3, point, tip]`,
+  `MsgFindIntersect = [4, points]` (StIdle, client),
+  `MsgIntersectFound = [5, point, tip]`, `MsgIntersectNotFound = [6, tip]` (StIntersect),
+  `MsgDone = [7]` (StIdle, client).
+  Agency: `StIdle = ClientAgency`, `StNext _ = ServerAgency`, `StIntersect = ServerAgency`.
+  Decoding is keyed on `(key, len, state)`, so a correct tag in the wrong state fails.
+- **Naive-implementation trap**: sending `MsgAwaitReply` twice (only `StNext StCanAwait`
+  accepts it — after `MsgAwaitReply` you are in `StMustReply` and may only send
+  `MsgRollForward`/`MsgRollBackward`); or sending `MsgDone` while in `StNext`.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/ChainSync/Codec.hs:103-136, 146-175`
+  ```haskell
+        (0, 1, SingIdle) -> return (SomeMessage MsgRequestNext)
+        (1, 1, SingNext SingCanAwait) -> return (SomeMessage MsgAwaitReply)
+        (2, 3, SingNext tok) -> ... MsgRollForward
+        (3, 3, SingNext tok) -> ... MsgRollBackward
+        (4, 2, SingIdle) -> ... MsgFindIntersect
+        (5, 3, SingIntersect) -> ... MsgIntersectFound
+        (6, 2, SingIntersect) -> ... MsgIntersectNotFound
+        (7, 1, SingIdle) -> return (SomeMessage MsgDone)
+  ```
+  agency: `.../ChainSync/Type.hs:177-180`.
+- **Consequence if wrong**: silently disconnected (`DecoderFailure`).
+- **Test vector**: `81 00` = MsgRequestNext; `81 01` = MsgAwaitReply; `81 07` = MsgDone;
+  `82 06 82 80 00` = `MsgIntersectNotFound TipGenesis`.
+- **Existing golden data**: `.../cddl/specs/chain-sync.cddl:11-18`.
+
+### NET-20: `MsgFindIntersect` encodes an **empty** point list definite (`0x80`) and a non-empty list **indefinite** (`0x9f…0xff`)
+
+- **Severity**: INTEROP
+- **Applies to**: all
+- **Behaviour**: `encodeList` special-cases the empty list to `encodeListLen 0`; anything
+  else uses `encodeListLenIndef` + `encodeBreak`. `decodeList` accepts either form
+  (`decodeListLenOrIndef`). The CDDL comment in `network.base.cddl:14` ("The codec only
+  accepts definite-length list") is **stale/incorrect** for chain-sync — the encoder emits
+  indefinite lists.
+- **Naive-implementation trap**: trusting the CDDL comment and writing a decoder that
+  rejects `0x9f`. Real nodes send `0x9f` for every non-empty intersect request.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/ChainSync/Codec.hs:197-207`
+  ```haskell
+  encodeList _   [] = CBOR.encodeListLen 0
+  encodeList enc xs = CBOR.encodeListLenIndef
+                   <> Prelude.foldr (\x r -> enc x <> r) CBOR.encodeBreak xs
+  decodeList dec = do
+    mn <- CBOR.decodeListLenOrIndef
+    case mn of
+      Nothing -> CBOR.decodeSequenceLenIndef (flip (:)) [] reverse   dec
+      Just n  -> CBOR.decodeSequenceLenN     (flip (:)) [] reverse n dec
+  ```
+  vs `.../cddl/specs/network.base.cddl:14-15`.
+- **Consequence if wrong**: cannot sync (first `MsgFindIntersect` fails to decode).
+- **Test vector**: `MsgFindIntersect [Origin]` = `82 04 9f 80 ff`;
+  `MsgFindIntersect []` = `82 04 80`.
+- **Existing golden data**: `.../cddl/specs/chain-sync.cddl:15` + `network.base.cddl:15`
+  (comment is wrong; the grammar `[ *point ]` is right).
+
+### NET-21: `Point` is `[]` for origin and `[slot, hash]` for a block; `Tip` is `[point, blockNo]` and origin's blockNo is forced to 0
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all
+- **Behaviour**: `encodePoint Origin = encodeListLen 0`; `encodePoint (At b) =
+  encodeListLen 2 <> slot <> hash`. `decodePoint` accepts list length 0 or 2 only.
+  `encodeTip = encodeListLen 2 <> encodePoint tipPoint <> encode tipBlockNo`, where for
+  `TipGenesis` the block number is written as **0** for backward compatibility, and the
+  decoder maps `(GenesisPoint, anything)` back to `TipGenesis` — discarding the block
+  number.
+- **Naive-implementation trap**: encoding origin as `[0, <zero hash>]`, or round-tripping
+  a tip and expecting the block number to survive when the point is origin.
+- **Evidence**: `$ON/ouroboros-network/api/lib/Ouroboros/Network/Block.hs:410-415, 304-314, 319-325`
+  ```haskell
+  encodePoint encodeHash (Point pt) = case pt of
+      Origin -> Enc.encodeListLen 0
+      At blk -> Enc.encodeListLen 2 <> encode (Point.blockPointSlot blk) <> encodeHash ...
+  encodeTip encodeHeaderHash tip = mconcat
+      [ Enc.encodeListLen 2 , encodePoint encodeHeaderHash tipPoint , encode tipBlockNo ]
+      -- note: 'encodePoint' would encode 'Origin' differently than @'Block' 0@,
+      tipBlockNo = fromWithOrigin (BlockNo 0) (getTipBlockNo tip)
+  ```
+- **Consequence if wrong**: chain-sync decode failure → disconnected; or you mis-compute
+  the peer's tip and mis-drive block fetch.
+- **Test vector**: `TipGenesis` = `82 80 00`. Tip at slot 1000, hash `h'AA'`, blockNo 7 =
+  `82 82 19 03 e8 41 aa 07`.
+- **Existing golden data**: `.../cddl/specs/network.base.cddl` (`point`, `tip` are `any`;
+  the concrete shape comes from `Ouroboros.Network.Block`).
+
+### NET-22: ChainSync headers on the wire are `[eraIndex, CBOR-in-CBOR(header)]` — and the era index is **not** the block era tag
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: NtN v14+ with `CardanoNodeToNodeVersion2` (all current versions)
+- **Behaviour**: `Header (HardForkBlock xs)` on NtN is `encodeNS`, i.e.
+  `[ Word8 eraIndex, <era-specific encoding> ]`, with `eraIndex` = position in the era
+  list: Byron 0, Shelley 1, Allegra 2, Mary 3, Alonzo 4, Babbage 5, Conway 6, Dijkstra 7.
+  For Shelley-based eras the era-specific encoding is `wrapCBORinCBOR encodeShelleyHeader`
+  = CBOR tag 24 over a byte string.
+  **Blocks** (BlockFetch) use `wrapCBORinCBOR (encodeDiskHfcBlock ccfg)`, whose inner
+  envelope is a *different* tag space because Byron occupies **two** tags:
+  0 = Byron EBB, 1 = Byron regular, 2 = Shelley, 3 = Allegra, 4 = Mary, 5 = Alonzo,
+  6 = Babbage, 7 = Conway, 8 = Dijkstra.
+  So a Conway **header** is prefixed `82 06 …` and a Conway **block** is
+  `d818 58xx (82 07 …)`.
+- **Naive-implementation trap**: reusing one era-tag table for both headers and blocks —
+  off by one for every Shelley-and-later era. This is the single most likely silent
+  mis-decode in the whole stack.
+- **Evidence**: header side —
+  `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/AcrossEras.hs:133-138`
+  ```haskell
+  encodeNS es ns = mconcat
+      [ Enc.encodeListLen 2
+      , Enc.encodeWord8 (nsToIndex ns)
+      , hcollapse (hzipWith apFn es ns)
+      ]
+  ```
+  block side —
+  `OC/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:168-176`
+  ```haskell
+      BlockByron   blockByron     ->                encodeDisk ccfgByron    blockByron
+      BlockShelley blockShelley   -> prependTag 2 $ encodeDisk ccfgShelley  blockShelley
+      ...
+      BlockConway  blockConway    -> prependTag 7 $ encodeDisk ccfgConway   blockConway
+      BlockDijkstra blockDijkstra -> prependTag 8 $ encodeDisk ccfgDijkstra blockDijkstra
+  ```
+  Shelley header CBOR-in-CBOR:
+  `OC/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Node/Serialisation.hs:163-168`.
+- **Consequence if wrong**: you decode Conway headers as Babbage → header validation fails
+  → you treat honest peers as adversarial and disconnect; or you cannot sync at all.
+- **Test vector**: a Conway header on chain-sync is `83 02 82 06 d8 18 58 xx <bytes> <tip>`
+  (MsgRollForward = `83 02 <header> <tip>`). Ground truth: capture from a mainnet relay,
+  or `cardano-cli` block dumps.
+- **Existing golden data**: NONE at wire level (`network.base.cddl` declares `header = any`).
+  `OC` has `SerialiseNodeToNode` golden tests under `ouroboros-consensus-cardano/test/`.
+
+### NET-23: CBOR-in-CBOR is exactly `tag 24` + a **definite** byte string, and the decoder enforces tag 24
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all
+- **Behaviour**: `wrapCBORinCBOR enc = encodeTag 24 <> encodeBytes (serialise x)`.
+  Decoding fails with "expected tag 24 (CBOR-in-CBOR)" for any other tag, and uses
+  `decodeBytes` (definite-length byte string) — chunked/indefinite byte strings are not
+  produced. This applies to: NtN blocks, NtN Shelley headers, `Serialised`/`SerialisedHeader`
+  on the server side, and Shelley transactions (`ShelleyTx` `toCBOR`).
+- **Naive-implementation trap**: emitting the header/block inline (no tag 24), or using an
+  indefinite byte string for large blocks.
+- **Evidence**: `$ON/ouroboros-network/api/lib/Ouroboros/Network/Block.hs:495-504`
+  ```haskell
+  instance Serialise (Serialised a) where
+    encode (Serialised bs) = mconcat [ Enc.encodeTag 24 , Enc.encodeBytes (Lazy.toStrict bs) ]
+    decode = do
+        tag <- Dec.decodeTag
+        when (tag /= 24) $ fail "expected tag 24 (CBOR-in-CBOR)"
+        Serialised . Lazy.fromStrict <$> Dec.decodeBytes
+  ```
+- **Consequence if wrong**: silently disconnected.
+- **Test vector**: 3-byte payload `01 02 03` wrapped = `d8 18 43 01 02 03`.
+- **Existing golden data**: NONE (declared `any` in CDDL).
+
+### NET-24: ChainSync per-state limits: 65535 bytes everywhere; `MsgAwaitReply` state has a **randomised 601–911 s** timeout
+
+- **Severity**: INTEROP
+- **Applies to**: NtN (consensus wiring)
+- **Behaviour**: `byteLimitsChainSync` is `smallByteLimit = 0xffff` for *all* active states,
+  including `StNext MustReply` (which carries a header + tip). Time limits:
+  `StIdle` → `defaultChainSyncIdleTimeout = 3373` s (configurable; `0` means none),
+  `StIntersect` → 10 s, `StNext StCanAwait` → 10 s,
+  `StNext StMustReply` → **uniform random in [601, 911] seconds** per state entry for an
+  untrusted peer, and **no timeout at all** for a peer marked `IsTrustable` in the topology.
+- **Naive-implementation trap**: (a) using a fixed timeout in `MustReply` — the
+  randomisation exists specifically to de-synchronise mass disconnects during long empty
+  slot streaks; (b) trusting the in-source comment, which still says "the interval 135 –
+  269" while the constants are 601 and 911; (c) applying the 10 s `CanAwait` timeout after
+  `MsgAwaitReply` — you would disconnect every peer that is simply at the tip.
+- **Evidence**: `$ON/cardano-diffusion/protocols/lib/Cardano/Network/Protocol/ChainSync/Codec/TimeLimits.hs:59-86`
+  ```haskell
+      stateToLimit SingIdle rnd | ChainSyncIdleTimeout timeout <- idleTimeout = (Just timeout, rnd)
+                                | otherwise = (Nothing, rnd)
+      stateToLimit SingIntersect            rnd = (shortWait, rnd)
+      stateToLimit (SingNext SingCanAwait)  rnd = (shortWait, rnd)
+      stateToLimit (SingNext SingMustReply) rnd =
+        case peerTrustable of
+          IsTrustable    -> (Nothing, rnd)
+          IsNotTrustable -> ... randomR (minChainSyncTimeout, maxChainSyncTimeout)
+  ```
+  constants: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/ChainSync/Codec.hs:53-60`
+  (`minChainSyncTimeout = 601`, `maxChainSyncTimeout = 911`);
+  byte limits `:44-48`; idle default
+  `$ON/cardano-diffusion/lib/Cardano/Network/Diffusion/Configuration.hs:76-77`
+  (`ChainSyncIdleTimeout 3373`); node override `cardano-node/src/Cardano/Node/Run.hs:515-517`.
+- **Consequence if wrong**: you disconnect honest peers at the tip (churn, poor
+  connectivity), or you never time out a stalling adversary.
+- **Test vector**: as a chain-sync *server*, answer `MsgRequestNext` with `MsgAwaitReply`
+  and then stay silent; a conforming client must not disconnect before 601 s and must
+  disconnect by 911 s.
+- **Existing golden data**: `$ON/cardano-diffusion/protocols/tests-lib/Cardano/Network/Protocol/ChainSync/Codec/TimeLimits/Test.hs`.
+
+### NET-25: BlockFetch tags and the `BFStreaming` self-loop
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all
+- **Behaviour**: `MsgRequestRange = [0, point, point]` (BFIdle, client),
+  `MsgClientDone = [1]` (BFIdle, client), `MsgStartBatch = [2]` (BFBusy, server),
+  `MsgNoBlocks = [3]` (BFBusy, server), `MsgBlock = [4, block]`
+  (BFStreaming → **BFStreaming**, server), `MsgBatchDone = [5]` (BFStreaming → BFIdle).
+  The range is inclusive on both ends. Agency: `BFIdle` client, `BFBusy` and `BFStreaming`
+  server.
+- **Naive-implementation trap**: sending `MsgBatchDone` from `BFBusy` (you must send
+  `MsgNoBlocks` for an empty answer), or sending `MsgBlock` before `MsgStartBatch`, or
+  treating `MsgNoBlocks` as returning to `BFStreaming`.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/BlockFetch/Codec.hs:112-121`
+  ```haskell
+      (SingBFIdle, 0, 3) -> ... MsgRequestRange (ChainRange from to)
+      (SingBFIdle, 1, 1) -> return $ SomeMessage MsgClientDone
+      (SingBFBusy, 2, 1) -> return $ SomeMessage MsgStartBatch
+      (SingBFBusy, 3, 1) -> return $ SomeMessage MsgNoBlocks
+      (SingBFStreaming, 4, 2) -> SomeMessage . MsgBlock <$> decodeBlock
+      (SingBFStreaming, 5, 1) -> return $ SomeMessage MsgBatchDone
+  ```
+  agency `.../BlockFetch/Type.hs:80-83`.
+- **Consequence if wrong**: silently disconnected.
+- **Test vector**: `81 02` StartBatch, `82 04 d8 18 58 xx <block>` Block, `81 05` BatchDone.
+- **Existing golden data**: `.../cddl/specs/block-fetch.cddl:16-21`.
+
+### NET-26: BlockFetch byte limits differ by state: 65535 idle/busy, **2 500 000** streaming; timeouts none/60/60
+
+- **Severity**: INTEROP
+- **Applies to**: all
+- **Behaviour**: `BFIdle` and `BFBusy` are `smallByteLimit = 0xffff`; `BFStreaming` is
+  `largeByteLimit = 2_500_000`. Time limits: `BFIdle` = **no timeout**
+  (`waitForever`), `BFBusy` = 60 s, `BFStreaming` = 60 s. The 60 s applies **per message**,
+  i.e. per `MsgBlock`, not per batch.
+- **Naive-implementation trap**: applying 65535 to `MsgBlock` (mainnet blocks are up to
+  ~88 KiB, so you would disconnect on every large block), or applying a whole-batch
+  60 s budget and aborting long batches.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/BlockFetch/Codec.hs:39-42, 62-65`
+  ```haskell
+      stateToLimit SingBFIdle      = smallByteLimit
+      stateToLimit SingBFBusy      = smallByteLimit
+      stateToLimit SingBFStreaming = largeByteLimit
+      stateToLimit SingBFIdle      = waitForever
+      stateToLimit SingBFBusy      = longWait
+      stateToLimit SingBFStreaming = longWait
+  ```
+  constants `$ON/ouroboros-network/api/lib/Ouroboros/Network/Protocol/Limits.hs:128-138`.
+- **Consequence if wrong**: disconnect on large blocks / stall.
+- **Test vector**: a 100 KiB `MsgBlock` must be accepted; a 2.6 MB one must be rejected
+  with `ExceededSizeLimit`.
+- **Existing golden data**: NONE.
+
+### NET-27: TxSubmission2 is inverted — the *receiver* has agency in `StIdle` and pulls
+
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all NtN
+- **Behaviour**: agency is `StInit = ClientAgency`, `StIdle = ServerAgency`,
+  `StTxIds b = ClientAgency`, `StTxs = ClientAgency`, `StDone = NobodyAgency`. The
+  "client" is the *outbound* side (the one with transactions); the "server" is the
+  *inbound* side (the one that wants them) and drives the conversation. The client's only
+  spontaneous message is `MsgInit`; after that it only ever answers.
+- **Naive-implementation trap**: implementing it like every other protocol (initiator
+  pushes). If you send `MsgReplyTxIds` unsolicited you are in the wrong state and the peer
+  fails to decode.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Type.hs:291-295`
+  ```haskell
+    type StateAgency  StInit     = ClientAgency
+    type StateAgency (StTxIds b) = ClientAgency
+    type StateAgency  StTxs      = ClientAgency
+    type StateAgency  StIdle     = ServerAgency
+    type StateAgency  StDone     = NobodyAgency
+  ```
+  and `:52-62` (the "pull based … opposite of chain sync and block fetch" note).
+- **Consequence if wrong**: silently disconnected on the first message.
+- **Test vector**: initiator (mux `InitiatorDir`, protocol 4) sends `81 06` (`MsgInit`) and
+  then waits; peer replies `84 00 f5 00 06` (blocking request, ack 0, req 6).
+- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:19-24`.
+
+### NET-28: `MsgInit` is tag **6**, out of sequence with the rest
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN
+- **Behaviour**: `MsgInit = [6]`, while `MsgRequestTxIds = 0`, `MsgReplyTxIds = 1`,
+  `MsgRequestTxs = 2`, `MsgReplyTxs = 3`, `MsgDone = 4`. Tag 5 is unused. `MsgInit` is
+  only valid in `StInit` (list length 1).
+- **Naive-implementation trap**: assuming `MsgInit = [0]` by analogy with
+  ObjectDiffusion, where `msgInit = [0]` and the other tags are shifted by one
+  (`.../cddl/specs/object-diffusion.cddl:19-24`). Copying the ObjectDiffusion table into
+  TxSubmission2 silently produces `MsgRequestTxIds`-shaped garbage.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:313-315, 392-393`
+  ```haskell
+    encode MsgInit = CBOR.encodeListLen 1 <> CBOR.encodeWord 6
+    (SingInit, 1, 6) -> return (Annotator $ \_ -> SomeMessage MsgInit)
+  ```
+- **Consequence if wrong**: silently disconnected before any tx flows.
+- **Test vector**: `81 06`.
+- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:19`.
+
+### NET-29: TxSubmission2 list encodings are **always indefinite** and the decoder rejects definite
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN
+- **Behaviour**: `MsgReplyTxIds`, `MsgRequestTxs` and `MsgReplyTxs` all encode their list
+  with `encodeListLenIndef` … `encodeBreak`, **including when empty** (`9f ff`). The
+  decoder calls `CBOR.decodeListLenIndef` (not `…OrIndef`), so a definite-length list is a
+  hard decode failure. This is the opposite convention from ChainSync's `MsgFindIntersect`
+  (NET-20) and from PeerSharing.
+- **Naive-implementation trap**: emitting `80` for an empty `MsgReplyTxIds`
+  (non-blocking), which is the natural CBOR choice and what ChainSync does.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:326-353, 404-433`
+  ```haskell
+    encode (MsgReplyTxIds txids) =
+        CBOR.encodeListLen 2 <> CBOR.encodeWord 1 <> CBOR.encodeListLenIndef <> foldr ... CBOR.encodeBreak txids'
+    (SingTxIds b, 2, 1) -> do
+      CBOR.decodeListLenIndef
+      txids <- CBOR.decodeSequenceLenIndef ...
+  ```
+  CDDL agrees: `.../cddl/specs/tx-submission2.cddl:28-33` ("The codec only accepts
+  indefinite-length lists.").
+- **Consequence if wrong**: silently disconnected on the first non-blocking reply.
+- **Test vector**: empty non-blocking `MsgReplyTxIds` = `82 01 9f ff`.
+  `MsgRequestTxs []` = `82 02 9f ff`.
+- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl`.
+
+### NET-30: `TxIdAndSize` is `[txId, uint32]` inside a **definite** 2-element array, and the size must be exact
+
+- **Severity**: VALIDITY
+- **Applies to**: all NtN
+- **Behaviour**: each element of `MsgReplyTxIds` is `encodeListLen 2 <> txid <>
+  encodeWord32 size`; the decoder uses `decodeListLenOf 2` and `decodeWord32`. The size is
+  the **wire** size in bytes of the transaction as it will appear in `MsgReplyTxs`. The
+  inbound side checks the announced size against the delivered transaction and throws
+  `ProtocolErrorTxSizeError [(txid, announced, actual)]` on mismatch.
+- **Naive-implementation trap**: announcing the ledger's `txsize` (the body size) rather
+  than the CBOR-in-CBOR wire size, or a stale/estimated size. Note the consensus side
+  computes it as `wrapCBORinCBOROverhead (tx ^. wireSizeTxF)` = `2 + <bytes-header> + size`.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:330-334, 408-411`
+  ```haskell
+     <> foldr (\(txid, SizeInBytes sz) r -> CBOR.encodeListLen 2 <> encodeTxId txid <> CBOR.encodeWord32 sz <> r) ...
+                 (do CBOR.decodeListLenOf 2
+                     txid <- decodeTxId
+                     sz   <- CBOR.decodeWord32
+  ```
+  enforcement: `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2.hs:383-392`;
+  overhead formula
+  `OC/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:507-513`.
+- **Consequence if wrong**: `ProtocolErrorTxSizeError` → peer disconnects and (with the V2
+  logic) penalises your score.
+- **Test vector**: a `MsgReplyTxIds` element for a 200-byte tx with a 32-byte hash id:
+  `82 58 20 <32 bytes> 18 c8`.
+- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:31-34`.
+
+### NET-31: The responder must alternate blocking/non-blocking exactly according to the outstanding FIFO
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN
+- **Behaviour**: the outbound (client) side enforces, and throws on violation:
+  - `ProtocolErrorAckedTooManyTxids` — `ackNo > length unackedSeq`.
+  - `ProtocolErrorRequestedTooManyTxids reqNo unackedNo maxUnacked` —
+    `unackedNo - ackNo + reqNo > maxUnacked` (default `maxUnacked = 10`).
+  - `ProtocolErrorRequestedNothing` — blocking with `reqNo == 0`; or non-blocking with
+    `reqNo == 0 && ackNo == 0`.
+  - `ProtocolErrorRequestBlocking` — blocking request while the FIFO is **non-empty after
+    applying the ack**.
+  - `ProtocolErrorRequestNonBlocking` — non-blocking request while the FIFO is **empty
+    after applying the ack**.
+  - `ProtocolErrorRequestedUnavailableTx` — `MsgRequestTxs` naming any txid not currently
+    in the unacknowledged FIFO (never announced, already acked, or already requested).
+  Note the blocking/non-blocking decision is made on the FIFO state *after* the ack in the
+  same message, not before.
+- **Naive-implementation trap**: always using non-blocking requests (a natural way to keep
+  a poll loop simple) — the very first request, with an empty FIFO, is then
+  `ProtocolErrorRequestNonBlocking`. Or computing blocking-ness from the pre-ack FIFO.
+- **Evidence**: `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Outbound.hs:100-108, 130-159, 181-182`
+  ```haskell
+          when (getNumTxIdsToAck ackNo > fromIntegral (Seq.length unackedSeq)) $
+            throwIO ProtocolErrorAckedTooManyTxids
+          when (unackedNo - getNumTxIdsToAck ackNo + getNumTxIdsToReq reqNo > getNumTxIdsToAck maxUnacked) $
+            throwIO (ProtocolErrorRequestedTooManyTxids reqNo unackedNo maxUnacked)
+          let !unackedSeq' = Seq.drop (fromIntegral ackNo) unackedSeq
+          ... SingBlocking -> do when (reqNo == 0) $ throwIO ProtocolErrorRequestedNothing
+                                unless (Seq.null unackedSeq') $ throwIO ProtocolErrorRequestBlocking
+  ```
+- **Consequence if wrong**: peer bans/disconnects you; tx diffusion from you stops.
+- **Test vector**: first request must be `84 00 f5 00 06` (blocking, ack 0, req ≤ 10).
+  Sending `84 00 f4 00 06` first → `ProtocolErrorRequestNonBlocking`.
+- **Existing golden data**: `$ON/ouroboros-network/tests/lib/Test/Ouroboros/Network/TxSubmission/TxLogic.hs`.
+
+### NET-32: The inbound side also enforces invariants on the outbound side
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN
+- **Behaviour**: symmetric checks on the *inbound* (server/pulling) side:
+  `ProtocolErrorTxIdsNotRequested` if a `MsgReplyTxIds` is longer than the number
+  requested; `ProtocolErrorTxNotRequested` if `MsgReplyTxs` contains a txid that was not
+  in the corresponding `MsgRequestTxs`; `ProtocolErrorTxSizeError` for size mismatch.
+  Note it is legal to reply with **fewer** transactions than requested (silently dropping
+  ones that became invalid) but never with extra ones or reordered ids that were never
+  announced.
+- **Naive-implementation trap**: opportunistically including "bonus" transactions you
+  think the peer wants, or replying with more ids than `reqNo` because you had them handy.
+- **Evidence**: `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2.hs:376-392`
+  ```haskell
+      CollectTxIds txIdsToReq txids -> do
+        unless (length txids <= fromIntegral txIdsToReq) $ throwIO ProtocolErrorTxIdsNotRequested
+      CollectTxs requested txs -> do
+        let received = Map.fromList [ (txId tx, tx) | tx <- txs ]
+            wrongSizedTxs = collectWrongSizedTxs requested received
+        unless (Map.keysSet received `Set.isSubsetOf` Map.keysSet requested) $ throwIO ProtocolErrorTxNotRequested
+  ```
+  error type: `.../Inbound/V2/Types.hs:794-798`.
+- **Consequence if wrong**: peer disconnects.
+- **Test vector**: reply to `MsgRequestTxIds nonblocking ack=0 req=1` with two entries →
+  disconnect.
+- **Existing golden data**: as NET-31.
+
+### NET-33: TxSubmission2 limits: blocking states have **no timeout**, non-blocking 10 s; ids/txs states allow 2.5 MB
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN
+- **Behaviour**: byte limits — `StInit` 65535, `StIdle` 65535,
+  `StTxIds Blocking` / `StTxIds NonBlocking` / `StTxs` = `largeByteLimit = 2_500_000`.
+  Time limits — `StInit`, `StIdle`, `StTxIds Blocking` = **no timeout**;
+  `StTxIds NonBlocking` and `StTxs` = 10 s.
+- **Naive-implementation trap**: timing out `StTxIds Blocking` (the whole point of the
+  blocking variant is that a quiet leaf node may take hours), or timing out `StIdle`
+  (which would break the pull model). Conversely, taking >10 s to assemble a non-blocking
+  reply gets you disconnected.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:51-56, 80-85`
+  ```haskell
+      stateToLimit SingInit                    = smallByteLimit
+      stateToLimit (SingTxIds SingBlocking)    = largeByteLimit
+      stateToLimit SingTxs                     = largeByteLimit
+      stateToLimit SingIdle                    = smallByteLimit
+      -- time
+      stateToLimit SingInit                    = waitForever
+      stateToLimit (SingTxIds SingBlocking)    = waitForever
+      stateToLimit (SingTxIds SingNonBlocking) = shortWait
+      stateToLimit SingTxs                     = shortWait
+      stateToLimit SingIdle                    = waitForever
+  ```
+- **Consequence if wrong**: you disconnect quiet-but-honest peers, or you stall.
+- **Test vector**: leave a blocking `MsgRequestTxIds` unanswered for 20 minutes — a
+  conforming peer must not disconnect.
+- **Existing golden data**: NONE.
+
+### NET-34: `MsgDone` in TxSubmission2 is only legal from `StTxIds StBlocking`
+
+- **Severity**: INTEROP
+- **Applies to**: all NtN
+- **Behaviour**: `MsgDone = [4]` and the decoder only accepts it in
+  `(SingTxIds SingBlocking, 1, 4)`. There is no way for the pulling side to end the
+  protocol politely; it must issue a **blocking** request and wait for the peer to answer
+  `MsgDone`. Also, an empty list in `StTxIds StBlocking` is explicitly rejected:
+  `"codecTxSubmission: MsgReplyTxIds: empty list not permitted"`.
+- **Naive-implementation trap**: sending `MsgDone` from `StIdle` or from
+  `StTxIds NonBlocking` when shutting down; or answering a blocking request with `9f ff`.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/TxSubmission2/Codec.hs:421-422, 435-436`
+  ```haskell
+        (SingBlocking, []) -> fail "codecTxSubmission: MsgReplyTxIds: empty list not permitted"
+      (SingTxIds SingBlocking, 1, 4) -> return (Annotator $ \_ -> SomeMessage MsgDone)
+  ```
+- **Consequence if wrong**: silently disconnected at shutdown (looks like a crash).
+- **Test vector**: `81 04` in response to a blocking `MsgRequestTxIds`.
+- **Existing golden data**: `.../cddl/specs/tx-submission2.cddl:24`.
+
+### NET-35: KeepAlive: 16-bit cookie, tags 0/1/2, and a **cookie mismatch is a fatal error**
+
+- **Severity**: INTEROP
+- **Applies to**: NtN (protocol 8)
+- **Behaviour**: `MsgKeepAlive = [0, word16]` (client), `MsgKeepAliveResponse = [1, word16]`
+  (server), `MsgDone = [2]` (client). The response **must echo the request's cookie
+  exactly**; the client throws `KeepAliveCookieMissmatch` otherwise, killing the
+  connection. Timeouts: `StClient` 97 s, `StServer` 60 s. Byte limit 65535 in both states.
+  Ingress queue is only 1408 bytes.
+- **Naive-implementation trap**: replying with your own counter, or with 0, or ignoring the
+  cookie. Also: the 60 s `StServer` limit means the responder must answer promptly — a
+  TODO in the source notes it "should be 10s".
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/KeepAlive/Client.hs:49-53`
+  ```haskell
+     keepAliveClientStPeer (SendMsgKeepAlive cookieReq next) =
+       Yield (MsgKeepAlive cookieReq) $
+         Await $ \(MsgKeepAliveResponse cookieRsp) ->
+           if cookieReq == cookieRsp then Effect $ keepAliveClientStPeer <$> next
+                                     else Effect $ throwIO $ KeepAliveCookieMissmatch cookieReq cookieRsp
+  ```
+  codec `.../KeepAlive/Codec.hs:44-54, 64-70`; timeouts `:105-106`.
+- **Consequence if wrong**: disconnected roughly one keep-alive period after connecting.
+- **Test vector**: request cookie 1 = `82 00 01`; the only valid reply is `82 01 01`.
+  Cookie 0x1234: `82 00 19 12 34` → `82 01 19 12 34`.
+- **Existing golden data**: `.../cddl/specs/keep-alive.cddl:9-11`.
+
+### NET-36: PeerSharing: `MsgShareRequest` is a `word8` cap and returning more peers than asked is a protocol violation
+
+- **Severity**: INTEROP
+- **Applies to**: NtN v14+ with `peerSharing = 1` on both sides (protocol 10)
+- **Behaviour**: `MsgShareRequest = [0, word8]`, `MsgSharePeers = [1, peerAddresses]`,
+  `MsgDone = [2]`. Returning more than `amount` addresses raises
+  `PeerSharingProtocolViolation amount received` on the requesting side. The reference
+  server caps its own answers at `ps_POLICY_PEER_SHARE_MAX_PEERS = 10` regardless of the
+  request, and re-salts its selection every `ps_POLICY_PEER_SHARE_STICKY_TIME = 823` s.
+  Address encoding: IPv4 `[0, word32, word16 port]`, IPv6
+  `[1, w32, w32, w32, w32, word16 port]`. Byte limit 5760 both states; timeouts
+  `StIdle` = none, `StBusy` = 60 s.
+- **Naive-implementation trap**: returning your whole known-peer set; or assuming a
+  request for 255 will be honoured (you get at most 10).
+- **Evidence**: `$ON/ouroboros-network/lib/Ouroboros/Network/PeerSharing.hs:127-130, 168-174`
+  ```haskell
+      SendMsgShareRequest amount $ \result -> do
+        let numOfReceived = length result
+        when (numOfReceived > fromIntegral amount) $
+          throwIO (PeerSharingProtocolViolation amount numOfReceived)
+  ps_POLICY_PEER_SHARE_STICKY_TIME = 823  -- seconds
+  ps_POLICY_PEER_SHARE_MAX_PEERS = 10
+  ```
+  address codec `$ON/ouroboros-network/api/lib/Ouroboros/Network/PeerSelection/PeerSharing/Codec.hs:29-65`;
+  limits `.../PeerSharing/Codec.hs:127-139, 152-161`.
+- **Consequence if wrong**: peer disconnects (violation) or you get far fewer peers than
+  you planned for.
+- **Test vector**: `MsgShareRequest 10` = `82 00 0a`;
+  `MsgSharePeers [1.2.3.4:3001]` = `82 01 9f 83 00 1a 01 02 03 04 19 0b b9 ff`
+  (**see NET-37 for the byte order caveat on the IPv4 word**); empty = `82 01 80`.
+- **Existing golden data**: `.../cddl/specs/peer-sharing-v14.cddl:9-18`.
+
+### NET-37: IPv4/IPv6 words in PeerSharing are `Network.Socket` host-address words, not dotted-quad big-endian — **UNVERIFIED byte order**
+
+- **Severity**: INTEROP
+- **Applies to**: NtN v14+ peer sharing
+- **Behaviour**: `encodeRemoteAddress` writes `SockAddrInet pn w -> … encodeWord32 w`,
+  where `w :: HostAddress` is the `network` package's representation. In `network`,
+  `HostAddress` holds the address in **network byte order as a raw `Word32`**, so on a
+  little-endian host `tupleToHostAddress (1,2,3,4)` is `0x04030201` and
+  `CBOR.encodeWord32` would emit `1a 04 03 02 01`. On a big-endian host it would emit
+  `1a 01 02 03 04`. Nothing in the codec normalises it. The IPv6 case has the same issue
+  per 32-bit word.
+- **Naive-implementation trap**: implementing the "obvious" reading (dotted quad
+  a.b.c.d → `(a<<24)|(b<<16)|(c<<8)|d`) and getting addresses byte-reversed relative to
+  real (x86/ARM little-endian) nodes.
+- **Evidence**: `$ON/ouroboros-network/api/lib/Ouroboros/Network/PeerSelection/PeerSharing/Codec.hs:29-41`
+  ```haskell
+  encodeRemoteAddress _ = \case
+    SockAddrInet pn w -> CBOR.encodeListLen 3
+                      <> CBOR.encodeWord 0
+                      <> CBOR.encodeWord32 w
+                      <> encodePortNumber pn
+  ```
+  I found **no** `htonl`/`ntohl`/`hostAddressToTuple` normalisation anywhere in the tree
+  (`grep -rn 'hostAddressToTuple\|tupleToHostAddress\|htonl\|ntohl\|byteSwap'` over `$ON`
+  returns only test/bench call sites).
+- **Consequence if wrong**: you dial garbage addresses (or, if you normalise and real
+  nodes do not, you never connect to shared peers). Not fatal to the connection; silently
+  degrades peer discovery.
+- **Test vector**: **obtain ground truth by capture** — connect to a mainnet relay with
+  `peerSharing = 1`, send `82 00 05`, and compare the emitted `word32` against the peer's
+  known IPv4. Do not guess.
+- **Existing golden data**: `.../cddl/specs/peer-sharing-v14.cddl:15-16` (declares
+  `base.word32`, does not fix the byte order).
+
+### NET-38: LocalStateQuery `MsgAcquire`/`MsgReAcquire` have **three** encodings each; immutable-tip needs NtC ≥ 16
+
+- **Severity**: INTEROP
+- **Applies to**: NtC v16+
+- **Behaviour**:
+  `MsgAcquire (SpecificPoint p) = [0, point]`, `MsgAcquire VolatileTip = [8]`,
+  `MsgAcquire ImmutableTip = [10]`;
+  `MsgReAcquire (SpecificPoint p) = [6, point]`, `MsgReAcquire VolatileTip = [9]`,
+  `MsgReAcquire ImmutableTip = [11]`.
+  `MsgAcquired = [1]`, `MsgFailure = [2, failure]`, `MsgQuery = [3, query]`,
+  `MsgResult = [4, result]`, `MsgRelease = [5]`, `MsgDone = [7]`.
+  `ImmutableTip` is gated on `LocalStateQuery_V2`, which the Cardano wrapper selects for
+  `version >= NodeToClientV_16` — note the type's own comment says "`>= NodeToClientV_17`",
+  which contradicts the code. Trust the code: **V16 and up**.
+  `AcquireFailure` is a bare `word8`: `0 = PointTooOld`, `1 = PointNotOnChain`. Acquiring
+  `VolatileTip`/`ImmutableTip` **cannot fail**.
+- **Naive-implementation trap**: encoding "acquire the tip" as `[0, []]` (a point at
+  origin) instead of `[8]`; or wrapping the failure in an array.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalStateQuery/Codec.hs:78-139`
+  ```haskell
+    encode _ (MsgAcquire VolatileTip) = CBOR.encodeListLen 1 <> CBOR.encodeWord 8
+    encode _ (MsgAcquire ImmutableTip) | canAcquireImmutable = CBOR.encodeListLen 1 <> CBOR.encodeWord 10
+    encode _ (MsgReAcquire VolatileTip) = CBOR.encodeListLen 1 <> CBOR.encodeWord 9
+    encode _ (MsgReAcquire ImmutableTip) | canAcquireImmutable = CBOR.encodeListLen 1 <> CBOR.encodeWord 11
+  ```
+  failure `:61-71`; gate `$ON/cardano-diffusion/protocols/lib/Cardano/Network/Protocol/LocalStateQuery/Codec.hs:45-49`
+  vs the stale comment at `.../LocalStateQuery/Type.hs:282-283`.
+- **Consequence if wrong**: client cannot query; `MsgFailure` mis-parsed as a decode error.
+- **Test vector**: `81 08` = acquire volatile tip; `81 0a` = acquire immutable tip;
+  `82 02 00` = `MsgFailure PointTooOld`; `82 02 01` = `PointNotOnChain`.
+- **Existing golden data**: `.../cddl/specs/local-state-query.cddl:15-35`.
+
+### NET-39: LocalStateQuery agency: the **client** holds agency in `StAcquired`
+
+- **Severity**: INTEROP
+- **Applies to**: NtC
+- **Behaviour**: `StIdle = ClientAgency`, `StAcquiring = ServerAgency`,
+  `StAcquired = ClientAgency`, `StQuerying result = ServerAgency`,
+  `StDone = NobodyAgency`. So after `MsgAcquired` the *client* speaks next
+  (`MsgQuery` / `MsgReAcquire` / `MsgRelease`), and after `MsgResult` you are back in
+  `StAcquired` (client again) — the acquisition persists across queries.
+- **Naive-implementation trap**: releasing and re-acquiring for every query (works but is
+  slow and re-reads a possibly-moved tip), or expecting the server to push something after
+  `MsgResult`.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalStateQuery/Type.hs:196-200`
+  ```haskell
+    type StateAgency StIdle              = ClientAgency
+    type StateAgency StAcquired          = ClientAgency
+    type StateAgency StAcquiring         = ServerAgency
+    type StateAgency (StQuerying result) = ServerAgency
+    type StateAgency StDone              = NobodyAgency
+  ```
+- **Consequence if wrong**: stall.
+- **Test vector**: `81 08` → `81 01` → `82 03 <q>` → `82 04 <r>` → `82 03 <q2>` → …
+- **Existing golden data**: `.../cddl/specs/local-state-query.cddl`.
+
+### NET-40: The query payload is a doubly-versioned envelope: top-level `Query` tag, then HFC `QueryIfCurrent`, then the era
+
+- **Severity**: INTEROP
+- **Applies to**: NtC v16–v23
+- **Behaviour**: `MsgQuery`'s `query` field for `CardanoBlock` is:
+  1. top-level `Query blk`, dispatched on `(listLen, word8 tag)`:
+     `(2, 0)` = `BlockQuery q` → CBOR `[0, <blockQuery>]`;
+     `(1, 1)` = `GetSystemStart` → `[1]`;
+     `(1, 2)` = `GetChainBlockNo` → `[2]`;
+     `(1, 3)` = `GetChainPoint` → `[3]`;
+     `(1, 4)` = `DebugLedgerConfig` → `[4]`.
+  2. HFC `BlockQuery (HardForkBlock xs)`, also `(listLen, word8 tag)`:
+     `(2, 0)` = `QueryIfCurrent`, payload is `encodeNS` i.e. `[eraIndex, eraQuery]`,
+     so the whole thing is `[0, [eraIndex, eraQuery]]`;
+     `(3, 1)` = `QueryAnytime` → `[1, <QueryAnytime>, <EraIndex>]`;
+     `(2, 2)` = `QueryHardFork` → `[2, [<0|1>]]` where the inner is a 1-element array,
+     0 = `GetInterpreter`, 1 = `GetCurrentEra`.
+  Query availability is gated by `QueryVersion`: NtC 16–19 → `QueryVersion2`,
+  NtC 20–23 → `QueryVersion3`.
+- **Naive-implementation trap**: sending the era query naked (no top-level `[2, …]`
+  wrapper and no `QueryIfCurrent` wrapper). Also, the *result* of a `QueryIfCurrent` is
+  wrapped by `encodeEitherMismatch`: `[1, result]` on success and
+  `[2, <NS era name>, <NS era name>]` on an era mismatch — so a bare result is wrong.
+- **Evidence**: top level
+  `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/Query.hs:483-490`
+  ```haskell
+      case (size, tag) of
+        (2, 0) -> requireVersion QueryVersion1 =<< decodeBlockQuery
+        (1, 1) -> requireVersion QueryVersion1 $ SomeSecond GetSystemStart
+        (1, 2) -> requireVersion QueryVersion2 $ SomeSecond GetChainBlockNo
+        (1, 3) -> requireVersion QueryVersion2 $ SomeSecond GetChainPoint
+        (1, 4) -> requireVersion QueryVersion3 $ SomeSecond DebugLedgerConfig
+  ```
+  HFC level
+  `OC/.../HardFork/Combinator/Serialisation/SerialiseNodeToClient.hs:462-479`;
+  result wrapper `OC/.../HardFork/Combinator/Serialisation/Common.hs:536-556`;
+  version map `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/Query/Version.hs:22-31`.
+- **Consequence if wrong**: query decode failure → the node closes the NtC connection.
+- **Test vector**: `GetSystemStart` = `82 03 81 01` (MsgQuery `[3, …]` + top-level `[1]`).
+  `BlockQuery (QueryHardFork GetCurrentEra)` = `82 03 82 00 82 02 81 01`
+  (MsgQuery + `[0, …]` + `[2, …]` + `[1]`).
+- **Existing golden data**: `.../cddl/specs/local-state-query.cddl:21-22` declares
+  `query = any` — the envelope is only in consensus. Golden tests live under
+  `OC/ouroboros-consensus-cardano/test/`.
+
+### NET-41: LocalTxSubmission is 4 messages; the rejection reason is an opaque era-dispatched CBOR term, not an int
+
+- **Severity**: INTEROP
+- **Applies to**: NtC
+- **Behaviour**: `MsgSubmitTx = [0, tx]`, `MsgAcceptTx = [1]`, `MsgRejectTx = [2, reason]`,
+  `MsgDone = [3]`. Agency `StIdle` client, `StBusy` server. The CDDL says
+  `rejectReason = int`, which is **wrong for Cardano**: for `HardForkBlock` the reason is
+  `encodeEitherMismatch version (dispatchEncoder …)`, i.e. `[1, [eraIndex, <era ApplyTxErr>]]`
+  for a same-era error and `[2, <era name NS>, <era name NS>]` for an era mismatch.
+- **Naive-implementation trap**: taking the CDDL literally and decoding the rejection as
+  an integer; or, when implementing the *server* side, emitting a bare era error without
+  the `[1, …]` mismatch wrapper.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalTxSubmission/Codec.hs:110-126, 150-163`
+  ```haskell
+    encode (MsgSubmitTx tx) = CBOR.encodeListLen 2 <> CBOR.encodeWord 0 <> encodeTx tx
+    encode MsgAcceptTx      = CBOR.encodeListLen 1 <> CBOR.encodeWord 1
+    encode (MsgRejectTx reject) = CBOR.encodeListLen 2 <> CBOR.encodeWord 2 <> encodeReject reject
+    encode MsgDone          = CBOR.encodeListLen 1 <> CBOR.encodeWord 3
+  ```
+  Cardano reject encoding
+  `OC/.../HardFork/Combinator/Serialisation/SerialiseNodeToClient.hs:385-388`
+  + `Common.hs:542-552`. CDDL claim: `.../cddl/specs/local-tx-submission.cddl:20`.
+- **Consequence if wrong**: you cannot report why a transaction was rejected; a strict
+  decoder disconnects.
+- **Test vector**: `82 00 <tx>` submit; `81 01` accept; `81 03` done. A Conway
+  rejection starts `82 02 81 82 06 …` (`[2, [1, [6, <conway err>]]]`).
+- **Existing golden data**: `.../cddl/specs/local-tx-submission.cddl` (rejectReason is
+  under-specified there).
+
+### NET-42: LocalTxMonitor reuses tag 1 for both `MsgAcquire` and `MsgAwaitAcquire`, and tag 4 is unused
+
+- **Severity**: INTEROP
+- **Applies to**: NtC v16+, `MsgGetMeasures`/`MsgReplyGetMeasures` require NtC ≥ 20
+- **Behaviour**: `MsgDone = [0]`, `MsgAcquire = [1]` (from `StIdle`),
+  `MsgAwaitAcquire = [1]` (from `StAcquired` — **same tag, different state**),
+  `MsgAcquired = [2, slot]`, `MsgRelease = [3]`, `MsgNextTx = [5]`,
+  `MsgReplyNextTx = [6]` or `[6, tx]` (**variable list length**),
+  `MsgHasTx = [7, txid]`, `MsgReplyHasTx = [8, bool]`, `MsgGetSizes = [9]`,
+  `MsgReplyGetSizes = [10, [word32, word32, word32]]` (capacity, size, count — in that
+  order), `MsgGetMeasures = [11]`, `MsgReplyGetMeasures = [12, word32, {* tstr => [int,int]}]`.
+  Tag 4 does not exist. Agency: `StIdle` client, `StAcquiring` server,
+  `StAcquired` client, `StBusy _` server.
+- **Naive-implementation trap**: dispatching on the tag alone (tag 1 is ambiguous), or
+  assuming `MsgReplyNextTx` always has length 2, or getting the
+  capacity/size/count ordering wrong (all three are `word32` so the mistake is silent).
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/LocalTxMonitor/Codec.hs:62-111, 122-167`
+  ```haskell
+      MsgAcquire      -> CBOR.encodeListLen 1 <> CBOR.encodeWord 1
+      MsgAwaitAcquire -> CBOR.encodeListLen 1 <> CBOR.encodeWord 1
+      MsgReplyNextTx Nothing  -> CBOR.encodeListLen 1 <> CBOR.encodeWord 6
+      MsgReplyNextTx (Just tx) -> CBOR.encodeListLen 2 <> CBOR.encodeWord 6 <> encodeTx tx
+      MsgReplyGetSizes sz -> ... encodeWord32 (capacityInBytes sz) <> encodeWord32 (sizeInBytes sz) <> encodeWord32 (numberOfTxs sz)
+  ```
+  version gate `$ON/cardano-diffusion/protocols/lib/Cardano/Network/Protocol/LocalTxMonitor/Codec.hs:44-48`.
+- **Consequence if wrong**: silently wrong mempool numbers, or a decode failure that closes
+  the NtC connection.
+- **Test vector**: `81 09` GetSizes → `82 0a 83 1a 00 20 00 00 19 04 d2 05`
+  (capacity 2097152, size 1234, count 5).
+- **Existing golden data**: `.../cddl/specs/local-tx-monitor.cddl:21-35`.
+
+### NET-43: Byte-limit accounting is per *message*, counted over the chunks fed to the decoder
+
+- **Severity**: INTEROP
+- **Applies to**: all
+- **Behaviour**: `runDecoderWithLimit` accumulates the size of every chunk handed to the
+  decoder, deliberately allows the **last** chunk to push the total over the limit, and
+  then checks `consumed - trailing > limit` when the decoder finishes. So the effective
+  limit is on the bytes of a *single message*, and mux SDU boundaries do not matter. On
+  violation the driver throws `ExceededSizeLimit tok` — no message is sent to the peer.
+- **Naive-implementation trap**: counting bytes per connection or per SDU rather than per
+  message; or aborting mid-message the instant the running total crosses the limit
+  (the reference implementation lets the last chunk finish so it can distinguish
+  "too big" from "malformed").
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Driver/Limits.hs:319-331`
+  ```haskell
+      go !sz trailing (DecodePartial k)
+        | sz > limit = return (Left Nothing)
+        | otherwise  = ...
+      go !sz !_ (DecodeDone (Identity x) trailing)
+        | let sz' = sz - maybe 0 size trailing
+        , sz' > limit = return (Left Nothing)
+  ```
+  throw site `:138-140`
+  ```haskell
+        Just (Left (Just failure)) -> throwIO (DecoderFailure tok failure)
+        Just (Left Nothing)        -> throwIO (ExceededSizeLimit tok)
+        Nothing                    -> throwIO (ExceededTimeLimit tok)
+  ```
+- **Consequence if wrong**: spurious disconnects, or no protection at all.
+- **Test vector**: a 65536-byte ChainSync `MsgRollForward` must be rejected; 65535 accepted.
+- **Existing golden data**: NONE.
+
+### NET-44: Timeouts are measured from entering the state, and cover receive **and** decode
+
+- **Severity**: INTEROP
+- **Applies to**: all
+- **Behaviour**: the driver wraps the whole `runDecodeStep` (channel reads plus CBOR
+  decoding) in `timeoutFn timeLimit`. `Nothing` (`waitForever`) is passed to the timeout
+  function as `-1`, which disables it. The clock starts when the peer *enters* the state
+  awaiting the message, not when the first byte arrives.
+- **Naive-implementation trap**: starting the timer on first byte (you then never time out
+  a dribbling peer), or applying the timeout only to the socket read and not to your own
+  parse time.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Driver/Limits.hs:125-133`
+  ```haskell
+      recvMessage !_ trailing = do
+        let tok = stateToken
+        decoder <- decode tok
+        let sizeLimit = sizeLimitForState @st stateToken
+            timeLimit = fromMaybe (-1) (timeLimitForState @st stateToken)
+        result  <- timeoutFn timeLimit $
+                     runDecodeStep sizeLimit channel trailing (nat <$> decoder)
+  ```
+- **Consequence if wrong**: stall or spurious disconnect.
+- **Test vector**: enter ChainSync `StIntersect` and dribble one byte per second for 15 s →
+  conforming peer disconnects at ~10 s.
+- **Existing golden data**: `$ON/ouroboros-network/framework/tests-lib/Test/Ouroboros/Network/ConnectionManager/Timeouts.hs`.
+
+### NET-45: PeerSharing and LocalStateQuery decoders ignore the outer list length; most others do not
+
+- **Severity**: COSMETIC
+- **Applies to**: all
+- **Behaviour**: `codecPeerSharing` does `_ <- CBOR.decodeListLen` and dispatches on the
+  key alone; `decodeRemoteAddress` likewise discards the length. Every other codec in the
+  tree (`ChainSync`, `BlockFetch`, `TxSubmission2`, `KeepAlive`, `LocalTxSubmission`,
+  `LocalTxMonitor`, `LocalStateQuery`, `Handshake`) matches on `(state, key, len)` and
+  fails on a wrong length.
+- **Naive-implementation trap**: assuming uniform strictness in either direction —
+  a conformance test that feeds `81 00` (length 1) as a PeerSharing `MsgShareRequest` will
+  see the Haskell node accept it and then fail on the missing `word8`, not reject it
+  cleanly. Do not build a "must reject wrong list length" assertion for PeerSharing.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/PeerSharing/Codec.hs:62-70`
+  ```haskell
+      decodeMsg stok = do
+        _ <- CBOR.decodeListLen
+        key <- CBOR.decodeWord
+        case (stok, key) of
+          (SingIdle, 0) -> SomeMessage . MsgShareRequest <$> CBOR.decode
+  ```
+  contrast `.../ChainSync/Codec.hs:145-146`.
+- **Consequence if wrong**: only a test-suite mismatch; no interop impact.
+- **Test vector**: n/a.
+- **Existing golden data**: NONE.
+
+### NET-46: `MsgRollForward` is legal from **both** `StNext` sub-states, `MsgAwaitReply` from only one
+
+- **Severity**: INTEROP
+- **Applies to**: all
+- **Behaviour**: the GADT gives `MsgRollForward :: … (StNext any) StIdle` and
+  `MsgRollBackward :: … (StNext any) StIdle`, so both are accepted in `StCanAwait` and
+  `StMustReply`. `MsgAwaitReply :: … (StNext StCanAwait) (StNext StMustReply)` is accepted
+  only once, from `StCanAwait`.
+- **Naive-implementation trap**: writing a client that, after `MsgAwaitReply`, expects a
+  *different* message set (e.g. requires another `MsgAwaitReply`), or a server that thinks
+  it must send `MsgAwaitReply` before every roll-forward. Both are wrong: a server may
+  answer `MsgRequestNext` immediately with `MsgRollForward`, and after `MsgAwaitReply` it
+  must eventually send exactly one roll message.
+- **Evidence**: `$ON/ouroboros-network/protocols/lib/Ouroboros/Network/Protocol/ChainSync/Type.hs:119-136`
+  ```haskell
+      MsgAwaitReply :: Message (ChainSync header point tip)
+                               (StNext StCanAwait) (StNext StMustReply)
+      MsgRollForward :: header -> tip
+                     -> Message (ChainSync header point tip)
+                                (StNext any) StIdle
+  ```
+  codec `.../ChainSync/Codec.hs:149-160` (`(1,1,SingNext SingCanAwait)` vs
+  `(2,3,SingNext tok)` where `tok` is either).
+- **Consequence if wrong**: silently disconnected, or a stall on the "am I caught up?"
+  transition — the exact place where a from-scratch client tends to break after hours of
+  apparently-working sync.
+- **Test vector**: `81 00` → `81 01` → (long wait) → `83 02 <header> <tip>`.
+- **Existing golden data**: `.../cddl/specs/chain-sync.cddl`.
+
+### NET-47: Connection lifecycle timeouts you must respect: 60 s TIME-WAIT, 5 s protocol-idle (2 s local)
+
+- **Severity**: INTEROP
+- **Applies to**: all
+- **Behaviour**: after a connection is demoted to cold the outbound side waits
+  `defaultProtocolIdleTimeout = 5` s (local/NtC: `local_PROTOCOL_IDLE_TIMEOUT = 2` s)
+  before closing, and then holds the connection in `TerminatingState` for
+  `defaultTimeWaitTimeout = 60` s (local: `local_TIME_WAIT_TIMEOUT = 0`). During TIME-WAIT
+  a new inbound connection from the same peer is refused.
+- **Naive-implementation trap**: immediately reconnecting after your own clean shutdown —
+  the peer is in TIME-WAIT and will drop you, which looks like a ban.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionManager/Core.hs:270-279`
+  ```haskell
+  defaultTimeWaitTimeout :: DiffTime
+  defaultTimeWaitTimeout = 60
+  defaultProtocolIdleTimeout :: DiffTime
+  defaultProtocolIdleTimeout = 5
+  ```
+  local overrides `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:102-108`
+  and their use `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion.hs:379-380, 507-508`.
+- **Consequence if wrong**: reconnect storms that look like the peer banning you.
+- **Test vector**: close cleanly, reconnect within 60 s from the same address:port →
+  refused.
+- **Existing golden data**: `$ON/ouroboros-network/framework/tests-lib/Test/Ouroboros/Network/ConnectionManager/Timeouts.hs:126-202`.
+
+### NET-48: `MsgReplyVersions` (simultaneous open) makes *both* sides choose, and a refusal there is silent
+
+- **Severity**: INTEROP
+- **Applies to**: NtN (duplex connections only)
+- **Behaviour**: when both sides connect to each other at once, both send
+  `MsgProposeVersions`; each decodes the peer's as `MsgReplyVersions` in `StConfirm`, and
+  each independently runs `acceptOrRefuse`. Because the algorithm (greatest common key,
+  then `acceptableVersion`) is symmetric, both reach the same conclusion. If a side
+  refuses, it **closes the connection without sending `MsgRefuse`**.
+- **Naive-implementation trap**: treating a second `MsgProposeVersions` as a protocol error
+  (it is the normal simultaneous-open path on duplex NtN); or implementing an asymmetric
+  selection rule (e.g. "prefer my configured default") that makes the two sides disagree.
+- **Evidence**: `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Type.hs:145-153`
+  ```
+  -- On simultaneous open both sides will send `MsgProposeVersions`, which will be
+  -- decoded as `MsgReplyVersions`.  It is a terminal message of the protocol.  It
+  -- is important to stress that in this case both sides will make the choice
+  -- which version and parameters to pick.  Our algorithm for picking version is
+  -- symmetric, which ensures that both sides will end up with the same choice.
+  -- If one side decides to refuse the version it will close the connection,
+  -- without sending the reason to the other side.
+  ```
+  client handling `.../Handshake/Client.hs:120-130`.
+- **Consequence if wrong**: connection torn down with no diagnostic; or the two sides start
+  mini-protocols at different negotiated versions and mis-decode headers.
+- **Test vector**: both sides send `82 00 a2 0e … 0f …` at once → both must proceed at 15
+  without any further handshake message.
+- **Existing golden data**: `$ON/ouroboros-network/protocols/tests-lib/Ouroboros/Network/Protocol/Handshake/Test.hs`.
+
+---
+
+## Appendix: tables
+
+### (a) Version numbers
+
+**NodeToNode** — wire value is the bare integer.
+
+| Version | Wire int | Enables | file:line |
+|---|---|---|---|
+| `NodeToNodeV_14` | 14 | Plomin HF; mandatory on mainnet since 2025-01-29; VersionData = 4 fields | `$ON/cardano-diffusion/api/lib/Cardano/Network/NodeToNode/Version.hs:86-87, 100, 104` |
+| `NodeToNodeV_15` | 15 | SRV record support; VersionData = 4 fields; **highest released** | `.../NodeToNode/Version.hs:88-89, 101, 105`; `OC/…/Cardano/Node.hs:460` |
+| `NodeToNodeV_16` | 16 | Peras mini-protocols (16/17) when `PerasFlag` set; VersionData = 5 fields; experimental, only offered with `ExperimentalProtocolsEnabled` | `.../NodeToNode/Version.hs:90-93, 102, 106`; `cardano-node/src/Cardano/Node/Run.hs:560-565` |
+
+All three map to `CardanoNodeToNodeVersion2` (= HFC enabled, `ByronNodeToNodeVersion2` +
+`ShelleyNodeToNodeVersion1` per Shelley era):
+`OC/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:284-297, 441-446`.
+
+Historical (removed, listed in the source comment
+`.../NodeToNode/Version.hs:44-83`): 7 (KeepAlive v2 codec), 8 (diffusion pipelining),
+9 (Babbage), 10 (full duplex), 11 (PeerSharing + `query`), 12 (no change), 13
+(PeerSharing fixes).
+
+**NodeToClient** — wire value is `n | 0x8000`.
+
+| Version | Wire int | Enables | file:line |
+|---|---|---|---|
+| `NodeToClientV_16` | 32784 | Conway; `ImmutableTip` acquire; `GetStakeDelegDeposits` | `$ON/cardano-diffusion/api/lib/Cardano/Network/NodeToClient/Version.hs:51-53, 88, 102` |
+| `NodeToClientV_17` | 32785 | `GetProposals`, `GetRatifyState` | `.../NodeToClient/Version.hs:54-55, 89, 103` |
+| `NodeToClientV_18` | 32786 | `GetFuturePParams` | `.../NodeToClient/Version.hs:56-57, 90, 104` |
+| `NodeToClientV_19` | 32787 | `GetBigLedgerPeerSnapshot` | `.../NodeToClient/Version.hs:58-59, 91, 105` |
+| `NodeToClientV_20` | 32788 | `QueryStakePoolDefaultVote`; LocalTxMonitor `MsgGetMeasures`/`MsgReplyGetMeasures`; `QueryVersion3` | `.../NodeToClient/Version.hs:60-62, 92, 106`; `$ON/cardano-diffusion/protocols/lib/Cardano/Network/Protocol/LocalTxMonitor/Codec.hs:44-48` |
+| `NodeToClientV_21` | 32789 | new `PParams` / `CompactGenesis` codecs | `.../NodeToClient/Version.hs:63-64, 93, 107` |
+| `NodeToClientV_22` | 32790 | SRV records in `GetBigLedgerPeerSnapshot` | `.../NodeToClient/Version.hs:65-67, 94, 108` |
+| `NodeToClientV_23` | 32791 | `QueryDRepsDelegations`; LedgerPeerSnapshot carries block hash + NetworkMagic; **highest released** | `.../NodeToClient/Version.hs:71-73, 95, 109`; `OC/…/Cardano/Node.hs:460` |
+
+Cardano block-version map: `OC/…/Cardano/Node.hs:448-458` (V16→`CardanoNodeToClientVersion12`
+… V23→`CardanoNodeToClientVersion19`).
+QueryVersion map: `OC/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/Query/Version.hs:24-31`
+(16–19 → `QueryVersion2`, 20–23 → `QueryVersion3`).
+
+**VersionData CBOR**
+
+| Protocol | Versions | Term | file:line |
+|---|---|---|---|
+| NtN | 14, 15 | `[networkMagic:uint32, initiatorOnly:bool, peerSharing:0..1, query:bool]` | `.../NodeToNode/Version.hs:177-186`; CDDL `node-to-node-version-data-v14.cddl:5` |
+| NtN | 16+ | same + `perasSupport:bool` | `.../NodeToNode/Version.hs:187-189`; CDDL `node-to-node-version-data-v16.cddl:5` |
+| NtC | 16–23 | `[networkMagic:uint, query:bool]` | `.../NodeToClient/Version.hs:154-156`; CDDL `handshake-node-to-client.cddl:26` |
+
+### (b) Mini-protocol IDs
+
+| Num | Protocol | Suite | file:line |
+|---|---|---|---|
+| 0 | Handshake | NtN + NtC | `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake.hs:58-59` |
+| 2 | ChainSync (headers) | NtN | `$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:476` |
+| 3 | BlockFetch | NtN | `.../NodeToNode.hs:479` |
+| 4 | TxSubmission2 | NtN | `.../NodeToNode.hs:482` |
+| 5 | LocalChainSync (blocks) | NtC | `$ON/cardano-diffusion/lib/Cardano/Network/NodeToClient.hs:123` |
+| 6 | LocalTxSubmission | NtC | `.../NodeToClient.hs:126` |
+| 7 | LocalStateQuery | NtC | `.../NodeToClient.hs:129` |
+| 8 | KeepAlive | NtN | `.../NodeToNode.hs:485` |
+| 9 | LocalTxMonitor | NtC | `.../NodeToClient.hs:132` |
+| 10 | PeerSharing | NtN (only if negotiated enabled) | `.../NodeToNode.hs:488` |
+| 16 | PerasCertDiffusion (ObjectDiffusion) | NtN v16 + PerasSupported | `.../NodeToNode.hs:491` |
+| 17 | PerasVoteDiffusion (ObjectDiffusion) | NtN v16 + PerasSupported | `.../NodeToNode.hs:494` |
+
+(1, 11–15 unassigned. The wireshark dissector sanity-checks 1..15:
+`$ON/network-mux/wireshark-plugin/mux.lua:18-20`.)
+
+### (c) Per-state timeouts and byte limits
+
+Named constants: `smallByteLimit = 0xffff (65535)`, `largeByteLimit = 2_500_000`,
+`shortWait = Just 10`, `longWait = Just 60`, `waitForever = Nothing` —
+`$ON/ouroboros-network/api/lib/Ouroboros/Network/Protocol/Limits.hs:128-141`.
+
+| Protocol | State | Byte limit | Time limit | file:line |
+|---|---|---|---|---|
+| Handshake | `StPropose` | 5760 | 10 s | `.../Handshake/Codec.hs:61, 83` |
+| Handshake | `StConfirm` | 5760 | 10 s | `.../Handshake/Codec.hs:63, 84` |
+| ChainSync | `StIdle` | 65535 | 3373 s (configurable; `0` = none) | `.../ChainSync/Codec.hs:44`; `.../ChainSync/Codec/TimeLimits.hs:59-62`; `$ON/cardano-diffusion/lib/Cardano/Network/Diffusion/Configuration.hs:76-77` |
+| ChainSync | `StNext StCanAwait` | 65535 | 10 s | `.../ChainSync/Codec.hs:45`; `.../TimeLimits.hs:64` |
+| ChainSync | `StNext StMustReply` | 65535 | **uniform random [601, 911] s**; none if peer `IsTrustable` | `.../ChainSync/Codec.hs:46, 53-60`; `.../TimeLimits.hs:65-86` |
+| ChainSync | `StIntersect` | 65535 | 10 s | `.../ChainSync/Codec.hs:47`; `.../TimeLimits.hs:63` |
+| BlockFetch | `BFIdle` | 65535 | none | `.../BlockFetch/Codec.hs:39, 62` |
+| BlockFetch | `BFBusy` | 65535 | 60 s | `.../BlockFetch/Codec.hs:40, 63` |
+| BlockFetch | `BFStreaming` | 2 500 000 | 60 s | `.../BlockFetch/Codec.hs:41, 64` |
+| TxSubmission2 | `StInit` | 65535 | none | `.../TxSubmission2/Codec.hs:51, 80` |
+| TxSubmission2 | `StIdle` | 65535 | none | `.../TxSubmission2/Codec.hs:55, 84` |
+| TxSubmission2 | `StTxIds StBlocking` | 2 500 000 | none | `.../TxSubmission2/Codec.hs:52, 81` |
+| TxSubmission2 | `StTxIds StNonBlocking` | 2 500 000 | 10 s | `.../TxSubmission2/Codec.hs:53, 82` |
+| TxSubmission2 | `StTxs` | 2 500 000 | 10 s | `.../TxSubmission2/Codec.hs:54, 83` |
+| KeepAlive | `StClient` | 65535 | 97 s | `.../KeepAlive/Codec.hs:84, 105` |
+| KeepAlive | `StServer` | 65535 | 60 s (TODO says should be 10) | `.../KeepAlive/Codec.hs:85, 106` |
+| PeerSharing | `StIdle` | 5760 | none | `.../PeerSharing/Codec.hs:137, 158` |
+| PeerSharing | `StBusy` | 5760 | 60 s | `.../PeerSharing/Codec.hs:138, 159` |
+| LocalStateQuery / LocalTxSubmission / LocalTxMonitor / LocalChainSync | all | none applied | none applied | NtC uses `maximumMiniProtocolLimits` only (below); no `ProtocolSizeLimits`/`ProtocolTimeLimits` in the NtC codecs |
+
+**Mux ingress queue caps** (per mini-protocol, per direction; overflow =
+`IngressQueueOverRun` = connection death). `addSafetyMargin x = x + x/10`
+(`$ON/cardano-diffusion/lib/Cardano/Network/NodeToNode.hs:328`).
+
+| Protocol | Formula | Default value | file:line |
+|---|---|---|---|
+| ChainSync | `margin(chainSyncPipeliningHighMark * 1400)`, high mark 300 | 462 000 | `.../NodeToNode.hs:344-345, 211` |
+| BlockFetch | `margin(max(10*2 097 154, blockFetchPipeliningMax*90 112))`, max 100 | 23 068 694 | `.../NodeToNode.hs:366-367, 212` |
+| TxSubmission2 | `margin(maxUnacknowledgedTxIds * (44 + max_TX_SIZE))`, 10 and 65 540 | 721 424 | `.../NodeToNode.hs:434-435`; `$ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2/Policy.hs:27, 94` |
+| KeepAlive | `margin(1280)` | 1408 | `.../NodeToNode.hs:441` |
+| PeerSharing | `4 * 1440` (no margin) | 5760 | `.../NodeToNode.hs:452` |
+| PerasCertDiffusion | `margin(10 * 20 000)` | 220 000 | `.../NodeToNode.hs:462-463, 216` |
+| PerasVoteDiffusion | `margin(50 * 1 000)` | 55 000 | `.../NodeToNode.hs:471-472, 219` |
+| all NtC protocols | `0xffffffff` (`0x7fffffff` on wasm32) | 4 294 967 295 | `$ON/cardano-diffusion/lib/Cardano/Network/NodeToClient.hs:192-200` |
+
+**Bearer / connection-level**
+
+| Constant | Value | file:line |
+|---|---|---|
+| SDU header length | 8 bytes | `$ON/network-mux/src/Network/Mux/Types.hs:259-260` |
+| Max SDU payload (TCP + unix socket) | 12 288 | `$ON/network-mux/src/Network/Mux/Bearer.hs:86` |
+| Max SDU payload (Windows named pipe) | 24 576 | `$ON/network-mux/src/Network/Mux/Bearer.hs:120-121` |
+| SDU read/write timeout | 30 s | `$ON/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionHandler.hs:94-95` |
+| SDU timeout during handshake | 10 s | `.../ConnectionHandler.hs:101-102` |
+| Egress batch cap | 100 SDUs / 131 072 bytes | `$ON/network-mux/src/Network/Mux/Egress.hs:164-165`; `$ON/network-mux/src/Network/Mux/Bearer.hs:87` |
+| TIME-WAIT | 60 s (NtC: 0) | `$ON/ouroboros-network/framework/lib/Ouroboros/Network/ConnectionManager/Core.hs:272-273`; `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:107-108` |
+| Protocol idle timeout | 5 s (NtC: 2 s) | `.../ConnectionManager/Core.hs:278-279`; `.../Diffusion/Configuration.hs:102-103` |
+| Handshake query shutdown delay | 20 s | `$ON/ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake.hs:282-283` |
+| Accepted connections | soft 384, hard 512, delay 5 s | `$ON/ouroboros-network/lib/Ouroboros/Network/Diffusion/Configuration.hs:79-81` |

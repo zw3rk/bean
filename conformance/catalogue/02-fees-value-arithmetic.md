@@ -1,0 +1,910 @@
+# Conformance edge cases: fees, Coin/Value arithmetic, size accounting, deposits and refunds
+
+Scope: `cardano-ledger/eras/*/impl/src/**` and `cardano-ledger/libs/cardano-ledger-core`, read-only research for the Java reimplementation "cardano-bean". All evidence below was read directly from the Haskell source at the cited `file:line`.
+
+---
+
+### FEE-01: Shelley-MA `scaledMinDeposit` derives `coinsPerUTxOWord` at runtime, not from a protocol parameter
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Allegra, Mary (pre-Alonzo)
+- **Behaviour**: `scaledMinDeposit v (Coin mv)`: if `isAdaOnly v`, result is exactly `Coin mv` (the raw `minUTxOValue` param). Otherwise `Coin $ max mv (coinsPerUTxOWord * (utxoEntrySizeWithoutVal + size v))` where `utxoEntrySizeWithoutVal = 6 + 14 + 7 = 27` and `coinsPerUTxOWord = quot mv (utxoEntrySizeWithoutVal + coinSize)` with `coinSize = 0`, i.e. `coinsPerUTxOWord = quot mv 27` — **integer division, rounds down**, recomputed from `minUTxOValue` on every call, not a stored/separate protocol parameter.
+- **Naive-implementation trap**: Treating `minUTxOValue` as a flat per-output minimum (as in pure Shelley) instead of re-deriving a per-word price via floor division by 27 and then rescaling by `(27 + size v)`.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/TxOut.hs:53-76`
+```haskell
+scaledMinDeposit v (Coin mv)
+  | isAdaOnly v = Coin mv
+  | otherwise = Coin $ max mv (coinsPerUTxOWord * (utxoEntrySizeWithoutVal + size v))
+  where
+    utxoEntrySizeWithoutVal :: Integer
+    utxoEntrySizeWithoutVal = 6 + txoutLenNoVal + txinLen
+    coinsPerUTxOWord :: Integer
+    coinsPerUTxOWord = quot mv (utxoEntrySizeWithoutVal + coinSize)
+```
+- **Consequence if wrong**: Wrong min-ada threshold -> valid outputs rejected or sub-minimum outputs wrongly accepted.
+- **Test vector**: `minUTxOValue = 1_000_000`, ada-only output -> min = `1_000_000` exactly (fast path, no scaling). With one native asset, `coinsPerUTxOWord = quot(1000000,27) = 37037`.
+- **Existing golden data**: `cardano-ledger/eras/shelley-ma/test-suite/src/Test/Cardano/Ledger/Mary/Golden.hs:80-81` (`minUTxO = Coin 1000000`)
+
+### FEE-02: Alonzo `coinsPerUTxOWord` is a real protocol param, and `utxoEntrySize` adds a flat `dataHashSize` surcharge
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Alonzo
+- **Behaviour**: `getMinCoinTxOut pp txOut = Coin (utxoEntrySize txOut * cpw)` where `cpw` comes straight from `pp ^. ppCoinsPerUTxOWordL` (now a genuine, upgradable protocol parameter). `utxoEntrySize txOut = 27 + size v + dataHashSize dh`, with `dataHashSize SNothing = 0`, `dataHashSize (SJust _) = 10` (constant 10 words regardless of actual hash length).
+- **Naive-implementation trap**: Reusing the Mary/Allegra "derive coinsPerUTxOWord from minUTxOValue" logic instead of reading the dedicated param; forgetting the flat +10 word datum-hash surcharge.
+- **Evidence**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:372-374,507-519`; `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs:263-265`
+```haskell
+getMinCoinTxOut pp txOut =
+  case pp ^. ppCoinsPerUTxOWordL of
+    CoinPerWord (Coin cpw) -> Coin $ utxoEntrySize txOut * cpw
+utxoEntrySize txOut = utxoEntrySizeWithoutVal + size v + dataHashSize dh
+  where utxoEntrySizeWithoutVal = 27
+```
+- **Consequence if wrong**: Fee/min-ada mismatch on any Alonzo output carrying a datum hash.
+- **Test vector**: `coinsPerUTxOWordLocal = quot(1_000_000,29) = 34482` (test-derived, see golden file); output = ada `1407406` + one asset (`pid1`, empty-name, qty 1) + datum hash present. `size v = roundupBytesToWords(12+28+0) + 6 = ceil(40/8)+6 = 5+6 = 11`. `utxoEntrySize = 27+11+10 = 48`. `48 * 34482 = 1,655,136` — matches golden exactly.
+- **Existing golden data**: `cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:71-100` (`goldenUTxOEntryMinAda`, expects `Coin 1655136`)
+
+### FEE-03: Babbage/Conway/Dijkstra min-UTxO measures the WHOLE serialized `TxOut` (not just the `Value`)
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Babbage, Conway, Dijkstra (Conway/Dijkstra reuse `babbageMinUTxOValue` unchanged)
+- **Behaviour**: `babbageMinUTxOValue pp sizedTxOut = Coin $ fromIntegral (constantOverhead + sizedSize sizedTxOut) * fromIntegral cpb` with `constantOverhead = 160` and `cpb` from `ppCoinsPerUTxOByteL`. `sizedSize` is the real CBOR-encoded byte length of the *entire* `TxOut` (address + value + datum/inline-datum + reference script), computed once via `mkSized` at construction (`cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Sized.hs:57-58`). `getMinCoinTxOut` (non-sized variant) just calls `mkSized version txOut` and delegates — `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:392-402`.
+- **Naive-implementation trap**: Porting the Alonzo formula (`size v` word-count of just the *value*) forward instead of switching to real byte-length of the *complete* output including inline datums and reference scripts — a large inline datum or ref-script materially raises the required min-ada, which the value-only formula would never reflect.
+- **Evidence**: `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:669-692`
+```haskell
+babbageMinUTxOValue pp sizedTxOut =
+  Coin $ fromIntegral (constantOverhead + sizedSize sizedTxOut) * fromIntegral cpb
+  where
+    CoinPerByte (CompactCoin cpb) = pp ^. ppCoinsPerUTxOByteL
+    -- 160 = 20 words * 8bytes
+    constantOverhead = 160
+```
+- **Consequence if wrong**: Reference-script-bearing or big-inline-datum outputs get an under-computed min-ada -> chain divergence (accepting outputs the real ledger rejects).
+- **Test vector**: In-source worked example (comment, same file): `coinsPerUTxOByte = 4310`, simple ada-only TxOut with staking+payment creds -> serialized size 67 bytes -> min value `(160+67)*4310 = 978,597` lovelace; absolute floor (39-byte TxOut, no stake addr) -> `(160+39)*4310 = 857,690`.
+- **Existing golden data**: NONE found for the exact 978597/857690 numbers as an automated test (comment-only); verify via `cardano-cli`/ledger-state fixtures if precision needed.
+
+### FEE-04: Word<->byte `coinsPerUTxOWord`/`coinsPerUTxOByte` conversion floors, and has two different rounding paths
+- **Severity**: INTEROP
+- **Applies to**: Babbage PParams upgrade path (Alonzo->Babbage), and any protocol-parameter update embedded in a Babbage-era tx that touches this param
+- **Behaviour**: `coinsPerUTxOWordToCoinsPerUTxOByte (CoinPerWord (Coin c)) = CoinPerByte . CompactCoin $ fromIntegral (c \`div\` 8)` — **floor** division by 8 (word = 8 bytes), used for genesis/era-transition upgrade. A *second*, distinct function `coinsPerUTxOWordToCoinsPerUTxOByteInTx` is used specifically when translating an in-flight `PParamsUpdate` proposal that still specifies the old `coinsPerUTxOWord` field; it goes through `toCompactPartial` instead of plain `fromIntegral (... \`div\` 8)`.
+- **Naive-implementation trap**: Assuming a single canonical conversion function/rounding rule; missing that the update-proposal path is deliberately different from the genesis-upgrade path (`PParams.hs:340-344` picks between them based on context).
+- **Evidence**: `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:390-404,340-344`
+```haskell
+-- | A word is 8 bytes, so convert from coinsPerUTxOWord to coinsPerUTxOByte, rounding down.
+coinsPerUTxOWordToCoinsPerUTxOByte :: CoinPerWord -> CoinPerByte
+coinsPerUTxOWordToCoinsPerUTxOByte (CoinPerWord (Coin c)) = CoinPerByte . CompactCoin $ fromIntegral (c `div` 8)
+coinsPerUTxOWordToCoinsPerUTxOByteInTx :: CoinPerWord -> CoinPerByte
+coinsPerUTxOWordToCoinsPerUTxOByteInTx (CoinPerWord (Coin c)) = CoinPerByte . toCompactPartial $ Coin c
+```
+- **Consequence if wrong**: Mis-derived `coinsPerUTxOByte` at the Alonzo->Babbage hard fork, or when replaying a Babbage-era PPU that still names `coinsPerUTxOWord` -> every downstream min-ada calculation shifts.
+- **Test vector**: `CoinPerWord (Coin 34482) -> coinsPerUTxOWordToCoinsPerUTxOByte -> CoinPerByte 4310` (`34482 \`div\` 8 = 4310`, remainder 2, dropped). Reverse: `coinsPerUTxOByteToCoinsPerUTxOWord (CoinPerByte 4310) = CoinPerWord (Coin 34480)` (`4310*8`) — **not round-trip stable** (34482 -> 4310 -> 34480).
+- **Existing golden data**: NONE found; construct via `PParams.hs:390-396` directly.
+
+### FEE-05: `Val.size` ada-only fast path is a hardcoded constant `2`, documented as WRONG for Mary
+- **Severity**: COSMETIC (self-admitted dead-weight risk) / INTEROP if a reimplementer trusts the doc literally out of context
+- **Applies to**: Mary onward (`MaryValue` is reused as the `Value` type through Dijkstra)
+- **Behaviour**: `size vv@(MaryValue _ (MultiAsset m)) | Map.null m = 2` — for any ada-only value, `size` unconditionally returns `2`, annotated in-source as an approximation that is only valid for Alonzo's compact representation, not Mary's. In practice this branch is unreachable from Mary's own min-ada formula because `scaledMinDeposit` short-circuits on `isAdaOnly` before ever calling `size` (see FEE-01), but it IS reached directly by Alonzo's `utxoEntrySize` (FEE-02).
+- **Naive-implementation trap**: Assuming `size` is always semantically meaningful/consistent across eras just because it has one shared implementation; missing that its ada-only branch is explicitly flagged incorrect for the era whose module it lives in.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:233-251`
+```haskell
+  size vv@(MaryValue _ (MultiAsset m))
+    -- !WARNING! This branch is INCORRECT in the Mary era and should ONLY be
+    -- used in the Alonzo ERA.
+    | Map.null m = 2
+    | otherwise =
+        fromIntegral
+          ( roundupBytesToWords (representationSize (snd $ gettriples vv))
+              + repOverhead
+          )
+```
+- **Consequence if wrong**: None in current code (unreachable in Mary), but a reimplementer who "fixes" this branch to compute a real Mary-shaped size would silently diverge from Alonzo's actual min-ada if they share one `size` function across eras as upstream does.
+- **Test vector**: `size (inject (Coin 5)) = 2` for any ada quantity, always, regardless of era.
+- **Existing golden data**: NONE dedicated; implied by FEE-02's golden (ada-only outputs never hit this path there since the golden fixtures include an asset).
+
+### FEE-06: Exact `Value` representation-size formula (bytes) and its magic constants
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Mary onward, wherever `Val.size` is used (Alonzo min-ada, etc.)
+- **Behaviour**: For a non-ada-only value with triples `[(PolicyID, AssetName, Integer)]`:
+  `representationSize = abcRegionSize + pidBlockSize + anameBlockSize` where
+  `abcRegionSize = numTriples * 12` (8 bytes qty + 2 bytes pid-index + 2 bytes name-index per asset entry),
+  `pidBlockSize = numUniquePolicyIds * 28` (28 = Blake2b-224 hash size),
+  `anameBlockSize = sum of BYTE LENGTHS of the set of UNIQUE asset names` (deduplicated **across all policies**, not per-policy!).
+  Then `size = roundupBytesToWords(representationSize) + repOverhead`, `roundupBytesToWords b = quot(b+7,8)` (ceiling division), `repOverhead = 4 + adaWords(1) + numberMulAssets(1) = 6`.
+- **Naive-implementation trap**: (a) using `floor` instead of `quot(b+7,8)` ceiling rounding; (b) counting asset-name bytes per-triple instead of deduplicating identical asset-name strings that recur under different policy IDs; (c) forgetting the flat `+6` word overhead.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:281-290,725-739`
+```haskell
+representationSize xs = abcRegionSize + pidBlockSize + anameBlockSize
+  where
+    len = length xs
+    abcRegionSize = len * 12
+    numPids = Set.size . Set.fromList $ (\(pid, _, _) -> pid) <$> xs
+    pidBlockSize = numPids * pidSize   -- pidSize = 28 (ADDRHASH size)
+    assetNames = Set.fromList $ (\(_, an, _) -> an) <$> xs
+    anameBlockSize = getSum $ foldMap' (Sum . SBS.length . assetNameBytes) assetNames
+roundupBytesToWords b = quot (b + wordLength - 1) wordLength   -- wordLength = 8
+repOverhead = 4 + adaWords + numberMulAssets   -- 4 + 1 + 1 = 6
+```
+- **Consequence if wrong**: Wrong min-ada for any multi-asset output -> chain divergence.
+- **Test vector**: Two triples, same policy, two DIFFERENT 4-byte asset names -> `abc=24, pid=28, aname=8` -> `repSize=60` -> `roundupBytesToWords(60)=quot(67,8)=8` -> `size = 8+6=14`. Boundary: representationSize exactly `56` (multiple of 8) -> `roundupBytesToWords(56)=7` exactly, no rounding; `representationSize=57` -> `quot(64,8)=8` (rounds up by 1 word) — this ceiling-vs-floor boundary is the naive-implementation trap distinguisher.
+- **Existing golden data**: `cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:96-160` (multiple `calcMinUTxO` cases with varying asset-name lengths/counts).
+
+### FEE-07: `maxValSize` is a HARDCODED CONSTANT (4000) in Allegra/Mary, only becomes a real protocol parameter from Alonzo
+- **Severity**: INTEROP
+- **Applies to**: Allegra, Mary vs. Alonzo+
+- **Behaviour**: `validateOutputTooBigUTxO` in Allegra/Mary uses `maxValSize = 4000 :: Int64` as a literal constant baked into the code — it cannot be changed by any protocol-parameter update in these eras. Starting Alonzo, `ppMaxValSizeL` becomes a genuine, updatable `PParams` field (`Word32`), read via `pp ^. ppMaxValSizeL`.
+- **Naive-implementation trap**: Modeling `maxValSize` as a protocol parameter uniformly from genesis, or looking it up in Shelley/Allegra/Mary genesis JSON (it isn't one there) — a reimplementer must hardcode 4000 for those eras specifically.
+- **Evidence**: `cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:246-264` vs `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:419-436`
+```haskell
+-- Allegra/Mary:
+    maxValSize = 4000 :: Int64
+-- Alonzo+:
+    maxValSize = pp ^. ppMaxValSizeL
+```
+- **Consequence if wrong**: Tx wrongly accepted (output too big) or wrongly rejected, in Allegra/Mary specifically, if `maxValSize` is sourced from a param instead of the constant.
+- **Test vector**: Any Allegra/Mary `Value` whose Alonzo-CDDL-version CBOR serialization exceeds exactly 4000 bytes must be rejected; 4000 bytes exactly is still valid (`>` strict, not `>=`).
+- **Existing golden data**: NONE found as a dedicated boundary test; construct directly from the predicate.
+
+### FEE-08: `maxValSize` check uses real CBOR byte length, NOT the `Val.size` word-count formula — two unrelated "size" concepts
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: All eras from Allegra onward
+- **Behaviour**: The `OutputTooBigUTxO` check computes `serSize = BSL.length (serialize protVer v)` — the literal CBOR-encoded byte length of the `Value` — and compares against `maxValSize` (bytes). This is entirely separate machinery from `Val.size` (word-count formula, FEE-06) used for min-ada. A reimplementer who computes one "value size" and reuses it for both min-ada and max-value-size checks will get both wrong.
+- **Naive-implementation trap**: Believing "size of a value" is one number; conflating the compact in-memory word-count heuristic (`Val.size`, used for pricing/min-ada) with the actual serialized-bytes ceiling (`maxValSize`, used as a DoS/blob-size guard).
+- **Evidence**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:419-440`
+```haskell
+-- We use serialized length of `Value` because this Value
+-- size is being limited inside a serialized `Tx`.
+    maxValSize = pp ^. ppMaxValSizeL
+    accum ans txOut =
+      let v = txOut ^. valueTxOutL
+          serSize = fromIntegral $ BSL.length $ serialize (pvMajor protVer) v
+       in if serSize > maxValSize then ... else ans
+```
+- **Consequence if wrong**: Chain divergence — a value could pass a reimplementer's word-count-based "size" check while actually exceeding the real CBOR byte cap (or vice versa), since the two metrics grow at different rates (e.g. long asset names inflate byte-length faster than the word-rounded formula).
+- **Test vector**: Any Value whose `Val.size` (words) is small but whose actual CBOR bytes (many small-quantity assets, e.g. one-byte CBOR-encoded quantities repeated) exceed `ppMaxValSizeL` — must be rejected on byte length even if the word formula looks fine.
+- **Existing golden data**: NONE dedicated found; test both metrics independently against `eras/alonzo/test-suite/.../Golden.hs` fixtures.
+
+### FEE-09: `isMultiAssetSmallEnough` (Word16 compact-offset limit, 65535) is a SEPARATE hard cap from `maxValSize`
+- **Severity**: VALIDITY
+- **Applies to**: Mary onward, enforced at decode/compaction time
+- **Behaviour**: Independent of the protocol-parameter-governed `maxValSize`, every `MultiAsset` must satisfy `44 * totalAssetEntries + 28 * numUniquePolicyIds <= 65535` (derives from the compact representation's Word16 offset table, worst-case 32-byte asset names, coefficient 44 = 8+2+2+32). Checked on CBOR decode (`decodeMultiAsset`) and asserted on construction (`valueFromList`), not parameterizable, independent of `ppMaxValSizeL`.
+- **Naive-implementation trap**: Relying solely on `maxValSize` (protocol param) as "the" value-size limit and missing this second, protocol-version-independent, non-configurable structural cap baked into the compact CBOR/memory representation.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:337,715-722`
+```haskell
+-- compact form inequality:
+--   8n (Word64) + 2n (Word16) + 2n (Word16) + 28p (policy ids) + sum of lengths of unique asset names <= 65535
+-- 8n + 2n + 2n + 28p + 32n <= 65535
+isMultiAssetSmallEnough (MultiAsset ma) =
+  44 * getSum (foldMap' (Sum . length) ma) + 28 * length ma <= 65535
+  where -- n = total assets, p = number of unique policy ids
+ma <$ unless (isMultiAssetSmallEnough ma) (fail "MultiAsset is too big to compact")
+```
+- **Consequence if wrong**: A tx could be wrongly accepted (missing this decode-time hard fail) or wrongly rejected (applying it where not required).
+- **Test vector**: `n` assets under `p=1` policy: boundary solve `44n <= 65507` -> `n <= 1488.79` -> `n=1488` passes (`44*1488+28=65500<=65535`), `n=1489` fails (`44*1489+28=65544>65535`). Verify precisely by evaluating the exact predicate, not by approximation.
+- **Existing golden data**: `cardano-ledger/eras/mary/impl/testlib/Test/Cardano/Ledger/Mary/Arbitrary.hs:131` (generator enforces this bound — reusable as a property-based cross-check, not a fixed golden number).
+
+### FEE-10: Zero-quantity `MultiAsset` entries: decode behaviour is PROTOCOL-VERSION-GATED (silently pruned -> hard rejected)
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: pre-Conway (protocol version < 9): silently pruned; Conway (v9-11): hard rejected; Dijkstra (v12+): additionally rejects an explicit empty outer map
+- **Behaviour**: `decodeMultiAsset` branches on protocol version:
+  - `< v9`: `decodeWithPrunning` — decodes zero entries and then calls `pruneZeroMultiAsset` (`filterMultiAsset (\_ _ -> (/= 0))`) to silently strip them post-hoc. A zero-quantity asset entry on the wire is accepted and silently dropped.
+  - `v9`-`v11` (Conway): `decodeConway` — `decodeNonZeroAmount` fails decode outright with `"MultiAsset cannot contain zeros"` if any amount is `0`; also fails with `"Empty Assets are not allowed"` if an inner (per-policy) map is empty.
+  - `v12+` (Dijkstra): `decodeDijkstra` — same zero/empty-inner-map rejection, PLUS the outer policy-map must also be non-empty (`decodeNonEmptyMap` wraps both levels).
+- **Naive-implementation trap**: Implementing one fixed decode policy for all eras — either always-prune (breaks Conway+ by silently accepting on-wire data the real node would reject) or always-reject (breaks replay of historical pre-Conway blocks that legitimately contain zero entries that must be pruned, not rejected).
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:319-348`
+```haskell
+decodeMultiAsset decodeAmount = do
+  ma <- ifDecoderVersionAtLeast (natVersion @12) decodeDijkstra $
+          ifDecoderVersionAtLeast (natVersion @9) decodeConway decodeWithPrunning
+  ma <$ unless (isMultiAssetSmallEnough ma) (fail "MultiAsset is too big to compact")
+  where
+    decodeConway = MultiAsset <$> decodeMap decCBOR (decodeNonEmptyMap decodeNonZeroAmount)
+    decodeDijkstra = MultiAsset <$> decodeNonEmptyMap (decodeNonEmptyMap decodeNonZeroAmount)
+    decodeWithPrunning =
+      pruneZeroMultiAsset . MultiAsset <$> decodeMap decCBOR (decodeMap decCBOR decodeAmount)
+    decodeNonZeroAmount = do
+      amount <- decodeAmount
+      amount <$ when (amount == 0) (fail "MultiAsset cannot contain zeros")
+```
+- **Consequence if wrong**: Chain divergence when validating/replaying blocks around the Conway hard fork boundary — same bytes must be accepted-and-pruned before v9 and rejected from v9 on.
+- **Test vector**: CBOR bytes encoding a `MultiAsset` with one policy, one asset, quantity `0`: decoded under protocol version 8 -> succeeds, `MultiAsset` ends up empty (`Map.null m == True`); decoded under protocol version 9 -> decode FAILS with `"MultiAsset cannot contain zeros"`. Ground truth: run `decodeMultiAsset` (or full `decCBOR @MaryValue`) via `decodeFullDecoder` at both `natVersion @8` and `natVersion @9`.
+- **Existing golden data**: NONE found as a dedicated round-trip golden test for this exact boundary; would need to be constructed (mentioned only in-source, not in `eras/mary/impl/test`).
+
+### FEE-11: `MultiAsset` equality treats a stored zero as equal to "absent" — but `Val.size` counts it as a real entry
+- **Severity**: VALIDITY
+- **Applies to**: All eras (structural property of `MultiAsset`/`MaryValue`)
+- **Behaviour**: `instance Eq MultiAsset where MultiAsset x == MultiAsset y = CM.pointwise (CM.pointwise (==)) x y` — `pointwise` (from `Data.CanonicalMaps`) treats any key missing on one side as implicitly holding `zeroC`, so a map with an explicit `{pid -> {name -> 0}}` entry compares `==` to a map lacking that key entirely, **as long as one whole side of the comparison has already been fully consumed down to an empty map (`Tip`)** — see FEE-44 for a deeper, asymmetric-recursion subtlety in this same function that breaks even that guarantee once BOTH sides are non-empty. But `Val.size` (FEE-06) computes `representationSize` from the literal list of triples returned by `gettriples`, which **includes** the zero-quantity entry, adding a full 12-byte slot (+ policy/name-dedup contribution) to the size — inflating min-ada even though the value is `==` to a strictly smaller one. Genuine "Eq-equal-but-different-size" pairs require direct in-memory construction (e.g. `valueFromList` with an explicit `0` quantity), not decode, since decode always prunes pre-Conway (FEE-10).
+- **Naive-implementation trap**: Assuming `Eq`-equal `Value`s must have identical `size`/min-ada — they don't, if either side carries a non-canonical explicit zero.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:162-163`; `cardano-ledger/libs/cardano-data/src/Data/CanonicalMaps.hs:98-111`
+```haskell
+instance Eq MultiAsset where
+  MultiAsset x == MultiAsset y = CM.pointwise (CM.pointwise (==)) x y
+-- CanonicalMaps.hs:
+pointwise p Tip m@Bin {} = all (zeroC `p`) m
+pointwise p m (Bin _ k v2 ls rs) = case Map.splitLookup k m of
+  (lm, Just v1, rm) -> p v1 v2 && pointwise p ls lm && pointwise p rs rm
+  _ -> False
+```
+- **Consequence if wrong**: A reimplementer using `Eq`/hash-based dedup on `Value` for e.g. UTxO-set diffing while separately computing min-ada from raw map contents could accept/reject outputs inconsistently with the real ledger, which always recomputes `size` from the actual stored map (zero entries and all).
+- **Test vector**: `v1 = inject (Coin 5)`, `v2 = MaryValue (Coin 5) (MultiAsset (Map.singleton pid (Map.singleton name 0)))` -> `v1 == v2 == True` (this hits the `Tip`-vs-`Bin` base case, so the "missing ~ zero" rule applies correctly here), but `size v1 = 2` (FEE-05 fast path) while `size v2 = roundupBytesToWords(12+28+len(name)) + 6 > 2`.
+- **Existing golden data**: NONE found; construct directly.
+
+### FEE-12: A negative asset quantity CANNOT be decoded into a `TxOut`'s `Value` at all — the decoder itself is unsigned (`Word64`-based); only the `Mint` field's decoder is signed (`Int64`-bounded)
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: All eras from Mary onward
+- **Behaviour**: A `TxOut`'s `Value` (`MaryValue`) has its own dedicated `DecCBOR` instance, `decCBOR = decodeMaryValue`, which for the multi-asset case calls `decodeValuePair (toInteger <$> decodeWord64)` — i.e. every asset quantity inside an output's `Value` is decoded via `decodeWord64`, an UNSIGNED decoder that only accepts CBOR major-type-0 (non-negative) integers; a CBOR-encoded negative integer (major type 1) in this position fails to decode outright, before any semantic validation rule ever runs. This is a *different* decoder from the generic `instance DecCBOR MultiAsset where decCBOR = decodeMultiAsset decodeIntegerBounded64` used for the `Mint` field (`mintTxBodyL :: Lens' (TxBody l era) MultiAsset`, decoded via the bare `MultiAsset` instance): `decodeIntegerBounded64` explicitly accepts CBOR major-type 0 OR 1 (unsigned or negative) integers within `[minBound::Int64, maxBound::Int64]`, deliberately avoiding `cborg`'s own `decodeInt64` because of a documented overflow bug in that library function. So the SAME `MultiAsset`/quantity machinery is wired to two structurally different amount-decoders depending on whether it's reached through `TxOut`'s `Value` (unsigned `Word64`) or through the bare `MultiAsset` `Mint` field (signed, `Int64`-bounded) — both then separately subject to the zero-rejection gating of FEE-10.
+- **Naive-implementation trap**: Sharing one decoder/bound-check for both mint and output-value amounts (plausible, since both are nominally "MultiAsset quantities" of the same Haskell type) will either (a) wrongly allow negative amounts to decode in transaction outputs — breaking the entire multi-asset accounting model, since nothing downstream expects to need to reject an already-impossible-to-decode value — or (b) wrongly reject legitimate negative mint amounts (burns) if the output's stricter unsigned rule is mistakenly applied to mint.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:181-182,295-312,360-386`
+```haskell
+instance DecCBOR MultiAsset where
+  decCBOR = decodeMultiAsset decodeIntegerBounded64
+...
+decodeMaryValue = do
+  tt <- peekTokenType
+  case tt of
+    TypeUInt -> inject . Coin . toInteger <$> decodeWord64
+    TypeListLen -> decodeValuePair (toInteger <$> decodeWord64)
+    ...
+decodeValuePair decodeMultiAssetAmount = ... decodeMultiAsset decodeMultiAssetAmount ...
+-- Note: we do not use `decodeInt64` from the cborg library here because the
+-- implementation contains "-- TODO FIXME: overflow"
+decodeIntegerBounded64 :: Decoder s Integer
+decodeIntegerBounded64 = do
+  ...
+  x <- decodeInteger
+  if minval <= x && x <= maxval then pure x else fail "overflow when decoding mint field. ..."
+  where
+    maxval = fromIntegral (maxBound :: Int64)
+    minval = fromIntegral (minBound :: Int64)
+```
+- **Consequence if wrong**: Either invalid transactions wrongly accepted (a negative token quantity sitting in a UTxO, breaking multi-asset accounting) or valid burn transactions wrongly rejected, depending on which direction the reimplementation gets wrong.
+- **Test vector**: A `Mint` field entry with quantity `-1` (burn one token) must decode successfully (within `Int64` range, non-zero). The identical `-1` appearing in a `TxOut`'s `Value` map must FAIL TO DECODE (major-type-1 negative integer is not accepted by the `decodeWord64`-based output-value decoder at all — this is a hard parse failure, not a downstream `pointwise (>=)` semantic rejection). A mint quantity of `9223372036854775808` (`2^63`, one past `maxBound::Int64`) must fail decode with the explicit overflow message. Ground truth: exercise `decodeIntegerBounded64` and `decodeMaryValue`/`decodeValuePair` directly against this exact checkout.
+- **Existing golden data**: NONE found targeting this specific mint-vs-output amount-bound asymmetry.
+
+### FEE-13: `canonicalMapUnion` (MultiAsset's `<>`) self-prunes results that sum to exactly zero
+- **Severity**: VALIDITY
+- **Applies to**: All eras — governs every `Value`/`MultiAsset` addition (`<+>`/`<>`), including mint-application to balances
+- **Behaviour**: `MultiAsset`'s `Semigroup` instance is `canonicalMapUnion (canonicalMapUnion (+))`. `canonicalMapUnion` checks, at every merged key, whether the combined value equals `zeroC`; if so, the key is dropped (`link2 l1l2 r1r2`, no re-insertion) rather than retained. So arithmetic on `MultiAsset`/`MaryValue` (e.g. minting then burning the same asset within balance-tracking) never produces a lingering explicit-zero entry — only a value directly constructed with a zero (e.g. via `valueFromList` without going through `<>`) can produce the non-canonical state exploited in FEE-11/FEE-44.
+- **Naive-implementation trap**: Implementing `Value` addition as a naive `Map.unionWith (+)` (which retains zero results) rather than filtering the result — such an implementation would produce non-canonical zero-bearing maps far more often than the real ledger, systematically diverging on `size`/min-ada for balances that pass through mint+burn or transfer+return-change cycles.
+- **Evidence**: `cardano-ledger/libs/cardano-data/src/Data/CanonicalMaps.hs:41-66`; `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:170-172`
+```haskell
+canonicalMapUnion f (Bin _ k1 x1 l1 r1) t2 = case Map.splitLookup k1 t2 of
+  (l2, mb, r2) -> case mb of
+    Nothing -> if x1 == zeroC then link2 l1l2 r1r2 else link k1 x1 l1l2 r1r2
+    Just x2 -> if new == zeroC then link2 l1l2 r1r2 else link k1 new l1l2 r1r2
+      where new = f x1 x2
+-- Value.hs:
+instance Semigroup MultiAsset where
+  MultiAsset m1 <> MultiAsset m2 = MultiAsset (canonicalMapUnion (canonicalMapUnion (+)) m1 m2)
+```
+- **Consequence if wrong**: Overstated `Val.size`/min-ada or spurious `MultiAsset` map entries after any balance addition/subtraction sequence that nets to zero for some asset — divergent UTxO state.
+- **Test vector**: `v1 = MaryValue 0 {pidA/nameX -> 5}`, `v2 = MaryValue 0 {pidA/nameX -> -5}` -> `v1 <> v2` must yield `MultiAsset` with `pidA` entirely absent (not `{pidA/nameX -> 0}` or `{pidA -> {}}`), i.e. `isAdaOnly (v1<>v2) == True` and `size (v1<>v2) == 2` (FEE-05 fast path).
+- **Existing golden data**: NONE found as a dedicated golden test; directly testable via `eras/mary/impl/test/Test/Cardano/Ledger/Mary/ValueSpec.hs` (property tests exist there for `Val`/`Group` laws generally — zero-preservation coverage not individually confirmed).
+
+### FEE-14: Deposit refunds always use the amount stored at registration time, never the current PParam — true since Shelley, not a Conway novelty
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: All eras Shelley through Dijkstra (stake key deposits)
+- **Behaviour**: `shelleyTotalRefundsTxCerts` takes a `lookupDeposit :: Credential Staking -> Maybe Coin` function, not the current `PParams`. On deregistration it uses `lookupDeposit cred` (the *stored* deposit) unless the same credential was registered earlier in the same transaction, in which case it uses the current `pp ^. ppKeyDepositL` (correct, since nothing is stored yet). The lookup function is `lookupDepositDState`, which reads `accountState ^. depositAccountStateL` from the per-credential `dsAccounts` map — i.e. the deposit amount is stored per-credential at registration and never recomputed from current params.
+- **Naive-implementation trap**: A reimplementer who only tracks "is this credential registered" (boolean) and computes refunds as `currentPParams.keyDeposit` will be wrong the instant `keyDeposit` changes via a parameter update between a key's registration and its deregistration.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:633-660`
+```haskell
+shelleyTotalRefundsTxCerts pp lookupDeposit = snd . F.foldl' accum (mempty, Coin 0)
+  where
+    keyDeposit = pp ^. ppKeyDepositL
+    accum (!regCreds, !totalRefunds) cert =
+      ...
+            Just cred
+              | Set.member cred regCreds -> (Set.delete cred regCreds, totalRefunds <+> keyDeposit)
+              | Just deposit <- lookupDeposit cred -> (regCreds, totalRefunds <+> deposit)
+```
+  and `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/CertState.hs:220-223`
+```haskell
+lookupDepositDState DState {dsAccounts} cred = do
+  accountState <- Map.lookup cred (dsAccounts ^. accountsMapL)
+  Just $! fromCompact (accountState ^. depositAccountStateL)
+```
+- **Consequence if wrong**: Fee/balance mismatch on any tx that deregisters a key whose deposit param has since changed -> tx wrongly accepted/rejected, chain divergence.
+- **Test vector**: Register stake key when `keyDeposit=2_000_000`. Protocol param update changes `keyDeposit=3_000_000`. Deregister the same key in a later tx. Correct refund = 2_000_000 (stored value), not 3_000_000 (current param). Ground truth: `cardano-ledger-api/test/Test/Cardano/Ledger/Api/Tx/Body.hs:149,164` (`lookupDepositDState`-based balance tests) or run an Imp spec that bumps `ppKeyDepositL` between register/deregister.
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:135` ("Deregistering returns the deposit")
+
+### FEE-15: Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration
+- **Severity**: VALIDITY
+- **Applies to**: All eras with `POOL`/`DELEG` rule (Shelley onward)
+- **Behaviour**: On `RegPool` for a pool already in `psStakePools`, the code takes the "re-register" branch, which only updates `psFutureStakePoolParamsL` and clears `psRetiringL` — the stored `spsDeposit` in `StakePoolState` is left untouched. `mkStakePoolState (pp ^. ppPoolDepositCompactL) ...` (storing the current deposit param) only happens on first registration (`Nothing` branch). Additionally, `shelleyTotalDepositsTxCerts` explicitly excludes pools that are `isRegPoolRegistered` from the deposit sum, so a re-registration certificate costs zero deposit even if `poolDeposit` param has since increased.
+- **Naive-implementation trap**: Charging a deposit on every `RegPool` cert regardless of prior registration status, or updating the stored deposit to the current param on re-registration.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:262-303`
+```haskell
+      case Map.lookup sppId psStakePools of
+        Nothing -> do
+          ...
+          pure $ ps & psStakePoolsL %~ Map.insert sppId (mkStakePoolState (pp ^. ppPoolDepositCompactL) mempty stakePoolParams)
+        Just stakePoolState -> do
+          ...
+          -- The deposit does not change.
+          pure $ ps & psFutureStakePoolParamsL %~ Map.insert sppId stakePoolParams
+                     & psRetiringL %~ Map.delete sppId
+```
+  and `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:610-627` (`shelleyTotalDepositsTxCerts`, `isRegPoolRegistered` filter).
+- **Consequence if wrong**: Wrong total-deposits computation -> wrong tx balance requirement -> tx wrongly accepted/rejected.
+- **Test vector**: Pool registered with `poolDeposit=500_000_000`. Param later updated to `poolDeposit=600_000_000`. Submit a `RegPool` cert re-registering the same `sppId` (e.g. updating pledge/cost) with zero extra deposit in the tx's balance. Correct: tx balances with zero additional deposit charged; stored deposit for eventual refund remains 500_000_000. A naive implementation charging 600_000_000 again would make a genuinely balanced real-chain tx look imbalanced, or vice versa.
+- **Existing golden data**: NONE found (no dedicated golden re-registration-deposit test located; property tests only, e.g. `cardano-ledger/libs/cardano-ledger-test/src/Test/Cardano/Ledger/Constrained/Conway/TxBodySpec.hs:92-100`)
+
+### FEE-16: Pool deposit refund at retirement uses the stored per-pool deposit; if reward account is unregistered, refund goes to treasury instead of being lost
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: All eras with `POOLREAP` (Shelley onward)
+- **Behaviour**: At epoch boundary, for each pool retiring this epoch, `spsDeposit sps` (the value stored in `StakePoolState` at registration — see FEE-15) is looked up. Pools are split via `Map.partitionWithKey (\stakeCred _ -> isAccountRegistered stakeCred accounts)` into `refunds` (credited to the reward account balance) and `unclaimedDeposits`. The `unclaimed` sum is added to `casTreasury`, not returned to the pool operator by any other means and not burned.
+- **Naive-implementation trap**: Assuming pool deposit refund always succeeds (goes to the pool's reward account) — a pool operator can deregister their stake key before pool retirement completes, causing the deposit to permanently go to the treasury instead of their wallet.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/PoolReap.hs:179-215`
+```haskell
+    accountRefunds =
+      Map.fromListWith (<>)
+        [(unAccountId $ spsAccountId sps, spsDeposit sps) | sps <- Map.elems retiringPools]
+    (refunds, unclaimedDeposits) =
+      Map.partitionWithKey (\stakeCred _ -> isAccountRegistered stakeCred accounts) accountRefunds
+    refunded = fold refunds
+    unclaimed = fold unclaimedDeposits
+  ...
+  pure $ PoolreapState
+    us {utxosDeposited = utxosDeposited us <-> fromCompact (unclaimed <> refunded)}
+    a {casTreasury = casTreasury a <+> fromCompact unclaimed}
+```
+  Stored deposit source: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:209-210` (`spsDepositL`).
+- **Consequence if wrong**: Wrong treasury balance and wrong reward-account balance at epoch boundary -> chain divergence in `NewEpoch`/`POOLREAP`.
+- **Test vector**: Pool `p1` registered with deposit 500_000_000, reward account `c1`. Before `p1`'s retirement epoch, deregister `c1` (its own stake key). At `p1`'s retirement epoch: correct behaviour = `casTreasury += 500_000_000`, `c1`'s reward balance unaffected (it doesn't exist). Ground truth: run through `cardano-ledger-test`/`imp-spec` `POOLREAP` tests or reference `db-sync`.
+- **Existing golden data**: `cardano-ledger/eras/shelley/impl/test` POOLREAP spec files (not individually confirmed by line, search `rg -l "unclaimed" eras/shelley/impl/test`)
+
+### FEE-17: Conway DRep deposit is validated with EXACT equality, not "at least"
+- **Severity**: VALIDITY
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: `ConwayRegDRep` requires `deposit == ppDRepDeposit` (current param at time of registration) exactly — over- or under-paying both fail with `ConwayDRepIncorrectDeposit`. This differs from the general UTxO balance rule's usual "at least" semantics elsewhere in the ledger, and from the stake-key deposit which is optional to even specify in Conway (see FEE-20).
+- **Naive-implementation trap**: Treating DRep deposit like fee/collateral checks (`>=`) rather than strict equality; or treating it as optional like the stake key deposit field.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:210-218`
+```haskell
+    ConwayRegDRep cred deposit mAnchor -> do
+      Map.notMember cred (certState ^. certVStateL . vsDRepsL)
+        ?! (injectFailure . ConwayDRepAlreadyRegistered) cred
+      deposit
+        == ppDRepDeposit
+          ?! (injectFailure . ConwayDRepIncorrectDeposit)
+            Mismatch { mismatchSupplied = deposit, mismatchExpected = ppDRepDeposit }
+```
+- **Consequence if wrong**: Tx wrongly accepted (if naive checks `>=`) or wrongly rejected (if naive uses old/rounded param). Also, `drepDeposit = ppDRepDepositCompact` (the *compact* current param) is what's stored — the refund reference value.
+- **Test vector**: `ppDRepDeposit = 500_000_000`. Submit `RegDRep` cert with `deposit = 500_000_001`. Correct: rejected with `ConwayDRepIncorrectDeposit`. Ground truth: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCert*.hs`.
+- **Existing golden data**: conway Imp GovCert test suite (file present, not line-verified)
+
+### FEE-18: DRep deposit is never auto-refunded on expiry/inactivity — requires an explicit `UnRegDRep` cert whose refund value must exactly match the stored deposit
+- **Severity**: VALIDITY
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: DRep "expiry" (`drepExpiry`, tracked via `vsNumDormantEpochsL`/`computeDRepExpiryVersioned`) only affects whether the DRep is counted in ratification — an expired/inactive DRep's registration and deposit remain in `vsDReps` indefinitely. The deposit is returned only by submitting `ConwayUnRegDRep cred refund`, and `refund` is checked to equal exactly `drepState ^. drepDepositL` (the stored value), else `ConwayDRepIncorrectRefund`.
+- **Naive-implementation trap**: Modelling DRep expiry like a governance-action's automatic epoch-boundary "removed->refunded" lifecycle (FEE-19) — assuming an inactive DRep's deposit is swept back automatically. It is not; it requires an explicit signed transaction from anyone (nothing in this code checks *who* submits `UnRegDRep`, only that the refund amount matches).
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:234-243`
+```haskell
+    ConwayUnRegDRep cred refund -> do
+      let mDRepState = Map.lookup cred (certState ^. certVStateL . vsDRepsL)
+          drepRefundMismatch = do
+            drepState <- mDRepState
+            let paidDeposit = drepState ^. drepDepositL
+            guard (refund /= paidDeposit)
+            pure paidDeposit
+      isJust mDRepState ?! (injectFailure . ConwayDRepNotRegistered) cred
+      failOnJust drepRefundMismatch $ injectFailure . ConwayDRepIncorrectRefund . Mismatch refund
+```
+- **Consequence if wrong**: A reimplementation that "cleans up" expired DReps and refunds them automatically will diverge on VState contents and on treasury/account balances the moment any DRep goes inactive.
+- **Test vector**: Register DRep with 500_000_000 deposit; let `drepActivity` epochs pass with no votes so it expires. Correct: `vsDReps` entry and its stored deposit remain until an explicit `UnRegDRep` with `refund = 500_000_000`. Ground truth: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCert*.hs` / `RatifySpec.hs` DRep-expiry tests.
+- **Existing golden data**: NONE located precisely; conway Imp Gov specs likely cover expiry separately from deposit refund.
+
+### FEE-19: Governance-action deposit refund at epoch boundary is conditional on the return account still being registered; unclaimed amounts go to treasury
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: `returnProposalDeposits`, run in the `EPOCH` rule over `removedProposals` (enacted or expired governance actions), refunds `gasDeposit gas` to the account keyed by `gasReturnAddr gas`'s credential only if `updateLookupAccountState` finds that credential currently registered in `Accounts`; otherwise the `GovActionId -> Coin` pair is collected into an `unclaimed` map that later flows into the treasury.
+- **Naive-implementation trap**: Assuming the deposit-return address in a `ProposalProcedure` is always paid — a proposer can deregister their stake credential between proposing and the action's enactment/expiry, causing the deposit to be silently redirected to the treasury rather than failing or reverting.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:182-196`
+```haskell
+returnProposalDeposits removedProposals oldAccounts =
+  foldr' processProposal (oldAccounts, mempty) removedProposals
+  where
+    processProposal gas (!accounts, !unclaimed)
+      | (Just _accountState, newAccounts) <- updateLookupAccountState addRefund cred accounts =
+          (newAccounts, unclaimed)
+      | otherwise = (accounts, Map.insert (gasId gas) (gasDeposit gas) unclaimed)
+      where
+        addRefund = balanceAccountStateL <>~ compactCoinOrError (gasDeposit gas)
+        cred = gasReturnAddr gas ^. accountAddressCredentialL
+```
+  Deposit/return-address storage: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:259-269` (`gasDepositL`, `gasReturnAddrL`, both read off the original `ProposalProcedure`, i.e. fixed at proposal-submission time — same "stored, not current-param" pattern as FEE-14).
+- **Consequence if wrong**: Wrong account balances and wrong treasury value at every epoch boundary that enacts or expires a governance action whose proposer deregistered — chain divergence.
+- **Test vector**: Submit a `TreasuryWithdrawals` action with `govActionDeposit = 100_000_000_000` and return address credential `c1`. Deregister `c1`'s stake key before the action expires (do not re-register). At expiry epoch: correct = treasury increases by 100_000_000_000 (on top of whatever else moves to treasury that epoch), `c1` balance unaffected. Ground truth: conway `EpochSpec`/`Imp` tests around proposal expiry.
+- **Existing golden data**: NONE located by exact line; likely covered by `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/*` Gov/Epoch specs.
+
+### FEE-20: Conway stake-key registration/deregistration deposit fields are OPTIONAL (`StrictMaybe Coin`) for Shelley-cert backward compatibility — only checked when present
+- **Severity**: VALIDITY
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: `ConwayRegCert :: Credential Staking -> StrictMaybe Coin -> ConwayDelegCert` and `ConwayUnRegCert` similarly. If `SNothing`, no deposit/refund check runs at all — `forM_ sMayDeposit checkDepositAgainstPParams` simply does nothing on `SNothing`; the account is still registered with deposit = current `ppKeyDepositCompact` regardless (`registerConwayAccount stakeCred ppKeyDepositCompact Nothing`). Only `ConwayRegDelegCert` (register+delegate in one cert) makes the deposit mandatory (a plain `Coin`, not `StrictMaybe`).
+- **Naive-implementation trap**: Assuming every Conway registration certificate carries an explicit, always-checked deposit value equal to what's charged. In fact the CBOR-encoded amount is optional (old-style Shelley cert encoding is preserved via `SNothing`), and when omitted the ledger silently uses the current param with no on-cert value to cross-check.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:477-491`
+```haskell
+data ConwayDelegCert
+  = ConwayRegCert !(Credential Staking) !(StrictMaybe Coin)
+  | ConwayUnRegCert !(Credential Staking) !(StrictMaybe Coin)
+  | ConwayDelegCert !(Credential Staking) !Delegatee
+  | ConwayRegDelegCert !(Credential Staking) !Delegatee !Coin
+```
+  and `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:236-242`
+```haskell
+    ConwayRegCert stakeCred sMayDeposit -> do
+      forM_ sMayDeposit checkDepositAgainstPParams
+      Shelley.checkAccountAlreadyRegistered accounts stakeCred
+      pure $ certState & certDStateL . accountsL
+               %~ registerConwayAccount stakeCred ppKeyDepositCompact Nothing
+```
+- **Consequence if wrong**: A reimplementer requiring the deposit field to always be present/checked will reject valid Shelley-style certs re-encoded/still-produced in Conway; one that ignores this and always charges a fixed amount could miscompute total deposits if it doesn't separately track that `ConwayRegDelegCert`'s deposit is mandatory and must equal the param too (`checkDepositAgainstPParams deposit` at `Deleg.hs:297`).
+- **Test vector**: Submit `ConwayRegCert cred SNothing` in Conway. Correct: registration succeeds, deposit charged = current `ppKeyDepositL`, no on-cert amount to validate. Submit `ConwayRegCert cred (SJust wrongAmount)`: correct = reject with `DepositIncorrectDELEG`/`IncorrectDepositDELEG` (see FEE-21).
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:89` (uses `RegDepositTxCert` with `wrongDeposit`, implying the deposit-present path)
+
+### FEE-21: Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type)
+- **Severity**: INTEROP
+- **Applies to**: Conway, protocol version boundary at major version 11 (`pvMajor pv > natVersion @10`)
+- **Behaviour**: The underlying check (`deposit == ppKeyDeposit`, `refund == expectedRefund`) is unchanged across the boundary, but the predicate failure reported differs: PV <= 10 emits `IncorrectDepositDELEG deposit` (just the bad value, no mismatch structure); PV >= 11 emits `DepositIncorrectDELEG (Mismatch {mismatchSupplied, mismatchExpected})` / `RefundIncorrectDELEG (Mismatch ...)` with richer info. Gated by `hardforkConwayDELEGIncorrectDepositsAndRefunds`.
+- **Naive-implementation trap**: A reimplementer building only one error-reporting path (e.g. always the richer `Mismatch` form) will emit CBOR-serialised rejection reasons (in local mempool diagnostics / `ApplyTxError`) that don't match cardano-node's for a still-supported protocol version — mostly a client-tooling/diagnostics mismatch, not a chain-validity mismatch, since both forms reject the tx (this is why severity is INTEROP not CONSENSUS-CRITICAL — accept/reject outcome is identical, only the failure's shape differs).
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:265-267`
+```haskell
+-- | Starting with protocol version 11, we report incorrect deposit and refunds better
+hardforkConwayDELEGIncorrectDepositsAndRefunds :: ProtVer -> Bool
+hardforkConwayDELEGIncorrectDepositsAndRefunds pv = pvMajor pv > natVersion @10
+```
+  and usage at `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:205-217,245-262`.
+- **Consequence if wrong**: Only affects code/tooling that pattern-matches on specific predicate-failure constructors (e.g. a reimplemented mempool diagnostic API); does not cause a valid/invalid disagreement.
+- **Test vector**: At PV10, submit `RegDepositTxCert` with wrong deposit -> expect `IncorrectDepositDELEG wrongDeposit`. At PV11, identical tx -> expect `DepositIncorrectDELEG (Mismatch wrongDeposit expectedDeposit)`.
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:89-131` (exact PV-conditional expected-failure tests)
+
+### FEE-22: Alonzo collateral sufficiency check is done by cross-multiplication (no division); the reported required-collateral figure uses ceiling division
+- **Severity**: VALIDITY
+- **Applies to**: Alonzo onward (collateral-percentage check)
+- **Behaviour**: The actual pass/fail test is `Val.scale 100 bal >= Val.scale collPerc txfee` — i.e. `bal*100 >= fee*collateralPercentage`, done in Integer, no division at all. Only the informational value embedded in the `InsufficientCollateral` failure computes `rationalToCoinViaCeiling ((collPerc * fee) % 100)` — i.e. `ceiling(fee*collateralPercentage / 100)` — as "the minimum you needed." These two are mathematically equivalent (`bal >= ceil(a/b) <=> bal*b >= a` for integer `b>0`), so the accept/reject boundary itself is correct either way if a reimplementer uses ceiling division consistently — but floor division or a Double-based computation of the reported minimum will produce the wrong number in the rejection message and, if that miscomputed value is then used as the actual comparison target (a natural refactor: "compute required, then compare"), can flip the accept/reject boundary at the exact tie value.
+- **Naive-implementation trap**: Implementing "required collateral" via `floor` or `Double` division, and/or performing the boolean check as `bal >= requiredCollateral` computed with floor rounding instead of the ledger's exact cross-multiplication or ceiling — off-by-one at exact tie fractions.
+- **Evidence**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:347-363`
+```haskell
+-- > balance ∗ 100 ≥ txfee txb ∗ (collateralPercent pp)
+validateInsufficientCollateral pp txBody bal =
+  failureUnless (Val.scale (100 :: Int) bal >= Val.scale collPerc (toDeltaCoin txfee)) $
+    InsufficientCollateral bal $
+      rationalToCoinViaCeiling $
+        (fromIntegral collPerc * unCoin txfee) %. knownNonZero @100
+  where
+    txfee = txBody ^. feeTxBodyL
+    collPerc = pp ^. ppCollateralPercentageL
+```
+- **Consequence if wrong**: Tx wrongly accepted or rejected at the exact boundary where `fee x collateralPercentage` is not a multiple of 100.
+- **Test vector**: `collateralPercentage = 150`, `fee = 333` lovelace. `150 x 333 = 49950`; `49950 / 100 = 499.5` -> correct minimum collateral = 500 (ceiling). `bal = 499`: correct = REJECTED (`499x100=49900 < 49950`). A floor-based reimplementation computing `required = floor(499.5) = 499` and checking `bal >= 499` would WRONGLY ACCEPT this tx. Ground truth: run this exact `(fee, collateralPercentage, bal)` triple through `cardano-ledger`'s `ALONZO`/`BABBAGE` `UTXO` STS.
+- **Existing golden data**: NONE located as a dedicated fee/collateral golden file; covered indirectly by Imp/property tests in `eras/alonzo/impl/test` and `eras/babbage/impl/testlib`.
+
+### FEE-23: Babbage+ collateral sufficiency/equality checks use NET collateral (inputs minus collateral-return output), not gross collateral input sum
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Babbage, Conway, Dijkstra
+- **Behaviour**: `collAdaBalance` computes `sumAllCoin(collateralInputs) - coin(collateralReturnTxOut)` when a `collateralReturn` output is present (else just the input sum). This net value `bal` is what's used for (a) the `>= ceiling(fee*collPerc/100)` sufficiency check, and (b) the equality check against the optional `totalCollateral` field (`bal == totalCollateral`). Both checks operate on money that will actually leave the collateral inputs, i.e. what's left after subtracting whatever the collateral return sends back to the spender.
+- **Naive-implementation trap**: Computing collateral sufficiency/equality against the raw sum of collateral-input coin values, ignoring `collateralReturn`. This is the single most natural mistake once someone adds collateral-return-output support, since Alonzo's model (which has no return output) is `bal = sumAllCoin(collateralInputs)` directly.
+- **Evidence**: `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Collateral.hs:30-41`
+```haskell
+collAdaBalance txBody utxoCollateral = toDeltaCoin $
+  case txBody ^. collateralReturnTxBodyL of
+    SNothing -> colbal
+    SJust txOut -> colbal <-> (txOut ^. coinTxOutL @era)
+  where
+    colbal = sumAllCoin utxoCollateral
+```
+  used at `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:231-256` for both `validateInsufficientCollateral` and `validateCollateralEqBalance`.
+- **Consequence if wrong**: Chain divergence — a reimplementation using gross collateral would require more collateral input value than necessary and reject transactions cardano-node accepts, or accept transactions with insufficient net collateral.
+- **Test vector**: `collateralPercentage=150`, `fee=1_000_000`. Required net collateral = `ceiling(150*1_000_000/100) = 1_500_000`. Provide one collateral input worth `10_000_000` ADA-only, with a `collateralReturn` output of `8_500_000` back to the spender. Net = `10_000_000 - 8_500_000 = 1_500_000` = exactly required -> ACCEPTED. A gross-sum implementation would see `10_000_000 >= 1_500_000` (trivially true) but if `totalCollateral` field is also set to `1_500_000`, a gross implementation checking `sum(inputs) == totalCollateral` (`10_000_000 == 1_500_000`) would WRONGLY REJECT a valid tx.
+- **Existing golden data**: NONE by exact path found; covered by `eras/babbage/impl/testlib` Utxo specs (not individually confirmed).
+
+### FEE-24: All collateral validation (script-locked address, non-ADA, sufficiency, totalCollateral/return checks) is skipped entirely when the transaction has zero redeemers
+- **Severity**: VALIDITY
+- **Applies to**: Alonzo onward
+- **Behaviour**: In `feesOK`, `validateTotalCollateral pp txBody utxoCollateral` (which bundles the script-locked-address check, non-ADA check, sufficiency check, `totalCollateral`-equality check, and non-empty-collateral-inputs check) is only invoked `unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL)`. A transaction that sets `collateralInputsTxBodyL`, `collateralReturnTxBodyL`, and/or `totalCollateralTxBodyL` but carries no redeemers (e.g. it only spends native-script or vkey-locked UTxOs) skips every one of these checks — even a nonsensical `totalCollateral` field that doesn't match the actual collateral input sum is not validated.
+- **Naive-implementation trap**: Applying collateral field validation unconditionally whenever the fields are present in the tx body, rather than gating on the presence of redeemers.
+- **Evidence**: `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:203-212`
+```haskell
+   in sequenceA_
+        [ failureUnless (minFee <= theFee) ( ... )
+        , -- Part 2: (txrdmrs tx != {} => validateCollateral)
+          unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
+            validateTotalCollateral pp txBody utxoCollateral
+        ]
+```
+- **Consequence if wrong**: A tx that cardano-node accepts (garbage/inconsistent collateral fields on a redeemer-less tx) would be wrongly rejected by a reimplementation that always validates those fields.
+- **Test vector**: Build a tx with only vkey inputs (no Plutus spends, no redeemers), set `totalCollateral = 999_999_999` and `collateralInputs = {}` (empty!) — normally `NoCollateralInputs` would fire, but since there are no redeemers, `validateTotalCollateral` never even runs, so this passes. Ground truth: construct exactly this in `cardano-ledger-test`/Imp and check it validates.
+- **Existing golden data**: NONE located precisely.
+
+### FEE-25: On Phase-2 script failure, the fee actually collected equals net collateral (`collAdaBalance`), added to the fee pot; the return output becomes a real UTxO entry
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Babbage, Conway, Dijkstra
+- **Behaviour**: When a transaction fails Plutus (phase-2) validation, `UTXOS` deletes the collateral inputs from the UTxO set, inserts the `collateralReturn` output (via `collOuts`) as a new UTxO entry at a synthetic `TxIn` (`mkCollateralTxIn`), and adds `collAdaBalance txBody utxoDel` (the net collateral, i.e. gross collateral inputs minus the return output's coin — same quantity as FEE-23) to `utxosFees`. This is explicitly commented `-- NEW to Babbage`.
+- **Naive-implementation trap**: Crediting the gross collateral-input sum to fees and discarding the return output, or crediting `totalCollateral` field value instead of independently recomputing net collateral from inputs/return.
+- **Evidence**: `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:490-501`
+```haskell
+          let !(utxoKeep, utxoDel) = extractKeys (unUTxO utxo) (txBody ^. collateralInputsTxBodyL)
+              UTxO collouts = collOuts txBody
+              DeltaCoin collateralFees = collAdaBalance txBody utxoDel -- NEW to Babbage
+           in pure $! utxoState
+                { utxosUtxo = UTxO (Map.union utxoKeep collouts) -- NEW to Babbage
+                , utxosFees = utxosFees utxoState <> Coin collateralFees -- NEW to Babbage
+                , ...
+                }
+```
+- **Consequence if wrong**: Wrong post-failure UTxO set (missing the collateral-return UTxO entry, or wrong fee pot total) -> chain divergence on every phase-2-failing transaction with a collateral return.
+- **Test vector**: Collateral inputs sum to 10 ADA, collateralReturn output = 8.5 ADA back to spender. On phase-2 failure: correct post-state = new UTxO entry worth 8.5 ADA at the synthetic collateral TxIn, `utxosFees += 1.5 ADA` (not 10 ADA), collateral inputs removed from UTxO. Ground truth: `cardano-ledger-test`/Imp phase-2-failure specs, or `cardano-cli` submit a deliberately-failing Plutus tx on a testnet/emulator and inspect resulting UTxO+fee pot.
+- **Existing golden data**: NONE located by exact path; likely covered by `eras/babbage/impl/testlib` UTXOS collateral-forfeiture property tests.
+
+### FEE-26: `Coin` is unbounded signed `Integer`, but the on-chain `CompactForm Coin` is `Word64`
+- **Severity**: INTEROP
+- **Applies to**: all eras
+- **Behaviour**: `newtype Coin = Coin {unCoin :: Integer}` — arbitrary precision, can go negative via `Val`'s `(<->)` (`x <+> ((-1) <x> y)`) and the `Group`/`Abelian` instance derived via `Sum Integer`. The serialized/in-memory-compact representation `CompactForm Coin = CompactCoin Word64` is bounded; `toCompact`/`integerToWord64` reject negative or >maxBound::Word64 values by returning `Nothing`, and `compactCoinOrError` calls `error` on failure.
+- **Naive-implementation trap**: a reimplementer choosing `long`/`Word64`/`BigInteger` uniformly for "Coin" will miss that intermediate ledger-state arithmetic (deltas, MIR, reward calc) is deliberately signed/unbounded `Integer`, while final on-chain values must fit unsigned 64-bit. Using a single bounded type everywhere either panics on legitimate negative intermediates or silently loses the negative-value semantics used for `DeltaCoin`.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:93,148,177-188`
+```haskell
+newtype Coin = Coin {unCoin :: Integer}
+  deriving (Eq, Ord, Enum, NoThunks, Generic, ToJSON, FromJSON, NFData)
+  deriving (Show) via Quiet Coin
+  deriving (Semigroup, Monoid, Group, Abelian) via Sum Integer
+  deriving newtype (PartialOrd, ToCBOR, EncCBOR)
+...
+instance Compactible Coin where
+  newtype CompactForm Coin = CompactCoin {unCompactCoin :: Word64}
+  toCompact (Coin c) = CompactCoin <$> integerToWord64 c
+...
+integerToWord64 c
+  | c < 0 = Nothing
+  | c > fromIntegral (maxBound :: Word64) = Nothing
+  | otherwise = Just $ fromIntegral c
+```
+- **Consequence if wrong**: incorrect handling of negative intermediate accounting values (e.g. MIR/reward deltas) — either spurious rejection or wraparound.
+- **Test vector**: `unCoin (Coin 5 <-> Coin 8) == -3` must hold at the `Coin`/`Val` level; but `toCompact (Coin (-3)) == Nothing`. Ground truth: run in GHCi against `cardano-ledger-core`.
+- **Existing golden data**: NONE found.
+
+### FEE-27: `CompactForm Coin` addition/subtraction silently wraps on `Word64` overflow/underflow — no bounds checking
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: all eras (account balances, governance-proposal deposit summation)
+- **Behaviour**: `addCompactCoin (CompactCoin x) (CompactCoin y) = CompactCoin (x + y)` and `subtractCompactCoin (CompactCoin amount) (CompactCoin source) = CompactCoin $ subtract amount source` operate directly on `Word64` with no overflow/underflow check. The doc comment explicitly warns about this. Used for reward/deposit account balance updates in `Cardano.Ledger.State.Account` and governance-proposal deposit accumulation in `Cardano.Ledger.Conway.Governance.Proposals`.
+- **Naive-implementation trap**: a reimplementer who adds bounds-checking (throwing on overflow) where the reference silently wraps (or vice versa) will diverge only in adversarial/edge states — but since ledger code deliberately omits the check and documents it as the caller's responsibility, any code path that can reach these functions with an unchecked subtraction amount larger than the source is a latent divergence point if callers' invariants ever differ between implementations.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:202-218`
+```haskell
+addCompactCoin :: CompactForm Coin -> CompactForm Coin -> CompactForm Coin
+addCompactCoin (CompactCoin x) (CompactCoin y) = CompactCoin (x + y)
+...
+-- | /Warning/ - Be careful about integer overflow.
+-- Amount to be subtracted must be smaller or equal to the value that is being adjusted.
+-- This function does not protect against this.
+subtractCompactCoin ::
+  CompactForm Coin -> CompactForm Coin -> CompactForm Coin
+subtractCompactCoin (CompactCoin amount) (CompactCoin source) =
+  CompactCoin $ subtract amount source
+```
+- **Consequence if wrong**: silent wraparound producing a huge `CompactForm Coin` (underflow) or wrapped-small value (overflow) instead of an error — could corrupt account balances if a bean reimplementation's caller invariants ever diverge from the Haskell callers'.
+- **Test vector**: `subtractCompactCoin (CompactCoin 10) (CompactCoin 3)` -> wraps to `CompactCoin (3 - 10 :: Word64) = CompactCoin 18446744073709551609`. Ground truth: GHCi, `Data.Word.Word64` wraparound semantics.
+- **Existing golden data**: NONE found.
+
+### FEE-28: `DeltaCoin` is a distinct signed newtype used for reserves/treasury/fee deltas each epoch boundary
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Shelley onward, `RewardUpdate`, `InstantaneousRewards` (MIR), `CertState`
+- **Behaviour**: `newtype DeltaCoin = DeltaCoin Integer`, separate from `Coin`. `fromDeltaCoin (DeltaCoin x) | x < 0 = Nothing | otherwise = Just (Coin x)` — converting a negative `DeltaCoin` to a `Coin` is explicitly rejected. `RewardUpdate` carries `deltaT`, `deltaR`, `deltaF :: DeltaCoin` representing signed movements between treasury/reserves/fee pot at epoch boundary; `StakeAddressesMIR :: Map (Credential Staking) DeltaCoin` lets an MIR certificate move a negative amount out of a stake account. `IncrementalStake.hs:121-122` applies these via `addDeltaCoin (Coin x) (DeltaCoin y) = Coin (x + y)` (unchecked signed add).
+- **Naive-implementation trap**: modeling reward-pot/treasury/reserves deltas as unsigned `Coin` (since "money" feels non-negative) will fail to represent legitimate negative deltas (e.g., `deltaR` is negative when reserves shrink after monetary expansion is applied and pool rewards exceed what returns unclaimed — see `deltaR = invert (toDeltaCoin deltaR1) <> toDeltaCoin deltaR2`) and will fail to represent MIR certificates that debit a stake account.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:115-133`; `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:273-276`
+```haskell
+newtype DeltaCoin = DeltaCoin Integer
+  deriving (Eq, Ord, Generic, Enum, NoThunks)
+  deriving (Semigroup, Monoid, Group, Abelian) via Sum Integer
+...
+fromDeltaCoin :: DeltaCoin -> Maybe Coin
+fromDeltaCoin (DeltaCoin x)
+  | x < 0 = Nothing
+  | otherwise = Just $ Coin x
+...
+{ deltaT = DeltaCoin deltaT1
+, deltaR = invert (toDeltaCoin deltaR1) <> toDeltaCoin deltaR2
+, deltaF = invert (toDeltaCoin feesSS)
+}
+```
+- **Consequence if wrong**: incorrect reserves/treasury bookkeeping at epoch boundary -> chain divergence in `NewEpoch` accounting invariant (checked via `assert (Val.isZero (dt <> dr <> toDeltaCoin totRs <> df))`, `Shelley/Rules/NewEpoch.hs:235` and `Conway/Rules/NewEpoch.hs:206` — the four deltas must sum to exactly zero every epoch).
+- **Test vector**: construct a `RewardUpdate` where `deltaR = DeltaCoin (-1000)` (reserves losing 1000 lovelace) and confirm `deltaT + deltaR + toDeltaCoin totalRewards + deltaF == DeltaCoin 0` is the enforced invariant. Ground truth: `cardano-ledger-core` test suite / `NewEpoch` STS trace tests.
+- **Existing golden data**: `cardano-ledger/eras/shelley-test-suite` epoch-boundary reward tests (not individually located in this pass).
+
+### FEE-29: monetary expansion (`rho`) formula — floor rounding, `min 1 eta` cap, and a `d >= 0.8` short-circuit
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Shelley onward (decentralization param `d` is forced to 0 post-Shelley but the branch remains live code)
+- **Behaviour**: `startStep` computes:
+```haskell
+deltaR1 =
+  rationalToCoinViaFloor $
+    min 1 eta
+      * unboundRational (pr ^. ppRhoL)
+      * fromIntegral reserves
+d = unboundRational (pr ^. ppDG)
+expectedBlocks =
+  floor $
+    (1 - d) * unboundRational (activeSlotVal asc) * fromIntegral (unEpochSize slotsPerEpoch)
+blocksMade = fromIntegral $ Map.foldr (+) 0 b' :: Integer
+eta
+  | d >= 0.8 = 1
+  | otherwise =
+      -- We use unsafe division here, because any sane configuration
+      -- should never have expectedBlocks anywhere close to zero
+      blocksMade % expectedBlocks
+```
+  `rationalToCoinViaFloor = Coin . floor` — floor, not round or ceiling. `eta` (pool-performance/"actual vs expected blocks" ratio) is capped at 1 via `min 1 eta`, so above-expected block production never inflates monetary expansion beyond the nominal `rho * reserves`. When `d >= 0.8` (high centralization, effectively only relevant to early Shelley/pre-decentralization configs), `eta` is hardcoded to `1` regardless of actual blocks produced, to avoid the "unsafe division" by a near-zero `expectedBlocks`.
+- **Naive-implementation trap**: (1) using `round` instead of `floor`; (2) forgetting the `min 1` cap on eta, which matters whenever a pool/network overproduces blocks relative to `expectedBlocks`; (3) missing the `d >= 0.8` branch entirely (harmless once `d=0` post-Shelley in practice, but present in the live formula and exercised by protocol-version/param-set tests).
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:108-133`
+- **Consequence if wrong**: wrong `deltaR1` -> wrong `rPot` -> every downstream pool/leader/member reward for the epoch is wrong -> reward-account balances diverge from the real chain.
+- **Test vector**: `reserves = 13_000_000_000_000_000` lovelace, `rho = 3/1000`, `eta = 1` -> `deltaR1 = floor(3/1000 * 13_000_000_000_000_000)`, computed via exact rational arithmetic then floored. Boundary case to distinguish floor from round-half-even: `reserves = 500`, `rho = 11 % 1000` -> exact product `= 5500/1000 = 5.5` -> floor = 5, naive round-half-even = 6. Ground truth: reproduce via `cardano-ledger-core`'s own `Coin.rationalToCoinViaFloor`, or shelley reward golden tests.
+- **Existing golden data**: `cardano-ledger/eras/shelley/impl/testlib` / shelley-test-suite reward unit tests reference `rationalToCoinViaFloor` (e.g. `Test/Cardano/Ledger/Shelley/Rewards.hs:403,567`) — check that directory for concrete numeric golden vectors.
+
+### FEE-30: treasury cut (`tau`) formula — floor rounding applied to `(fees + deltaR1)`, not to `fees` alone
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Shelley onward
+- **Behaviour**: Immediately after `deltaR1` is computed (FEE-29), `startStep` does:
+```haskell
+Coin rPot = ssFee ss <> deltaR1
+deltaT1 = floor $ unboundRational (pr ^. ppTauL) * fromIntegral rPot
+_R = Coin $ rPot - deltaT1
+```
+  The treasury cut `tau` is applied to the combined reward pot `rPot = fees + deltaR1` (fees collected this epoch plus the monetary-expansion amount just floored), not to `fees` alone and not to `reserves`. `deltaT1` uses a bare `floor` (semantically identical to `rationalToCoinViaFloor`). `_R` (funds actually available for pool/member rewards) is `rPot - deltaT1`, a plain `Integer` subtraction (never negative since `tau <= 1` by `UnitInterval` bounds and `deltaT1 <= rPot`).
+- **Naive-implementation trap**: computing `treasuryCut` from `reserves * tau` or from `fees * tau` alone (skipping the just-computed `deltaR1` monetary-expansion contribution) is a very natural mistake given the CDDL/spec prose describes rho and tau as "separate" parameters — but they are sequentially dependent: tau's cut is taken from the sum.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:134-137`
+- **Consequence if wrong**: wrong treasury/reward-pot split -> treasury balance and every pool/member reward for the epoch diverge from the real chain.
+- **Test vector**: `fees = 200_000_000`, `deltaR1 = 39_000_000_000` -> `rPot = 39_200_000_000`; `tau = 1 % 5` -> `deltaT1 = floor(0.2 * 39_200_000_000) = 7_840_000_000`; `_R = 31_360_000_000`. Boundary case: `rPot = 5`, `tau = 3 % 10` -> `1.5` -> floor = 1, round-half-even = 2. Ground truth: reproduce with exact `Ratio`/`floor` directly.
+- **Existing golden data**: shelley-test-suite reward tests (same directory as FEE-29); not individually confirmed with exact numbers in this pass.
+
+### FEE-31: `UnitInterval`/`NonNegativeInterval`/`PositiveUnitInterval`/`PositiveInterval` are backed by `Ratio Word64`, not arbitrary-precision `Rational`, and construction can fail with `Nothing`
+- **Severity**: INTEROP
+- **Applies to**: all eras (protocol parameters: `rho`, `tau`, pool margins, `a0`, decentralization `d`, Plutus cost-model interval params, etc.)
+- **Behaviour**: `newtype BoundedRatio b a = BoundedRatio (Ratio a)` and all four interval types are `BoundedRatio <Tag> Word64`. `fromRationalBoundedRatio` checks `n < minVal || d < minVal || n > maxVal || d > maxVal = Nothing` after reducing to lowest terms (numerator/denominator of a Haskell `Ratio` are always coprime, denominator > 0), where minVal/maxVal are the bounds of the underlying type (0 and `maxBound::Word64`). `PositiveInterval`/`PositiveUnitInterval` additionally have `minBound = positiveIntervalEpsilon = BoundedRatio (1 % 10^19)` (`maxDecimalsWord64 = 19`) — strictly greater than the smallest representable positive quantity, not a mathematical "> 0" test against arbitrary precision. `Ord` is deliberately implemented by promoting to arbitrary-precision `Rational` first: `instance Integral a => Ord (BoundedRatio b a) where compare (BoundedRatio a) (BoundedRatio b) = compare (promoteRatio a) (promoteRatio b)` with the comment "Deriving Ord instance can lead to integer overflow. We must go through Rational."
+- **Naive-implementation trap**: (a) using an unbounded rational/BigDecimal/double for these parameter types will silently accept protocol-parameter values that the real ledger's CBOR decoder would reject as out-of-range, causing divergence on which parameter updates are valid; (b) implementing comparison via straightforward cross-multiplication in a fixed-width type (the same bug the Haskell code explicitly guards against) risks overflow-driven incorrect comparisons for adversarial-but-decodable values close to `maxBound::Word64`.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:295-361,469-557`
+```haskell
+newtype BoundedRatio b a = BoundedRatio (Ratio a)
+instance Integral a => Ord (BoundedRatio b a) where
+  -- Deriving Ord instance can lead to integer overflow. We must go through Rational.
+  compare (BoundedRatio a) (BoundedRatio b) = compare (promoteRatio a) (promoteRatio b)
+fromRationalBoundedRatio r
+  | n < minVal || d < minVal || n > maxVal || d > maxVal = Nothing -- protect against overflow
+  | otherwise = fromRatioBoundedRatio $ fromInteger n % fromInteger d
+  where minVal = toInteger (minBound :: a); maxVal = toInteger (maxBound :: a)
+        n = numerator r; d = denominator r
+```
+- **Consequence if wrong**: chain divergence on protocol-parameter-update validity, and potential incorrect ordering/comparison of interval-typed parameters near the `Word64` boundary.
+- **Test vector**: `boundRational @UnitInterval (2 % 3)` -> `Just (2 % 3)`; `boundRational @PositiveUnitInterval 0` -> `Nothing` (doctest at `BaseTypes.hs:324-332`, already an existing golden assertion). Boundary: a rational whose reduced denominator exceeds `maxBound::Word64` (e.g. `1 % (2^64 + 1)`, coprime) -> `boundRational @UnitInterval` must return `Nothing`.
+- **Existing golden data**: doctests embedded in `BaseTypes.hs:322-332` (`boundRational @UnitInterval $ 2 % 3` etc.) — runnable via `cabal test --test-options=--doctest` or `doctest` directly on this module.
+
+### FEE-32: ada cannot be minted — enforced structurally by the `Mint` field's type, not by a runtime check
+- **Severity**: VALIDITY
+- **Applies to**: Mary era onward (introduction of multi-asset/mint field)
+- **Behaviour**: `newtype MultiAsset = MultiAsset (Map PolicyID (Map AssetName Integer))` (`cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:159`), where `PolicyID` is `newtype PolicyID = PolicyID {policyID :: ScriptHash}` — a script hash. The transaction body's mint field is typed `mintTxBodyL :: Lens' (TxBody l era) MultiAsset` (`Mary/TxBody.hs:71`) and in Conway `ctbrMint :: MultiAsset` (`Conway/TxBody.hs:399`). Ada/lovelace is represented exclusively by the separate `Coin` component of `Value`/`MaryValue` (`MaryValue Coin MultiAsset` — ada amount is never keyed by a `PolicyID`, and ada has no associated script/policy at all). There is consequently no bit pattern in a validly-typed `Mint` field that represents "mint N ada" — it is excluded by the type's structure (no ada slot exists in `MultiAsset`), not by a validation rule that could in principle be forgotten or mis-implemented. The CDDL grammar for `multiasset<...>` requires each key to be a `policy_id = script_hash`, giving no encoding for "no policy / ada" either, so this is excluded at the schema level too.
+- **Naive-implementation trap**: a reimplementer might look for (and fail to find, or worse, invent) an explicit "ada policy ID" sentinel/guard in transaction validation. There is none to port — the invariant is enforced entirely by the mint field's type (`MultiAsset`, not `Value`/`MaryValue`), so getting this right just means giving the mint field the correctly restrictive type, not adding a runtime check. A reimplementer who instead designs their own `Mint` representation as a general `Value`-like type (coin + assets) "for symmetry" makes ada-minting representable in-memory and must then invent the missing runtime rejection rule themselves, with no reference predicate-failure/protocol-version-gating to copy.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:138,159`; `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/TxBody.hs:71`; `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:399`
+```haskell
+newtype PolicyID = PolicyID {policyID :: ScriptHash}
+newtype MultiAsset = MultiAsset (Map PolicyID (Map AssetName Integer))
+...
+mintTxBodyL :: Lens' (TxBody l era) MultiAsset
+```
+- **Consequence if wrong**: if a Java reimplementation instead types the mint field as a general `Value` (allowing an ada component) and merely adds a runtime check to reject non-zero ada mint, a malformed/malicious CBOR blob that would fail to decode against the real ledger's CDDL (mint field has no ada slot at all) might successfully decode in the reimplementation and require an extra explicit check to reject — a decode-time vs validate-time discrepancy, and a possible DoS/parsing divergence surface.
+- **Test vector**: attempt to CBOR-decode a mint field CBOR map that includes a top-level ada-like entry outside the `PolicyID -> AssetName -> Integer` structure — must fail to decode under the real CDDL, not merely fail semantic validation. Ground truth: `cardano-ledger/eras/*/impl/cddl-files` mint field CDDL, and `cuddle`/CDDL conformance tests in the repo.
+- **Existing golden data**: `eras/mary/impl/cddl-files/mary.cddl` (or successor era's CDDL) — the `multiasset` grammar itself is the "golden" proof of this structural exclusion.
+
+### FEE-33: Alonzo `InsufficientCollateral` reported-error value confirms exact ceiling equivalence, but naive division must never use floating point
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Alonzo onward (collateral checks)
+- **Behaviour**: See FEE-22 for the primary finding. Restated with emphasis on the double-computation risk: the actual pass/fail predicate `100 * balance >= collateralPercentage * fee` is pure integer multiplication with no division and no rational rounding at all. A reimplementer who — instead of replicating the cross-multiplication — computes `required = ceil(fee * collateralPercentage / 100.0)` using IEEE-754 double-precision division risks producing an incorrect `required` at fee values near the `2^53` double-precision integer-exactness boundary (roughly 9 quadrillion lovelace, astronomically larger than real fees, but still a documented correctness boundary worth encoding as `BigDecimal`/`BigInteger` ceiling division, never `double`).
+- **Naive-implementation trap**: using `double`/`float` anywhere in this computation, even "just for the error message," instead of exact integer/BigInteger arithmetic.
+- **Evidence**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:347-360` (same as FEE-22).
+- **Consequence if wrong**: incorrect diagnostic value in `InsufficientCollateral` failures; if the reimplementation mistakenly uses the diagnostic-value computation path as the actual gating check (a plausible refactor), floating-point error could flip accept/reject at extreme values.
+- **Test vector**: same as FEE-22: `collateralPercentage = 150`, `fee = 200_003` -> exact required = 300005 (ceiling of 300004.5). Ground truth: exact-integer arithmetic per formula, cross-checked against `rationalToCoinViaCeiling` semantics (`Coin.hs`).
+- **Existing golden data**: NONE found in this pass; likely covered by `eras/alonzo/impl/test`/`testlib` collateral property tests (not opened in this pass).
+
+### FEE-34: `Coin` CBOR decode of the base type only ever reads `Word64`, never arbitrary-precision — a decoded `Coin` is implicitly bounded even though the type is `Integer`
+- **Severity**: INTEROP
+- **Applies to**: all eras
+- **Behaviour**: `instance FromCBOR Coin where fromCBOR = Coin . toInteger <$> Plain.decodeWord64` and `instance DecCBOR Coin` delegates to the same. Despite `Coin`'s Haskell representation being unbounded `Integer` (allowing negative/huge intermediate values in-memory, FEE-26/FEE-28), any `Coin` value that arrives over the wire (transaction outputs, fee field, deposits, etc.) is decoded strictly as a CBOR-encoded `Word64` — so on-chain/wire `Coin` values are always in `[0, 2^64-1]`; negative or >`Word64::maxBound` values are simply not decodable at the CBOR layer, independent of any later semantic/business-rule check.
+- **Naive-implementation trap**: a reimplementer who models the wire `Coin` decoder as "read a CBOR bignum/arbitrary integer, then separately validate range" instead of "read exactly a CBOR unsigned integer (major type 0)" may accept CBOR encodings (e.g. CBOR negative integers, major type 1, or CBOR bignums) that the reference decoder rejects outright as a parse error rather than a semantic validation error — a decode-time vs validate-time divergence.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:108-113`
+```haskell
+instance FromCBOR Coin where
+  fromCBOR = Coin . toInteger <$> Plain.decodeWord64
+
+instance DecCBOR Coin where
+  decCBOR = fromPlainDecoder fromCBOR
+  {-# INLINE decCBOR #-}
+```
+- **Consequence if wrong**: a malformed transaction (e.g., ada amount encoded as CBOR negative integer or bignum) that should fail to even parse might parse successfully in the reimplementation, shifting a hard decode failure into a semantic-validation code path (or worse, being silently accepted if validation logic doesn't defend against it).
+- **Test vector**: CBOR bytes for the negative integer `-5` (major type 1) in a `Coin` position must fail to decode entirely, not decode to `Coin (-5)` or get clamped to `Coin 0`. Ground truth: `Plain.decodeWord64`/`cardano-ledger-binary`'s CBOR decoder behavior on major-type-1 input where a `Word64` (major type 0) is expected.
+- **Existing golden data**: NONE found in this pass; CDDL/CBOR conformance test suites in `cardano-ledger-binary` likely cover this generically (not opened in this pass).
+
+### FEE-35: Conway reference-script fee tiering — exact exponential formula, per-tier `floor`, hardcoded 25,600-byte tier and 1.2x multiplier
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: `getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee`, where `refScriptsFee = tierRefScriptFee multiplier sizeIncrement refScriptCostPerByte refScriptsSize`. `tierRefScriptFee` walks tiers of `sizeIncrement` bytes each, multiplying the per-byte price by `multiplier` at every tier boundary, and takes a single `floor` only at the very end for the currently-partial (final) tier:
+```haskell
+tierRefScriptFee multiplier sizeIncrement
+  | multiplier <= 0 || sizeIncrement <= 0 = error "Size increment and multiplier must be positive"
+  | otherwise = go 0
+  where
+    go !acc !curTierPrice !n
+      | n < sizeIncrement =
+          Coin $ floor (acc + toRational n * curTierPrice)
+      | otherwise =
+          go (acc + sizeIncrementRational * curTierPrice) (multiplier * curTierPrice) (n - sizeIncrement)
+    sizeIncrementRational = toRational sizeIncrement
+```
+  `multiplier = 1.2`, `sizeIncrement = 25_600` bytes (both hardcoded — see FEE-36). Each full tier's *exact* Rational contribution (`sizeIncrement * curTierPrice`) is accumulated in `acc` (never individually rounded); only the running total for the final, partial tier is floored, once, at the end. `refScriptCostPerByte` (the base/tier-0 price) is the one genuinely updatable parameter, `ppMinFeeRefScriptCostPerByteL`.
+- **Naive-implementation trap**: rounding (flooring) the fee contribution of *each* tier separately before summing, instead of accumulating exact Rationals across all completed tiers and flooring only once at the very end for the partial final tier. Also: computing `multiplier^tierIndex * basePrice` via floating point instead of exact `Rational` repeated multiplication — over many tiers (a large tx could have hundreds of KB of unique reference scripts) floating-point drift compounds tier over tier.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs:100-141`
+- **Consequence if wrong**: Fee mismatch on any Conway/Dijkstra tx using more than one tier's worth (>25,600 bytes) of total reference-script size -> tx wrongly accepted (fee too low, chain divergence) or wrongly rejected (fee computed too high).
+- **Test vector**: EXISTING GOLDEN TEST (see below) gives, for `multiplier=1.5`, `sizeIncrement=25_600` (step), `basePrice=15`: sizes `[0, 25600, 51200, 76800, 102400, 128000, 153600, 179200, 204800]` -> fees `[Coin 0, Coin 384000, Coin 960000, Coin 1824000, Coin 3120000, Coin 5064000, Coin 7980000, Coin 12354000, Coin 18915000]`. Manually verified: at `n=51200` (exactly 2 tiers): tier1 = `25600*15=384000`; tier2 price = `1.5*15=22.5`, tier2 contributes `25600*22.5=576000`; total = `960000` — matches. A separate property test confirms the degenerate case: with `multiplier=1`, `tierRefScriptFee 1 sizeIncrement baseFee size === Coin (floor (fromIntegral size * baseFee))` (pure linear, no tiering effect). Ground truth: `tierRefScriptFee` itself, directly runnable.
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/test/Main.hs:56-63` (exact `it "tierRefScriptFee"` unit test with the 9-value table above, plus the linear-growth QuickCheck property).
+
+### FEE-36: `ppRefScriptCostMultiplierG` (1.2x) and `ppRefScriptCostStrideG` (25,600 bytes) are HARDCODED CONSTANTS disguised as protocol-parameter accessors — not updatable via governance
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: Despite living in the `ConwayEraPParams` typeclass alongside genuinely updatable fields, `ppRefScriptCostMultiplierG` and `ppRefScriptCostStrideG` are `SimpleGetter`s (read-only, `...G` suffix, not `...L` Lens suffix) whose instance implementation *ignores the actual `PParams` value entirely* and returns a compile-time constant:
+```haskell
+ppRefScriptCostMultiplierG = L.to . const . fromJust $ boundRational 1.2
+ppRefScriptCostStrideG = L.to . const $ knownNonZeroBounded @25_600
+```
+  `L.to . const` means: no matter what `PParams` instance is passed in, always return `1.2` / `25_600`. There is no `PParamsUpdate` field, no CBOR encoding, and no `ppUpdate` entry for either — they cannot be changed by any protocol-parameter-update governance action, ever, for the life of the Conway/Dijkstra era. Confirmed by the CHANGELOG: earlier field names `refScriptCostMultiplier`/`refScriptCostStride` (which read like real fields) were explicitly *removed* and replaced with the `...G`-suffixed hardcoded getters.
+- **Naive-implementation trap**: A reimplementer who sees these values are read via `pp ^. ppRefScriptCostMultiplierG` (lens-application syntax identical to every other, genuinely-updatable, protocol parameter) will naturally model them as real fields in their own `PParams`/`ProtocolParamUpdate` structure and CBOR-decode them from a governance `ParameterChange` action — silently accepting a protocol-parameter update that the real ledger's CDDL has no slot for, and diverging the moment any such (illegitimate) update is ever attempted, or simply carrying dead/unused mutable state that could drift from the real hardcoded values.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:197-198,984-985`; changelog confirmation `cardano-ledger/eras/conway/impl/CHANGELOG.md` ("Removed: `refScriptCostMultiplier`, `refScriptCostStride` ... Added: `ppRefScriptCostMultiplierG`, `ppRefScriptCostStrideG`")
+- **Consequence if wrong**: If a reimplementer treats these as governance-updatable and a legitimate cardano-node network somehow signals a change to them (impossible on real cardano-node, since there's no CBOR field for it), OR more realistically if the reimplementer's hardcoded defaults ever drift from `1.2`/`25_600` due to a copy-paste/config error, every Conway+ reference-script fee calculation involving more than one tier diverges — see FEE-35.
+- **Test vector**: Attempt to CBOR-decode a `ParameterChange` governance action whose `PParamsUpdate` map contains an entry for "refScriptCostMultiplier" or "refScriptCostStride" (by analogy with the CBOR key index used for `minFeeRefScriptCostPerByte`, index 33) — must fail to decode / must be ignored, since no such `ppUpdate` mapping exists for these two fields. Ground truth: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs` `PParamUpdate` table (search for `ppUpdate = Just` entries — neither multiplier nor stride appears).
+- **Existing golden data**: NONE found as a dedicated negative-decode test; the absence of a `PParamUpdate` entry is itself the evidence.
+
+### FEE-37: `ppMaxRefScriptSizePerTxG` (204,800 bytes) and `ppMaxRefScriptSizePerBlockG` (1,048,576 bytes) are ALSO hardcoded constants, not real protocol parameters
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Conway, Dijkstra
+- **Behaviour**: Same pattern as FEE-36 — `ppMaxRefScriptSizePerTxG = L.to . const $ 200 * 1024` (= 204,800 bytes) and `ppMaxRefScriptSizePerBlockG = L.to . const $ 1024 * 1024` (= 1,048,576 bytes), both `SimpleGetter`s that ignore the actual `PParams` argument. These bound `txNonDistinctRefScriptsSize` per-transaction (`ConwayTxRefScriptsSizeTooBig` check in the `LEDGER` rule) and the cumulative reference-script size across an entire block (`BodyRefScriptsSizeTooBig` check in `BBODY`), respectively.
+- **Naive-implementation trap**: Same as FEE-36 — modeling these as genesis-configurable or governance-updatable protocol parameters (their naming convention and typeclass placement strongly suggest this) rather than fixed constants baked into the Conway/Dijkstra era implementation.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:195-196,982-983`; usage at `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:471-486` (`validateRefScriptSize`, `ConwayTxRefScriptsSizeTooBig`) and `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:339-362` (`validateBodyRefScriptsSizeTooBig`, `BodyRefScriptsSizeTooBig`)
+- **Consequence if wrong**: A tx or block just over/under either hardcoded threshold would be wrongly accepted or rejected if a reimplementer sources these from a config file that could ever diverge from the true constants, or if they mistakenly wire them to a governance-updatable parameter path.
+- **Test vector**: A transaction whose `txNonDistinctRefScriptsSize` (FEE-38) is exactly `204800` bytes must PASS (`<=` inclusive, `Mismatch {mismatchSupplied = totalRefScriptSize, mismatchExpected = maxRefScriptSizePerTx}`); `204801` bytes must FAIL with `ConwayTxRefScriptsSizeTooBig`. Ground truth: `validateRefScriptSize` directly.
+- **Existing golden data**: NONE found as a dedicated boundary test.
+
+### FEE-38: `txNonDistinctRefScriptsSize` double-counts a reference script used by two different UTxO entries, but dedups an input that is both a spending input and a reference input
+- **Severity**: VALIDITY
+- **Applies to**: Conway, Dijkstra (reference-script size accounting for fees, FEE-35, and for the size caps, FEE-37)
+- **Behaviour**: `txNonDistinctRefScriptsSize utxo tx = getSum $ foldMap (Sum . originalBytesSize . snd) refScripts`, where `refScripts` is computed from `getReferenceScriptsNonDistinct utxo inputs` and `inputs = referenceInputsTxBodyL \`Set.union\` inputsTxBodyL`. The name is explicit and there is an in-source doc comment: "Duplicate scripts will be counted as many times as they occur, since there is never a reason to include an input with the same reference script." So if two distinct `TxIn`s (whether in the spending-inputs set or the reference-inputs set) both happen to carry the *same* script (byte-identical or otherwise), that script's byte size is counted TWICE toward both the fee (FEE-35) and the size caps (FEE-37). The `Set.union` of `referenceInputsTxBodyL` and `inputsTxBodyL` DOES deduplicate the case where the exact same `TxIn` appears in both sets (as reference input and again as a spending input) — that specific overlap is counted only once.
+- **Naive-implementation trap**: Assuming reference-script size accounting deduplicates by script hash/content (the "obviously correct" thing to do, since there's no reason to pay twice for the same bytes) — the real ledger deliberately does NOT do this dedup (beyond the input-set-overlap case), so a reimplementer's "smarter" deduplicated total would be systematically lower than the real ledger's for any tx referencing the same script from two different UTxOs, both underpricing the fee and under-counting toward the size caps.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:147-167`
+```haskell
+-- | Calculate the total size of reference scripts used by the transactions. Duplicate
+-- scripts will be counted as many times as they occur, since there is never a reason to
+-- include an input with the same reference script.
+--
+-- Any input that appears in both regular inputs and reference inputs of a transaction is
+-- only used once in this computation.
+txNonDistinctRefScriptsSize :: (EraTx era, BabbageEraTxBody era) => UTxO era -> Tx l era -> Int
+txNonDistinctRefScriptsSize utxo tx = getSum $ foldMap (Sum . originalBytesSize . snd) refScripts
+  where
+    inputs = (tx ^. bodyTxL . referenceInputsTxBodyL) `Set.union` (tx ^. bodyTxL . inputsTxBodyL)
+    refScripts = getReferenceScriptsNonDistinct utxo inputs
+```
+- **Consequence if wrong**: Fee underpayment (tx wrongly accepted with too-low a fee, or wrongly rejected as `FeeTooSmallUTxO` if a reimplementer's own minFee is computed with dedup and it's cross-checked against a correctly-computed real fee) and incorrect size-cap enforcement (FEE-37) for any tx that references the same script bytes from two distinct UTxO entries.
+- **Test vector**: Two different UTxO entries (`TxIn1`, `TxIn2`, distinct), each holding an identical 10,000-byte reference script; tx spends/references both. Correct `txNonDistinctRefScriptsSize = 20,000` (counted twice), NOT `10,000` (deduplicated). Ground truth: `txNonDistinctRefScriptsSize` directly.
+- **Existing golden data**: NONE found as a dedicated unit test; property-testable directly against the function.
+
+### FEE-39: Block-level reference-script size accounting is protocol-version-gated: independent per-tx sums (PV<=10) vs. a running intra-block UTxO accumulator (PV>10)
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Conway (PV 9-10 vs PV 11+), Dijkstra
+- **Behaviour**: `totalRefScriptSizeInBlock` computes the block-wide reference-script total used against `ppMaxRefScriptSizePerBlockG` (FEE-37) differently depending on protocol version:
+```haskell
+totalRefScriptSizeInBlock protVer txs (UTxO utxo)
+  | pvMajor protVer <= natVersion @10 =
+      getSum $ foldMap' (Monoid.Sum . txNonDistinctRefScriptsSize (UTxO utxo)) txs
+  | otherwise =
+      snd $ F.foldl' accum (utxo, 0) txs
+  where
+    accum (!accUtxo, !accSum) tx =
+      let updatedUtxo = accUtxo `Map.union` unUTxO toAdd
+          toAdd
+            | Phase2Valid <- tx ^. isPhase2ValidTxL = txouts $ tx ^. bodyTxL
+            | otherwise = collOuts $ tx ^. bodyTxL
+       in (updatedUtxo, accSum + txNonDistinctRefScriptsSize (UTxO accUtxo) tx)
+```
+  At PV<=10, every transaction's `txNonDistinctRefScriptsSize` is computed against the SAME starting-of-block `utxo` snapshot, independently, then summed — a tx cannot reference a script created by an earlier tx *within the same block* for this size accounting (that output wouldn't exist in the starting `utxo` yet, so referencing it would actually fail resolution elsewhere; this branch is effectively a simple sum over independently-evaluated per-tx sizes). At PV>10, the accumulator `accUtxo` is updated after each tx with that tx's outputs (`txouts` if phase-2-valid, else its `collOuts`/collateral-return output if phase-2 invalid — mirroring the real post-tx UTxO state, FEE-25), so `txNonDistinctRefScriptsSize` for a later tx in the block sees a UTxO that includes earlier same-block txs' outputs, allowing correct sizing when a later tx references a script that only came into existence earlier in the same block.
+- **Naive-implementation trap**: Implementing only one of the two accounting strategies uniformly across all protocol versions — using the static-snapshot approach at PV11+ would under/over-count (or crash on lookup failure) reference scripts created earlier in the same block; using the accumulating approach at PV<=10 would (if such same-block chaining were even possible pre-PV11) diverge from the historically-validated chain state at that protocol version.
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:363-379`
+- **Consequence if wrong**: Chain divergence in `BBODY` rule block validation, specifically for blocks containing a transaction that references (as a reference input) a UTxO created earlier in the very same block by another transaction, at protocol versions straddling this PV10/PV11 boundary.
+- **Test vector**: Block with two transactions: `tx1` creates an output holding a reference script; `tx2` (later in the block) references that exact output as a reference input. At PV11+: correct `totalRefScriptSizeInBlock` includes `tx2`'s use of that script (found via the accumulated `accUtxo`). At PV<=10: same block structure evaluated against the pattern above (verify whether `tx2` can even validly reference `tx1`'s output at this PV — if resolution fails elsewhere, this size-accounting difference is moot for that specific case, but the code path itself is real and version-gated). Ground truth: `cardano-ledger/eras/conway/impl/testlib` `Bbody`/`Imp` specs bracketing the PV10->11 hard fork boundary (not located by exact file/line in this pass).
+- **Existing golden data**: NONE located precisely in this pass.
+
+### FEE-40: The transaction "size" used for both `minFeeTx` and `maxTxSize` is a synthetic re-serialization — distinct from the real on-chain (segwit) encoding AND from the mempool-submission encoding
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: All eras from Shelley onward (Alonzo+ additionally drops the `IsValid` byte)
+- **Behaviour**: `sizeTxF` (used by both `shelleyMinFeeTx`/`alonzoMinFeeTx`'s `<×>` term, FEE-01-equivalent formula, AND by `validateMaxTxSizeUTxO`'s `txSize <= maxTxSize` check) is defined as:
+```haskell
+sizeShelleyTxF = to $ errorFail . integralToBounded . LBS.length . serialize (eraProtVerLow @era) . toCBORForSizeComputation
+toCBORForSizeComputation ShelleyTx {stBody, stWits, stAuxData} =
+  encodeListLen 3 <> encCBOR stBody <> encCBOR stWits <> encodeNullStrictMaybe encCBOR stAuxData
+```
+  (Alonzo/Babbage/Conway/Dijkstra versions are structurally identical, explicitly omitting the `atIsPhase2Valid`/`IsValid` field "for compatibility with Mary" — see `toCBORForSizeComputation`'s haddock at `Alonzo/Tx.hs:488`.) This is a THIRD, distinct CBOR shape from (a) the actual on-chain block encoding, where transactions are "deconstructed using segwit" (bodies, witness sets, and aux data stored in three separate block-level segregated sequences, not as a per-tx 3-tuple), and (b) `toCBORForMempoolSubmission`, the encoding used "for transmission from node to node, or from wallet to node" — the in-source comment states explicitly: "this serialisation is neither the serialisation used on-chain... nor the serialisation used for computing the transaction size." Additionally, the size-computation encoding is always serialized at the era's fixed `eraProtVerLow` (`natVersion @(ProtVerLow era)`, a compile-time-fixed lower bound for the era), not the chain's actual currently-negotiated protocol version — relevant whenever an era spans multiple protocol versions with different CBOR encoding rules for body/wits/auxdata internals (e.g. the PV9/PV12 `MultiAsset` decode-shape gating of FEE-10 lives inside `TxBody`/`TxOut` encoding that this synthetic wrapper re-serializes).
+- **Naive-implementation trap**: Computing "transaction size" for fee/maxTxSize purposes as `len(raw tx bytes as received from the network or as stored in the block)` — this is the single most natural implementation choice, and it is WRONG: the reference re-serializes body+wits+auxdata into a synthetic 3-element list, dropping `IsValid`, at a fixed low protocol version, which can differ in byte length from both the segwit block encoding and the mempool-submission encoding for the exact same logical transaction.
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Tx.hs:151-173`; `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:432-490` (`toCBORForSizeComputation`, `toCBORForMempoolSubmission` comment); `cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:286-309`; `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core/Era.hs:182-183` (`eraProtVerLow`); consumers at `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:570-583` (`validateMaxTxSizeUTxO`, using the same `tx ^. sizeTxF`)
+- **Consequence if wrong**: Systematic fee/size-limit divergence on every single transaction with a non-empty `IsValid`-carrying encoding difference (Alonzo+) or any transaction near the `maxTxSize` boundary — since both `minFeeTx` and `maxTxSize` key off exactly this same synthetic byte count, an off-by-a-few-bytes discrepancy here corrupts the two most fundamental validity checks in the entire ledger.
+- **Test vector**: Construct a minimal Alonzo+ transaction, note its actual raw CBOR length as it would be transmitted via `toCBORForMempoolSubmission` (4-element list including `IsValid`) versus `tx ^. sizeTxF`'s 3-element-list length (`IsValid` omitted) — the two byte counts must differ by at least the 1-byte CBOR encoding of a boolean, and `sizeTxF`'s (smaller) value is the one that determines both the minimum fee and the max-size boundary, not the mempool-wire length. Ground truth: evaluate `toCBORForMempoolSubmission` vs `toCBORForSizeComputation` on the identical `AlonzoTx` value and diff the byte lengths.
+- **Existing golden data**: NONE found as a dedicated size-discrepancy test; `eras/alonzo/impl/test`/`eras/shelley/impl/test` roundtrip/serialization tests exercise both encodings separately but not their length difference.
+
+### FEE-41: Plutus script execution-unit fee (`txscriptfee`) rounds with CEILING on the combined mem+step cost — opposite rounding direction from the reference-script tier fee (FEE-35, floor) and monetary expansion (floor)
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: Alonzo onward (part of every `minFeeTx` calculation once any redeemer exists)
+- **Behaviour**: `txscriptfee Prices {prMem, prSteps} ExUnits {exUnitsMem = m, exUnitsSteps = s} = Coin $ ceiling $ (fromIntegral m * unboundRational prMem) + (fromIntegral s * unboundRational prSteps)`. The memory-unit cost and step-unit cost are each computed as exact `Rational` products (`ExUnits` count times the `UnitInterval`-typed price-per-unit), SUMMED as exact Rationals, and only THEN rounded — with `ceiling`, not `floor` — exactly once, at the very end. This directly parallels the collateral formula's ceiling (FEE-22/FEE-33) but is the OPPOSITE rounding direction from `tierRefScriptFee` (FEE-35, floor) and from `monetaryExpansion`/`treasuryCut` (FEE-29/FEE-30, floor) — there is no single, uniform "ledger rounds down" or "ledger rounds up" rule; each formula's rounding direction must be individually verified against source.
+- **Naive-implementation trap**: (a) assuming a single project-wide rounding convention (e.g. "the ledger always floors monetary amounts," which is true for FEE-29/FEE-30/FEE-35 but false here); (b) rounding `mem`-cost and `step`-cost SEPARATELY (e.g. `ceiling(m*prMem) + ceiling(s*prSteps)`) instead of summing the two exact Rationals first and rounding once — these two approaches differ whenever both fractional parts are non-zero but their sum crosses (or doesn't cross) an integer boundary differently than the two individually-ceilinged parts would.
+- **Evidence**: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:198-204`
+```haskell
+txscriptfee :: Prices -> ExUnits -> Coin
+txscriptfee Prices {prMem, prSteps} ExUnits {exUnitsMem = m, exUnitsSteps = s} =
+  Coin $
+    ceiling $
+      (fromIntegral m * unboundRational prMem)
+        + (fromIntegral s * unboundRational prSteps)
+```
+- **Consequence if wrong**: Fee mismatch (too low if a naive floor is used, too high if per-component ceiling is used instead of ceiling-of-sum) on every transaction that runs a Plutus script -> tx wrongly accepted (underpriced) or wrongly rejected (overpriced, causing a wallet's fee estimate to never match what the node demands).
+- **Test vector**: `prMem = 577 % 10000`, `prSteps = 721 % 10000000`, `m = 3`, `s = 1` -> `memCost = 1731 % 10000 = 0.1731`, `stepCost = 721 % 10000000 = 0.0000721`, `sum = 0.1731721` -> `ceiling(0.1731721) = 1`. Boundary case distinguishing sum-then-ceiling from ceiling-then-sum: choose `m`, `prMem` so `m*prMem = 2.3` and `s`, `prSteps` so `s*prSteps = 0.3` -> individually-ceilinged-and-summed = `3 + 1 = 4`, but summed-then-ceilinged = `ceiling(2.6) = 3` — the two approaches disagree, and the reference computes `3`. Ground truth: `txscriptfee` directly, or mainnet `Prices` values (`prMem`, `prSteps`) from a Conway genesis/params dump.
+- **Existing golden data**: NONE found as a dedicated boundary golden test in this pass; likely covered indirectly by Alonzo/Babbage fee property tests.
+
+### FEE-42: `maxTxExUnits` (per-transaction, pointwise) and `maxBlockExUnits` (block-wide sum, pointwise) are two structurally separate checks enforced in two different STS rules
+- **Severity**: VALIDITY
+- **Applies to**: Alonzo onward
+- **Behaviour**: `validateExUnitsTooBigUTxO` (in `UTXO`/`UTXOS`) checks a single transaction's total redeemer `ExUnits` (`totExUnits tx = foldMap snd $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL`) against `pp ^. ppMaxTxExUnitsL`, using `pointWiseExUnits (<=)` — an independent `<=` comparison on BOTH the `mem` and `steps` components (`zipSemiExUnits`, `All`-combined), i.e. a tx can be rejected on the memory bound alone even if steps are far under budget, or vice versa. Separately, in `BBODY`, `validateExUnits txs (pp ^. ppMaxBlockExUnitsL)` sums `totExUnits` over EVERY transaction in the block (`foldMap totExUnits txs`) and applies the same pointwise `<=` check against `ppMaxBlockExUnitsL` — a block-level aggregate cap independent of (and checked in a different STS rule from) the per-tx cap.
+- **Naive-implementation trap**: Implementing only the per-tx `maxTxExUnits` check and assuming a block of individually-valid transactions is automatically block-valid (missing that a block full of transactions each just under `maxTxExUnits` can still collectively exceed `maxBlockExUnits`, and must be checked in `BBODY`, separately, as a sum); or implementing the pointwise mem/steps comparison as a single combined scalar (e.g. weighted sum) instead of two independent AND'd inequalities.
+- **Evidence**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:461-477` (`validateExUnitsTooBigUTxO`); `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Bbody.hs:158-176` (`validateExUnits`); `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:152-157` (`pointWiseExUnits`, `zipSemiExUnits`)
+- **Consequence if wrong**: A reimplementation checking only the per-tx cap would wrongly accept an over-budget block; one that treats mem/steps as a single combined resource would reject/accept transactions at the wrong boundary whenever mem and step usage trade off differently than the reference's independent per-dimension caps.
+- **Test vector**: `maxTxExUnits = ExUnits {mem=10_000_000, steps=10_000_000_000}`. A tx with `ExUnits {mem=10_000_001, steps=1}` -> REJECTED (`ExUnitsTooBigUTxO`) purely on the mem dimension despite steps being trivially small. Block-level: `maxBlockExUnits = ExUnits {mem=50_000_000, steps=40_000_000_000}`; 6 individually-valid transactions each using `ExUnits {mem=9_000_000, steps=1_000_000}` (each under the 10M per-tx mem cap) sum to `mem=54_000_000 > 50_000_000` -> block REJECTED (`TooManyExUnits`) even though every individual tx passed its own check. Ground truth: `validateExUnitsTooBigUTxO` and `validateExUnits` directly.
+- **Existing golden data**: NONE found as a dedicated boundary test in this pass; likely covered by Alonzo `Bbody`/`Utxo` property test suites.
+
+### FEE-43: `maxCollateralInputs` is checked with inclusive `<=` against a `Word16`-typed parameter; the input count is a `Set TxIn` size, so no duplicate-input trap exists here
+- **Severity**: COSMETIC
+- **Applies to**: Alonzo onward
+- **Behaviour**: `validateTooManyCollateralInputs pp txBody = failureUnless (numColl <= maxColl) $ TooManyCollateralInputs ...` where `numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL` and `maxColl = pp ^. ppMaxCollateralInputsL :: Word16`. Because `collateralInputsTxBodyL` is typed as a `Set TxIn` (not a list), structural duplicate `TxIn`s are impossible to submit in the first place — there is no separate dedup step needed, unlike the reference-script size accounting of FEE-38. The comparison is inclusive (`<=`, exactly `maxColl` collateral inputs is allowed).
+- **Naive-implementation trap**: Using a signed/narrower integer type than `Word16` (e.g. `byte`/`Int8`) for the max-collateral-inputs parameter, or implementing collateral inputs as a `List`/`Vec` in the reimplementation (permitting duplicates) and then needing an explicit, easy-to-forget dedup step before comparing against the cap that the Haskell type system makes structurally unnecessary.
+- **Evidence**: `cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:484-494`
+```haskell
+validateTooManyCollateralInputs pp txBody =
+  failureUnless (numColl <= maxColl) $
+    TooManyCollateralInputs Mismatch {mismatchSupplied = numColl, mismatchExpected = maxColl}
+  where
+    maxColl, numColl :: Word16
+    maxColl = pp ^. ppMaxCollateralInputsL
+    numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL
+```
+- **Consequence if wrong**: Minor — an off-by-one on the boundary (`<` instead of `<=`) would wrongly reject a tx with exactly `maxColl` collateral inputs.
+- **Test vector**: `maxCollateralInputs = 3`. A tx with exactly 3 distinct collateral `TxIn`s -> ACCEPTED (boundary inclusive). 4 distinct collateral inputs -> `TooManyCollateralInputs`.
+- **Existing golden data**: NONE found as a dedicated boundary test.
+
+### FEE-44: `MultiAsset`'s canonical-map `pointwise` equality has an asymmetric recursion bug: a non-canonical zero entry is treated inconsistently depending on which side of the comparison it's on
+- **Severity**: VALIDITY
+- **Applies to**: All multi-asset eras (library-level, `Data.CanonicalMaps` + `Cardano.Ledger.Mary.Value`) — a deeper subtlety within the same mechanism as FEE-11/FEE-13
+- **Behaviour**: `CM.pointwise`'s recursive case, when a key from the second map is missing from a **non-empty** first map, returns `False` immediately without checking whether the corresponding value would compare equal to zero — it only performs the "missing key ~ zero" comparison in the base cases where one whole side has already been fully consumed down to `Tip` (empty):
+```haskell
+pointwise _ Tip Tip = True
+pointwise p Tip m@Bin {} = all (zeroC `p`) m
+pointwise p m@Bin {} Tip = all (`p` zeroC) m
+pointwise p m (Bin _ k v2 ls rs) =
+  case Map.splitLookup k m of
+    (lm, Just v1, rm) -> p v1 v2 && pointwise p ls lm && pointwise p rs rm
+    _ -> False   -- does NOT check v2 == zeroC here, even though the "missing ~ zero" semantics apply everywhere else in this function
+```
+  Concretely: `m1 = MultiAsset {A: {x: 5}}` (non-canonical-safe, ordinary) compared against `m2 = MultiAsset {A: {x: 5}, B: {y: 0}}` (illegally carrying an explicit non-canonical zero at key `B`, e.g. hand-constructed, bypassing the canonical combinators of FEE-13) evaluates `m1 == m2` as `False` — even though semantically `B: {y: 0}` "should" be indistinguishable from absent. But `m3 = MultiAsset {}` (fully empty) vs `m4 = MultiAsset {A: {x: 0}}` (single non-canonical zero entry) evaluates `m3 == m4` as `True`, because that comparison hits the `Tip`-vs-`Bin` base case, which DOES check against `zeroC`.
+- **Naive-implementation trap**: Assuming `MultiAsset`/`Value` equality treats "missing" and "present-but-zero" identically and uniformly (a natural simplification, and correct whenever the canonical-arithmetic invariant of FEE-13 holds) — but the reference's own equality function only enforces this uniformly when one side is entirely empty; once BOTH sides are non-empty, a stray non-canonical zero entry on either side breaks equality outright rather than being ignored. A reimplementer who writes their own recursive/hash-based equality "the obviously correct way" (treat missing-or-zero as always equivalent, symmetric in both operands) will disagree with the reference on this specific asymmetric case.
+- **Evidence**: `cardano-ledger/libs/cardano-data/src/Data/CanonicalMaps.hs:98-111`; consumed by `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:162-163` (`instance Eq MultiAsset`)
+- **Consequence if wrong**: A reimplementation's own equality/dedup logic could disagree with the reference `Eq MultiAsset`/`Eq MaryValue` instance on adversarially- or bug-constructed (non-canonical) values — most concretely relevant to comparing a freshly-decoded pre-PV9 `MultiAsset` (before pruning, FEE-10) against a post-arithmetic canonical one in any code path that does so before pruning runs.
+- **Test vector**: `m1 = {A: {x: 5}}` vs `m2 = {A: {x: 5}, B: {y: 0}}` (both non-empty, one side has a stray zero at a key not present in the other) -> reference `m1 == m2` is `False`. `m3 = {}` vs `m4 = {A: {x: 0}}` (one side fully empty) -> reference `m3 == m4` is `True`. The inconsistency between these two structurally-similar-looking cases (a "spurious" zero entry sometimes being ignored, sometimes not, depending only on whether the *other* operand happens to be empty) is the crux of the trap. Ground truth: evaluate `(==)` on hand-constructed `MultiAsset` values (bypassing the smart constructors) directly against this exact `cardano-ledger` checkout.
+- **Existing golden data**: NONE — this is a library-internal edge case unlikely to be covered by ledger-level golden tests, since normal code paths never produce non-canonical values (FEE-13).
+
+### FEE-45: The ada-only `Value` CBOR ENCODING fast path is a structural `Map.null` check, not a semantic "worth only ada" check — the encode-side counterpart to the decode-side pruning of FEE-10
+- **Severity**: CONSENSUS-CRITICAL
+- **Applies to**: All multi-asset eras
+- **Behaviour**: `instance EncCBOR MaryValue where encCBOR (MaryValue c ma@(MultiAsset m)) = if Map.null m then encCBOR c else encode (Rec MaryValue !> To c !> To ma)`. When the `MultiAsset` map is structurally empty, `Value` encodes as a bare CBOR integer (the ada `Coin`, matching the pre-Mary `Value = Coin` wire format); otherwise it encodes as a 2-element array `[coin, multiasset]`. This is a purely structural check (`Map.null`), identical in shape to `isAdaOnly`, not a semantic "are all quantities zero" check.
+- **Naive-implementation trap**: Given the self-pruning invariant normally holds (FEE-13), `Map.null` and "semantically ada-only" coincide in practice for values produced entirely through the canonical arithmetic combinators. But any code path that constructs a `MaryValue` directly (bypassing `mempty`/`canonicalMapUnion`) and leaves a residual empty-inner-map policy entry (e.g. `MultiAsset (Map.fromList [(pid, Map.empty)])` — an outer map that is non-null but whose value is an empty inner map) will NOT take the ada-only encoding path, producing a materially different (larger) CBOR encoding — and therefore a different `TxOut`/`TxBody` hash — than the "equivalent" true-ada-only value, even though a hand-rolled reimplementation's own "is ada only" predicate might check "all quantities are zero" instead of "outer map is empty" and disagree with the reference encoder's actual branch condition.
+- **Evidence**: `cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:350-358`
+```haskell
+instance EncCBOR MaryValue where
+  encCBOR (MaryValue c ma@(MultiAsset m)) =
+    if Map.null m
+      then encCBOR c
+      else encode $ Rec MaryValue !> To c !> To ma
+```
+- **Consequence if wrong**: A different serialized byte representation for a "logically ada-only" `Value` than the reference ledger for the same logical content -> signature/hash verification failures, chain divergence, if a reimplementation's own encoder branches on a different (semantic rather than structural) predicate.
+- **Test vector**: Value A: `MaryValue (Coin 5) (MultiAsset Map.empty)` -> encodes as bare `5` (1-3 bytes depending on CBOR int width). Value B: `MaryValue (Coin 5) (MultiAsset (Map.singleton pid Map.empty))` (non-canonical, outer map has one entry mapping to an empty inner map) -> encodes as a 2-element array `[5, {pid: {}}]`, a different (larger) byte sequence, even though both arguably "mean" 5 ada and nothing else. Reference code never produces value B through normal arithmetic (canonical combinators prune the empty inner map away, dropping the outer key too, per FEE-13), so this is a trap primarily for hand-constructed test/golden data or a reimplementation's own value-normalization logic. Ground truth: `Cardano.Ledger.Mary.Value.encCBOR` directly.
+- **Existing golden data**: NONE targeting this specific non-canonical-encoding edge case; general CBOR round-trip golden tests exist under `eras/mary/impl/test-suite`.
