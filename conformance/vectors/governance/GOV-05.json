@@ -1,0 +1,101 @@
+{
+  "id": "GOV-05",
+  "title": "DRep denominator excludes unregistered *and* expired DReps entirely",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "function": "dRepAcceptedRatio :: RatifyEnv era -> Map (Credential DRepRole) Vote -> GovAction era -> Rational",
+    "definition": "yesStake %? totalExcludingAbstainStake, folding over `reDRepDistr`",
+    "perEntryForADRepCredential": {
+      "not a key of reDRepState": "(yes, tot) — contributes to NEITHER, even with a VoteYes",
+      "reCurrentEpoch > drepExpiry": "(yes, tot) — contributes to NEITHER, even with a VoteYes",
+      "active, no vote": "(yes, tot + stake) — an implicit No",
+      "active, VoteYes": "(yes + stake, tot + stake)",
+      "active, VoteNo": "(yes, tot + stake)",
+      "active, Abstain": "(yes, tot) — removed from the denominator"
+    },
+    "expiryComparison": "strict `>`. A DRep whose drepExpiry EQUALS reCurrentEpoch is still active.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:255-281"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/DRepRatifySpec.hs:81-158 (\"DRep vote count for arbitrary vote ratios\"). Its last assertion, at :127-158, is literally this finding: it expires half the DReps, gives every expired DRep a VoteYes, and asserts the ratio equals the ratio computed with only the active DReps present. It uses `reCurrentEpoch = EpochNo 5`, active expiry `EpochNo 10`, expired expiry `EpochNo 3`. An earlier assertion at :117-126 sets every DRep's expiry to `EpochNo 9` with `reCurrentEpoch = EpochNo 10` and asserts the ratio is 0.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"DRep vote count for arbitrary vote ratios\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The cases below are exact evaluations of the fold quoted above. The fold's per-branch behaviour is what the cited property asserts."
+  },
+  "cases": [
+    {
+      "name": "expired-yes-vote-is-invisible",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": { "DRepCredential A": 100, "DRepCredential B": 100, "DRepCredential C": 100 },
+        "reDRepState": { "A": { "drepExpiry": 100 }, "B": { "drepExpiry": 100 }, "C": { "drepExpiry": 9 } },
+        "gasDRepVotes": { "A": "VoteYes", "C": "VoteYes" },
+        "govAction": "InfoAction (the ratio function never consults a threshold, so the action only matters for the predefined DReps — GOV-06)"
+      },
+      "expect": {
+        "yesStake": 100,
+        "totalExcludingAbstainStake": 200,
+        "dRepAcceptedRatio": "1/2"
+      },
+      "discriminates": "Three natural errors all fail here and each fails differently: keeping C's stake in the denominator gives 100/300; counting C's Yes gives 200/300; doing both gives 200/300 as well but for the opposite reason. Only dropping C from both sides gives 1/2."
+    },
+    {
+      "name": "expiry-equal-to-current-epoch-is-still-active",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": { "DRepCredential A": 100, "DRepCredential B": 100, "DRepCredential C": 100 },
+        "reDRepState": { "A": { "drepExpiry": 100 }, "B": { "drepExpiry": 100 }, "C": { "drepExpiry": 10 } },
+        "gasDRepVotes": { "A": "VoteYes", "C": "VoteYes" },
+        "govAction": "InfoAction"
+      },
+      "expect": {
+        "yesStake": 200,
+        "totalExcludingAbstainStake": 300,
+        "dRepAcceptedRatio": "2/3"
+      },
+      "discriminates": "The boundary. `reCurrentEpoch > drepExpiry` is strict, so expiry == currentEpoch is the LAST active epoch. An implementation using `>=` drops C one epoch early and returns 1/2 — the previous case's answer. The two cases differ only in C's expiry, by one."
+    },
+    {
+      "name": "unregistered-drep-with-a-yes-vote-is-invisible",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": { "DRepCredential A": 100, "DRepCredential D": 900 },
+        "reDRepState": { "A": { "drepExpiry": 100 } },
+        "gasDRepVotes": { "A": "VoteNo", "D": "VoteYes" },
+        "govAction": "InfoAction",
+        "note": "D has stake in the distribution but no entry in reDRepState — an unregistered (or just-deregistered) DRep."
+      },
+      "expect": {
+        "yesStake": 0,
+        "totalExcludingAbstainStake": 100,
+        "dRepAcceptedRatio": "0"
+      },
+      "discriminates": "D holds nine tenths of the stake and voted Yes. An implementation that tallies from the vote map rather than from the distribution, or that keeps unregistered entries in the denominator, returns 900/1000 = 9/10 or 900/100 respectively. Note GOV-45 says such an entry should not normally be built into the distribution at all; this vector pins the behaviour of the ratio function if one is."
+    },
+    {
+      "name": "silent-active-drep-is-a-No-abstain-is-a-removal",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": { "DRepCredential A": 100, "DRepCredential B": 100, "DRepCredential E": 100 },
+        "reDRepState": { "A": { "drepExpiry": 100 }, "B": { "drepExpiry": 100 }, "E": { "drepExpiry": 100 } },
+        "gasDRepVotes": { "A": "VoteYes", "E": "Abstain" },
+        "govAction": "InfoAction"
+      },
+      "expect": {
+        "yesStake": 100,
+        "totalExcludingAbstainStake": 200,
+        "dRepAcceptedRatio": "1/2",
+        "note": "B (silent, active) is in the denominator; E (Abstain) is not."
+      },
+      "discriminates": "Separates the two ways of leaving the numerator. An implementation that treats a silent DRep like an abstaining one gets 100/100 = 1; one that treats an abstention like a No gets 100/300."
+    }
+  ],
+  "status": "VERIFIED"
+}

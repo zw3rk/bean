@@ -1,0 +1,105 @@
+{
+  "id": "GOV-56",
+  "title": "`%?` returns 0 on a zero denominator — \"nobody can vote\" is a rejection, not an acceptance",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "operator": "(%?) :: Integral a => a -> a -> Ratio a;  x %? y | y == 0 = 0 | otherwise = x % y",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes/NonZero.hs:150-153",
+    "callSites": [
+      "committeeAcceptedRatio — Rules/Ratify.hs:144",
+      "spoAcceptedRatio — Rules/Ratify.hs:208",
+      "dRepAcceptedRatio — Rules/Ratify.hs:259"
+    ],
+    "interactionWithTheThresholdTest": "`r == minBound || ratio >= unboundRational r`. A zero ratio fails every threshold above 0 and passes a threshold of exactly 0 — but the 0 case is short-circuited before the ratio is computed at all (GOV-10), so `0 %? 0` never actually decides an acceptance."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/DRepRatifySpec.hs:159-169 (\"If all votes are abstain, accepted ratio is zero\", generated with `abstain = 50%100, alwaysAbstain = 50%100`); cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/SPORatifySpec.hs:108-125 (same name); cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/CommitteeRatifySpec.hs:111-118 (\"If all abstain, ratio is 0\", generated with `Ratios {yes = 0, no = 0, abstain = 1}`); the no-stake variants at DRepRatifySpec.hs:199-206 and SPORatifySpec.hs:97-105 (\"If there is no stake, accept iff threshold is zero\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"abstain\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "drep-electorate-entirely-abstaining",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": { "DRepAlwaysAbstain": 500, "DRepCredential A": 500 },
+        "reDRepState": { "A": { "drepExpiry": 100 } },
+        "gasDRepVotes": { "A": "Abstain" },
+        "govAction": "TreasuryWithdrawals",
+        "dvtTreasuryWithdrawal": "1/2"
+      },
+      "expect": {
+        "yesStake": 0,
+        "totalExcludingAbstainStake": 0,
+        "dRepAcceptedRatio": "0",
+        "isDRepAccepted": false
+      },
+      "discriminates": "Defining 0/0 as 1 — 'everyone who could vote, voted yes' — accepts a treasury withdrawal that nobody supported. Raising a division-by-zero error crashes the epoch boundary on a chain where all stake abstains, which is a reachable mainnet state."
+    },
+    {
+      "name": "committee-entirely-abstaining",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100 },
+        "csCommitteeCreds": { "c1": "CommitteeHotCredential h1", "c2": "CommitteeHotCredential h2" },
+        "gasCommitteeVotes": { "h1": "Abstain", "h2": "Abstain" },
+        "committeeThreshold": "1/2",
+        "ppCommitteeMinSize": 0
+      },
+      "expect": {
+        "yesVotes": 0,
+        "totalExcludingAbstain": 0,
+        "committeeAcceptedRatio": "0",
+        "isCommitteeAccepted": false
+      },
+      "discriminates": "Same operator, integer counts instead of stake. An implementation that special-cases the committee ('an empty quorum is trivially met') accepts."
+    },
+    {
+      "name": "spo-denominator-collapses-only-through-abstention",
+      "given": {
+        "protocolVersion": 10,
+        "action": "ParameterChange touching txFeePerByte",
+        "unPoolDistr": { "P1": 60, "P2": 40 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "P1": "DRepAlwaysAbstain", "P2": "DRepAlwaysAbstain" },
+        "gasStakePoolVotes": {},
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 100,
+        "denominator": 0,
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "`pdTotalActiveStake` can never itself be zero (GOV-68), so subtraction by `abstainStake` is the only route to a zero denominator. An implementation that guards `pdTotalActiveStake == 0` but not the difference still divides by zero here."
+    },
+    {
+      "name": "empty-distribution-with-a-non-zero-total-still-gives-zero",
+      "given": {
+        "protocolVersion": 10,
+        "action": "HardForkInitiation",
+        "unPoolDistr": {},
+        "pdTotalActiveStake": 100,
+        "gasStakePoolVotes": {},
+        "pvtHardForkInitiation": "1/2"
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 0,
+        "denominator": 100,
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "This is the shape asserted by SPORatifySpec.hs:97-105 (`PoolDistr Map.empty (knownNonZeroCoin @100)`, accept iff the threshold is zero). The denominator is NOT zero here — the guard never fires — and the ratio is 0 because the numerator is. An implementation that shortcuts 'empty distribution => 0/0 => special case' happens to get the right answer; one that shortcuts 'empty distribution => unanimous' does not."
+    }
+  ],
+  "status": "VERIFIED"
+}

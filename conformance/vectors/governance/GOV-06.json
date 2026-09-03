@@ -1,0 +1,124 @@
+{
+  "id": "GOV-06",
+  "title": "`DRepAlwaysNoConfidence` is always in the DRep denominator; `DRepAlwaysAbstain` never is",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:276-281",
+    "predefinedDReps": {
+      "DRepAlwaysNoConfidence": "action is `NoConfidence _` -> (yes + stake, tot + stake); ANY other action -> (yes, tot + stake)",
+      "DRepAlwaysAbstain": "(yes, tot) — neither numerator nor denominator, for every action"
+    },
+    "note": "Both are keys of `reDRepDistr` and are NOT subject to the registration or expiry checks that apply to `DRepCredential` entries (GOV-05). The guard is `NoConfidence _` only — `UpdateCommittee` is NOT covered."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:948-1057 (\"Predefined DReps\": \"acceptedRatio with default DReps\" :949, \"AlwaysNoConfidence\" :978, \"AlwaysAbstain\" :1011, \"DRepAlwaysNoConfidence is sufficient to pass NoConfidence\" :1042); the unit-level branch behaviour is also asserted by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/DRepRatifySpec.hs:103-110 (the `expectedNoConfidence` formula, which adds `stakeNoConfidence` to the numerator only for `NoConfidence`) and :159-177 (\"If all votes are abstain, accepted ratio is zero\", \"If all votes are no confidence, accepted ratio is zero\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Predefined DReps\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Cases are exact evaluations of the fold on a hand-built `reDRepDistr`. `InfoAction` is used as the action argument wherever the action only needs to be 'not NoConfidence': `dRepAcceptedRatio` never consults a threshold, so the InfoAction row of GOV-12 does not interfere. An END-TO-END ImpTest must NOT use InfoAction — it can never be ratified (GOV-12) — use TreasuryWithdrawals with `dvtTreasuryWithdrawal`."
+  },
+  "cases": [
+    {
+      "name": "alwaysabstain-shrinks-the-electorate-alwaysnoconfidence-does-not",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": {
+          "DRepAlwaysAbstain": 400,
+          "DRepAlwaysNoConfidence": 100,
+          "DRepCredential A": 100
+        },
+        "reDRepState": { "A": { "drepExpiry": 100 } },
+        "gasDRepVotes": { "A": "VoteYes" },
+        "govAction": "InfoAction"
+      },
+      "expect": {
+        "yesStake": 100,
+        "totalExcludingAbstainStake": 200,
+        "dRepAcceptedRatio": "1/2"
+      },
+      "discriminates": "Four fifths of the stake sits on the two predefined DReps and they are treated in OPPOSITE ways. Treating both as abstain gives 100/100 = 1; treating both as in-denominator gives 100/600 = 1/6; treating AlwaysNoConfidence as a Yes gives 200/200 = 1. Only the asymmetric rule gives 1/2."
+    },
+    {
+      "name": "alwaysnoconfidence-is-a-Yes-on-NoConfidence-with-no-credential-votes",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": {
+          "DRepAlwaysAbstain": 400,
+          "DRepAlwaysNoConfidence": 100,
+          "DRepCredential A": 100
+        },
+        "reDRepState": { "A": { "drepExpiry": 100 } },
+        "gasDRepVotes": {},
+        "govAction": "NoConfidence SNothing"
+      },
+      "expect": {
+        "yesStake": 100,
+        "totalExcludingAbstainStake": 200,
+        "dRepAcceptedRatio": "1/2"
+      },
+      "discriminates": "Nobody voted, yet the ratio is 1/2. An implementation that requires an explicit ballot to enter the numerator returns 0 and can never pass a motion of no confidence backed only by AlwaysNoConfidence delegation — the mainnet-relevant case."
+    },
+    {
+      "name": "alwaysnoconfidence-is-a-No-on-UpdateCommittee",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": {
+          "DRepAlwaysNoConfidence": 100,
+          "DRepCredential A": 100
+        },
+        "reDRepState": { "A": { "drepExpiry": 100 } },
+        "gasDRepVotes": { "A": "VoteYes" },
+        "govAction": "UpdateCommittee SNothing mempty mempty (1 %! 2)"
+      },
+      "expect": {
+        "yesStake": 100,
+        "totalExcludingAbstainStake": 200,
+        "dRepAcceptedRatio": "1/2"
+      },
+      "discriminates": "The guard is `NoConfidence _` and nothing else. An implementation that also treats `UpdateCommittee` as a no-confidence-flavoured action gives 200/200 = 1 and lets a committee replacement through on AlwaysNoConfidence stake alone. Compare with the previous case, where the same distribution and the same absent votes yield a numerator."
+    },
+    {
+      "name": "predefined-dreps-are-exempt-from-registration-and-expiry",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": {
+          "DRepAlwaysNoConfidence": 100,
+          "DRepCredential A": 100
+        },
+        "reDRepState": {},
+        "gasDRepVotes": {},
+        "govAction": "NoConfidence SNothing",
+        "note": "reDRepState is EMPTY: A is unregistered and is therefore dropped (GOV-05), while DRepAlwaysNoConfidence is not looked up at all."
+      },
+      "expect": {
+        "yesStake": 100,
+        "totalExcludingAbstainStake": 100,
+        "dRepAcceptedRatio": "1"
+      },
+      "discriminates": "An implementation that routes the predefined DReps through the same registration/expiry lookup as credential DReps finds no entry and drops them, yielding 0 %? 0 = 0. The predefined constructors are matched before any map lookup."
+    },
+    {
+      "name": "all-stake-on-alwaysabstain-collapses-the-denominator",
+      "given": {
+        "reCurrentEpoch": 10,
+        "reDRepDistr": { "DRepAlwaysAbstain": 1000 },
+        "reDRepState": {},
+        "gasDRepVotes": {},
+        "govAction": "InfoAction"
+      },
+      "expect": {
+        "yesStake": 0,
+        "totalExcludingAbstainStake": 0,
+        "dRepAcceptedRatio": "0"
+      },
+      "discriminates": "0 %? 0 is 0, not 1 and not an error (GOV-56). An implementation that reads an empty electorate as unanimous consent accepts every DRep-gated action on a chain where all stake abstains."
+    }
+  ],
+  "status": "VERIFIED"
+}

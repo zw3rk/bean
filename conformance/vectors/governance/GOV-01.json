@@ -1,0 +1,130 @@
+{
+  "id": "GOV-01",
+  "title": "RATIFY runs against an epoch-boundary snapshot, not live state",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ]
+  },
+  "timingModel": {
+    "pulser": "At the boundary ENTERING epoch e, EPOCH completes the pulser created at the previous boundary (its `dpCurrentEpoch = e-1`) and applies its RatifyState. It then creates a FRESH pulser with `dpCurrentEpoch = e`, snapshotting Proposals (with their votes), Accounts, InstantStake, vsDReps, vsCommitteeState, ssStakeMarkPoolDistr and the treasury as of that boundary.",
+    "consequence": "`RatifyEnv.reCurrentEpoch = e` means 'ratification computed FROM the state as it stood entering epoch e, APPLIED at the boundary entering e+1'. Anything that happens during epoch e — votes, hot-key authorisations, DRep registrations, resignations, stake movements — is invisible to that pass and first enters the pulser created at the boundary entering e+1.",
+    "derivedRule": "A proposal submitted in epoch p is first CONSIDERED in the pass with `reCurrentEpoch = p+1` and can be enacted no earlier than the boundary entering p+2. A vote cast in epoch v is first counted in the pass with `reCurrentEpoch = v+1`, i.e. at the boundary entering v+2.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance.hs:490-513 (`setFreshDRepPulsingState`); cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:298-319 and :376"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:688-703 (\"Votes from subsequent epochs are considered for ratification\"): `govActionLifetime = 4`, submit constitution p1 in epoch p, assert the forest root is still SNothing, `passNEpochs 2`, cast the DRep and committee Yes votes, `passNEpochs 2`, then assert the constitution forest root is `SJust p1`. Every governance ImpTest in scope uses `passNEpochs 2` between the last vote and the enactment assertion for this reason.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Votes from subsequent epochs are considered for ratification\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The `vote-in-the-submission-epoch` case is the shape used by essentially every other governance ImpTest (e.g. RatifySpec.hs:1610-1637, where four proposals submitted and voted in epoch p have the first enacted after `passNEpochs 2`). The `vote-one-epoch-later` case is the cited GovSpec test's shape. The last two cases are DERIVED: they combine the snapshot field list read off Governance.hs:497-513 with the already-verified folds of GOV-07 and GOV-05, and no ImpTest asserts them; each carries a `derivation` key saying so."
+  },
+  "cases": [
+    {
+      "name": "vote-in-the-submission-epoch-enacts-two-boundaries-later",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": 4,
+        "epochP": [
+          "submit ParameterChange P touching only `drepDeposit` (no SecurityGroup field, so the SPO body auto-accepts — GOV-14)",
+          "the DRep and every committee member vote Yes on P"
+        ]
+      },
+      "expect": {
+        "afterBoundaryEnteringPPlus1": {
+          "enacted": false,
+          "reason": "the pulser applied here was created entering p and snapshotted the proposal set BEFORE P existed"
+        },
+        "afterBoundaryEnteringPPlus2": {
+          "enacted": true,
+          "reason": "the pulser created entering p+1 saw both P and its votes"
+        }
+      },
+      "discriminates": "Establishes the baseline. An implementation that evaluates ratification against the live NewEpochState at the boundary enacts P one boundary early, entering p+1."
+    },
+    {
+      "name": "vote-one-epoch-after-submission-enacts-one-boundary-later",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": 4,
+        "epochP": [
+          "submit ParameterChange P touching only `drepDeposit`"
+        ],
+        "epochPPlus1": [
+          "the DRep and every committee member vote Yes on P — no votes were cast in epoch p"
+        ]
+      },
+      "expect": {
+        "afterBoundaryEnteringPPlus2": {
+          "enacted": false,
+          "reason": "the pass applied here has reCurrentEpoch = p+1; its pulser was created ENTERING p+1, before the epoch-(p+1) votes were cast, so it sees P with an empty vote map"
+        },
+        "afterBoundaryEnteringPPlus3": {
+          "enacted": true
+        }
+      },
+      "discriminates": "The decisive case, and the one the ledger's own test is built around. The two cases differ ONLY in which epoch the votes were cast, and the enactment boundary shifts by exactly one. An implementation reading live state cannot tell them apart — it enacts entering p+2 in both. Because enactment of a `HardForkInitiation` or `ParameterChange` sets the protocol version and parameters for the next epoch, a one-boundary error here is a chain split, not a cosmetic one."
+    },
+    {
+      "name": "mid-epoch-hot-key-authorisation-does-not-count-in-that-epoch",
+      "given": {
+        "protocolVersion": 10,
+        "epochP": [
+          "submit HardForkInitiation H",
+          "committee members c1 and c2 (already holding hot keys) vote Yes; c3 has no hot key"
+        ],
+        "epochPPlus1": [
+          "c3 sends AuthCommitteeHotKey and votes Yes"
+        ],
+        "committeeThreshold": "1/1",
+        "ppCommitteeMinSize": 0
+      },
+      "expect": {
+        "passWithReCurrentEpochP": {
+          "committeeAcceptedRatio": "2/2",
+          "note": "c3 has no CommitteeState entry in this pulser's snapshot, so it abstains (GOV-07) and the ratio is 1"
+        },
+        "passWithReCurrentEpochPPlus1": {
+          "committeeAcceptedRatio": "3/3",
+          "note": "c3's authorisation and vote are both in this pulser's snapshot"
+        }
+      },
+      "discriminates": "The snapshot covers `vsCommitteeState` too, not only the votes. An implementation that snapshots proposals and votes but reads hot-key authorisations live gets a denominator of 3 in the first pass — with c3 counted as a silent No — and computes 2/3, failing a 1/1 threshold where the ledger passes it.",
+      "derivation": "DERIVED, not golden: `dpCommitteeState = vsCommitteeState vState` is listed verbatim in the pulser constructor (Governance.hs:505), and the ratio follows from GOV-07. No ImpTest asserts this scenario."
+    },
+    {
+      "name": "mid-epoch-drep-registration-does-not-count-in-that-epoch",
+      "given": {
+        "protocolVersion": 10,
+        "epochP": [
+          "submit TreasuryWithdrawals W",
+          "DRep d1 (100 stake) votes Yes"
+        ],
+        "epochPPlus1": [
+          "DRep d2 registers with 900 stake delegated to it and votes No"
+        ],
+        "dvtTreasuryWithdrawal": "1/2"
+      },
+      "expect": {
+        "passWithReCurrentEpochP": {
+          "dRepAcceptedRatio": "1",
+          "isDRepAccepted": true,
+          "appliedAtBoundaryEntering": "p+2"
+        },
+        "note": "W is enacted entering p+2. d2's registration and No vote never affect it, because the pulser that decided W was created entering p+1."
+      },
+      "discriminates": "The snapshot covers `vsDReps` and the stake distribution as well. An implementation reading the live DRep set at the boundary sees d2, computes 100/1000, and blocks the withdrawal. The two implementations disagree about whether the treasury is paid out at all.",
+      "derivation": "DERIVED, not golden: `dpDRepState = vsDReps vState`, `dpAccounts` and `dpInstantStake` are listed verbatim in the pulser constructor (Governance.hs:492-503), and the ratio follows from GOV-05. No ImpTest asserts this scenario."
+    }
+  ],
+  "status": "VERIFIED"
+}

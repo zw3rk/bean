@@ -36,6 +36,14 @@ GROUPS: list[tuple[str, str, tuple[str, ...]]] = [
         (".cbor",),
     ),
     (
+        "Extensionless golden encodings",
+        "Committed encodings with no file extension, produced and checked by the Haskell golden "
+        "tests. The node-to-node set under ouroboros-consensus-cardano is especially useful: it "
+        "holds one Header, Block, GenTx and GenTxId per era, so the era-tag tables can be read "
+        "straight out of the first two bytes.",
+        (),
+    ),
+    (
         "Golden hex and text corpora",
         "Textual corpora, including the Byron address and crypto vectors and the "
         "non-integral fixed-point reference results.",
@@ -81,6 +89,11 @@ def main() -> int:
             if not root.is_dir():
                 continue
             for path in walk(root):
+                if not suffixes:
+                    # Extensionless goldens: identified by living under a `golden` directory.
+                    if path.suffix == "" and "golden" in path.parts:
+                        found.append((str(path.relative_to(SIBLINGS)), path.stat().st_size))
+                    continue
                 if path.suffix in suffixes:
                     # Only text corpora that look like test data, not prose.
                     if path.suffix == ".txt" and "golden" not in str(path).lower() \
@@ -97,10 +110,23 @@ def main() -> int:
         add("")
         add(f"{len(found)} files, {human(sum(s for _, s in found))} total.")
         add("")
-        add("| Path | Size |")
-        add("|---|---:|")
-        for path, size in found:
-            add(f"| `{path}` | {human(size)} |")
+        if len(found) > 80:
+            # Too many to list. Group by directory, which is how a consumer navigates them anyway.
+            groups: dict[str, list[int]] = {}
+            for path, size in found:
+                groups.setdefault(str(Path(path).parent), []).append(size)
+            add("Listed by directory; individual filenames follow the pattern of the era or type they cover.")
+            add("")
+            add("| Directory | Files | Size |")
+            add("|---|---:|---:|")
+            for directory in sorted(groups):
+                sizes = groups[directory]
+                add(f"| `{directory}` | {len(sizes)} | {human(sum(sizes))} |")
+        else:
+            add("| Path | Size |")
+            add("|---|---:|")
+            for path, size in found:
+                add(f"| `{path}` | {human(size)} |")
         add("")
 
     summary = ["## Summary", "", "| Group | Files | Size |", "|---|---:|---:|"]

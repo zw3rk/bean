@@ -1,0 +1,104 @@
+{
+  "id": "GOV-25",
+  "title": "Competing proposals are considered in a global priority order, then submission order, in one sequential fold",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The priority case uses NoConfidence and UpdateCommittee, neither proposable during bootstrap (GOV-17), so it is PV>=10. The same-priority case runs at every PV."
+  },
+  "formula": {
+    "actionPriority": { "NoConfidence": 0, "UpdateCommittee": 1, "NewConstitution": 2, "HardForkInitiation": 3, "ParameterChange": 4, "TreasuryWithdrawals": 5, "InfoAction": 6 },
+    "reorderActions": "SS.fromList . sortOn (actionPriority . gasAction) . toList — `sortOn` is a STABLE sort, so within one priority the original `Proposals` OMap order (submission order, ACROSS epochs) is preserved",
+    "scope": "the sort is GLOBAL over the whole ratify signal, not per purpose tree",
+    "foldIsStateCarrying": "each enactment updates the EnactState — `ensPrevGovActionIds`, `ensCurPParams`, `ensTreasury`, `ensCommittee`, `ensConstitution` — for the NEXT action of the same pass",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:534-546; applied at Governance/DRepPulser.hs:370-379"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:409-437 (\"higher action priority wins\"), :445-476 (\"proposals of same priority are enacted in order of submission\"), :477-505 (\"only the first action of a transaction gets enacted\"); cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/GovActionReorderSpec.hs:23-38 (\"preserves length when reordered\", \"sorts by priority\", \"same priority actions are not rearranged\", \"orders actions correctly with shuffles\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Competing proposals\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Every case is one of the cited ImpTests verbatim."
+  },
+  "cases": [
+    {
+      "name": "higher-priority-wins-over-earlier-submission",
+      "given": {
+        "protocolVersion": 10,
+        "submissionOrder": [
+          "gai1 = UpdateCommittee Nothing mempty [(cc, EpochInterval 30)] (1 %! 3)   -- priority 1, submitted FIRST",
+          "gai2 = NoConfidence SNothing                                              -- priority 0",
+          "gai3 = NoConfidence SNothing                                              -- priority 0"
+        ],
+        "votes": "the DRep and the SPO vote Yes on all three"
+      },
+      "expect": {
+        "afterPassNEpochs2": {
+          "getLastEnactedCommittee": "SJust (GovPurposeId gai2)",
+          "expectNoCurrentProposals": true,
+          "committeeGovStateL": "SNothing"
+        },
+        "why": "gai2 and gai3 sort ahead of gai1; the stable sort keeps gai2 before gai3; gai2 enacts, and gai1 and gai3 are pruned as siblings under the shared `grCommittee` root (GOV-26, GOV-28)."
+      },
+      "discriminates": "Three separate errors are caught. (a) Sorting by submission order only enacts gai1, leaving a committee in place — `committeeGovStateL` would be `SJust`, not `SNothing`. (b) An unstable sort may pick gai3, which is observationally identical here but diverges as soon as the two NoConfidence actions differ. (c) Note `NoConfidence` and `UpdateCommittee` SHARE the `grCommittee` purpose tree, which is why gai1 is pruned rather than left in flight."
+    },
+    {
+      "name": "same-priority-chain-enacts-in-submission-order-in-one-pass",
+      "given": {
+        "protocolVersion": 10,
+        "pvtPPSecurityGroup": "1/1",
+        "dvtPPEconomicGroup": "0/1 (def)",
+        "submissionOrder": [
+          "pGai0 = ParameterChange SNothing {txFeePerByte := val1}",
+          "pGai1 = ParameterChange (SJust pGai0) {txFeePerByte := val2}",
+          "pGai2 = ParameterChange (SJust pGai1) {txFeePerByte := val3}"
+        ],
+        "valueOrdering": "val1 < val2 < val3, all distinct",
+        "votes": "the SPO and every committee member vote Yes on all three"
+      },
+      "expect": {
+        "afterPassNEpochs2": {
+          "getLastEnactedParameterChange": "SJust (GovPurposeId pGai2)",
+          "expectNoCurrentProposals": true,
+          "ppTxFeePerByte": "val3"
+        }
+      },
+      "discriminates": "All three enact in ONE pass and the final parameter is the LAST one's value. Two errors: (a) evaluating every action against the pass's starting EnactState leaves pGai1's parent check failing, so only pGai0 enacts and the fee is val1; (b) applying the enactments in reverse or in an unstable order leaves the fee at val1 or val2. The three values being distinct and ordered makes the observed fee identify exactly which one won."
+    },
+    {
+      "name": "siblings-in-one-transaction-only-the-first-survives",
+      "given": {
+        "protocolVersion": 10,
+        "pvtPPSecurityGroup": "1/1",
+        "singleTransactionContaining": [
+          "ParameterChange SNothing {txFeePerByte := val1} policy",
+          "ParameterChange SNothing {txFeePerByte := val2} policy",
+          "ParameterChange SNothing {txFeePerByte := val3} policy"
+        ],
+        "note": "All three have parent SNothing, so they are SIBLINGS under the same root, not a chain. Their GovActionIds are (txid,0), (txid,1), (txid,2) — GOV-19.",
+        "votes": "the SPO and every committee member vote Yes on all three"
+      },
+      "expect": {
+        "afterPassNEpochs2": { "ppTxFeePerByte": "val1", "expectNoCurrentProposals": true },
+        "why": "the first sibling enacts and becomes the root; the other two are pruned as siblings by `proposalsApplyEnactment` (GOV-28), and their deposits are refunded"
+      },
+      "discriminates": "The contrast with the previous case is exactly the parent field, and it changes the outcome from val3 to val1. An implementation that treats siblings like a chain applies all three and ends at val3; one that prunes only the enacted node leaves two orphaned proposals in the set. The `expectNoCurrentProposals` assertion catches the second error even when the fee happens to be right."
+    },
+    {
+      "name": "stability-within-a-priority-class",
+      "given": {
+        "note": "Unit-level, on `reorderActions` alone.",
+        "input": "any sequence of GovActionStates",
+        "property": "for any two elements with equal `actionPriority`, their relative order in the output equals their relative order in the input"
+      },
+      "expect": {
+        "assertedBy": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/GovActionReorderSpec.hs:30-34 (\"same priority actions are not rearranged\"), alongside :23 (\"preserves length when reordered\") and :26 (\"sorts by priority\")"
+      },
+      "discriminates": "Java's `Collections.sort` and `List.sort` are stable, but `Arrays.sort` on primitives and any comparator-based heap or quicksort is not. Substituting an unstable sort passes 'sorts by priority' and fails only when two same-priority proposals compete — which is the mainnet case for chained ParameterChanges."
+    }
+  ],
+  "status": "VERIFIED"
+}

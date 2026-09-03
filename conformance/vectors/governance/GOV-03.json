@@ -1,0 +1,204 @@
+{
+  "id": "GOV-03",
+  "title": "SPO *default* (non-)vote is action-type- and protocol-version-dependent",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The bootstrap branch fires only at PV9 (`hardforkConwayBootstrapPhase pv = pvMajor pv == 9`, GOV-16). The HardForkInitiation branch fires at EVERY PV and is checked BEFORE the bootstrap branch."
+  },
+  "formula": {
+    "decisionOrderForAPoolWithNoExplicitVote": [
+      "1. action is HardForkInitiation  -> (yes, abstain) unchanged, i.e. a plain No — at every PV",
+      "2. else pvMajor == 9             -> abstain += stake  — unconditionally",
+      "3. else defaultStakePoolVote poolId reStakePools reAccounts:",
+      "     DefaultNoConfidence AND action is NoConfidence -> yes += stake",
+      "     DefaultAbstain                                 -> abstain += stake",
+      "     otherwise (incl. DefaultNoConfidence on any other action) -> unchanged (No)"
+    ],
+    "defaultStakePoolVote": "look the pool up in `reStakePools`, take its `spsAccountId` (the pool's REWARD ACCOUNT), look that account up in `reAccounts`, read `dRepDelegationAccountStateL`. DRepAlwaysAbstain -> DefaultAbstain; DRepAlwaysNoConfidence -> DefaultNoConfidence; a DRepCredential, or no delegation, or a missing pool/account -> DefaultNo.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:212-224 and Governance.hs:569-577"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1362-1608 (\"SPO default votes\": \"During bootstrap phase\" -> \"Default vote is Abstain in general\" :1364, \"HardForkInitiation - default vote is No\" :1406; \"After bootstrap phase\" -> \"Default vote is No in general\" :1442, \"HardForkInitiation - default vote is No\" :1476, \"Staking address delegated to AlwaysNoConfidence\" :1530, \"Staking address delegated to AlwaysAbstain\" :1562); the exact per-branch formula is asserted by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/SPORatifySpec.hs:57-93",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"SPO default votes\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Every case below is an exact evaluation of the branch structure quoted above on a hand-built RatifyEnv. The branch structure and each branch's outcome are what the cited ImpTests and the SPORatifySpec property assert; the arithmetic is trivial."
+  },
+  "cases": [
+    {
+      "name": "pv10-hardfork-alwaysabstain-pool-is-still-a-No",
+      "given": {
+        "protocolVersion": 10,
+        "action": "HardForkInitiation",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "DRepAlwaysAbstain" },
+        "gasStakePoolVotes": { "A": "VoteYes" },
+        "pvtHardForkInitiation": "1/2"
+      },
+      "expect": {
+        "yesStake": 50,
+        "abstainStake": 0,
+        "denominator": 100,
+        "spoAcceptedRatio": "1/2",
+        "isSpoAccepted": true
+      },
+      "discriminates": "An implementation that applies the AlwaysAbstain default to HardForkInitiation removes B from the denominator, gets 50/50 = 1, and accepts for the wrong reason. Pair this with the pv9 case below, which turns the same error into a wrong verdict."
+    },
+    {
+      "name": "pv9-hardfork-branch-precedes-bootstrap-branch",
+      "given": {
+        "protocolVersion": 9,
+        "action": "HardForkInitiation",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "none" },
+        "gasStakePoolVotes": { "A": "VoteYes" },
+        "pvtHardForkInitiation": "3/4"
+      },
+      "expect": {
+        "yesStake": 50,
+        "abstainStake": 0,
+        "denominator": 100,
+        "spoAcceptedRatio": "1/2",
+        "isSpoAccepted": false
+      },
+      "discriminates": "The sharpest case in this vector. If the bootstrap branch is tested BEFORE the HardForkInitiation branch, B abstains, the denominator collapses to 50, the ratio becomes 1, and a 3/4 threshold is met — the opposite verdict. Ratify.hs:213-214 puts the HardForkInitiation guard first for exactly this reason."
+    },
+    {
+      "name": "pv10-parameterchange-alwaysabstain-shrinks-the-denominator",
+      "given": {
+        "protocolVersion": 10,
+        "action": "ParameterChange touching txFeePerByte (a SecurityGroup field, so SPOs do vote — GOV-14)",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "DRepAlwaysAbstain" },
+        "gasStakePoolVotes": { "A": "VoteYes" },
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "yesStake": 50,
+        "abstainStake": 50,
+        "denominator": 50,
+        "spoAcceptedRatio": "1",
+        "isSpoAccepted": true
+      },
+      "discriminates": "Together with the first case this pins the action-dependence: the SAME pool B, the SAME delegation, contributes 0 to abstain on HardForkInitiation and 50 on ParameterChange. An implementation with one uniform default-vote rule gets one of the two wrong."
+    },
+    {
+      "name": "pv9-parameterchange-everyone-abstains-denominator-collapses",
+      "given": {
+        "protocolVersion": 9,
+        "action": "ParameterChange touching txFeePerByte",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "none" },
+        "gasStakePoolVotes": {},
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 100,
+        "denominator": 0,
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "At PV9 a silent pool abstains regardless of its DRep delegation, so the denominator reaches zero and `%?` returns 0 (GOV-56) rather than raising or returning 1. An implementation that returns 1 for 0/0 (\"everyone who could vote, voted yes\") accepts the hard-fork-era parameter change with no SPO support at all."
+    },
+    {
+      "name": "pv10-alwaysnoconfidence-votes-Yes-only-on-NoConfidence",
+      "given": {
+        "protocolVersion": 10,
+        "action": "NoConfidence",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "DRepAlwaysNoConfidence" },
+        "gasStakePoolVotes": {},
+        "pvtMotionNoConfidence": "1/2"
+      },
+      "expect": {
+        "yesStake": 50,
+        "abstainStake": 0,
+        "denominator": 100,
+        "spoAcceptedRatio": "1/2",
+        "isSpoAccepted": true
+      },
+      "discriminates": "B casts no vote yet supplies the whole numerator. An implementation that treats DefaultNoConfidence symmetrically with DefaultAbstain (removing it from the denominator) gets 0/50 = 0 and rejects."
+    },
+    {
+      "name": "pv10-alwaysnoconfidence-is-a-No-on-UpdateCommittee",
+      "given": {
+        "protocolVersion": 10,
+        "action": "UpdateCommittee",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "DRepAlwaysNoConfidence" },
+        "gasStakePoolVotes": {},
+        "pvtCommitteeNormal": "1/2",
+        "pvtCommitteeNoConfidence": "1/2"
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 0,
+        "denominator": 100,
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "The guard is `NoConfidence {} <- pProcGovAction` and nothing else; `UpdateCommittee` falls through to the catch-all No. An implementation that reads \"no confidence in the committee\" as covering committee replacement accepts here."
+    },
+    {
+      "name": "pv10-pool-delegated-to-a-credential-drep-is-a-plain-No",
+      "given": {
+        "protocolVersion": 10,
+        "action": "ParameterChange touching txFeePerByte",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "A": "none", "B": "DRepCredential d" },
+        "drepVotes": { "d": "VoteYes" },
+        "gasStakePoolVotes": {},
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 0,
+        "denominator": 100,
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "`toDefaultVote` maps `Just (DRepCredential _)` to DefaultNo — the pool does NOT inherit its DRep's vote. An implementation that follows the delegation through to the DRep's actual ballot gets 50/100 = 1/2 and accepts."
+    },
+    {
+      "name": "delegation-is-read-from-the-pool-reward-account",
+      "given": {
+        "protocolVersion": 10,
+        "action": "ParameterChange touching txFeePerByte",
+        "unPoolDistr": { "A": 50, "B": 50 },
+        "pdTotalActiveStake": 100,
+        "poolB": {
+          "spsAccountId": "rewardAcct",
+          "ownerStakeCredential": "ownerCred (a DIFFERENT credential)"
+        },
+        "accounts": {
+          "rewardAcct": { "dRepDelegation": "DRepAlwaysAbstain" },
+          "ownerCred": { "dRepDelegation": "none" }
+        },
+        "gasStakePoolVotes": { "A": "VoteYes" },
+        "pvtPPSecurityGroup": "3/4"
+      },
+      "expect": {
+        "defaultStakePoolVoteForB": "DefaultAbstain",
+        "yesStake": 50,
+        "abstainStake": 50,
+        "denominator": 50,
+        "spoAcceptedRatio": "1",
+        "isSpoAccepted": true
+      },
+      "discriminates": "An implementation that consults the pool OWNER's stake credential instead of `spsAccountId` sees no DRep delegation for B, returns DefaultNo, keeps B in the denominator, and computes 50/100 = 1/2 — below the 3/4 threshold, so it REJECTS where the ledger accepts. The threshold is chosen to sit between the two answers."
+    }
+  ],
+  "status": "VERIFIED"
+}

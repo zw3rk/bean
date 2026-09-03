@@ -1,0 +1,97 @@
+{
+  "id": "GOV-68",
+  "title": "`pdTotalActiveStake` can never be zero — the SPO denominator only collapses through abstention",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "sumAllActiveStake": "VMap.foldMap (fromCompact . unNonZero . swdStake) m `nonZeroOr` knownNonZeroCoin @1 — an EMPTY active stake yields Coin 1, not Coin 0",
+    "calculatePoolDistr'": "unPoolDistr = mapMaybeWithKey toIndividualPoolStake stakePoolSnapShot, where toIndividualPoolStake drops any pool failing `includeHash poolId` or `spssNumDelegators > 0`; pdTotalActiveStake = activeStake (= ssTotalActiveStake), copied verbatim",
+    "consequence": "`pdTotalActiveStake` is NOT the sum of the surviving `individualTotalPoolStake` entries, and it has a floor of 1 lovelace. The pulser only ever ADDS to it (proposal deposits, GOV-02).",
+    "types": "`pdTotalActiveStake :: NonZero Coin` — the non-zeroness is in the type, and `instance Default PoolDistr where def = PoolDistr mempty (knownNonZeroCoin @1)`",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/Stake.hs:156-160; cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/SnapShots.hs:466-486; the invariant is documented on the field at SnapShots.hs:298-301 and on PoolDistr at libs/cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:121-132"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/Stake.hs:156-160 and SnapShots.hs:466-486, read directly; the structural claim that an empty distribution with a non-zero total yields ratio 0 (rather than a division error) is asserted by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/SPORatifySpec.hs:97-105 (\"If there is no stake, accept iff threshold is zero\"), which builds exactly `PoolDistr Map.empty (knownNonZeroCoin @100)`",
+    "verifiedAt": "2026-09-03",
+    "note": "No test asserts the `nonZeroOr 1` FLOOR itself — SPORatifySpec hard-codes 100 rather than exercising the empty-ActiveStake path. The floor is read off the source and is not in doubt, but the exact `Coin 1` has not been observed in a run."
+  },
+  "cases": [
+    {
+      "name": "empty-active-stake-floors-the-total-at-one-lovelace",
+      "given": {
+        "ssActiveStake": "empty (no registered, delegated credential has any stake)",
+        "ssStakePoolsSnapShot": "empty"
+      },
+      "expect": {
+        "ssTotalActiveStake": 1,
+        "unPoolDistr": {},
+        "pdTotalActiveStake": 1
+      },
+      "discriminates": "An implementation that computes the total as a plain sum returns 0 and then has to invent a division-by-zero policy of its own — which will differ from `%?` somewhere (GOV-56). Representing the field as an unconstrained integer instead of a NonZero also loses the invariant that the Haskell type carries."
+    },
+    {
+      "name": "ratio-on-an-empty-distribution-is-zero-not-undefined",
+      "given": {
+        "unPoolDistr": {},
+        "pdTotalActiveStake": 1,
+        "action": "HardForkInitiation",
+        "gasStakePoolVotes": {},
+        "pvtHardForkInitiation": "1/2",
+        "protocolVersion": 10
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 0,
+        "denominator": 1,
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "The denominator is 1, not 0, so the `%?` guard never fires and the ratio is an ordinary 0/1. An implementation that reaches 0/0 here and then applies its own zero-denominator rule gets the same answer by accident under `%?` semantics but a different one under any other convention."
+    },
+    {
+      "name": "zero-delegator-pools-are-dropped-from-the-map-but-not-from-the-total",
+      "given": {
+        "note": "A pool present in `ssStakePoolsSnapShot` with `spssNumDelegators == 0`, or one excluded by `includeHash`, is absent from `unPoolDistr` while `pdTotalActiveStake` is copied verbatim from `ssTotalActiveStake`.",
+        "ssTotalActiveStake": 300,
+        "unPoolDistr": { "P1": 100 },
+        "pdTotalActiveStake": 300,
+        "action": "HardForkInitiation",
+        "gasStakePoolVotes": { "P1": "VoteYes" },
+        "pvtHardForkInitiation": "1/2",
+        "protocolVersion": 10
+      },
+      "expect": {
+        "spoAcceptedRatio": "1/3",
+        "isSpoAccepted": false
+      },
+      "discriminates": "The same divergence as GOV-02's last case, here traced to its production cause. An implementation that rebuilds the denominator from the map computes 100/100 = 1 and accepts a hard fork on one third of the stake."
+    },
+    {
+      "name": "the-only-way-to-a-zero-denominator-is-total-abstention",
+      "given": {
+        "protocolVersion": 10,
+        "action": "ParameterChange touching txFeePerByte",
+        "unPoolDistr": { "P1": 60, "P2": 40 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "P1": "DRepAlwaysAbstain", "P2": "DRepAlwaysAbstain" },
+        "gasStakePoolVotes": {},
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "abstainStake": 100,
+        "denominator": 0,
+        "spoAcceptedRatio": "0",
+        "note": "`abstainStake == pdTotalActiveStake` exactly. Because the total is floored above zero and only ever grows, this subtraction is the sole route to a zero denominator."
+      },
+      "discriminates": "Pins the reachability claim: the `%?` guard in `spoAcceptedRatio` exists for THIS state and no other. An implementation that guards `pdTotalActiveStake == 0` instead of guarding the difference divides by zero here."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED once the `Coin 1` floor is observed directly: in a ledger GHCi session evaluate `sumAllActiveStake (ActiveStake VMap.empty)` and `calculatePoolDistr (SnapShot mempty (sumAllActiveStake (ActiveStake VMap.empty)) VMap.empty)` and confirm `pdTotalActiveStake == knownNonZeroCoin @1` with `unPoolDistr == mempty`. The three ratio results below the floor case follow from GOV-02's already-verified formula and need no further confirmation."
+}

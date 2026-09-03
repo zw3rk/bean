@@ -1,0 +1,81 @@
+{
+  "id": "GOV-23",
+  "title": "`delayingAction` set, and `rsDelayed` is reset at every pulser start — the delay is *within one pass*",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The chained-constitution cases are `whenPostBootstrap` in the ledger's own tests because DReps cannot vote on NewConstitution at PV9 (GOV-17)."
+  },
+  "formula": {
+    "delayingAction": {
+      "true": ["NoConfidence", "HardForkInitiation", "UpdateCommittee", "NewConstitution"],
+      "false": ["TreasuryWithdrawals", "ParameterChange", "InfoAction"]
+    },
+    "withinAPass": "once a delaying action is enacted, `rsDelayed` becomes True and the `&& not rsDelayed` guard sends EVERY remaining action of that pass down the else branch — where it is still subject to the expiry test (GOV-24)",
+    "acrossPasses": "`finishDRepPulser` seeds each new RatifyState with `rsDelayed = False`; the flag is NOT persisted in the governance state (Governance/DRepPulser.hs:410-416)",
+    "priorityInteraction": "the four delaying actions occupy actionPriority 0-3, the three non-delaying ones 4-6 (GOV-25), so one delaying enactment costs exactly one epoch for everything else",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:283-290 and :337-359"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1610-1637 (\"A delaying action delays its child even when both ere proposed and ratified in the same epoch\") and :1638-1681 (\"A delaying action delays all other actions even when all of them may be ratified in the same epoch\"). The second test is the load-bearing one for the priority interaction: three chained ParameterChanges and two chained constitutions are all submitted and fully voted in epoch p; the constitutions enact one per boundary while `getLastEnactedParameterChange` stays SNothing, and then ALL THREE ParameterChanges enact at the same boundary once no delaying action remains.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"A delaying action delays\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Both cases below are the cited ImpTests' exact configurations and assertions."
+  },
+  "cases": [
+    {
+      "name": "four-chained-constitutions-one-per-boundary",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": "at least 3 (with a shorter lifetime c3 expires instead of enacting — that is GOV-24)",
+        "epochP": [
+          "submit NewConstitution c0 (parent SNothing), c1 (parent c0), c2 (parent c1), c3 (parent c2)",
+          "the DRep and every committee member vote Yes on all four"
+        ]
+      },
+      "expect": {
+        "afterPassNEpochs2": { "getLastEnactedConstitution": "SJust c0" },
+        "afterOneMorePassEpoch": { "getLastEnactedConstitution": "SJust c1" },
+        "afterOneMorePassEpoch2": { "getLastEnactedConstitution": "SJust c2" },
+        "afterOneMorePassEpoch3": { "getLastEnactedConstitution": "SJust c3", "getConstitutionProposals": "empty" }
+      },
+      "discriminates": "Exactly one delaying action enacts per boundary — not four in one pass, and not one every two boundaries. An implementation that PERSISTS `rsDelayed` across epoch boundaries (which the field's own Haddock invites) skips every other boundary and takes eight boundaries instead of four. One that omits the `&& not rsDelayed` guard entirely enacts all four in the first pass, since each child's parent becomes the root as soon as its parent enacts."
+    },
+    {
+      "name": "a-delaying-action-also-delays-unrelated-lineages",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": "default (large enough that nothing expires)",
+        "epochP": [
+          "submit ParameterChange pGai0 (parent SNothing, drepDeposit 1000000), pGai1 (parent pGai0, 1000001), pGai2 (parent pGai1, 1000002)",
+          "submit NewConstitution cGai0 (parent SNothing), cGai1 (parent cGai0)",
+          "the DRep and every committee member vote Yes on all five"
+        ]
+      },
+      "expect": {
+        "afterPassNEpochs2": { "getLastEnactedConstitution": "SJust cGai0", "getLastEnactedParameterChange": "SNothing" },
+        "afterOneMorePassEpoch": { "getLastEnactedConstitution": "SJust cGai1", "getConstitutionProposals": "empty", "getLastEnactedParameterChange": "SNothing" },
+        "afterOneMorePassEpoch2": { "getLastEnactedParameterChange": "SJust pGai2", "getParameterChangeProposals": "empty" }
+      },
+      "discriminates": "Two things at once. (a) The ParameterChange chain is blocked for two boundaries by constitutions in a DIFFERENT purpose tree — an implementation that scopes the delay to the enacted action's own lineage enacts the ParameterChanges immediately. (b) When the block lifts, all THREE ParameterChanges enact in a single pass, because `ParameterChange` is not delaying and the fold is state-carrying (GOV-25): pGai0 enacts, becomes the root, and pGai1's parent check then passes within the same pass. An implementation that allows only one enactment per purpose tree per pass takes three more boundaries."
+    },
+    {
+      "name": "rsDelayed-is-not-persisted",
+      "given": {
+        "protocolVersion": 10,
+        "note": "Read directly off the pulser constructor: every new RatifyState is built with `rsDelayed = False`, alongside `rsEnacted = mempty` and `rsExpired = mempty`.",
+        "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/DRepPulser.hs:410-416"
+      },
+      "expect": {
+        "rsDelayedAtTheStartOfEveryPass": false,
+        "storedInGovState": false
+      },
+      "discriminates": "The state field to check when the first case fails. If `rsDelayed` is carried forward, the observable symptom is that actions enact on alternate boundaries — a two-epoch lag that compounds for the rest of the chain's life. `rsEnacted` and `rsExpired` are reset in the same expression, so an implementation that persists any of the three shows the same class of bug."
+    }
+  ],
+  "status": "VERIFIED"
+}

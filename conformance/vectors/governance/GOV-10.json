@@ -1,0 +1,84 @@
+{
+  "id": "GOV-10",
+  "title": "`SNothing` threshold rejects; a `0` threshold auto-accepts (even for bodies forbidden to vote)",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The end-to-end case uses `NoConfidence`, which is not proposable during bootstrap (GOV-17), so it is PV>=10. The tri-state mapping itself is version-independent."
+  },
+  "formula": {
+    "triState": {
+      "VotingThreshold t": "SJust t — compute the ratio and compare",
+      "NoVotingThreshold": "SNothing — that body REJECTS; ratification is impossible",
+      "NoVotingAllowed": "SJust minBound (= 0/1) — that body ACCEPTS unconditionally, short-circuiting the ratio computation"
+    },
+    "acceptanceTest": "r == minBound || ratio >= unboundRational r  — so a genuinely configured threshold of 0/1 also auto-accepts without the ratio ever being computed",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:338-348; the three `accepted` functions at Rules/Ratify.hs:124-131, :170-176, :227-234"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1337-1360 (\"A governance action is automatically ratified if threshold is set to 0 for all related governance bodies\"): sets `pvtMotionNoConfidence = 0 %! 1` and `dvtMotionNoConfidence = 0 %! 1`, elects a committee, submits `NoConfidence` with NO votes, and asserts `isDRepAccepted == True`, `isSpoAccepted == True`, `isCommitteeAccepted == True` (with the comment \"...even the committee which is not allowed to vote on `NoConfidence` action\"), then `passNEpochs 2` and `getCommitteeMembers == mempty`.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"automatically ratified if threshold is set to 0\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "zero-thresholds-everywhere-ratify-with-no-votes",
+      "given": {
+        "protocolVersion": 10,
+        "pvtMotionNoConfidence": "0/1",
+        "dvtMotionNoConfidence": "0/1",
+        "committee": "elected, non-empty",
+        "action": "NoConfidence (SJust committeeGovId)",
+        "votes": "none at all — no DRep, no SPO, no committee ballot"
+      },
+      "expect": {
+        "isDRepAccepted": true,
+        "isSpoAccepted": true,
+        "isCommitteeAccepted": true,
+        "afterTwoEpochBoundaries": { "getCommitteeMembers": "mempty", "cgsCommittee": "SNothing" }
+      },
+      "discriminates": "Three separate errors are caught at once. (a) An implementation that computes a ratio and compares `>= 0` still accepts — but one that first checks 'were there any votes?' rejects. (b) The committee is FORBIDDEN to vote on NoConfidence and nonetheless accepts, because NoVotingAllowed maps to threshold 0 — an implementation that models 'not allowed to vote' as 'no opinion, therefore no' blocks the action forever. (c) `ensCommittee` becomes SNothing (not `SJust (Committee mempty t)`) — see GOV-13 for the contrast with UpdateCommittee."
+    },
+    {
+      "name": "InfoAction-all-three-bodies-return-SNothing",
+      "given": {
+        "protocolVersion": 10,
+        "action": "InfoAction",
+        "votes": "every DRep, every SPO and every committee member votes Yes",
+        "thresholds": "all set to 0/1"
+      },
+      "expect": {
+        "votingDRepThreshold": "SNothing",
+        "votingStakePoolThreshold": "SNothing",
+        "votingCommitteeThreshold": "SNothing",
+        "isDRepAccepted": false,
+        "isSpoAccepted": false,
+        "isCommitteeAccepted": false,
+        "everEnacted": false
+      },
+      "discriminates": "The exact opposite of the previous case, from the same tri-state. `NoVotingThreshold` is NOT zero: even with every threshold configured to 0/1 and unanimous Yes votes, InfoAction can never ratify. An implementation that collapses the tri-state to `Optional<Rational>` with a 0 default enacts InfoAction, consuming the proposal, skipping its expiry refund (GOV-21, GOV-29) and diverging the proposal set."
+    },
+    {
+      "name": "SNothing-is-not-the-same-as-a-threshold-of-one",
+      "given": {
+        "protocolVersion": 10,
+        "action": "HardForkInitiation",
+        "committee": "elected, 3 members, all with hot keys, ALL voting Yes",
+        "ppCommitteeMinSize": 4,
+        "committeeThreshold": "1/2"
+      },
+      "expect": {
+        "activeCommitteeSize": 3,
+        "votingCommitteeThreshold": "SNothing",
+        "committeeAcceptedRatioIfComputed": "1",
+        "isCommitteeAccepted": false
+      },
+      "discriminates": "The ratio is 1 — the maximum possible — and the body still rejects, because the threshold is absent rather than high. An implementation that models `NoVotingThreshold` as `SJust maxBound` (threshold 1/1) accepts here, since `1 >= 1`. The only faithful model is a third state that short-circuits to False."
+    }
+  ],
+  "status": "VERIFIED"
+}

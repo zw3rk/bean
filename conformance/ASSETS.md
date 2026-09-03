@@ -12,6 +12,7 @@ a value derived by reading source is not.
 |---|---:|---:|
 | CDDL specifications | 21 | 125.2 KB |
 | Golden CBOR blobs | 68 | 17.6 MB |
+| Extensionless golden encodings | 1734 | 586.2 KB |
 | Golden hex and text corpora | 4 | 26.8 MB |
 
 
@@ -121,6 +122,53 @@ Encoded values committed alongside the code that produced them. Decoding one and
 | `cardano-node/scripts/plutus/data/42.datum.cbor` | 2 B |
 | `cardano-node/scripts/plutus/data/42.redeemer.cbor` | 2 B |
 | `cardano-node/scripts/plutus/data/typed-42.datum.cbor` | 6 B |
+
+## Extensionless golden encodings
+
+Committed encodings with no file extension, produced and checked by the Haskell golden tests. The node-to-node set under ouroboros-consensus-cardano is especially useful: it holds one Header, Block, GenTx and GenTxId per era, so the era-tag tables can be read straight out of the first two bytes.
+
+1734 files, 586.2 KB total.
+
+Listed by directory; individual filenames follow the pattern of the era or type they cover.
+
+| Directory | Files | Size |
+|---|---:|---:|
+| `cardano-base/cardano-binary/test/golden` | 5 | 1.1 KB |
+| `cardano-ledger/eras/byron/crypto/golden` | 13 | 2.6 KB |
+| `cardano-ledger/eras/byron/crypto/golden/json` | 5 | 123 B |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/block` | 12 | 10.9 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common` | 20 | 1.6 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/delegation` | 2 | 2.3 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/mempoolpayload` | 4 | 3.7 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/slotting` | 4 | 26 B |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/ssc` | 18 | 142.9 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/update` | 23 | 10.5 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo` | 17 | 3.6 KB |
+| `cardano-ledger/eras/byron/ledger/impl/golden/json/genesis` | 1 | 3.7 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/byron/ByronNodeToNodeVersion2` | 10 | 1.9 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/byron/QueryVersion2/ByronNodeToClientVersion1` | 11 | 3.9 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/byron/QueryVersion3/ByronNodeToClientVersion1` | 11 | 3.9 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/byron/disk` | 7 | 7.7 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2` | 52 | 32.4 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion2/CardanoNodeToClientVersion12` | 147 | 33.9 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion2/CardanoNodeToClientVersion13` | 147 | 33.9 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion2/CardanoNodeToClientVersion14` | 147 | 33.9 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion2/CardanoNodeToClientVersion15` | 161 | 34.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion16` | 161 | 34.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion17` | 175 | 34.3 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion18` | 175 | 34.3 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/QueryVersion3/CardanoNodeToClientVersion19` | 175 | 34.3 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/disk` | 49 | 47.5 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion2/ShelleyNodeToClientVersion10` | 19 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion2/ShelleyNodeToClientVersion11` | 21 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion2/ShelleyNodeToClientVersion8` | 19 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion2/ShelleyNodeToClientVersion9` | 19 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion3/ShelleyNodeToClientVersion12` | 21 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion3/ShelleyNodeToClientVersion13` | 25 | 3.3 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion3/ShelleyNodeToClientVersion14` | 23 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/QueryVersion3/ShelleyNodeToClientVersion15` | 23 | 3.2 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/ShelleyNodeToNodeVersion1` | 6 | 3.5 KB |
+| `ouroboros-consensus/ouroboros-consensus-cardano/golden/shelley/disk` | 6 | 3.8 KB |
 
 ## Golden hex and text corpora
 

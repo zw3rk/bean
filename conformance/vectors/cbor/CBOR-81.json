@@ -1,0 +1,85 @@
+{
+  "id": "CBOR-81",
+  "title": "Alonzo+ transaction size for the min-fee rule is the 3-element encoding WITHOUT is_valid, at eraProtVerLow",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12],
+    "note": "sizeTxF / getMinFeeTx. Shelley..Mary have the same 3-element shape and are unaffected because they never had an is_valid element."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor — a real mainnet Alonzo block (block 7547634, slot 67283737), 139322 bytes of base16 text; the expected fee is stated in cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:233-250 as FeeTooSmallUTxO (Coin 1006053) (Coin 1001829)",
+    "command": "python3 conformance/tools/cbor_inspect.py <(python3 -c \"import sys;sys.stdout.buffer.write(bytes.fromhex(open('../cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor').read().strip()))\") --depth 1",
+    "verifiedAt": "2026-09-03",
+    "note": "Fully closed loop. The block's first transaction has body span [1010,1442) (432 bytes) and witness-set span [27630,32434) (4804 bytes) in the decoded block, and no auxiliary data (the aux-data segment's keys are 2,4,6,9,11,12,13 — index 0 is absent, so the aux data is SNothing and serialises as f6). The size-for-fee encoding is therefore 1 + 432 + 4804 + 1 = 5238 bytes. With the mainnet Alonzo parameters txFeePerByte=44, txFeeFixed=155381 and the execution prices in the sibling golden mainnet-alonzo-genesis.json (prMem 577/10000, prSteps 721/10000000), and the transaction's single redeemer declaring ExUnits (mem 7000000, steps 3000000000), the min fee comes out at exactly 1006053 — the value the Haskell test states is correct. Nothing here is read off the source: the size is measured on committed bytes and the fee is reproduced arithmetically."
+  },
+  "formula": {
+    "sizeForFee": "length(serialize(eraProtVerLow @era, encodeListLen 3 <> body <> wits <> encodeNullStrictMaybe auxData))",
+    "minFee": "txFeeFixed + txFeePerByte * sizeForFee + ceiling(prMem * exUnitsMem + prSteps * exUnitsSteps)"
+  },
+  "cases": [
+    {
+      "name": "mainnet-tx-size-excludes-is-valid",
+      "given": {
+        "source": "hex-block-node-issue-4228.cbor, transaction index 0",
+        "txBodyBytes": 432,
+        "txWitsBytes": 4804,
+        "auxData": "absent — encoded as f6 (1 byte) by encodeNullStrictMaybe",
+        "arrayHeader": "83 (definite array of 3) — 1 byte"
+      },
+      "expect": {
+        "sizeForFee": 5238,
+        "wireSizeAsMempoolSubmission": 5239,
+        "difference": 1
+      },
+      "discriminates": "The transmitted Alonzo..Conway transaction is a 4-element array [body, wits, is_valid, auxData] (CBOR-82), so the received byte count is 5239. The fee rule uses 5238. An implementation that measures the bytes it received, or that re-serialises the whole transaction including is_valid, is one byte long on every Alonzo+ transaction."
+    },
+    {
+      "name": "min-fee-reproduces-the-documented-mainnet-value",
+      "given": {
+        "sizeForFee": 5238,
+        "txFeePerByte": 44,
+        "txFeeFixed": 155381,
+        "prMem": "577/10000",
+        "prSteps": "721/10000000",
+        "exUnitsMem": 7000000,
+        "exUnitsSteps": 3000000000
+      },
+      "expect": {
+        "linearPart": 230472,
+        "scriptFeeExact": "620200",
+        "scriptFee": 620200,
+        "minFee": 1006053
+      },
+      "discriminates": "This is the number the Haskell golden test states is correct. Reaching it requires the 3-element size (5238) AND exact rational script-fee arithmetic. Using the wire size 5239 gives 1006097 and rejects a transaction that is on mainnet; the historical node bug used a size of 5142 and gave 1001829, which is the second Coin in the recorded FeeTooSmallUTxO. Three different plausible implementations produce three different fees for this one transaction, and only one of them can sync mainnet."
+    },
+    {
+      "name": "wrong-size-gives-the-wrong-verdict",
+      "given": {
+        "note": "Same transaction, three candidate size definitions."
+      },
+      "expect": {
+        "sizeForFee_correct": { "size": 5238, "minFee": 1006053 },
+        "wireSize_naive": { "size": 5239, "minFee": 1006097 },
+        "historicalNodeBug": { "size": 5142, "minFee": 1001829 }
+      },
+      "discriminates": "A one-byte size error moves the fee by exactly txFeePerByte = 44 lovelace, which is enough to flip FeeTooSmallUTxO. The transaction in this block was rejected precisely because of a size disagreement, so this case is a regression test against a real consensus incident rather than a synthetic boundary."
+    },
+    {
+      "name": "aux-data-is-f6-not-omitted",
+      "given": {
+        "note": "Transaction 0 has no auxiliary data. The aux-data block segment is a sparse map whose keys are [2,4,6,9,11,12,13]; index 0 is not present."
+      },
+      "expect": {
+        "auxDataEncoding": "f6",
+        "auxDataBytesCounted": 1,
+        "shapeUsedForSize": "83 <body> <wits> f6"
+      },
+      "discriminates": "encodeNullStrictMaybe writes f6 for absent auxiliary data — it does not shorten the array to two elements and it does not write 80. Dropping the byte gives size 5237 and min fee 1006009, another wrong verdict. This is also the CBOR-43 null-optional convention showing up inside a fee calculation."
+    }
+  ],
+  "status": "VERIFIED"
+}

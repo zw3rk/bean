@@ -1,0 +1,98 @@
+{
+  "id": "GOV-15",
+  "title": "DRep threshold for `ParameterChange` is the **maximum** over the touched groups, and `minBound` for an empty update",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "At PV9 the whole `DRepVotingThresholds` record is replaced by `def` (all zeroes) before this fold runs, so the answer is always 0/1 (GOV-18). The fold itself is unchanged."
+  },
+  "formula": {
+    "definition": "pparamsUpdateThreshold thresholds ppu = Set.foldr' max minBound (Set.map lookupGroupThreshold (modifiedPPGroups ppu))",
+    "lookupGroupThreshold": "PPGroups grp _ -> thresholds ^. (NetworkGroup -> dvtPPNetworkGroupL | GovGroup -> dvtPPGovGroupL | TechnicalGroup -> dvtPPTechnicalGroupL | EconomicGroup -> dvtPPEconomicGroupL)",
+    "seed": "minBound = 0/1, returned for an empty update",
+    "note": "Only the DRep half of the PPGroups tag is read here; the SecurityGroup half is GOV-14's business. The fold is over a Set, so duplicate groups collapse — irrelevant to `max`, but it means the result never depends on how many fields of a group were touched.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:310-326"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/DRepRatifySpec.hs:66-77 (\"PParamsUpdateThreshold always selects a threshold\"): asserts that for any non-empty `ppu` the result is a MEMBER of the four-element set {dvtPPNetworkGroup, dvtPPEconomicGroup, dvtPPTechnicalGroup, dvtPPGovGroup} — which rules out summing and averaging — and that `pparamsUpdateThreshold thresholds emptyPParamsUpdate == 0 %! 1`.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"PParamsUpdateThreshold always selects a threshold\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The group tag of every field named below is copied from the `ConwayPParams` record declaration at cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:644-709 — see GOV-14 for the full table."
+  },
+  "cases": [
+    {
+      "name": "economic-plus-gov-takes-the-larger",
+      "given": {
+        "ppu": { "txFeePerByte": "SJust ...", "committeeMinSize": "SJust 3" },
+        "thresholds": {
+          "dvtPPNetworkGroup": "1/10",
+          "dvtPPEconomicGroup": "1/2",
+          "dvtPPTechnicalGroup": "1/10",
+          "dvtPPGovGroup": "3/4"
+        }
+      },
+      "expect": {
+        "touchedGroups": ["EconomicGroup (txFeePerByte)", "GovGroup (committeeMinSize)"],
+        "candidateThresholds": ["1/2", "3/4"],
+        "pparamsUpdateThreshold": "3/4"
+      },
+      "discriminates": "Summing gives 5/4 (not even a UnitInterval); averaging gives 5/8; taking the minimum gives 1/2; taking the group of the first changed field in record order gives 1/2 (txFeePerByte precedes committeeMinSize in ConwayPParams). All four answers differ from 3/4, and 5/8 vs 3/4 is exactly the band in which a DRep tally of, say, 0.7 flips the verdict."
+    },
+    {
+      "name": "all-four-groups-in-one-update",
+      "given": {
+        "ppu": {
+          "maxTxSize": "SJust 16384 (NetworkGroup)",
+          "minPoolCost": "SJust ... (EconomicGroup)",
+          "collateralPercentage": "SJust 150 (TechnicalGroup)",
+          "govActionLifetime": "SJust (EpochInterval 6) (GovGroup)"
+        },
+        "thresholds": {
+          "dvtPPNetworkGroup": "67/100",
+          "dvtPPEconomicGroup": "67/100",
+          "dvtPPTechnicalGroup": "67/100",
+          "dvtPPGovGroup": "3/4"
+        }
+      },
+      "expect": {
+        "pparamsUpdateThreshold": "3/4"
+      },
+      "discriminates": "Four groups, one of them strictly higher. An implementation that folds with `min` returns 67/100; one that returns the LAST group in some traversal order returns whichever field it happens to visit last. Only `max` gives 3/4 regardless of order."
+    },
+    {
+      "name": "several-fields-of-one-group-do-not-compound",
+      "given": {
+        "ppu": {
+          "maxTxSize": "SJust 16384",
+          "maxBBSize": "SJust 90112",
+          "maxBHSize": "SJust 1100",
+          "maxValSize": "SJust 5000",
+          "maxCollateralInputs": "SJust 3",
+          "maxTxExUnits": "SJust ..."
+        },
+        "thresholds": { "dvtPPNetworkGroup": "1/2", "dvtPPEconomicGroup": "1/10", "dvtPPTechnicalGroup": "1/10", "dvtPPGovGroup": "1/10" }
+      },
+      "expect": {
+        "touchedGroups": ["NetworkGroup"],
+        "pparamsUpdateThreshold": "1/2"
+      },
+      "discriminates": "Six NetworkGroup fields still yield exactly `dvtPPNetworkGroup`. The fold is over a SET of group tags, so an implementation that accumulates per FIELD and sums, or that raises the threshold with the number of fields touched, diverges."
+    },
+    {
+      "name": "empty-update-folds-to-the-seed",
+      "given": { "ppu": "emptyPParamsUpdate", "thresholds": "any" },
+      "expect": {
+        "pparamsUpdateThreshold": "0/1",
+        "asserted": "directly by DRepRatifySpec.hs:76-77",
+        "reachableFromAProposal": false,
+        "rejectedAtProposalTimeWith": "MalformedProposal (`ppu /= emptyPParamsUpdate`, GOV-50)"
+      },
+      "discriminates": "The seed is `minBound`, not `maxBound` and not an error. An implementation that folds with `maximum` over a possibly empty list and throws, or that defaults to 1/1, disagrees. The value is unreachable via a valid proposal, but the fold is a total function and the ledger's own unit test asserts this exact result."
+    }
+  ],
+  "status": "VERIFIED"
+}

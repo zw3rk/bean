@@ -1,0 +1,142 @@
+{
+  "id": "GOV-07",
+  "title": "Committee acceptance counts *members*, not stake, and a non-voting member is a No",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "function": "committeeAcceptedRatio :: Map (Credential ColdCommitteeRole) EpochNo -> Map (Credential HotCommitteeRole) Vote -> CommitteeState era -> EpochNo -> Rational",
+    "definition": "yesVotes %? totalExcludingAbstain, folding over the ELECTED COMMITTEE membership map (cold credential -> expiry epoch), taken from `rs ^. rsEnactStateL . ensCommitteeL`, NOT over the CommitteeState",
+    "perColdCredential": {
+      "currentEpoch > expiry": "(yes, tot) — skipped, counts as abstain",
+      "no entry in csCommitteeCreds": "(yes, tot) — never authorised a hot key, counts as abstain",
+      "CommitteeMemberResigned": "(yes, tot) — counts as abstain",
+      "CommitteeHotCredential h, h not in votes": "(yes, tot + 1) — a No",
+      "CommitteeHotCredential h, h votes Abstain": "(yes, tot)",
+      "CommitteeHotCredential h, h votes VoteNo": "(yes, tot + 1)",
+      "CommitteeHotCredential h, h votes VoteYes": "(yes + 1, tot + 1)"
+    },
+    "units": "Each member contributes exactly 1, never stake.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:136-163"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/CommitteeRatifySpec.hs:122-... (\"Expired or resigned members are not counted\"), :95 (\"If all vote yes, ratio is 1\"), :104 (\"If all vote no, ratio is 0\"), :113 (\"If all abstain, ratio is 0\"); end-to-end at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:351-423 (\"Expired and resigned committee members are discounted from quorum\": \"Expired\" :352, \"Resigned\" :384)",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Expired or resigned members are not counted\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Cases are exact evaluations of the fold. `committeeMinSize` is set to 0 (or <= the active size) throughout so that `votingCommitteeThresholdInternal` returns a concrete threshold rather than `NoVotingThreshold` — that separate gate is GOV-09."
+  },
+  "cases": [
+    {
+      "name": "resigned-member-abstains-yes-plus-silent-is-one-half",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeHotCredential h2",
+          "c3": "CommitteeMemberResigned SNothing"
+        },
+        "gasCommitteeVotes": { "h1": "VoteYes" },
+        "committeeThreshold": "1/2",
+        "committeeMinSize": 0
+      },
+      "expect": {
+        "yesVotes": 1,
+        "totalExcludingAbstain": 2,
+        "committeeAcceptedRatio": "1/2",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "c3's resignation removes it from BOTH sides. An implementation that treats a resigned member as a No gets 1/3 and rejects at a 1/2 threshold — the exact flip encoded by the next case."
+    },
+    {
+      "name": "silent-but-unresigned-member-is-a-No",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeHotCredential h2",
+          "c3": "CommitteeHotCredential h3"
+        },
+        "gasCommitteeVotes": { "h1": "VoteYes" },
+        "committeeThreshold": "1/2",
+        "committeeMinSize": 0
+      },
+      "expect": {
+        "yesVotes": 1,
+        "totalExcludingAbstain": 3,
+        "committeeAcceptedRatio": "1/3",
+        "isCommitteeAccepted": false
+      },
+      "discriminates": "The paired boundary: the ONLY difference from the previous case is c3's CommitteeState entry, and it flips the verdict. An implementation that treats every silent member as an abstain accepts both."
+    },
+    {
+      "name": "no-hot-key-ever-authorised-is-an-abstain-not-a-No",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": { "c1": "CommitteeHotCredential h1" },
+        "gasCommitteeVotes": { "h1": "VoteYes" },
+        "committeeThreshold": "1/2",
+        "committeeMinSize": 0,
+        "note": "c2 and c3 are elected but have never sent an AuthCommitteeHotKey certificate."
+      },
+      "expect": {
+        "yesVotes": 1,
+        "totalExcludingAbstain": 1,
+        "committeeAcceptedRatio": "1",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "The most consequential of the three abstain cases. An implementation that treats 'no hot key' as a No gets 1/3 and can block every committee-gated action on a freshly elected committee whose members have not yet authorised keys. Note this is exactly the state `committeeMinSize` exists to guard against (GOV-09) — the ratio itself does not."
+    },
+    {
+      "name": "expiry-equal-to-current-epoch-still-counts",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 10, "c2": 9 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeHotCredential h2"
+        },
+        "gasCommitteeVotes": { "h1": "VoteYes", "h2": "VoteYes" },
+        "committeeThreshold": "1/2",
+        "committeeMinSize": 0
+      },
+      "expect": {
+        "yesVotes": 1,
+        "totalExcludingAbstain": 1,
+        "committeeAcceptedRatio": "1",
+        "note": "c1 (expiry 10 == currentEpoch 10) is ACTIVE and its Yes counts; c2 (expiry 9 < 10) is expired and both its vote and its slot vanish."
+      },
+      "discriminates": "The comparison is `currentEpoch > expiry`, strict. An implementation using `>=` drops c1 too, leaving 0 %? 0 = 0. Note GOV-09's `isActive` writes the same boundary the other way round, as `currentEpoch <= validUntil`; implementing one with the other's operator is a one-epoch error in committee terms (GOV-36)."
+    },
+    {
+      "name": "the-fold-is-over-the-elected-committee-not-the-committee-state",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "cStale": "CommitteeHotCredential hStale"
+        },
+        "gasCommitteeVotes": { "h1": "VoteNo", "hStale": "VoteYes" },
+        "committeeThreshold": "1/2",
+        "committeeMinSize": 0,
+        "note": "cStale has a CommitteeState entry but is NOT a member of the elected committee. `updateCommitteeState` prunes such entries at the epoch boundary (GOV-37), but within a pass the two maps can differ."
+      },
+      "expect": {
+        "yesVotes": 0,
+        "totalExcludingAbstain": 1,
+        "committeeAcceptedRatio": "0",
+        "isCommitteeAccepted": false
+      },
+      "discriminates": "An implementation that iterates `csCommitteeCreds` (the natural choice — it is the map that holds the hot keys) counts cStale's Yes and gets 1/2, accepting. The fold key set is the committee MEMBERSHIP map from `ensCommittee`."
+    }
+  ],
+  "status": "VERIFIED"
+}

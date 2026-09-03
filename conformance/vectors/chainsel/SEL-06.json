@@ -1,0 +1,83 @@
+{
+  "id": "SEL-06",
+  "title": "The VRF tiebreaker is restricted to a 5-slot window from Conway onward, and unrestricted before it",
+  "domain": "chainsel",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "select",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "The flavour is chosen per era: UnrestrictedVRFTiebreaker before Conway, RestrictedVRFTiebreaker 5 from Conway on."
+  },
+  "relatedFindings": ["SEL-04", "SEL-05", "SEL-07", "SEL-08"],
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "ouroboros-consensus/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos/Common.hs:130-167 — comparePraos, the full decision table",
+      "ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Config.hs:86-93 — the per-era flavour, with the comment that 5 slots is the usual maximum propagation delay"
+    ],
+    "command": "cd ../ouroboros-consensus && nix develop -c cabal test ouroboros-consensus-protocol --test-options='-m SelectView'",
+    "verifiedAt": "2026-09-03",
+    "note": "The decision table and the constant are read directly off the cited source. A property test at ouroboros-consensus-protocol/test/protocol-test/Test/Consensus/Protocol/Praos/SelectView.hs exercises both flavours but does not pin the value 5 as a golden, so the era switch below is not covered by an existing test."
+  },
+  "decisionTable": {
+    "issueNoArmed": "slot numbers equal AND issuers equal. Only then are operational-certificate issue numbers compared, with the higher preferred.",
+    "vrfArmed": "Unrestricted: always. Restricted maxDist: only when |slotA - slotB| <= maxDist, computed with unsigned-safe subtraction.",
+    "vrfPreference": "the LOWER VRF value wins",
+    "neitherArmed": "the two chains compare equal and the current chain is kept"
+  },
+  "cases": [
+    {
+      "name": "conway-slots-within-the-window",
+      "given": { "era": "conway", "ours": { "slot": 100, "vrf": "0x40..." }, "candidate": { "slot": 105, "vrf": "0x10..." }, "slotDistance": 5 },
+      "expect": { "decision": "switch to candidate", "reason": "VRFTiebreak" },
+      "discriminates": "The bound is inclusive: a distance of exactly 5 still arms the tiebreaker. An implementation using a strict `<` keeps its own worse chain here and diverges from every Conway peer."
+    },
+    {
+      "name": "conway-slots-outside-the-window",
+      "given": { "era": "conway", "ours": { "slot": 100, "vrf": "0x40..." }, "candidate": { "slot": 106, "vrf": "0x10..." }, "slotDistance": 6 },
+      "expect": { "decision": "do not switch", "comparison": "EQ", "reason": "VRF tiebreaker not armed" },
+      "discriminates": "The decisive pair with the case above. The candidate has a strictly better VRF and the same chain length, yet must NOT be preferred, because the slots are 6 apart. An implementation that always applies the VRF tiebreaker switches here and partitions from the network."
+    },
+    {
+      "name": "same-comparison-before-conway-goes-the-other-way",
+      "given": { "era": "babbage", "ours": { "slot": 100, "vrf": "0x40..." }, "candidate": { "slot": 106, "vrf": "0x10..." }, "slotDistance": 6 },
+      "expect": { "decision": "switch to candidate", "reason": "VRFTiebreak" },
+      "discriminates": "Identical inputs to the previous case, opposite outcome, because Babbage uses UnrestrictedVRFTiebreaker. Pins that the flavour is era-dependent — a single hard-coded rule is wrong on one side of the Conway boundary."
+    },
+    {
+      "name": "lower-vrf-wins",
+      "given": { "era": "conway", "ours": { "slot": 100, "vrf": "0x10..." }, "candidate": { "slot": 100, "vrf": "0x40..." }, "issuers": "different" },
+      "expect": { "decision": "do not switch", "comparison": "GT", "reason": "ours has the lower, therefore better, VRF" },
+      "discriminates": "Catches an inverted comparison. Higher-wins is the intuitive reading and gives the opposite answer on every contested slot."
+    },
+    {
+      "name": "issue-number-tiebreaker-needs-both-slot-and-issuer-equal",
+      "given": {
+        "sameSlotSameIssuer": { "ours": { "issueNo": 3 }, "candidate": { "issueNo": 4 } },
+        "sameSlotDifferentIssuer": { "ours": { "issueNo": 3 }, "candidate": { "issueNo": 4 } }
+      },
+      "expect": {
+        "sameSlotSameIssuer": "switch to candidate — HigherOCert",
+        "sameSlotDifferentIssuer": "issue numbers are NOT compared; fall through to the VRF tiebreaker"
+      },
+      "discriminates": "Comparing issue numbers whenever they differ is the natural mistake. The arming condition requires the same slot AND the same issuer — the case of one operator's certificate superseding their own — and applying it across different issuers lets an operator win contested slots by inflating their counter."
+    },
+    {
+      "name": "slot-distance-is-unsigned-safe",
+      "given": { "era": "conway", "ours": { "slot": 3 }, "candidate": { "slot": 9 } },
+      "expect": { "slotDistance": 6, "armed": false },
+      "discriminates": "Slot numbers are unsigned. Computing `ours - candidate` without ordering the operands underflows to an enormous value, which then compares greater than maxDist and disarms the tiebreaker in exactly the cases where it should fire — or, with different operand order, arms it always."
+    },
+    {
+      "name": "the-order-is-deliberately-non-transitive",
+      "given": {
+        "note": "With maxDist 5, take A at slot 100, B at slot 104, C at slot 108, VRFs ordered so that B beats A and C beats B on VRF.",
+        "pairs": ["A vs B: distance 4, armed", "B vs C: distance 4, armed", "A vs C: distance 8, NOT armed"]
+      },
+      "expect": { "property": "B > A and C > B, yet A and C compare equal" },
+      "discriminates": "This is not a bug to be smoothed over. An implementation that sorts candidate chains with a comparator assuming transitivity — most standard sort routines require it — can produce a different winner depending on the order candidates arrive in. Chain selection must be a fold of pairwise comparisons against the current chain, not a sort."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The decision table, the constant 5 and the era switch are read directly from the cited source and are not in doubt, but none is pinned by a golden file and nothing here has been run. Confirm by extending the existing SelectView property test with these concrete cases, or by evaluating comparePraos directly in a repl."
+}

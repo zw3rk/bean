@@ -1,0 +1,77 @@
+{
+  "id": "GOV-24",
+  "title": "**STALE COMMENT** — a delayed proposal does *not* get its expiry extended",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "behaviour": {
+    "theStaleComment": "The Haddock on `rsDelayed` (Governance/Internal.hs:263-271) claims \"each active proposal that has not become invalid will have its expiry date extended by one epoch\". There is NO such code anywhere under eras/.",
+    "whatActuallyHappens": "The `not rsDelayed` guard sends the action down the `else` branch of `ratifyTransition`, which still applies the `gasExpiresAfter < reCurrentEpoch` expiry test unchanged. A proposal starved by repeated delaying enactments simply expires and is refunded.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:337-359, contradicting the comment at Governance/Internal.hs:263-271"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1685-1710 (\"Same lineage\") and :1712-1757 (\"Other lineage\"), both under \"An action expires when delayed enough even after being ratified\". BOTH are marked `disableInConformanceIt` against https://github.com/IntersectMBO/formal-ledger-specifications/issues/923 — the Agda spec and the Haskell ledger disagree here and THE HASKELL BEHAVIOUR IS THE CHAIN'S. Do not implement this from the spec text.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"An action expires when delayed enough\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Both cases are the cited ImpTests verbatim, including their `govActionLifetime = EpochInterval 2` and their exact assertion sequences."
+  },
+  "cases": [
+    {
+      "name": "same-lineage-fourth-constitution-expires-instead-of-enacting",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": 2,
+        "epochP": [
+          "submit NewConstitution gai0 (parent SNothing), gai1 (parent gai0), gai2 (parent gai1), gai3 (parent gai2)",
+          "the DRep and every committee member vote Yes on ALL FOUR"
+        ]
+      },
+      "expect": {
+        "gasExpiresAfterForAllFour": "p+2",
+        "afterPassNEpochs2": { "getLastEnactedConstitution": "SJust gai0", "note": "pass reCurrentEpoch = p+1; expiry test p+2 < p+1 is false, so gai1-3 survive" },
+        "afterPassEpoch": { "getLastEnactedConstitution": "SJust gai1", "note": "pass reCurrentEpoch = p+2; p+2 < p+2 is false, gai2-3 survive" },
+        "afterPassEpoch2": {
+          "getLastEnactedConstitution": "SJust gai2",
+          "getConstitutionProposals": "Map.empty",
+          "note": "pass reCurrentEpoch = p+3; gai2 is accepted and enacts, gai3 is skipped by rsDelayed and then p+2 < p+3 is TRUE, so gai3 EXPIRES at this same boundary"
+        },
+        "afterPassEpoch3": { "getLastEnactedConstitution": "SJust gai2", "note": "gai3 never enacts" },
+        "gai3Disposition": "rsExpired — its deposit is refunded to its return address like any other removal (GOV-28, GOV-29)"
+      },
+      "discriminates": "gai3 was fully voted, uncontested, and next in line — and it dies. An implementation of the stale comment (extending expiry by one epoch per delayed pass) enacts gai3 at the boundary after, giving `getLastEnactedConstitution == SJust gai3` and a different constitution hash on the chain from then on. The `getConstitutionProposals == Map.empty` assertion in the third step is the sharp one: the proposal must be GONE at the same boundary gai2 enacts, not merely un-enacted."
+    },
+    {
+      "name": "other-lineage-a-whole-parameterchange-chain-expires",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": 2,
+        "epochP": [
+          "submit ParameterChange pGai0 (parent SNothing, drepDeposit 1000000), pGai1 (parent pGai0, 1000001), pGai2 (parent pGai1, 1000002)",
+          "submit NewConstitution cGai0 (parent SNothing), cGai1 (parent cGai0), cGai2 (parent cGai1)",
+          "the DRep and every committee member vote Yes on ALL SIX"
+        ]
+      },
+      "expect": {
+        "afterPassNEpochs2": { "getLastEnactedConstitution": "SJust cGai0", "getLastEnactedParameterChange": "SNothing" },
+        "afterPassEpoch": { "getLastEnactedConstitution": "SJust cGai1", "getLastEnactedParameterChange": "SNothing" },
+        "afterPassEpoch2": {
+          "getLastEnactedConstitution": "SJust cGai2",
+          "getConstitutionProposals": "Map.empty",
+          "getLastEnactedParameterChange": "SNothing"
+        },
+        "afterPassEpoch3": {
+          "getLastEnactedParameterChange": "SNothing",
+          "getParameterChangeProposals": "Map.empty",
+          "note": "all three ParameterChanges expired without ever being enacted; drepDeposit never changes"
+        }
+      },
+      "discriminates": "Starvation across purpose trees. Three unanimous, well-formed parameter changes are blocked by an unrelated constitution chain until they expire. Contrast with GOV-23's second case, where the same shape with a LONGER lifetime lets all three enact in one pass — the only difference is the lifetime, and it decides whether `drepDeposit` ends up changed or not. An implementation that extends expiry while delayed, or that scopes `rsDelayed` per purpose tree, enacts them."
+    }
+  ],
+  "status": "VERIFIED"
+}

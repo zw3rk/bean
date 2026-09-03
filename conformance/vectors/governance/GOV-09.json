@@ -1,0 +1,146 @@
+{
+  "id": "GOV-09",
+  "title": "`committeeMinSize` is compared against the count of **active** members, and is skipped during bootstrap",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The bootstrap bypass exists only at PV9 (`pvMajor pv == 9`)."
+  },
+  "formula": {
+    "activeCommitteeSize": "count of elected members `c` with expiry `v` such that `Map.lookup c hotKeys` is `Just (CommitteeHotCredential _)` (NOT `Just (CommitteeMemberResigned _)`, NOT `Nothing`) AND `currentEpoch <= v`",
+    "gate": "SJust t | hardforkConwayBootstrapPhase pv || activeCommitteeSize >= ppCommitteeMinSize -> VotingThreshold t;  otherwise -> NoVotingThreshold",
+    "consequence": "NoVotingThreshold maps to SNothing, and `committeeAccepted` returns False on SNothing (Ratify.hs:126-128). The committee therefore REJECTS every action it is allowed to vote on, regardless of the votes cast.",
+    "comparisonAsymmetry": "`isActive` uses `currentEpoch <= validUntil` while `committeeAcceptedRatio` uses `currentEpoch > expiry` — the same boundary written two ways.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:452-479"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:75-97 (\"Hard Fork can still be initiated with less than minimal committee size\"): with `ppCommitteeMinSize = 2` and one of three members resigned, it asserts `isCommitteeAccepted == True` under `hardforkConwayBootstrapPhase` and `False` otherwise, and that the hard fork is enacted only in the bootstrap branch. Also cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:601-666 (\"CommitteeMinSize affects in-flight proposals\").",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"less than minimal committee size\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The three-member / minSize-2 / one-resignation configuration and the PV split are copied from the ImpTest. The 'second resignation' and 'expired member' cases are direct evaluations of the `isActive` predicate quoted above."
+  },
+  "cases": [
+    {
+      "name": "pv10-one-resignation-active-size-still-meets-min",
+      "given": {
+        "protocolVersion": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeHotCredential h2",
+          "c3": "CommitteeMemberResigned SNothing"
+        },
+        "currentEpoch": 10,
+        "ppCommitteeMinSize": 2,
+        "committeeThreshold": "1/2",
+        "action": "HardForkInitiation",
+        "gasCommitteeVotes": { "h1": "VoteYes", "h2": "VoteYes" }
+      },
+      "expect": {
+        "activeCommitteeSize": 2,
+        "votingCommitteeThreshold": "SJust (1/2)",
+        "committeeAcceptedRatio": "1",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "An implementation comparing `Map.size electedCommitteeMembers` (3) against minSize passes here by luck. The next case separates them."
+    },
+    {
+      "name": "pv10-two-resignations-committee-rejects-everything",
+      "given": {
+        "protocolVersion": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeMemberResigned SNothing",
+          "c3": "CommitteeMemberResigned SNothing"
+        },
+        "currentEpoch": 10,
+        "ppCommitteeMinSize": 2,
+        "committeeThreshold": "1/2",
+        "action": "HardForkInitiation",
+        "gasCommitteeVotes": { "h1": "VoteYes" }
+      },
+      "expect": {
+        "activeCommitteeSize": 1,
+        "votingCommitteeThreshold": "SNothing",
+        "isCommitteeAccepted": false,
+        "note": "The surviving member voted Yes and the raw ratio would be 1/1 = 1. The gate fires first and the verdict is a flat rejection."
+      },
+      "discriminates": "The decisive case. An implementation comparing the ELECTED size (still 3) sees 3 >= 2, computes the ratio 1/1, and ACCEPTS — the opposite verdict, and one that would let a two-member-short committee keep governing. Also catches an implementation that models `NoVotingThreshold` as threshold 0 (GOV-10), which accepts as well."
+    },
+    {
+      "name": "pv9-bootstrap-bypasses-the-size-check-entirely",
+      "given": {
+        "protocolVersion": 9,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeMemberResigned SNothing",
+          "c3": "CommitteeMemberResigned SNothing"
+        },
+        "currentEpoch": 10,
+        "ppCommitteeMinSize": 2,
+        "committeeThreshold": "1/2",
+        "action": "HardForkInitiation",
+        "gasCommitteeVotes": { "h1": "VoteYes" }
+      },
+      "expect": {
+        "activeCommitteeSize": 1,
+        "votingCommitteeThreshold": "SJust (1/2)",
+        "committeeAcceptedRatio": "1",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "Byte-for-byte the same state as the previous case with only the protocol major changed, and the verdict flips. An implementation that applies `committeeMinSize` uniformly stalls the whole bootstrap era; one that never applies it lets a depleted post-bootstrap committee govern."
+    },
+    {
+      "name": "expired-member-does-not-count-toward-active-size",
+      "given": {
+        "protocolVersion": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 10, "c3": 9 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h1",
+          "c2": "CommitteeHotCredential h2",
+          "c3": "CommitteeHotCredential h3"
+        },
+        "currentEpoch": 10,
+        "ppCommitteeMinSize": 2,
+        "committeeThreshold": "1/2",
+        "action": "HardForkInitiation",
+        "gasCommitteeVotes": { "h1": "VoteYes", "h2": "VoteYes", "h3": "VoteYes" }
+      },
+      "expect": {
+        "activeCommitteeSize": 2,
+        "activeMembers": ["c1 (expiry 100)", "c2 (expiry 10 == currentEpoch, still active)"],
+        "votingCommitteeThreshold": "SJust (1/2)",
+        "committeeAcceptedRatio": "1",
+        "isCommitteeAccepted": true,
+        "note": "c3 (expiry 9) is inactive for the size count AND skipped by the ratio fold, so the ratio is 2/2."
+      },
+      "discriminates": "`isActive` is `currentEpoch <= validUntil`. An implementation writing it as `currentEpoch < validUntil` — the mirror of the ratio fold's `currentEpoch > expiry`, mis-negated — drops c2 as well, gets activeCommitteeSize 1 < 2, and rejects. This is the exact one-epoch error the two differently-phrased comparisons invite."
+    },
+    {
+      "name": "member-without-a-hot-key-does-not-count-toward-active-size",
+      "given": {
+        "protocolVersion": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": { "c1": "CommitteeHotCredential h1" },
+        "currentEpoch": 10,
+        "ppCommitteeMinSize": 2,
+        "committeeThreshold": "1/2",
+        "action": "HardForkInitiation",
+        "gasCommitteeVotes": { "h1": "VoteYes" }
+      },
+      "expect": {
+        "activeCommitteeSize": 1,
+        "votingCommitteeThreshold": "SNothing",
+        "isCommitteeAccepted": false
+      },
+      "discriminates": "Contrast with GOV-07: for the RATIO a member with no hot key is a harmless abstain, but for the SIZE it is inactive and can push the committee below minSize. An implementation that shares one 'is this member participating' predicate between the two gets the ratio right and the gate wrong, or vice versa. A freshly elected committee that has not yet authorised hot keys therefore cannot ratify anything while `committeeMinSize > 0`."
+    }
+  ],
+  "status": "VERIFIED"
+}

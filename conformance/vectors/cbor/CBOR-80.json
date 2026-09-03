@@ -1,0 +1,107 @@
+{
+  "id": "CBOR-80",
+  "title": "Babbage+ TxOut has two wire shapes — the legacy 2/3-element array whenever there is no inline datum and no reference script, the sparse map otherwise",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["babbage", "conway", "dijkstra"],
+    "protocolVersions": [7, 8, 9, 10, 11, 12],
+    "note": "TxBody keys 1 (outputs) and 16 (collateral return). Alonzo and earlier have only the array shapes."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/babbage/impl/golden/tx.cbor — the committed Babbage example transaction, 2982 bytes, encoded at eraProtVerLow @BabbageEra = 7",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/babbage/impl/golden/tx.cbor --offset 117 --length 1048 --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "The example transaction's outputs field (TxBody key 1, byte span [117,1165) of the file) holds nine outputs. Six are legacy arrays and three are maps, so both shapes appear side by side in one committed encoder output. Every hex string below is the exact byte span of one of those outputs, copied out of the file. Conway's golden shows the same split (ten outputs: six arrays, four maps) at eraProtVerLow = 9."
+  },
+  "cases": [
+    {
+      "name": "ada-only-output-is-a-two-element-array",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 223, "length": 37 },
+        "value": "enterprise address, 100000 lovelace, no datum, no reference script"
+      },
+      "expect": {
+        "cbor": "82581d60cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc411a000186a0",
+        "shape": "definite array(2) — head byte 0x82",
+        "elements": ["bytes(29) address", "uint 100000"],
+        "mustNotEqual": "a200581d60cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41011a000186a0"
+      },
+      "discriminates": "The single most likely mistake in a Babbage+ implementation. The Babbage CDDL lists the map form (post_alonzo_transaction_output) first, and every wallet-facing description of Babbage talks about the map, so a from-scratch encoder naturally emits `a2 00 <addr> 01 <val>`. The Haskell encoder branches on the constructor and emits a 2-element array for TxOutCompact. The mustNotEqual value is that map form: it is a valid encoding to decode, but no Haskell node ever emits it, so producing it changes the bytes of nearly every output on chain, hence the TxBody hash, hence the transaction id, hence every signature."
+    },
+    {
+      "name": "output-with-a-datum-hash-is-a-three-element-array",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 448, "length": 143 },
+        "value": "base address, MaryValue with one asset, datum HASH (not an inline datum), no reference script"
+      },
+      "expect": {
+        "cbor": "83583900cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc410d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb06821864a1581cb16b56f5ec064be6ac3cab6035efae86b366cc3dc4a0d571603d70e5a14a636f75747473436f696e1903e85820ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25",
+        "shape": "definite array(3) — head byte 0x83",
+        "elements": ["bytes(57) address", "[coin, multiasset] value", "bytes(32) datum hash"],
+        "datumHash": "ee155ace9c40292074cb6aff8c9ccdd273c81648ff1149ef36bcea6ebb8a3e25"
+      },
+      "discriminates": "A datum HASH keeps the legacy array shape and grows it to three elements; only an INLINE datum forces the map. An implementation that treats 'has a datum' as the map trigger emits `a3 00 .. 01 .. 02 82 00 <hash>` here and gets a different transaction id. The datum hash in this golden is blake2b-256 of the byte 0x01 (see CBOR-29), which independently confirms the field is a hash and not an inline value."
+    },
+    {
+      "name": "inline-datum-and-reference-script-force-the-map",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 591, "length": 143 },
+        "value": "base address, MaryValue, INLINE datum, reference script"
+      },
+      "expect": {
+        "cbor": "a400583900cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc410d6a577e9441ad8ed9663931906e4d43ece8f82c712b1d0235affb0601821864a1581ce0a714319812c3f773ba04ec5d6b3ffcd5aad85006805b047b082541a14a636f75747473436f696e1903e8028201d8184bd8799f9f00ffa1014131ff03d8184b8201484701000022220011",
+        "shape": "definite map(4) — head byte 0xa4",
+        "keyOrder": [0, 1, 2, 3],
+        "key2": "8201d8184bd8799f9f00ffa1014131ff — the Datum sum: array(2) [1, tag24(bytes(11))], where 1 selects the inline-datum constructor",
+        "key3": "d8184b8201484701000022220011 — tag 24 wrapping the 11-byte script encoding, i.e. encodeNestedCbor"
+      },
+      "discriminates": "Pins the map trigger and the exact shape of key 2. Note key 2's value is `82 01 <tag24 bytes>`, a two-element sum, not a bare tag-24 bytestring: an implementation that writes the BinaryData directly under key 2 loses the constructor tag that distinguishes an inline datum (1) from a datum hash (0)."
+    },
+    {
+      "name": "map-shape-omits-key-2-when-there-is-no-datum",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "byteSpan": { "offset": 877, "length": 288 },
+        "value": "base address, MaryValue, NO datum, reference script present"
+      },
+      "expect": {
+        "shape": "definite map(3) — head byte 0xa3",
+        "keyOrder": [0, 1, 3],
+        "cborPrefix": "a300583900cb9358529df4729c3246a2a033cb9821abbfd16de4888005904abc41",
+        "key3Prefix": "03d81858ac8200830302838200581c"
+      },
+      "discriminates": "The map is sparse: NoDatum omits key 2 entirely rather than writing `02 f6` or `02 8200f6`. An implementation that always writes all four keys produces a map(4) and a different byte string. This output is in the map shape only because of the reference script, which is the other half of the two-shape rule."
+    },
+    {
+      "name": "both-shapes-coexist-in-one-committed-encoding",
+      "given": {
+        "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor",
+        "field": "TxBody key 1, byte span [117,1165)",
+        "observedOutputShapes": [
+          { "index": 0, "offset": 118, "head": "82", "shape": "array(2)" },
+          { "index": 1, "offset": 183, "head": "82", "shape": "array(2)" },
+          { "index": 2, "offset": 223, "head": "82", "shape": "array(2)" },
+          { "index": 3, "offset": 260, "head": "82", "shape": "array(2), Byron address" },
+          { "index": 4, "offset": 339, "head": "82", "shape": "array(2), multi-asset value" },
+          { "index": 5, "offset": 448, "head": "83", "shape": "array(3), datum hash" },
+          { "index": 6, "offset": 591, "head": "a4", "shape": "map(4)" },
+          { "index": 7, "offset": 734, "head": "a4", "shape": "map(4)" },
+          { "index": 8, "offset": 877, "head": "a3", "shape": "map(3)" }
+        ]
+      },
+      "expect": {
+        "arrayShapedOutputs": 6,
+        "mapShapedOutputs": 3,
+        "outputsArrayHead": "89 (definite array of 9)"
+      },
+      "discriminates": "Catches a decoder that dispatches on the era rather than on the token type. The Babbage+ TxOut decoder peeks: TypeMapLen/TypeMapLenIndef selects the sparse map, anything else selects the array path. A decoder hard-wired to one shape per era cannot read this single committed transaction, let alone mainnet."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,160 @@
+{
+  "id": "GOV-14",
+  "title": "SPOs vote on a `ParameterChange` **only** if it touches the SecurityGroup — and the exact membership matters",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9, 10, 11],
+    "note": "Dijkstra ADDS members to this table — see GOV-54. Porting the Conway table to Dijkstra silently removes SPO gating from the promoted ref-script and Leios parameters."
+  },
+  "formula": {
+    "rule": "paramChangeThreshold ppu | any isSecurityRelevant (modifiedPPGroups ppu) = VotingThreshold pvtPPSecurityGroup | otherwise = NoVotingAllowed",
+    "isSecurityRelevant": "PPGroups _ SecurityGroup -> True; PPGroups _ NoStakePoolGroup -> False",
+    "quantifier": "ANY touched field, not all — one SecurityGroup field among many non-security ones is enough to require the SPO vote",
+    "modifiedPPGroups": "the set of `PPGroups drepGroup stakePoolGroup` tags of the fields set to SJust in the PParamsUpdate; unset fields contribute nothing",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:387-394; membership at cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:644-709"
+  },
+  "conwaySecurityGroupMembership": {
+    "inTheSecurityGroup": {
+      "txFeePerByte": "PPGroups EconomicGroup SecurityGroup",
+      "txFeeFixed": "PPGroups EconomicGroup SecurityGroup",
+      "maxBBSize": "PPGroups NetworkGroup SecurityGroup",
+      "maxTxSize": "PPGroups NetworkGroup SecurityGroup",
+      "maxBHSize": "PPGroups NetworkGroup SecurityGroup",
+      "coinsPerUTxOByte": "PPGroups EconomicGroup SecurityGroup",
+      "maxBlockExUnits": "PPGroups NetworkGroup SecurityGroup",
+      "maxValSize": "PPGroups NetworkGroup SecurityGroup",
+      "govActionDeposit": "PPGroups GovGroup SecurityGroup",
+      "minFeeRefScriptCostPerByte": "PPGroups EconomicGroup SecurityGroup"
+    },
+    "notInTheSecurityGroup": {
+      "keyDeposit": "EconomicGroup",
+      "poolDeposit": "EconomicGroup",
+      "eMax": "TechnicalGroup",
+      "nOpt": "TechnicalGroup",
+      "a0": "TechnicalGroup",
+      "rho": "EconomicGroup",
+      "tau": "EconomicGroup",
+      "minPoolCost": "EconomicGroup",
+      "costModels": "TechnicalGroup",
+      "prices": "EconomicGroup",
+      "maxTxExUnits": "NetworkGroup",
+      "collateralPercentage": "TechnicalGroup",
+      "maxCollateralInputs": "NetworkGroup",
+      "poolVotingThresholds": "GovGroup",
+      "dRepVotingThresholds": "GovGroup",
+      "committeeMinSize": "GovGroup",
+      "committeeMaxTermLength": "GovGroup",
+      "govActionLifetime": "GovGroup",
+      "drepDeposit": "GovGroup",
+      "drepActivity": "GovGroup"
+    },
+    "countCheck": "exactly 10 SecurityGroup fields in Conway"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "Membership copied field by field from the `ConwayPParams` record declaration, cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:644-709 (each field's `THKD ('PPGroups drepGroup stakePoolGroup)` type annotation IS the table). End-to-end behaviour at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:708-763 (\"SPO needs to vote on security-relevant parameter changes\"): it enacts a `poolVotingThresholds` change with NO SPO vote (proving `poolVotingThresholds` is not security-relevant) and then requires an SPO Yes before a `txFeePerByte` change enacts.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"security-relevant parameter changes\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "drepDeposit-only-spo-auto-accepts",
+      "given": {
+        "protocolVersion": 10,
+        "ppu": { "drepDeposit": "SJust (Coin 1000000)" },
+        "pvtPPSecurityGroup": "1/1",
+        "spoVotes": "none at all"
+      },
+      "expect": {
+        "modifiedPPGroups": ["PPGroups GovGroup NoStakePoolGroup"],
+        "paramChangeThreshold": "NoVotingAllowed",
+        "votingStakePoolThreshold": "SJust 0/1",
+        "isSpoAccepted": true
+      },
+      "discriminates": "`pvtPPSecurityGroup` is set to 1/1 — unreachable — and the SPO body accepts anyway, because the threshold is never consulted. An implementation that guesses `drepDeposit` into the security group (it sits next to `govActionDeposit`, which IS in the group) blocks every DRep-deposit change forever."
+    },
+    {
+      "name": "txFeePerByte-only-spo-must-vote",
+      "given": {
+        "protocolVersion": 10,
+        "ppu": { "txFeePerByte": "SJust (CoinPerByte (CompactCoin 1000))" },
+        "pvtPPSecurityGroup": "1/2",
+        "spoDistribution": { "P1": 50, "P2": 50 },
+        "pdTotalActiveStake": 100,
+        "spoVotes": "none at all",
+        "poolRewardAccountDRepDelegation": { "P1": "none", "P2": "none" }
+      },
+      "expect": {
+        "modifiedPPGroups": ["PPGroups EconomicGroup SecurityGroup"],
+        "paramChangeThreshold": "VotingThreshold (1/2)",
+        "spoAcceptedRatio": "0",
+        "isSpoAccepted": false
+      },
+      "discriminates": "The paired opposite of the previous case: the SAME machinery, a different field, and the SPO body now gates. An implementation that never gates on the security group lets a fee change through with no SPO support at all."
+    },
+    {
+      "name": "any-not-all-one-security-field-among-non-security-fields",
+      "given": {
+        "protocolVersion": 10,
+        "ppu": {
+          "drepDeposit": "SJust (Coin 1000000)",
+          "committeeMinSize": "SJust 3",
+          "poolDeposit": "SJust (Coin 500000000)",
+          "maxTxSize": "SJust 16384"
+        },
+        "pvtPPSecurityGroup": "1/2"
+      },
+      "expect": {
+        "modifiedPPGroups": [
+          "PPGroups GovGroup NoStakePoolGroup",
+          "PPGroups GovGroup NoStakePoolGroup",
+          "PPGroups EconomicGroup NoStakePoolGroup",
+          "PPGroups NetworkGroup SecurityGroup"
+        ],
+        "paramChangeThreshold": "VotingThreshold (1/2)",
+        "note": "Three of the four fields are non-security; `maxTxSize` alone forces the SPO threshold."
+      },
+      "discriminates": "The quantifier is `any`, not `all` and not 'the majority'. An implementation that requires every touched field to be security-relevant, or that takes the group of the first/last field, treats this as auto-accept and lets a block-size-adjacent change through unguarded."
+    },
+    {
+      "name": "the-near-miss-pairs",
+      "given": {
+        "protocolVersion": 10,
+        "pairs": [
+          { "inGroup": "maxBlockExUnits", "notInGroup": "maxTxExUnits" },
+          { "inGroup": "govActionDeposit", "notInGroup": "poolDeposit" },
+          { "inGroup": "govActionDeposit", "notInGroup": "keyDeposit" },
+          { "inGroup": "govActionDeposit", "notInGroup": "drepDeposit" },
+          { "inGroup": "maxBBSize", "notInGroup": "maxCollateralInputs" },
+          { "inGroup": "coinsPerUTxOByte", "notInGroup": "minPoolCost" },
+          { "inGroup": "minFeeRefScriptCostPerByte", "notInGroup": "collateralPercentage" }
+        ],
+        "pvtPPSecurityGroup": "1/1",
+        "spoVotes": "none"
+      },
+      "expect": {
+        "eachInGroupFieldAlone": { "paramChangeThreshold": "VotingThreshold (1/1)", "isSpoAccepted": false },
+        "eachNotInGroupFieldAlone": { "paramChangeThreshold": "NoVotingAllowed", "isSpoAccepted": true }
+      },
+      "discriminates": "These are the pairs a from-memory implementation gets wrong: `maxBlockExUnits` is in and `maxTxExUnits` is out; `govActionDeposit` is the ONLY deposit in the group. Each pair flips the verdict with `pvtPPSecurityGroup = 1/1`, so a single boolean per pair suffices to detect a misremembered table."
+    },
+    {
+      "name": "empty-update-is-unreachable-here",
+      "given": {
+        "protocolVersion": 10,
+        "ppu": "emptyPParamsUpdate"
+      },
+      "expect": {
+        "modifiedPPGroups": [],
+        "paramChangeThreshold": "NoVotingAllowed",
+        "reachable": false,
+        "rejectedAtProposalTimeWith": "MalformedProposal (the `ppu /= emptyPParamsUpdate` clause of ppuWellFormed — GOV-50)"
+      },
+      "discriminates": "Documents that the auto-accept fallback for an empty update exists in the ratify path but is unreachable, because GOV rejects the proposal. An implementation that guards the empty case in RATIFY instead of at proposal time accepts a transaction the chain rejects."
+    }
+  ],
+  "status": "VERIFIED"
+}

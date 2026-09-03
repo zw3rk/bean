@@ -1,0 +1,93 @@
+{
+  "id": "GOV-08",
+  "title": "Many cold credentials sharing one hot credential produce many votes",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "mechanism": "The committee fold is keyed by COLD credential and, for each, performs `Map.lookup hotKey votes`. The same hot credential can therefore be read N times, contributing N to the numerator and N to the denominator.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:151-162"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:52-74 (\"Many CC Cold Credentials map to the same Hot Credential act as many votes\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"act as many votes\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Case arithmetic is an exact evaluation of the fold; the ImpTest asserts the end-to-end outcome."
+  },
+  "cases": [
+    {
+      "name": "one-hot-credential-three-cold-credentials-one-ballot",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h",
+          "c2": "CommitteeHotCredential h",
+          "c3": "CommitteeHotCredential h"
+        },
+        "gasCommitteeVotes": { "h": "VoteYes" },
+        "committeeThreshold": "2/3",
+        "committeeMinSize": 0,
+        "note": "A single VotingProcedure signed by h."
+      },
+      "expect": {
+        "yesVotes": 3,
+        "totalExcludingAbstain": 3,
+        "committeeAcceptedRatio": "1",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "An implementation that deduplicates by hot credential — the natural 'one voter, one vote' model, and the shape most vote-tally code takes — counts 1 Yes out of 3 members, gets 1/3, and rejects at a 2/3 threshold."
+    },
+    {
+      "name": "shared-hot-credential-mixed-with-a-distinct-one",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100, "c4": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h",
+          "c2": "CommitteeHotCredential h",
+          "c3": "CommitteeHotCredential h",
+          "c4": "CommitteeHotCredential hOther"
+        },
+        "gasCommitteeVotes": { "h": "VoteYes", "hOther": "VoteNo" },
+        "committeeThreshold": "2/3",
+        "committeeMinSize": 0
+      },
+      "expect": {
+        "yesVotes": 3,
+        "totalExcludingAbstain": 4,
+        "committeeAcceptedRatio": "3/4",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "Deduplicating gives 1/2 and rejects at 2/3. Counting ballots rather than seats gives 1/2 too. Only counting one seat per cold credential gives 3/4. Three cold credentials controlled by one key outvote a genuinely independent member — which is the security property this vector records, not an accident."
+    },
+    {
+      "name": "shared-hot-credential-abstains",
+      "given": {
+        "currentEpoch": 10,
+        "electedCommitteeMembers": { "c1": 100, "c2": 100, "c3": 100 },
+        "csCommitteeCreds": {
+          "c1": "CommitteeHotCredential h",
+          "c2": "CommitteeHotCredential h",
+          "c3": "CommitteeHotCredential hOther"
+        },
+        "gasCommitteeVotes": { "h": "Abstain", "hOther": "VoteYes" },
+        "committeeThreshold": "1/2",
+        "committeeMinSize": 0
+      },
+      "expect": {
+        "yesVotes": 1,
+        "totalExcludingAbstain": 1,
+        "committeeAcceptedRatio": "1",
+        "isCommitteeAccepted": true
+      },
+      "discriminates": "The multiplication applies to abstentions too: h's single Abstain removes TWO seats from the denominator. An implementation that subtracts one seat per distinct abstaining key gets 1/2 — still accepting at this threshold, so use 2/3 to separate them if the runner only checks the boolean; the ratio itself already separates them."
+    }
+  ],
+  "status": "VERIFIED"
+}

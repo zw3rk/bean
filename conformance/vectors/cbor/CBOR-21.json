@@ -1,0 +1,96 @@
+{
+  "id": "CBOR-21",
+  "title": "Segment and MemoBytes hashes are taken over the RECEIVED byte span; nothing is ever re-encoded on the receive path",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Every hash that is computed from a decoded structure: transaction id, witness-set hash, auxiliary-data hash, block body segment digests, script integrity."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor — a real mainnet Alonzo block (block 7547634, slot 67283737) committed as 139322 bytes of base16 text",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 <hex of the transaction body byte span>",
+    "verifiedAt": "2026-09-03",
+    "note": "Self-verifying. Transaction 1 of this block spends an output of transaction 0 of the SAME block, so the block itself states transaction 0's id. Hashing transaction 0's received body byte span with plain unkeyed Blake2b-256 reproduces that id exactly. That closes the loop with no Haskell toolchain: the hash is over the byte span as received, with no prefix, no domain separator and no re-encoding."
+  },
+  "cases": [
+    {
+      "name": "intra-block-chained-input-confirms-txid-is-blake2b-over-the-received-body-span",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "txBodyByteSpan": { "index": 0, "offset": 1010, "length": 432 },
+        "firstBytes": "a60082825820f62596501cf723d50898",
+        "lastBytes": "9df5200d954a0bfdcdbad0e6f280fa5d",
+        "algorithm": "blake2b-256",
+        "preimage": "exactly the 432 bytes of the span, nothing else"
+      },
+      "expect": {
+        "txId": "5fde6536f622b0be2f911250d313d6b03d76c204c7ca7372a30f30b7b0795c97",
+        "referencedBy": {
+          "tx": 1,
+          "field": "TxBody key 0 (inputs), byte span [1443,1553)",
+          "fieldBytes": "00838258205f8b3faf4b308b6906a09af96633fe6d304bcf2dd4a9143aa60da87bca6e37db00825820ee71f3a923a6884dfbe41c537a2daa341cee8cb8c24ccc7e7972edaa83c4b8cf008258205fde6536f622b0be2f911250d313d6b03d76c204c7ca7372a30f30b7b0795c9700",
+          "matchingInput": "8258205fde6536f622b0be2f911250d313d6b03d76c204c7ca7372a30f30b7b0795c9700"
+        }
+      },
+      "discriminates": "Pins the whole hashing model at once: no length prefix, no CBOR wrapper around the digest input, no domain separator, and above all no re-encoding. The confirmation is inside the committed data — the third input of transaction 1 literally is the digest of transaction 0's body span — so an implementation that gets any part of this wrong cannot make the block internally consistent."
+    },
+    {
+      "name": "a-real-mainnet-txbody-is-not-encoded-the-way-the-ledger-encoder-would-encode-it",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "tx": 17,
+        "field": "TxBody key 1 (outputs), 101 elements",
+        "observedHead": "9865",
+        "observedFraming": "definite array, 101 elements"
+      },
+      "expect": {
+        "ledgerEncoderWouldEmit": "9f",
+        "reason": "outputs is a StrictSeq and encodeStrictSeq uses variableListLenEncoding with lengthThreshold = 23 at every protocol version (CBOR-01), so the ledger's own encoder emits an indefinite array for 101 elements",
+        "consequence": "decode-then-re-encode-then-hash produces a different transaction id for this transaction than the chain has"
+      },
+      "discriminates": "The decisive counter-example to a 'decode to model, re-encode, hash' pipeline. Such a pipeline gets the right answer for canonically-encoded data and the wrong answer here, on a transaction that is on mainnet. Note the direction: the wallet that built this transaction used definite framing where the ledger encoder uses indefinite; the ledger accepts it and hashes what arrived."
+    },
+    {
+      "name": "non-canonical-framing-is-pervasive-not-exceptional",
+      "given": {
+        "file": "cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor",
+        "scan": "count of indefinite-length containers anywhere in the block"
+      },
+      "expect": {
+        "indefiniteItems": 118,
+        "whereMost": "Plutus data inside redeemers and datums in the witness-set segment, e.g. constructor bodies encoded as tag 121/122 wrapping 9f ... ff",
+        "blockBodyHash": "5d2acff0c9c5c54f4c7becff9972c3a366cd4384921b754e9d2cfd996bdf1cea",
+        "blockBodyHashClaimedInHeader": "5d2acff0c9c5c54f4c7becff9972c3a366cd4384921b754e9d2cfd996bdf1cea"
+      },
+      "discriminates": "One mainnet block contains 118 indefinite-length containers, and its body hash — which the header states and which reproduces exactly from the four received segment spans — covers every one of them verbatim. An implementation that normalises framing anywhere on the receive path fails at the first block it sees, not at some rare edge case."
+    },
+    {
+      "name": "the-same-rule-holds-for-the-committed-era-goldens",
+      "given": {
+        "files": [
+          { "era": "shelley", "file": "cardano-ledger/eras/shelley/impl/golden/tx.cbor", "bodySpan": { "offset": 1, "length": 944 } },
+          { "era": "alonzo", "file": "cardano-ledger/eras/alonzo/impl/golden/tx.cbor", "bodySpan": { "offset": 1, "length": 1352 } },
+          { "era": "babbage", "file": "cardano-ledger/eras/babbage/impl/golden/tx.cbor", "bodySpan": { "offset": 1, "length": 2036 } },
+          { "era": "conway", "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor", "bodySpan": { "offset": 1, "length": 5910 } },
+          { "era": "dijkstra", "file": "cardano-ledger/eras/dijkstra/impl/golden/tx.cbor", "bodySpan": { "offset": 1, "length": 14065 } }
+        ]
+      },
+      "expect": {
+        "txIds": {
+          "shelley": "94cfe5f3f4fde2dd2159baf788e903c501960cbb3164cd2dd7d4aba43276678f",
+          "allegra": "e80fbbe7ee2ae7d502f7d2fd57641740719f58c5248dbe97a0fb246ac31556e2",
+          "mary": "b469640c2fd03103b5ac79f0155bcec9de4b7f9bb3657ddc8f7f049e94e55f67",
+          "alonzo": "4f346fcf3939cca6d7c0fe4876315ec929fa67c4c47eb3a672240d584bf3cafe",
+          "babbage": "8a1097ef0229419f0cc926746d191cb84a540ce4ad46161092d5aa1240d2edfa",
+          "conway": "b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65",
+          "dijkstra": "3768231195691885a16d0cc313cd7629a1d0ccd8e65cf85106c35f83e53ce457"
+        }
+      },
+      "discriminates": "Seven era-specific regression values in one place. The body span always starts at offset 1 — immediately after the outer array header — and never includes it. An implementation that hashes the whole transaction, or that includes the outer array header, gets all seven wrong."
+    }
+  ],
+  "status": "VERIFIED"
+}

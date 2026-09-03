@@ -1,0 +1,127 @@
+{
+  "id": "GOV-12",
+  "title": "Which bodies may vote on which action — the full table, incl. the \"forbidden ⇒ accepts\" cases",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "At PV9 every DRep threshold is additionally forced to 0 (GOV-18), so the DRep column below describes PV>=10; the InfoAction row is unaffected because it returns NoVotingThreshold before any threshold value is read."
+  },
+  "table": {
+    "legend": "Each cell is one of the three `VotingThreshold` constructors: `VotingThreshold t` (compute the ratio), `NoVotingThreshold` (that body rejects), `NoVotingAllowed` (that body auto-accepts, threshold 0).",
+    "rows": {
+      "NoConfidence": { "spo": "VotingThreshold pvtMotionNoConfidence", "committee": "NoVotingAllowed", "drep": "VotingThreshold dvtMotionNoConfidence" },
+      "UpdateCommittee": { "spo": "VotingThreshold (isElectedCommittee ? pvtCommitteeNormal : pvtCommitteeNoConfidence)", "committee": "NoVotingAllowed", "drep": "VotingThreshold (isElectedCommittee ? dvtCommitteeNormal : dvtCommitteeNoConfidence)" },
+      "NewConstitution": { "spo": "NoVotingAllowed", "committee": "committee threshold", "drep": "VotingThreshold dvtUpdateToConstitution" },
+      "HardForkInitiation": { "spo": "VotingThreshold pvtHardForkInitiation", "committee": "committee threshold", "drep": "VotingThreshold dvtHardForkInitiation" },
+      "ParameterChange": { "spo": "VotingThreshold pvtPPSecurityGroup iff a SecurityGroup field is touched, else NoVotingAllowed (GOV-14)", "committee": "committee threshold", "drep": "VotingThreshold (max over the touched DRep groups, GOV-15)" },
+      "TreasuryWithdrawals": { "spo": "NoVotingAllowed", "committee": "committee threshold", "drep": "VotingThreshold dvtTreasuryWithdrawal" },
+      "InfoAction": { "spo": "NoVotingThreshold", "committee": "NoVotingThreshold", "drep": "NoVotingThreshold" }
+    },
+    "isElectedCommittee": "isSJust (ratifyState ^. rsEnactStateL . ensCommitteeL) — see GOV-13; an EMPTIED committee is still SJust",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:376-406 (SPO), :443-459 (committee), :502-532 (DRep)"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:1284-1336 (\"Interaction between governing bodies\": \"Motion of no-confidence\" :1285, \"Update committee - normal state\" :1300, \"Hard-fork initiation\" :1318); cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/CommitteeRatifySpec.hs:81 (\"Only NoConfidence or UpdateCommittee should pass without a committee\"); cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:1310 (\"Info action\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Interaction between governing bodies\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The table is read off the three `voting*ThresholdInternal` functions, all three of which were opened and checked line by line. The `no-confidence-spo-blocks` case reproduces RatifySpec.hs:1285. The InfoAction expiry case's timing follows GOV-21 and is not itself asserted by any ImpTest."
+  },
+  "cases": [
+    {
+      "name": "no-confidence-committee-auto-accepts-spo-can-still-block",
+      "given": {
+        "protocolVersion": 10,
+        "action": "NoConfidence",
+        "committee": "elected",
+        "drepVotes": "Yes, above dvtMotionNoConfidence",
+        "spoVotes": "No, below pvtMotionNoConfidence",
+        "committeeVotes": "none (and none are legal — GOV-63)"
+      },
+      "expect": {
+        "isDRepAccepted": true,
+        "isSpoAccepted": false,
+        "isCommitteeAccepted": true,
+        "enacted": false
+      },
+      "discriminates": "The committee accepts an action it is forbidden to vote on, while the SPO body — which normally has no say over the committee — is the one that blocks it. An implementation that 'ignores the body that cannot vote' by requiring no threshold from it AND treats the SPO body as irrelevant to committee matters enacts this."
+    },
+    {
+      "name": "treasury-withdrawal-spo-auto-accepts",
+      "given": {
+        "protocolVersion": 10,
+        "action": "TreasuryWithdrawals",
+        "pvtPPSecurityGroup": "1/1",
+        "pvtHardForkInitiation": "1/1",
+        "spoVotes": "none at all",
+        "drepVotes": "Yes, above dvtTreasuryWithdrawal",
+        "committeeVotes": "Yes, above the committee threshold"
+      },
+      "expect": {
+        "votingStakePoolThreshold": "SJust 0/1 (from NoVotingAllowed)",
+        "isSpoAccepted": true,
+        "enacted": true
+      },
+      "discriminates": "No SPO threshold is consulted and no SPO ratio is computed. An implementation that falls back to some default SPO threshold (say `pvtMotionNoConfidence`, or the max of the configured ones) blocks every treasury withdrawal on a chain where SPOs are inattentive."
+    },
+    {
+      "name": "new-constitution-spo-auto-accepts-committee-gates",
+      "given": {
+        "protocolVersion": 10,
+        "action": "NewConstitution",
+        "spoVotes": "none",
+        "drepVotes": "Yes, above dvtUpdateToConstitution",
+        "committeeVotes": "none — every member silent (so the committee ratio is 0)"
+      },
+      "expect": {
+        "isSpoAccepted": true,
+        "isDRepAccepted": true,
+        "isCommitteeAccepted": false,
+        "enacted": false
+      },
+      "discriminates": "The mirror image of the NoConfidence row: here the SPOs auto-accept and the committee gates. An implementation with one uniform 'all three bodies must clear their threshold' rule and no per-action table gets both rows wrong, in opposite directions."
+    },
+    {
+      "name": "info-action-can-never-be-ratified-and-is-refunded-on-expiry",
+      "given": {
+        "protocolVersion": 10,
+        "action": "InfoAction",
+        "govActionLifetime": 1,
+        "proposedInEpoch": "p",
+        "votes": "every DRep, every SPO and every committee member votes Yes"
+      },
+      "expect": {
+        "votingDRepThreshold": "SNothing",
+        "votingStakePoolThreshold": "SNothing",
+        "votingCommitteeThreshold": "SNothing",
+        "enactedAtAnyBoundary": false,
+        "presentAfterPassNEpochs2": true,
+        "removedAndDepositRefundedAtBoundaryEntering": "p+3",
+        "removalCategory": "expired (rsExpired), not enacted (rsEnacted)"
+      },
+      "discriminates": "Reading 'no threshold' as 'trivially satisfied' enacts InfoAction at the boundary entering p+2. That is wrong three times over: the proposal leaves the set one boundary early, it is recorded in `rsEnacted` instead of `rsExpired`, and a delaying action enacted in the same pass would have skipped it (GOV-23). `ENACT` does carry an `InfoAction -> st` no-op case at Rules/Enact.hs:116, which makes the mistake silent rather than a crash."
+    },
+    {
+      "name": "update-committee-threshold-variant-depends-on-isElectedCommittee",
+      "given": {
+        "protocolVersion": 10,
+        "action": "UpdateCommittee",
+        "pvtCommitteeNormal": "51/100",
+        "pvtCommitteeNoConfidence": "1/2",
+        "dvtCommitteeNormal": "67/100",
+        "dvtCommitteeNoConfidence": "1/2",
+        "scenarioA": "ensCommittee == SJust (Committee members t) with members non-empty",
+        "scenarioB": "ensCommittee == SNothing (after a NoConfidence enactment)"
+      },
+      "expect": {
+        "scenarioA": { "votingStakePoolThreshold": "SJust 51/100", "votingDRepThreshold": "SJust 67/100" },
+        "scenarioB": { "votingStakePoolThreshold": "SJust 1/2", "votingDRepThreshold": "SJust 1/2" }
+      },
+      "discriminates": "The selector is `isSJust ensCommittee`, evaluated against the EVOLVING EnactState of the current pass — so a `NoConfidence` enacted earlier in the same pass switches later `UpdateCommittee` actions to the no-confidence thresholds (GOV-66). An implementation keying off 'the committee has no members' picks the wrong column after an empty-out `UpdateCommittee`, where `ensCommittee` is `SJust (Committee mempty t)` and the NORMAL thresholds still apply (GOV-13)."
+    }
+  ],
+  "status": "VERIFIED"
+}

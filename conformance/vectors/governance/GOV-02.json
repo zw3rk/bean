@@ -1,0 +1,127 @@
+{
+  "id": "GOV-02",
+  "title": "SPO acceptance denominator is `pdTotalActiveStake − abstainStake`, not the sum of votes",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "function": "spoAcceptedRatio :: RatifyEnv era -> GovActionState era -> ProtVer -> Rational",
+    "definition": "yesStake %? (unCoin (unNonZero pdTotalActiveStake) - abstainStake)",
+    "accumulation": "fold over `unPoolDistr` (the per-pool map), looking each pool's vote up in `gasStakePoolVotes`. The fold is over the DISTRIBUTION, never over the votes.",
+    "perPool": {
+      "VoteYes": "yes += individualTotalPoolStake",
+      "VoteNo": "no change (implicit: contributes to the denominator via the total, not to the numerator)",
+      "Abstain": "abstain += individualTotalPoolStake",
+      "absent": "see GOV-03 — action- and PV-dependent"
+    },
+    "zeroDenominator": "%? yields 0 when the denominator is 0 (GOV-56); never a division error"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/SPORatifySpec.hs:57-93 (`acceptedRatioProp`, \"SPO vote count for arbitrary vote ratios\") states the exact expected formula per action type; cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:667-698 (\"Counting of SPO votes / HardForkInitiation\") asserts the 1-of-4 / 2-of-4 outcomes end to end with `Coin 100_000_000` per pool and `pvtHardForkInitiation = 1 %! 2`",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"SPO vote count for arbitrary vote ratios\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "Cases `four-pools-*` reproduce the ImpTest's stake amounts and threshold exactly. The remaining cases are exact evaluations of the property test's own `expected` formula (HardForkInitiation branch: `stakeYes % (totalStake - stakeAbstain)`) on hand-built RatifyEnv values; the arithmetic is trivially checkable and the formula is what the property asserts."
+  },
+  "cases": [
+    {
+      "name": "four-pools-one-yes-below-threshold",
+      "given": {
+        "action": "HardForkInitiation SNothing (majorFollow protVer)",
+        "protocolVersion": 10,
+        "unPoolDistr": { "P1": 100000000, "P2": 100000000, "P3": 100000000, "P4": 100000000 },
+        "pdTotalActiveStake": 400000000,
+        "gasStakePoolVotes": { "P1": "VoteYes" },
+        "pvtHardForkInitiation": "1/2"
+      },
+      "expect": {
+        "yesStake": 100000000,
+        "abstainStake": 0,
+        "denominator": 400000000,
+        "spoAcceptedRatio": "1/4",
+        "isSpoAccepted": false
+      },
+      "discriminates": "An implementation that folds over `gasStakePoolVotes` instead of over the distribution computes 100000000/100000000 = 1 and wrongly accepts. This is the single most likely SPO-tally bug."
+    },
+    {
+      "name": "four-pools-two-yes-exactly-at-threshold",
+      "given": {
+        "action": "HardForkInitiation SNothing (majorFollow protVer)",
+        "protocolVersion": 10,
+        "unPoolDistr": { "P1": 100000000, "P2": 100000000, "P3": 100000000, "P4": 100000000 },
+        "pdTotalActiveStake": 400000000,
+        "gasStakePoolVotes": { "P1": "VoteYes", "P2": "VoteYes" },
+        "pvtHardForkInitiation": "1/2"
+      },
+      "expect": {
+        "yesStake": 200000000,
+        "abstainStake": 0,
+        "denominator": 400000000,
+        "spoAcceptedRatio": "1/2",
+        "isSpoAccepted": true
+      },
+      "discriminates": "The comparison is `ratio >= unboundRational t`, so exactly at the threshold ACCEPTS. An implementation using strict `>` rejects here and passes every other case in this vector."
+    },
+    {
+      "name": "proposal-deposit-is-added-to-both-the-pool-and-the-total",
+      "given": {
+        "note": "The proposer's stake credential is delegated to P1 and pays a govActionDeposit of 100 ada. `addToPoolDistr` (DRepPulser.hs:220-227) adds the deposit to P1's `individualTotalPoolStake` AND to `pdTotalActiveStake`.",
+        "action": "HardForkInitiation",
+        "protocolVersion": 10,
+        "unPoolDistr": { "P1": 200000000, "P2": 100000000, "P3": 100000000, "P4": 100000000 },
+        "pdTotalActiveStake": 500000000,
+        "gasStakePoolVotes": { "P1": "VoteYes" },
+        "pvtHardForkInitiation": "1/2"
+      },
+      "expect": {
+        "yesStake": 200000000,
+        "denominator": 500000000,
+        "spoAcceptedRatio": "2/5",
+        "isSpoAccepted": false
+      },
+      "discriminates": "An implementation that credits the deposit to the pool but forgets `poolDistrTotalL` gets 200000000/400000000 = 1/2 and wrongly ACCEPTS. One that forgets both gets 1/4 and rejects for the wrong reason — the sibling case above pins that half."
+    },
+    {
+      "name": "yes-vote-from-a-pool-absent-from-the-distribution-is-invisible",
+      "given": {
+        "action": "HardForkInitiation",
+        "protocolVersion": 10,
+        "unPoolDistr": { "P1": 100000000 },
+        "pdTotalActiveStake": 100000000,
+        "gasStakePoolVotes": { "P1": "VoteNo", "P2": "VoteYes" },
+        "note": "P2 is NOT a key of unPoolDistr — a retired or never-snapshotted pool."
+      },
+      "expect": {
+        "yesStake": 0,
+        "abstainStake": 0,
+        "denominator": 100000000,
+        "spoAcceptedRatio": "0"
+      },
+      "discriminates": "An implementation that iterates the votes and looks each voter's stake up (defaulting a missing pool to zero, or worse, to some other value) still gets 0 here — but one that iterates the votes and counts a vote's presence rather than its stake, or that adds absent voters to the denominator, does not. The decisive point is that P2 contributes to NEITHER numerator NOR denominator."
+    },
+    {
+      "name": "denominator-is-the-record-field-not-the-map-sum",
+      "given": {
+        "note": "A hand-built PoolDistr in which `pdTotalActiveStake` deliberately differs from the sum of `unPoolDistr`. This is reachable in production: `calculatePoolDistr'` drops every pool with `spssNumDelegators == 0` from the map while copying `ssTotalActiveStake` verbatim into the field, and `ssTotalActiveStake` carries the `nonZeroOr 1` floor (GOV-68).",
+        "action": "HardForkInitiation",
+        "protocolVersion": 10,
+        "unPoolDistr": { "P1": 100000000 },
+        "pdTotalActiveStake": 250000000,
+        "gasStakePoolVotes": { "P1": "VoteYes" },
+        "pvtHardForkInitiation": "1/2"
+      },
+      "expect": {
+        "yesStake": 100000000,
+        "denominator": 250000000,
+        "spoAcceptedRatio": "2/5",
+        "isSpoAccepted": false
+      },
+      "discriminates": "An implementation that recomputes the denominator as `sum(individualTotalPoolStake)` gets 100000000/100000000 = 1 and accepts. Nothing else in this vector separates the two, because in the ordinary case the field and the sum agree."
+    }
+  ],
+  "status": "VERIFIED"
+}

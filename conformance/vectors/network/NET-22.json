@@ -5,78 +5,166 @@
   "severity": "CONSENSUS-CRITICAL",
   "kind": "wire",
   "appliesTo": {
-    "eras": ["byron", "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "eras": [
+      "byron",
+      "shelley",
+      "allegra",
+      "mary",
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
     "note": "Applies to the node-to-node wire format and to the on-disk encoding alike; both go through the same hard-fork envelope."
   },
   "groundTruth": {
-    "method": "derived-from-source",
-    "source": [
-      "ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:167-201 — encodeDiskHfcBlock/decodeDiskHfcBlock, the block era tags",
-      "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Serialisation/Common.hs:474-500 — encodeNestedCtxt/decodeNestedCtxt, the header era index",
-      "sop-extras Data/SOP/Index.hs:193-199 — npWithIndices, which numbers the era list from 0"
-    ],
+    "method": "haskell-golden",
+    "source": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_* and Block_* \u2014 committed node-to-node golden encodings, one pair per era. The era tag is the second byte of each file.",
+    "command": "cd ../ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2 && for f in Header_* Block_*; do printf '%-22s %s\\n' \"$f\" \"$(head -c 12 \"$f\" | xxd -p)\"; done",
     "verifiedAt": "2026-09-03",
-    "note": "Both tables were read in full from the cited sources; every entry below is enumerated in the code rather than inferred from a pattern. No golden file pins them, which is why they are stated exhaustively here."
+    "note": "Both tables are read out of committed golden bytes, not inferred. The supporting source is ouroboros-consensus-cardano/.../Cardano/Node.hs:167-201 for the block tags, HardFork/Combinator/Serialisation/Common.hs:474-500 for the header index, and sop-extras Data/SOP/Index.hs:193-199 for the fact that indices number the era list from 0 and are capped at 24 so they always encode as a single byte."
   },
   "cases": [
     {
-      "name": "block-era-tags",
+      "name": "header-era-indices-from-golden-bytes",
       "given": {
-        "encoding": "CBOR 2-element array: [tag, block]. Byron blocks are NOT prefixed — the Byron encoding is itself this 2-tuple, and the later eras extend its tag space."
+        "files": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*",
+        "encoding": "CBOR 2-element array: [eraIndex, eraSpecificContext]. The first two bytes are 82 <index>."
       },
       "expect": {
-        "byronBoundary": 0,
-        "byronRegular": 1,
-        "shelley": 2,
-        "allegra": 3,
-        "mary": 4,
-        "alonzo": 5,
-        "babbage": 6,
-        "conway": 7,
-        "dijkstra": 8,
-        "unknownTag": "DecoderErrorUnknownTag \"CardanoBlock\""
+        "Header_Byron_EBB": {
+          "prefix": "8200",
+          "eraIndex": 0
+        },
+        "Header_Byron_regular": {
+          "prefix": "8200",
+          "eraIndex": 0
+        },
+        "Header_Shelley": {
+          "prefix": "8201",
+          "eraIndex": 1
+        },
+        "Header_Allegra": {
+          "prefix": "8202",
+          "eraIndex": 2
+        },
+        "Header_Mary": {
+          "prefix": "8203",
+          "eraIndex": 3
+        },
+        "Header_Alonzo": {
+          "prefix": "8204",
+          "eraIndex": 4
+        },
+        "Header_Babbage": {
+          "prefix": "8205",
+          "eraIndex": 5
+        },
+        "Header_Conway": {
+          "prefix": "8206",
+          "eraIndex": 6
+        },
+        "Header_Dijkstra": {
+          "prefix": "8207",
+          "eraIndex": 7
+        }
       },
-      "discriminates": "Byron occupies two tags because an epoch boundary block and a regular block are distinct. An implementation that gives Byron a single tag numbers every later era one too low."
+      "discriminates": "Both Byron header files carry index 0: the boundary/regular distinction lives in the nested context that follows, not in the era index. Header_Byron_EBB continues 82 8200185e \u2014 an inner [0, 94] \u2014 and Header_Byron_regular continues 82 8201190365 \u2014 an inner [1, 869]. An implementation that gives Byron two era indices numbers every later era one too high."
     },
     {
-      "name": "header-era-indices",
+      "name": "block-era-tags-from-golden-bytes",
       "given": {
-        "encoding": "CBOR 2-element array: [eraIndex, eraSpecificContext], where eraIndex is a plain Word8 numbering the era list from zero"
+        "files": "ouroboros-consensus/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*",
+        "encoding": "each golden is CBOR tag 24 wrapping a byte string; inside it, 82 <tag> begins the block"
       },
       "expect": {
-        "byron": 0,
-        "shelley": 1,
-        "allegra": 2,
-        "mary": 3,
-        "alonzo": 4,
-        "babbage": 5,
-        "conway": 6,
-        "dijkstra": 7,
-        "invalidIndex": "decodeNestedCtxt: invalid tag <n>"
+        "Block_Byron_EBB": {
+          "innerPrefix": "8200",
+          "eraTag": 0
+        },
+        "Block_Byron_regular": {
+          "innerPrefix": "8201",
+          "eraTag": 1
+        },
+        "Block_Shelley": {
+          "innerPrefix": "8202",
+          "eraTag": 2
+        },
+        "Block_Allegra": {
+          "innerPrefix": "8203",
+          "eraTag": 3
+        },
+        "Block_Mary": {
+          "innerPrefix": "8204",
+          "eraTag": 4
+        },
+        "Block_Alonzo": {
+          "innerPrefix": "8205",
+          "eraTag": 5
+        },
+        "Block_Babbage": {
+          "innerPrefix": "8206",
+          "eraTag": 6
+        },
+        "Block_Conway": {
+          "innerPrefix": "8207",
+          "eraTag": 7
+        },
+        "Block_Dijkstra": {
+          "innerPrefix": "8208",
+          "eraTag": 8
+        }
       },
-      "discriminates": "The header index has no Byron-boundary/Byron-regular split, so from Shelley onward it is exactly one less than the block tag for the same era. Reusing one table for both silently mis-decodes every Shelley-and-later header."
+      "discriminates": "Byron occupies two tags here \u2014 boundary 0 and regular 1 \u2014 because Byron blocks are not prefixed at all: the Byron encoding is itself this 2-tuple and the later eras extend its tag space. An unknown tag must fail with DecoderErrorUnknownTag \"CardanoBlock\"."
     },
     {
-      "name": "the-two-tables-side-by-side",
-      "given": { "era": "each" },
+      "name": "the-two-tables-differ-by-one-from-shelley-onward",
+      "given": {
+        "era": "each era from Shelley"
+      },
       "expect": {
-        "shelley": { "blockTag": 2, "headerIndex": 1 },
-        "allegra": { "blockTag": 3, "headerIndex": 2 },
-        "mary": { "blockTag": 4, "headerIndex": 3 },
-        "alonzo": { "blockTag": 5, "headerIndex": 4 },
-        "babbage": { "blockTag": 6, "headerIndex": 5 },
-        "conway": { "blockTag": 7, "headerIndex": 6 },
-        "dijkstra": { "blockTag": 8, "headerIndex": 7 }
+        "shelley": {
+          "headerIndex": 1,
+          "blockTag": 2
+        },
+        "allegra": {
+          "headerIndex": 2,
+          "blockTag": 3
+        },
+        "mary": {
+          "headerIndex": 3,
+          "blockTag": 4
+        },
+        "alonzo": {
+          "headerIndex": 4,
+          "blockTag": 5
+        },
+        "babbage": {
+          "headerIndex": 5,
+          "blockTag": 6
+        },
+        "conway": {
+          "headerIndex": 6,
+          "blockTag": 7
+        },
+        "dijkstra": {
+          "headerIndex": 7,
+          "blockTag": 8
+        },
+        "invariant": "blockTag == headerIndex + 1"
       },
-      "discriminates": "The single most useful assertion in this vector: for every era from Shelley on, blockTag == headerIndex + 1. A test that only exercises one of the two encodings cannot catch the confusion."
+      "discriminates": "The assertion that matters. A single shared era table silently mis-decodes every Shelley-and-later header \u2014 Conway headers would be read as Babbage, and Dijkstra as Conway. A test exercising only one of the two encodings cannot catch it."
     },
     {
-      "name": "era-index-is-capped-at-24",
-      "given": { "eraCount": "more than 24 eras" },
-      "expect": { "error": "npWithIndices out of range" },
-      "discriminates": "The index is deliberately kept below 24 so CBOR encodes it as a single byte equal to its value. An implementation that emits a multi-byte integer head for the index produces a different envelope even for a valid era. Not reachable today with 8 eras, but it fixes the encoding: the index is always exactly one byte."
+      "name": "era-index-is-always-one-byte",
+      "given": {
+        "eraCount": "more than 24 eras"
+      },
+      "expect": {
+        "error": "npWithIndices out of range"
+      },
+      "discriminates": "The index is deliberately kept below 24 so CBOR encodes it as a single byte equal to its value, which is why every golden prefix above is exactly two bytes. Not reachable with 9 eras, but it fixes the encoding: an implementation emitting a multi-byte integer head produces a different envelope even for a valid era."
     }
   ],
-  "status": "GROUND_TRUTH_PENDING",
-  "statusNote": "Both tables are enumerated directly from source and are not in doubt, but no committed golden file pins them and nothing here has been run against the Haskell. Confirm by decoding a real Shelley-or-later block and header from the ImmutableDB, or from a node-to-node capture, and checking the first two bytes."
+  "status": "VERIFIED"
 }

@@ -1,0 +1,109 @@
+{
+  "id": "GOV-21",
+  "title": "Proposal expiry — `gasExpiresAfter = proposedIn + govActionLifetime`, removed only when `gasExpiresAfter < reCurrentEpoch`",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "expiryStamp": "gasExpiresAfter = addEpochInterval curEpoch (pp ^. ppGovActionLifetimeL), fixed at PROPOSAL time from the lifetime parameter then in force (Rules/Gov.hs:409-418, :563-565)",
+    "expiryTest": "in the `else` branch of ratifyTransition only: `if gasExpiresAfter < reCurrentEpoch then rsExpired <>= {gasId} else keep` (Rules/Ratify.hs:353-359)",
+    "orderOfTests": "acceptance is tested FIRST and enacts on success; the expiry test sits only on the else branch, so an action accepted in the pass where `reCurrentEpoch > gasExpiresAfter` is ENACTED, not expired (this is why GOV-22 is refuted)",
+    "voteLegality": "votes are legal iff `curEpoch <= gasExpiresAfter` (checkVotesAreNotForExpiredActions, Rules/Gov.hs:356-362); a later vote fails the whole transaction with `VotingOnExpiredGovAction [(voter, gaid)]`",
+    "derived": "With submission in epoch p and lifetime L, gasExpiresAfter = p+L. The passes see the proposal with reCurrentEpoch = p+1, p+2, ...; the first pass that can expire it is reCurrentEpoch = p+L+1, applied at the boundary entering p+L+2. An unratified proposal is therefore physically removed and refunded L+2 epoch boundaries after submission."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:85-107 (\"Expired proposal deposit refunded\", `govActionLifetime = EpochInterval 1`, deposit `Coin 999`) and :63-84 (\"Proposals survive multiple epochs without any activity\", `govActionLifetime = EpochInterval 4`: after `passNEpochs 5` the forest is UNCHANGED, after one further `passEpoch` it is `def`). `VotingOnExpiredGovAction` at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:790-800 (\"expired gov-actions\", marked `disableInConformanceIt` against formal-ledger-specifications#923 — the Haskell behaviour is the chain's).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Proposals survive multiple epochs without any activity\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The `L = 4` case's boundary counts are copied verbatim from EpochSpec.hs:63-84. The `L = 1` case is EpochSpec.hs:85-107's configuration. The last-legal-epoch case is derived from the ordering of Ratify.hs:337-359 and is corroborated by RatifySpec.hs:1685-1710 (\"Same lineage\"), where an action IS enacted in a pass with reCurrentEpoch > gasExpiresAfter."
+  },
+  "cases": [
+    {
+      "name": "lifetime-4-survives-five-boundaries-and-dies-on-the-sixth",
+      "given": {
+        "govActionLifetime": 4,
+        "proposedInEpoch": "p",
+        "votes": "none at all",
+        "note": "A tree of four ParameterChange proposals so that descendant pruning is visible too."
+      },
+      "expect": {
+        "gasExpiresAfter": "p+4",
+        "afterPassNEpochs5": { "proposalForest": "unchanged from just after submission" },
+        "afterOneMorePassEpoch": { "proposalForest": "def (empty)", "depositsRefunded": true },
+        "removalBoundary": "entering p+6, from the pass with reCurrentEpoch = p+5"
+      },
+      "discriminates": "Copied from the ImpTest. Five boundaries with no change, then everything vanishes at once. An implementation removing at `gasExpiresAfter <= reCurrentEpoch` empties the forest one boundary early (after passNEpochs 5); one removing at `reCurrentEpoch == gasExpiresAfter` empties it two boundaries early."
+    },
+    {
+      "name": "lifetime-1-refund-timing",
+      "given": {
+        "govActionLifetime": 1,
+        "govActionDeposit": 999,
+        "proposedInEpoch": "p",
+        "returnAccount": "a registered account R",
+        "votes": "none"
+      },
+      "expect": {
+        "gasExpiresAfter": "p+1",
+        "afterPassNEpochs2": { "proposalPresent": true, "balanceOfR": "unchanged" },
+        "afterPassNEpochs3": { "proposalPresent": false, "balanceOfR": "+999" },
+        "removalBoundary": "entering p+3, from the pass with reCurrentEpoch = p+2"
+      },
+      "discriminates": "L+2 = 3 boundaries, and the deposit lands exactly then. An implementation that refunds at p+L (2 boundaries) credits R one epoch early, which is directly observable in the account balance and in `utxosDeposited`."
+    },
+    {
+      "name": "a-vote-in-the-last-legal-epoch-still-enacts",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": 1,
+        "proposedInEpoch": "p",
+        "epochPPlus1": "every body votes Yes — p+1 == gasExpiresAfter, the last epoch in which a vote is legal"
+      },
+      "expect": {
+        "passWithReCurrentEpochPPlus2": {
+          "gasExpiresAfterLessThanReCurrentEpoch": true,
+          "acceptedByEveryone": true,
+          "outcome": "ENACTED at the boundary entering p+3 — the expiry test is never reached because acceptance is tested first"
+        },
+        "recordedIn": "rsEnacted, not rsExpired"
+      },
+      "discriminates": "The single most counter-intuitive case in this finding, and the reason GOV-22 was refuted. An implementation that filters expired actions out of the ratify signal BEFORE testing acceptance — the obvious way to write it — discards an action the Haskell ledger enacts. Nothing filters the signal beforehand: `Governance/DRepPulser.hs:370-379` only reorders."
+    },
+    {
+      "name": "a-vote-one-epoch-too-late-invalidates-the-transaction",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetime": 1,
+        "proposedInEpoch": "p",
+        "epochPPlus2": "a DRep submits a Yes vote on the proposal"
+      },
+      "expect": {
+        "error": "VotingOnExpiredGovAction",
+        "errorPayload": "[(DRepVoter cred, gaid)]",
+        "level": "transaction-invalid — the whole tx is rejected, not the vote silently dropped",
+        "note": "The proposal is still physically present at this point (it is removed at the boundary entering p+3), so the failure is NOT `GovActionsDoNotExist`."
+      },
+      "discriminates": "Two errors are caught: silently ignoring a late vote (a block-validity divergence, since the chain rejects the transaction), and reporting `GovActionsDoNotExist` because the implementation removed the proposal at p+L. The check order in GOV places `GovActionsDoNotExist` BEFORE `VotingOnExpiredGovAction` (Rules/Gov.hs:605-607), so an early removal changes the reported failure as well as the verdict."
+    },
+    {
+      "name": "expiry-stamp-is-frozen-at-proposal-time",
+      "given": {
+        "protocolVersion": 10,
+        "govActionLifetimeAtProposal": 2,
+        "proposedInEpoch": "p",
+        "laterEvent": "a ParameterChange raising govActionLifetime to 10 is enacted at the boundary entering p+2"
+      },
+      "expect": {
+        "gasExpiresAfter": "p+2, unchanged by the parameter change",
+        "removalBoundary": "entering p+4"
+      },
+      "discriminates": "`gasExpiresAfter` is stored on the GovActionState, not recomputed. An implementation that evaluates `proposedIn + currentLifetime` at each boundary keeps this proposal alive for eight more epochs. The mirror image of GOV-20's stored-deposit rule."
+    }
+  ],
+  "status": "VERIFIED"
+}

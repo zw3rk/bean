@@ -1,0 +1,106 @@
+{
+  "id": "GOV-66",
+  "title": "A `ParameterChange` enacted earlier in a pass changes the thresholds for later actions in the **same** pass",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "The cited ImpTest is `whenPostBootstrap` because it needs DRep votes on a ParameterChange (GOV-17). The mechanism itself is version-independent — indeed at PV9 the SPO branch reads `ensProtVer` from the evolving EnactState too, so a HardForkInitiation enacted earlier in the pass changes the SPO default-vote rule (GOV-03) for later actions."
+  },
+  "behaviour": {
+    "everyThresholdIsReadFromTheEvolvingEnactState": [
+      "votingStakePoolThreshold: pp = ratifyState ^. rsEnactStateL . ensCurPParamsL (Governance/Internal.hs:369-370)",
+      "votingCommitteeThreshold: pp and committee both from rsEnactStateL (Governance/Internal.hs:441-442)",
+      "votingDRepThreshold: pp = ratifyState ^. rsEnactStateL . ensCurPParamsL (Governance/Internal.hs:500-501)",
+      "spoAcceptedRatio is passed rs ^. rsEnactStateL . ensProtVerL (Rules/Ratify.hs:175)",
+      "validCommitteeTerm is applied to ensCurPParams (Rules/Ratify.hs:338)"
+    ],
+    "consequence": "Since ParameterChange has priority 4 and TreasuryWithdrawals 5 and InfoAction 6 (GOV-25), a ParameterChange enacted in a pass changes pvt*, dvt*, committeeMinSize, committeeMaxTermLength and the protocol version for EVERY later action of the same pass — later ParameterChanges in the same chain included."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:559-593 (\"A parent ParameterChange proposal can prevent its child from being enacted\") — the same-pass case exactly. Cross-epoch variants at :424-600 (\"ParameterChange affects existing proposals\", with \"Increasing the threshold prevents a hitherto-ratifiable proposal from being ratified\" :465 / :519 and the decreasing counterparts :476 / :535) and :601-666 (\"CommitteeMinSize affects in-flight proposals\": \"TreasuryWithdrawal fails to ratify due to an increase in CommitteeMinSize\" :606, \"...ratifies due to a decrease...\" :633).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"can prevent its child from being enacted\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The first case is the cited ImpTest verbatim, including its `dvtPPGovGroup = 1 %! 2` starting value and the 90/100 and 75/100 proposed values. The `committeeMinSize` case is the same mechanism at :601-666, restated as a single-pass scenario; the `ensProtVer` case is derived from Rules/Ratify.hs:175 and is not itself asserted by an ImpTest."
+  },
+  "cases": [
+    {
+      "name": "parent-raises-the-threshold-and-blocks-its-own-child-in-the-same-pass",
+      "given": {
+        "protocolVersion": 10,
+        "startingDvtPPGovGroup": "1/2",
+        "dreps": "two DReps of equal stake (1_000_000 each); only drepC votes",
+        "epochP": [
+          "submit ParameterChange parentGai (parent SNothing) setting dRepVotingThresholds with dvtPPGovGroup := 90/100",
+          "submit ParameterChange childGai (parent SJust parentGai) setting dRepVotingThresholds with dvtPPGovGroup := 75/100",
+          "drepC votes Yes on both; every committee member votes Yes on both"
+        ]
+      },
+      "expect": {
+        "dRepAcceptedRatioForBoth": "1/2",
+        "afterOnePassEpoch": { "isDRepAccepted parentGai": true, "isDRepAccepted childGai": true },
+        "afterASecondPassEpoch": {
+          "getLastEnactedParameterChange": "SJust (GovPurposeId parentGai)",
+          "childStillInProposalSet": true,
+          "isDRepAccepted childGai": false
+        },
+        "why": "Both are accepted while the threshold is 1/2. In the enactment pass parentGai is applied FIRST (same priority, earlier submission — GOV-25); `ensCurPParams` now carries dvtPPGovGroup = 90/100, and childGai's ratio of 1/2 no longer clears it."
+      },
+      "discriminates": "The decisive case, and the sharpest in this vector: BOTH proposals report `isDRepAccepted == True` one boundary earlier, and then the child flips to False without any vote changing. An implementation that captures the PParams when the pulser is created — the obvious reading of 'parameters change at the next boundary' — enacts both in the same pass, leaving dvtPPGovGroup at 75/100 instead of 90/100 and consuming a proposal the chain keeps. Note the child's proposed value (75/100) is BELOW the parent's, so an implementation that only re-reads the threshold when it is lowered also gets this wrong in the same direction."
+    },
+    {
+      "name": "committeeMinSize-raised-earlier-in-the-pass-blocks-a-later-withdrawal",
+      "given": {
+        "protocolVersion": 10,
+        "startingCommitteeMinSize": 0,
+        "activeCommitteeSize": 1,
+        "epochP": [
+          "submit ParameterChange P setting committeeMinSize := 2   -- priority 4",
+          "submit TreasuryWithdrawals W                              -- priority 5",
+          "every body votes Yes on both"
+        ]
+      },
+      "expect": {
+        "orderWithinThePass": ["P (priority 4)", "W (priority 5)"],
+        "P": "enacted; ensCurPParams now has committeeMinSize = 2",
+        "W": {
+          "votingCommitteeThreshold": "SNothing — activeCommitteeSize 1 < minSize 2 (GOV-09)",
+          "isCommitteeAccepted": false,
+          "enacted": false,
+          "remainsInTheProposalSet": true
+        }
+      },
+      "discriminates": "The committee gate is recomputed against the just-enacted parameters. An implementation reading `committeeMinSize` from the epoch's starting PParams pays out the treasury in the same pass that raised the minimum, then the two implementations disagree on the treasury balance forever. The cross-epoch half of this is asserted at RatifySpec.hs:601-666; the same-pass half follows from Governance/Internal.hs:441-442.",
+      "derivation": "DERIVED for the same-pass ordering: RatifySpec.hs:606 and :633 assert the cross-epoch behaviour. The single-pass version follows from `pp = ratifyState ^. rsEnactStateL . ensCurPParamsL` plus the priority order."
+    },
+    {
+      "name": "protocol-version-used-by-the-SPO-default-rule-also-evolves",
+      "given": {
+        "protocolVersion": 9,
+        "epochP": [
+          "submit HardForkInitiation H to (10,0)   -- priority 3",
+          "submit ParameterChange P touching txFeePerByte  -- priority 4",
+          "SPOs and the committee vote Yes on H; NO SPO votes on P at all"
+        ],
+        "pvtPPSecurityGroup": "1/2",
+        "unPoolDistr": { "P1": 50, "P2": 50 },
+        "pdTotalActiveStake": 100,
+        "poolRewardAccountDRepDelegation": { "P1": "none", "P2": "none" }
+      },
+      "expect": {
+        "H": "enacted first; ensProtVer becomes (10,0)",
+        "PEvaluatedWith": "pv = (10,0), NOT (9,0)",
+        "spoDefaultVoteForSilentPools": "DefaultNo (post-bootstrap branch), so abstainStake = 0",
+        "spoAcceptedRatio": "0/100 = 0",
+        "isSpoAccepted": false,
+        "contrastIfEvaluatedAtPV9": { "spoDefaultVote": "Abstain", "denominator": 0, "ratio": "0", "isSpoAccepted": false }
+      },
+      "discriminates": "`spoAcceptedRatio` is handed `rs ^. rsEnactStateL . ensProtVerL`, not the epoch's protocol version, so a hard fork enacted earlier in the pass switches the SPO default-vote rule for every later action of that pass. Here both readings happen to reject; make one pool vote Yes and they diverge — 50/100 at PV10 against 50/50 at PV9 — which flips the verdict at a 3/4 threshold. This is the interaction most easily missed, because the protocol version is normally thought of as changing at the boundary.",
+      "derivation": "DERIVED: read off Rules/Ratify.hs:171-176. No ImpTest combines a HardForkInitiation and a security-group ParameterChange in one pass."
+    }
+  ],
+  "status": "VERIFIED"
+}
