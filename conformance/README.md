@@ -169,6 +169,38 @@ Haskell is not safer*; it is a different way of being wrong.
 The rule these files exist to enforce: **match the Haskell's acceptance set
 exactly, including where it is more permissive than the specification.**
 
+### What the pass found
+
+61 new findings across the two sweeps, and a re-cut of the existing catalogue
+that judged 106 of its findings genuinely attacker-reachable. Four results are
+worth knowing before reading any of it.
+
+**Counting adversarial findings by keyword does not work.** Of 142 findings a
+keyword sweep flags, 86 are not attack surface — the largest group being the
+highest-severity arithmetic in the catalogue, which is consensus-critical and
+entirely unattackable because nobody chooses the stake distribution. Meanwhile 50
+findings that *are* reachable use no adversarial vocabulary at all, and they are
+the most consequential ones. This codebase describes its attack surface in the
+vocabulary of encoding, not of attacks.
+
+**Rational fields decode more permissively than anyone would guess.** Before
+protocol version 12, `30([-1,-2])` and `30([2^65,2^66])` both decode to exactly
+`1/2`, indistinguishable from `30([1,2])`: arbitrary-precision components, only a
+zero denominator rejected, then reduction that normalises the sign, and only then
+the bound check. Any other order of those steps splits the chain on one ordinary
+pool-registration certificate. See `ADV-L-03` — this was not in the catalogue.
+
+**Chain selection is a fold, and the two orders are different relations.**
+`comparePraos` takes the configured tiebreaker flavour, restricted to a five-slot
+window from Conway; the `Ord` instance hard-codes the unrestricted one. Since
+startup selection goes through `Ord`, a restart is not a fixed point. See
+`ADV-N-01`..`03` and `SEL-07`.
+
+**Being stricter is its own failure mode, and it is the expensive one.** The
+group where a node more correct than the Haskell drops honest peers and eclipses
+itself fires in normal operation rather than under attack, and both sweeps
+independently rank it above any single attack for a from-scratch implementation.
+
 ## Two rules learned the hard way
 
 **A number that appears only in a source comment is not ground truth.** The
