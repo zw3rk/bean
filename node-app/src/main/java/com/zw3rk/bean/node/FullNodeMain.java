@@ -2801,7 +2801,8 @@ public final class FullNodeMain {
                         target.port(),
                         target.magic(),
                         // The standing notify link stays on --target; only the throwaway closure
-                        // ladder fans out (one source per rung — see LeiosClosureSources).
+                        // ladder fans out — in-window rungs RACE every source at once, salvage
+                        // rungs rotate one per rung (see LeiosClosureSources).
                         com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
                             target, configuredRoots),
                         demoLeiosStore,

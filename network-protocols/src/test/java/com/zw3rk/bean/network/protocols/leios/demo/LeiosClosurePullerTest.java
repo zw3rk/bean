@@ -423,4 +423,108 @@ final class LeiosClosurePullerTest {
       assertEquals(2, dials.get(), "a negative defer clamps to 0 instead of throwing");
     }
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // In-window policy — 2026-09-03 concurrent racing.
+  //
+  // The in-window rungs (+0/+1/+2 s) and the salvage rungs (+5/+15/+30 s) have different budgets,
+  // so they get different SOURCE policies: in-window races every configured source at once (first
+  // success wins, ~1 RTT), salvage keeps the cheap one-source-per-rung rotation because there is no
+  // schedule left to protect once the vote window is gone. The puller owns the schedule, so the
+  // puller is what picks — the Dialer contract itself stays rung-index only.
+  // ---------------------------------------------------------------------------------------------
+
+  /** Records the (rung, replyTimeoutNanos) each dial was made with. */
+  private record Dial(int rung, long replyTimeoutNanos) {}
+
+  private static LeiosClosurePuller.Dialer recording(List<Dial> into) {
+    return new LeiosClosurePuller.Dialer() {
+      @Override
+      public boolean pull(DemoPoint pt, long t) {
+        throw new AssertionError("the puller must call the rung-aware overload");
+      }
+
+      @Override
+      public boolean pull(DemoPoint pt, long t, int attempt) {
+        into.add(new Dial(attempt, t));
+        return false;
+      }
+    };
+  }
+
+  @Test
+  @Timeout(30)
+  void inWindowRungsUseTheInWindowDialerAndSalvageRungsTheOther() throws Exception {
+    DemoPoint p = point(50);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {50}));
+    List<Dial> inWindow = new java.util.concurrent.CopyOnWriteArrayList<>();
+    List<Dial> salvage = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    // Offsets straddling the horizon exactly: 0 is in-window, IN_WINDOW_HORIZON_MILLIS is not.
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            recording(salvage),
+            store,
+            () -> true,
+            0,
+            new long[] {0, LeiosClosurePuller.IN_WINDOW_HORIZON_MILLIS},
+            2,
+            recording(inWindow))) {
+      puller.escalate(p);
+      poll(() -> puller.pendingCount() == 0);
+    }
+
+    assertEquals(
+        List.of(new Dial(0, LeiosClosurePuller.IN_WINDOW_REPLY_TIMEOUT_NANOS)),
+        List.copyOf(inWindow),
+        "the in-window rung races, on the tight in-window reply budget");
+    assertEquals(
+        List.of(new Dial(1, LeiosClosurePuller.SALVAGE_REPLY_TIMEOUT_NANOS)),
+        List.copyOf(salvage),
+        "the salvage rung keeps the rotating dialer, on the salvage budget");
+  }
+
+  @Test
+  @Timeout(30)
+  void theSingleDialerConstructorStillDrivesEveryRung() throws Exception {
+    // Requirement: no behaviour change for callers that never asked for racing.
+    DemoPoint p = point(51);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {51}));
+    List<Dial> dials = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            recording(dials),
+            store,
+            () -> true,
+            0,
+            new long[] {0, LeiosClosurePuller.IN_WINDOW_HORIZON_MILLIS},
+            2)) {
+      puller.escalate(p);
+      poll(() -> puller.pendingCount() == 0);
+    }
+
+    assertEquals(
+        List.of(
+            new Dial(0, LeiosClosurePuller.IN_WINDOW_REPLY_TIMEOUT_NANOS),
+            new Dial(1, LeiosClosurePuller.SALVAGE_REPLY_TIMEOUT_NANOS)),
+        List.copyOf(dials),
+        "one dialer drives every rung, exactly as before");
+  }
+
+  @Test
+  @Timeout(30)
+  void aNullInWindowDialerFallsBackToTheOneDialer() throws Exception {
+    DemoPoint p = point(52);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {52}));
+    List<Dial> dials = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(recording(dials), store, () -> true, 0, new long[] {0}, 2, null)) {
+      puller.escalate(p);
+      poll(() -> puller.pendingCount() == 0);
+    }
+
+    assertEquals(1, dials.size(), "a null in-window dialer is the single-dialer configuration");
+  }
 }

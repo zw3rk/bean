@@ -67,9 +67,11 @@ public final class LeiosClosurePuller implements AutoCloseable {
 
     /**
      * As above, additionally naming the <b>ladder rung</b> making the request. A multi-source
-     * dialer ({@code LeiosClosureSources.rotatingDialer}) uses it to pick ONE source per rung, so
-     * adding sources never multiplies a rung's cost and the front-loaded schedule stays honest.
-     * Defaults to the rung-less form, which is correct for every single-source dialer.
+     * dialer uses it to pick which sources this rung asks: {@code
+     * LeiosClosureSources.rotatingDialer} takes ONE per rung (the salvage policy), {@code
+     * LeiosClosureSources.racingDialer} takes a rotating WAVE and races it (the in-window policy).
+     * Either way the rung's wall-clock cost stays bounded and the front-loaded schedule stays
+     * honest. Defaults to the rung-less form, which is correct for every single-source dialer.
      */
     default boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
       return pull(point, replyTimeoutNanos);
@@ -139,13 +141,31 @@ public final class LeiosClosurePuller implements AutoCloseable {
   /** Per-reply bound for salvage rungs (matches the WP9 targeted-fetch deadline). */
   static final long SALVAGE_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
 
-  /** At most this many throwaway pulls in flight at once (a burst of announcements is bounded). */
+  /**
+   * At most this many ladder <b>rungs</b> dialing at once (a burst of announcements is bounded).
+   *
+   * <p>With the in-window racing dialer one rung is a WAVE of connections, not one connection, and
+   * a rung can return on its first success while its losers are still winding down — so this
+   * permit no longer bounds sockets on its own. The socket bound is the racer's one-dial-per-source
+   * rule ({@code LeiosClosureSources.racingDialer}), which caps the ladder at the configured source
+   * count no matter how many rungs overlap.
+   */
   static final int MAX_CONCURRENT_PULLS = 3;
 
   /** How long a ladder waits for a pull permit before skipping that rung (keeps timing honest). */
   private static final long PERMIT_WAIT_MILLIS = 250;
 
   private final Dialer dialer;
+
+  /**
+   * The dialer used for rungs inside {@link #IN_WINDOW_HORIZON_MILLIS} — the ones that can still
+   * make the vote window. Production wires {@code LeiosClosureSources.racingDialer} here (every
+   * source at once, first success wins) and leaves {@link #dialer} as the cheap one-source-per-rung
+   * rotation for the salvage rungs, which have no schedule left to protect. Defaults to {@link
+   * #dialer}, so a caller that never asked for a split policy behaves exactly as before.
+   */
+  private final Dialer inWindowDialer;
+
   private final LeiosRelayStore store;
   private final BooleanSupplier running;
   private final long deferMillis;
@@ -188,7 +208,25 @@ public final class LeiosClosurePuller implements AutoCloseable {
       long deferMillis,
       long[] rungOffsetsMillis,
       int maxConcurrent) {
+    this(dialer, store, running, deferMillis, rungOffsetsMillis, maxConcurrent, null);
+  }
+
+  /**
+   * As above with a distinct <b>in-window</b> dialer for the rungs that can still make the vote
+   * window (offset &lt; {@link #IN_WINDOW_HORIZON_MILLIS}); {@code null} keeps {@code dialer} for
+   * every rung. The puller owns the schedule, so the puller is what picks the policy — the {@link
+   * Dialer} contract stays rung-index only.
+   */
+  public LeiosClosurePuller(
+      Dialer dialer,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      long deferMillis,
+      long[] rungOffsetsMillis,
+      int maxConcurrent,
+      Dialer inWindowDialer) {
     this.dialer = dialer;
+    this.inWindowDialer = inWindowDialer == null ? dialer : inWindowDialer;
     this.store = store;
     this.running = running;
     this.deferMillis = deferMillis;
@@ -329,11 +367,11 @@ public final class LeiosClosurePuller implements AutoCloseable {
           continue;
         }
         try {
+          boolean inWindow = offsetMillis < IN_WINDOW_HORIZON_MILLIS;
           long replyTimeoutNanos =
-              offsetMillis < IN_WINDOW_HORIZON_MILLIS
-                  ? IN_WINDOW_REPLY_TIMEOUT_NANOS
-                  : SALVAGE_REPLY_TIMEOUT_NANOS;
-          if (dialer.pull(point, replyTimeoutNanos, rung)) {
+              inWindow ? IN_WINDOW_REPLY_TIMEOUT_NANOS : SALVAGE_REPLY_TIMEOUT_NANOS;
+          // In-window rungs race every source; salvage rungs rotate one per rung (see the fields).
+          if ((inWindow ? inWindowDialer : dialer).pull(point, replyTimeoutNanos, rung)) {
             // Acquired on a throwaway connection — deposited at the standard populate point.
             // Report WHICH rung landed it, so a vote-ledger row can pinpoint acquisition timing.
             listener.closureAcquired(point, PATH_LADDER_PREFIX + rung);

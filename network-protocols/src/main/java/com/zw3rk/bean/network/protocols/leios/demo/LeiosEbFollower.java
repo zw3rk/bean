@@ -98,6 +98,32 @@ public final class LeiosEbFollower {
       "cardano.bean.leios.closure.rungsMillis";
 
   /**
+   * Operator override for how many closure sources one <b>in-window</b> ladder rung dials at once
+   * ({@code LeiosClosureSources.racingDialer}); default {@link #CLOSURE_RACE_WIDTH_DEFAULT}.
+   *
+   * <p>{@code 1} (or any malformed value below 1) restores the pre-2026-09-03 behaviour exactly:
+   * the in-window rungs go back to {@code rotatingDialer}, one source per rung, no extra thread and
+   * no extra socket. That is the rollback — unset or set to 1 and restart, no rebuild, no state.
+   *
+   * <p>Parsed leniently by {@link #resolveRaceWidth(String)}: a typo costs the override, never the
+   * node.
+   */
+  public static final String CLOSURE_RACE_WIDTH_PROPERTY = "cardano.bean.leios.closure.raceWidth";
+
+  /**
+   * How many sources an in-window rung races by default.
+   *
+   * <p><b>Why 4.</b> Three rungs sit inside {@link LeiosClosurePuller#IN_WINDOW_HORIZON_MILLIS}
+   * and the magic-164 producer configures twelve sources, so a 4-wide wave that rotates by rung
+   * asks every configured source exactly once inside the vote window — 12 dials where the rotating
+   * ladder managed 3 — with no source dialled twice. The resource ceiling is the racer's own
+   * one-dial-per-source rule, so the ladder can never hold more than the configured source count
+   * in throwaway connections however many EB ladders overlap; 4 keeps the steady state well under
+   * that and in the same order as the standing peer count this node already carries.
+   */
+  public static final int CLOSURE_RACE_WIDTH_DEFAULT = 4;
+
+  /**
    * Application-level inactivity deadline for the standing notify stream. The keepalive detects a
    * DEAD connection (probe fails → {@code mux.close()}), but the failure measured live on musashi
    * (2026-08-22, thread {@code leios-eb-fetch} parked forever in {@code MuxChannel.receiveItem})
@@ -318,23 +344,55 @@ public final class LeiosEbFollower {
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
     // a defer/ladder in flight survives a standing-link drop.
-    try (LeiosClosurePuller puller =
-        new LeiosClosurePuller(
-            sources.rotatingDialer(
-                (source, point, replyTimeoutNanos) ->
+    //
+    // Salvage rungs (past the vote window) keep the cheap one-source-per-rung rotation.
+    LeiosClosurePuller.Dialer salvageDialer =
+        sources.rotatingDialer(
+            (source, point, replyTimeoutNanos) ->
+                fetchClosureOutcome(
+                    source.host(), source.port(), source.magic(), point, store, replyTimeoutNanos),
+            attemptObserver);
+    // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
+    // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
+    // A concurrent wave costs ~1 RTT instead of N x the reply bound, so breadth is affordable
+    // exactly where it was previously ruled out. raceWidth=1 keeps the rotating dialer here too —
+    // the documented, rebuild-free rollback.
+    int raceWidth = resolveRaceWidth();
+    LeiosClosurePuller.Dialer inWindowDialer =
+        raceWidth > 1 && sources.size() > 1
+            ? sources.racingDialer(
+                (source, point, replyTimeoutNanos, connection) ->
                     fetchClosureOutcome(
                         source.host(),
                         source.port(),
                         source.magic(),
                         point,
                         store,
-                        replyTimeoutNanos),
-                attemptObserver),
+                        replyTimeoutNanos,
+                        connection),
+                attemptObserver,
+                raceWidth)
+            : salvageDialer;
+    LOG.log(
+        System.Logger.Level.INFO,
+        inWindowDialer == salvageDialer
+            ? "🌿 Leios closure ladder: in-window racing OFF — one source per rung across "
+                + sources.size()
+                + " source(s)"
+            : "🌿 Leios closure ladder: in-window rungs race "
+                + Math.min(raceWidth, sources.size())
+                + " of "
+                + sources.size()
+                + " sources at once (first success wins); salvage rungs rotate one per rung");
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            salvageDialer,
             store,
             running,
             resolveDeferMillis(),
             resolveRungOffsetsMillis(),
-            LeiosClosurePuller.MAX_CONCURRENT_PULLS)) {
+            LeiosClosurePuller.MAX_CONCURRENT_PULLS,
+            inWindowDialer)) {
       puller.setListener(listener);
       pullerReady.accept(puller);
 
@@ -674,6 +732,30 @@ public final class LeiosEbFollower {
     return LeiosClosurePuller.DEFER_MILLIS;
   }
 
+  /** Resolve the in-window race width from the live system property. */
+  static int resolveRaceWidth() {
+    return resolveRaceWidth(System.getProperty(CLOSURE_RACE_WIDTH_PROPERTY));
+  }
+
+  /**
+   * The testable form: a missing, non-numeric, or below-1 value keeps {@link
+   * #CLOSURE_RACE_WIDTH_DEFAULT}; {@code 1} is a legitimate override meaning "do not race at all"
+   * and is returned as-is, because that is the documented rollback.
+   */
+  static int resolveRaceWidth(String propertyValue) {
+    if (propertyValue != null) {
+      try {
+        int parsed = Integer.parseInt(propertyValue.trim());
+        if (parsed >= 1) {
+          return parsed;
+        }
+      } catch (NumberFormatException malformed) {
+        // fall through to the default below
+      }
+    }
+    return CLOSURE_RACE_WIDTH_DEFAULT;
+  }
+
   /** Resolve the production puller's rung ladder from the live system property. */
   static long[] resolveRungOffsetsMillis() {
     return resolveRungOffsetsMillis(System.getProperty(CLOSURE_RUNGS_MILLIS_PROPERTY));
@@ -760,6 +842,32 @@ public final class LeiosEbFollower {
       DemoPoint point,
       LeiosRelayStore store,
       long replyTimeoutNanos) {
+    return fetchClosureOutcome(
+        host, port, magic, point, store, replyTimeoutNanos, connection -> {});
+  }
+
+  /**
+   * As above, additionally publishing the live {@link Mux} to {@code connection} as soon as it is
+   * dialled, so a caller that no longer needs this fetch can tear it down at once.
+   *
+   * <p>This is what makes the in-window closure race cancellable. The blocking wait here is {@code
+   * MuxChannel.receiveItem(replyTimeoutNanos)}, which is uninterruptible by contract ({@code
+   * MuxChannel.java:350-356} remembers and restores an interrupt; only the deadline exits it), so
+   * interrupting a losing dial does not stop it — closing its mux does, surfacing as the {@code
+   * MuxException} the {@code FETCH_FAILED} branch below already handles. Without this seam a
+   * winning race would still leave every loser holding a socket for its full reply budget, and for
+   * an unreachable peer for the whole {@code CONNECT_TIMEOUT_MILLIS}.
+   *
+   * <p>Closing twice is safe: the {@code try (mux)} below closes it again on the way out.
+   */
+  public static ClosureFetchOutcome fetchClosureOutcome(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.Consumer<AutoCloseable> connection) {
     if (store.hasTxs(point)) {
       return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
@@ -770,6 +878,11 @@ public final class LeiosEbFollower {
       return ClosureFetchOutcome.CONNECT_FAILED;
     }
     try (mux) {
+      try {
+        connection.accept(mux); // the teardown handle; a broken sink must not cost the fetch
+      } catch (RuntimeException sinkBug) {
+        // best effort — the dial proceeds, it just cannot be cancelled early
+      }
       HandshakeResult hs;
       try {
         hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
@@ -1090,7 +1203,11 @@ public final class LeiosEbFollower {
         }
       }
     }
-    if (missing == 0) {
+    // Re-check on the way out, not only on the way in: since 2026-09-03 the in-window ladder
+    // RACES several sources for the same point, so a peer that lost the race by microseconds can
+    // still arrive here with a complete closure. Depositing it again would re-append a redundant
+    // BlockTxsOffer and re-fire the #193 persist for bytes the store already holds.
+    if (missing == 0 && !store.hasTxs(point)) {
       store.putTxs(point, java.util.List.of(bodies));
     }
     return verified;

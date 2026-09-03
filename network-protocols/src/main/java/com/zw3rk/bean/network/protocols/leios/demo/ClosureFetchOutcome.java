@@ -28,6 +28,10 @@ package com.zw3rk.bean.network.protocols.leios.demo;
  * the peer missing the data (or a hang), a {@link #CLOSURE_INCOMPLETE} run is a peer that answered
  * but could not complete the closure, and a late {@link #SERVED} is a timing squeeze.
  *
+ * <p>{@link #RACE_ABANDONED} is the one value that is not about the peer at all: it says the
+ * closure race cancelled this dial because another source had already served. Keeping it separate
+ * is what stops a healthy peer from looking dead in the journal once every rung dials in parallel.
+ *
  * <p>The wire cannot split "the peer does not hold it" from "the peer is unresponsive" for the EB
  * body itself: a w27+ responder legitimately sends NO reply for content it does not hold (#126 skip
  * semantics), so both look like a bounded receive timeout — that is {@link #NO_EB_REPLY}, and its
@@ -54,7 +58,15 @@ public enum ClosureFetchOutcome {
   /** The peer served the EB body but the tx closure could not be completed from it. */
   CLOSURE_INCOMPLETE("EB body served but the tx closure could not be completed"),
   /** The connection or protocol failed mid-fetch (after the handshake), or the fetcher threw. */
-  FETCH_FAILED("connection/protocol failure mid-fetch");
+  FETCH_FAILED("connection/protocol failure mid-fetch"),
+  /**
+   * WE tore the dial down: another source won the concurrent race for this closure (see {@code
+   * LeiosClosureSources#racingDialer}), so the connection was closed and the thread interrupted
+   * before this source could conclude. Deliberately NOT one of the failure values above — a loser
+   * we cancelled says nothing about that peer's health, and counting it as a peer failure would
+   * poison exactly the forensics this enum exists to provide.
+   */
+  RACE_ABANDONED("dial abandoned: another source won the race");
 
   private final String detail;
 
