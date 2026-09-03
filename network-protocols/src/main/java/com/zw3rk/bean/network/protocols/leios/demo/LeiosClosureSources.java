@@ -18,7 +18,9 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -64,6 +66,14 @@ import java.util.function.Consumer;
  * --peers} (exactly how the magic-164 producer is configured) must not dial it twice.
  */
 public final class LeiosClosureSources {
+
+  /**
+   * Share of a rung's wave spent re-dialling sources that already answered absent for this EB:
+   * {@code REDIAL_NUMERATOR/REDIAL_DENOMINATOR}, i.e. half. See {@link #claimWave}.
+   */
+  private static final int REDIAL_NUMERATOR = 1;
+
+  private static final int REDIAL_DENOMINATOR = 2;
 
   private final List<LeiosClosureSource> sources;
 
@@ -306,6 +316,7 @@ public final class LeiosClosureSources {
     // One dial per source at a time, across every rung and every concurrently-racing EB ladder.
     Set<LeiosClosureSource> inFlight = ConcurrentHashMap.newKeySet();
     int width = Math.max(1, Math.min(maxInFlight, sources.size()));
+    AbsentMemory absent = new AbsentMemory();
     return new LeiosClosurePuller.Dialer() {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos) {
@@ -314,9 +325,48 @@ public final class LeiosClosureSources {
 
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
-        return race(point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight);
+        return race(point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent);
       }
     };
+  }
+
+  /**
+   * Which sources have already answered {@link ClosureFetchOutcome#EB_ABSENT} for a given EB.
+   *
+   * <p>An absent answer means "I do not hold this EB <b>yet</b>" — it is cheap (measured p50 92 ms,
+   * p90 550 ms) and true only for the instant it was given. Availability is monotone in time, so
+   * the peers most likely to change their answer are precisely the ones that just said no. Before
+   * this memory existed the ring rotation moved each rung onto FRESH sources instead, and the
+   * result was measurable: over one run, 148 distinct (EB, peer) absent answers produced
+   * <b>zero</b> re-dials that later served, and only 34 of 3277 (EB, peer) pairs were dialled more
+   * than once at all. We never went back to ask again.
+   *
+   * <p>Bounded by {@link #MAX_TRACKED_POINTS} in insertion order: an EB whose ladder has finished
+   * is never consulted again, so evicting the oldest is free.
+   */
+  private static final class AbsentMemory {
+    private static final int MAX_TRACKED_POINTS = 64;
+
+    private final Map<DemoPoint, Set<LeiosClosureSource>> byPoint =
+        new LinkedHashMap<>(MAX_TRACKED_POINTS, 0.75f, false) {
+          @Override
+          protected boolean removeEldestEntry(Map.Entry<DemoPoint, Set<LeiosClosureSource>> e) {
+            return size() > MAX_TRACKED_POINTS;
+          }
+        };
+
+    synchronized void record(DemoPoint point, LeiosClosureSource source) {
+      byPoint.computeIfAbsent(point, k -> new LinkedHashSet<>()).add(source);
+    }
+
+    synchronized Set<LeiosClosureSource> forPoint(DemoPoint point) {
+      Set<LeiosClosureSource> known = byPoint.get(point);
+      return known == null ? Set.of() : new LinkedHashSet<>(known);
+    }
+
+    synchronized void forget(DemoPoint point) {
+      byPoint.remove(point);
+    }
   }
 
   /** One in-flight racing dial: its cancellation state, connection handle, and thread. */
@@ -387,8 +437,9 @@ public final class LeiosClosureSources {
       RacingSourceFetcher fetcher,
       AttemptObserver observer,
       int width,
-      Set<LeiosClosureSource> inFlight) {
-    List<Attempt> wave = claimWave(rung, width, inFlight);
+      Set<LeiosClosureSource> inFlight,
+      AbsentMemory absent) {
+    List<Attempt> wave = claimWave(point, rung, width, inFlight, absent);
     // One slot per attempt: an attempt can always publish its verdict and exit, even after the
     // rung stopped listening. Nothing in the wave can ever block on this queue.
     ArrayBlockingQueue<Boolean> verdicts = new ArrayBlockingQueue<>(wave.size());
@@ -399,7 +450,8 @@ public final class LeiosClosureSources {
               .unstarted(
                   () ->
                       runAttempt(
-                          a, point, replyTimeoutNanos, fetcher, observer, inFlight, verdicts));
+                          a, point, replyTimeoutNanos, fetcher, observer, inFlight, verdicts,
+                          absent));
       a.thread = t; // assigned BEFORE start, so cancel() can never miss the interrupt
       t.start();
     }
@@ -426,6 +478,7 @@ public final class LeiosClosureSources {
       // We have the closure. Every other connection is now pure waste — close them at once
       // rather than paying their reply deadline (and, on a dead peer, their connect deadline).
       wave.forEach(Attempt::cancel);
+      absent.forget(point); // this ladder is done; nothing will consult its absent set again
     }
     return held;
   }
@@ -445,16 +498,77 @@ public final class LeiosClosureSources {
    * ceiling stays hard: {@link #size()} claimed dials plus at most one fallback per concurrent
    * rung, and concurrent rungs are capped by {@code LeiosClosurePuller.MAX_CONCURRENT_PULLS}.
    */
-  private List<Attempt> claimWave(int rung, int width, Set<LeiosClosureSource> inFlight) {
+  /**
+   * Compose one rung's wave: half RE-DIALS of sources that already answered absent for this EB,
+   * half FRESH sources this EB has not asked yet.
+   *
+   * <p>Both halves answer a different question, and both are live. A fresh source might already
+   * hold the EB — we have simply never asked it. An absent source has told us it does not, but
+   * that answer expires: availability is monotone in time, so the peer that said no a second ago
+   * is the one whose answer is most likely to have changed. Rotating onto fresh peers alone spent
+   * every rung on the first question and never revisited the second, which is why 148 absent
+   * answers produced zero later successes from the same peer.
+   *
+   * <p>The split is deliberately even rather than weighted, because we have no evidence yet on
+   * which half pays. Redial has NEVER been tried in production, so its yield is unmeasured; the
+   * even split makes the comparison observable in the attempt log rather than assuming an answer.
+   * {@link #REDIAL_NUMERATOR}/{@link #REDIAL_DENOMINATOR} exist so that comparison can move it.
+   *
+   * <p>Neither half is allowed to starve the other: an unfilled redial quota is given to fresh
+   * sources and vice versa, so a wave is always as wide as the ring allows. Ordering within the
+   * fresh half still rotates by rung, preserving the old spread across the source list.
+   *
+   * <p><b>Saturation fallback.</b> If every source is busy, the rung still dials its nominal
+   * rotating source, unclaimed — dialling is monotone in TIME (measured magic-164: 0.3-12.8%
+   * SERVED at announce+0..1 s rising to 76-91% at +2..4 s), so a rung that dialled NOTHING because
+   * an earlier rung's sockets are still winding down would be strictly worse than the one-per-rung
+   * ladder this replaces. The ceiling stays hard: {@link #size()} claimed dials plus at most one
+   * fallback per concurrent rung, and concurrent rungs are capped by {@code
+   * LeiosClosurePuller.MAX_CONCURRENT_PULLS}.
+   */
+  private List<Attempt> claimWave(
+      DemoPoint point,
+      int rung,
+      int width,
+      Set<LeiosClosureSource> inFlight,
+      AbsentMemory absent) {
     int n = sources.size();
-    int base = (int) Math.floorMod((long) rung * width, n);
+    Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
+    int redialQuota = saidAbsent.isEmpty() ? 0 : (width * REDIAL_NUMERATOR) / REDIAL_DENOMINATOR;
     List<Attempt> wave = new ArrayList<>(width);
-    for (int i = 0; i < n && wave.size() < width; i++) {
-      LeiosClosureSource source = sources.get((base + i) % n);
+
+    // Re-dial half: oldest absent answer first — it has had the longest to become true.
+    for (LeiosClosureSource source : saidAbsent) {
+      if (wave.size() >= redialQuota) {
+        break;
+      }
       if (inFlight.add(source)) {
         wave.add(new Attempt(source, true));
       }
     }
+
+    // Fresh half: rotate by rung as before, skipping anything already asked for THIS EB.
+    int base = (int) Math.floorMod((long) rung * width, n);
+    for (int i = 0; i < n && wave.size() < width; i++) {
+      LeiosClosureSource source = sources.get((base + i) % n);
+      if (saidAbsent.contains(source)) {
+        continue; // belongs to the redial half; do not spend a fresh slot on it
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
+
+    // Neither half starves the other: if fresh ran out, let re-dials take the remaining width.
+    for (LeiosClosureSource source : saidAbsent) {
+      if (wave.size() >= width) {
+        break;
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
+
     if (wave.isEmpty()) {
       wave.add(new Attempt(sources.get(base), false)); // saturated — never dial nothing
     }
@@ -468,7 +582,8 @@ public final class LeiosClosureSources {
       RacingSourceFetcher fetcher,
       AttemptObserver observer,
       Set<LeiosClosureSource> inFlight,
-      ArrayBlockingQueue<Boolean> verdicts) {
+      ArrayBlockingQueue<Boolean> verdicts,
+      AbsentMemory absent) {
     long startNanos = System.nanoTime();
     ClosureFetchOutcome outcome;
     try {
@@ -487,6 +602,10 @@ public final class LeiosClosureSources {
       outcome = ClosureFetchOutcome.RACE_ABANDONED;
     }
     long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+    if (outcome == ClosureFetchOutcome.EB_ABSENT) {
+      // "Not yet" — remember it, because this is the source worth asking AGAIN a moment later.
+      absent.record(point, a.source);
+    }
     if (a.claimed) {
       inFlight.remove(a.source); // only the claimant releases the claim
     }

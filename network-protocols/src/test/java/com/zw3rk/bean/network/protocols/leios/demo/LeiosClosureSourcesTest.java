@@ -385,6 +385,61 @@ final class LeiosClosureSourcesTest {
 
   @Test
   @Timeout(30)
+  @DisplayName("(+) a source that answered EB_ABSENT is RE-DIALLED on the next rung")
+  void absentSourcesAreRetriedNotAbandoned() {
+    // The failure this closes, measured live: 148 distinct (EB, peer) absent answers produced
+    // ZERO re-dials that later served, because the ring rotation moved every rung onto fresh
+    // peers. An absent answer means "not yet" and expires within a second; the peer that just
+    // said no is the one whose answer is most likely to have changed.
+    // Two rungs through ONE dialer, so the absent memory carries between them.
+    Set<LeiosClosureSource> first = ConcurrentHashMap.newKeySet();
+    Set<LeiosClosureSource> second = ConcurrentHashMap.newKeySet();
+    var recording =
+        ring(8)
+            .racingDialer(
+                (source, point, timeout, connection) -> ClosureFetchOutcome.EB_ABSENT,
+                (source, point, outcome, elapsedMillis) ->
+                    (first.size() < 4 ? first : second).add(source),
+                4);
+    recording.pull(POINT, WAVE_BUDGET_NANOS, 0);
+    recording.pull(POINT, WAVE_BUDGET_NANOS, 1);
+
+    assertEquals(4, first.size(), "rung 0 dials a full wave");
+    assertFalse(second.isEmpty(), "rung 1 must dial something");
+    long retried = second.stream().filter(first::contains).count();
+    assertTrue(
+        retried > 0,
+        "rung 1 must RE-DIAL at least one source that answered absent; it dialled "
+            + second
+            + " after "
+            + first);
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) the wave still reaches fresh sources — re-dials must not crowd them out")
+  void redialDoesNotStarveFreshSources() {
+    // Half the wave is reserved for sources this EB has never asked. A peer that already holds
+    // the EB can only be found by asking it, so spending the whole wave on known-absent peers
+    // would trade one blind spot for another.
+    Set<LeiosClosureSource> first = ConcurrentHashMap.newKeySet();
+    Set<LeiosClosureSource> second = ConcurrentHashMap.newKeySet();
+    var dialer =
+        ring(8)
+            .racingDialer(
+                (source, point, timeout, connection) -> ClosureFetchOutcome.EB_ABSENT,
+                (source, point, outcome, elapsedMillis) ->
+                    (first.size() < 4 ? first : second).add(source),
+                4);
+    dialer.pull(POINT, WAVE_BUDGET_NANOS, 0);
+    dialer.pull(POINT, WAVE_BUDGET_NANOS, 1);
+
+    long fresh = second.stream().filter(x -> !first.contains(x)).count();
+    assertTrue(fresh > 0, "rung 1 must include sources never asked for this EB; got " + second);
+  }
+
+  @Test
+  @Timeout(30)
   @DisplayName("(+) THE FIX: the race returns at the FIRST success, not at the slowest source")
   void raceReturnsAtTheFirstSuccess() {
     CountDownLatch neverReleased = new CountDownLatch(1);
