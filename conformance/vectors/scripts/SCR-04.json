@@ -1,0 +1,98 @@
+{
+  "id": "SCR-04",
+  "title": "The script-integrity preimage is a bare concatenation, and empty TxDats contributes zero bytes",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The empty-redeemers bytes are fixed PER ERA, not per protocol version: mkMemoizedEra serialises at eraProtVerLow @era, so Alonzo and Babbage give `80` (the pre-PV9 list form) and Conway gives `a0` (the PV9 map form), at every protocol version inside the era."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "Preimage rule: cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:391-396 (SafeToHash (ScriptIntegrity era)). Hash function: libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:341-352 — Blake2b-256 over raw bytes, no CBOR wrapper. Language-view bytes from SCR-02.",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a0d9010281d8799f80ffa0 && python3 conformance/tools/blake2b.py --raw 256 a081d8799f80ffa0",
+    "verifiedAt": "2026-09-03",
+    "note": "All four digests were recomputed here and all four match the values in the catalogue, which the 2026-09-03 review had computed independently."
+  },
+  "cases": [
+    {
+      "name": "row1-conway-empty-redeemers-plus-v1-langviews",
+      "given": {
+        "era": "conway",
+        "redeemersBytes": "a0",
+        "datums": "empty — contributes NOTHING to the preimage",
+        "langViewsBytes": "the 475-byte mainnet PlutusV1 language view of SCR-02",
+        "langViewsHex": "a141005901d59f1a000302590001011a00060bc719026d00011a000249f01903e800011a000249f018201a0025cea81971f70419744d186419744d186419744d186419744d186419744d186419744d18641864186419744d18641a000249f018201a000249f018201a000249f018201a000249f01903e800011a000249f018201a000249f01903e800081a000242201a00067e2318760001011a000249f01903e800081a000249f01a0001b79818f7011a000249f0192710011a0002155e19052e011903e81a000249f01903e8011a000249f018201a000249f018201a000249f0182001011a000249f0011a000249f0041a000194af18f8011a000194af18f8011a0002377c190556011a0002bdea1901f1011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000242201a00067e23187600010119f04c192bd200011a000249f018201a000242201a00067e2318760001011a000242201a00067e2318760001011a0025cea81971f704001a000141bb041a000249f019138800011a000249f018201a000302590001011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a00330da70101ff"
+      },
+      "expect": {
+        "preimageLength": 476,
+        "preimageHead": "a0a141005901d59f1a000302",
+        "blake2b256": "e7a07cfc7aba1cc927837866ac77b931d10955199c8766587df24a8f2575adb1"
+      },
+      "discriminates": "Two errors at once. (a) An implementation that emits an empty-datum encoding — `80`, `a0` or `d9010280` — inserts bytes between the redeemers and the language views and gets a different digest. (b) An implementation that CBOR-encodes the three parts as an array `83 a0 <dats> <lv>` gets a different digest again. Note this transaction is not itself valid (V1 used, no redeemers is MissingRedeemers), but checkScriptIntegrityHash runs under an accumulating runTest, so the hash is still computed and compared — this is a pure-function vector."
+    },
+    {
+      "name": "row2-alonzo-babbage-empty-redeemers-are-80-not-a0",
+      "given": {
+        "era": "babbage",
+        "redeemersBytes": "80",
+        "datums": "empty",
+        "langViewsHex": "a141005901d59f1a000302590001011a00060bc719026d00011a000249f01903e800011a000249f018201a0025cea81971f70419744d186419744d186419744d186419744d186419744d186419744d18641864186419744d18641a000249f018201a000249f018201a000249f018201a000249f01903e800011a000249f018201a000249f01903e800081a000242201a00067e2318760001011a000249f01903e800081a000249f01a0001b79818f7011a000249f0192710011a0002155e19052e011903e81a000249f01903e8011a000249f018201a000249f018201a000249f0182001011a000249f0011a000249f0041a000194af18f8011a000194af18f8011a0002377c190556011a0002bdea1901f1011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000242201a00067e23187600010119f04c192bd200011a000249f018201a000242201a00067e2318760001011a000242201a00067e2318760001011a0025cea81971f704001a000141bb041a000249f019138800011a000249f018201a000302590001011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a00330da70101ff"
+      },
+      "expect": {
+        "preimageLength": 476,
+        "blake2b256": "6c5f384a73bacc120b6b78c55d1078d0e422898b75b5434127ba028479747347",
+        "contrastWithConway": "e7a07cfc7aba1cc927837866ac77b931d10955199c8766587df24a8f2575adb1"
+      },
+      "discriminates": "The era gate on the empty-redeemers bytes. An implementation that picks the empty encoding from the protocol version rather than the era emits `a0` for Babbage at PV8 (or `80` for Conway at PV9) and diverges. The two digests differ in every bit, so the comparison is decisive."
+    },
+    {
+      "name": "row3-datums-only-with-the-258-set-tag",
+      "given": {
+        "era": "conway",
+        "redeemersBytes": "a0",
+        "datumsWireBytes": "d9010281d8799f80ff",
+        "datumsDecomposed": "d9 0102 (tag 258) | 81 (array of 1) | d8799f80ff (Constr 0 [] with an indefinite field list)",
+        "langViewsBytes": "a0"
+      },
+      "expect": {
+        "preimage": "a0d9010281d8799f80ffa0",
+        "preimageLength": 11,
+        "blake2b256": "01b7c3594db7a3525bd50c7a106cdf42d39749b682b3f3e70bc3700dc8cb9a58"
+      },
+      "discriminates": "Pins that a Plutus-free transaction carrying only supplemental datums still has a script integrity hash (the presence predicate is SCR-06) and that the empty language-view map contributes `a0`, not nothing. An implementation that omits empty langviews the way it omits empty datums gets a 10-byte preimage instead of 11."
+    },
+    {
+      "name": "row4-same-datum-without-the-258-tag-hashes-differently",
+      "given": {
+        "era": "conway",
+        "redeemersBytes": "a0",
+        "datumsWireBytes": "81d8799f80ff",
+        "langViewsBytes": "a0",
+        "note": "Both this and row 3 decode to the identical one-element TxDats at PV9-11: TxWits.hs:344 allowTag setTag makes the 258 tag optional."
+      },
+      "expect": {
+        "preimage": "a081d8799f80ffa0",
+        "blake2b256": "988ac3f7bb48cc5e2a963e4d4a895b113d85ea20d6aa2ba6abcfd9595607f27f",
+        "differsFromRow3": true
+      },
+      "discriminates": "The sharpest case in the vector. Rows 3 and 4 are the SAME ledger value and MUST hash differently, because TxDats is a MemoBytes and the hash is over the received bytes (SCR-05). Any implementation that rebuilds the datum set from its parsed model produces one digest for both and will reject one of the two transactions the network accepts."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,84 +1,72 @@
 {
   "id": "CBOR-18",
-  "title": "invalid_transactions is NOT checked for sortedness or duplicates, and alignedValidFlags is not a set membership test",
+  "title": "A duplicate or unsorted invalid_transactions index makes the Haskell decoder raise, so the block must be rejected",
   "domain": "cbor",
   "severity": "CONSENSUS-CRITICAL",
   "kind": "decode",
   "appliesTo": {
-    "eras": ["alonzo", "babbage", "conway"],
-    "protocolVersions": [5, 6, 7, 8, 9, 10, 11],
-    "note": "The fourth block body segment. Dijkstra removed it (CBOR-20)."
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11, 12]
   },
   "groundTruth": {
     "method": "derived-from-source",
-    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244 (the range check, which is the ONLY check) and :299-307 (alignedValidFlags), with the truncation at :247-250 (Seq.zipWith4)",
+    "source": [
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244 — the decoder checks the index range only, not order and not duplicates",
+      "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:282-289 — alignedValidFlags, which computes Seq.replicate (x - prev - 1)",
+      "containers/src/Data/Sequence/Internal.hs:1699-1702 — replicate raises `error \"replicate takes a nonnegative integer argument\"` on a negative count"
+    ],
     "verifiedAt": "2026-09-03",
-    "note": "Transcription of alignedValidFlags into Python:\n  def aligned(n, xs, prev=-1):\n      if not xs: return ['V']*n\n      x = xs[0]\n      return ['V']*(x-prev-1) + ['I'] + aligned(n-(x-prev), xs[1:], x)\nThe well-formed cases below are that function evaluated exactly, then truncated to bodiesLength by Seq.zipWith4. They involve no negative replicate count and are therefore unambiguous. The malformed cases are NOT settled — see statusNote."
+    "note": "CORRECTION. An earlier reading of this behaviour held that a negative Seq.replicate count yields an empty sequence, so that invalid_transactions = [0,0] on a 2-transaction block would mark BOTH transactions phase-2 invalid. That is false: containers raises. The three sources above were each read directly. What remains unconfirmed is only whether the raise surfaces as a decoder failure or propagates further, which is why this is not marked VERIFIED."
   },
   "cases": [
     {
-      "name": "the-only-validation-is-a-range-check",
-      "given": {
-        "bodiesLength": 3,
-        "segment": "83 00 01 02",
-        "outOfRange": "81 03"
-      },
+      "name": "duplicate-index-must-be-rejected",
+      "given": { "bodiesLength": 2, "invalidTransactions": [0, 0] },
       "expect": {
-        "sortednessChecked": false,
-        "duplicatesChecked": false,
-        "rangeChecked": true,
-        "outOfRangeError": "Some IsValid index is not in the range: 0 .. 2",
-        "alsoChecked": "bodiesLength == witsLength, with the error `different number of transaction bodies (N) and witness sets (M)`"
+        "decode": "rejected",
+        "haskellBehaviour": "alignedValidFlags evaluates Seq.replicate (0 - 0 - 1) = replicate (-1), which raises",
+        "mustNotEqual": "a successfully decoded block"
       },
-      "discriminates": "Everything a reasonable implementation would validate here — ascending order, no duplicates — is NOT validated. An implementation that rejects `82 01 00` as unsorted rejects a block the Haskell node accepts, which is a chain fork. Only the index range and the body/witness count are checked."
+      "discriminates": "The decisive case. An implementation modelling invalid_transactions as a SET collapses [0,0] to {0}, decodes the block, and marks only transaction 0 invalid — accepting a block the Haskell node cannot decode at all. That is an accept-versus-reject divergence in the worst direction. An implementation that sorts or de-duplicates before use fails the same way."
     },
     {
-      "name": "well-formed-ascending-indices-mark-exactly-those-transactions",
-      "given": {
-        "cases": [
-          { "bodiesLength": 3, "segmentCbor": "820002", "indices": [0, 2] },
-          { "bodiesLength": 5, "segmentCbor": "820103", "indices": [1, 3] },
-          { "bodiesLength": 2, "segmentCbor": "80", "indices": [] },
-          { "bodiesLength": 1, "segmentCbor": "8100", "indices": [0] },
-          { "bodiesLength": 4, "segmentCbor": "8400010203", "indices": [0, 1, 2, 3] }
-        ]
-      },
+      "name": "descending-order-must-be-rejected",
+      "given": { "bodiesLength": 2, "invalidTransactions": [1, 0] },
       "expect": {
-        "flags": {
-          "3_[0,2]": ["Phase2Invalid", "Phase2Valid", "Phase2Invalid"],
-          "5_[1,3]": ["Phase2Valid", "Phase2Invalid", "Phase2Valid", "Phase2Invalid", "Phase2Valid"],
-          "2_[]": ["Phase2Valid", "Phase2Valid"],
-          "1_[0]": ["Phase2Invalid"],
-          "4_[0,1,2,3]": ["Phase2Invalid", "Phase2Invalid", "Phase2Invalid", "Phase2Invalid"]
-        },
-        "lengthAlwaysEquals": "bodiesLength"
+        "decode": "rejected",
+        "haskellBehaviour": "both indices are in range so the range check passes; the fold then evaluates replicate (0 - 1 - 1) = replicate (-2), which raises"
       },
-      "discriminates": "The baseline every implementation must get right, including the empty-segment case (`80`, all valid) which is the shape of essentially every block on chain. Also pins that the flag sequence is positional and dense, not a sparse lookup: the decoder builds a full-length sequence and zips it with the bodies."
+      "discriminates": "Both indices are individually valid, so a range check alone accepts this. Only the ordering requirement rejects it. An implementation that validates each index independently and then builds its flags from a set or a sorted copy accepts a block the network rejects."
     },
     {
-      "name": "duplicate-and-unsorted-indices-are-the-divergence-surface",
-      "given": {
-        "cases": [
-          { "bodiesLength": 2, "segmentCbor": "820000", "indices": [0, 0] },
-          { "bodiesLength": 2, "segmentCbor": "820100", "indices": [1, 0] },
-          { "bodiesLength": 3, "segmentCbor": "820101", "indices": [1, 1] },
-          { "bodiesLength": 3, "segmentCbor": "820200", "indices": [2, 0] }
-        ],
-        "note": "All four pass the range check, so the decoder reaches alignedValidFlags with them."
-      },
+      "name": "well-formed-ascending-list-must-decode",
+      "given": { "bodiesLength": 3, "invalidTransactions": [0, 2] },
       "expect": {
-        "setBasedImplementationWouldGive": {
-          "2_[0,0]": ["Phase2Invalid", "Phase2Valid"],
-          "2_[1,0]": ["Phase2Valid", "Phase2Invalid"],
-          "3_[1,1]": ["Phase2Valid", "Phase2Invalid", "Phase2Valid"],
-          "3_[2,0]": ["Phase2Invalid", "Phase2Valid", "Phase2Invalid"]
-        },
-        "haskellGives": "UNRESOLVED — every one of these four evaluates Seq.replicate with a NEGATIVE count (-1, -2, -1 and -3 respectively). Data.Sequence.replicate is documented to `error` on a negative argument, in which case the decoder throws rather than producing flags; the catalogue instead records these as producing a longer-than-bodiesLength sequence that Seq.zipWith4 truncates, e.g. [Invalid, Invalid, Valid] -> [Invalid, Invalid] for bodiesLength 2 and indices [0,0]. The two readings differ observably: a crash versus an accepted block with different phase-2 outcomes."
+        "decode": "accepted",
+        "flags": ["Phase2Invalid", "Phase2Valid", "Phase2Invalid"]
       },
-      "discriminates": "Whichever reading is right, a HashSet-of-invalid-indices implementation is wrong: it produces the flags in setBasedImplementationWouldGive, which is a normal, accepted block with a different UTxO outcome. That is silent chain divergence — collateral consumed for a transaction the other implementation settles normally. This case exists to force the question to be answered before an implementation ships, not to be passed as written.",
-      "groundTruthStatus": "OPEN — the negative-replicate semantics must be settled first."
+      "discriminates": "The positive control. An implementation that rejects duplicates by rejecting any list it did not itself produce, or that requires the list to be contiguous, fails here on a perfectly valid block."
+    },
+    {
+      "name": "empty-list-is-the-common-case",
+      "given": { "bodiesLength": 3, "invalidTransactions": [] },
+      "expect": {
+        "decode": "accepted",
+        "flags": ["Phase2Valid", "Phase2Valid", "Phase2Valid"],
+        "encodedAs": "80"
+      },
+      "discriminates": "Almost every block on chain takes this path, and its encoding `80` is always present in the block body hash preimage — see CBOR-14. An implementation that omits the segment when empty computes the wrong body hash."
+    },
+    {
+      "name": "out-of-range-index-fails-cleanly-and-differently",
+      "given": { "bodiesLength": 2, "invalidTransactions": [5] },
+      "expect": {
+        "decode": "rejected",
+        "haskellBehaviour": "the range check fails first, before the flags are forced, giving a clean decoder error naming the permitted range"
+      },
+      "discriminates": "Pins that there are two distinct rejection paths, and that the range check runs first. Useful when comparing error reporting: an out-of-range index produces a described failure, while a duplicate produces an imprecise exception from inside the fold."
     }
   ],
   "status": "GROUND_TRUTH_PENDING",
-  "statusNote": "The range-check case and the well-formed-indices case are exact evaluations of the transcribed alignedValidFlags and involve no negative replicate count; they are safe to implement against. The malformed-index case is genuinely OPEN: the catalogue states a negative Seq.replicate count yields an empty sequence, but containers defines `replicate n x | n >= 0 = ... | otherwise = error \"replicate takes a nonnegative integer argument\"`. Settle it with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-alonzo, then evaluate `alignedValidFlags 2 [0,0]` and `alignedValidFlags 2 [1,0]` and record whether they return a sequence or throw. Do not promote this vector until that is answered."
+  "statusNote": "Every mechanism here is read directly from the three cited sources and the arithmetic is exact. What has not been confirmed is the observable outcome at the node boundary — whether the raise is caught and reported as a decoder failure, or escapes further. Confirm by feeding a hand-built Alonzo block with invalid_transactions = [0,0] to the block decoder in a repl. The required behaviour for a reimplementation is the same either way: reject the block."
 }

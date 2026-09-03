@@ -1,0 +1,74 @@
+{
+  "id": "GOV-49",
+  "title": "Guardrails-script hash must match the constitution's, exactly, for `TreasuryWithdrawals` and `ParameterChange` only",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "check": "checkGuardrailsScriptHash expectedHash actualHash = failureUnless (actualHash == expectedHash) (InvalidGuardrailsScriptHash actualHash expectedHash)",
+    "callConvention": "called as `checkGuardrailsScriptHash constitutionPolicy proposalPolicy`, so the FIRST argument is the expected (constitution) hash and the SECOND is the actual (proposal) one — but the FAILURE is built with the arguments in the OPPOSITE order: field 1 is the PROPOSAL's policy, field 2 is the CONSTITUTION's",
+    "types": "both are `StrictMaybe ScriptHash`, and the comparison is equality on the StrictMaybe — so SNothing vs SJust h fails in BOTH directions",
+    "appliesToOnly": "TreasuryWithdrawals (Rules/Gov.hs:547) and ParameterChange (Rules/Gov.hs:557-558). No other action type carries a policy field at all.",
+    "failure": "InvalidGuardrailsScriptHash (StrictMaybe ScriptHash) (StrictMaybe ScriptHash), ConwayGovPredFailure tag 11; the deprecated pattern synonym `InvalidPolicyHash` is the same constructor",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:420-426, :547, :557-558"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:982-1027 (describe \"Policy\" / it \"policy is respected by proposals\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"policy is respected by proposals\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "omitting-the-policy-when-the-constitution-has-one",
+      "given": {
+        "constitutionGuardrailsScriptHash": "SJust h",
+        "action": "ParameterChange parent ppu SNothing"
+      },
+      "expect": {
+        "error": "InvalidGuardrailsScriptHash",
+        "errorPayload": "(SNothing, SJust h)   — proposal's policy FIRST, constitution's SECOND"
+      },
+      "discriminates": "Two things. (a) The policy field is not optional: an implementation treating `SNothing` as 'no opinion, therefore fine' accepts a parameter change that bypasses the guardrails script entirely — the whole point of the mechanism. (b) The failure's field order is INVERTED relative to the checking function's argument order, so an implementation that passes `(expected, actual)` straight through emits `(SJust h, SNothing)` and a harness comparing failure values disagrees."
+    },
+    {
+      "name": "supplying-a-policy-when-the-constitution-has-none",
+      "given": {
+        "constitutionGuardrailsScriptHash": "SNothing",
+        "action": "ParameterChange parent ppu (SJust h)"
+      },
+      "expect": {
+        "error": "InvalidGuardrailsScriptHash",
+        "errorPayload": "(SJust h, SNothing)"
+      },
+      "discriminates": "The equality fails in BOTH directions. An implementation that only checks 'if the constitution has a script, the proposal must name it' accepts this one — and then a proposal can carry a policy hash that no script will ever be run against, which is a witness-set difference the UTXOW rule would otherwise have to reconcile."
+    },
+    {
+      "name": "matching-policy-is-accepted",
+      "given": {
+        "constitutionGuardrailsScriptHash": "SJust h",
+        "actions": ["ParameterChange parent ppu (SJust h)", "TreasuryWithdrawals wdrls (SJust h)"]
+      },
+      "expect": { "bothAccepted": true },
+      "discriminates": "Baseline for both action types. Note the ORDER within the TreasuryWithdrawals branch: the withdrawal-address network-id check (GOV-64) runs first, then this, then the zero-sum check (GOV-33) — relevant to GOV-69."
+    },
+    {
+      "name": "no-other-action-type-is-checked",
+      "given": {
+        "constitutionGuardrailsScriptHash": "SJust h",
+        "actions": ["UpdateCommittee", "NewConstitution", "NoConfidence", "HardForkInitiation", "InfoAction"]
+      },
+      "expect": {
+        "guardrailsCheckRun": false,
+        "allAcceptedRegardlessOfTheConstitutionsPolicy": true,
+        "why": "none of these actions has a policy field; the `case pProcGovAction of` in processProposal falls through to `_ -> pure ()`"
+      },
+      "discriminates": "An implementation that applies the check to every action — for instance by defaulting a missing policy field to SNothing and comparing — rejects every UpdateCommittee and NewConstitution on any chain whose constitution has a guardrails script, which is mainnet. The `_ -> pure ()` fall-through is load-bearing."
+    }
+  ],
+  "status": "VERIFIED"
+}

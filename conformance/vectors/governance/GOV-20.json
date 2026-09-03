@@ -1,0 +1,79 @@
+{
+  "id": "GOV-20",
+  "title": "Proposal deposit must equal the **current** `govActionDeposit` exactly",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "check": "pProcDeposit == pp ^. ppGovActionDepositL ?! ProposalDepositIncorrect (Mismatch { mismatchSupplied = pProcDeposit, mismatchExpected = expectedDeposit })  — EQUALITY, not `>=`",
+    "failure": "ProposalDepositIncorrect (Mismatch RelEQ Coin), ConwayGovPredFailure tag 4, encoded with `ToGroup` and NOT swapped",
+    "storage": "the accepted deposit is stored on the GovActionState as `gasDeposit`",
+    "refund": "at the removal boundary the refund comes from the STORED `gasDeposit`, so a later ParameterChange to `govActionDeposit` does not change the refund of in-flight proposals (GOV-29)",
+    "position": "sixth in processProposal — after the bootstrap whitelist, ProposalCantFollow, MalformedProposal and the two account-existence checks, and before the network-id checks (GOV-69)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:522-530; refund at Rules/Epoch.hs:188-197"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:120-138 (\"ProposalDepositIncorrect\"); the refund half at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:85-107 (\"Expired proposal deposit refunded\", `govActionDeposit = Coin 999`, `govActionLifetime = EpochInterval 1`)",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m ProposalDepositIncorrect'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "underpayment-is-rejected",
+      "given": { "govActionDeposit": 1000, "pProcDeposit": 999 },
+      "expect": {
+        "error": "ProposalDepositIncorrect",
+        "errorPayload": "Mismatch { mismatchSupplied = 999, mismatchExpected = 1000 }"
+      },
+      "discriminates": "Baseline, and it fixes the field order: supplied first, expected second, unswapped — unlike `ConwayTreasuryValueMismatch` (GOV-67), which is the one Mismatch in the neighbouring type that IS swapped."
+    },
+    {
+      "name": "overpayment-is-also-rejected",
+      "given": { "govActionDeposit": 1000, "pProcDeposit": 1001 },
+      "expect": {
+        "error": "ProposalDepositIncorrect",
+        "errorPayload": "Mismatch { mismatchSupplied = 1001, mismatchExpected = 1000 }"
+      },
+      "discriminates": "The decisive half. An implementation reading the deposit as a minimum stake — `>=` — accepts an overpayment, stores the larger amount on the GovActionState, and then REFUNDS the larger amount at the removal boundary, creating lovelace the chain never created. Every other deposit check in the ledger with this shape is likewise an equality."
+    },
+    {
+      "name": "the-refund-uses-the-stored-deposit-not-the-current-parameter",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "epoch p: govActionDeposit = 1000; submit proposal P paying exactly 1000",
+          "a ParameterChange raising govActionDeposit to 2000 is enacted",
+          "P expires and is removed"
+        ]
+      },
+      "expect": {
+        "gasDeposit": 1000,
+        "refund": 1000,
+        "treasuryOrAccountDelta": 1000,
+        "utxosDepositedDelta": -1000
+      },
+      "discriminates": "The pair with GOV-29's fourth case, from the proposal-time side. An implementation that stores nothing and refunds `pp ^. ppGovActionDepositL` at the boundary pays 2000 for a 1000 deposit. The `utxosDeposited` assertion catches it even if the account balance is not inspected: the pot is recomputed from `totalObligation`, which is built from the stored deposits."
+    },
+    {
+      "name": "a-deposit-raise-applies-immediately-to-new-proposals",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "a ParameterChange raising govActionDeposit from 1000 to 2000 is enacted at the boundary entering epoch e",
+          "in epoch e a new proposal is submitted with deposit 1000"
+        ]
+      },
+      "expect": {
+        "error": "ProposalDepositIncorrect",
+        "errorPayload": "Mismatch { mismatchSupplied = 1000, mismatchExpected = 2000 }"
+      },
+      "discriminates": "`expectedDeposit` is read from the LIVE `pp` in the GovEnv, not from a snapshot. Combined with the previous case this pins both halves: the current parameter governs SUBMISSION, the stored value governs REFUND, and they can legitimately differ for the whole life of a proposal."
+    }
+  ],
+  "status": "VERIFIED"
+}

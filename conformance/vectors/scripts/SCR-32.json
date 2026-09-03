@@ -1,0 +1,150 @@
+{
+  "id": "SCR-32",
+  "title": "Redeemer indices are indices into ledger-sorted collections, and the withdrawal order puts script credentials first — the opposite of the serialised address order",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "Spending/Minting/Certifying/Withdrawing exist from Alonzo. Voting and Proposing are Conway-only; the Voting order is SCR-59. The Certifying order differs between Alonzo/Babbage and Conway — SCR-34."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "Index assignment: cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:364-368 (zipAsIxItem) and :389-395 (getWithdrawingScriptsNeeded). Credential Ord: libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101 (ScriptHashObj declared first, derived Ord). AccountAddress Ord on (aaNetworkId, aaId): libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:183-190. Serialisation: Address.hs:306-315 (accountAddressPrefix = 0xE0, setBit payCredIsScript = bit 4). Map encoding order: libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:397-408 (Map.foldMapWithKey, i.e. ledger key order).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "The address bytes below were constructed here from the header rule in Address.hs and are mechanical; the ORDERING claims are read off derived Ord instances and have not been executed. Confirm with `Data.Map.keys (unWithdrawals w)` in a cardano-ledger repl for the two account addresses given, or by generating a transaction with these two withdrawals and reading back the AlonzoScriptsNeeded list.",
+  "cases": [
+    {
+      "name": "withdrawal-index-order-is-script-credentials-first",
+      "given": {
+        "network": "mainnet (network id 1)",
+        "withdrawals": {
+          "A": {
+            "credential": "ScriptHashObj",
+            "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "serialisedAccountAddress": "f1ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "coin": 1000000
+          },
+          "B": {
+            "credential": "KeyHashObj",
+            "hash": "00000000000000000000000000000000000000000000000000000000",
+            "serialisedAccountAddress": "e100000000000000000000000000000000000000000000000000000000",
+            "coin": 2000000
+          }
+        }
+      },
+      "expect": {
+        "ledgerKeyOrder": [
+          "A (script, f1ff..ff)",
+          "B (key, e100..00)"
+        ],
+        "withdrawingPurposes": {
+          "Withdrawing 0": "A",
+          "Withdrawing 1": "B"
+        },
+        "redeemerRequiredFor": "Withdrawing 0 only — B is key-credentialled and needs no redeemer, but still consumes index 1",
+        "ifSortedByRawAccountBytes": {
+          "Withdrawing 0": "B",
+          "Withdrawing 1": "A"
+        }
+      },
+      "discriminates": "The single most natural wrong implementation in this whole domain: sorting withdrawals by the serialised reward-account bytes, which are right there on the wire. The header nibble is 0xE0 for a key credential and 0xF0 for a script credential, so raw-byte order is the exact reverse of the ledger's constructor order. The hashes here (ff.. for the script, 00.. for the key) are chosen so that no hash comparison can rescue the wrong rule."
+    },
+    {
+      "name": "constructor-order-dominates-hash-order",
+      "given": {
+        "withdrawals": {
+          "C": {
+            "credential": "ScriptHashObj",
+            "hash": "00000000000000000000000000000000000000000000000000000000",
+            "serialisedAccountAddress": "f100000000000000000000000000000000000000000000000000000000"
+          },
+          "D": {
+            "credential": "KeyHashObj",
+            "hash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "serialisedAccountAddress": "e1ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        }
+      },
+      "expect": {
+        "ledgerKeyOrder": [
+          "C (script, 0x00..00)",
+          "D (key, 0xff..ff)"
+        ],
+        "withdrawingPurposes": {
+          "Withdrawing 0": "C",
+          "Withdrawing 1": "D"
+        },
+        "note": "Here raw-byte order (e1ff.. < f100.., so D first) is again the reverse. Script-before-key holds regardless of the hash bytes."
+      },
+      "discriminates": "Catches an implementation that compares the 28 hash bytes first and only breaks ties on the credential kind. With the hashes swapped relative to the previous case, that rule gives the right answer in one case and the wrong answer in the other; only 'all scripts, then all keys' gives both."
+    },
+    {
+      "name": "the-wire-map-is-in-ledger-order-not-canonical-cbor-order",
+      "given": {
+        "withdrawals": "A (script, f1ff..) 1000000 and B (key, e100..) 2000000, as above",
+        "encoder": "encCBOR (Map AccountAddress Coin) = encodeMap over Map.foldMapWithKey"
+      },
+      "expect": {
+        "txBodyField5": "a2581df1ffffffffffffffffffffffffffffffffffffffffffffffffffffffff1a000f4240581de1000000000000000000000000000000000000000000000000000000001a001e8480",
+        "keyOrderOnTheWire": [
+          "581df1ff…ff",
+          "581de100…00"
+        ],
+        "isAscendingByRawKeyBytes": false,
+        "ifCanonicalCborOrdered": "a2581de1000000000000000000000000000000000000000000000000000000001a001e8480581df1ffffffffffffffffffffffffffffffffffffffffffffffffffffffff1a000f4240"
+      },
+      "discriminates": "Pins that the withdrawal map on the wire is NOT in canonical CBOR key order. An implementation that sorts its map keys before encoding — which CIP-21 canonical CBOR would demand, and which many CBOR libraries do automatically — produces different transaction body bytes and therefore a different transaction id, for every transaction that withdraws from both a script and a key reward account. It also makes the index order and the wire order agree, hiding the bug in case 1."
+    },
+    {
+      "name": "indices-count-non-script-entries",
+      "given": {
+        "inputs": "three inputs, sorted by (TxId, TxIx): i0 pays to a key hash, i1 to a Plutus script, i2 to a key hash",
+        "note": "TxId ordering is on the raw 32-byte Blake2b-256 body hash, ascending; ties broken by TxIx"
+      },
+      "expect": {
+        "spendingPurposes": {
+          "Spending 1": "i1"
+        },
+        "redeemerKeys": [
+          "[0, 1]"
+        ],
+        "ifOnlyScriptEntriesWereNumbered": {
+          "redeemerKeys": [
+            "[0, 0]"
+          ]
+        }
+      },
+      "discriminates": "zipAsIxItem numbers EVERY entry and then filters; it does not number the survivors. An implementation that enumerates only the script-locked inputs assigns Spending 0 here and fails with ExtraRedeemers / MissingRedeemers on any transaction that mixes key-locked and script-locked inputs — which is nearly all of them."
+    },
+    {
+      "name": "minting-policy-index-order",
+      "given": {
+        "mint": "MultiAsset with policies P1 = 0x00..00 and P2 = 0xff..ff (28-byte script hashes)"
+      },
+      "expect": {
+        "Minting 0": "P1 (0x00..00)",
+        "Minting 1": "P2 (0xff..ff)",
+        "orderedBy": "the raw 28-byte PolicyID ascending — the key set of the MultiAsset map"
+      },
+      "discriminates": "Unlike withdrawals, minting has no credential constructor to invert the order: PolicyID is a bare script hash, so ascending raw bytes IS the rule here. Recorded so an implementer does not 'fix' the minting order after learning the withdrawal rule."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

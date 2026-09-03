@@ -1,0 +1,104 @@
+{
+  "id": "UTX-79",
+  "title": "OutputTooBigUTxO is covered only by the legacy Mary example — and its shape changed twice",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO"
+  },
+  "behaviour": {
+    "allegraMary": "maxValSize is the HARD-CODED constant 4000 :: Int64. The predicate is `BSL.length (serialize (pvMajor pv) v) > maxValSize` and the failure is OutputTooBigUTxO [txOut] — a bare TxOut list.",
+    "alonzoOnwards": "maxValSize is the protocol parameter ppMaxValSize. Each entry becomes the triple (serialisedSize, maxValSize, txOut), both numbers as Int.",
+    "measuredThing": "the serialisation of the output's VALUE only, not the whole TxOut, and it is serialised with the CURRENT protocol major's encoder (`serialize (pvMajor protVer) v`), so the measured size is protocol-version dependent.",
+    "alsoReachedBy": "from Allegra on this same constructor is where oversized Byron address attributes surface (UTX-14/UTX-71), with a (0, 0, txOut) triple in Alonzo+ — so an implementation must be able to emit the triple with genuine sizes AND with zeros.",
+    "source": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:246-266; cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:433-444"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley-ma/test-suite/test/Test/Cardano/Ledger/Mary/Examples/MultiAssets.hs:124 — `Left . pure . Shelley.UtxowFailure . Shelley.UtxoFailure $ Allegra.OutputTooBigUTxO $ pure out`, the Allegra/Mary bare-TxOut shape. This is the ONLY assertion of the constructor outside src/ in the whole repository; `rg -n 'OutputTooBigUTxO' eras libs -g '**/*.hs' -g '!**/src/**'` returns that line and nothing else.",
+    "verifiedAt": "2026-09-03",
+    "note": "Only case 1 is backed by that golden, and only for the failure SHAPE. The 4000-byte constant, the Alonzo triple, and the protocol-version-dependent encoder are read off the source; cases 2 onwards are marked in their own text and the vector's status reflects the weakest case."
+  },
+  "cases": [
+    {
+      "name": "mary-bound-is-a-hard-coded-4000-not-a-parameter",
+      "given": {
+        "era": "mary",
+        "pparams": { "note": "Mary has no maxValSize parameter at all" },
+        "output": "TxOut addr (MaryValue (Coin 5000000) ma) where ma is a MultiAsset whose serialisation, together with the coin, is exactly 4000 bytes",
+        "secondOutput": "the same value with one more asset name byte, serialising to 4001 bytes"
+      },
+      "expect": {
+        "firstOutput": "accept",
+        "secondOutput": "reject with OutputTooBigUTxO [that TxOut] — a bare TxOut list, no sizes"
+      },
+      "discriminates": "The bound is `> 4000` against a compiled-in constant. An implementation that reads ppMaxValSize in Mary either fails to build (the parameter does not exist) or, worse, invents a default and lands the boundary somewhere else. The golden pins the failure SHAPE: a NonEmpty of TxOut, which is what Allegra and Mary emit and no later era does."
+    },
+    {
+      "name": "alonzo-bound-is-the-parameter-and-the-payload-is-a-triple",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "maxValSize": 5000, "protocolVersion": 6 },
+        "output": "TxOut addr v where `BSL.length (serialize 6 v)` is exactly 5001"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooBigUTxO",
+        "value": "OutputTooBigUTxO [(5001, 5000, thatTxOut)]"
+      },
+      "discriminates": "Two changes at one era boundary: the bound became governable and the payload became a triple carrying the measured size and the limit. An implementation that keeps the 4000 constant after Alonzo rejects outputs the ledger accepts whenever maxValSize > 4000 (mainnet's is 5000); one that keeps the bare TxOut list produces an ApplyTxError that does not decode on the client. The triple's field ORDER is (measured, limit, txOut) — the reverse of the Mismatch convention used elsewhere in the same module, which is exactly the kind of thing a reimplementation flips.",
+      "groundTruth": "DERIVED from Alonzo/Rules/Utxo.hs:433-444; no test asserts the triple."
+    },
+    {
+      "name": "the-value-alone-is-measured-not-the-whole-output",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "maxValSize": 5000 },
+        "outputA": "TxOut (a 29-byte base address) v, with serialize v == 4990 bytes",
+        "outputB": "TxOut (a 57-byte base address with a staking part) v, the SAME v"
+      },
+      "expect": {
+        "outputA": "accept",
+        "outputB": "accept",
+        "reason": "only `txOut ^. valueTxOutL` is serialised; the address, datum hash and script reference contribute nothing"
+      },
+      "discriminates": "The check is named after the OUTPUT but measures the VALUE. An implementation that serialises the whole TxOut rejects outputB while accepting outputA, on two outputs carrying identical value — and gets a size-dependent rejection that varies with the address type. Note this is the opposite of the Babbage min-UTxO rule, which DOES scale with the whole serialised output size (getMinCoinSizedTxOut), so the two neighbouring checks measure different things.",
+      "groundTruth": "DERIVED from `let v = txOut ^. valueTxOutL` at Alonzo/Rules/Utxo.hs:437."
+    },
+    {
+      "name": "the-encoder-is-the-current-protocol-versions",
+      "given": {
+        "era": "conway",
+        "pparams": { "maxValSize": 5000 },
+        "output": "TxOut addr v, one fixed Value",
+        "protocolVersions": [9, 10, 11]
+      },
+      "expect": {
+        "invariant": "the measured size is `BSL.length (serialize (pvMajor protVer) v)` and must be recomputed with the encoder for the RUNNING protocol major, not with a fixed one",
+        "verdict": "same verdict at 9, 10 and 11 for the MaryValue encoding, which has not changed within Conway — but an implementation must not hard-code that"
+      },
+      "discriminates": "This case is a guard rather than a discriminator today: at this revision the Value encoding is stable across Conway's three majors, so all three agree. It is here because the source threads `pvMajor protVer` into the measurement, which means the boundary moves for free if a future major changes the Value encoding. An implementation that serialises with a fixed version silently pins the boundary to whichever version it chose.",
+      "groundTruth": "DERIVED from `serSize = fromIntegral $ BSL.length $ serialize (pvMajor protVer) v` at Alonzo/Rules/Utxo.hs:441."
+    },
+    {
+      "name": "oversized-byron-attributes-arrive-through-the-same-constructor-with-zero-sizes",
+      "given": {
+        "era": "alonzo",
+        "pparams": { "maxValSize": 5000 },
+        "output": "TxOut (AddrBootstrap with a 65-byte HDAddressPayload) (Coin 5000000) — a tiny, ada-only value"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutputTooBigUTxO",
+        "value": "OutputTooBigUTxO [(0, 0, thatTxOut)]",
+        "why": "this is the remapped OutputBootAddrAttrsTooBig of UTX-14, rewrapped as a triple with BOTH sizes zero by allegraToAlonzoUtxoPredFailure"
+      },
+      "discriminates": "The same constructor, in the same era, reached by a completely different predicate and carrying sizes that are not sizes. An implementation that computes the triple's first two fields from the value in every case emits (some small number, 5000, txOut) here instead of (0, 0, txOut), and its ApplyTxError differs from the node's on exactly the class of transactions that UTX-71 shows nothing in the Haskell test suite covers.",
+      "groundTruth": "DERIVED from the injection chain of UTX-14: Allegra/Rules/Utxo.hs:394 then Alonzo/Rules/Utxo.hs:763."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Only case 1's failure shape is backed by a golden (MultiAssets.hs:124). The 4000-byte constant, the Alonzo triple, the value-only measurement, the version-keyed encoder and the (0, 0, _) remap are all read off the source and asserted by no test. Confirm by applying the Allegra and Alonzo UTXO rules to the five outputs above in GHCi and printing the failures verbatim; the exact byte sizes in cases 1-3 must be obtained by measuring the constructed Values with `BSL.length . serialize v` rather than assumed."
+}

@@ -1,0 +1,62 @@
+{
+  "id": "GOV-33",
+  "title": "`ZeroTreasuryWithdrawals` checks the **total**, not each entry",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "All PVs — the changelog records that the check was made permanent. TreasuryWithdrawals are not proposable at PV9 for a different reason (GOV-17), so the check is only reachable from PV10."
+  },
+  "formula": {
+    "check": "F.fold wdrls /= mempty ?! ZeroTreasuryWithdrawals (GovAction era)  — the SUM of the map, compared against mempty (= Coin 0)",
+    "failure": "ZeroTreasuryWithdrawals carries the WHOLE GovAction, not the withdrawal map; ConwayGovPredFailure tag 15",
+    "position": "last of the three TreasuryWithdrawals-specific checks: withdrawal-address network ids (GOV-64), then the guardrails hash (GOV-49), then this (Rules/Gov.hs:539-550)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:549-550"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:1108-... (\"Fails for empty withdrawals\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Fails for empty withdrawals\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The mixed-zero case is derived from `F.fold`; the cited ImpTest covers the empty map."
+  },
+  "cases": [
+    {
+      "name": "a-zero-entry-alongside-a-positive-one-is-fine",
+      "given": {
+        "protocolVersion": 10,
+        "action": "TreasuryWithdrawals {A -> Coin 0, B -> Coin 1}",
+        "note": "both A and B are registered (GOV-30) and on the right network (GOV-64)"
+      },
+      "expect": { "transactionValid": true, "total": 1 },
+      "discriminates": "The decisive case. An implementation requiring every entry to be positive rejects a valid proposal — and this shape is not exotic: a governance tool building a withdrawal table from a spreadsheet naturally emits zero rows. Note what happens if it IS enacted: `applyEnactedWithdrawals` credits A with 0 (A must be registered, or the entry is dropped — GOV-32) and B with 1."
+    },
+    {
+      "name": "an-all-zero-map-fails",
+      "given": {
+        "protocolVersion": 10,
+        "action": "TreasuryWithdrawals {A -> Coin 0}"
+      },
+      "expect": {
+        "error": "ZeroTreasuryWithdrawals",
+        "errorPayload": "the whole TreasuryWithdrawals action, including its policy field"
+      },
+      "discriminates": "The sum is 0 even though the map is non-empty. An implementation checking `Map.null` accepts this."
+    },
+    {
+      "name": "an-empty-map-fails-the-same-way",
+      "given": {
+        "protocolVersion": 10,
+        "action": "TreasuryWithdrawals {}"
+      },
+      "expect": {
+        "error": "ZeroTreasuryWithdrawals",
+        "errorPayload": "the whole action"
+      },
+      "discriminates": "The paired half: an implementation checking only 'some entry is positive' rejects this correctly but accepts the mixed-zero case wrongly, and vice versa. Only `sum /= 0` gets all three right. The failure value is the same constructor for both the empty and the all-zero map, so a harness cannot tell them apart from the failure alone."
+    }
+  ],
+  "status": "VERIFIED"
+}

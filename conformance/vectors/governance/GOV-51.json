@@ -1,0 +1,85 @@
+{
+  "id": "GOV-51",
+  "title": "Conway certificate set — Genesis-delegation and MIR certificates are hard decode failures",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "roundtrip",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "behaviour": {
+    "decoderDispatch": "`decodeRecordSum \"ConwayTxCert\"` on the leading tag t: `0 <= t < 3 -> shelleyTxCertDelegDecoder`; `3 <= t < 5 -> poolTxCertDecoder`; `t == 5 -> fail \"Genesis delegation certificates are no longer supported\"`; `t == 6 -> fail \"MIR certificates are no longer supported\"`; `7 <= t -> conwayTxCertDelegDecoder`; anything else -> invalidKey",
+    "tags5and6AreDecodeErrors": "not predicate failures — the transaction never reaches a rule",
+    "conwayTags": {
+      "7": "RegDeposit (cred, deposit)",
+      "8": "UnRegDeposit (cred, deposit)",
+      "9": "DelegVote",
+      "10": "DelegStakeVote",
+      "11": "RegDelegStake",
+      "12": "RegDelegVote",
+      "13": "RegDelegStakeVote",
+      "14": "AuthCommitteeHotKey",
+      "15": "ResignCommitteeColdKey",
+      "16": "RegDRep",
+      "17": "UnRegDRep",
+      "18": "UpdateDRep"
+    },
+    "shelleyCompatibleReEncoding": "`ConwayRegCert cred SNothing` re-encodes as the SHELLEY tag 0; `ConwayUnRegCert cred SNothing` as tag 1; `ConwayDelegCert cred (DelegStake p)` as tag 2. Only the `SJust deposit` forms use tags 7 and 8.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:719-726 (decoder) and :490-497 (encoder)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:490-497 and :719-726, read directly. The round-trip property is exercised generically by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/BinarySpec.hs and the CDDL suite.",
+    "verifiedAt": "2026-09-03",
+    "note": "The generic round-trip tests confirm that encode-then-decode is the identity, which pins the tag choice indirectly, but no golden file names the specific bytes below and no test feeds tag 5 or 6 to the decoder."
+  },
+  "cases": [
+    {
+      "name": "deposit-less-registration-re-encodes-as-shelley-tag-0",
+      "given": {
+        "value": "ConwayRegCert c SNothing"
+      },
+      "expect": {
+        "encoding": "a 2-element list: [0, c]",
+        "notEncoding": "[7, c, deposit]",
+        "roundTrip": "decoding [0, c] must yield `ConwayRegCert c SNothing`, NOT `ConwayRegCert c (SJust ppKeyDeposit)`"
+      },
+      "discriminates": "The StrictMaybe must survive the round trip in both directions. An implementation that normalises the value on decode — filling in the current `ppKeyDeposit`, which IS what the account records (GOV-52) — re-encodes as tag 7 with three elements, changing the transaction bytes and therefore the transaction id. Every downstream reference to that transaction breaks."
+    },
+    {
+      "name": "deposit-bearing-registration-uses-tag-7",
+      "given": { "value": "ConwayRegCert c (SJust deposit)" },
+      "expect": { "encoding": "a 3-element list: [7, c, deposit]" },
+      "discriminates": "The paired half: the same Haskell constructor, two wire forms, selected by the StrictMaybe. Modelling the certificate as 'credential plus optional deposit' and always emitting the long form breaks case 1; always emitting the short form loses the deposit."
+    },
+    {
+      "name": "tag-6-makes-the-transaction-undecodable",
+      "given": { "certificate": "a list whose first element is the word 6 (a Shelley MIR certificate)" },
+      "expect": {
+        "decodes": false,
+        "error": "MIR certificates are no longer supported",
+        "level": "decoder",
+        "predicateFailureProduced": "none"
+      },
+      "discriminates": "An implementation that accepts tags 5 and 6 as no-ops — plausible, since the certificates are meaningless in Conway — accepts a transaction the chain cannot decode. A block containing one would be accepted by that implementation and rejected by every Haskell node."
+    },
+    {
+      "name": "tag-5-likewise",
+      "given": { "certificate": "a list whose first element is the word 5 (a Shelley genesis-delegation certificate)" },
+      "expect": { "decodes": false, "error": "Genesis delegation certificates are no longer supported" },
+      "discriminates": "Two adjacent tags, two distinct messages. The tags are not simply absent from the dispatch — they are explicitly matched and rejected, which means an implementation whose dispatch is a lookup table with a default 'unknown tag' error produces a different message for the same bytes. A harness comparing decoder errors sees the difference; one comparing only accept/reject does not."
+    },
+    {
+      "name": "the-conway-tag-range-is-7-to-18",
+      "given": { "certificate": "a list whose first element is the word 19" },
+      "expect": {
+        "decodes": false,
+        "note": "`7 <= t -> conwayTxCertDelegDecoder t`, whose own case expression has no branch for 19 and falls through to the decoder's invalid-key path"
+      },
+      "discriminates": "The dispatch guard is `7 <= t` with no upper bound — the range is enforced inside `conwayTxCertDelegDecoder`, not by the guard. An implementation with an explicit `7 <= t && t <= 18` guard produces a different error message for tag 19 and, more importantly, would silently need updating when a new certificate is added."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED by round-tripping each value through the Haskell codec: `serialize' (eraProtVerHigh @ConwayEra) (ConwayRegCert c SNothing)` and confirming the leading tag is 0 with a 2-element list, then decoding tags 5, 6 and 19 and recording the exact error strings. The tag table and the Shelley-compatible re-encoding are read straight from the source and are not in doubt."
+}

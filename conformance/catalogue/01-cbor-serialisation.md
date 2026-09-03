@@ -654,41 +654,45 @@ decode call; there is no version-free codec.
 
 ---
 
-### CBOR-18: `invalid_transactions` list is NOT checked for sortedness or duplicates — `alignedValidFlags` produces surprising results
+### CBOR-18: a duplicate or unsorted `invalid_transactions` index makes the Haskell decoder raise, not decode
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Applies to**: Alonzo, Babbage, Conway (PV 5..11)
-- **Behaviour**: The decoder only checks that each index is in `0 .. bodiesLength-1`. It does
-  **not** check ascending order or absence of duplicates. `alignedValidFlags` then computes
-  `Seq.replicate (x - prev - 1) Phase2Valid >< Phase2Invalid <| …`, where a negative replicate
-  count yields an empty sequence and the remaining-count arithmetic drifts. The produced flag
-  sequence can be **longer than `bodiesLength`**, and `Seq.zipWith4` silently truncates to the
-  shortest input. Worked example with `bodiesLength = 2` and `invalid_transactions = [0,0]`:
-  the flags come out `[Invalid, Invalid, Valid]`, truncated to `[Invalid, Invalid]` — i.e.
-  **both** transactions are marked phase-2 invalid although only index 0 was listed.
-- **Naive-implementation trap**: Implementing this as "set of invalid indices" (a `HashSet`),
-  which would mark only tx 0 invalid. That is a phase-2 validity divergence: collateral gets
-  consumed for a tx the other implementation settles normally.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244` (only the range check)
-  and `.../Alonzo/BlockBody/Internal.hs:299-307`
+- **Verified**: CORRECTED 2026-09-03 — the original claim that a negative `Seq.replicate` count yields an empty sequence is false; it raises. The trap and the consequence both change.
+- **Applies to**: Alonzo, Babbage, Conway, Dijkstra (PV 5..12)
+- **Behaviour**: The decoder checks only that each index lies in `0 .. bodiesLength-1`
+  (`Alonzo/BlockBody/Internal.hs:239-244`). It does **not** check ascending order and does
+  **not** reject duplicates. `alignedValidFlags` then folds with
+  `Seq.replicate (x - prev - 1) Phase2Valid >< Phase2Invalid <| …`
+  (`Alonzo/BlockBody/Internal.hs:285-289`). For a duplicate or out-of-order index the count
+  `x - prev - 1` is **negative**, and `Data.Sequence.replicate` raises on a negative argument:
   ```haskell
-  alignedValidFlags :: Int -> [Int] -> Seq.Seq IsPhase2Valid
-  alignedValidFlags = alignedValidFlags' (-1)
-    where
-      alignedValidFlags' _ n [] = Seq.replicate n Phase2Valid
-      alignedValidFlags' prev n (x : xs) =
-        Seq.replicate (x - prev - 1) Phase2Valid
-          Seq.>< Phase2Invalid
-          Seq.<| alignedValidFlags' x (n - (x - prev)) xs
+  replicate n x
+    | n >= 0      = runIdentity (replicateA n (Identity x))
+    | otherwise   = error "replicate takes a nonnegative integer argument"
   ```
-- **Consequence if wrong**: chain divergence (different UTxO after the block).
-- **Test vector**: 2-tx Alonzo block with isValid segment `82 00 00` (`[0,0]`). Expected
-  per-tx flags: `[Phase2Invalid, Phase2Invalid]`. Ground truth in GHCi:
-  `alignedValidFlags 2 [0,0]` → `fromList [Phase2Invalid,Phase2Invalid,Phase2Valid]`, then
-  `Seq.zipWith4` truncates. Also try `[1,0]` on 2 bodies → `[Phase2Valid, Phase2Invalid]`.
-- **Existing golden data**: NONE. **This is the single best candidate for a new differential test.**
-
----
+  So `bodiesLength = 2` with `invalid_transactions = [0,0]` does not produce a flag sequence at
+  all. The first step gives `replicate (0 - (-1) - 1) = replicate 0`, and the second gives
+  `replicate (0 - 0 - 1) = replicate (-1)`, which throws when the flags are forced by
+  `Seq.zipWith4`. The result is an imprecise exception from inside deserialisation rather than a
+  clean decoder failure. Note the range check runs *before* the flags are forced, so an
+  out-of-range index does fail cleanly; only in-range duplicates and out-of-order indices reach
+  the raise.
+- **Naive-implementation trap**: Modelling `invalid_transactions` as a set of indices. A set
+  silently collapses `[0,0]` to `{0}` and marks only transaction 0 invalid, so the block
+  **decodes and is accepted** — while the Haskell node cannot decode it at all. That is an
+  accept-versus-reject divergence on a block, in the direction that matters: the reimplementation
+  accepts what the network rejects. The same applies to any implementation that sorts or
+  de-duplicates the list before using it.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244` (range check only),
+  `.../Alonzo/BlockBody/Internal.hs:282-289` (`alignedValidFlags`), and
+  `containers/src/Data/Sequence/Internal.hs:1699-1702` (`replicate` raises on a negative count).
+- **Consequence if wrong**: A block the Haskell node rejects is accepted, and its transactions
+  are settled with the wrong phase-2 validity — collateral consumed or not consumed against the
+  rest of the network. Chain divergence.
+- **Test vector**: `bodiesLength = 2`, `invalid_transactions = [0,0]` → the block must be
+  **rejected**. Also `[1,0]` (descending, both in range) → rejected. Contrast `[0,1]` and `[1]`,
+  which are well formed and must decode. See `conformance/vectors/cbor/CBOR-18.json`.
+- **Existing golden data**: NONE. No committed block exercises a malformed `invalid_transactions`
+  list, which is why this needs a hand-built vector.
 
 ### CBOR-19: The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era
 - **Severity**: CONSENSUS-CRITICAL

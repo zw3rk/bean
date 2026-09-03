@@ -1,0 +1,113 @@
+{
+  "id": "UTX-81",
+  "title": "StakeKeyHasNonZeroAccountBalanceDELEG has no test, and its position in the check order is untested",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11, 12],
+    "rule": "DELEG, inside the ConwayUnRegCert branch"
+  },
+  "behaviour": {
+    "order": "the branch runs three tests in a fixed order: (1) refund comparison against the STORED deposit, (2) non-zero balance, (3) not registered. All three are evaluated — there is no short-circuit (UTX-01) — so a single certificate can produce two failures.",
+    "balanceTest": "checkStakeKeyHasZeroRewardBalance = do { accountState <- mAccountState; let b = accountState ^. balanceAccountStateL; guard (b /= mempty); Just (fromCompact b) } — the comparison is against the COMPACT zero (`mempty`), and the failure reports the decompacted Coin.",
+    "skippedWhenUnregistered": "mAccountState is Nothing for an unregistered credential, so both the refund test and the balance test produce Nothing and only StakeKeyNotRegisteredDELEG fires.",
+    "whyItMatters": "withdrawals are drained BEFORE the certificates run (UTX-42), which is the only reason withdraw-and-deregister in one transaction works.",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:243-275"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/DelegSpec.hs:190-207 (\"With non-zero reward balance\"), which asserts `injectFailure $ StakeKeyNonZeroAccountBalanceDELEG balance`. That spec runs in EVERY era: Conway.Imp.spec -> Babbage.spec -> Alonzo.spec -> Mary.spec -> Allegra.spec -> Shelley.spec -> DELEG.spec, and in Conway the injection instance at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/ImpTest.hs:1919 maps it to StakeKeyHasNonZeroAccountBalanceDELEG.",
+    "verifiedAt": "2026-09-03",
+    "note": "CORRECTION to the catalogue's claim that 'No test names the constructor'. Literally true — no test writes the string StakeKeyHasNonZeroAccountBalanceDELEG as an expectation — but the BEHAVIOUR of case 1 is covered, via the Shelley name and the Conway injectFailure instance. What is genuinely uncovered is everything else in this vector: the ORDER relative to the refund check (case 3), the interaction with a same-transaction withdrawal (case 2), and the silent skip for an unregistered credential (case 4)."
+  },
+  "cases": [
+    {
+      "name": "non-zero-balance-blocks-deregistration",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accountState": { "credential": "c", "balance": 10, "storedDeposit": 2000000 },
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"], "withdrawals": {} }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "StakeKeyHasNonZeroAccountBalanceDELEG",
+        "value": "StakeKeyHasNonZeroAccountBalanceDELEG (Coin 10)",
+        "postState": "the account remains registered"
+      },
+      "discriminates": "An account cannot be deregistered while it still holds a balance, because deregistration deletes the account and the balance would vanish from the accounting. An implementation that deletes the account and adds the balance to the refund creates ada; one that deletes it and drops the balance destroys ada. Both diverge on the total ada supply, not just on a predicate.",
+      "groundTruth": "Backed by the ImpTest cited in groundTruth.source, which runs in Conway."
+    },
+    {
+      "name": "a-withdrawal-in-the-same-transaction-unblocks-it",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "accountState": { "credential": "c", "balance": 10, "storedDeposit": 2000000 },
+        "tx": {
+          "withdrawals": { "AccountAddress <network> (AccountId c) -> Coin 10": true },
+          "certs": ["UnRegDepositTxCert c (Coin 2000000)"]
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "why": "the withdrawal is validated and DRAINED before the certificates run (UTX-42), so the balance the DELEG rule sees is already zero",
+        "postState": "the account is gone; consumed includes 10 (withdrawal) + 2000000 (refund)"
+      },
+      "discriminates": "The decisive ordering case, and the common wallet pattern. An implementation that applies certificates before withdrawals sees balance 10 and rejects with StakeKeyHasNonZeroAccountBalanceDELEG; one that applies them in the right order but drains AFTER validating the certificate does the same. Either way the most ordinary 'close my stake account' transaction on the chain stops working.",
+      "groundTruth": "DERIVED. The nearest coverage is eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs:134 (\"Withdraw and unregister staking credential in the same transaction\"), which is a disableInConformanceIt and therefore excluded from the conformance run."
+    },
+    {
+      "name": "wrong-refund-and-non-zero-balance-give-two-failures-refund-first",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "accountState": { "credential": "c", "balance": 10, "storedDeposit": 2000000 },
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 1000000)"], "withdrawals": {} }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "RefundIncorrectDELEG (Mismatch {mismatchSupplied = Coin 1000000, mismatchExpected = Coin 2000000})",
+          "StakeKeyHasNonZeroAccountBalanceDELEG (Coin 10)"
+        ],
+        "atProtocolVersion10": [
+          "IncorrectDepositDELEG (Coin 1000000)",
+          "StakeKeyHasNonZeroAccountBalanceDELEG (Coin 10)"
+        ]
+      },
+      "discriminates": "Two failures from ONE certificate, in a fixed order, and the first constructor changes at pv 11 (UTX-45). Three ways to get this wrong, none of them caught by any Haskell test: stopping at the first failure gives a one-element list; testing the balance first gives the pair in the other order; emitting one constructor for both protocol versions gives an ApplyTxError whose CBOR tag is wrong on one side of the pv 10/11 boundary.",
+      "groundTruth": "DERIVED from the two consecutive failOnJust calls at Conway/Rules/Deleg.hs:263-275; the pv-gated constructor pair is asserted separately, one branch each, at eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:125-130, but never together with the balance failure."
+    },
+    {
+      "name": "unregistered-credential-skips-both-tests-silently",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 11,
+        "accountState": "c is NOT registered",
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 999)"], "withdrawals": {} }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureList": ["StakeKeyNotRegisteredDELEG c"],
+        "notExpected": ["RefundIncorrectDELEG", "StakeKeyHasNonZeroAccountBalanceDELEG"]
+      },
+      "discriminates": "Both earlier tests are written as Maybe computations that begin `accountState <- mAccountState`, so an absent account makes them produce Nothing rather than a failure. An implementation that treats 'no account' as 'stored deposit is zero' reports RefundIncorrectDELEG (Mismatch 999 0) as well, giving a two-element list where the ledger gives one — with a deposit value that was never stored anywhere.",
+      "groundTruth": "DERIVED from the `do`-block structure at Conway/Rules/Deleg.hs:241-252."
+    },
+    {
+      "name": "balance-is-compared-against-the-compact-zero",
+      "given": {
+        "era": "conway",
+        "accountState": { "credential": "c", "balance": 0, "storedDeposit": 2000000 },
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"], "withdrawals": {} }
+      },
+      "expect": { "verdict": "accept", "postState": "the account is gone, refund 2000000" },
+      "discriminates": "The control for case 1: a registered account with a genuinely zero balance deregisters cleanly. The Haskell writes the test as `guard (balanceCompact /= mempty)` on the CompactForm, so the zero it compares against is the compact zero rather than a hand-built Coin 0. Any representation in which a zero balance is not equal to the canonical zero — an Optional that is present-but-zero, a BigInteger that is not normalised — turns every ordinary deregistration into a failure."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Case 1 is backed by an existing ImpTest that runs in Conway (see groundTruth.source), so the constructor itself is not in doubt. Cases 2-5 are read off Conway/Rules/Deleg.hs:241-275 and are asserted by no test: the check ORDER of case 3 is the important uncovered one. Confirm by submitting the four certificates above through the Conway LEDGER rule at pv 10 and pv 11 and comparing the whole ordered failure list."
+}

@@ -1,0 +1,167 @@
+{
+  "id": "UTX-83",
+  "title": "ValueNotConservedUTxO with a Conway treasuryDonation is covered only in Dijkstra",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11, 12],
+    "rule": "UTXO (the conservation predicate) and UTXOS (the state update)"
+  },
+  "behaviour": {
+    "producedIncludesDonation": "conwayProducedValue pp isStakePool txBody = getProducedMaryValue pp isStakePool txBody <+> inject (txBody ^. treasuryDonationTxBodyL). The donation is on the PRODUCED side of `consumed == produced`, exactly like the fee.",
+    "thenAlsoAStateUpdate": "updateTreasuryDonation moves the same coin into utxosDonation, and it runs ONLY for a phase-2-valid transaction (Conway/Rules/Utxo.hs:216-223). The two are separate: the predicate always counts the donation, the state update does not always happen.",
+    "dijkstra": "keeps the donation in produced, and aggregates it across the batch",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:113-124"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:113-124 (`conwayProducedValue`, wired in by `getProducedValue = conwayProducedValue`) and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxo.hs:216-223 (`updateTreasuryDonation`)",
+    "verifiedAt": "2026-09-03",
+    "note": "No Conway test exercises a donation inside the conservation equation. The only test that does is Dijkstra's, at eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs:118 (\"sums outputs, fee, treasury donations and deposits across the batch\"), which is a BATCH-level assertion in a different era. Conway's own donation tests (eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxosSpec.hs:169, :178 and eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/SnapSpec.hs:102, :120) submit a donating transaction with submitTx_ and then assert something else entirely — the Plutus context or the snapshot — never the balance. This absence is how the catalogue originally came to state the opposite of the code."
+  },
+  "cases": [
+    {
+      "name": "a-donating-transaction-must-cover-the-donation-out-of-its-inputs",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 2800000)"],
+          "fee": 200000,
+          "treasuryDonation": 7000000,
+          "certs": [],
+          "withdrawals": {},
+          "proposalProcedures": []
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 10000000)" },
+        "derived": {
+          "consumed": "10000000",
+          "produced": "2800000 (outputs) + 200000 (fee) + 7000000 (donation) = 10000000"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": "utxosDonation increases by 7000000; the fee pot increases by 200000"
+      },
+      "discriminates": "The baseline. An implementation that treats the donation purely as a post-hoc state update computes produced = 3000000 against consumed = 10000000 and REJECTS this well-formed transaction. The two mistakes are symmetric and case 2 catches the other one."
+    },
+    {
+      "name": "dropping-the-donation-from-produced-accepts-a-transaction-that-creates-ada",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 9800000)"],
+          "fee": 200000,
+          "treasuryDonation": 7000000
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 10000000)" },
+        "derived": {
+          "consumed": "10000000",
+          "produced": "9800000 + 200000 + 7000000 = 17000000"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ValueNotConservedUTxO",
+        "value": "ValueNotConservedUTxO (Mismatch {mismatchSupplied = <Value 10000000>, mismatchExpected = <Value 17000000>})",
+        "differenceIsExactly": 7000000
+      },
+      "discriminates": "THE decisive case. This transaction takes 10 ada in, pays 9.8 ada out plus 0.2 ada of fee, and ALSO donates 7 ada to the treasury — 7 ada that came from nowhere. An implementation that omits the donation from produced sees 10000000 == 10000000 and accepts, and the treasury grows by 7 ada that no one paid. The two sides differ by exactly the donation, so this case identifies the bug rather than merely detecting it. Note the Mismatch orientation: SUPPLIED is consumed and EXPECTED is produced."
+    },
+    {
+      "name": "a-zero-donation-must-not-perturb-the-equation",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 9800000)"],
+          "fee": 200000,
+          "treasuryDonation": 0
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 10000000)" }
+      },
+      "expect": { "verdict": "accept", "postState": "utxosDonation unchanged" },
+      "discriminates": "The control. treasuryDonation is a plain Coin field with no StrictMaybe wrapper, so the absent case is the ZERO case and must add nothing. An implementation that special-cases the field's presence, or that treats 0 as 'unset' and then skips the whole donation path including the state update, agrees here and would still be wrong; what this case catches is an implementation that adds a fixed minimum or that errors on a zero donation."
+    },
+    {
+      "name": "phase-2-invalid-still-checks-conservation-but-does-not-move-the-donation",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "tx": {
+          "isValid": false,
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 2800000)"],
+          "fee": 200000,
+          "treasuryDonation": 7000000,
+          "collateralInputs": ["c0"],
+          "redeemers": "one, for a script that fails"
+        },
+        "utxo": {
+          "i0": "TxOut addrAlice (Coin 10000000)",
+          "c0": "TxOut addrAlice (Coin 5000000), key-locked, ada-only"
+        }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": {
+          "utxosDonation": "UNCHANGED — updateTreasuryDonation runs only for a phase-2-valid transaction",
+          "i0": "still present — the transaction's own inputs are not consumed",
+          "outputs": "not created",
+          "collateral": "c0 is consumed; utxosFees increases by the collateral balance (UTX-27)"
+        }
+      },
+      "discriminates": "The predicate and the state update part company here. UTXO still evaluates conservation for an IsValid False transaction — so the body must still balance including the donation — but the donation never reaches utxosDonation. An implementation that skips the conservation check for phase-2-invalid transactions accepts unbalanced bodies; one that applies the donation anyway credits the treasury for a transaction whose outputs were discarded. Both are ada-supply divergences and neither is caught by any test."
+    },
+    {
+      "name": "donation-composes-with-the-other-conway-produced-terms",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "pparams": { "govActionDeposit": 100000000, "dRepDeposit": 500000000, "keyDeposit": 2000000 },
+        "tx": {
+          "inputs": ["i0"],
+          "outputs": ["TxOut addr (Coin 1000000)"],
+          "fee": 200000,
+          "treasuryDonation": 7000000,
+          "proposalProcedures": ["one"],
+          "certs": ["RegDRepTxCert d (Coin 500000000) anchor", "UnRegDRepTxCert d2 (Coin 500000000)"],
+          "mint": { "P.A": 5, "P.B": -3 }
+        },
+        "utxo": { "i0": "TxOut addrAlice (Coin 108200000 + {P.B: 3})" },
+        "derived": {
+          "consumed": "108200000 + {P.B: 3} (inputs) + {P.A: 5} (positive mint) + 500000000 (UnRegDRep refund STATED IN THE CERTIFICATE)",
+          "produced": "1000000 (outputs) + 200000 (fee) + 100000000 (1 proposal x govActionDeposit) + 500000000 (RegDRep deposit) + {P.B: 3} (negated negative mint) + 7000000 (donation)"
+        }
+      },
+      "expect": { "verdict": "accept" },
+      "discriminates": "The donation is one of six Conway-specific terms and every one of them must be in the right place. Dropping any single term unbalances the equation by a distinct, identifiable amount: 7000000 for the donation, 100000000 for the proposal deposit, 500000000 for either DRep term, {P.A: 5} or {P.B: 3} for the mint sign convention. An implementation that gets the donation right and the DRep refund wrong (looking it up in the ledger state instead of reading it from the certificate) still fails here.",
+      "relatedFindings": ["UTX-10"]
+    },
+    {
+      "name": "dijkstra-aggregates-the-donation-across-the-batch",
+      "given": {
+        "era": "dijkstra",
+        "protocolVersion": 12,
+        "batch": {
+          "topLevelTx": { "treasuryDonation": 3000000 },
+          "subTransactions": [{ "treasuryDonation": 4000000 }]
+        }
+      },
+      "expect": {
+        "producedIncludes": "3000000 + 4000000 = 7000000, once for the batch",
+        "verdict": "accept iff the batch-wide equation balances with 7000000 on the produced side"
+      },
+      "discriminates": "Confirms the donation survives into the batch-wide equation of UTX-54 rather than being a per-transaction quantity checked separately. An implementation that validates each sub-transaction's balance independently counts each donation against its own transaction's inputs and rejects a batch in which one sub-transaction donates out of another's funds.",
+      "groundTruth": "This is the ONE case in this vector with Haskell coverage: eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs:118 (\"sums outputs, fee, treasury donations and deposits across the batch\"), with the two donation fields set at :154 and :164."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Only case 6 has Haskell coverage, and it is in Dijkstra. Confirm cases 1-5 with Cardano.Ledger.Api.Tx.Body.evalBalanceTxBody on the Conway bodies above, or by applying the Conway LEDGER rule in GHCi at pv 10 and printing the Mismatch in case 2 — the 7000000 difference is the value to check. Case 4 additionally requires inspecting utxosDonation in the resulting UTxOState."
+}

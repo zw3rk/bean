@@ -1,0 +1,75 @@
+{
+  "id": "SCR-08",
+  "title": "A language with no cost model still produces a language view, encoded as CBOR null",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:570-575 (costModelEncoding = serialize' version $ maybe encodeNull encodeCostModel costModel)",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a1410041f6 && python3 conformance/tools/blake2b.py --raw 256 a101f6",
+    "verifiedAt": "2026-09-03",
+    "note": "Bytes follow from the encoding rule; digests recomputed here over the stated byte strings."
+  },
+  "cases": [
+    {
+      "name": "plutusv1-with-no-cost-model",
+      "given": {
+        "language": "PlutusV1",
+        "costModelsValid": "does not contain PlutusV1"
+      },
+      "expect": {
+        "params": "41f6",
+        "langViews": "a1410041f6",
+        "blake2b256": "e9989553201f8bb98f34148c035af1d21b00368553872a05437cd9d244f71d8e",
+        "decomposed": "a1 | 4100 | 41 f6 — the CBOR null is byte-string-wrapped exactly like a real V1 cost model"
+      },
+      "discriminates": "Catches an implementation that skips the language entirely (giving `a0`), or that throws. The double-bagging applies to the null too: `a1 4100 f6` is the near-miss an implementation gets if it special-cases the missing model before applying the V1 wrapper."
+    },
+    {
+      "name": "plutusv2-with-no-cost-model",
+      "given": {
+        "language": "PlutusV2",
+        "costModelsValid": "does not contain PlutusV2"
+      },
+      "expect": {
+        "params": "f6",
+        "langViews": "a101f6",
+        "blake2b256": "86d210ba355870c25a2fda7ddc86415ba4dab532f05e0e40f0ba1f0302a8c026"
+      },
+      "discriminates": "The V2 form is a bare null. An implementation that wraps it (`a101 41f6`) has generalised the V1 bug."
+    },
+    {
+      "name": "missing-cost-model-is-not-a-language-view-failure",
+      "given": {
+        "language": "PlutusV3",
+        "costModelsValid": "does not contain PlutusV3",
+        "transactionUses": "a PlutusV3 script"
+      },
+      "expect": {
+        "languageViewComputation": "succeeds, params = f6",
+        "transactionOutcome": "fails later in UTXOS with CollectError NoCostModel PlutusV3",
+        "notAnEncodingError": true
+      },
+      "discriminates": "Two different code paths that an implementation is tempted to merge. getLanguageView never fails; the rejection happens during script collection (Alonzo/Plutus/Evaluate.hs:159) and is a phase-2 UTXOS failure with collateral consequences. An implementation that refuses to build the language view raises the wrong failure at the wrong phase."
+    }
+  ],
+  "status": "VERIFIED"
+}

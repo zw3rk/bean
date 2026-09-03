@@ -1,0 +1,101 @@
+{
+  "id": "SCR-06",
+  "title": "The script integrity hash is absent iff all three of redeemers, datums and languages are empty",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ]
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:413-420 (mkScriptIntegrity). Byte-level preimages are owned by SCR-04.",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a0d9010281d8799f80ffa0",
+    "verifiedAt": "2026-09-03",
+    "note": "The presence predicate is read off mkScriptIntegrity; the digest quoted for the SJust case was recomputed here and matches SCR-04 row 3."
+  },
+  "cases": [
+    {
+      "name": "datums-only-still-needs-a-script-integrity-hash",
+      "given": {
+        "era": "conway",
+        "redeemers": "absent from the wire — the constructed empty value serialises as a0",
+        "datums": {
+          "count": 1,
+          "wireBytes": "d9010281d8799f80ff",
+          "datum": "d8799f80ff"
+        },
+        "plutusLanguagesUsed": [],
+        "outputs": "one output carries dataHash = hashData(d8799f80ff), so the datum is an ALLOWED supplemental datum (SCR-37); without it the transaction fails NotAllowedSupplementalDatums before the hash is ever compared"
+      },
+      "expect": {
+        "scriptIntegrity": "SJust",
+        "preimage": "a0d9010281d8799f80ffa0",
+        "hash": "01b7c3594db7a3525bd50c7a106cdf42d39749b682b3f3e70bc3700dc8cb9a58"
+      },
+      "discriminates": "The rule everyone gets wrong: 'no redeemers means no script data hash', or 'no Plutus scripts means no script data hash'. Both are false. A transaction with supplemental datums and no scripts at all must carry a scriptIntegrityHash field, or the reference node rejects it with PPViewHashesDontMatch (Mismatch SNothing (SJust h))."
+    },
+    {
+      "name": "all-three-empty-means-no-field",
+      "given": {
+        "era": "conway",
+        "redeemers": "empty",
+        "datums": "empty",
+        "plutusLanguagesUsed": []
+      },
+      "expect": {
+        "scriptIntegrity": "SNothing",
+        "txBodyField_11": "absent"
+      },
+      "discriminates": "The other side of the gate. An implementation that always computes the hash emits `a0a0` (or `a0` alone) as the preimage and puts a hash in the body of every plain payment transaction — every such transaction then mismatches, because the reference node supplies SNothing."
+    },
+    {
+      "name": "languages-used-but-no-redeemers-and-no-datums",
+      "given": {
+        "era": "conway",
+        "redeemers": "empty",
+        "datums": "empty",
+        "plutusLanguagesUsed": [
+          "PlutusV1"
+        ],
+        "costModelSource": "mainnet-alonzo-genesis.json PlutusV1"
+      },
+      "expect": {
+        "scriptIntegrity": "SJust",
+        "preimage": "a0 || the 475-byte PlutusV1 language view of SCR-02",
+        "hash": "e7a07cfc7aba1cc927837866ac77b931d10955199c8766587df24a8f2575adb1"
+      },
+      "discriminates": "A third of the disjunction on its own. An implementation that gates on `redeemers non-empty || datums non-empty` — dropping the language-set term, which is the term with no direct wire representation — returns SNothing here."
+    },
+    {
+      "name": "empty-langviews-map-is-a0-not-absent",
+      "given": {
+        "era": "conway",
+        "redeemers": "one entry",
+        "datums": "empty",
+        "plutusLanguagesUsed": []
+      },
+      "expect": {
+        "scriptIntegrity": "SJust",
+        "preimageShape": "<redeemer wire bytes> || a0",
+        "note": "No datum bytes (empty TxDats contributes nothing, SCR-04) but the empty language-view map still contributes its one byte a0."
+      },
+      "discriminates": "Pins the asymmetry between the datum term and the language term: the first vanishes when empty, the second does not. An implementation that treats them uniformly is wrong whichever way it goes."
+    }
+  ],
+  "status": "VERIFIED"
+}

@@ -1,0 +1,74 @@
+{
+  "id": "GOV-30",
+  "title": "Post-bootstrap, the return account and all withdrawal accounts must exist **at proposal time**",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "Both checks are inside `unless (hardforkConwayBootstrapPhase pv)` and are therefore skipped at PV9."
+  },
+  "formula": {
+    "returnAccount": "isAccountRegistered (refundAddress ^. accountAddressCredentialL) (certDState ^. accountsL) ?! ProposalReturnAccountDoesNotExist AccountAddress  (tag 16)",
+    "withdrawalAccounts": "for a TreasuryWithdrawals action, every target address's credential must be registered; the offending KEYS are collected and reported as `TreasuryWithdrawalReturnAccountsDoNotExist (NonEmpty AccountAddress)` (tag 17)",
+    "certStateUsed": "the POST-CERTS CertState — `GovEnv`'s `certState` field, which Rules/Ledger.hs:433 binds to `certStateAfterCERTS`. A transaction may therefore register an account and propose with it in one go.",
+    "orderWithinProcessProposal": "the return-account check precedes the withdrawal-account check, and BOTH precede the deposit check (GOV-69)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:504-520"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:91-99 (\"ProposalReturnAccountDoesNotExist\") and :1063-1084 (\"Fails predicate when treasury withdrawal has nonexistent return address\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m ProposalReturnAccountDoesNotExist'",
+    "verifiedAt": "2026-09-03",
+    "note": "The register-and-propose-in-one-transaction case is derived from the `certStateAfterCERTS` binding at Rules/Ledger.hs:433; no ImpTest constructs that exact transaction, though it is the shape every ordinary proposal-submitting helper implicitly relies on not being rejected."
+  },
+  "cases": [
+    {
+      "name": "unregistered-return-address-is-rejected-post-bootstrap",
+      "given": {
+        "protocolVersion": 10,
+        "proposal": "any action, with a return address whose credential has no account",
+        "certificates": "none"
+      },
+      "expect": { "error": "ProposalReturnAccountDoesNotExist", "errorPayload": "the offending AccountAddress" },
+      "discriminates": "Baseline. Without this check a proposal can name an account that does not exist, and the deposit's refund then goes to the treasury as unclaimed (GOV-29) rather than back to the proposer — a silent transfer."
+    },
+    {
+      "name": "the-same-proposal-at-pv9-is-accepted",
+      "given": {
+        "protocolVersion": 9,
+        "proposal": "a ParameterChange with an unregistered return address"
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "The bootstrap gate. An implementation applying the check uniformly rejects PV9 blocks the chain accepted — and those blocks' proposals, when they expire, are exactly the ones whose deposits go to the treasury via GOV-29's unclaimed path."
+    },
+    {
+      "name": "register-and-propose-in-one-transaction",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "contains `RegDepositTxCert R` AND a ProposalProcedure whose return address is R"
+      },
+      "expect": {
+        "transactionValid": true,
+        "why": "GovEnv's certState is `certStateAfterCERTS`, so R is already registered when GOV runs"
+      },
+      "discriminates": "The decisive case. An implementation evaluating against the PRE-certificate CertState rejects a perfectly ordinary transaction. Note this is the OPPOSITE convention from GOV-62's `validateWithdrawalsDelegated`, which deliberately uses the PRE-CERTS state so that draining and deregistering in one transaction stays legal — two checks in the same rule pipeline, reading two different snapshots on purpose."
+    },
+    {
+      "name": "withdrawal-targets-are-reported-as-a-list",
+      "given": {
+        "protocolVersion": 10,
+        "action": "TreasuryWithdrawals with three targets: A registered, B and C not",
+        "returnAddress": "a registered account"
+      },
+      "expect": {
+        "error": "TreasuryWithdrawalReturnAccountsDoNotExist",
+        "errorPayload": "[B, C] — both, as the keys of `Map.filterWithKey` over the offending entries",
+        "notReported": "ProposalReturnAccountDoesNotExist"
+      },
+      "discriminates": "Two failures with confusingly similar names cover two different addresses: the RETURN address (tag 16) and the WITHDRAWAL TARGETS (tag 17). An implementation that reuses one for both, or that stops at the first offending target, reports a different value. The check runs only for TreasuryWithdrawals — no other action has withdrawal targets."
+    }
+  ],
+  "status": "VERIFIED"
+}

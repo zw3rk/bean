@@ -1,0 +1,89 @@
+{
+  "id": "GOV-38",
+  "title": "Hot-key authorisation is allowed for members of *pending* `UpdateCommittee` proposals; at PV≥11 such members still cannot vote",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [10, 11],
+    "note": "The vote restriction is gated on `hardforkConwayDisallowUnelectedCommitteeFromVoting pv = pvMajor pv > natVersion @10` (Era.hs:262-263). The hot-key rule itself applies at every PV."
+  },
+  "formula": {
+    "govcertRule": "GOVCERT accepts AuthCommitteeHotKey / ResignCommitteeColdKey for a cold credential that is EITHER in the current committee OR appears in the `membersToAdd` of ANY in-flight UpdateCommittee proposal (`cgceCommitteeProposals`); otherwise `ConwayCommitteeIsUnknown coldCred`",
+    "resignationTakesPrecedence": "`failOnJust coldCredResigned $ injectFailure . ConwayCommitteeHasPreviouslyResigned` is checked FIRST and is unconditional (GOV-37)",
+    "pv11VoteBan": "from PV11, GOV rejects any vote from a hot credential not authorised by an ELECTED member: `UnelectedCommitteeVoters (NonEmpty (Credential HotCommitteeRole))`, ConwayGovPredFailure tag 18, checked BEFORE every other GOV predicate (Rules/Gov.hs:478-481, GOV-69)",
+    "pv10Behaviour": "such a 'future' member's votes are ACCEPTED into the proposal's vote map, and then counted once the election is enacted — or discarded if the election is rejected, since `committeeAcceptedRatio` folds over the ELECTED committee (GOV-07)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:196-205 and Rules/Gov.hs:478-481"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:174-263 (describe \"Potential future committee members\") — FOUR tests: :196 \"can authorize a hot key, but an unknown cold credential cannot\" (`whenPostBootstrap`), :210 \"at protocol version 10, the vote is counted once the committee update is enacted\" (`whenMajorVersion @10`), :229 \"at protocol version 10, the vote is discarded when the committee update is rejected\" (`whenMajorVersion @10`), :246 \"from protocol version 11, cannot vote until elected\" (`whenMajorVersionAtLeast @11`)",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Potential future committee members\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "hot-key-authorisation-for-a-pending-member-is-accepted-at-every-pv",
+      "given": {
+        "protocolVersions": [10, 11],
+        "state": "an UpdateCommittee proposal U adding cc is IN FLIGHT (not ratified); cc is not on the current committee",
+        "transaction": "AuthCommitteeHotKey cc h"
+      },
+      "expect": { "transactionValid": true },
+      "discriminates": "An implementation gating the certificate on CURRENT membership only rejects it, and a newly elected committee then cannot authorise keys until after enactment — which, with `committeeMaxTermLength` small, costs them serving epochs (GOV-36). The contrast: a cold credential appearing in NO proposal and on no committee gets `ConwayCommitteeIsUnknown`."
+    },
+    {
+      "name": "pv10-the-future-members-vote-is-accepted-and-counted-after-enactment",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "propose UpdateCommittee U adding cc",
+          "AuthCommitteeHotKey cc h",
+          "h votes Yes on an unrelated TreasuryWithdrawals W",
+          "U is ratified and enacted"
+        ]
+      },
+      "expect": {
+        "voteTransaction": "valid",
+        "beforeUEnacts": "h's vote is recorded in W's gasCommitteeVotes but contributes nothing, because cc is not in the ELECTED committee that committeeAcceptedRatio folds over (GOV-07)",
+        "afterUEnacts": "cc IS in the elected committee, so h's already-recorded vote now counts"
+      },
+      "discriminates": "The vote is stored before the voter is eligible and becomes effective retroactively. An implementation that filters ineligible votes at SUBMISSION time drops h's ballot and it never counts; one that filters at TALLY time by consulting `csCommitteeCreds` rather than the elected membership counts it too early."
+    },
+    {
+      "name": "pv10-the-future-members-vote-is-discarded-if-the-election-is-rejected",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "propose UpdateCommittee U adding cc",
+          "AuthCommitteeHotKey cc h",
+          "h votes Yes on an unrelated proposal W",
+          "U is NEVER ratified (it expires, or is pruned as a sibling)"
+        ]
+      },
+      "expect": {
+        "hsVoteOnW": "remains in W's gasCommitteeVotes but never contributes, at any boundary",
+        "note": "the fold key set is the elected committee; cc is never in it"
+      },
+      "discriminates": "The paired half of the previous case, and it shows why the fold must be keyed by the ELECTED committee rather than by the vote map or by `csCommitteeCreds` (GOV-07's last case). An implementation tallying from the votes counts a ballot from someone who was never elected."
+    },
+    {
+      "name": "pv11-the-same-vote-is-a-transaction-failure",
+      "given": {
+        "protocolVersion": 11,
+        "sequence": [
+          "propose UpdateCommittee U adding cc",
+          "AuthCommitteeHotKey cc h  — still accepted",
+          "h votes on an unrelated proposal"
+        ]
+      },
+      "expect": {
+        "authTransaction": "valid",
+        "voteTransaction": { "error": "UnelectedCommitteeVoters", "errorPayload": "[h]" }
+      },
+      "discriminates": "The gate. Byte-identical vote transaction, accepted at PV10 and invalid at PV11 — a block-validity difference at the 10->11 boundary. Two errors: applying the ban at PV10 rejects historical transactions; not applying it at PV11 accepts blocks the chain rejects. Note the CERTIFICATE stays legal at PV11 — only the VOTE is banned, so an implementation that gates both together breaks hot-key setup for incoming committees."
+    }
+  ],
+  "status": "VERIFIED"
+}

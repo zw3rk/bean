@@ -1,0 +1,104 @@
+{
+  "id": "UTX-85",
+  "title": "ConwayTreasuryValueMismatch is not asserted by any test",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11, 12],
+    "rule": "LEDGER, inside the Phase2Valid branch"
+  },
+  "behaviour": {
+    "predicate": "case txBody ^. currentTreasuryValueTxBodyL of SNothing -> pure (); SJust submitted -> failureUnless (submitted == actualTreasuryValue) (ConwayTreasuryValueMismatch (Mismatch submitted actual))",
+    "comparedAgainst": "the treasury as it stands when the LEDGER rule runs for this transaction — the chain account state passed into LEDGER, not an epoch-boundary snapshot",
+    "phase2Gate": "the call sits inside `if tx ^. isPhase2ValidTxL == Phase2Valid`, so a phase-2-invalid transaction never trips it (UTX-28)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:458-470, called from the Phase2Valid branch at :376-442"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:458-470",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'ConwayTreasuryValueMismatch' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. The name appears only in Conway/Rules/Ledger.hs itself, in the TreeDiff/Arbitrary machinery and in the translation generator — never as an expected failure in a test."
+  },
+  "cases": [
+    {
+      "name": "absent-field-never-fails",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "treasury": 1000000000000,
+        "tx": { "currentTreasuryValue": "SNothing" }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "SNothing is a skip, not 'must equal the treasury' and not 'must equal zero'. An implementation that decodes the optional field into a defaulted 0 and then compares rejects EVERY transaction on the chain, since almost none set the field. This is the highest-blast-radius mistake in the vector and there is no test that would catch it."
+    },
+    {
+      "name": "matching-value-is-accepted",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "treasury": 1000000000000,
+        "tx": { "currentTreasuryValue": "SJust (Coin 1000000000000)" }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The control, and it pins WHICH treasury is compared: the value as of this transaction's LEDGER application, so a transaction earlier in the same block that changed the treasury shifts the value this transaction must assert."
+    },
+    {
+      "name": "off-by-one-value-is-rejected-with-both-sides-reported",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "treasury": 1000000000000,
+        "tx": { "currentTreasuryValue": "SJust (Coin 1000000000001)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ConwayTreasuryValueMismatch",
+        "value": "ConwayTreasuryValueMismatch (Mismatch {mismatchSupplied = Coin 1000000000001, mismatchExpected = Coin 1000000000000})"
+      },
+      "discriminates": "Exact equality, not a tolerance and not an upper or lower bound. The field exists so that a Plutus script can safely observe the treasury, which only works if the comparison is exact. It also pins the Mismatch orientation: supplied is the transaction's claim, expected is the chain's value."
+    },
+    {
+      "name": "phase-2-invalid-transaction-does-not-trip-it",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "treasury": 1000000000000,
+        "tx": {
+          "isValid": false,
+          "currentTreasuryValue": "SJust (Coin 1)",
+          "collateralInputs": ["c0"],
+          "redeemers": "one, for a script that fails"
+        },
+        "utxo": { "c0": "TxOut addrAlice (Coin 5000000), key-locked, ada-only" }
+      },
+      "expect": {
+        "verdict": "accept (applied on the phase-2-invalid path)",
+        "failures": [],
+        "postState": "only the collateral is consumed"
+      },
+      "discriminates": "A wildly wrong treasury claim, and no failure. The check lives inside the Phase2Valid branch alongside validateRefScriptSize, validateWithdrawalsDelegated, CERTS and GOV. An implementation that runs the treasury comparison in UTXO or unconditionally in LEDGER rejects this transaction, where the Haskell node accepts it and takes the collateral. Because the phase-2-invalid path still produces a valid block, that is chain divergence rather than a reporting difference."
+    },
+    {
+      "name": "the-value-is-read-after-earlier-transactions-in-the-same-block",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 10,
+        "blockOfTwoTransactions": [
+          "tx1: treasuryDonation = 5000000, currentTreasuryValue = SJust T",
+          "tx2: currentTreasuryValue = SJust T"
+        ],
+        "treasuryAtBlockStart": "T"
+      },
+      "expect": {
+        "tx1": "accept",
+        "tx2": "accept",
+        "why": "a treasury DONATION accumulates in utxosDonation during the block and is only moved into the treasury at the epoch boundary, so the treasury value seen by tx2 is still T"
+      },
+      "discriminates": "Pins what does NOT move the treasury mid-block. An implementation that adds the donation straight to the treasury — a plausible simplification, since the donation's whole purpose is to increase it — makes tx2 fail with Mismatch T (T + 5000000), splitting the chain on a block that the Haskell node accepts whole. The donation's two-stage path (produced side of the equation, then utxosDonation, then the epoch boundary) is UTX-83."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "ConwayTreasuryValueMismatch is asserted by no test. Cases 1-3 are a direct reading of the three-line case expression at Conway/Rules/Ledger.hs:460-470 and are not in doubt. Case 4 depends on the Phase2Valid gate at :376-442 and case 5 on utxosDonation not reaching the treasury before EPOCH; confirm both by applying the Conway LEDGER rule in GHCi and inspecting the chain account state between the two transactions of case 5."
+}

@@ -1,0 +1,142 @@
+{
+  "id": "SCR-34",
+  "title": "Duplicate certificates get the index of their first occurrence — in Alonzo and Babbage only",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8
+    ],
+    "note": "Conway stores certificates in an OSet, which forbids duplicates outright, and uses a plain zipAsIxItem — every index is distinct. So the rule is era-gated, and a Conway implementation that carries the Alonzo/Babbage index-dedup logic is also wrong."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:328-352 (the fold maintaining Map TxCert Word32 of first-seen indices, with the worked example in the comment). Inverse: eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxBody.hs:560-563 (alonzoRedeemerPointer uses StrictSeq.findIndexL (== n) — also first occurrence). Conway: eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:75-80. Which certificates yield a Certifying purpose: eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:580-586 (getScriptWitnessShelleyTxCert returns Nothing for ShelleyRegCert).",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Read off getAlonzoScriptsNeeded and its in-source worked example; not executed. Confirm by building a Babbage transaction with the certificate sequence below and reading back the AlonzoScriptsNeeded list, or by asserting that a Certifying 2 redeemer produces ExtraRedeemers.",
+  "cases": [
+    {
+      "name": "babbage-duplicate-delegation-certificates-reuse-index-0",
+      "given": {
+        "era": "babbage",
+        "certificates": [
+          {
+            "index": 0,
+            "cert": "ShelleyDelegCert (ScriptHashObj hA) poolA",
+            "label": "delegA"
+          },
+          {
+            "index": 1,
+            "cert": "ShelleyDelegCert (ScriptHashObj hB) poolB",
+            "label": "delegB"
+          },
+          {
+            "index": 2,
+            "cert": "ShelleyDelegCert (ScriptHashObj hA) poolA",
+            "label": "delegA again — byte-identical to index 0"
+          }
+        ]
+      },
+      "expect": {
+        "certifyingPurposes": [
+          [
+            "Certifying 0",
+            "hA"
+          ],
+          [
+            "Certifying 1",
+            "hB"
+          ],
+          [
+            "Certifying 0",
+            "hA"
+          ]
+        ],
+        "distinctRedeemerKeysRequired": [
+          "Certifying 0",
+          "Certifying 1"
+        ],
+        "ifCertifying2Supplied": "ExtraRedeemers [AlonzoCertifying (AsIx 2)]",
+        "ifCertifying2Missing": "accepted"
+      },
+      "discriminates": "`for (i, cert) in certs` with i as the index — which is what Conway does and what every reimplementation will write first. It assigns Certifying 2 to the third certificate, so it demands a redeemer the reference node calls extra, and rejects the transaction the network accepted. Historical Alonzo and Babbage blocks contain duplicate certificates, so this is a replay-divergence bug, not a hypothetical one."
+    },
+    {
+      "name": "the-counter-still-advances-over-duplicates-and-non-script-certs",
+      "given": {
+        "era": "babbage",
+        "certificates": "the in-source example: [c0, c1, c2, c3, c4, c5] with c4 == c1 and c3 not script-locked"
+      },
+      "expect": {
+        "purposes": [
+          [
+            0,
+            "c0"
+          ],
+          [
+            1,
+            "c1"
+          ],
+          [
+            2,
+            "c2"
+          ],
+          [
+            1,
+            "c4"
+          ],
+          [
+            5,
+            "c5"
+          ]
+        ],
+        "index3": "never produced — c3 is not script-locked, but it still consumes index 3",
+        "index4": "never produced — c4 reuses c1's index 1"
+      },
+      "discriminates": "Separates the two halves of the rule. An implementation that skips non-script certificates when numbering gives c5 index 3 or 4; one that de-duplicates by removing the repeat gives c5 index 4. Only 'advance the counter for every certificate, but reuse the first-seen index for a repeat' yields 5."
+    },
+    {
+      "name": "registration-certificates-yield-no-certifying-purpose",
+      "given": {
+        "era": "babbage",
+        "certificates": [
+          "ShelleyRegCert (ScriptHashObj hA)",
+          "ShelleyDelegCert (ScriptHashObj hA) poolA"
+        ]
+      },
+      "expect": {
+        "certifyingPurposes": [
+          [
+            "Certifying 1",
+            "hA"
+          ]
+        ],
+        "note": "ShelleyRegCert consumes index 0 and produces nothing; only ShelleyUnRegCert and ShelleyDelegCert reach credScriptHash."
+      },
+      "discriminates": "A vector built from registration certificates exercises nothing at all — getScriptWitnessShelleyTxCert returns Nothing for them, so no redeemer is ever needed and any index rule passes. This case pins which certificate types actually matter, and catches an implementation that requires a witness for a script-credentialled registration in Alonzo/Babbage."
+    },
+    {
+      "name": "conway-does-not-deduplicate",
+      "given": {
+        "era": "conway",
+        "certificates": "an OSet of certificates — duplicates cannot be represented"
+      },
+      "expect": {
+        "indexRule": "plain zipAsIxItem over the ordered set; index i is position i",
+        "duplicateCertificate": "rejected at the OSet level, not silently re-indexed"
+      },
+      "discriminates": "The other side of the era gate. An implementation that ports the Alonzo/Babbage first-occurrence map into Conway is harmless while no duplicates exist, but it also has to answer what happens when one arrives — and the Conway answer is 'it cannot'. Keeping the two eras' rules separate is the point."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

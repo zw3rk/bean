@@ -1,0 +1,122 @@
+{
+  "id": "UTX-80",
+  "title": "The Shelley genesis-delegation and MIR-timing failures have only a trace property",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
+    "rule": "DELEG",
+    "note": "Genesis delegation certificates and MIR certificates do not exist from Conway on."
+  },
+  "behaviour": {
+    "genesisDelegChecks": [
+      "gkh must be a key of dsGenDelegs, else GenesisKeyNotInMappingDELEG gkh",
+      "the new delegate key hash must not be used by ANOTHER genesis key now or in dsFutureGenDelegs, else DuplicateGenesisDelegateDELEG",
+      "likewise for the VRF hash, else DuplicateGenesisVRFDELEG"
+    ],
+    "duplicateSetExcludesSelf": "cod = Set.fromList (Map.elems (Map.delete gkh genDelegs)) — the genesis key BEING UPDATED is removed from the comparison set first",
+    "effectIsDelayed": "the new pair lands in dsFutureGenDelegs at FutureGenDeleg (slot + stabilityWindow) gkh, NOT in dsGenDelegs; TICK promotes it later",
+    "mirTiming": "tooLate = epochInfoFirst ei (curEpoch + 1) - stabilityWindow; the check is `slot < tooLate ?! MIRCertificateTooLateinEpochDELEG (Mismatch slot tooLate)`",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:343-370 and :426-446"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:343-370 (genesis delegation) and :438-446 (checkSlotNotTooLate)",
+    "verifiedAt": "2026-09-03",
+    "note": "The only coverage is the chain-trace property `testProperty \"properties of the DELEG STS\"` at eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/Rules/Deleg.hs:70-71, which never names any of these four constructors. A generated trace almost never produces a duplicate genesis delegate, so the property does not constrain them."
+  },
+  "cases": [
+    {
+      "name": "redelegating-a-genesis-key-to-the-key-it-already-uses-is-accepted",
+      "given": {
+        "era": "shelley",
+        "dsGenDelegs": { "g1": "GenDelegPair d1 vrf1", "g2": "GenDelegPair d2 vrf2" },
+        "dsFutureGenDelegs": {},
+        "cert": "GenesisDelegTxCert g1 d1 vrf1",
+        "witnesses": "signed by the delegate key d1"
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": "dsFutureGenDelegs gains FutureGenDeleg (slot + stabilityWindow) g1 -> GenDelegPair d1 vrf1; dsGenDelegs is UNCHANGED"
+      },
+      "discriminates": "THE decisive case, and a genuine edge with no coverage at all. `Map.delete gkh genDelegs` removes g1's own entry before building the duplicate set, so re-affirming an existing delegation is legal. An implementation that checks the new delegate against all current delegates rejects it with DuplicateGenesisDelegateDELEG — and a genesis key can then never re-issue its own delegation, which is exactly what a key rotation that keeps the same delegate looks like."
+    },
+    {
+      "name": "delegating-to-another-genesis-keys-delegate-is-rejected",
+      "given": {
+        "era": "shelley",
+        "dsGenDelegs": { "g1": "GenDelegPair d1 vrf1", "g2": "GenDelegPair d2 vrf2" },
+        "cert": "GenesisDelegTxCert g1 d2 vrf1"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "DuplicateGenesisDelegateDELEG",
+        "value": "DuplicateGenesisDelegateDELEG d2"
+      },
+      "discriminates": "The control for case 1: same rule, same shape, and the only difference is whether the delegate key belongs to the key being updated or to another one. An implementation that omits the duplicate check entirely passes case 1 and fails here."
+    },
+    {
+      "name": "future-delegations-count-toward-the-duplicate-set",
+      "given": {
+        "era": "shelley",
+        "dsGenDelegs": { "g1": "GenDelegPair d1 vrf1", "g2": "GenDelegPair d2 vrf2" },
+        "dsFutureGenDelegs": { "FutureGenDeleg s g2": "GenDelegPair d3 vrf3" },
+        "cert": "GenesisDelegTxCert g1 d3 vrf1"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "DuplicateGenesisDelegateDELEG",
+        "value": "DuplicateGenesisDelegateDELEG d3"
+      },
+      "discriminates": "d3 is not a CURRENT delegate — it is only scheduled. An implementation that compares against dsGenDelegs alone accepts this, and two genesis keys end up delegated to the same key once TICK promotes the future entry. Since the genesis delegate set drives block-header validation, that is a header-level divergence, not just a ledger one."
+    },
+    {
+      "name": "the-vrf-hash-is-checked-separately-from-the-delegate-key",
+      "given": {
+        "era": "shelley",
+        "dsGenDelegs": { "g1": "GenDelegPair d1 vrf1", "g2": "GenDelegPair d2 vrf2" },
+        "cert": "GenesisDelegTxCert g1 d4 vrf2"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "DuplicateGenesisVRFDELEG",
+        "value": "DuplicateGenesisVRFDELEG vrf2",
+        "notExpected": "DuplicateGenesisDelegateDELEG — d4 is fresh"
+      },
+      "discriminates": "Two independent predicates over the same map, and they can fire separately. An implementation that checks the GenDelegPair as a unit accepts this, letting two genesis keys share one VRF key."
+    },
+    {
+      "name": "unknown-genesis-key",
+      "given": {
+        "era": "shelley",
+        "dsGenDelegs": { "g1": "GenDelegPair d1 vrf1" },
+        "cert": "GenesisDelegTxCert gX d5 vrf5"
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "GenesisKeyNotInMappingDELEG",
+        "value": "GenesisKeyNotInMappingDELEG gX"
+      },
+      "discriminates": "Pins the first of the three checks and its ordering: it is evaluated before the duplicate sets are even built. An implementation that inserts an unknown genesis key rather than rejecting grows the genesis delegate map, which then never matches another node's."
+    },
+    {
+      "name": "mir-certificate-timing-boundary",
+      "given": {
+        "era": "shelley",
+        "epochInfo": "firstSlotOfNextEpoch = F",
+        "stabilityWindow": "w",
+        "derived": { "tooLate": "F - w" },
+        "cert": "MirTxCert (a well-formed MIR certificate with sufficient genesis witnesses)"
+      },
+      "expect": {
+        "atSlotTooLateMinus1": "accept",
+        "atSlotTooLate": "reject with MIRCertificateTooLateinEpochDELEG (Mismatch {mismatchSupplied = SlotNo tooLate, mismatchExpected = SlotNo tooLate})",
+        "atSlotTooLatePlus1": "reject with MIRCertificateTooLateinEpochDELEG (Mismatch {mismatchSupplied = SlotNo (tooLate + 1), mismatchExpected = SlotNo tooLate})"
+      },
+      "discriminates": "The predicate is `slot < tooLate`, a STRICT inequality, so the slot equal to the boundary is already too late. An implementation that writes `slot <= tooLate` admits a MIR certificate in the last stable slot of the epoch, which is precisely the slot the window exists to exclude. The Mismatch at the boundary has both fields equal, which is the shape that most often reveals an implementation reporting `curSlot` in the expected field."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "None of GenesisKeyNotInMappingDELEG, DuplicateGenesisDelegateDELEG, DuplicateGenesisVRFDELEG or MIRCertificateTooLateinEpochDELEG is asserted by a unit test or an ImpTest. Confirm by applying the Shelley DELEG rule to the six certificates above in GHCi with a hand-built DState; case 1 is the one to run first, because it is the only ACCEPT among them and the source reading (`Map.delete gkh`) is the whole basis for it."
+}

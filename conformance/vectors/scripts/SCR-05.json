@@ -1,0 +1,108 @@
+{
+  "id": "SCR-05",
+  "title": "The redeemers and datums fed into the hash are the as-received wire bytes (memoised), not a re-encoding",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The redeemer WIRE FORM changed at PV9: PV5-PV8 a list of [tag, index, data, exUnits]; PV9-PV11 a map from [tag, index] to [data, exUnits], with the list form still decodable until PV12. The memoised-bytes rule itself is unchanged across all of them, and applies only to non-empty sets (from PV9 an empty one is a decode failure — SCR-53)."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:177 (Redeemers is MemoBytes, comment states the reason); decoder accepting both map shapes at TxWits.hs:552-564",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a182000082d87980821903e81907d0a10183010203 && python3 conformance/tools/blake2b.py --raw 256 bf82000082d87980821903e81907d0ffa10183010203",
+    "verifiedAt": "2026-09-03",
+    "note": "Both digests reproduce the values in the catalogue, computed independently by the 2026-09-03 review. The third row (indefinite ExUnits) was derived here with the same construction."
+  },
+  "cases": [
+    {
+      "name": "definite-length-redeemer-map",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "redeemersWireBytes": "a182000082d87980821903e81907d0",
+        "decomposed": "a1 | 820000 (key: [Spending, 0]) | 82 d87980 821903e81907d0 (value: (Constr 0 [], ExUnits 1000 2000))",
+        "datums": "none",
+        "languagesUsed": [
+          "PlutusV2"
+        ],
+        "costModelParams": {
+          "PlutusV2": [
+            1,
+            2,
+            3
+          ]
+        },
+        "langViewsBytes": "a10183010203"
+      },
+      "expect": {
+        "preimage": "a182000082d87980821903e81907d0a10183010203",
+        "blake2b256": "41ec9beb9f8db43e8eca3051e7880fd17d459d82ede97ca16189eb2a0604c253"
+      },
+      "discriminates": "The baseline. Any implementation that reconstructs bytes from the parsed model happens to agree here, because a1 is what a canonical encoder would emit — which is exactly why this case alone proves nothing and the next one exists."
+    },
+    {
+      "name": "indefinite-length-redeemer-map-same-value-different-hash",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "redeemersWireBytes": "bf82000082d87980821903e81907d0ff",
+        "decomposed": "bf | 820000 | 82 d87980 821903e81907d0 | ff",
+        "decodesToTheSameValueAsTheDefiniteCase": true,
+        "langViewsBytes": "a10183010203"
+      },
+      "expect": {
+        "preimage": "bf82000082d87980821903e81907d0ffa10183010203",
+        "blake2b256": "4cfdfcaa9d8b530307f8877a9156f9657078d002eade1b359b68734053b73d2f",
+        "mustDifferFrom": "41ec9beb9f8db43e8eca3051e7880fd17d459d82ede97ca16189eb2a0604c253"
+      },
+      "discriminates": "The decisive case for the whole memoisation rule. TxWits.hs:552-560 routes TypeMapLenIndef and TypeMapLen to the same decodeMapRedeemers, so both transactions are valid and decode identically — yet they have different script integrity hashes. An implementation that re-encodes produces ONE hash for the two, and will reject whichever transaction its own encoder does not reproduce. This is a real wire form: cardano-ledger's own translations.cbor golden corpus contains both bf and b4 map headers."
+    },
+    {
+      "name": "indefinite-exunits-inside-a-definite-map",
+      "given": {
+        "era": "conway",
+        "protocolVersion": 9,
+        "redeemersWireBytes": "a182000082d879809f1903e81907d0ff",
+        "decomposed": "a1 | 820000 | 82 d87980 9f1903e81907d0ff — the ExUnits pair is indefinite, everything else definite",
+        "langViewsBytes": "a10183010203"
+      },
+      "expect": {
+        "preimage": "a182000082d879809f1903e81907d0ffa10183010203",
+        "blake2b256": "757511fea91bf594db40944f237b1baca31d6e7a0a8640db5d3307e9a06262b9",
+        "decodesTo": "ExUnits {mem = 1000, steps = 2000} — identical to the definite case (SCR-58)"
+      },
+      "discriminates": "The memoised span covers the WHOLE redeemer sub-tree, not just its outer header. An implementation that preserves the outer map header as received but re-encodes the leaves — a plausible half-measure — passes case 2 and fails here."
+    },
+    {
+      "name": "datum-set-tag-presence-changes-the-hash",
+      "given": {
+        "era": "conway",
+        "reference": "SCR-04 rows 3 and 4 carry the byte-level statement",
+        "datumsWithTag": "d9010281d8799f80ff",
+        "datumsWithoutTag": "81d8799f80ff"
+      },
+      "expect": {
+        "hashWithTag": "01b7c3594db7a3525bd50c7a106cdf42d39749b682b3f3e70bc3700dc8cb9a58",
+        "hashWithoutTag": "988ac3f7bb48cc5e2a963e4d4a895b113d85ea20d6aa2ba6abcfd9595607f27f"
+      },
+      "discriminates": "The same rule on the TxDats side. The 258 set tag is optional at PV9-11, so both forms arrive on the wire and must hash differently. An implementation that canonicalises by always adding (or always stripping) the tag before hashing breaks half of all transactions carrying datums."
+    }
+  ],
+  "status": "VERIFIED"
+}

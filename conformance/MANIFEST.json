@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "summary": {
-    "findings": 805,
+    "findings": 814,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 406,
+      "CONSENSUS-CRITICAL": 415,
       "COSMETIC": 34,
       "FOLDED": 8,
       "INTEROP": 154,
@@ -15,7 +15,7 @@
       "cbor": 94,
       "chainsel": 57,
       "config": 50,
-      "fees": 45,
+      "fees": 54,
       "governance": 70,
       "hardfork": 46,
       "mempool": 34,
@@ -27,15 +27,15 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 33,
-      "SPEC_ONLY": 703,
-      "VERIFIED": 69
+      "GROUND_TRUTH_PENDING": 44,
+      "SPEC_ONLY": 688,
+      "VERIFIED": 82
     },
     "byReview": {
-      "CONFIRMED": 379,
-      "CORRECTED": 98,
+      "CONFIRMED": 378,
+      "CORRECTED": 99,
       "FOLDED": 8,
-      "NEW": 86,
+      "NEW": 95,
       "NOT REVIEWED": 227,
       "REFUTED": 6,
       "UNVERIFIABLE": 1
@@ -531,14 +531,14 @@
     {
       "id": "CBOR-18",
       "domain": "cbor",
-      "title": "invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results",
+      "title": "a duplicate or unsorted invalid_transactions index makes the Haskell decoder raise, not decode",
       "unverified": false,
       "catalogue": "catalogue/01-cbor-serialisation.md#L657",
       "severity": "CONSENSUS-CRITICAL",
-      "verified": "CONFIRMED by review 2026-09-03",
-      "appliesTo": "Alonzo, Babbage, Conway (PV 5..11)",
-      "behaviour": "The decoder only checks that each index is in 0 .. bodiesLength-1. It does not check ascending order or absence of duplicates. alignedValidFlags then computes Seq.replicate (x - prev - 1) Phase2Valid >< Phase2Invalid <| …, where a negative replicate count yields an empty sequence and the remaining-count arithmetic drifts. The produced flag sequence can be longer than bodiesLength, and Seq.zipWith4 silently truncates to the shortest input. Worked example with bodiesLength = 2 and invalid_transactions = [0,0]: the flags come out [Invalid, Invalid, Valid], truncated to [Invalid, Invalid] — i.e. both transactions are marked phase-2 invalid although only index 0 was listed.",
-      "naiveTrap": "Implementing this as \"set of invalid indices\" (a HashSet), which would mark only tx 0 invalid. That is a phase-2 validity divergence: collateral gets consumed for a tx the other implementation settles normally.",
+      "verified": "CORRECTED 2026-09-03 — the original claim that a negative Seq.replicate count yields an empty sequence is false; it raises. The trap and the consequence both change.",
+      "appliesTo": "Alonzo, Babbage, Conway, Dijkstra (PV 5..12)",
+      "behaviour": "The decoder checks only that each index lies in 0 .. bodiesLength-1 (Alonzo/BlockBody/Internal.hs:239-244). It does not check ascending order and does not reject duplicates. alignedValidFlags then folds with Seq.replicate (x - prev - 1) Phase2Valid >< Phase2Invalid <| … (Alonzo/BlockBody/Internal.hs:285-289). For a duplicate or out-of-order index the count x - prev - 1 is negative, and Data.Sequence.replicate raises on a negative argument: haskell replicate n x | n >= 0 = runIdentity (replicateA n (Identity x)) | otherwise = error \"replicate takes a nonnegative integer argument\" So bodiesLength = 2 with invalid_transactions = [0,0] does not produce a flag sequence at all. The first step gives replicate (0 - (-1) - 1) = replicate 0, and the second gives replicate (0 - 0 - 1) = replicate (-1), which throws when the flags are forced by Seq.zipWith4. The result is an imprecise exception from inside deserialisation rather than a clean decoder failure. Note the range check runs *before* the flags are forced, so an out-of-range index does fail cleanly; only in-range duplicates and out-of-order indices reach the raise.",
+      "naiveTrap": "Modelling invalid_transactions as a set of indices. A set silently collapses [0,0] to {0} and marks only transaction 0 invalid, so the block decodes and is accepted — while the Haskell node cannot decode it at all. That is an accept-versus-reject divergence on a block, in the direction that matters: the reimplementation accepts what the network rejects. The same applies to any implementation that sorts or de-duplicates the list before using it.",
       "evidence": [
         {
           "file": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs",
@@ -547,13 +547,18 @@
         },
         {
           "file": "Alonzo/BlockBody/Internal.hs",
-          "line": 299,
-          "endLine": 307
+          "line": 282,
+          "endLine": 289
+        },
+        {
+          "file": "containers/src/Data/Sequence/Internal.hs",
+          "line": 1699,
+          "endLine": 1702
         }
       ],
-      "consequence": "chain divergence (different UTxO after the block).",
-      "testVector": "2-tx Alonzo block with isValid segment 82 00 00 ([0,0]). Expected per-tx flags: [Phase2Invalid, Phase2Invalid]. Ground truth in GHCi: alignedValidFlags 2 [0,0] → fromList [Phase2Invalid,Phase2Invalid,Phase2Valid], then Seq.zipWith4 truncates. Also try [1,0] on 2 bodies → [Phase2Valid, Phase2Invalid].",
-      "goldenData": "NONE. This is the single best candidate for a new differential test. ---",
+      "consequence": "A block the Haskell node rejects is accepted, and its transactions are settled with the wrong phase-2 validity — collateral consumed or not consumed against the rest of the network. Chain divergence.",
+      "testVector": "bodiesLength = 2, invalid_transactions = [0,0] → the block must be rejected. Also [1,0] (descending, both in range) → rejected. Contrast [0,1] and [1], which are well formed and must decode. See conformance/vectors/cbor/CBOR-18.json.",
+      "goldenData": "NONE. No committed block exercises a malformed invalid_transactions list, which is why this needs a hand-built vector.",
       "status": "GROUND_TRUTH_PENDING",
       "vector": "vectors/cbor/CBOR-18.json"
     },
@@ -562,7 +567,7 @@
       "domain": "cbor",
       "title": "The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L693",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L697",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras",
@@ -586,7 +591,7 @@
       "domain": "cbor",
       "title": "Dijkstra abandons segwit entirely — flat hash, is_valid moved into each transaction",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L722",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L726",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Dijkstra (PV 12)",
@@ -618,7 +623,7 @@
       "domain": "cbor",
       "title": "Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L750",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L754",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras",
@@ -647,7 +652,7 @@
       "domain": "cbor",
       "title": "Mutating a memoized value re-encodes at eraProtVerLow, not the current version",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L787",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L791",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras, any code path that *builds or edits* a TxBody / TxWits / Data / Script",
@@ -675,7 +680,7 @@
       "domain": "cbor",
       "title": "MemoBytes equality and ordering compare BYTES first — not just content",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L816",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L820",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all memoized types",
@@ -698,7 +703,7 @@
       "domain": "cbor",
       "title": "Script integrity hash = raw concatenation of redeemer bytes ++ datum bytes ++ language views — with datums OMITTED when empty",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L842",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L846",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the empty-Redeemers default bytes are now stated (a0 from PV 9, 80 before)",
       "appliesTo": "Alonzo+ (PV 5+)",
@@ -727,7 +732,7 @@
       "domain": "cbor",
       "title": "PlutusV1 cost models are hashed with an INDEFINITE-length list — a preserved Alonzo bug",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L883",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L887",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+ (PV 5+), PlutusV1 only",
@@ -751,7 +756,7 @@
       "domain": "cbor",
       "title": "The PlutusV1 language-view key is DOUBLE-encoded (\"silly double bagging\"), and views are sorted length-first",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L911",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L915",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+ (PV 5+)",
@@ -775,7 +780,7 @@
       "domain": "cbor",
       "title": "Sized records the byte span CONSUMED WHILE DECODING; mkSized re-encodes",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L956",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L960",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Babbage+ TxOut (StrictSeq (Sized (TxOut era)), keys 1 and 16)",
@@ -803,7 +808,7 @@
       "domain": "cbor",
       "title": "Nested CBOR (tag 24) — the helper re-serialises at the current version, but both TxOut uses are insulated from it; the decoder demands full consumption",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L988",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L992",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — neither TxOut use of encodeNestedCbor re-serialises at the current version",
       "appliesTo": "Datum inline data (Babbage+ TxOut key 2 variant), script_ref (TxOut key 3), Byron",
@@ -831,7 +836,7 @@
       "domain": "cbor",
       "title": "Datum hash is over the INNER Plutus-data bytes, not the tag-24 wrapper",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1029",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1033",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+ (inline datums: Babbage+)",
@@ -855,7 +860,7 @@
       "domain": "cbor",
       "title": "decodeBytes / decodeString accept indefinite-length (chunked) strings ONLY from PV 12, and silently concatenate",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1057",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1061",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — Metadatum leaves accept chunked bytes and text at every PV",
       "appliesTo": "all bytestring/text fields decoded via decodeBytes / decodeString / decodeByteArray (Decoder.hs:358-361, :1379-1384, :1555-1560) — except Metadatum leaves, which accept chunked bytes and text at every PV (Metadata.hs:167-185).",
@@ -888,7 +893,7 @@
       "domain": "cbor",
       "title": "There is NO 64-byte bytestring chunking rule in the ledger — the 64-byte limits are metadata VALUE limits",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1099",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1103",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "transaction metadata, Allegra+ (dv > natVersion @2)",
@@ -911,7 +916,7 @@
       "domain": "cbor",
       "title": "Metadatum rejects bignum tags 2/3 and every other non-basic token type",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1133",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1137",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras (metadata)",
@@ -934,7 +939,7 @@
       "domain": "cbor",
       "title": "Metadatum re-encodes as DEFINITE length, preserves list/map ORDER and DUPLICATES",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1176",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1180",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras (metadata)",
@@ -958,7 +963,7 @@
       "domain": "cbor",
       "title": "MaryValue — ada-only encodes as a BARE integer; [coin, {}] is accepted pre-PV12 and normalises away",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1203",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1207",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — mary.cddl says multiasset<uint>, not multiasset<positive_coin>",
       "appliesTo": "Mary+ (PV 4+)",
@@ -982,7 +987,7 @@
       "domain": "cbor",
       "title": "MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1240",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1244",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Mary+ (PV 4+)",
@@ -1010,7 +1015,7 @@
       "domain": "cbor",
       "title": "The mint quantity decoder rejects bignums and bounds to Int64",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1279",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1283",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Mary+ (TxBody key 9)",
@@ -1033,7 +1038,7 @@
       "domain": "cbor",
       "title": "AssetName is bounded at 32 bytes with a specific error, and it is a bare bytestring",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1311",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1315",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Mary+",
@@ -1056,7 +1061,7 @@
       "domain": "cbor",
       "title": "Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1337",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1341",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras; the pivots are PV 7 (Babbage) and PV 9 (Conway)",
@@ -1084,7 +1089,7 @@
       "domain": "cbor",
       "title": "Ptr components that overflow are normalised to Ptr 0 0 0 before PV 9",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1388",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1392",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "pointer addresses and the Ptr CBOR group, PV < 9",
@@ -1117,7 +1122,7 @@
       "domain": "cbor",
       "title": "The 7-bit varint used inside pointer addresses has width checks on the FIRST byte",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1421",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1425",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — strict varint decoding starts at PV 9, not PV 7, and the first-byte test is an overflow check, not a minimality check",
       "appliesTo": "PV >= 9 (strict pointer decoding). PV 7..8 still use the lenient Word64 path: fromCborBothAddr selects fromCborRigorousBothAddr True there (Address.hs:462-468), isPtrLenient = True reaches decodeStakeReference (Address.hs:716-730), which picks decodePtrLenient — three unbounded decodeVariableLengthWord64s followed by mkPtrNormalized (Address.hs:780-789). decodePtr/decodeVariableLengthWord32 is reached only from PV 9.",
@@ -1140,7 +1145,7 @@
       "domain": "cbor",
       "title": "Every UnitInterval/NonNegativeInterval/PositiveInterval on the wire is ALWAYS tagged 30, at every version",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1467",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1471",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — every BoundedRatio on the wire is tagged 30 in every era, encoder and decoder",
       "appliesTo": "every UnitInterval / NonNegativeInterval / PositiveInterval field (the BoundedRatio family) — all eras. Separately: bare Rational/Ratio values, of which there are none in any tx or block field.",
@@ -1183,7 +1188,7 @@
       "domain": "cbor",
       "title": "allowTag fails on a *different* tag; assertTag fails on *no* tag",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1525",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1529",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "every \"optional tag\" site (set tag 258, rational tag 30)",
@@ -1206,7 +1211,7 @@
       "domain": "cbor",
       "title": "Maybe/StrictMaybe are encoded as a 0- or 1-element ARRAY, not null",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1550",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1554",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the null-optional site list now covers pool relays and metadata, Conway certificates and the governance types",
       "appliesTo": "all eras; the null convention is the rule in every pool certificate and in the whole Conway governance family, not a handful of exceptions.",
@@ -1235,7 +1240,7 @@
       "domain": "cbor",
       "title": "PV 12 relaxes fixed-arity records to accept indefinite arrays — but only where a decoder was explicitly changed",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1604",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1608",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — the six Summands types already accepted indefinite arrays at every version; the real PV-12 relaxation is the RecD/enforceSize family",
       "appliesTo": "PV 12 (Dijkstra)",
@@ -1258,7 +1263,7 @@
       "domain": "cbor",
       "title": "REFUTED — decodeAnnSet does NOT decode witness-set scripts; it has no wire-type users at all",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1655",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1659",
       "severity": "REFUTED",
       "verified": "REFUTED by review 2026-09-03",
       "appliesTo": "nothing on the wire. The real witness-set rules are CBOR-84.",
@@ -1296,7 +1301,7 @@
       "domain": "cbor",
       "title": "Url / DnsName byte bound rises from 64 to 128 at PV 9",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1700",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1704",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "pool metadata URLs, relay DNS names, anchors",
@@ -1319,7 +1324,7 @@
       "domain": "cbor",
       "title": "CostModels decoding becomes fully lenient at PV 9 — length checks only exist before that",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1720",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1724",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "PParams / PParamsUpdate cost models",
@@ -1342,7 +1347,7 @@
       "domain": "cbor",
       "title": "ExUnits fields are bounded by maxBound :: Int64 even though the type is Natural",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1746",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1750",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+",
@@ -1365,7 +1370,7 @@
       "domain": "cbor",
       "title": "decodeFull rejects leftover bytes; unsafeDeserialize does NOT",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1768",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1772",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all top-level decode entry points",
@@ -1388,7 +1393,7 @@
       "domain": "cbor",
       "title": "decodeVector chunks allocation to avoid a length-driven DoS",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1793",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1797",
       "severity": "COSMETIC",
       "verified": "CORRECTED by review 2026-09-03 — no ledger wire type is decoded with decodeVector",
       "appliesTo": "no ledger wire type — general implementation guidance only. grep -rn 'decodeVector\\|encodeVector' eras/*/impl/src libs/cardano-ledger-core/src libs/cardano-ledger-api/src returns nothing, and VMap goes through decodeVMap (list accumulation, Decoder.hs:877-881), not the container-skeleton path. The pattern is still worth copying for any length-prefixed allocation you do write.",
@@ -1411,7 +1416,7 @@
       "domain": "cbor",
       "title": "OutputVRF length is only checked from PV 12",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1830",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1834",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "block headers, PV 12+",
@@ -1434,7 +1439,7 @@
       "domain": "cbor",
       "title": "Mempool transactions on the wire are wrapped in tag 24 (CBOR-in-CBOR)",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1863",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1867",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "node-to-node / node-to-client TxSubmission",
@@ -1462,7 +1467,7 @@
       "domain": "cbor",
       "title": "Credential serialisation is deliberately UNVERSIONED (node-to-client compatibility)",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1885",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1889",
       "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — there is no PV-12 relaxation on the Credential decode side",
       "appliesTo": "all eras",
@@ -1485,7 +1490,7 @@
       "domain": "cbor",
       "title": "Sum/Rec encodings — sum constructors are [tag, fields…] with the tag counted in the array length",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1914",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1918",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "every sum type encoded with the Coders DSL (certificates, gov actions, scripts, …)",
@@ -1512,7 +1517,7 @@
       "domain": "cbor",
       "title": "Nonce is a sum whose *nothing* case is a 1-element array",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1932",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1936",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras",
@@ -1535,7 +1540,7 @@
       "domain": "cbor",
       "title": "IPv4/IPv6 are encoded LITTLE-ENDIAN inside a bytestring",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1950",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1954",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "pool relays, all eras",
@@ -1563,7 +1568,7 @@
       "domain": "cbor",
       "title": "UTCTime is a 3-element [year, dayOfYear, picoseconds] record",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L1978",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L1982",
       "severity": "COSMETIC",
       "verified": "CORRECTED by review 2026-09-03 — the framing regimes are inverted (PV >= 2 is definite-only) and the type reaches the wire only through SystemStart",
       "appliesTo": "SystemStart on the node-to-client queries. Not Byron or genesis structures: no ledger era type uses UTCTime on the wire at all — grep 'UTCTime' over eras/*/impl/src and libs/cardano-ledger-core/src finds only the instance definitions (EncCBOR.hs:354-355, DecCBOR.hs:515-516), and the only path to the wire is deriving instance EncCBOR SystemStart (EncCBOR.hs:441).",
@@ -1601,7 +1606,7 @@
       "domain": "cbor",
       "title": "SlotNo, BlockNo and WithOrigin go through the serialise package, not EncCBOR",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2014",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2018",
       "severity": "INTEROP",
       "verified": "CORRECTED by review 2026-09-03 — the vector now demands a GHCi-derived expected value for the serialise-package shape",
       "appliesTo": "all eras",
@@ -1629,7 +1634,7 @@
       "domain": "cbor",
       "title": "Natural encoding round-trips through Integer, and decodeNatural rejects negatives after the fact",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2049",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2053",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all eras",
@@ -1657,7 +1662,7 @@
       "domain": "cbor",
       "title": "Byron addresses are recognised by the leading byte 0x82 and decoded as full Byron CBOR",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2075",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2079",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "bootstrap (Byron) addresses in all eras",
@@ -1685,7 +1690,7 @@
       "domain": "cbor",
       "title": "Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2108",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2112",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+ (TxWits key 5)",
@@ -1719,7 +1724,7 @@
       "domain": "cbor",
       "title": "The redeemers MAP form does NOT reject duplicate keys, even at PV 12",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2161",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2165",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+ PV 9..13",
@@ -1742,7 +1747,7 @@
       "domain": "cbor",
       "title": "TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2195",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2199",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Shelley..Dijkstra",
@@ -1771,7 +1776,7 @@
       "domain": "cbor",
       "title": "Shelley/Alonzo script witnesses are a bare LIST of scripts, re-hashed on decode",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2229",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2233",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CORRECTED by review 2026-09-03 — the Shelley script-witness decoder is witField 1, not the generic mapTraverseableDecoderA helper",
       "appliesTo": "all eras",
@@ -1805,7 +1810,7 @@
       "domain": "cbor",
       "title": "Alonzo/Babbage accept EMPTY witness-set fields, including a known decoder bug on keys 6 and 7",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2268",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2272",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — the tagged empty-field test covers seven keys, not eight - key 5 is not a set",
       "appliesTo": "Alonzo (PV 5..6) and Babbage (PV 7..8)",
@@ -1833,7 +1838,7 @@
       "domain": "cbor",
       "title": "Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2309",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2313",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+ decoders (must accept all three)",
@@ -1867,7 +1872,7 @@
       "domain": "cbor",
       "title": "Allegra NEVER emits the bare-map aux-data shape, but accepts it (with scripts forced empty)",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2347",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2351",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Allegra, Mary",
@@ -1890,7 +1895,7 @@
       "domain": "cbor",
       "title": "Aux-data key 1 (native scripts) APPENDS instead of replacing",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2365",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2369",
       "severity": "COSMETIC",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+",
@@ -1913,7 +1918,7 @@
       "domain": "cbor",
       "title": "THREE different numberings exist for the four Plutus languages",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2391",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2395",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Alonzo+",
@@ -1950,7 +1955,7 @@
       "domain": "cbor",
       "title": "guardPlutus gates each language behind a minimum protocol version",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2432",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2436",
       "severity": "VALIDITY",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "witness-set keys 3/6/7 and aux-data keys 2..5",
@@ -1973,7 +1978,7 @@
       "domain": "cbor",
       "title": "Timelock scripts are a strict superset of Shelley MultiSig, sharing tags and the script-hash prefix",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2458",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2462",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Allegra+",
@@ -2006,7 +2011,7 @@
       "domain": "cbor",
       "title": "BootstrapWitness chain code must be exactly 32 bytes only from PV 12",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2488",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2492",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — the decoder accepts indefinite framing at every PV",
       "appliesTo": "bootstrap witnesses, PV 12+",
@@ -2039,7 +2044,7 @@
       "domain": "cbor",
       "title": "Folded into CBOR-32",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2520",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2524",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into CBOR-32; nothing in it was wrong",
       "appliesTo": "n/a — see CBOR-32.",
@@ -2056,7 +2061,7 @@
       "domain": "cbor",
       "title": "Moved to the fees/value catalogue — Val.size is a min-UTxO rule concern, not serialisation",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2535",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2539",
       "severity": "REFUTED",
       "verified": "REFUTED by review 2026-09-03",
       "appliesTo": "n/a here. This belongs in the fees/value catalogue as a Val.size min-UTxO concern.",
@@ -2073,7 +2078,7 @@
       "domain": "cbor",
       "title": "Dijkstra transactions have TWO wire shapes, and the is_valid flag sits in a different position in each",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2556",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2560",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Dijkstra (PV 12)",
@@ -2106,7 +2111,7 @@
       "domain": "cbor",
       "title": "Duplicate delegation certificates decode fine Shelley..Babbage and fail from Conway",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2602",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2606",
       "severity": "VALIDITY",
       "verified": "CORRECTED by review 2026-09-03 — duplicates are accepted through Babbage, not just Shelley and Allegra",
       "appliesTo": "TxBody key 4",
@@ -2147,7 +2152,7 @@
       "domain": "cbor",
       "title": "The Haskell round-trip harness enforces DECODE-THEN-ENCODE BYTE IDENTITY — mirror it as your primary conformance test",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2629",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2633",
       "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "every EncCBOR/DecCBOR pair, versions 0..13",
@@ -2176,7 +2181,7 @@
       "domain": "cbor",
       "title": "Folded into CBOR-02 and CBOR-04",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2656",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2660",
       "severity": "FOLDED",
       "verified": "FOLDED by review 2026-09-03 — merged into CBOR-02 and CBOR-04; nothing in it was wrong",
       "appliesTo": "n/a — see CBOR-02 (sets) and CBOR-04 (maps).",
@@ -2193,7 +2198,7 @@
       "domain": "cbor",
       "title": "The codec version is eraProtVerLow @era at every network entry point — the live protocol version is never threaded into a codec",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2671",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2675",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "all eras; blocks, headers, transactions, mempool submissions, MemoBytes",
@@ -2226,7 +2231,7 @@
       "domain": "cbor",
       "title": "Babbage+ TxOut has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2710",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2714",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Babbage, Conway, Dijkstra (TxBody keys 1 and 16)",
@@ -2260,7 +2265,7 @@
       "domain": "cbor",
       "title": "Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT is_valid, at eraProtVerLow",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2773",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2777",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Shelley..Dijkstra (getMinFeeTx / MaxTxSizeUTxO)",
@@ -2299,7 +2304,7 @@
       "domain": "cbor",
       "title": "The Alonzo..Conway top-level transaction is a 4-element array with is_valid BEFORE the auxiliary data — and the decoder also accepts 3",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2823",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2827",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Alonzo, Babbage, Conway (PV 5..11)",
@@ -2328,7 +2333,7 @@
       "domain": "cbor",
       "title": "StakePoolParams gains an optional BLS key at PV >= 12, and the decoder PEEKS to decide whether it is present",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2875",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2879",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Dijkstra (PV 12); every pool registration certificate",
@@ -2357,7 +2362,7 @@
       "domain": "cbor",
       "title": "Witness-set duplicate and emptiness rules differ PER KEY and per version — Plutus scripts reject duplicates from PV 9, everything else from PV 12",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2931",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2935",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Alonzo..Dijkstra TxWits keys 0..4, 6, 7 (this replaces the refuted CBOR-45)",
@@ -2390,7 +2395,7 @@
       "domain": "cbor",
       "title": "A witness set with no key 5 still contributes the era-default empty Redeemers bytes to the script-integrity preimage",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L2995",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L2999",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Alonzo+ (script integrity hash, TxBody key 11)",
@@ -2429,7 +2434,7 @@
       "domain": "cbor",
       "title": "A language enabled without a cost model contributes f6 (null) to its language view, not an empty list",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3032",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3036",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Alonzo+ (script integrity hash)",
@@ -2453,7 +2458,7 @@
       "domain": "cbor",
       "title": "Non-minimal 7-bit varints inside pointer addresses are ACCEPTED at every version, PV 9 included",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3062",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3066",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "pointer addresses, all versions",
@@ -2481,7 +2486,7 @@
       "domain": "cbor",
       "title": "The Allegra-shaped auxiliary-data ARRAY accepts indefinite framing only from PV 12, and the bare-map shape takes a separate PV-12 path",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3099",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3103",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Alonzo+ decoders (all three aux-data shapes, CBOR-66)",
@@ -2513,7 +2518,7 @@
       "domain": "cbor",
       "title": "Four sparse-map decoders swap machinery at PV 12 — same accepted inputs, different error strings",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3146",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3150",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "TxWits, Babbage+ TxOut, PParamsUpdate and Alonzo aux data, at PV 12",
@@ -2551,7 +2556,7 @@
       "domain": "cbor",
       "title": "Reference scripts are decoded at the CURRENT decoder version, inline datums at eraProtVerLow",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3179",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3183",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Babbage+ TxOut keys 2 and 3",
@@ -2579,7 +2584,7 @@
       "domain": "cbor",
       "title": "MaxPledgeLeverage uses the null optional convention, not the array convention",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3223",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3227",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "Dijkstra PParams / PParamsUpdate (CIP-50)",
@@ -2607,7 +2612,7 @@
       "domain": "cbor",
       "title": "Chunks inside an indefinite-length metadatum bytestring or text must themselves be DEFINITE",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3259",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3263",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "transaction metadata, all versions",
@@ -2639,7 +2644,7 @@
       "domain": "cbor",
       "title": "Plutus Data re-encoding splits leaves longer than 64 bytes into indefinite-length chunks — including bignums",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3304",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3308",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "any locally-constructed Data value (datums, redeemer data). Never the receive path, which preserves original bytes.",
@@ -2665,7 +2670,7 @@
       "domain": "cbor",
       "title": "IndividualPoolStake becomes a 4-element array at PV >= 12 — ledger-state format, listed here only for cross-catalogue tracking",
       "unverified": false,
-      "catalogue": "catalogue/01-cbor-serialisation.md#L3345",
+      "catalogue": "catalogue/01-cbor-serialisation.md#L3349",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-03, added from review gap analysis",
       "appliesTo": "PoolDistr in the ledger state and in node-to-client query results. Not a transaction or block field.",
@@ -3805,6 +3810,261 @@
       "testVector": "Value A: MaryValue (Coin 5) (MultiAsset Map.empty) -> encodes as bare 5 (1-3 bytes depending on CBOR int width). Value B: MaryValue (Coin 5) (MultiAsset (Map.singleton pid Map.empty)) (non-canonical, outer map has one entry mapping to an empty inner map) -> encodes as a 2-element array [5, {pid: {}}], a different (larger) byte sequence, even though both arguably \"mean\" 5 ada and nothing else. Reference code never produces value B through normal arithmetic (canonical combinators prune the empty inner map away, dropping the outer key too, per FEE-13), so this is a trap primarily for hand-constructed test/golden data or a reimplementation's own value-normalization logic. Ground truth: Cardano.Ledger.Mary.Value.encCBOR directly.",
       "goldenData": "NONE targeting this specific non-canonical-encoding edge case. The MA golden and round-trip suite is cardano-ledger/eras/shelley-ma/test-suite (with MaryValue CBOR round-trip properties at cardano-ledger/eras/mary/impl/test/Test/Cardano/Ledger/Mary/ValueSpec.hs:71-100); the previously cited eras/mary/impl/test-suite does not exist.",
       "severityNote": "VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the divergent branch is reachable only with a hand-built {pid: {}} — every decode path is canonical (Mary/Value.hs:341-342 prunes empty inner maps at PV<9, :339-340 rejects them at PV>=9) and every combinator is canonical (FEE-13))",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-46",
+      "domain": "fees",
+      "title": "The Allegra/Mary min-UTxO RULE is miswired in the current source — pointwise (<) can never fire for an output holding a positive token, so Mary's min-ada is unenforced for multi-asset outputs",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L986",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Allegra (PV 3) and Mary (PV 4). Mary has no UTXO rule of its own — type instance EraRule \"UTXO\" MaryEra = Allegra.UTXO MaryEra (cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Era.hs:71), so the Allegra predicate *is* the Mary predicate. FEE-01 gives the minimum this rule is supposed to enforce; this finding is about the rule that consumes it.",
+      "behaviour": "validateOutputTooSmallUTxO flags an output when Val.pointwise (<) v (Val.inject (getMinCoinTxOut pp txOut)). For MaryValue, Val.pointwise is an all over every component — the ada coin *and* every token quantity — and the right-hand side is inject minCoin, whose MultiAsset is empty. So the token clause reads *\"every token quantity is < 0\"*, which is false for any output carrying a positive token. In this checkout a Mary output holding one lovelace plus one token is never reported OutputTooSmallUTxO, no matter how far below scaledMinDeposit it sits. Only pure-ada outputs are still checked (a single component, coin < minCoin). This is a refactoring regression, not the historical rule. Commit 3c1740839c (2022-02-11, \"Switch Utxo rule for ShelleyMA to new reusable Validation style\") replaced not $ Val.pointwise (>=) v (Val.inject $ scaledMinDeposit v minUTxOValue) with Val.pointwise (<) .... The two are not equivalent: not (all (>=)) fires when *any* component is short, whereas all (<) requires *every* component to be short. Commit 312d551a34 (2022-04-04, \"Fix 'UTxO entry too small' check\") restored the strict form — in Alonzo only, one file changed — with the message \"since pointwise is basically acting as all here, these checks are not equivalent. The former will return True on e.g. [0, 0] [0, 1], but the latter will not\". ShelleyMA was never fixed. Mainnet's Mary era ran 2021-03 to 2021-09, a year before the regression, so the code that actually validated mainnet Mary blocks was not (Val.pointwise (>=) ...).",
+      "naiveTrap": "Copying the current Haskell source. A port must implement the historical form — not (Val.pointwise (>=) v (inject minCoin)), i.e. reject when coin < minCoin or any token quantity is negative — because that is what mainnet Mary enforced and what every historical Mary block was validated against. This is replay-safe only in the sense that the *current* form is strictly more permissive (coin < m && all tokens < 0 is a subset of coin < m || any token < 0), so no mainnet block distinguishes them; a port choosing the strict form replays mainnet correctly. The reverse trap is real too: if you are differentially testing against a *current* cardano-node build rather than against history, you must reproduce the lenient form to agree with it. Pick one, and write down which. Shelley's own rule is coin-only by design and unaffected (cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:539-545, with an in-source comment saying the ShelleyMA rule additionally checks non-negativity).",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs",
+          "line": 275,
+          "endLine": 284
+        },
+        {
+          "file": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs",
+          "line": 416
+        },
+        {
+          "file": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs",
+          "line": 327,
+          "endLine": 338
+        }
+      ],
+      "consequence": "Choosing the lenient current form means accepting Mary-era transactions with grossly underfunded multi-asset outputs — which mainnet rejected — so a from-scratch replay of the Mary chain would accept a block history the real chain never had, and a state snapshot built from it could differ from any node's. Choosing the strict form and then differentially fuzzing against a current node produces false-positive disagreements on synthetic transactions no mainnet block contains.",
+      "testVector": "Mary, minUTxOValue = 1_000_000. Output = MaryValue (Coin 1) (MultiAsset {pid1: {\"\": 1}}). scaledMinDeposit requires 1,407,406 (FEE-01), so the output is short by more than six orders of magnitude. Historical/mainnet answer: REJECTED with OutputTooSmallUTxO. Current-source answer: ACCEPTED. Second vector, pinning the non-negativity half that only the >= form carries: MaryValue (Coin 2_000_000) (MultiAsset {pid1: {\"\": -1}}), whose scaledMinDeposit is 1,407,406. The ada clause is satisfied (2_000_000 >= 1_407_406) but the token quantity is negative, so pointwise (>=) is False and the historical form REJECTS; the current form evaluates 2_000_000 < 1_407_406 as False and ACCEPTS. (This value is not reachable through decoding — an output's Value decoder is unsigned, FEE-12 — so the >= form is defence in depth, exactly as its in-source comment says.) Third vector (control, to show the pure-ada path is unaffected): a Mary output of MaryValue (Coin 999_999) mempty at minUTxOValue = 1_000_000 must be REJECTED under both forms.",
+      "goldenData": "NONE. grep OutputTooSmallUTxO across eras/shelley-ma, eras/allegra and eras/mary returns only the rule's own definition — no test anywhere exercises it. The same regression is catalogued from the rules side as UTX-13 in 06-utxo-witness-rules.md; read the two together (this entry is scoped to the fee/min-ada consequence, UTX-13 to the predicate and its era wiring).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-47",
+      "domain": "fees",
+      "title": "Babbage+ TxOut has two legal wire shapes and each is priced by its own decoded byte span",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1011",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Babbage, Conway, Dijkstra (TxBody output fields 1 and 16)",
+      "behaviour": "The encoder chooses between two shapes based only on the output's constructor: TxOutCompact addr val (no datum, no reference script) emits the two-element array encodeListLen 2 <> encCBOR addr <> encCBOR cv; TxOutCompactDH addr val dh (datum hash, no script) emits a three-element array; and only TxOutCompactDatum (inline datum) or TxOutCompactRefScript emit the sparse map form via encodeTxOut (keys 0, 1, optional 2, optional 3). Both array and map forms decode. The min-UTxO price is (160 + sizedSize) * coinsPerUTxOByte (FEE-03), and sizedSize for a decoded output is the decodeSized byte span — the sender's bytes — so the same logical output costs a different minimum depending on the shape it was sent in, and there is no canonicalisation step anywhere that would remove the difference. The same is true of any other encoding freedom the sender exercises: indefinite-length containers, non-minimal integer widths, or map-key order.",
+      "naiveTrap": "Building the min-UTxO check as \"deserialise the output into my TxOut class, then serialise it back and measure\". That is the natural Java shape, and it silently substitutes *your* encoder's choice for the sender's. It disagrees with the chain in both directions: an output the sender wrote in the map form gets priced 2 bytes cheaper (8,620 lovelace at coinsPerUTxOByte = 4310) if you re-encode it as an array, and vice versa. Keep the received byte span alongside the decoded object — the ledger's Sized wrapper exists for exactly this reason — and never recompute it.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs",
+          "line": 505,
+          "endLine": 510
+        },
+        {
+          "file": "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Sized.hs",
+          "line": 64,
+          "endLine": 72
+        }
+      ],
+      "consequence": "Every ordinary payment output is mispriced by a re-encoding port, in whichever direction its encoder differs from the sender's — accepting outputs the chain rejects as OutputTooSmallUTxO, or rejecting ones it accepts. This is not an adversarial edge case: wallets differ in which shape they emit.",
+      "testVector": "Take one logical output — payment + staking credential, Coin 969_750, no datum, no reference script — and encode it both ways. Array form [addr, coin] = 65 bytes -> min-ada (160+65)*4310 = 969,750, so the output is exactly at its minimum and must be ACCEPTED. Map form {0: addr, 1: coin} = 67 bytes -> min-ada (160+67)*4310 = 978,370, so the identical value must be REJECTED. A port that re-encodes gives the same answer to both. Enterprise-address pair for the same test: 37 bytes -> 849,070 (array) versus 39 bytes -> 857,690 (map).",
+      "goldenData": "NONE for the pricing consequence. The two shapes themselves are catalogued as CBOR-80 in 01-cbor-serialisation.md; the vector file conformance/vectors/fees/FEE-03.json carries the four min-ada figures.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-48",
+      "domain": "fees",
+      "title": "Babbage collateral inputs MAY carry native tokens, provided the collateral-return output takes every one of them back",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1030",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Babbage, Conway, Dijkstra. In Alonzo the rule is unconditional: collateral must be ada-only.",
+      "behaviour": "validateCollateralContainsNonADA passes when either disjunct holds: utxoCollateralAndReturnHaveOnlyAda (the cheap short-circuit — every collateral input and the return output are ada-only) or allNonAdaIsConsumedByReturn = Val.isAdaOnly totalCollateralBalance, where totalCollateralBalance = sumAllValue utxoCollateral <-> (retTxOut ^. valueTxOutL) — the full multi-asset balance, not just the coin. The in-source comment states the intent: *\"Collateral inputs can contain multi-assets, as long all of them are returned to the collateralReturnTxBodyL. This design decision was also intentional, in order to simplify utxo selection for collateral.\"* The failure value reported in CollateralContainsNonADA is itself conditional: the return output's value when only the return carries non-ada, otherwise the collateral input balance. Note the dependency on FEE-13: Val.isAdaOnly is Map.null on the outer map, so this predicate is only correct if the subtraction prunes assets that net to zero. An unpruned unionWith (+) fails every fully-returned multi-asset collateral here.",
+      "naiveTrap": "Porting Alonzo's simpler rule (\"collateral inputs must be ada-only\") forward into Babbage and rejecting valid transactions — this is the likelier error, because Alonzo's version is the one most descriptions quote. The opposite error is checking only the ADA balance (FEE-23) and never verifying that the return output consumes every token, which accepts a transaction that would strand tokens in the fee pot on phase-2 failure.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs",
+          "line": 259,
+          "endLine": 307
+        }
+      ],
+      "consequence": "An Alonzo-style port rejects perfectly ordinary Babbage transactions whose collateral UTxO happens to hold a token — a very common wallet situation, since collateral selection is often just \"any small UTxO\". A balance-only port accepts transactions the chain rejects with CollateralContainsNonADA.",
+      "testVector": "Collateral input holds MaryValue (Coin 10_000_000) {pidA: {nameX: 7}}. (a) collateralReturn = MaryValue (Coin 8_500_000) {pidA: {nameX: 7}} — every token returned -> totalCollateralBalance = MaryValue (Coin 1_500_000) {} -> isAdaOnly is True -> ACCEPTED. (b) The same tx with collateralReturn = MaryValue (Coin 8_500_000) {pidA: {nameX: 6}} (one token retained) -> balance carries {pidA: {nameX: 1}} -> REJECTED with CollateralContainsNonADA. (c) No collateralReturn at all -> balance is the whole input value, tokens included -> REJECTED. In every case the ADA sufficiency check of FEE-23 is satisfied, so only this predicate distinguishes them.",
+      "goldenData": "NONE located; construct directly against the Babbage UTXO STS.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-49",
+      "domain": "fees",
+      "title": "Conway's deposit total in the balance equation includes DRep deposits and proposal deposits, and produced includes the treasury donation",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1052",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Conway, Dijkstra (Shelley through Babbage have only the stake-key and pool deposits of FEE-14/FEE-15)",
+      "behaviour": "Three Conway additions feed consumed == produced, and each takes the current protocol parameter multiplied by a *count* — the per-certificate amount is checked separately, by the rules of FEE-17 and FEE-20, and is not what enters the balance: - DRep deposits. conwayTotalDepositsTxCerts pp isRegPoolRegistered certs = shelleyTotalDepositsTxCerts pp isRegPoolRegistered certs <+> conwayDRepDepositsTxCerts pp certs, with conwayDRepDepositsTxCerts pp certs = nDReps <×> depositPerDRep where nDReps counts RegDRepTxCert occurrences and depositPerDRep = pp ^. ppDRepDepositL. - Proposal deposits. conwayTotalDepositsTxBody pp isPoolRegisted txBody = getTotalDepositsTxCerts pp isPoolRegisted (txBody ^. certsTxBodyL) <+> conwayProposalsDeposits pp txBody, with conwayProposalsDeposits pp txBody = numProposals <×> depositPerProposal, numProposals = length (txBody ^. proposalProceduresTxBodyL), depositPerProposal = pp ^. ppGovActionDepositL. - Treasury donation. conwayProducedValue pp isStakePool txBody = getProducedMaryValue pp isStakePool txBody <+> inject (txBody ^. treasuryDonationTxBodyL) — the donation is money *leaving* the transaction, so it belongs on the produced side.",
+      "naiveTrap": "Carrying a Babbage-shaped balance equation into Conway. Nothing about the failure points at the missing term: the transaction simply fails ValueNotConservedUTxO with a discrepancy equal to the DRep deposit, the proposal deposit, or the donation. Two sub-traps: counting proposal deposits from the per-proposal pProcDeposit fields (which are validated separately) instead of numProposals * ppGovActionDeposit, and putting the treasury donation on the consumed side.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs",
+          "line": 869,
+          "endLine": 881
+        },
+        {
+          "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs",
+          "line": 378,
+          "endLine": 390
+        },
+        {
+          "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs",
+          "line": 115,
+          "endLine": 117
+        }
+      ],
+      "consequence": "ValueNotConservedUTxO on every Conway transaction that registers a DRep, submits a governance proposal, or makes a treasury donation — three of the most common Conway-specific transaction shapes.",
+      "testVector": "ppDRepDeposit = 500_000_000, ppGovActionDeposit = 100_000_000_000. (a) A transaction with two RegDRepTxCerts must balance with 2 * 500_000_000 = 1_000_000_000 on the produced side. (b) A transaction with three ProposalProcedures must balance with 3 * 100_000_000_000 = 300_000_000_000, taken from the current parameter and the count — *not* from summing the procedures' own pProcDeposit fields (which are separately required to equal the parameter). (c) A transaction with treasuryDonation = 7_000_000 must balance with that amount on the produced side; putting it on the consumed side is off by 2 * 7_000_000.",
+      "goldenData": "NONE located in the fees domain. Conway governance deposit lifecycle is covered in 04-conway-governance.md; cross-reference rather than duplicate when writing the vector.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-50",
+      "domain": "fees",
+      "title": "The minimum-fee formula is a three-term composition that grows by one term per era — and the size term multiplies a Word32",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1075",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "All eras from Shelley onward. FEE-40 covers the size term's byte count and FEE-41 the script-fee term's rounding; neither states the composition, and nothing else in this catalogue did either.",
+      "behaviour": "Each era's getMinFeeTx is the previous era's plus one addend, and the result is compared against the transaction's declared fee by feesOK Part 1 (minFee <= theFee, else FeeTooSmallUTxO, cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:203-208): - Shelley..Mary: shelleyMinFeeTx pp tx = (tx ^. sizeTxF <×> (fromCompact . unCoinPerByte) (pp ^. ppTxFeePerByteL)) <+> pp ^. ppTxFeeFixedL. - Alonzo, Babbage: alonzoMinFeeTx = the same two terms <+> txscriptfee (pp ^. ppPricesL) (totExUnits tx) (FEE-41). - Conway, Dijkstra: getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee (FEE-35), where refScriptsSize is supplied by getConwayMinFeeTxUtxo pparams tx utxo = getMinFeeTx pparams tx $ txNonDistinctRefScriptsSize utxo tx (FEE-38) — so the reference-script term is a function of the UTxO, not of the transaction alone. Type detail that matters for a port: sizeTxF :: SimpleGetter (Tx l era) Word32 (cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:199) and txFeePerByte is a CoinPerByte, i.e. a CompactForm Coin (Word64). The <×> is Val's scale, computed in Integer; there is no intermediate truncation and no rounding anywhere in the first two terms.",
+      "naiveTrap": "Three separate ones. (a) Assuming a single era-independent fee formula and omitting the script or reference-script term — the transaction then looks overpaid to your validator and underpaid to the node. (b) Computing the reference-script term from the transaction alone; it needs the UTxO to resolve reference and spending inputs. (c) Performing the size multiplication in 32- or 64-bit fixed width: sizeTxF is a Word32 and the per-byte price a Word64, so a 64-bit product is representable in practice but a port that narrows either operand, or that stores the fee in an int, can overflow on adversarial parameter values. Do the whole computation in exact integers.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Tx.hs",
+          "line": 265,
+          "endLine": 267
+        },
+        {
+          "file": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs",
+          "line": 453,
+          "endLine": 458
+        },
+        {
+          "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs",
+          "line": 109,
+          "endLine": 118
+        },
+        {
+          "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs",
+          "line": 157,
+          "endLine": 158
+        }
+      ],
+      "consequence": "FeeTooSmallUTxO on valid transactions, or acceptance of underpaid ones — the single most frequently exercised check in the ledger, applied to every transaction in every block.",
+      "testVector": "txFeePerByte = 44, txFeeFixed = 155_381 (mainnet). A 500-byte Shelley transaction: 500 * 44 + 155_381 = 177_381. The same transaction in Alonzo with one redeemer costing ExUnits {mem = 3, steps = 1} at prMem = 577 % 10000, prSteps = 721 % 10^7: add ceiling(1731721/10^7) = 1 -> 177_382 (FEE-41). The same in Conway with 25,600 bytes of reference scripts at minFeeRefScriptCostPerByte = 15: add 25_600 * 15 = 384_000 -> 561_382 (FEE-35). Each step must be checkable independently, and a transaction declaring fee = minFee exactly must be ACCEPTED (<=, not <).",
+      "goldenData": "NONE stating the composition. The individual terms have partial coverage: cardano-ledger/eras/conway/impl/test/Main.hs:57-63 for the reference-script term (FEE-35), and nothing numeric for txscriptfee or the size term.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-51",
+      "domain": "fees",
+      "title": "A redeemer-less transaction still has its collateral inputs resolved and its collateral-return output size-checked",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1099",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Babbage, Conway, Dijkstra (Alonzo has no collateral-return output; its collateral inputs are likewise part of allInputs)",
+      "behaviour": "FEE-24 establishes that validateTotalCollateral — the script-locked-address check, the non-ADA check (FEE-48), the sufficiency check (FEE-22/FEE-23), the totalCollateral-equality check and the non-empty-collateral-inputs check — is gated on the transaction having at least one redeemer. That gate is narrow, and two other checks see the same fields unconditionally: - Collateral inputs must resolve. allInputs is the union of spending, collateral and reference inputs, and Shelley.validateBadInputsUTxO utxo allInputs runs for every transaction (Babbage/Rules/Utxo.hs:389-390). A collateral input naming a non-existent TxIn fails with BadInputsUTxO whether or not there are redeemers. - The collateral-return output is an output. allSizedOutputsTxBodyF includes it, so it is subject to validateOutputTooSmallUTxO (:398-399), Alonzo.validateOutputTooBigUTxO / maxValSize (:402-404) and validateOutputBootAddrAttrsTooBig (:406-407) — again unconditionally.",
+      "naiveTrap": "Over-correcting after reading FEE-24. \"Collateral validation is skipped without redeemers\" is true only of the five bundled checks; a port that skips the whole collateral apparatus accepts transactions the node rejects. The clean way to model this is to keep collateral inputs in the resolution set and the collateral-return output in the output set at all times, and gate only validateTotalCollateral.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs",
+          "line": 385,
+          "endLine": 407
+        }
+      ],
+      "consequence": "A transaction with no redeemers and an unresolvable collateral input, or with an underfunded collateral-return output, is accepted by the port and rejected by the node — divergence on a transaction shape that is trivially constructible.",
+      "testVector": "Build a transaction with only vkey inputs and no redeemers, then vary the collateral fields. (a) collateralInputs = {}, totalCollateral = 999_999_999 -> ACCEPTED (FEE-24's vector; nothing to resolve, and the five gated checks never run). (b) collateralInputs = {txInNotInUtxo} -> REJECTED with BadInputsUTxO. (c) collateralInputs = {} but collateralReturn = an output holding one lovelace below its min-UTxO -> REJECTED with OutputTooSmallUTxO. (d) collateralReturn carrying a Value whose CBOR exceeds maxValSize -> REJECTED with OutputTooBigUTxO. Cases (b)-(d) are what distinguish a correct port from one that read FEE-24 too broadly.",
+      "goldenData": "NONE located.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-52",
+      "domain": "fees",
+      "title": "POOLREAP aggregates refunds per reward account before the registered/unregistered split, and reduces the deposit pot by the STORED deposits",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1121",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "All eras with POOLREAP (Shelley onward). FEE-16 covers the treasury redirection; this covers two details of the same rule that FEE-16 leaves implicit.",
+      "behaviour": "Two things happen in a specific order, and both matter. - Aggregation precedes partition. accountRefunds = Map.fromListWith (<>) [(unAccountId $ spsAccountId sps, spsDeposit sps) | sps <- Map.elems retiringPools] merges every retiring pool that names the *same* reward account into one entry, and only then is Map.partitionWithKey (\\stakeCred _ -> isAccountRegistered stakeCred accounts) applied. Registration is therefore tested once per account, not once per pool: if three pools sharing a reward account retire in the same epoch and that account is unregistered, all three deposits go to the treasury together; if it is registered, all three are refunded together. There is no partial outcome. - The deposit pot is reduced by stored deposits. utxosDeposited us <-> fromCompact (unclaimed <> refunded) (PoolReap.hs:216) subtracts the sum of the spsDeposit values recorded at each pool's first registration (FEE-15), not the current ppPoolDeposit times a count.",
+      "naiveTrap": "Following the Shelley example model instead of the rule. Test/Cardano/Ledger/Shelley/Examples/Combinators.hs:396 reduces the pot by pp ^. ppPoolDepositL — the *current* parameter — which is harmless in that model because the parameter never changes there, and wrong in general. The example is also written one pool at a time, so it does not exhibit the per-account aggregation at all. A second trap is testing isAccountRegistered per pool before merging, which produces the same answer only because the predicate is per-account anyway — but the natural per-pool loop then also emits per-pool treasury movements, and any port that reports or events them will differ.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/PoolReap.hs",
+          "line": 179,
+          "endLine": 217
+        },
+        {
+          "file": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Examples/Combinators.hs",
+          "line": 396
+        }
+      ],
+      "consequence": "Wrong utxosDeposited after any epoch in which poolDeposit changed between a pool's registration and its retirement — and utxosDeposited participates in the ledger's total-ada invariant, so the error propagates to every subsequent epoch's accounting check rather than staying local.",
+      "testVector": "Three pools p1, p2, p3, all naming reward account c1, registered when poolDeposit = 500_000_000 and retiring in the same epoch. Bump poolDeposit to 600_000_000 before the retirement epoch. (a) c1 registered: c1's balance increases by 1_500_000_000 in a single credit, and utxosDeposited decreases by 1_500_000_000 (stored), not 1_800_000_000 (current). (b) c1 deregistered before the epoch boundary: casTreasury increases by the whole 1_500_000_000, all-or-nothing — there is no per-pool split.",
+      "goldenData": "NONE for the aggregation or the stored-deposit reduction. Combinators.hs:356-394 (reapPool) models the single-pool case and, as noted, reduces the pot by the current parameter.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-53",
+      "domain": "fees",
+      "title": "At PV < 9 the MultiAsset size cap is measured AFTER zero-pruning, so the same bytes can pass at PV 8 and fail at PV 9 for a different reason",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1147",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Mary onward, at the PV 8 / PV 9 boundary. Combines FEE-09 (the cap) with FEE-10 (the zero gating); neither states the ordering.",
+      "behaviour": "decodeMultiAsset runs the version-gated shape decoder first and the size check last: the isMultiAssetSmallEnough ma test at Mary/Value.hs:337 measures whatever the branch produced. At PV < 9 that branch is decodeWithPrunning = pruneZeroMultiAsset . MultiAsset <$> ... (:341-342), so zero-quantity entries are dropped before they are counted and never contribute to 44n + 28p. At PV >= 9 the zero entries fail the decode outright (decodeNonZeroAmount, :343-345) before the size check is ever reached. The consequence is that the same byte string can be rejected at both versions for entirely different reasons, or accepted at one and rejected at the other, and the reason matters to anything that surfaces decoder errors.",
+      "naiveTrap": "Implementing the size cap as a pre-check on the raw decoded map at every protocol version — the natural \"validate as you parse\" ordering. At PV < 9 that counts entries the reference has already discarded, so a historical pre-Conway transaction whose zero entries push the raw count over the cap is rejected by the port and accepted by the node. The mirror-image trap is pruning at PV >= 9, which accepts what the node rejects (FEE-10).",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs",
+          "line": 327,
+          "endLine": 348
+        }
+      ],
+      "consequence": "Divergence on historical pre-Conway blocks (a transaction wrongly rejected as \"MultiAsset is too big to compact\") and, in the other direction, a wrong error surface at Conway+ where the zero rejection must come first.",
+      "testVector": "One policy, 1,600 asset entries, all with quantity 0. At PV 8: the prune runs first, the map becomes empty, 44*0 + 28*0 = 0 <= 65535, and the decode SUCCEEDS yielding an empty MultiAsset. A pre-check port computes 44*1600 + 28 = 70_428 > 65535 and wrongly fails. At PV 9: the decode FAILS with \"MultiAsset cannot contain zeros\" — not with the size message. Second vector, mixing the two: one policy, 1,488 non-zero entries plus 100 zero entries. PV 8: prunes to 1,488, 44*1488+28 = 65_500 <= 65535, ACCEPTED. PV 9: rejected on the zeros.",
+      "goldenData": "cardano-ledger/eras/mary/impl/test/Test/Cardano/Ledger/Mary/ValueSpec.hs:102-116 covers pre-Conway acceptance of zero-bearing maps (looping natVersion @4 .. @8) and :117-124 covers the size cap, but nothing combines them — the interaction above is untested.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "FEE-54",
+      "domain": "fees",
+      "title": "Every Alonzo ada-only output must hold at least 999,978 lovelace on mainnet — a directly checkable number the min-ada formula never states",
+      "unverified": false,
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L1168",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-03, added from review gap analysis",
+      "appliesTo": "Alonzo (PV 5-6). Babbage onward replaces the word formula with the byte formula of FEE-03, and Mary's ada-only path short-circuits to the flat minUTxOValue (FEE-01).",
+      "behaviour": "The consequence of FEE-02 plus FEE-05, made concrete. For an ada-only output with no datum hash, utxoEntrySize = utxoEntrySizeWithoutVal (27) + size v (2) + dataHashSize SNothing (0) = 29, so getMinCoinTxOut returns 29 * coinsPerUTxOWord. With mainnet's Alonzo lovelacePerUTxOWord = 34482 that is exactly 999,978 lovelace — the reason the parameter was chosen as quot(1_000_000, 29) in the first place, so that an ada-only output would keep costing about one ada across the Mary-to-Alonzo transition. Adding a datum hash raises it to 39 * 34482 = 1,344,798.",
+      "naiveTrap": "Computing size of an empty MultiAsset as 0 rather than the hardcoded 2 (FEE-05 explains why the constant looks wrong and is nonetheless load-bearing). That gives a floor of 27 * 34482 = 931_014 and silently accepts every ada-only output in [931_014, 999_977] — a 68,964-lovelace-wide band that ordinary change outputs land in constantly. The error is invisible in any test whose fixtures carry assets, which is all ten of the ledger's own calcMinUTxO goldens.",
+      "evidence": [
+        {
+          "file": "cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs",
+          "line": 233,
+          "endLine": 251
+        },
+        {
+          "file": "cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs",
+          "line": 174,
+          "endLine": 179
+        }
+      ],
+      "consequence": "Alonzo-era replay accepts outputs the chain rejected with OutputTooSmallUTxO, on ordinary ada-only payments.",
+      "testVector": "Alonzo, coinsPerUTxOWord = 34482. (a) Ada-only output, no datum hash, Coin 999_978 -> ACCEPTED (exactly at the floor). (b) The same at Coin 999_977 -> REJECTED. (c) The same at Coin 931_014 -> REJECTED (this is the value a size = 0 port would accept). (d) Ada-only output *with* a datum hash: floor is (27+2+10) * 34482 = 1_344_798.",
+      "goldenData": "cardano-ledger/eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:174-179 asserts the 29, and :71-76 derives coinsPerUTxOWordLocal = quot(minUTxO, 29) from it, but no test asserts the resulting 999,978 lovelace as a min-ada answer.",
       "status": "SPEC_ONLY"
     },
     {
@@ -5598,7 +5858,8 @@
       "consequence": "block validity divergence (accepting an invalid tx).",
       "testVector": "at PV9, a tx with a DRep VoteYes on a ParameterChange must fail with DisallowedVotesDuringBootstrap [(DRepVoter cred, gaid)]. The same tx at PV10 must succeed.",
       "goldenData": "submitBootstrapAwareFailingProposal usages, e.g. .../Imp/EnactSpec.hs:409-421 ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-17.json"
     },
     {
       "id": "GOV-18",
@@ -5689,7 +5950,8 @@
       "consequence": "wrong refunds / accepting invalid txs.",
       "testVector": "govActionDeposit = 1000. Submit with 999 → ProposalDepositIncorrect (Mismatch 999 1000). Submit with 1000, then enact a ParameterChange raising the deposit to 2000, then let the first proposal expire → refund is 1000.",
       "goldenData": ".../Imp/GovSpec.hs:120 \"ProposalDepositIncorrect\"; .../Imp/EpochSpec.hs:85 \"Expired proposal deposit refunded\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-20.json"
     },
     {
       "id": "GOV-21",
@@ -5880,7 +6142,8 @@
       "consequence": "accepting or rejecting the wrong transactions.",
       "testVector": "submit ParameterChange P1 (parent SNothing). In the *same* tx or a later one submit P2 with parent SJust P1 → accepted. Submit P3 with parent SJust (P1 with ix+999) → InvalidPrevGovActionId. Submit P4 with parent = a NewConstitution id → InvalidPrevGovActionId.",
       "goldenData": ".../Imp/GovSpec.hs:245-261 \"Proposals submitted without proper parent fail\"; .../Imp/GovSpec.hs:958 \"valid GovPurposeId but invalid purpose\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-27.json"
     },
     {
       "id": "GOV-28",
@@ -5955,7 +6218,8 @@
       "consequence": "block validity divergence.",
       "testVector": "a single tx registering account R and proposing with return address R → accepted at PV10+. The same proposal without the registration cert → ProposalReturnAccountDoesNotExist.",
       "goldenData": ".../Imp/GovSpec.hs:91 \"ProposalReturnAccountDoesNotExist\"; .../Imp/GovSpec.hs:1063 \"Fails predicate when treasury withdrawal has nonexistent return address\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-30.json"
     },
     {
       "id": "GOV-31",
@@ -6031,7 +6295,8 @@
       "consequence": "block validity divergence.",
       "testVector": "TreasuryWithdrawals {A ↦ 0, B ↦ 1} → accepted. {A ↦ 0} → ZeroTreasuryWithdrawals. {} → ZeroTreasuryWithdrawals.",
       "goldenData": ".../Imp/GovSpec.hs:1108 \"Fails for empty withdrawals\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-33.json"
     },
     {
       "id": "GOV-34",
@@ -6165,7 +6430,8 @@
       "testVector": "propose UpdateCommittee adding cc (do not ratify). AuthCommitteeHotKey cc h → accepted at every PV. Then h votes on an unrelated TreasuryWithdrawals: PV10 → accepted (and counted only after the election enacts); PV11 → UnelectedCommitteeVoters [h].",
       "goldenData": ".../Imp/GovCertSpec.hs:174-263 \"Potential future committee members\" — four tests: :196 (whenPostBootstrap), :210 and :229 (both whenMajorVersion @10), :246 (whenMajorVersionAtLeast @11) ---",
       "severityNote": "VALIDITY (PV boundary is CONSENSUS-CRITICAL)",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-38.json"
     },
     {
       "id": "GOV-39",
@@ -6188,7 +6454,8 @@
       "consequence": "block validity divergence and a broken deposits pot.",
       "testVector": "register a DRep with drepDeposit = 500; enact a ParameterChange raising it to 1000; unregister with refund = 1000 → ConwayDRepIncorrectRefund (Mismatch 1000 500); with refund = 500 → accepted.",
       "goldenData": ".../Imp/GovCertSpec.hs:80 \"invalid deposit provided with DRep registration cert\"; :98 \"invalid refund provided with DRep deregistration cert\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-39.json"
     },
     {
       "id": "GOV-40",
@@ -6328,7 +6595,8 @@
       "consequence": "divergent vote tallies → wrong ratification outcome.",
       "testVector": "DRep d votes Yes on proposal P in epoch p. In epoch p+1 a tx contains UnRegDRepTxCert d (and nothing else). Expected: P's gasDRepVotes no longer contains d. Second vector: one tx that proposes P and votes Yes on P → accepted.",
       "goldenData": ".../Imp/GovSpec.hs:776 \"DRep votes are removed\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-44.json"
     },
     {
       "id": "GOV-45",
@@ -6456,7 +6724,8 @@
       "consequence": "block validity divergence.",
       "testVector": "constitution with guardrails hash h. ParameterChange … SNothing → InvalidGuardrailsScriptHash SNothing (SJust h). ParameterChange … (SJust h) → accepted.",
       "goldenData": ".../Imp/GovSpec.hs:983 \"policy is respected by proposals\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-49.json"
     },
     {
       "id": "GOV-50",
@@ -6695,7 +6964,8 @@
       "consequence": "a proposal or DRep with an absurd deadline is treated as expired / never-expiring → wrong denominators and a divergent proposal set.",
       "testVector": "computeDRepExpiry (EpochInterval 1) (EpochNo 0) (EpochNo 5) must give EpochNo 18446744073709551612 (i.e. 0 + 1 - 5 mod 2^64), not EpochNo 0. Boundary: addEpochInterval (EpochNo (2^64 - 1)) (EpochInterval 1) == EpochNo 0. Ground truth: evaluate the two expressions against the ledger library in GHCi.",
       "goldenData": "NONE ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/governance/GOV-58.json"
     },
     {
       "id": "GOV-59",
@@ -7113,7 +7383,8 @@
       "consequence": "wrong script integrity hash.",
       "testVector": "*canonical preimage/hash table — SCR-06 owns the presence predicate and points here for its bytes.* All hashes are Blake2b-256 of the preimage, no CBOR wrapper: | # | Redeemers bytes | Datums bytes | Langviews bytes | Preimage | blake2b256 | |---|---|---|---|---|---| | 1 | a0 (Conway-era empty) | omitted | 475-byte V1 langviews from SCR-02 | a0 ‖ langviews | e7a07cfc7aba1cc927837866ac77b931d10955199c8766587df24a8f2575adb1 | | 2 | 80 (Alonzo/Babbage-era empty) | omitted | 475-byte V1 langviews from SCR-02 | 80 ‖ langviews | 6c5f384a73bacc120b6b78c55d1078d0e422898b75b5434127ba028479747347 | | 3 | a0 (Conway-era empty) | d9010281d8799f80ff | a0 (empty map) | a0d9010281d8799f80ffa0 | 01b7c3594db7a3525bd50c7a106cdf42d39749b682b3f3e70bc3700dc8cb9a58 | | 4 | a0 (Conway-era empty) | 81d8799f80ff (same datum, no 258 tag) | a0 (empty map) | a081d8799f80ffa0 | 988ac3f7bb48cc5e2a963e4d4a895b113d85ea20d6aa2ba6abcfd9595607f27f | Rows 1–2 isolate the language-view half and the era-dependent empty-redeemer bytes. Note that \"V1 language used, no redeemers\" is not a *valid* transaction (it is MissingRedeemers), but the hash is still computed and compared, because checkScriptIntegrityHash (eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:383-384) runs under a runTest that accumulates failures instead of short-circuiting — so rows 1–2 remain valid as pure-function vectors. Rows 3–4 are the SCR-06 case together with its discriminator: the same datum with and without the optional 258 set tag, both accepted at PV9–11 by allowTag setTag (TxWits.hs:344), hash differently — which is exactly the memoised-bytes property of SCR-05.",
       "goldenData": "NONE at the hash level; eras/*/impl/golden/tx.cbor contain full transactions that exercise the field.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-04.json"
     },
     {
       "id": "SCR-05",
@@ -7145,7 +7416,8 @@
       "consequence": "wrong script integrity hash on non-canonically encoded but valid transactions → the node rejects blocks the network accepts.",
       "testVector": "Conway era, no datums, languages {PlutusV2} with cost model [1,2,3] (langviews a10183010203), one redeemer Spending 0 with data d87980 and ExUnits [1000, 2000]. The same content in a definite and an indefinite map must give different script integrity hashes: - (a) wire a1 820000 82 d87980 82 1903e8 1907d0 → preimage a182000082d87980821903e81907d0a10183010203 → hash 41ec9beb9f8db43e8eca3051e7880fd17d459d82ede97ca16189eb2a0604c253 - (b) wire bf 820000 82 d87980 82 1903e8 1907d0 ff → preimage bf82000082d87980821903e81907d0ffa10183010203 → hash 4cfdfcaa9d8b530307f8877a9156f9657078d002eade1b359b68734053b73d2f Both forms decode at PV9–11 (TxWits.hs:552-560: TypeMapLenIndef and TypeMapLen both route to decodeMapRedeemers), so a re-encoding implementation produces one hash for two transactions that the node distinguishes. Ground truth: decode both with decodeFullAnnotator and compare originalBytes.",
       "goldenData": "eras/alonzo/impl/golden/tx.cbor, eras/babbage/impl/golden/tx.cbor, eras/conway/impl/golden/tx.cbor.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-05.json"
     },
     {
       "id": "SCR-06",
@@ -7167,7 +7439,8 @@
       "consequence": "PPViewHashesDontMatch on valid transactions or acceptance of transactions the reference node rejects.",
       "testVector": "Conway tx with one datum witness d8799f80ff, no redeemers, no scripts, and an output carrying the datum hash h = hashData(d8799f80ff) so that the datum is an *allowed* supplemental datum (SCR-37 — without the output the transaction is NotAllowedSupplementalDatums and never reaches the hash comparison). Conway wire redeemers absent → memoised empty redeemers bytes a0; langviews a0. Preimage = a0 ‖ d9010281 d8799f80ff (the datum set) ‖ a0, hash 01b7c3594db7a3525bd50c7a106cdf42d39749b682b3f3e70bc3700dc8cb9a58 — rows 3–4 of the SCR-04 table, which is the canonical byte/hash source; this entry owns only the *presence* predicate (the script integrity hash must be SJust, not SNothing).",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-06.json"
     },
     {
       "id": "SCR-07",
@@ -7248,7 +7521,8 @@
       "consequence": "divergent hash / divergent failure classification during the window where a new language is used before its cost model is in the pparams.",
       "testVector": "encodeLangViews {V1 with no cost model} = a1 4100 41f6; {V2 with no cost model} = a1 01 f6.",
       "goldenData": "NONE. ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-08.json"
     },
     {
       "id": "SCR-09",
@@ -8038,7 +8312,8 @@
       "consequence": "ExtraRedeemers/MissingRedeemers, or — worse — the *wrong* redeemer is handed to a script that still succeeds. Chain divergence.",
       "testVector": "withdrawals for mainnet reward accounts A = script credential 0xFF…FF and B = key credential 0x00…00. Ledger order: [A (script), B (key)] → Withdrawing 0 refers to A. Raw-byte order of the serialised accounts: E1 00…00 (B) < F1 FF…FF (A) → naive implementations give Withdrawing 0 = B.",
       "goldenData": "NONE directly; eras/*/impl/golden/tx.cbor exercise the encoding.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-32.json"
     },
     {
       "id": "SCR-33",
@@ -8098,7 +8373,8 @@
       "consequence": "ExtraRedeemers/MissingRedeemers on historical Alonzo/Babbage transactions with duplicate certificates → chain divergence on replay.",
       "testVector": "Babbage tx, certs = [delegA, delegB, delegA] — all three are ShelleyDelegCert, delegA delegating script credential hA and delegB script credential hB → needed purposes [(Certifying 0, hA), (Certifying 1, hB), (Certifying 0, hA)]; the redeemer set must be exactly {Certifying 0, Certifying 1} (a Certifying 2 redeemer is an ExtraRedeemers failure). The certificate type matters. In Alonzo and Babbage the certificates are ShelleyTxCert, and getScriptWitnessShelleyTxCert returns Nothing for ShelleyRegCert (eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:580-586), so a registration certificate never yields a Certifying purpose at all (eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:351-352). Only ShelleyUnRegCert cred and ShelleyDelegCert cred _ produce credScriptHash cred. A vector built from registration certificates exercises nothing.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-34.json"
     },
     {
       "id": "SCR-35",
@@ -8825,7 +9101,8 @@
       "consequence": "ExtraRedeemers/MissingRedeemers on valid Conway governance transactions, or — worse — the wrong redeemer handed to a voting script that still succeeds.",
       "testVector": "votingProcedures keyed by {DRepVoter (KeyHashObj kD), CommitteeVoter (ScriptHashObj hC), StakePoolVoter kP} → index order [CommitteeVoter hC, DRepVoter kD, StakePoolVoter kP], so Voting 0 is the committee voter, Voting 1 the DRep voter, and Voting 2 (the stake pool) needs no redeemer — a Voting 2 redeemer is ExtraRedeemers. This vector is derived from the Ord derivations above; it has not yet been checked against a byte-level golden and should be pinned against one.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/scripts/SCR-59.json"
     },
     {
       "id": "SCR-60",
@@ -10882,7 +11159,8 @@
       "consequence": "chain divergence at the value-size boundary.",
       "testVector": "value serialising to exactly maxValSize bytes → accept; one byte more → reject, reported as [txOut] in Allegra/Mary and [(serSize, maxValSize, txOut)] from Alonzo on.",
       "goldenData": "eras/shelley-ma/test-suite/test/Test/Cardano/Ledger/Mary/Examples/MultiAssets.hs:653-658 (Mary shape only); nothing for the Alonzo+ triple.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-79.json"
     },
     {
       "id": "UTX-80",
@@ -10905,7 +11183,8 @@
       "consequence": "the genesis-delegation map diverges → block header validation diverges; MIR certificates accepted in the wrong part of the epoch.",
       "testVector": "the two cases of UTX-47, plus a MIR certificate at slot = tooLate - 1 → accept and at slot = tooLate → reject with MIRCertificateTooLateinEpochDELEG (Mismatch slot tooLate).",
       "goldenData": "NONE for the constructors.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-80.json"
     },
     {
       "id": "UTX-81",
@@ -10928,7 +11207,8 @@
       "consequence": "an account is de-registered while still holding a balance → the ada disappears from the accounting → chain divergence.",
       "testVector": "registered account with balance 10 and stored deposit d. Submit UnRegDepositTxCert c d with no withdrawal → StakeKeyHasNonZeroAccountBalanceDELEG (Coin 10). Add withdrawals = {acct → 10} to the same transaction → accept. Submit with a wrong refund *and* a non-zero balance → both failures, refund first.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-81.json"
     },
     {
       "id": "UTX-82",
@@ -10951,7 +11231,8 @@
       "consequence": "withdrawals from unregistered accounts accepted → ada created from nothing.",
       "testVector": "Shelley/Babbage tx withdrawing from an unregistered account and the wrong amount from a registered one → both failures, missing before incomplete.",
       "goldenData": "NONE for the Shelley constructor.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-82.json"
     },
     {
       "id": "UTX-83",
@@ -10974,7 +11255,8 @@
       "consequence": "ada is not preserved → chain divergence.",
       "testVector": "the UTX-10 vector, in Conway: a transaction with treasuryDonation = 7_000_000 balances only if the donation is on the produced side; drop it and expect ValueNotConservedUTxO with the sides differing by exactly that amount. Repeat with IsValid False: the donation must not reach utxosDonation (Conway/Rules/Utxo.hs:216-223).",
       "goldenData": "NONE in Conway; .../Dijkstra/Imp/UtxoSpec.hs:118 for the batch-level Dijkstra version.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-83.json"
     },
     {
       "id": "UTX-84",
@@ -10997,7 +11279,8 @@
       "consequence": "the conservation equation of a batch uses the wrong refund, or the same deposit is refunded twice → ada created → chain divergence.",
       "testVector": "register c with keyDeposit = d, raise keyDeposit to d', then submit a batch whose sub-transaction carries UnRegDepositTxCert c d → accept, refund d; the same with UnRegDepositTxCert c d' → RefundIncorrectDELEG (Mismatch d' d). Second vector: two sub-transactions each carrying UnRegDepositTxCert c d → the second must fail (StakeKeyNotRegisteredDELEG), and the batch must not refund d twice.",
       "goldenData": "NONE that runs — both cases are xit-pending.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-84.json"
     },
     {
       "id": "UTX-85",
@@ -11020,7 +11303,8 @@
       "consequence": "transactions that assert a stale treasury value are accepted, or every transaction that omits the field is rejected.",
       "testVector": "Conway tx with currentTreasuryValue = SJust t where t is the real treasury → accept; SJust (t + 1) → ConwayTreasuryValueMismatch (Mismatch (t+1) t); SNothing → accept. Repeat the middle case with IsValid False → no failure (UTX-28).",
       "goldenData": "NONE confirmed.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-85.json"
     },
     {
       "id": "ADR-01",

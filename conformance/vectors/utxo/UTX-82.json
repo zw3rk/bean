@@ -1,0 +1,133 @@
+{
+  "id": "UTX-82",
+  "title": "ShelleyWithdrawalsMissingAccounts has no test",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage"],
+    "rule": "LEDGER (testIncompleteAndMissingWithdrawals)",
+    "note": "Conway pv 9-10 collapses both cases into CertsFailure (WithdrawalsNotInRewardsCERTS ...) raised from the CERTS base case; Conway pv 11 splits them again as ConwayWithdrawalsMissingAccounts / ConwayIncompleteWithdrawals. Dijkstra renames them again (UTX-55)."
+  },
+  "behaviour": {
+    "classification": "withdrawalsThatDoNotDrainAccounts splits the withdrawal map in two: MISSING (the account address's network id differs from the node's, OR the credential is not registered) and INCOMPLETE (the account exists but the amount /= its exact balance).",
+    "order": "failOnNonEmptyMap missingWithdrawals ShelleyWithdrawalsMissingAccounts is raised FIRST, then failOnNonEmptyMap incompleteWithdrawals ShelleyIncompleteWithdrawals",
+    "payloads": "ShelleyWithdrawalsMissingAccounts carries a Withdrawals map (account -> the SUPPLIED amount); ShelleyIncompleteWithdrawals carries a map of account -> Mismatch supplied expected",
+    "phase2Gate": "from Alonzo on this whole call sits inside the Phase2Valid branch of ledgerTransition, so an IsValid False transaction never reaches it (UTX-66)",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:366-374"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:366-374",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'ShelleyWithdrawalsMissingAccounts' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. The sibling constructor IS covered — eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:537 asserts ShelleyIncompleteWithdrawals — so an implementation can lean on Haskell for the incomplete half of the split and on nothing at all for the missing half."
+  },
+  "cases": [
+    {
+      "name": "unregistered-account-is-missing-not-incomplete",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accounts": "credential c is NOT registered",
+        "tx": { "withdrawals": { "AccountAddress Mainnet (AccountId c) -> Coin 5": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ShelleyWithdrawalsMissingAccounts",
+        "value": "ShelleyWithdrawalsMissingAccounts (Withdrawals {AccountAddress Mainnet (AccountId c) -> Coin 5})",
+        "notExpected": "ShelleyIncompleteWithdrawals with an expected balance of 0"
+      },
+      "discriminates": "The natural implementation treats a missing account as 'balance 0' and then reports the amount mismatch. That gives ShelleyIncompleteWithdrawals (Mismatch 5 0) — the wrong constructor, the wrong CBOR tag, and a payload asserting a balance for an account that does not exist. It is also the more dangerous shape: an implementation that models a missing account as balance 0 will happily ACCEPT a withdrawal of Coin 0 from an unregistered account, creating a registered-looking account out of nothing on the drain."
+    },
+    {
+      "name": "zero-withdrawal-from-an-unregistered-account-is-still-missing",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accounts": "credential c is NOT registered",
+        "tx": { "withdrawals": { "AccountAddress Mainnet (AccountId c) -> Coin 0": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "ShelleyWithdrawalsMissingAccounts",
+        "value": "ShelleyWithdrawalsMissingAccounts (Withdrawals {AccountAddress Mainnet (AccountId c) -> Coin 0})"
+      },
+      "discriminates": "The sharpest case, and the one the balance-0 model gets exactly backwards. Withdrawing Coin 0 from a REGISTERED zero-balance account is legal (UTX-41); withdrawing Coin 0 from an UNREGISTERED account is not. An implementation that models absence as zero accepts this transaction. Contrast case 5."
+    },
+    {
+      "name": "both-halves-fire-missing-before-incomplete",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accounts": { "c1": "not registered", "c2": "registered, balance Coin 10" },
+        "tx": {
+          "withdrawals": {
+            "AccountAddress Mainnet (AccountId c1) -> Coin 5": true,
+            "AccountAddress Mainnet (AccountId c2) -> Coin 11": true
+          }
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "failureListInOrder": [
+          "ShelleyWithdrawalsMissingAccounts (Withdrawals {c1 -> Coin 5})",
+          "ShelleyIncompleteWithdrawals {c2 -> Mismatch {mismatchSupplied = Coin 11, mismatchExpected = Coin 10}}"
+        ]
+      },
+      "discriminates": "One withdrawal map, two failures, in a fixed order, with two different payload SHAPES — a plain Withdrawals map for the missing half and a map of Mismatch for the incomplete half. An implementation that merges them into one failure, or that emits them in the other order, differs on both counts; the list order is itself part of the observable (UTX-02)."
+    },
+    {
+      "name": "wrong-network-account-counts-as-missing-even-though-the-credential-exists",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accounts": "credential c IS registered on Mainnet with balance Coin 0",
+        "tx": { "withdrawals": { "AccountAddress Testnet (AccountId c) -> Coin 0": true } }
+      },
+      "expect": {
+        "verdict": "reject",
+        "errors": [
+          "WrongNetworkWithdrawal Mainnet {AccountAddress Testnet (AccountId c)} (from UTXO)",
+          "ShelleyWithdrawalsMissingAccounts (Withdrawals {AccountAddress Testnet (AccountId c) -> Coin 0}) (from LEDGER)"
+        ]
+      },
+      "discriminates": "The classification of 'missing' includes a network mismatch, because lookupAccount filters on network id before touching the credential map (State/Account.hs:262-264). An implementation that looks the account up by credential alone finds it, sees a matching zero balance, and reports only the UTXO-side WrongNetworkWithdrawal — one failure where the ledger gives two. See UTX-78 for the same case from the UTXO side."
+    },
+    {
+      "name": "exact-drain-of-a-registered-account-is-accepted",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accounts": { "c2": "registered, balance Coin 10" },
+        "tx": { "withdrawals": { "AccountAddress Mainnet (AccountId c2) -> Coin 10": true } }
+      },
+      "expect": {
+        "verdict": "accept",
+        "postState": "c2's balance becomes 0 and the account remains registered; consumed includes Coin 10"
+      },
+      "discriminates": "The control for the whole vector, and the pair to case 2: identical shape, one registered account and one not. It also pins that draining does not deregister — an implementation that removes the account when its balance reaches zero breaks the next withdrawal and every delegation the credential holds."
+    },
+    {
+      "name": "phase-2-invalid-transaction-reports-neither",
+      "given": {
+        "era": "babbage",
+        "network": "Mainnet",
+        "accounts": { "c2": "registered, balance Coin 10" },
+        "tx": {
+          "isValid": false,
+          "withdrawals": { "AccountAddress Mainnet (AccountId c2) -> Coin 11": true },
+          "collateralInputs": ["one sufficient key-locked ada-only input"],
+          "redeemers": "one, for a failing Plutus script"
+        }
+      },
+      "expect": {
+        "verdict": "accept (the transaction is applied on the phase-2-invalid path)",
+        "failures": [],
+        "postState": "c2's balance is UNCHANGED at Coin 10; only the collateral is consumed"
+      },
+      "discriminates": "From Alonzo on the withdrawal check lives INSIDE the Phase2Valid branch (UTX-66), so a phase-2-invalid transaction with a wrong withdrawal amount produces no withdrawal failure and drains nothing. An implementation that gates only the certificate rule on IsValid — the obvious reading, since certificates are what everyone remembers being skipped — reports ShelleyIncompleteWithdrawals here and, if it also drains, moves 11 lovelace that the Haskell node does not."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "ShelleyWithdrawalsMissingAccounts is asserted by no test. The sibling ShelleyIncompleteWithdrawals is asserted at eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:537, which fixes the payload shape of the second half of case 3 but not the first. Confirm by applying the Shelley LEDGER rule to the six transactions above in GHCi and printing the ordered failure list; case 6 additionally needs Babbage and a phase-2-invalid transaction."
+}

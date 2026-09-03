@@ -1,0 +1,87 @@
+{
+  "id": "GOV-44",
+  "title": "Vote replacement, same-transaction voting, and vote removal for DReps unregistered in the same tx",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "behaviour": {
+    "sameTransactionVoting": "`curGovActionIds = proposalsActionsMap proposals` (Rules/Gov.hs:592) is computed AFTER the transaction's own proposals were added, so a vote in the same transaction on a proposal in the same transaction is legal",
+    "voteReplacement": "`proposalsAddVote` is `Map.insert` into the per-body vote map keyed by voter, so voting again REPLACES the earlier vote; the displaced vote is reported only in the `GovRemovedVotes` event",
+    "unregisteredDRepCleanup": "after all votes are applied, every DRep credential appearing in an `UnRegDRepTxCert` of the same transaction has ALL of its votes stripped from ALL proposals — not just the ones it voted on in this transaction",
+    "voterExistence": "voters must exist in the POST-CERTS state (`VotersDoNotExist`), so a DRep registered in the same transaction may vote and one unregistered in the same transaction may not",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:592, :610-625"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:776-789 (\"DRep votes are removed\") and :748-775 (\"VotersDoNotExist\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"DRep votes are removed\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The vote-replacement and same-transaction-proposal cases are read off Rules/Gov.hs:592 and the `proposalsAddVote` definition; the ImpTests cover the removal and voter-existence halves."
+  },
+  "cases": [
+    {
+      "name": "unregistering-a-drep-strips-its-votes-from-every-proposal",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "epoch p: DRep d votes Yes on proposal P and Yes on proposal Q",
+          "epoch p+1: a transaction containing ONLY `UnRegDRepTxCert d`"
+        ]
+      },
+      "expect": {
+        "afterThatTransaction": {
+          "P.gasDRepVotes": "does not contain d",
+          "Q.gasDRepVotes": "does not contain d"
+        },
+        "note": "the cleanup is over ALL proposals, not only those the transaction touches"
+      },
+      "discriminates": "The transaction carries no VotingProcedures at all, and yet it edits two proposals' vote maps. An implementation that removes only votes cast in the current transaction leaves d's ballots in place; they then contribute nothing at ratify time anyway (GOV-05 drops unregistered DReps), so the RATIO is unaffected — but the PROPOSAL STATE differs, and it is serialised, queried, and re-read after every restart."
+    },
+    {
+      "name": "a-transaction-may-propose-and-vote-on-its-own-proposal",
+      "given": {
+        "protocolVersion": 10,
+        "transaction": "contains one ProposalProcedure P and one VotingProcedure from `DRepVoter d` on `GovActionId (txid of this transaction) 0`"
+      },
+      "expect": {
+        "transactionValid": true,
+        "P.gasDRepVotes": "{d -> VoteYes}"
+      },
+      "discriminates": "The vote references an id that does not exist until this very transaction is processed. An implementation that resolves vote targets against the PRE-transaction proposal set reports `GovActionsDoNotExist`. This works because proposals are fully processed before any vote is examined (GOV-69) — the same ordering that makes a proposal failure in such a transaction NOT produce a spurious `GovActionsDoNotExist`."
+    },
+    {
+      "name": "voting-twice-replaces-rather-than-accumulates",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "DRep d votes VoteYes on P",
+          "later, DRep d votes VoteNo on P"
+        ]
+      },
+      "expect": {
+        "P.gasDRepVotes": "{d -> VoteNo}",
+        "eventEmitted": "GovRemovedVotes naming the displaced VoteYes",
+        "contributionToDRepAcceptedRatio": "as a No — denominator only (GOV-05)"
+      },
+      "discriminates": "`Map.insert`, not `Map.insertWith`. An implementation that keeps the first vote (an insert-if-absent) or accumulates both counts d as a Yes, inverting its contribution. Two votes in the SAME transaction behave the same way — the fold `F.foldl' addVoterVote` applies them in order and the last wins."
+    },
+    {
+      "name": "a-drep-registered-in-the-same-transaction-may-vote-one-unregistered-may-not",
+      "given": {
+        "protocolVersion": 10,
+        "transactionA": "contains `RegDRepTxCert d` AND a VotingProcedure from `DRepVoter d`",
+        "transactionB": "contains `UnRegDRepTxCert d` AND a VotingProcedure from `DRepVoter d`"
+      },
+      "expect": {
+        "transactionA": { "transactionValid": true, "voteRecorded": true },
+        "transactionB": { "error": "VotersDoNotExist", "errorPayload": "[DRepVoter d]" }
+      },
+      "discriminates": "Both hinge on the voter set being read from the POST-CERTS state. An implementation using the pre-CERTS state rejects A (a legitimate register-and-vote transaction) and accepts B — and in B's case the vote would then be immediately stripped by the unregistered-DRep cleanup, so the two implementations disagree about whether the transaction is valid at all, not merely about the resulting state."
+    }
+  ],
+  "status": "VERIFIED"
+}

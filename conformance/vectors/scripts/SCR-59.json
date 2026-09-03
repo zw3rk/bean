@@ -1,0 +1,108 @@
+{
+  "id": "SCR-59",
+  "title": "The Voting redeemer index follows Ord Voter — committee, then DRep, then stake pool",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "VotingPurpose exists only from Conway. Alonzo and Babbage have no voting redeemers at all."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:82-93 (votingScriptsNeeded = zipAsIxItem over Map.keys of the VotingProcedures map; getVoterScriptHash returns Nothing for StakePoolVoter). Voter constructor order and derived Ord: eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:351-355. Credential Ord (ScriptHashObj first): libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:98-101.",
+    "command": "",
+    "verifiedAt": "2026-09-03"
+  },
+  "statusNote": "Derived from two `deriving Ord` declarations that were read directly (data Voter = CommitteeVoter | DRepVoter | StakePoolVoter, and data Credential = ScriptHashObj | KeyHashObj). Not executed and not pinned against a byte-level golden — the catalogue says the same. Confirm with `Data.Map.keys (unVotingProcedures vp)` in a cardano-ledger repl over the three voters below, or by asserting that a Voting 2 redeemer is ExtraRedeemers.",
+  "cases": [
+    {
+      "name": "committee-before-drep-before-stakepool",
+      "given": {
+        "era": "conway",
+        "votingProcedures": {
+          "keysInInsertionOrder": [
+            "DRepVoter (KeyHashObj kD)",
+            "CommitteeVoter (ScriptHashObj hC)",
+            "StakePoolVoter kP"
+          ]
+        }
+      },
+      "expect": {
+        "indexOrder": [
+          "CommitteeVoter (ScriptHashObj hC)",
+          "DRepVoter (KeyHashObj kD)",
+          "StakePoolVoter kP"
+        ],
+        "votingPurposes": {
+          "Voting 0": "committee voter hC (needs a redeemer)",
+          "Voting 1": "DRep voter kD (key-credentialled, no redeemer)",
+          "Voting 2": "stake pool kP (never needs a redeemer)"
+        },
+        "redeemerKeysRequired": [
+          "Voting 0"
+        ],
+        "ifVoting2Supplied": "ExtraRedeemers [ConwayVoting (AsIx 2)]"
+      },
+      "discriminates": "The constructor order is total: ALL committee voters precede ALL DRep voters, which precede ALL stake-pool voters, regardless of hash bytes. An implementation that sorts voters by their credential hash — the only field a naive comparator can see once the voter is flattened to a hash — mixes the three kinds and hands the wrong redeemer to a voting script, which may still succeed."
+    },
+    {
+      "name": "within-a-constructor-script-credentials-come-first",
+      "given": {
+        "era": "conway",
+        "votingProcedures": {
+          "keys": [
+            "DRepVoter (KeyHashObj 0x00..00)",
+            "DRepVoter (ScriptHashObj 0xff..ff)"
+          ]
+        }
+      },
+      "expect": {
+        "indexOrder": [
+          "DRepVoter (ScriptHashObj 0xff..ff)",
+          "DRepVoter (KeyHashObj 0x00..00)"
+        ],
+        "votingPurposes": {
+          "Voting 0": "the script-credentialled DRep",
+          "Voting 1": "the key-credentialled DRep"
+        }
+      },
+      "discriminates": "Same inversion as the withdrawal rule of SCR-32, one level down. The hash bytes are chosen so that ordering by hash gives the opposite answer. Only 'ScriptHashObj before KeyHashObj, then by hash' is right."
+    },
+    {
+      "name": "stake-pool-voters-consume-an-index-without-needing-a-redeemer",
+      "given": {
+        "era": "conway",
+        "votingProcedures": {
+          "keys": [
+            "StakePoolVoter kP",
+            "CommitteeVoter (ScriptHashObj hC)"
+          ]
+        }
+      },
+      "expect": {
+        "indexOrder": [
+          "CommitteeVoter hC",
+          "StakePoolVoter kP"
+        ],
+        "votingPurposes": {
+          "Voting 0": "hC"
+        },
+        "redeemerKeysRequired": [
+          "Voting 0"
+        ],
+        "note": "getVoterScriptHash returns Nothing for StakePoolVoter, so index 1 is allocated and then dropped by catMaybes."
+      },
+      "discriminates": "Catches an implementation that numbers only the voters that need a script — the same off-by-N as SCR-32 case 4, but with an entry that can NEVER need a redeemer, so the mistake is easy to rationalise. A stake pool voter can never be script-credentialled; its index still exists."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING"
+}

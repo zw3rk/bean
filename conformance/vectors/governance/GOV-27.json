@@ -1,0 +1,92 @@
+{
+  "id": "GOV-27",
+  "title": "Proposal submission is rejected unless the parent is the current root or an existing node of the same tree",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "definition": "proposalsAddAction returns Nothing — which processProposal turns into `InvalidPrevGovActionId (ProposalProcedure era)`, ConwayGovPredFailure tag 8 — unless one of:",
+    "clause1": "`parent == ps ^. pRootsL . govRelationL . prRootL` — attach as a child of that purpose's CURRENT ROOT (the last-enacted id, or SNothing if nothing has been enacted for that purpose)",
+    "clause2": "`SJust parentId <- parent` and `Map.member parentId (ps ^. pGraphL . govRelationL . pGraphNodesL)` — attach under an IN-FLIGHT proposal of the SAME purpose",
+    "scope": "`govRelationL` selects the purpose tree from the action type (GOV-26), so a parent of a different purpose fails clause 2 even if the id exists",
+    "parentlessActions": "TreasuryWithdrawals and InfoAction short-circuit to `Just psWithGas` — they are appended to the OMap with no ancestry check at all",
+    "positionInTheCheckOrder": "LAST in processProposal (Rules/Gov.hs:561-566), after every other per-proposal predicate",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Proposals.hs:320-334"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:245-261 (\"Proposals submitted without proper parent fail\"), :903-908 (\"empty PrevGovId before the first constitution is enacted\" — accepted), :909-921 (\"valid GovPurposeId\" — accepted), :923-940 (\"empty PrevGovId after the first constitution was enacted\" — rejected), :941-957 (\"invalid index in GovPurposeId\" — rejected), :958-981 (\"valid GovPurposeId but invalid purpose\" — rejected)",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Constitution proposals\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "chaining-onto-an-in-flight-proposal-is-legal",
+      "given": {
+        "protocolVersion": 10,
+        "state": "nothing enacted for PParamUpdate, so its root is SNothing",
+        "sequence": [
+          "submit ParameterChange P1 with parent SNothing  — clause 1",
+          "submit ParameterChange P2 with parent SJust P1  — clause 2, P1 is an in-flight node"
+        ],
+        "note": "P2 may be in the SAME transaction as P1 or a later one"
+      },
+      "expect": { "P1": "accepted", "P2": "accepted" },
+      "discriminates": "An implementation that only compares against the LAST-ENACTED id rejects P2, making it impossible to build a chain within one epoch — which GOV-25's second case shows the ledger not only permits but enacts in a single pass."
+    },
+    {
+      "name": "a-nonexistent-id-of-the-right-purpose-is-rejected",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "submit ParameterChange P1 with parent SNothing",
+          "submit ParameterChange P3 with parent SJust (GovActionId (txIdOf P1) (GovActionIx 999))"
+        ]
+      },
+      "expect": { "P3": { "error": "InvalidPrevGovActionId", "errorPayload": "the whole ProposalProcedure of P3" } },
+      "discriminates": "Clause 2 is a membership test on the purpose tree's node map, not on the id's shape. An implementation that validates only the TxId half — plausible, since the index is derived (GOV-19) — accepts P3. Asserted at GovSpec.hs:941 (\"invalid index in GovPurposeId\")."
+    },
+    {
+      "name": "a-parent-of-a-different-purpose-is-rejected",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "submit NewConstitution C with parent SNothing  — accepted",
+          "submit ParameterChange P4 with parent SJust C"
+        ]
+      },
+      "expect": { "P4": { "error": "InvalidPrevGovActionId" } },
+      "discriminates": "The id EXISTS and is a live proposal; it is simply in the wrong tree. An implementation that searches all of `pProps` rather than the purpose-specific `pGraphNodes` accepts cross-purpose parents, and the two implementations then disagree about which forest a proposal belongs to — and therefore about what gets pruned when something enacts (GOV-28). Asserted at GovSpec.hs:958 (\"valid GovPurposeId but invalid purpose\"), which points a NoConfidence at a constitution id."
+    },
+    {
+      "name": "SNothing-stops-being-legal-once-that-purpose-has-a-root",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "a NewConstitution C1 is ENACTED, so the grConstitution root becomes SJust C1",
+          "submit NewConstitution C2 with parent SNothing"
+        ]
+      },
+      "expect": {
+        "C2": { "error": "InvalidPrevGovActionId" },
+        "contrastBeforeEnactment": "the same proposal with parent SNothing was accepted while the root was still SNothing"
+      },
+      "discriminates": "The pair of GovSpec.hs:903 and :923 — byte-identical proposals, opposite verdicts, separated only by whether anything has been enacted for that purpose. An implementation treating SNothing as 'no constraint' accepts C2 and lets a proposal bypass the whole lineage mechanism."
+    },
+    {
+      "name": "parentless-actions-skip-the-check",
+      "given": {
+        "protocolVersion": 10,
+        "actions": ["TreasuryWithdrawals", "InfoAction"],
+        "state": "any forest at all"
+      },
+      "expect": { "bothAccepted": true, "attachedToAnyTree": false },
+      "discriminates": "`withGovActionParent`'s `noParent` value here is `Just psWithGas` — the proposal is appended to the OMap and to no tree. An implementation that gives every action a synthetic root and applies clause 1 rejects the second TreasuryWithdrawals of an epoch, because the first would have become the root."
+    }
+  ],
+  "status": "VERIFIED"
+}

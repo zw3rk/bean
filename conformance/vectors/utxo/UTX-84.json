@@ -1,0 +1,114 @@
+{
+  "id": "UTX-84",
+  "title": "Dijkstra RefundIncorrectDELEG across sub-transactions is pending (xit)",
+  "domain": "utxo",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["dijkstra"],
+    "protocolVersions": [12],
+    "rules": ["DELEG (shared with Conway) for the refund check", "UTXO for the batch conservation equation"]
+  },
+  "behaviour": {
+    "twoIndependentUsesOfTheRefundNumber": [
+      "CONSERVATION: dijkstraTotalRefundsTxCerts is a plain fold that sums the Coin WRITTEN IN the certificate — `UnRegDepositTxCert _ deposit -> deposit`, `UnRegDRepTxCert _ deposit -> deposit`, everything else zero. There is no lookupDeposit and no register-then-unregister netting, unlike shelleyTotalRefundsTxCerts.",
+      "VALIDATION: the (Conway-shared) DELEG rule compares that same stated Coin against the account's STORED deposit and fails with RefundIncorrectDELEG (Mismatch supplied expected) if they differ."
+    ],
+    "consequence": "the two together are what keep the equation honest: the fold trusts the certificate, and the rule is what makes the certificate trustworthy. Implementing one without the other lets a batch refund a number nobody stored.",
+    "noLegacyForms": "Dijkstra's lookupRegStakeTxCert / lookupUnRegStakeTxCert match only the deposit-carrying constructors; the Shelley-compatible RegTxCert / UnRegTxCert forms are gone.",
+    "deposits": "still conwayTotalDepositsTxCerts, charging the CURRENT ppKeyDeposit",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxCert.hs:260-271 and cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:243-274"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxCert.hs:260-271 (dijkstraTotalRefundsTxCerts)",
+    "verifiedAt": "2026-09-03",
+    "note": "The two tests that would pin this exist but do not run: eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/CertSpec.hs:22 (`xit \"Subtransaction consumes correct refund after keyDeposit is changed\"`) and :53 (`xit \"Multiple subtransactions cannot get the same refund\"`). Both were read for this vector and cases 1 and 4 below reproduce their shapes. A pending test means missing COVERAGE, not an unimplemented rule — the rule is live."
+  },
+  "cases": [
+    {
+      "name": "sub-transaction-refund-uses-the-stored-deposit-after-a-parameter-change",
+      "given": {
+        "era": "dijkstra",
+        "sequence": [
+          "register credential c while ppKeyDeposit = d (stored deposit for c becomes d)",
+          "enact a ParameterChange raising ppKeyDeposit to d' = 2*d",
+          "submit a batch whose SUB-transaction carries UnRegDepositTxCert c d"
+        ]
+      },
+      "expect": {
+        "verdict": "accept",
+        "refundInConsumed": "d, the amount stated in the certificate, which equals the stored deposit",
+        "postState": "c is no longer registered"
+      },
+      "discriminates": "The refund is the deposit as it was PAID, not as the parameter stands today. An implementation that refunds ppKeyDeposit sees d' = 2d, fails the DELEG comparison with RefundIncorrectDELEG (Mismatch d d') on a legitimate certificate, and — if it skipped the comparison — would refund twice what was ever deposited. This is exactly the shape of the pending test at CertSpec.hs:22."
+    },
+    {
+      "name": "a-stale-refund-in-a-sub-transaction-is-rejected",
+      "given": {
+        "era": "dijkstra",
+        "sequence": [
+          "register credential c while ppKeyDeposit = d",
+          "raise ppKeyDeposit to d' = 2*d",
+          "submit a batch whose SUB-transaction carries UnRegDepositTxCert c d'"
+        ]
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "RefundIncorrectDELEG",
+        "value": "RefundIncorrectDELEG (Mismatch {mismatchSupplied = d', mismatchExpected = d})"
+      },
+      "discriminates": "The mirror of case 1, and the case that shows the two uses of the number are separate. If only the fold were implemented, the batch would balance against d' and be accepted, silently refunding d' for a deposit of d — ada created. If only the check were implemented against ppKeyDeposit, case 1 would be rejected and this one accepted, which is the same divergence with the sign flipped. The check must be against the account's stored deposit and the equation must use the certificate's number."
+    },
+    {
+      "name": "register-and-unregister-in-one-transaction-does-NOT-net-in-dijkstra",
+      "given": {
+        "era": "dijkstra",
+        "pparams": { "keyDeposit": 2000000 },
+        "tx": { "certs": ["RegDepositTxCert c (Coin 2000000)", "UnRegDepositTxCert c (Coin 2000000)"] },
+        "note": "c was not registered before this transaction"
+      },
+      "expect": {
+        "deposits": "2000000 — conwayTotalDepositsTxCerts charges the current ppKeyDeposit for the registration",
+        "refunds": "2000000 — dijkstraTotalRefundsTxCerts reads the number off the unregistration certificate",
+        "netEffectOnTheEquation": 0,
+        "verdict": "accept, provided the DELEG rule agrees that 2000000 is the deposit stored a moment earlier by the registration in the same transaction"
+      },
+      "discriminates": "The arithmetic result is the same as Shelley's, but the MECHANISM is different and that matters at the next boundary. shelleyTotalRefundsTxCerts explicitly tracks credentials registered within the transaction and refunds ppKeyDeposit for them (UTX-11); dijkstraTotalRefundsTxCerts has no such tracking at all — it just reads the certificate. An implementation that ports the Shelley fold to Dijkstra passes this case and fails case 2, because the Shelley fold would refund ppKeyDeposit for a within-transaction registration and lookupDeposit otherwise, never the stated number."
+    },
+    {
+      "name": "two-sub-transactions-cannot-refund-the-same-deposit-twice",
+      "given": {
+        "era": "dijkstra",
+        "sequence": [
+          "register credential c with stored deposit d",
+          "submit a batch with TWO sub-transactions, each carrying UnRegDepositTxCert c d"
+        ]
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "StakeKeyNotRegisteredDELEG",
+        "value": "StakeKeyNotRegisteredDELEG c — raised for the SECOND sub-transaction, whose certificate runs against the state left by the first",
+        "criticalInvariant": "the batch-wide consumed value must NOT include 2*d"
+      },
+      "discriminates": "The hazard the pending test at CertSpec.hs:53 names. dijkstraTotalRefundsTxCerts is a fold over the CONCATENATED certificate list with no de-duplication whatsoever, so the conservation equation on its own would happily count d twice; the only thing preventing it is that the second unregistration hits an account the first one already removed. An implementation that computes the batch conservation equation from the certificates but applies the DELEG rule per-sub-transaction against the ORIGINAL account state accepts this batch and mints d out of nothing. This is the sharpest case in the vector."
+    },
+    {
+      "name": "unregistering-an-account-that-was-never-registered-contributes-its-stated-refund-to-the-equation-anyway",
+      "given": {
+        "era": "dijkstra",
+        "accounts": "credential c is NOT registered",
+        "tx": { "certs": ["UnRegDepositTxCert c (Coin 2000000)"] }
+      },
+      "expect": {
+        "conservationTerm": "the fold adds 2000000 to consumed regardless — dijkstraTotalRefundsTxCerts does not consult the ledger state",
+        "verdict": "reject",
+        "error": "StakeKeyNotRegisteredDELEG c",
+        "note": "the transaction must therefore be BALANCED as if the refund happened, or it collects ValueNotConservedUTxO as well"
+      },
+      "discriminates": "A deliberately counter-intuitive consequence of `getConsumedValue pp (const Nothing)`: the equation is state-free in Dijkstra, so an unregisterable certificate still contributes its number to consumed. An implementation that contributes 0 for an unregistered credential — which is what Shelley does (UTX-11) — computes a different consumed value and produces ValueNotConservedUTxO with a different Mismatch, or omits it where Haskell emits it. The failure LIST differs even though both implementations reject the transaction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both tests that would confirm this are xit-pending (CertSpec.hs:22 and :53), so nothing in cardano-ledger currently executes any of it. Cases 1 and 4 reproduce those two pending tests; enabling them (change xit to it) and running `cabal test cardano-ledger-dijkstra-test` is the cheapest confirmation. Cases 3 and 5 are read off dijkstraTotalRefundsTxCerts and need a fresh test. Dijkstra is still in flux — re-verify TxCert.hs:260-271 against the tree before relying on this."
+}

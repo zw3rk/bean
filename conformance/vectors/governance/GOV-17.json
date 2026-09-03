@@ -1,0 +1,80 @@
+{
+  "id": "GOV-17",
+  "title": "Bootstrap proposal whitelist and DRep vote ban",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9],
+    "note": "Both checks are no-ops from PV10."
+  },
+  "formula": {
+    "isBootstrapAction": "ParameterChange, HardForkInitiation, InfoAction — and nothing else (Rules/Gov.hs:633-639)",
+    "proposalWhitelist": "checkBootstrapProposal: at PV9, only a bootstrap action may be PROPOSED; anything else fails with `DisallowedProposalDuringBootstrap (ProposalProcedure era)` (ConwayGovPredFailure tag 12), checked FIRST in processProposal (Rules/Gov.hs:484)",
+    "voteBan": "checkBootstrapVotes: at PV9, `DRepVoter{} | gasAction gas == InfoAction -> True; DRepVoter{} -> False; _ -> isBootstrapAction (gasAction gas)`. So a DRep may vote ONLY on InfoAction; a CommitteeVoter or StakePoolVoter may vote on any of the three bootstrap actions. Everything else fails with `DisallowedVotesDuringBootstrap (NonEmpty (Voter, GovActionId))` (tag 13).",
+    "level": "both are TRANSACTION-level failures — the whole transaction is invalid, which changes block validity, not just ratification",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:378-391, :435-443, :633-639"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "The proposal whitelist is asserted throughout the ImpTests via `submitBootstrapAwareFailingProposal proposal (FailBootstrap [injectFailure $ DisallowedProposalDuringBootstrap proposal])` — e.g. cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EnactSpec.hs:415-421 (an UpdateCommittee proposal), :563-568 (adding a CC), :610-615 (removing all CCs). Every `whenPostBootstrap` guard on a NoConfidence / UpdateCommittee / NewConstitution / TreasuryWithdrawals test is the same fact stated negatively.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Competing proposals\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The vote-ban cases are read off `checkBootstrapVotes`; the ImpTests express the same constraint by simply not casting DRep votes during bootstrap rather than by asserting the failure."
+  },
+  "cases": [
+    {
+      "name": "pv9-proposal-whitelist",
+      "given": {
+        "protocolVersion": 9,
+        "proposals": [
+          { "action": "ParameterChange", "expected": "accepted" },
+          { "action": "HardForkInitiation", "expected": "accepted" },
+          { "action": "InfoAction", "expected": "accepted" },
+          { "action": "NoConfidence", "expected": "DisallowedProposalDuringBootstrap" },
+          { "action": "UpdateCommittee", "expected": "DisallowedProposalDuringBootstrap" },
+          { "action": "NewConstitution", "expected": "DisallowedProposalDuringBootstrap" },
+          { "action": "TreasuryWithdrawals", "expected": "DisallowedProposalDuringBootstrap" }
+        ]
+      },
+      "expect": {
+        "errorPayload": "the whole ProposalProcedure, not just the action",
+        "atPV10": "all seven accepted"
+      },
+      "discriminates": "A 3-of-7 split, checked before every other per-proposal predicate. An implementation that allows all seven at PV9 accepts transactions the chain rejects — and the failure carries the entire ProposalProcedure, so a harness comparing failure values needs the full structure, not just a tag."
+    },
+    {
+      "name": "pv9-drep-may-vote-only-on-InfoAction",
+      "given": {
+        "protocolVersion": 9,
+        "votes": [
+          { "voter": "DRepVoter d", "action": "InfoAction", "expected": "accepted" },
+          { "voter": "DRepVoter d", "action": "ParameterChange", "expected": "DisallowedVotesDuringBootstrap [(DRepVoter d, gaid)]" },
+          { "voter": "DRepVoter d", "action": "HardForkInitiation", "expected": "DisallowedVotesDuringBootstrap" }
+        ]
+      },
+      "expect": {
+        "atPV10": "all three accepted"
+      },
+      "discriminates": "The most tempting shortcut in this finding: 'DRep thresholds are zero during bootstrap anyway (GOV-18), so the vote is harmless — just ignore it.' It is not harmless. The vote is a TRANSACTION-level failure, so a block containing it is invalid; silently dropping the vote makes the implementation accept a block the chain rejects. Note the guard is `gasAction gas == InfoAction` — structural equality on the action, not a check that the action has no threshold."
+    },
+    {
+      "name": "pv9-spo-and-committee-may-vote-on-all-three-bootstrap-actions",
+      "given": {
+        "protocolVersion": 9,
+        "votes": [
+          { "voter": "StakePoolVoter kh", "action": "HardForkInitiation", "expected": "accepted" },
+          { "voter": "CommitteeVoter hot", "action": "ParameterChange", "expected": "accepted" },
+          { "voter": "CommitteeVoter hot", "action": "InfoAction", "expected": "accepted" },
+          { "voter": "StakePoolVoter kh", "action": "NewConstitution (a pre-existing proposal)", "expected": "DisallowedVotesDuringBootstrap" }
+        ]
+      },
+      "expect": {
+        "note": "the `_ ->` branch covers both non-DRep voter kinds identically"
+      },
+      "discriminates": "The catch-all branch is `isBootstrapAction (gasAction gas)`, which does NOT consult the voter kind — so an SPO and a committee member are treated alike, even though GOV-63's separate check treats them very differently. An implementation that merges the bootstrap rule with the body-eligibility rule gets one of the two wrong. The bootstrap check runs FIRST (Rules/Gov.hs:606 before :608), so on a vote that violates both, `DisallowedVotesDuringBootstrap` is the failure (GOV-69)."
+    }
+  ],
+  "status": "VERIFIED"
+}

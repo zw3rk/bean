@@ -1,0 +1,83 @@
+{
+  "id": "GOV-58",
+  "title": "All epoch arithmetic is unchecked `Word64` — `addEpochInterval` overflows and `binOpEpochNo (-)` underflows by wrapping",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "arithmetic",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "epochNo": "`newtype EpochNo = EpochNo Word64` — UNSIGNED 64-bit",
+    "addEpochInterval": "addEpochInterval (EpochNo n) (EpochInterval m) = EpochNo (n + fromIntegral @Word32 @Word64 m)  — plain addition, no saturation, no overflow check",
+    "binOpEpochNo": "binOpEpochNo op en1 en2 = EpochNo (op (unEpochNo en1) (unEpochNo en2))  — plain, unchecked",
+    "callSites": [
+      "gasExpiresAfter = addEpochInterval curEpoch govActionLifetime  (Rules/Gov.hs:417, GOV-21)",
+      "validCommitteeTerm's addEpochInterval currentEpoch committeeMaxTermLength  (Rules/Ratify.hs:381, GOV-35)",
+      "computeDRepExpiry = binOpEpochNo (-) (addEpochInterval currentEpoch drepActivity) numDormantEpochs  (Rules/GovCert.hs:303-306, GOV-40)",
+      "vsActualDRepExpiry's binOpEpochNo (+)  (State/VState.hs:154-156)"
+    ],
+    "source": "/nix/store/yzqj6sgyalax2cph19cz05nzmw5jv7s1-source-repository-package/cardano-slotting/src/Cardano/Slotting/Slot.hs:136-141 (the cardano-slotting package, pulled in as a source-repository-package)"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "the two helper definitions quoted above, read directly; the call sites were each opened and confirmed.",
+    "verifiedAt": "2026-09-03",
+    "note": "NO test exercises either boundary. `EpochInterval` is a Word32, so `addEpochInterval` can only overflow from an EpochNo already within 2^32 of maxBound — unreachable on a real chain but perfectly representable in a state a conformance harness or a fuzzer can construct. `computeDRepExpiry`'s underflow needs only `numDormantEpochs > currentEpoch + drepActivity`, which is equally constructible."
+  },
+  "cases": [
+    {
+      "name": "computeDRepExpiry-underflows-by-wrapping",
+      "given": {
+        "ppDRepActivity": "EpochInterval 1",
+        "currentEpoch": "EpochNo 0",
+        "numDormantEpochs": "EpochNo 5"
+      },
+      "expect": {
+        "result": "EpochNo 18446744073709551612",
+        "arithmetic": "(0 + 1) - 5 = -4, taken mod 2^64",
+        "notExpected": ["EpochNo 0", "an exception", "a saturated EpochNo 0"]
+      },
+      "discriminates": "The decisive case for a Java implementation. Java's `long` addition and subtraction wrap identically — but only if EVERY comparison on the value is unsigned. A DRep whose expiry is 18446744073709551612 must be treated as effectively never expiring: `reCurrentEpoch > drepExpiry` (GOV-05) is FALSE. With a signed comparison the same bits read as -4, the comparison is TRUE, and the DRep drops out of the denominator — flipping GOV-05, GOV-07, GOV-09, GOV-21, GOV-35 and GOV-36 all at once. An implementation using BigInteger or clamping at 0 gives `EpochNo 0` and expires the DRep immediately."
+    },
+    {
+      "name": "addEpochInterval-wraps-at-the-top",
+      "given": {
+        "epochNo": "EpochNo 18446744073709551615  (2^64 - 1)",
+        "epochInterval": "EpochInterval 1"
+      },
+      "expect": {
+        "result": "EpochNo 0",
+        "notExpected": ["EpochNo 18446744073709551615 (saturation)", "an ArithmeticException"]
+      },
+      "discriminates": "The other end of the same arithmetic. An implementation that throws on overflow crashes the ledger on a state the Haskell node processes without comment; one that saturates produces a proposal that never expires where the chain produces one that expired at epoch 0."
+    },
+    {
+      "name": "a-wrapped-gasExpiresAfter-makes-a-proposal-already-expired",
+      "given": {
+        "proposedInEpoch": "EpochNo 18446744073709551615",
+        "govActionLifetime": "EpochInterval 1",
+        "reCurrentEpochOfTheNextPass": "the epoch after, also wrapping"
+      },
+      "expect": {
+        "gasExpiresAfter": "EpochNo 0",
+        "expiryTest": "`gasExpiresAfter < reCurrentEpoch` evaluated with UNSIGNED comparison",
+        "note": "the point is not the specific verdict but that both the stored value and every comparison against it must use unsigned Word64 semantics"
+      },
+      "discriminates": "Ties the arithmetic to a rule outcome. `Long.compareUnsigned` is required at every `<`, `<=` and `>` on an EpochNo — including GOV-05's `reCurrentEpoch > drepExpiry`, GOV-07's `currentEpoch > expiry`, GOV-09's `currentEpoch <= validUntil`, GOV-21's `gasExpiresAfter < reCurrentEpoch` and GOV-35's `<= addEpochInterval currentEpoch maxTermLength`. A single signed comparison anywhere in that list is a divergence."
+    },
+    {
+      "name": "the-actual-expiry-can-wrap-the-other-way",
+      "given": {
+        "storedDRepExpiry": "EpochNo 18446744073709551615",
+        "numDormantEpochs": "EpochNo 3",
+        "operation": "vsActualDRepExpiry = binOpEpochNo (+) numDormantEpochs drepExpiry"
+      },
+      "expect": { "result": "EpochNo 2" },
+      "discriminates": "The `+` direction of the same helper. This value is a query/display result and is NOT what RATIFY compares (GOV-40), so an implementation that stores it and compares that instead inherits the wrap into consensus. Keeping the raw and actual values distinct matters more here than the arithmetic itself."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Promote to VERIFIED by evaluating the two expressions against the ledger library: in a cardano-ledger GHCi session, `computeDRepExpiry (EpochInterval 1) (EpochNo 0) (EpochNo 5)` and `addEpochInterval (EpochNo (2^64 - 1)) (EpochInterval 1)`, and confirm `EpochNo 18446744073709551612` and `EpochNo 0`. The wrapping semantics are guaranteed by the Word64 representation and the absence of any check in either helper, but no run has produced these values."
+}

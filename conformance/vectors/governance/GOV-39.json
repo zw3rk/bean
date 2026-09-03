@@ -1,0 +1,98 @@
+{
+  "id": "GOV-39",
+  "title": "DRep registration deposit must match the current param; unregistration refund must match the **stored** deposit",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": [
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      9,
+      10,
+      11
+    ],
+    "note": "Dijkstra re-encodes the same failures with a different CBOR shape \u2014 see GOV-55."
+  },
+  "formula": {
+    "registration": "ConwayRegDRep cred deposit _ requires `deposit == pp ^. ppDRepDepositL` (the CURRENT parameter) and stores `drepDeposit = ppDRepDepositCompact`",
+    "unregistration": "ConwayUnRegDRep cred refund requires `refund == drepState ^. drepDepositL` \u2014 the amount actually PAID at registration, which can differ from the current parameter after a ParameterChange",
+    "orderOfChecks": "`isJust mDRepState ?! ConwayDRepNotRegistered cred` comes FIRST; the refund mismatch is computed inside a `do` block guarded on the DRep existing, so an unregistered DRep gives `ConwayDRepNotRegistered`, never a refund mismatch",
+    "sideEffect": "unregistering also clears `dRepDelegationAccountStateL` for EVERY account in that DRep's `drepDelegs`",
+    "failures": "ConwayDRepIncorrectDeposit (Mismatch RelEQ Coin), ConwayDRepIncorrectRefund (Mismatch RelEQ Coin) \u2014 in Conway both encode the Mismatch with `ToGroup`",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:234-242"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:80-97 (\"invalid deposit provided with DRep registration cert\"), :98-120 (\"invalid refund provided with DRep deregistration cert\"), :121-134 (\"DRep already registered\"), :135-144 (\"unregistering a nonexistent DRep\")",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"DRep registration cert\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The parameter-change-between-registration-and-unregistration case is derived from the two checks reading different sources; the cited ImpTests exercise each check against a static parameter."
+  },
+  "cases": [
+    {
+      "name": "registration-deposit-must-equal-the-current-parameter",
+      "given": {
+        "ppDRepDeposit": 500,
+        "certificate": "ConwayRegDRep d (Coin 499) anchor"
+      },
+      "expect": {
+        "error": "ConwayDRepIncorrectDeposit",
+        "errorPayload": "Mismatch { mismatchSupplied = 499, mismatchExpected = 500 }"
+      },
+      "discriminates": "Baseline; equality, not a minimum."
+    },
+    {
+      "name": "the-refund-is-validated-against-the-stored-deposit-not-the-current-parameter",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "ppDRepDeposit = 500; register DRep d paying 500 \u2014 d's stored drepDeposit is 500",
+          "a ParameterChange raising ppDRepDeposit to 1000 is enacted",
+          "unregister d"
+        ],
+        "unregistrationRefundAttempts": [
+          1000,
+          500
+        ]
+      },
+      "discriminates": "The decisive case. An implementation validating the refund against `pp ^. ppDRepDepositL` gets both attempts exactly backwards: it accepts the 1000 refund \u2014 paying out 500 lovelace that were never deposited \u2014 and rejects the correct 500. The deposits pot then disagrees with `totalObligation` and the ledger-value invariant breaks. This is the same stored-versus-current distinction as GOV-20 for proposals and GOV-52 for stake keys; all three must be implemented the same way.",
+      "expect": {
+        "refundOf1000_currentParameter": "ConwayDRepIncorrectRefund (Mismatch { mismatchSupplied = 1000, mismatchExpected = 500 })",
+        "refundOf500_storedDeposit": "accepted"
+      }
+    },
+    {
+      "name": "an-unregistered-drep-gives-DRepNotRegistered-not-a-refund-mismatch",
+      "given": {
+        "state": "no DRep d exists",
+        "certificate": "ConwayUnRegDRep d (Coin 12345)"
+      },
+      "expect": {
+        "error": "ConwayDRepNotRegistered",
+        "errorPayload": "d",
+        "notReported": "ConwayDRepIncorrectRefund"
+      },
+      "discriminates": "The refund mismatch is computed inside a Maybe block that short-circuits when the DRep is absent, and the existence check is asserted first. An implementation that defaults the stored deposit to 0 (or to the current parameter) for a missing DRep reports a refund mismatch instead \u2014 same verdict, different failure identity."
+    },
+    {
+      "name": "unregistering-clears-every-delegators-delegation",
+      "given": {
+        "protocolVersion": 10,
+        "state": "DRep d with drepDelegs = {A, B}; accounts A and B both have `dRepDelegationAccountStateL == Just (DRepCredential d)`",
+        "certificate": "ConwayUnRegDRep d (correct refund)"
+      },
+      "expect": {
+        "afterwards": {
+          "vsDReps": "d removed",
+          "A.dRepDelegationAccountStateL": "Nothing",
+          "B.dRepDelegationAccountStateL": "Nothing"
+        }
+      },
+      "discriminates": "The clearing is driven by `drepDelegs`, so it is only as correct as that set \u2014 which is exactly what GOV-61's PV9 bug and GOV-60's HARDFORK rebuild are about. An implementation whose `drepDelegs d` is missing B leaves B pointing at a dead DRep, and B's stake is then dropped from the distribution (GOV-45) while the chain has already cleared the pointer. It also changes GOV-62's withdrawal check for B."
+    }
+  ],
+  "status": "VERIFIED"
+}
