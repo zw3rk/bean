@@ -312,6 +312,23 @@ public final class LeiosClosureSources {
    */
   public LeiosClosurePuller.Dialer racingDialer(
       RacingSourceFetcher fetcher, AttemptObserver observer, int maxInFlight) {
+    return racingDialer(fetcher, observer, maxInFlight, null);
+  }
+
+  /**
+   * As above, consulting {@code offerBook} FIRST when composing each rung's wave (see {@link
+   * #claimWave}): peers that offered this point's closure lead, then peers that offered its body,
+   * then today's absent-redial / fresh-rotation halves fill the remainder.
+   *
+   * <p>{@code null} — or an empty book — reproduces the pre-offer-graph wave exactly, which is the
+   * rollback: the leading terms contribute nothing and the two halves see the same width and the
+   * same ring position they saw before.
+   */
+  public LeiosClosurePuller.Dialer racingDialer(
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      int maxInFlight,
+      LeiosOfferBook offerBook) {
     Objects.requireNonNull(fetcher, "racing fetcher");
     // One dial per source at a time, across every rung and every concurrently-racing EB ladder.
     Set<LeiosClosureSource> inFlight = ConcurrentHashMap.newKeySet();
@@ -325,7 +342,9 @@ public final class LeiosClosureSources {
 
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
-        return race(point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent);
+        return race(
+            point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent,
+            offerBook);
       }
     };
   }
@@ -438,8 +457,9 @@ public final class LeiosClosureSources {
       AttemptObserver observer,
       int width,
       Set<LeiosClosureSource> inFlight,
-      AbsentMemory absent) {
-    List<Attempt> wave = claimWave(point, rung, width, inFlight, absent);
+      AbsentMemory absent,
+      LeiosOfferBook offerBook) {
+    List<Attempt> wave = claimWave(point, rung, width, inFlight, absent, offerBook);
     // One slot per attempt: an attempt can always publish its verdict and exit, even after the
     // rung stopped listening. Nothing in the wave can ever block on this queue.
     ArrayBlockingQueue<Boolean> verdicts = new ArrayBlockingQueue<>(wave.size());
@@ -499,8 +519,15 @@ public final class LeiosClosureSources {
    * rung, and concurrent rungs are capped by {@code LeiosClosurePuller.MAX_CONCURRENT_PULLS}.
    */
   /**
-   * Compose one rung's wave: half RE-DIALS of sources that already answered absent for this EB,
-   * half FRESH sources this EB has not asked yet.
+   * Compose one rung's wave: first the peers that OFFERED this EB (closure-offerers, then
+   * body-offerers, from {@link LeiosOfferBook}), then — for whatever width is left — half RE-DIALS
+   * of sources that already answered absent for this EB and half FRESH sources this EB has not
+   * asked yet.
+   *
+   * <p>The offer term ranks first because it is the only term backed by evidence about THIS peer
+   * and THIS EB: the two halves below both reason about peers whose state we do not know. With no
+   * book, or an empty one, the term is empty and the composition is exactly what it was before the
+   * offer graph existed.
    *
    * <p>Both halves answer a different question, and both are live. A fresh source might already
    * hold the EB — we have simply never asked it. An absent source has told us it does not, but
@@ -531,11 +558,26 @@ public final class LeiosClosureSources {
       int rung,
       int width,
       Set<LeiosClosureSource> inFlight,
-      AbsentMemory absent) {
+      AbsentMemory absent,
+      LeiosOfferBook offerBook) {
     int n = sources.size();
     Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
     int redialQuota = saidAbsent.isEmpty() ? 0 : (width * REDIAL_NUMERATOR) / REDIAL_DENOMINATOR;
     List<Attempt> wave = new ArrayList<>(width);
+
+    // OFFER TERMS, ahead of both halves below. An offerer is not a guess: under the upstream
+    // contract a peer emits BlockTxsOffer only once its own closure completed and BlockOffer only
+    // after inserting the body, so these are peers that told us they hold what we are about to
+    // ask for. Both halves below answer questions about peers we know nothing about for this EB;
+    // this one asks the peers we DO know something positive about. Closure-offerers first (they
+    // announced completeness), then body-offerers (the closure usually follows within ~1 s).
+    //
+    // An empty (or absent) book contributes nothing, so the composition below is untouched — that
+    // is the rollback, and it is what the "empty book reproduces today's wave" test pins.
+    if (offerBook != null) {
+      claimOfferers(offerBook.closureOfferers(point), wave, width, inFlight);
+      claimOfferers(offerBook.bodyOfferers(point), wave, width, inFlight);
+    }
 
     // Re-dial half: oldest absent answer first — it has had the longest to become true.
     for (LeiosClosureSource source : saidAbsent) {
@@ -573,6 +615,27 @@ public final class LeiosClosureSources {
       wave.add(new Attempt(sources.get(base), false)); // saturated — never dial nothing
     }
     return wave;
+  }
+
+  /**
+   * Claim as many of {@code offerers} as the wave still has room for, in offer order (earliest
+   * offer first — that peer has held it longest). Skips anything already dialling: the
+   * one-dial-per-source rule is what bounds the racer's socket count, and an offerer is not exempt
+   * from it.
+   */
+  private static void claimOfferers(
+      List<LeiosClosureSource> offerers,
+      List<Attempt> wave,
+      int width,
+      Set<LeiosClosureSource> inFlight) {
+    for (LeiosClosureSource source : offerers) {
+      if (wave.size() >= width) {
+        return;
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
   }
 
   private void runAttempt(

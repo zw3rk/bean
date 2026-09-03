@@ -720,6 +720,22 @@ public final class LeiosProducerService {
     return store == null ? "vote-egress: n/a" : store.egressStatus();
   }
 
+  /**
+   * The offer book, when multi-peer offer intake is armed — read only for the status line.
+   *
+   * <p>This is the direct health metric of the intake: it is how much positive (point, peer)
+   * provenance the notify-only links actually delivered. It degrades visibly when they wedge, and
+   * without it a starved intake is indistinguishable from a healthy one, because the ladder's blind
+   * fallback keeps working either way.
+   */
+  private volatile com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook;
+
+  /** Attach the offer book for the status line ({@code null} omits the fragment). */
+  public void setOfferBook(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook) {
+    this.offerBook = offerBook;
+  }
+
   /** Per-seat own-vote placement relative to our own certificate close, for the status line. */
   String ownVotePlacement() {
     java.util.TreeSet<Integer> seats = new java.util.TreeSet<>();
@@ -3447,7 +3463,7 @@ public final class LeiosProducerService {
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
-            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s",
+            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -3487,7 +3503,10 @@ public final class LeiosProducerService {
         closures == null ? "" : " | " + closures.statusLine(),
         suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")",
         repair == null ? "" : repair.statusLine(),
-        voteValidateStatusFragment());
+        voteValidateStatusFragment(),
+        // OFFER-GRAPH HEALTH: how much positive (point, peer) provenance the notify-only intake
+        // links delivered. Omitted entirely when the offer graph is not armed.
+        offerBook == null ? "" : " | " + offerBook.status());
   }
 
   /**

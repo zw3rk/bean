@@ -79,6 +79,19 @@ public final class LeiosClosurePuller implements AutoCloseable {
   }
 
   /**
+   * Pulls {@code point}'s closure from ONE <b>named</b> peer over a throwaway connection — the
+   * offer-directed dial of {@link #offerDirected}. Same never-throw contract as {@link Dialer}.
+   *
+   * <p>A {@link Dialer} cannot express this: it owns the choice of peer (that is the whole point of
+   * the rotating/racing policies), whereas here the peer is given — it is the one that just told us
+   * it holds the closure.
+   */
+  @FunctionalInterface
+  public interface DirectedDialer {
+    boolean pull(DemoPoint point, LeiosClosureSource source, long replyTimeoutNanos);
+  }
+
+  /**
    * Observability seam for per-EB vote accounting: <b>which path acquired each closure, and which
    * ladders gave up</b>. Purely accounting — a listener must be cheap and never throw; it cannot
    * change the acquisition schedule. Paths reported here: {@code LADDER_<rung>} (a throwaway rung
@@ -104,8 +117,30 @@ public final class LeiosClosurePuller implements AutoCloseable {
   /** Path label: the legacy inline standing-link pull (puller-less callers) completed it. */
   public static final String PATH_STANDING = "STANDING";
 
-  /** Path label prefix: throwaway-ladder rung {@code n} succeeded ({@code LADDER_<n>}). */
+  /**
+   * Path label prefix: a <b>BLIND</b> throwaway-ladder rung {@code n} succeeded ({@code
+   * LADDER_<n>}) — no peer had offered this point when the rung composed its wave.
+   */
   public static final String PATH_LADDER_PREFIX = "LADDER_";
+
+  /**
+   * Path label prefix: an <b>offer-informed</b> ladder rung {@code n} succeeded ({@code
+   * OFFERED_<n>}) — the offer book held at least one offerer for this point when the rung composed
+   * its wave, so the wave led with peers that had announced possession.
+   *
+   * <p>Splitting the label is what makes the blind fallback measurable instead of assumed: the
+   * design keeps blind rungs deliberately (absence of an offer is evidence about OUR subscription
+   * set, not about the network), so the yield of each policy has to be readable separately in the
+   * vote ledger and the fetch journal. Expected signature if the offer graph works: {@code
+   * EB_ABSENT} collapses on {@code OFFERED_*} rows and survives on {@code LADDER_*} ones.
+   */
+  public static final String PATH_OFFERED_PREFIX = "OFFERED_";
+
+  /**
+   * Path label: a closure OFFER arrived and we dialled that exact peer at once ({@link
+   * #offerDirected}), instead of waiting for the next rung to poll a rotating window.
+   */
+  public static final String PATH_OFFER_DIRECTED = "OFFER_DIRECTED";
 
   /**
    * How long a bare BlockOffer waits for the peer's BlockTxsOffer before the throwaway ladder
@@ -186,6 +221,27 @@ public final class LeiosClosurePuller implements AutoCloseable {
    * ladder threads; defaults to the no-op so the puller is inert without accounting.
    */
   private volatile AcquisitionListener listener = AcquisitionListener.NONE;
+
+  /**
+   * The offer book, when the offer graph is armed — read ONLY to label a rung {@code OFFERED_<n>}
+   * vs {@code LADDER_<n>}. Null (the default) means every rung is labelled exactly as before.
+   */
+  private volatile LeiosOfferBook offerBook;
+
+  /**
+   * The directed dialer, when the offer graph is armed. Null (the default) makes {@link
+   * #offerDirected} a no-op, so a caller that never armed it behaves exactly as before.
+   */
+  private volatile DirectedDialer directedDialer;
+
+  /**
+   * Points with a directed dial in flight — at most ONE at a time per point. Thirteen intake links
+   * can each deliver a closure offer for the same EB within milliseconds; without this every one of
+   * them would queue on the pull permits behind a dial that is already fetching the same bytes.
+   * The first offerer dials; a later offerer only gets a turn if that dial finished without the
+   * closure, which is exactly when a second peer is worth trying.
+   */
+  private final java.util.Set<DemoPoint> directedInFlight = ConcurrentHashMap.newKeySet();
 
   private volatile boolean closed;
 
@@ -288,6 +344,90 @@ public final class LeiosClosurePuller implements AutoCloseable {
     this.listener = listener == null ? AcquisitionListener.NONE : listener;
   }
 
+  /**
+   * Arm the offer graph on this puller: {@code book} splits the rung labels ({@code OFFERED_<n>}
+   * vs {@code LADDER_<n>}) and {@code dialer} enables {@link #offerDirected}. Either may be
+   * {@code null}; both null is the unarmed default and reproduces the pre-offer-graph behaviour
+   * exactly. Called once at wiring, before any offer can arrive.
+   */
+  public void armOfferGraph(LeiosOfferBook book, DirectedDialer dialer) {
+    this.offerBook = book;
+    this.directedDialer = dialer;
+  }
+
+  /**
+   * A peer just offered the COMPLETE CLOSURE of {@code point}: dial THAT peer, now.
+   *
+   * <p>This is the piece that turns an offer from a poll result into an event. The ladder's rungs
+   * fire on a fixed schedule against a rotating window of the configured ring; an offer names a
+   * peer that has already inserted the closure, so waiting for the next rung spends the vote window
+   * on a guess when the answer is in hand. Measured on magic-164, {@code seen2closure} sat at a p50
+   * of ~2650 ms against a 4000 ms window; a directed dial costs (offer latency + 1 RTT + transfer).
+   *
+   * <p>Bounded by the same permit semaphore as the ladder rungs, and by one dial per point at a
+   * time ({@link #directedInFlight}), so an EB offered by all thirteen intake links still costs one
+   * throwaway socket. A pending defer/ladder is NOT stood down: the ladder thread re-checks {@code
+   * store.hasTxs} before every rung, so a landed directed dial removes its next rung on its own —
+   * and if the directed dial fails, the ladder is still armed as the fallback it was.
+   *
+   * <p>No-op when the offer graph is unarmed, when the closure is already held, or when the puller
+   * is shutting down.
+   */
+  public void offerDirected(DemoPoint point, LeiosClosureSource source) {
+    DirectedDialer dialer = this.directedDialer;
+    if (dialer == null
+        || point == null
+        || source == null
+        || closed
+        || !running.getAsBoolean()
+        || store.hasTxs(point)) {
+      return;
+    }
+    if (!directedInFlight.add(point)) {
+      return; // another offerer's dial for this point is already in flight
+    }
+    Thread.ofVirtual()
+        .name("leios-closure-offered-" + point.slot())
+        .start(
+            () -> {
+              try {
+                runDirected(point, source, dialer);
+              } finally {
+                directedInFlight.remove(point);
+              }
+            });
+  }
+
+  /** One offer-directed dial: permit, re-check, dial, attribute. Never throws. */
+  private void runDirected(DemoPoint point, LeiosClosureSource source, DirectedDialer dialer) {
+    try {
+      // The same permit the ladder rungs take, so an announcement burst cannot turn thirteen
+      // intake links into thirteen concurrent fetches. A dial that cannot get a permit promptly is
+      // dropped rather than queued: the ladder is still armed behind it.
+      if (!permits.tryAcquire(PERMIT_WAIT_MILLIS, TimeUnit.MILLISECONDS)) {
+        return;
+      }
+      try {
+        if (closed || !running.getAsBoolean() || store.hasTxs(point)) {
+          return;
+        }
+        if (dialer.pull(point, source, IN_WINDOW_REPLY_TIMEOUT_NANOS)) {
+          listener.closureAcquired(point, PATH_OFFER_DIRECTED);
+        }
+      } finally {
+        permits.release();
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt(); // close()/shutdown — exit quietly
+    } catch (RuntimeException dialerBug) {
+      // The dialer contract is never-throw; containing it here keeps one bad offer from costing
+      // the intake loop that delivered it.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 offer-directed dial to " + source + " for " + point + " threw: " + dialerBug);
+    }
+  }
+
   /** The attached listener — {@code LeiosEbFollower} reports its standing OFFER pulls here. */
   public AcquisitionListener listener() {
     return listener;
@@ -370,11 +510,18 @@ public final class LeiosClosurePuller implements AutoCloseable {
           boolean inWindow = offsetMillis < IN_WINDOW_HORIZON_MILLIS;
           long replyTimeoutNanos =
               inWindow ? IN_WINDOW_REPLY_TIMEOUT_NANOS : SALVAGE_REPLY_TIMEOUT_NANOS;
+          // Read the book BEFORE the dial: that is the state claimWave composed this rung's wave
+          // from, so the label describes the policy that actually ran. Unarmed ⇒ always LADDER_.
+          LeiosOfferBook book = this.offerBook;
+          String pathPrefix =
+              book != null && book.hasOfferer(point) ? PATH_OFFERED_PREFIX : PATH_LADDER_PREFIX;
           // In-window rungs race every source; salvage rungs rotate one per rung (see the fields).
           if ((inWindow ? inWindowDialer : dialer).pull(point, replyTimeoutNanos, rung)) {
             // Acquired on a throwaway connection — deposited at the standard populate point.
-            // Report WHICH rung landed it, so a vote-ledger row can pinpoint acquisition timing.
-            listener.closureAcquired(point, PATH_LADDER_PREFIX + rung);
+            // Report WHICH rung landed it, so a vote-ledger row can pinpoint acquisition timing,
+            // and WHETHER it was offer-informed, so the blind fallback's yield is measured rather
+            // than assumed (see PATH_OFFERED_PREFIX).
+            listener.closureAcquired(point, pathPrefix + rung);
             return;
           }
         } finally {

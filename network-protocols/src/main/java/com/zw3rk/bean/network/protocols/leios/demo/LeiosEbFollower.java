@@ -222,6 +222,31 @@ public final class LeiosEbFollower {
   public record Stats(int ebsStored, int txBatchesStored, int votesStored, int verifiedTxs) {}
 
   /**
+   * The offer-graph attachments for a follow: the shared {@link LeiosOfferBook} that the
+   * notify-only intake links ({@link LeiosOfferIntake}) write into, and the {@link
+   * LeiosVoteDedupGate} that every vote deposit passes through.
+   *
+   * <p>{@link #off()} is the unarmed default and is byte-for-byte today's behaviour: no book means
+   * the in-window wave composes exactly as before and every rung keeps its {@code LADDER_<n>}
+   * label; the disabled gate returns the caller's own vote list, so {@code putVotes} sees precisely
+   * what arrived.
+   *
+   * <p>The gate belongs on THIS link too, not only on the intake links: the standing link receives
+   * the relay's echo of votes bean itself cast, and re-broadcasting those to every downstream
+   * subscriber is the same amplification the intake links would cause.
+   */
+  public record OfferGraph(LeiosOfferBook book, LeiosVoteDedupGate voteGate) {
+    public OfferGraph {
+      voteGate = voteGate == null ? LeiosVoteDedupGate.DISABLED : voteGate;
+    }
+
+    /** The unarmed default — no book, no gate. */
+    public static OfferGraph off() {
+      return new OfferGraph(null, LeiosVoteDedupGate.DISABLED);
+    }
+  }
+
+  /**
    * Run a <b>dedicated-connection</b> EB-layer follow loop until {@code running} goes false (or the
    * calling thread is interrupted): dial {@code host:port}, handshake ({@code magic}), keep-alive,
    * then loop {@link #followInto} into {@code store} — reconnecting with backoff on disconnect.
@@ -329,13 +354,36 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<LeiosClosurePuller> pullerReady) {
     follow(
         host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
-        Tuning.production());
+        OfferGraph.off());
   }
 
   /**
-   * As above with an explicit {@link Tuning} (test seam) — production always calls the 9-arg form
-   * above, which supplies {@link Tuning#production()}. See {@link #NOTIFY_ROTATE_PROPERTY} for
-   * what {@code tuning.rotateStanding()} changes.
+   * As above, attaching the offer graph ({@link OfferGraph}): the in-window wave leads with peers
+   * that offered this EB, a closure offer dials that peer at once ({@link
+   * LeiosClosurePuller#offerDirected}), rungs split their labels into {@code OFFERED_<n>} /
+   * {@code LADDER_<n>}, and every vote deposit passes the dedup gate. {@link OfferGraph#off()}
+   * reproduces the 9-arg form exactly.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      OfferGraph offerGraph) {
+    follow(
+        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
+        Tuning.production(), offerGraph);
+  }
+
+  /**
+   * As above with an explicit {@link Tuning} (test seam) — production always calls the public forms
+   * above, which supply {@link Tuning#production()}. See {@link #NOTIFY_ROTATE_PROPERTY} for what
+   * {@code tuning.rotateStanding()} changes.
    */
   static void follow(
       String host,
@@ -348,6 +396,24 @@ public final class LeiosEbFollower {
       LeiosClosureSources.AttemptObserver attemptObserver,
       java.util.function.Consumer<LeiosClosurePuller> pullerReady,
       Tuning tuning) {
+    follow(
+        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady, tuning,
+        OfferGraph.off());
+  }
+
+  /** The implementation: explicit {@link Tuning} AND an explicit {@link OfferGraph}. */
+  static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      Tuning tuning,
+      OfferGraph offerGraph) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
@@ -379,7 +445,9 @@ public final class LeiosEbFollower {
                         replyTimeoutNanos,
                         connection),
                 attemptObserver,
-                raceWidth)
+                raceWidth,
+                // Offer terms lead the wave when the book is armed; null/empty = today's wave.
+                offerGraph.book())
             : salvageDialer;
     LOG.log(
         System.Logger.Level.INFO,
@@ -402,6 +470,31 @@ public final class LeiosEbFollower {
             LeiosClosurePuller.MAX_CONCURRENT_PULLS,
             inWindowDialer)) {
       puller.setListener(listener);
+      if (offerGraph.book() != null) {
+        // The offer graph's two live edges, both owned by the puller so there is still exactly ONE
+        // component deciding when a closure is dialled:
+        //   1. a directed dialer — the same throwaway fetch every rung uses, aimed at ONE peer;
+        //   2. the book, read only to split a rung's label (OFFERED_<n> vs LADDER_<n>).
+        puller.armOfferGraph(
+            offerGraph.book(),
+            (point, source, replyTimeoutNanos) ->
+                fetchClosureOutcome(
+                        source.host(),
+                        source.port(),
+                        source.magic(),
+                        point,
+                        store,
+                        replyTimeoutNanos)
+                    .held());
+        // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
+        // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
+        // simply records offers until the follow loop is up.
+        offerGraph.book().setListener(puller::offerDirected);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 Leios offer graph armed: waves lead with offerers, a closure offer dials that peer"
+                + " directly, and rungs report OFFERED_<n> vs LADDER_<n>");
+      }
       pullerReady.accept(puller);
 
       // The standing-connection ring: primary ({@code host:port}) first, then whatever else
@@ -512,7 +605,8 @@ public final class LeiosEbFollower {
                     NOTIFICATIONS_PER_BATCH,
                     TARGETED_REPLY_TIMEOUT_NANOS,
                     puller,
-                    activity);
+                    activity,
+                    offerGraph.voteGate());
               }
             } finally {
               // The servers die with the connection: interrupt (task #26 — a notify server
@@ -1010,7 +1104,15 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       int maxNotifications,
       long replyTimeoutNanos) {
-    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, null, null);
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        null,
+        null,
+        LeiosVoteDedupGate.DISABLED);
   }
 
   /**
@@ -1030,7 +1132,15 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       LeiosClosurePuller puller) {
     java.util.Objects.requireNonNull(puller, "puller");
-    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, null);
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        null,
+        LeiosVoteDedupGate.DISABLED);
   }
 
   /** As above, also touching {@code activity} per drained notification (watchdog + rotation). */
@@ -1042,9 +1152,35 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
       NotifyActivity activity) {
+    return followInto(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        LeiosVoteDedupGate.DISABLED);
+  }
+
+  /**
+   * As above, passing every vote batch through {@code voteGate} before it reaches the store. The
+   * standing link needs the gate for the same reason the intake links do: with the offer graph
+   * armed the same network vote arrives on many links, and {@code putVotes} re-broadcasts each
+   * batch to every downstream subscriber. {@link LeiosVoteDedupGate#DISABLED} is the pass-through.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate) {
     java.util.Objects.requireNonNull(puller, "puller");
     return followIntoImpl(
-        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, activity);
+        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, activity, voteGate);
   }
 
   /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
@@ -1055,7 +1191,8 @@ public final class LeiosEbFollower {
       int maxNotifications,
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
-      NotifyActivity activity) {
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -1151,8 +1288,14 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.Votes v -> {
-          store.putVotes(v.votes());
-          votes += v.votes().size();
+          // The gate returns the caller's OWN list when it filtered nothing, so the disabled gate
+          // deposits precisely what arrived — an empty batch included. An all-duplicate batch is
+          // dropped whole rather than re-broadcast to every downstream subscriber.
+          java.util.List<DemoLeiosNotify.Vote> admitted = voteGate.admit(v.votes());
+          if (admitted == v.votes() || !admitted.isEmpty()) {
+            store.putVotes(admitted);
+            votes += admitted.size();
+          }
         }
         case DemoLeiosNotify.Done ignored -> {
           return new Stats(ebs, txBatches, votes, verifiedTxs);

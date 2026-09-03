@@ -527,4 +527,174 @@ final class LeiosClosurePullerTest {
 
     assertEquals(1, dials.size(), "a null in-window dialer is the single-dialer configuration");
   }
+
+  // ---------------------------------------------------------------------------------------------
+  // OFFER-DIRECTED acquisition: an offer is an EVENT, not something the next rung might poll for.
+  // ---------------------------------------------------------------------------------------------
+
+  private static final LeiosClosureSource OFFERER =
+      new LeiosClosureSource("offerer.example", 3001, 164);
+
+  /** Records every listener path, in order. */
+  private static final class PathListener implements LeiosClosurePuller.AcquisitionListener {
+    final List<String> paths = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    @Override
+    public void closureAcquired(DemoPoint point, String path) {
+      paths.add(path);
+    }
+  }
+
+  /** A puller whose ladder never dials, so only the directed path can produce an event. */
+  private static LeiosClosurePuller quietLadder(LeiosRelayStore store) {
+    return new LeiosClosurePuller(
+        (pt, t) -> false, store, () -> true, 60_000, new long[] {60_000}, 2);
+  }
+
+  @Test
+  @Timeout(30)
+  void anUnarmedPullerIgnoresAnOfferDirectedDial() throws Exception {
+    // Default-OFF: without armOfferGraph the offer graph does not exist and this is a no-op, so a
+    // build that ships it cannot change behaviour until an operator arms it.
+    DemoPoint p = point(60);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {60}));
+    AtomicInteger dials = new AtomicInteger();
+    PathListener listener = new PathListener();
+
+    try (LeiosClosurePuller puller = quietLadder(store)) {
+      puller.setListener(listener);
+      puller.offerDirected(p, OFFERER);
+      Thread.sleep(200);
+      assertEquals(0, dials.get());
+      assertEquals(List.of(), listener.paths);
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void anOfferDirectedDialAsksExactlyThatPeerAndReportsIt() throws Exception {
+    DemoPoint p = point(61);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {61}));
+    List<LeiosClosureSource> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+    PathListener listener = new PathListener();
+
+    try (LeiosClosurePuller puller = quietLadder(store)) {
+      puller.setListener(listener);
+      puller.armOfferGraph(
+          new LeiosOfferBook(),
+          (pt, source, timeout) -> {
+            asked.add(source);
+            store.putTxs(pt, List.of(new byte[] {61})); // the dial landed the closure
+            return true;
+          });
+
+      puller.offerDirected(p, OFFERER);
+      poll(() -> !listener.paths.isEmpty());
+    }
+
+    assertEquals(List.of(OFFERER), asked, "the dial goes to the peer that volunteered, alone");
+    assertEquals(List.of(LeiosClosurePuller.PATH_OFFER_DIRECTED), listener.paths);
+  }
+
+  @Test
+  @Timeout(30)
+  void anOfferForAClosureWeAlreadyHoldDialsNothing() throws Exception {
+    DemoPoint p = point(62);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {62}));
+    store.putTxs(p, List.of(new byte[] {62}));
+    AtomicInteger dials = new AtomicInteger();
+
+    try (LeiosClosurePuller puller = quietLadder(store)) {
+      puller.armOfferGraph(
+          new LeiosOfferBook(),
+          (pt, source, timeout) -> {
+            dials.incrementAndGet();
+            return true;
+          });
+
+      puller.offerDirected(p, OFFERER);
+      Thread.sleep(200);
+    }
+
+    assertEquals(0, dials.get(), "an offer for something we hold is information, not work");
+  }
+
+  @Test
+  @Timeout(30)
+  void thirteenOfferersForOnePointCostOneDial() throws Exception {
+    // Every intake link offers the same EB within milliseconds. Without the per-point guard all
+    // thirteen would queue on the pull permits behind a dial already fetching the same bytes.
+    DemoPoint p = point(63);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {63}));
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger dials = new AtomicInteger();
+
+    try (LeiosClosurePuller puller = quietLadder(store)) {
+      puller.armOfferGraph(
+          new LeiosOfferBook(),
+          (pt, source, timeout) -> {
+            dials.incrementAndGet();
+            try {
+              release.await(10, TimeUnit.SECONDS);
+            } catch (InterruptedException stopped) {
+              Thread.currentThread().interrupt();
+            }
+            return false;
+          });
+
+      puller.offerDirected(p, OFFERER);
+      poll(() -> dials.get() == 1);
+      for (int i = 0; i < 12; i++) {
+        puller.offerDirected(p, new LeiosClosureSource("peer" + i + ".example", 3001, 164));
+      }
+      Thread.sleep(200);
+      assertEquals(1, dials.get(), "one directed dial per point at a time");
+      release.countDown();
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // Rung LABELS: the blind fallback stays, but its yield must be readable separately.
+  // ---------------------------------------------------------------------------------------------
+
+  @Test
+  @Timeout(30)
+  void aBlindRungKeepsTheLadderLabel() throws Exception {
+    DemoPoint p = point(64);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {64}));
+    PathListener listener = new PathListener();
+
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller((pt, t) -> true, store, () -> true, 0, new long[] {0}, 2)) {
+      puller.setListener(listener);
+      puller.armOfferGraph(new LeiosOfferBook(), null); // armed, but nobody offered this point
+      puller.escalate(p);
+      poll(() -> !listener.paths.isEmpty());
+    }
+
+    assertEquals(List.of(LeiosClosurePuller.PATH_LADDER_PREFIX + "0"), listener.paths);
+  }
+
+  @Test
+  @Timeout(30)
+  void anOfferInformedRungIsLabelledSeparately() throws Exception {
+    DemoPoint p = point(65);
+    LeiosRelayStore store = storeWithBody(p, List.of(new byte[] {65}));
+    PathListener listener = new PathListener();
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordBody(p, OFFERER);
+
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller((pt, t) -> true, store, () -> true, 0, new long[] {0}, 2)) {
+      puller.setListener(listener);
+      puller.armOfferGraph(book, null);
+      puller.escalate(p);
+      poll(() -> !listener.paths.isEmpty());
+    }
+
+    assertEquals(
+        List.of(LeiosClosurePuller.PATH_OFFERED_PREFIX + "0"),
+        listener.paths,
+        "an offer-informed rung must be distinguishable from a blind one in the ledger");
+  }
 }

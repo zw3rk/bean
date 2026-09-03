@@ -87,6 +87,50 @@ final class LeiosClosureFetchJournalTest {
   }
 
   @Test
+  @DisplayName("(-) with no offer graph every dial is stamped BLIND — which is the truth")
+  void withoutTheOfferGraphEveryDialIsBlind() {
+    Collector out = new Collector();
+    LeiosClosureFetchJournal journal = out.journal();
+
+    journal.attempted(A, new DemoPoint(1581003, ebHash(1)), ClosureFetchOutcome.EB_ABSENT, 92);
+
+    assertTrue(out.lines.getFirst().text().contains("policy=BLIND"), out.lines.getFirst().text());
+  }
+
+  @Test
+  @DisplayName("(+) THE SPLIT: an offered dial and a blind dial are distinguishable in the record")
+  void offeredAndBlindDialsAreDistinguishable() {
+    // Without this the two policies pool into one EB_ABSENT rate and the whole offer graph is
+    // unfalsifiable: its acceptance predicate is that EB_ABSENT collapses on OFFERED dials while
+    // surviving on BLIND ones.
+    Collector out = new Collector();
+    LeiosClosureFetchJournal journal = out.journal();
+    DemoPoint point = new DemoPoint(1581003, ebHash(1));
+    journal.setOfferProvenance((p, source) -> source.equals(A));
+
+    journal.attempted(A, point, ClosureFetchOutcome.SERVED, 120);
+    journal.attempted(B, point, ClosureFetchOutcome.EB_ABSENT, 92);
+
+    assertTrue(out.lines.get(0).text().contains("policy=OFFERED"), out.lines.get(0).text());
+    assertTrue(out.lines.get(1).text().contains("policy=BLIND"), out.lines.get(1).text());
+  }
+
+  @Test
+  @DisplayName("(-) a throwing provenance predicate must never cost the fold")
+  void aThrowingProvenanceIsContained() {
+    Collector out = new Collector();
+    LeiosClosureFetchJournal journal = out.journal();
+    journal.setOfferProvenance(
+        (p, source) -> {
+          throw new IllegalStateException("observability must never cost the fold");
+        });
+
+    journal.attempted(A, new DemoPoint(1, ebHash(1)), ClosureFetchOutcome.EB_ABSENT, 1);
+
+    assertTrue(out.lines.getFirst().text().contains("policy=BLIND"), out.lines.getFirst().text());
+  }
+
+  @Test
   @DisplayName("(+) the concession summary aggregates per source AND outcome, with counts")
   void summarizeAggregatesPerSourceAndOutcome() {
     LeiosClosureFetchJournal journal = new Collector().journal();

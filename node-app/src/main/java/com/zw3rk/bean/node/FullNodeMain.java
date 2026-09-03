@@ -2774,16 +2774,54 @@ public final class FullNodeMain {
         final java.util.concurrent.atomic.AtomicReference<
                 com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller>
             closurePullerRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+        // THE OFFER GRAPH (default OFF). Armed, bean subscribes to the LeiosNotify stream of every
+        // ring peer instead of just the one it fetches on, records who offered what in a bounded
+        // book, leads each in-window wave with those peers, and dials a closure-offerer the moment
+        // it volunteers. Unarmed, the book is null and the gate is the pass-through, so every path
+        // below is exactly what it was: same wave composition, same LADDER_<n> labels, same
+        // putVotes deposits, same announce+0 first dial.
+        final boolean offerIntakeArmed =
+            Boolean.getBoolean(
+                com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.INTAKE_PROPERTY);
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
+            offerIntakeArmed
+                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook(
+                    Integer.getInteger(
+                        "cardano.bean.leios.offer.book.points",
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook
+                            .DEFAULT_MAX_TRACKED_POINTS))
+                : null;
+        // MANDATORY with intake, inert without it: N links carry the SAME network votes, and every
+        // putVotes batch is re-broadcast to every downstream subscriber. See LeiosVoteDedupGate.
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedupGate =
+            offerIntakeArmed
+                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate(
+                    Integer.getInteger(
+                        "cardano.bean.leios.vote.dedup.size",
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate
+                            .DEFAULT_CAPACITY))
+                : com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate.DISABLED;
+        final long announceClosureDeferMillis =
+            announceClosureDeferMillis(
+                System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
+        if (offerBook != null) {
+          // Every journalled dial is stamped policy=OFFERED|BLIND, so the blind fallback's yield
+          // is read off the record instead of assumed (acceptance predicate: EB_ABSENT collapses
+          // on OFFERED dials and survives on BLIND ones).
+          closureFetchJournal.setOfferProvenance(offerBook::hasOffered);
+        }
         if (leiosProducer != null) {
+          leiosProducer.setOfferBook(offerBook); // status-line gauge; null ⇒ fragment omitted
           leiosProducer.setAnnouncedClosureAcquirer(
               point -> {
                 var puller = closurePullerRef.get();
                 if (puller != null) {
                   // An announcement is not a consumed offer: the EB may not exist at any peer yet.
-                  // -Dcardano.bean.leios.closure.announceDeferMillis delays this first dial off the
-                  // dead zone (measured: 0.3-12.8% SERVED at announce+0..1s vs 76-91% at +2..4s).
-                  // 0 (default) keeps today's behaviour.
-                  puller.escalateAfter(point, ANNOUNCE_CLOSURE_DEFER_MILLIS);
+                  // The defer keeps this first dial off the measured dead zone (0.3-12.8% SERVED at
+                  // announce+0..1s vs 76-91% at +2..4s). 0 unless the offer graph is armed to cover
+                  // that window with something better than a guess — see announceClosureDeferMillis.
+                  puller.escalateAfter(point, announceClosureDeferMillis);
                 }
               });
         }
@@ -2803,8 +2841,7 @@ public final class FullNodeMain {
                         // The standing notify link stays on --target; only the throwaway closure
                         // ladder fans out — in-window rungs RACE every source at once, salvage
                         // rungs rotate one per rung (see LeiosClosureSources).
-                        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
-                            target, configuredRoots),
+                        closureSources,
                         demoLeiosStore,
                         running::get,
                         // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
@@ -2817,13 +2854,56 @@ public final class FullNodeMain {
                         // sweep reports into (above) — now the in-window ladder's dials are ALSO
                         // forensic (source, outcome, elapsed) instead of only the backstop's.
                         closureFetchJournal,
-                        closurePullerRef::set));
+                        closurePullerRef::set,
+                        // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
+                        // DISABLED) — byte-identical to the pre-offer-graph follow.
+                        new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                            .OfferGraph(offerBook, voteDedupGate)));
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
                 + target.host()
                 + ":"
                 + target.port());
+        if (offerBook != null) {
+          // IN-DEGREE > 1. The standing link already consumes --target's offers; every OTHER ring
+          // peer gets a notify-only intake, so an EB held anywhere in the ring reaches the book
+          // instead of being invisible until a blind rung happens to guess that peer.
+          com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource standing =
+              new com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource(
+                  target.host(), target.port(), target.magic());
+          int intakes = 0;
+          for (com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source :
+              closureSources.all()) {
+            if (source.equals(standing)) {
+              continue; // already subscribed, on the standing link
+            }
+            final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource intakeSource =
+                source;
+            Thread.ofVirtual()
+                .name("leios-offer-intake-" + intakeSource.host() + ":" + intakeSource.port())
+                .start(
+                    () ->
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.run(
+                            intakeSource, demoLeiosStore, offerBook, voteDedupGate, running::get));
+            intakes++;
+          }
+          LOG.log(
+              System.Logger.Level.INFO,
+              "🌿 Leios offer intake ARMED: notify-only subscriptions to "
+                  + intakes
+                  + " ring peer(s) beside the standing link; announcement defer "
+                  + announceClosureDeferMillis
+                  + " ms");
+          if (intakes == 0) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "🌿 Leios offer intake is armed but every closure source IS --target — there is"
+                    + " nobody else to subscribe to, so the offer book can only ever hold what the"
+                    + " standing link already sees. Name independent peers with"
+                    + " -Dcardano.bean.leios.closure.peers=host:port,...");
+          }
+        }
         // EB3 (#131): also serve the demo Leios layer (mux 18/19) to INBOUND peers on the --listen
         // path, so peers dialing us pull our forged EBs — announce (BlockOffer) + body/txs. The
         // producer mirrors each forged EB into demoLeiosStore (mirrorForgedEbToDemo); the outbound
@@ -5395,11 +5475,48 @@ public final class FullNodeMain {
   }
 
   /**
-   * Defer before the announcement-triggered closure ladder fires its first dial, in milliseconds.
-   * 0 (default) is today's behaviour. See {@code LeiosClosurePuller#escalateAfter}.
+   * Operator override for the defer before the announcement-triggered closure ladder fires its
+   * first dial, in milliseconds. See {@code LeiosClosurePuller#escalateAfter} and {@link
+   * #announceClosureDeferMillis}.
    */
-  private static final long ANNOUNCE_CLOSURE_DEFER_MILLIS =
-      Long.getLong("cardano.bean.leios.closure.announceDeferMillis", 0L);
+  static final String ANNOUNCE_CLOSURE_DEFER_PROPERTY =
+      "cardano.bean.leios.closure.announceDeferMillis";
+
+  /**
+   * The announcement defer once the offer graph is armed: the measured dead zone.
+   *
+   * <p>An announcement says an EB was announced, not that any peer holds it — measured on
+   * magic-164, a dial at announce+0..1 s is SERVED 0.3-12.8% of the time against 76-91% at +2..4 s.
+   * With multi-peer offer intake live, that first two seconds is covered by something better than a
+   * guess: if anyone in our subscription set actually has the EB that early they will OFFER it, and
+   * the offer dials that peer directly. So the announcement stops paying for announce+0 blind dials
+   * and becomes what it always was — the safety net behind the offer path.
+   */
+  static final long ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS = 2_000L;
+
+  /**
+   * Resolve the announcement-triggered defer: an explicit, well-formed, non-negative property value
+   * always wins; otherwise {@link #ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS} when the offer
+   * graph is armed and {@code 0} — today's behaviour — when it is not.
+   *
+   * <p>The default is conditional on purpose. Deferring the first dial is only an improvement when
+   * something else covers the gap; with no offer intake there is nothing else, and a 2 s defer
+   * would be a pure regression. Tying the two together means the flag that arms the offer graph is
+   * the only decision an operator has to make.
+   */
+  static long announceClosureDeferMillis(String propertyValue, boolean offerGraphArmed) {
+    if (propertyValue != null) {
+      try {
+        long parsed = Long.parseLong(propertyValue.trim());
+        if (parsed >= 0) {
+          return parsed;
+        }
+      } catch (NumberFormatException malformed) {
+        // fall through to the default — a typo costs the override, never the node
+      }
+    }
+    return offerGraphArmed ? ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS : 0L;
+  }
 
   private static LeiosProducerService buildLeiosProducerService(
       LedgerStateTracker tracker,

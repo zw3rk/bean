@@ -851,4 +851,94 @@ final class LeiosClosureSourcesTest {
                 2)
             .pull(POINT, WAVE_BUDGET_NANOS, 0));
   }
+
+  // -------------------------------------------------------------------------------------------
+  // The OFFER TERM: rank peers that told us they hold this EB ahead of the two blind halves.
+  // -------------------------------------------------------------------------------------------
+
+  /** Dial every source of a {@code ring(n)} rung and report which hosts it asked. */
+  private static List<String> waveOf(
+      LeiosClosureSources sources, int width, int rung, LeiosOfferBook book) {
+    List<String> dialed = new CopyOnWriteArrayList<>();
+    sources
+        .racingDialer(
+            (source, point, timeout, connection) -> {
+              dialed.add(source.host());
+              return ClosureFetchOutcome.NO_EB_REPLY;
+            },
+            LeiosClosureSources.AttemptObserver.NONE,
+            width,
+            book)
+        .pull(POINT, WAVE_BUDGET_NANOS, rung);
+    return dialed.stream().sorted().toList();
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) AN EMPTY BOOK REPRODUCES TODAY'S WAVE — the rollback, pinned")
+  void anEmptyBookComposesExactlyTheOldWave() {
+    // This is the property the whole feature has to satisfy before it can ship: with no offer
+    // information, wave composition must be indistinguishable from the pre-offer-graph dialer.
+    for (int rung = 0; rung < 3; rung++) {
+      List<String> withoutBook = waveOf(ring(12), 4, rung, null);
+      List<String> withEmptyBook = waveOf(ring(12), 4, rung, new LeiosOfferBook());
+      assertEquals(withoutBook, withEmptyBook, "rung " + rung + " must compose identically");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: the wave leads with the peers that OFFERED this EB's closure")
+  void closureOfferersLeadTheWave() {
+    // Rung 0's blind window is s0..s3. An offer from s9 is evidence about s9 and THIS EB — the
+    // ring position it happens to occupy is not evidence about anything.
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(9));
+
+    List<String> dialed = waveOf(ring(12), 4, 0, book);
+
+    assertTrue(dialed.contains("s9.example"), "the offerer must be dialled; wave was " + dialed);
+    assertEquals(4, dialed.size(), "the wave is still exactly `width` wide");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) closure-offerers rank ahead of body-offerers, which rank ahead of the halves")
+  void closureOfferersOutrankBodyOfferers() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordBody(POINT, src(8));
+    book.recordClosure(POINT, src(9));
+
+    // Width 1: only the single best-ranked source gets the slot.
+    List<String> dialed = waveOf(ring(12), 1, 0, book);
+
+    assertEquals(
+        List.of("s9.example"),
+        dialed,
+        "announced closure completeness beats a bare body offer, which beats a blind guess");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) a body-offerer still outranks the blind halves when nobody offered a closure")
+  void bodyOfferersOutrankTheBlindHalves() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordBody(POINT, src(8));
+
+    assertEquals(List.of("s8.example"), waveOf(ring(12), 1, 0, book));
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) offerers do not widen the wave — the one-dial-per-source ceiling is unchanged")
+  void offerersDoNotWidenTheWave() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    for (int i = 4; i < 12; i++) {
+      book.recordClosure(POINT, src(i));
+    }
+
+    List<String> dialed = waveOf(ring(12), 4, 0, book);
+
+    assertEquals(4, dialed.size(), "a book full of offerers still costs exactly `width` sockets");
+  }
 }

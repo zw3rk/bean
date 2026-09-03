@@ -204,7 +204,12 @@ public final class LeiosVoteBuffer implements LeiosServable {
         && vote.voterId() >= 0;
   }
 
-  private static String dedupKey(DemoLeiosNotify.Vote vote) {
+  /**
+   * The identity of a vote for dedup: {@code (rbHash, voterId, signature)}. Package-visible because
+   * {@link LeiosVoteDedupGate} gates the SAME votes one hop earlier (at {@code putVotes}, before
+   * the store fans them out) and the two surfaces must not disagree about what "the same vote" is.
+   */
+  static String dedupKey(DemoLeiosNotify.Vote vote) {
     return HEX.formatHex(vote.rbHash()) + ':' + vote.voterId() + ':' + HEX.formatHex(
         vote.signature());
   }
