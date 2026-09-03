@@ -31,15 +31,33 @@ decode call; there is no version-free codec.
 
 ### CBOR-01: The 23-element threshold flips definite ↔ indefinite framing
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: all eras ≥ Shelley (PV ≥ 2), every `Set`, `Map`, `Seq`, `StrictSeq`, `[a]`, `VMap`
-- **Behaviour**: The encoder emits a **definite**-length header when the container has
-  `<= 23` elements and an **indefinite**-length header (`0x9F…0xFF` / `0xBF…0xFF`) when it has
-  `>= 24`. The constant is `lengthThreshold = 23`, chosen because 24+ needs a 2-byte head so
-  indefinite is one byte cheaper.
+- **Verified**: CORRECTED by review 2026-09-03 — Seq/StrictSeq have no version gate, [a] is always indefinite below PV 2, and the byte saving starts at 256 elements
+- **Applies to**: `Set`, `Map`, `VMap`: PV ≥ 2 (at PV < 2 the encoding is definite always).
+  `Seq`, `StrictSeq`: **all** versions, no version gate at all. `[a]`: PV ≥ 2; at PV < 2 a list
+  is **always** indefinite.
+- **Behaviour**: Where the threshold applies, the encoder emits a **definite**-length header
+  when the container has `<= 23` elements and an **indefinite**-length header
+  (`0x9F…0xFF` / `0xBF…0xFF`) when it has `>= 24`. The constant is `lengthThreshold = 23`.
+  Three separate regimes hide behind that one constant:
+  - `encodeMap` / `encodeVMap` / `encodeSet` wrap the threshold in
+    `ifEncodingVersionAtLeast (natVersion @2)`; below PV 2 they emit `exactMapLenEncoding` /
+    `exactListLenEncoding`, i.e. **definite regardless of size**.
+  - `encodeSeq` / `encodeStrictSeq` call `variableListLenEncoding` with **no**
+    `ifEncodingVersionAtLeast` at all — the 23 threshold applies at every version, 0 included.
+  - `encodeList` uses `encodeFoldableAsIndefLenList` unconditionally below PV 2, i.e. a list
+    at PV 0/1 is **always** indefinite, and only from PV 2 does it take the threshold branch.
+  The rationale is *fewer* bytes, not "one byte cheaper": for 24..255 elements definite
+  (`98 nn`) and indefinite (`9f … ff`) are both 2 bytes of overhead; the saving only begins at
+  256 elements (`99 nn nn` = 3 bytes vs 2).
 - **Naive-implementation trap**: Emitting definite-length always (the "obviously canonical"
   choice), or indefinite always. Either produces different bytes for containers of 24+
   elements, which changes every hash computed over those bytes (block body segments, TxBody
-  MemoBytes, script integrity).
+  MemoBytes, script integrity). Also: porting the PV < 2 rule from the **haddock** rather than
+  the code. The doc comments on `encodeMap` (`Encoder.hs:391-396`) and `encodeSet`
+  (`Encoder.hs:470-478`) both claim "[< 2] - Variable length encoding", which is the opposite
+  of what the code does; only `encodeList`'s haddock (`Encoder.hs:493-498`) is accurate.
+  Indefinite framing at PV < 2 is rejected outright by `decodeMapSkel`/`decodeSetSkel`, which
+  call `decodeMapLen`/`decodeListLen`.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:433-443`
   ```haskell
   variableMapLenEncoding :: Int -> Encoding -> Encoding
@@ -51,19 +69,33 @@ decode call; there is no version-free codec.
   lengthThreshold :: Int
   lengthThreshold = 23
   ```
-  and `.../Encoder.hs:458-468` (`variableListLenEncoding`).
+  and `.../Encoder.hs:457-468` (`variableListLenEncoding`). The version gates are at
+  `.../Encoder.hs:402-407` (`encodeMap`), `:417-422` (`encodeVMap`), `:480-491` (`encodeSet`),
+  `:500-508` (`encodeList`); the ungated `Seq`/`StrictSeq` encoders are at `:513` and `:517`.
+  The threshold comment itself is at `.../Encoder.hs:440-441`:
+  ```haskell
+  -- | This is the optimal maximum number for encoding exact length. Above that threashold
+  -- using variable length encoding will result in less bytes on the wire.
+  ```
 - **Consequence if wrong**: hash mismatch → block rejected / chain divergence when forging.
 - **Test vector**: 24 distinct `TxIn`s in TxBody field 0 must encode as
   `d9 0102 9f <24 items> ff` at PV≥9; 23 of them as `d9 0102 97 <23 items>`.
   Ground truth: `cabal repl cardano-ledger-binary` then
   `serialize' (natVersion @9) (Set.fromList [1..24 :: Int])` (expect `d9 0102 9f …ff`) vs
   `serialize' (natVersion @9) (Set.fromList [1..23 :: Int])` (expect `d9 0102 97 …`).
+  For the PV < 2 map regime the runnable doctest already in the source is the vector,
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:787-788`:
+  `fromFlatTerm (toPlainDecoder Nothing (natVersion @1) (decodeMap decodeInt decodeBytes)) [TkMapBegin,…]`
+  → `Left "decodeMapLen: unexpected token TkMapBegin"`, while the same input at
+  `natVersion @2` succeeds (`Decoder.hs:789-790`).
 - **Existing golden data**: NONE directly; `eras/*/impl/golden/tx.cbor` exercise small sets only.
+  The PV < 2 map/set doctests live in the `Decoder.hs` module header.
 
 ---
 
 ### CBOR-02: Set encoding has THREE regimes, and tag 258 is forbidden in the middle one
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all `Set` fields, all eras
 - **Behaviour**:
   - **PV < 2** (Byron): `encodeTag 258` **followed by a definite-length** array. Decoder
@@ -98,50 +130,62 @@ decode call; there is no version-free codec.
   - PV9 → `d9 0102 83 01 02 03`
   Decoding `d9 0102 83 01 02 03` at PV8 **must fail**. Decoding `83 01 02 03` at PV9 **must succeed**.
   Ground truth: `decodeFull' (natVersion @8) "\xd9\x01\x02\x83\x01\x02\x03" :: Either DecoderError (Set Int)`.
+  From PV 9 a `Set` may legitimately arrive in **four** shapes, and all four must decode to the
+  same value and must all reject duplicates:
+  - (a) definite array — `82 01 02` decodes; `82 01 01` **must fail**
+  - (b) `tag 258` + definite array — `d9 0102 82 01 02` decodes; `d9 0102 82 01 01` **must fail**
+  - (c) indefinite array — `9f 01 02 ff` decodes; `9f 01 01 ff` **must fail**
+  - (d) `tag 258` + indefinite array — `d9 0102 9f 01 02 ff` decodes; `d9 0102 9f 01 01 ff` **must fail**
+  Implementing duplicate detection only on the definite path is the classic miss.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/cddl/data/conway.cddl:130` — `set<a0> = #6.258([* a0])/ [* a0]`.
+  The four shapes are pinned by
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/test/Test/Cardano/Ledger/Binary/Success.hs:21-33`
+  (all four decode identically for PV 9..maxBound) and
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/test/Test/Cardano/Ledger/Binary/Failure.hs:34-68`
+  (`"set duplicates are not allowed starting v9"`, across all four); run with
+  `cabal test cardano-ledger-binary:tests --test-options='--match "/Failures/"'`.
+  The regime split is directly visible in the era goldens: `eras/shelley/impl/golden/tx.cbor`
+  starts `83 a8 00 81 82 …` (inputs set, **no** tag) while `eras/conway/impl/golden/tx.cbor`
+  starts `84 b4 00 d9 0102 81 82 …` (inputs set, tag 258).
 
 ---
 
-### CBOR-03: The `encodeSet`/`encodeMap`/`encodeList` HADDOCK for PV < 2 contradicts the code
-- **Severity**: INTEROP
-- **Applies to**: PV 0/1 (Byron-era decoding of Shelley-shaped types)
-- **Behaviour**: The doc comment says "[< 2] - Variable length encoding" for both `encodeMap`
-  and `encodeSet`, but the code uses `exactMapLenEncoding` / `exactListLenEncoding`
-  (definite). Only `encodeList`'s doc is accurate.
-- **Naive-implementation trap**: Porting from the Haddock rather than the code produces
-  indefinite framing for PV<2 sets/maps, which `decodeMapSkel`/`decodeSetSkel` reject outright
-  (they call `decodeMapLen`/`decodeListLen`, which fail on `TkMapBegin`/`TkListBegin`).
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:391-407`
-  ```haskell
-  -- | Encode a Map. Versions variance:
-  -- * [>= 2] - Variable length encoding for Maps larger than 23 key value pairs, ...
-  -- * [< 2] - Variable length encoding.
-  encodeMap encodeKey encodeValue m = ...
-        ifEncodingVersionAtLeast (natVersion @2)
-          (variableMapLenEncoding (Map.size m) mapEncoding)
-          (exactMapLenEncoding (Map.size m) mapEncoding)
-  ```
-- **Consequence if wrong**: interop break with Byron-era serialised structures.
-- **Test vector**: the runnable doctest already in the source,
-  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:787-788`:
-  `fromFlatTerm (toPlainDecoder Nothing (natVersion @1) (decodeMap decodeInt decodeBytes)) [TkMapBegin,...]`
-  → `Left "decodeMapLen: unexpected token TkMapBegin"`.
-- **Existing golden data**: NONE (doctests in the module header).
+### CBOR-03: Folded into CBOR-01 and CBOR-02
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
+- **Applies to**: n/a — see CBOR-01 (maps and the "haddock is wrong" note) and CBOR-02 (sets).
+- **Behaviour**: This was a documentation contradiction, not a distinct wire rule: the PV < 2
+  definite-framing behaviour it described is CBOR-02's first regime for sets and CBOR-01's map
+  analogue. Both, and the note that the `encodeMap`/`encodeSet` haddocks are wrong, now live in
+  CBOR-01.
+- **Naive-implementation trap**: see CBOR-01.
+- **Evidence**: see CBOR-01.
+- **Consequence if wrong**: see CBOR-01.
+- **Test vector**: see CBOR-01.
+- **Existing golden data**: see CBOR-01.
 
 ---
 
 ### CBOR-04: Map duplicate-key handling changes at PV 2 and again at PV 9
 - **Severity**: CONSENSUS-CRITICAL
-- **Applies to**: every `Map`/`VMap`/`IntMap` field, all eras
+- **Verified**: CORRECTED by review 2026-09-03 — VMap enforces no duplicates at every version and never runs the PV<2 canonicity check
+- **Applies to**: every `Map`/`VMap`/`IntMap` field, all eras — but `VMap` has **no** PV < 2
+  regime (see below).
 - **Behaviour**:
-  - **PV < 2**: `decodeMapSkel` — definite length only, keys must be **strictly increasing**
-    (`newKey > previousKey`), else `DecoderErrorCanonicityViolation "Map"`.
+  - **PV < 2** (`Map`/`IntMap` only; `VMap` always uses the PV ≥ 9 rule): `decodeMapSkel` —
+    definite length only, keys must be **strictly increasing** (`newKey > previousKey`), else
+    `DecoderErrorCanonicityViolation "Map"`.
   - **PV 2..8**: `Map.fromList <$> decodeCollection` — any order, **duplicates silently
     accepted, last one wins**.
   - **PV >= 9**: `decodeMapLikeEnforceNoDuplicates` — decoded element count is compared against
     the final `Map.size`; a mismatch fails with
     `"Final number of elements: N does not match the total count that was decoded: M"`.
     Order is still **not** checked.
+  - **`VMap` at every version**: `decodeVMap` is `decodeMapLikeEnforceNoDuplicates`
+    unconditionally. Its own haddock says so — *"Unlike `decodeMap` it does not behavee
+    differently for version prior to 2"*. So a `VMap` **rejects duplicates at every version**
+    and **never** runs the strictly-increasing canonicity check, not even at PV 0/1.
+    `IntMap` does follow the three regimes above.
 - **Naive-implementation trap**: Java `HashMap.put` silently overwriting duplicates at PV≥9
   (accepting a block the Haskell node rejects), or rejecting unsorted maps at PV≥9 (rejecting
   a block the Haskell node accepts). Note the check is *count vs size*, not a per-key scan.
@@ -155,23 +199,44 @@ decode call; there is no version-free codec.
       (decodeMapSkel Map.fromDistinctDescList decodeKeyValue)
   ```
   and the count check at `.../Decoder.hs:1043-1053`.
+  `IntMap` three-regime split: `.../Decoder.hs:848-866`.
+  `VMap`, unconditional: `.../Decoder.hs:869-882`
+  ```haskell
+  -- | Decode `VMap`. Unlike `decodeMap` it does not behavee differently for
+  -- version prior to 2.
+  decodeVMap decodeKey decodeValue =
+    VMap.fromMap
+      <$> decodeMapLikeEnforceNoDuplicates
+        decodeMapLenOrIndef
+        ((,) <$> decodeKey <*> decodeValue)
+  ```
 - **Consequence if wrong**: chain divergence (a duplicate-key map is accepted by one impl and
   rejected by the other).
 - **Test vector**: `a2 01 41 41 01 41 42` (map(2) {1:'A', 1:'B'}) decoded as `Map Int ByteString`:
   PV8 → `Right (fromList [(1,"B")])`; PV9 → `Left … "does not match the total count"`.
-- **Existing golden data**: NONE.
+  Duplicate detection from PV 9 must span **both** map framings, not just the definite one:
+  - definite — `a2 01 01 01 02` (map(2) with key `01` twice) **must fail**
+  - indefinite — `bf 01 01 01 02 ff` **must fail**
+  and both `a2 01 01 02 02` / `bf 01 01 02 02 ff` must decode to the same two-entry map.
+  The same `a2 01 41 41 01 41 42` decoded as a `VMap` **must fail at every version**, including
+  PV 0/1 and PV 8, because `decodeVMap` has no version branch.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/test/Test/Cardano/Ledger/Binary/Failure.hs:34-68`
+  asserts duplicate map-key detection in both the definite and the indefinite map shape for
+  PV 9..13. Run with
+  `cabal test cardano-ledger-binary:tests --test-options='--match "/Failures/"'`.
 
 ---
 
 ### CBOR-05: Map keys are emitted in Haskell `Ord` order, NOT CBOR canonical order
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the shortlex cross-reference is CBOR-26, not CBOR-33, and the vector now gives concrete bytes
 - **Applies to**: every `Map` field, all eras
 - **Behaviour**: `encodeMap` folds with `Map.foldMapWithKey`, i.e. ascending Haskell `Ord` of
   the *key type*. For `Word`/`Int` keys that is numeric order. RFC 7049 canonical CBOR
   requires **length-first, then bytewise** ordering of the *encoded key bytes* — which for
   integers 0..23 vs 24..255 happens to coincide, but for `ByteString`/hash keys of mixed
-  length it does **not**. The ledger never sorts by encoded bytes anywhere except one place
-  (see CBOR-33).
+  length it does **not**. The ledger never sorts by encoded bytes anywhere except one place —
+  `encodeLangViews`, see **CBOR-26**.
 - **Naive-implementation trap**: Using a canonical-CBOR library that reorders map keys by
   encoded bytes. `MultiAsset` (`Map PolicyID (Map AssetName Integer)`) has `AssetName` keys of
   0..32 bytes — Haskell `Ord ShortByteString` is lexicographic on content, *not* length-first,
@@ -184,17 +249,23 @@ decode call; there is no version-free codec.
      in ifEncodingVersionAtLeast (natVersion @2) ...
   ```
 - **Consequence if wrong**: hash mismatch on TxBody / mint field → tx id differs → tx rejected.
-- **Test vector**: mint field with asset names `0xff` and `0x0000` under one policy. Ledger
-  order: `0x0000` then `0xff`? No — `compare (SBS "\xff") (SBS "\x00\x00")` is `GT`, so ledger
-  emits `0x0000` first. Canonical CBOR would emit `41 ff` (len 2) before `42 0000` (len 3),
-  i.e. `0xff` first. Ground truth: build the `MultiAsset` in GHCi and
-  `serialize' (natVersion @9) ma`.
+- **Test vector**: a mint field `{policy: {"\x00\x00": 1, "\xff": 1}}` at PV 9 encodes as
+  ```
+  a1 58 1c <28-byte policy id> a2 42 00 00 01 41 ff 01
+  ```
+  `AssetName` is a newtype over `ShortByteString` (`.../eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:108`)
+  and `Ord ShortByteString` is lexicographic on content, so `"\x00\x00"` sorts **before**
+  `"\xff"` and the ledger emits `42 00 00` first. A canonical-CBOR library would order the
+  inner map length-first and emit `a2 41 ff 01 42 00 00 01` — different bytes, different
+  TxBody hash. Ground truth: build the `MultiAsset` in GHCi and
+  `Base16.encode (serialize' (natVersion @9) ma)`.
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-06: Sparse (`Keyed`) maps are ALWAYS definite-length, and keys are NOT in ascending order
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: `TxBody`, `TxWits`, `TxAuxData`, `PParamsUpdate`, all eras
 - **Behaviour**: The `Encode`-DSL interpreter emits `encodeMapLen n` where `n` is the number of
   *non-omitted* fields — never indefinite, regardless of `n` (so the 23 threshold of CBOR-01
@@ -236,6 +307,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-07: TxBody field index table per era (which indices exist where)
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: Indices **10** and **12** are never used in any era. Index **6** (`update`)
   exists Shelley..Babbage and is **removed** in Conway and Dijkstra (decoding key 6 in Conway
@@ -290,6 +362,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-08: Shelley `ttl` (key 3) is mandatory and always written, default `SlotNo maxBound`
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley only (PV 2)
 - **Behaviour**: Shelley's `SparseKeyed` required list is `[(0,"inputs"),(1,"outputs"),(2,"fee"),(3,"ttl")]`.
   A Shelley TxBody **without** key 3 is a decode failure. From Allegra on, key 3 is optional.
@@ -312,6 +385,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-09: Encoder omits empty collections; only Conway+ decoders reject an explicitly-empty field
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: TxBody keys 4, 5, 9, 13, 14, 18, 19, 20, 22
 - **Behaviour**: All eras *encode* these fields only when non-empty (`Omit null`,
   `Omit (== mempty)`). **Shelley..Babbage decoders accept an explicitly-encoded empty value**
@@ -342,6 +416,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-10: Conway/Dijkstra key 22 (treasury donation) — encoder omits 0, decoder rejects 0
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: The Haskell field is a plain `Coin` (not `StrictMaybe Coin`). Encoding omits
   the key when the value is `Coin 0`; decoding uses `decodePositiveCoin`, so an explicit
@@ -358,6 +433,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-11: Allegra key 9 (`mint`) is `()` and decodes CBOR `null`
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Allegra only (PV 3)
 - **Behaviour**: Allegra shares the Mary `AllegraTxBodyRaw ma l era` code with `ma ~ ()`.
   The encoder never emits key 9 (because `() == mempty` is always `True`), but the *decoder*
@@ -375,6 +451,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-12: Sparse-map decoders reject duplicate keys and unknown keys — with different error text per era family
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: Both machineries reject duplicates and unknown keys, and both accept
   **definite and indefinite** map framing.
@@ -403,6 +480,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-13: Block body hash (Shelley/Allegra/Mary) — 3 raw digests concatenated, no CBOR wrapper
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley, Allegra, Mary (PV 2..4)
 - **Behaviour**:
   ```
@@ -427,9 +505,14 @@ decode call; there is no version-free codec.
       hashPart = shortByteString . Hash.hashToBytesShort . hashLazy
   ```
 - **Consequence if wrong**: every block fails `blockMatchesHeader` → total chain divergence.
-- **Test vector**: an empty Shelley block body:
-  bodies = `80`, wits = `80`, auxdata = `a0`;
-  `bodyHash = blake2b256( blake2b256(80) || blake2b256(80) || blake2b256(a0) )`.
+- **Test vector**: an empty Shelley block body — bodies = `80`, wits = `80`, auxdata = `a0`:
+  ```
+  h(80)    = 45b0cfc220ceec5b7c1c62c4d4193d38e4eba48e8815729ce75f9c0ab0e4c1c0
+  h(a0)    = d36a2619a672494604e11bb447cbcf5231e9f2ba25c2169177edc941bd50ad6c
+  bodyHash = blake2b256( h(80) ‖ h(80) ‖ h(a0) )
+           = 1033376be025cb705fd8dd02eda11cc73975a062b5d14ffd74d6ff69e69a2ff7
+  ```
+  (`HASH = Blake2b_256`, `.../libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:119`.)
   Ground truth: GHCi `hashShelleySegWits "\x80" "\x80" "\xa0"`.
 - **Existing golden data**: NONE (block-level golden files do not exist; use the CDDL block rule
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl`).
@@ -438,6 +521,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-14: Block body hash (Alonzo/Babbage/Conway) — 4 segments; the empty isValid segment is ALWAYS hashed
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo, Babbage, Conway (PV 5..11)
 - **Behaviour**: `Blake2b_256( h(bodies) || h(wits) || h(auxData) || h(isValid) )` — a 128-byte
   preimage. Even when no transaction is phase-2 invalid, the fourth segment is the encoding of
@@ -455,19 +539,39 @@ decode call; there is no version-free codec.
   ```
   and `.../Alonzo/BlockBody/Internal.hs:147-148` (`txSeqIsValids = serialize version $ encCBOR $ nonValidatingIndices txns`).
 - **Consequence if wrong**: every Alonzo+ block rejected.
-- **Test vector**: empty Alonzo block body → `blake2b256( h(80) || h(80) || h(a0) || h(80) )`.
+- **Test vector**: empty Alonzo block body:
+  ```
+  bodyHash = blake2b256( h(80) ‖ h(80) ‖ h(a0) ‖ h(80) )
+           = 29571d16f081709b3c48651860077bebf9340abb3fc7133443c54f1f5a5edcf1
+  ```
+  This is discriminating: dropping the fourth segment gives the Shelley-shaped 96-byte
+  preimage and the hash `1033376be025cb705fd8dd02eda11cc73975a062b5d14ffd74d6ff69e69a2ff7`
+  instead (CBOR-13).
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-15: Block body segments are serialised at `eraProtVerLow`, NOT the current protocol version
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (latent)
+- **Verified**: CORRECTED by review 2026-09-03 — the Haskell node encodes and decodes every block and tx at eraProtVerLow, so no codec reads the current PV
 - **Applies to**: all eras with segwit (Shelley..Conway)
 - **Behaviour**: The `ShelleyBlockBody`/`AlonzoBlockBody` smart constructors bind
   `version = eraProtVerLow @era`. Conway spans PV 9, 10 and 11 but always serialises its body
   segments as if at PV 9. Consequently the segment framing never changes mid-era.
-- **Naive-implementation trap**: Threading the *current* `ProtVer` from the ledger state into
-  the block-body encoder. That is correct almost everywhere else but wrong here.
+- **Naive-implementation trap**: Threading the current `ProtVer` into any block or tx codec.
+  The Haskell node **never** does this. Consensus and the ledger encode and decode blocks,
+  headers, transactions and `MemoBytes` at `eraProtVerLow @era`:
+  `encodeShelleyBlock = toEraCBOR @era` and `decodeShelleyBlock = eraDecoder @era …`
+  (`<C>/…/Shelley/Ledger/Block.hs:320, 327-329`); the mempool `FromCBOR (GenTx …)` likewise
+  uses `eraDecoder @era` (`<C>/…/Shelley/Ledger/Mempool.hs:262-265`); and
+  `toEraCBOR = toPlainEncoding (eraProtVerLow @era) . encCBOR` /
+  `eraDecoder = toPlainDecoder Nothing (eraProtVerLow @era)`
+  (`<L>/libs/cardano-ledger-core/src/Cardano/Ledger/Core/Era.hs:233, 260`). **Within an era the
+  codec version is a constant.** The only codec that reads the live protocol version is
+  `getLanguageView` (`Alonzo/PParams.hs:574`, `version = BT.pvMajor (pp ^. ppProtocolVersionL)`),
+  and since Conway's whole range is PV 9..11 that makes no byte difference either. There is no
+  `natVersion @10`, `@11` or `@13` gate in any encoder or decoder in the tree — those versions
+  appear only in rule code.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/BlockBody/Internal.hs:178-189`
   ```haskell
       ShelleyBlockBody txns =
@@ -478,12 +582,15 @@ decode call; there is no version-free codec.
               where encodePair metadata = encCBOR index <> encodePreEncoded metadata
             txSeqBodies = serializeFoldable $ coreBodyBytes @era <$> txns
   ```
-- **Consequence if wrong**: hash mismatch on every block forged at PV 10/11 (Conway) or PV 6/8.
-- **Test vector**: forge a Conway block at PV 11 with 24 transactions. If you use PV 11 the
-  framing is identical to PV 9 for lists (both ≥2), so no difference — but the general rule
-  matters for `encodeList` (< 2) and for any future within-era codec change. The
-  *observable* consequence today is that `MemoBytes` for TxBody built by `lensMemoRawType` also
-  uses `eraProtVerLow` (CBOR-19).
+- **Consequence if wrong**: none observable today — no codec gate exists between PV 9 and 11,
+  or between 5 and 6, or 7 and 8. This is a **modelling** rule: read every "PV n" statement in
+  this catalogue as "era whose `ProtVerLow` ≥ n". An implementation keyed on the live protocol
+  version behaves identically today but is structurally wrong and will diverge the first time a
+  within-era codec change lands.
+- **Test vector**: CBOR-15 has **no standalone vector today** — there is no input that
+  discriminates the two readings. The nearest runnable proxy is CBOR-22's: decode a Conway
+  `TxBody` at PV 11, edit `feeTxBodyL`, re-encode; the bytes must equal
+  `serialize' (natVersion @9) raw`.
 - **Existing golden data**: `eras/*/impl/golden/tx.cbor` are produced at `eraProtVerLow @era`
   (see `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Era.hs:164-169`).
 
@@ -491,6 +598,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-16: The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Conway
 - **Behaviour**: `encodeFoldableMapEncoder` walks the tx sequence, incrementing an index for
   **every** tx but emitting an entry only for those with aux data. The map length is the number
@@ -519,12 +627,14 @@ decode call; there is no version-free codec.
 
 ### CBOR-17: Aux-data segment index range check, and duplicate index keys only rejected from PV 9
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Conway
 - **Behaviour**: The decoder requires every aux-data key to be in `0 .. bodiesLength-1`, else
   `"Some Auxiliarydata index is not in the range: 0 .. N"`. The map itself is decoded as an
   `IntMap`, whose `DecCBOR` instance uses `IntMap.fromList` for PV 2..8 (**duplicates
   silently last-wins**) and `decodeMapLikeEnforceNoDuplicatesInternal` from PV 9 on
-  (duplicates rejected).
+  (duplicates rejected). This is exactly the generic map rule applied to `IntMap` — **see
+  CBOR-04**; the only thing new here is the index range check.
 - **Naive-implementation trap**: Rejecting duplicates in a Shelley/Alonzo/Babbage block.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/BlockBody/Internal.hs:230-238`
   ```haskell
@@ -546,6 +656,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-18: `invalid_transactions` list is NOT checked for sortedness or duplicates — `alignedValidFlags` produces surprising results
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo, Babbage, Conway (PV 5..11)
 - **Behaviour**: The decoder only checks that each index is in `0 .. bodiesLength-1`. It does
   **not** check ascending order or absence of duplicates. `alignedValidFlags` then computes
@@ -581,6 +692,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-19: The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `EncCBORGroup (BlockBody era)` emits `encodePreEncoded (bodyBytes <> witsBytes
   <> metadataBytes [<> invalidBytes])` — the segments are pasted into the enclosing block array
@@ -609,6 +721,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-20: Dijkstra abandons segwit entirely — flat hash, `is_valid` moved into each transaction
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Dijkstra (PV 12)
 - **Behaviour**: `hashBlockBody` is just the `MemoBytes` hash of the block body's own CBOR:
   `Blake2b_256(blockBodyCborBytes)`. The body is a **definite 3-element array**
@@ -636,6 +749,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-21: Segment/`MemoBytes` hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `withSlice` pairs a decoder with an `Annotator` that slices the exact
   `[start,end)` byte span out of the full input. Block body segment hashes, TxBody hashes,
@@ -672,6 +786,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-22: Mutating a memoized value re-encodes at `eraProtVerLow`, not the current version
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras, any code path that *builds or edits* a TxBody / TxWits / Data / Script
 - **Behaviour**: `lensMemoRawType` (the setter behind every `…TxBodyL` lens) calls
   `mkMemoizedEra @era`, i.e. `mkMemoized (eraProtVerLow @era)`. Editing any field of a decoded
@@ -700,6 +815,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-23: `MemoBytes` equality and ordering compare BYTES first — not just content
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all memoized types
 - **Behaviour**: `Eq (MemoBytes t)` is `mbBytes x == mbBytes y && mbRawType x == mbRawType y`;
   `Ord` is `comparing mbBytes <> comparing mbRawType`. Two logically identical TxBodies with
@@ -725,11 +841,17 @@ decode call; there is no version-free codec.
 
 ### CBOR-24: Script integrity hash = raw concatenation of redeemer bytes ++ datum bytes ++ language views — with datums OMITTED when empty
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the empty-Redeemers default bytes are now stated (a0 from PV 9, 80 before)
 - **Applies to**: Alonzo+ (PV 5+)
 - **Behaviour**: `originalBytes (ScriptIntegrity redeemers dats langViews)` is
   `originalBytes redeemers <> (if dats is empty then "" else originalBytes dats) <> serialize' (eraProtVerLow @era) (encodeLangViews langViews)`.
   There is **no CBOR array/map wrapping** the three parts. The redeemers' bytes are **always**
-  included (even when empty), the datums' bytes are **conditionally omitted**. Redeemers and
+  included; for a witness set that carried no key 5 they are the era-default encoding of an
+  empty `Redeemers`, i.e. **`a0`** (Conway/Dijkstra) or **`80`** (Alonzo/Babbage). The missing-key
+  default is `emptyRedeemers = Redeemers mempty` (`.../Alonzo/TxWits.hs:232-233`), and the
+  `Redeemers` pattern builds it with `mkMemoizedEra @era` (`TxWits.hs:214`), i.e. re-encoded at
+  `eraProtVerLow`: `encCBOR (Map.empty)` → `a0` from PV 9, `encodeFoldableEncoder … []` → `80`
+  before (`TxWits.hs:160-172`). The datums' bytes are **conditionally omitted**. Redeemers and
   datums contribute their *original wire bytes*; the language views are freshly serialised
   because they are reconstructed locally from the protocol parameters and were never transmitted.
   The whole thing is `SNothing` (no key 11 at all) when redeemers, langViews and datums are all empty.
@@ -751,12 +873,16 @@ decode call; there is no version-free codec.
 - **Test vector**: tx with 1 redeemer, **no** datums, PlutusV2 in use. Preimage =
   `<redeemers original bytes>` ++ `<encodeLangViews {V2 view}>`. Ground truth: GHCi
   `Base16.encode (originalBytes (ScriptIntegrity rdmrs mempty langViews))`.
+  The mirror-image case — a tx with **datums but no redeemers** — pins the empty-`Redeemers`
+  encoding: preimage = `a0` ‖ `<TxDats original bytes>` ‖ `<encodeLangViews …>` in
+  Conway/Dijkstra, and `80` ‖ … in Alonzo/Babbage.
 - **Existing golden data**: NONE (`eras/alonzo/impl/golden/translations.cbor` covers TxInfo, not this).
 
 ---
 
 ### CBOR-25: PlutusV1 cost models are hashed with an INDEFINITE-length list — a preserved Alonzo bug
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+ (PV 5+), PlutusV1 only
 - **Behaviour**: When computing the language view for the script integrity hash, the PlutusV1
   cost-model parameter list is encoded with `encodeFoldableAsIndefLenList` (`9f … ff`) because
@@ -784,6 +910,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-26: The PlutusV1 language-view key is DOUBLE-encoded ("silly double bagging"), and views are sorted length-first
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+ (PV 5+)
 - **Behaviour**: For PlutusV1 the key is `serialize' v (serialize' v lang)` — the language tag
   is CBOR-encoded, and the *resulting bytestring* is CBOR-encoded again (so the key on the wire
@@ -816,6 +943,11 @@ decode call; there is no version-free codec.
   a CBOR bytestring wrapping `9f 01 02 03 ff` → `45 9f 01 02 03 ff`.
   So the full map is `a1 41 00 45 9f 01 02 03 ff`.
   PlutusV2 with `[1,2,3]`: `a1 01 83 01 02 03`.
+  **Missing cost model.** The value is `serialize' v (maybe encodeNull encodeCostModel costModel)`
+  (`.../Alonzo/PParams.hs:573`), so a language that is enabled but absent from
+  `costModelsValid` contributes the encoding of `null`, not an empty list: for PlutusV1 the
+  double-bagged value is `41 f6` and the map is `a1 41 00 41 f6`; for PlutusV2 it is a bare
+  `f6` and the map is `a1 01 f6`.
   Ground truth: GHCi `Base16.encode (serialize' (natVersion @5) (encodeLangViews (Set.singleton (getLanguageView pp PlutusV1))))`.
 - **Existing golden data**: NONE. **High-value differential test.**
 
@@ -823,6 +955,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-27: `Sized` records the byte span CONSUMED WHILE DECODING; `mkSized` re-encodes
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Babbage+ TxOut (`StrictSeq (Sized (TxOut era))`, keys 1 and 16)
 - **Behaviour**: `decodeSized` uses `annotatedDecoder` and stores `end - start`, i.e. the exact
   number of *received* bytes. `mkSized version a` instead computes
@@ -852,16 +985,30 @@ decode call; there is no version-free codec.
 
 ---
 
-### CBOR-28: Nested CBOR (tag 24) — the inner bytes are re-serialised at the CURRENT encoding version and the decoder demands full consumption
+### CBOR-28: Nested CBOR (tag 24) — the helper re-serialises at the current version, but both `TxOut` uses are insulated from it; the decoder demands full consumption
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — neither TxOut use of encodeNestedCbor re-serialises at the current version
 - **Applies to**: `Datum` inline data (Babbage+ TxOut key 2 variant), `script_ref` (TxOut key 3), Byron
 - **Behaviour**: `encodeNestedCbor` = `encodeTag 24 <> encCBOR (serialize <currentVersion> value)`
-  — i.e. it *serialises the value afresh* at whatever version the outer encoder is running at,
-  then wraps in a bytestring. `decodeNestedCbor` fails on any tag other than 24
-  (`DecoderErrorUnknownTag "decodeNestedCborTag"`) and then runs `decodeFull'` over the inner
-  bytes, which **rejects leftover bytes**.
-- **Naive-implementation trap**: Assuming the inner encoding uses a fixed version, or allowing
-  trailing garbage inside the tag-24 bytestring.
+  — i.e. the helper *serialises the value afresh* at whatever version the outer encoder is
+  running at (`Encoding.hs:82-85`), then wraps it in a bytestring. **Both `TxOut` uses are
+  insulated from that**, so neither actually varies with the outer version:
+  - **Inline datums** never go through `encodeNestedCbor` at all. `BinaryData` keeps the
+    received inner bytes and re-emits them verbatim:
+    `encCBOR (BinaryData sbs) = encodeTag 24 <> encCBOR sbs` (`Plutus/Data.hs:217-218`).
+  - **`script_ref`** does use it (`encodeKeyedStrictMaybeWith 3 encodeNestedCbor script`,
+    `Babbage/TxOut.hs:599`), but `EncCBOR (AlonzoScript era)` is the `ToCBOR` default and
+    `toCBOR = toEraCBOR @era . encode . encodeScript` (`Alonzo/Scripts.hs:719-720`) — pinned to
+    `eraProtVerLow`. Native scripts inside are `MemoBytes` and emit their original bytes.
+  Full consumption of the inner bytes is enforced in both cases, but at **different versions**:
+  inline datums validate with `decodeFull' (eraProtVerLow @era)` (`Plutus/Data.hs:235-238`),
+  while `script_ref` uses `decodeCIC` = `decodeNestedCborBytes` + `decodeFullAnnotator version`
+  at the **current decoder version** (`Babbage/TxOut.hs:769-776`). `decodeNestedCbor` fails on
+  any tag other than 24 (`DecoderErrorUnknownTag "decodeNestedCborTag"`).
+- **Naive-implementation trap**: Re-encoding an inline datum instead of re-emitting its received
+  bytes; or allowing trailing garbage inside the tag-24 bytestring. Note the asymmetry: a
+  PlutusV4 reference script is version-gated by the *block's* era, an inline datum by
+  `eraProtVerLow` (see CBOR-90).
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding.hs:82-92`
   ```haskell
   encodeNestedCbor value =
@@ -881,6 +1028,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-29: Datum hash is over the INNER Plutus-data bytes, not the tag-24 wrapper
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+ (inline datums: Babbage+)
 - **Behaviour**: `BinaryData era` is a newtype over the **inner** `ShortByteString` and derives
   `SafeToHash` from it. `hashBinaryData = hashAnnotated` therefore hashes only the plutus-data
@@ -908,14 +1056,23 @@ decode call; there is no version-free codec.
 
 ### CBOR-30: `decodeBytes` / `decodeString` accept indefinite-length (chunked) strings ONLY from PV 12, and silently concatenate
 - **Severity**: VALIDITY
-- **Applies to**: all bytestring and text fields, PV 12+
+- **Verified**: CORRECTED by review 2026-09-03 — Metadatum leaves accept chunked bytes and text at every PV
+- **Applies to**: all bytestring/text fields decoded via `decodeBytes` / `decodeString` /
+  `decodeByteArray` (`Decoder.hs:358-361`, `:1379-1384`, `:1555-1560`) — **except `Metadatum`
+  leaves**, which accept chunked bytes and text at **every** PV (`Metadata.hs:167-185`).
 - **Behaviour**: Before PV 12 the decoders are the plain definite-only ones. From PV 12 they peek
   the token type and, if it is `TypeBytesIndef`/`TypeStringIndef`, loop chunks until the break
   byte and concatenate. So a 64-byte value may arrive as `5f 41 xx 41 yy … ff`. The
   concatenated value is what gets hashed / length-checked downstream — but the *original bytes*
   (for MemoBytes purposes) retain the chunking.
-- **Naive-implementation trap**: Accepting chunked bytestrings at every version (Shelley..Conway
-  must reject them), or normalising them when re-encoding a memoized value.
+- **Naive-implementation trap**: Applying the rule uniformly in either direction. Shelley..Conway
+  must reject chunked bytestrings **in ordinary fields**, but must **accept** them inside
+  `Metadatum` at every version: `decodeMetadatum` handles `TypeBytesIndef` with
+  `decodeByteArrayIndefLen` and `TypeStringIndef` with `decodeStringIndefLen`, with no version
+  gate at all (`Metadata.hs:171-185`), and the 64-byte limit (CBOR-31) is measured on the
+  **concatenation**. The chunks themselves must be definite —
+  `decodeByteArrayIndefLen` loops `decodeByteArrayDefinite` (`Decoder.hs:1613-1621`); see
+  CBOR-92. Also: do not normalise chunking away when re-encoding a memoized value.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:353-364`
   ```haskell
   decodeBytesDefinite :: Decoder s ByteString
@@ -929,14 +1086,19 @@ decode call; there is no version-free codec.
   and `.../Decoder.hs:1555-1561` for `decodeString`;
   changelog `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/CHANGELOG.md:5-8`.
 - **Consequence if wrong**: tx accepted at PV 9 that the Haskell node rejects.
-- **Test vector**: `5f 41 61 41 62 ff` (chunked "ab").
+- **Test vector**: `5f 41 61 41 62 ff` (chunked "ab") decoded as an ordinary `ByteString` field:
   PV 9 → decode failure; PV 12 → `"ab"`.
-- **Existing golden data**: NONE.
+  The same bytes as a **metadatum value**, i.e. metadata `{0: 5f 41 61 41 62 ff}`, decode to
+  `S "ab"` (as text: `7f 61 61 61 62 ff`) / `B "ab"` at **every** version 2..13.
+- **Existing golden data**: NONE for the field case; the metadata exception is recorded in
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/CHANGELOG.md:21`
+  ("Change `decodeMetadatum` to require definite-length chunks in indefinite-length bytestrings").
 
 ---
 
 ### CBOR-31: There is NO 64-byte bytestring chunking rule in the ledger — the 64-byte limits are metadata VALUE limits
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: transaction metadata, Allegra+ (`dv > natVersion @2`)
 - **Behaviour**: The only 64-byte constants in scope are the metadatum limits:
   a `Metadatum` `B`/`S` value longer than 64 bytes fails with
@@ -947,7 +1109,7 @@ decode call; there is no version-free codec.
   reimplementer may remember belongs to the Plutus `Data` `Serialise` instance, which lives
   outside this repo and reaches the ledger only through `PV1.Data`'s `DecCBOR`
   (`.../libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/EncCBOR.hs:453-456`,
-  `toCBOR = Serialise.encode`).
+  `toCBOR = Serialise.encode`). That rule is real, just not the ledger's — see CBOR-93.
 - **Naive-implementation trap**: Enforcing the 64-byte metadata limit on Shelley (PV 2) blocks,
   which the Haskell node accepts; or counting characters instead of UTF-8 bytes.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:154-185`
@@ -970,6 +1132,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-32: Metadatum rejects bignum tags 2/3 and every other non-basic token type
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (metadata)
 - **Behaviour**: `decodeMetadatum` dispatches on `peekTokenType` and handles only
   `TypeUInt`, `TypeUInt64`, `TypeNInt`, `TypeNInt64`, `TypeBytes(Indef)`, `TypeString(Indef)`,
@@ -979,7 +1142,12 @@ decode call; there is no version-free codec.
   `DecoderErrorCustom "metadata" "Unsupported token type <T>"`. The comment is explicit:
   *"We support -(2^64) .. 2^64-1, but not big integers / not even big integer representation of
   values within range"*.
-- **Naive-implementation trap**: Accepting `c2 41 05` (bignum 5) as metadatum integer 5.
+  The arithmetic consequence is a hard bound: metadatum integers span exactly the CBOR integer
+  range `-2^64 .. 2^64-1`. `2^64-1` (major type 0) and `-(2^64)` (major type 1) are accepted;
+  `2^64` and `-(2^64+1)` are rejected, because they can only be expressed as bignums.
+- **Naive-implementation trap**: Accepting `c2 41 05` (bignum 5) as metadatum integer 5. Also
+  modelling the value with a signed 64-bit integer, which cannot hold `2^64-1`, or with an
+  unbounded `BigInteger`, which would accept the bignum forms.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:159-165` and `:219-221`
   ```haskell
     tkty <- peekTokenType
@@ -994,13 +1162,20 @@ decode call; there is no version-free codec.
       _ -> decodeError ("Unsupported token type " <> T.pack (show tkty))
   ```
 - **Consequence if wrong**: block accepted that the Haskell node rejects.
-- **Test vector**: metadata `{0: c2 41 05}` must fail at every PV.
-- **Existing golden data**: NONE.
+- **Test vector**: metadata `{0: c2 41 05}` must fail at every PV. At the range boundary:
+  - `1b ffffffffffffffff` (= `2^64-1`) **accepted**
+  - `3b ffffffffffffffff` (= `-(2^64)`) **accepted**
+  - `c2 49 010000000000000000` (= `2^64`) **rejected**
+  - `c3 49 010000000000000000` (= `-(2^64+1)`) **rejected**
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Binary/RoundTrip.hs:96-142`
+  (`metadatumIntRangeSpec`) asserts exactly these four cases; it is directly runnable with
+  `cabal test cardano-ledger-shelley:tests --test-options='--match "Metadatum"'`.
 
 ---
 
 ### CBOR-33: Metadatum re-encodes as DEFINITE length, preserves list/map ORDER and DUPLICATES
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras (metadata)
 - **Behaviour**: `Metadatum`'s `Map` constructor holds a **list of pairs**, not a `Map`. The
   encoder emits `encodeMapLen (length kvs)` and the pairs in stored order — duplicates and
@@ -1027,6 +1202,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-34: MaryValue — ada-only encodes as a BARE integer; `[coin, {}]` is accepted pre-PV12 and normalises away
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — mary.cddl says multiasset<uint>, not multiasset<positive_coin>
 - **Applies to**: Mary+ (PV 4+)
 - **Behaviour**: `encCBOR (MaryValue c ma)` emits `encCBOR c` alone when the multi-asset map is
   empty, and `[coin, multiasset]` otherwise. The decoder dispatches on `peekTokenType`:
@@ -1053,12 +1229,17 @@ decode call; there is no version-free codec.
 - **Consequence if wrong**: TxOut bytes differ → TxBody hash differs.
 - **Test vector**: `MaryValue (Coin 5) mempty` → `05`. Decoding `82 05 a0` at PV 9 succeeds and
   yields the same value; at PV 12 it must fail with `"Empty Assets are not allowed"`.
-- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/mary/impl/cddl/data/mary.cddl` (`value = coin/ [coin, multiasset<positive_coin>]`).
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/mary/impl/cddl/data/mary.cddl:112`
+  — `value = coin/ [coin, multiasset<uint>]`. Note `positive_coin` appears **only** in the
+  Conway and Dijkstra CDDL (`conway.cddl:174`, `dijkstra.cddl:187`,
+  `positive_coin = 1 .. max_word64` at `conway.cddl:193` / `dijkstra.cddl:210`); Mary's rule
+  still admits `uint`, which is why `[5, {policy: {name: 0}}]` parses there at all.
 
 ---
 
 ### CBOR-35: MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Mary+ (PV 4+)
 - **Behaviour**: Three regimes:
   - **PV 4..8**: `pruneZeroMultiAsset` — zero quantities and the resulting empty inner maps are
@@ -1097,6 +1278,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-36: The mint quantity decoder rejects bignums and bounds to Int64
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Mary+ (TxBody key 9)
 - **Behaviour**: `decodeIntegerBounded64` peeks the token type and accepts only major types 0
   and 1 (`TypeUInt`, `TypeUInt64`, `TypeNInt`, `TypeNInt64`) — **tag 2 / tag 3 bignums are
@@ -1128,6 +1310,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-37: `AssetName` is bounded at 32 bytes with a specific error, and it is a bare bytestring
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Mary+
 - **Behaviour**: `> 32` bytes → `DecoderErrorCustom "asset name exceeds 32 bytes:" <hex>`.
   The bound is on the decoded bytes, so a PV12 chunked bytestring is measured after
@@ -1153,6 +1336,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-38: Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras; the pivots are PV 7 (Babbage) and PV 9 (Conway)
 - **Behaviour**: Three regimes selected in `fromCborBothAddr`:
   - **PV < 7**: `fromCborBackwardsBothAddr` — the address blob is *not* required to be fully
@@ -1203,6 +1387,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-39: `Ptr` components that overflow are normalised to `Ptr 0 0 0` before PV 9
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: pointer addresses and the `Ptr` CBOR group, PV < 9
 - **Behaviour**: `decodePtrLenient` decodes three unbounded 7-bit-varint `Word64`s and calls
   `mkPtrNormalized`, which returns `Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)` if **any** component
@@ -1210,7 +1395,9 @@ decode call; there is no version-free codec.
   strict decoder is used, which fails instead. The same split exists for the CBOR-group `Ptr`
   (`decPtrStrict` vs `decPtrNormalized`).
 - **Naive-implementation trap**: Failing on overflow at PV < 9, or clamping to `maxBound`
-  instead of collapsing to all-zeros.
+  instead of collapsing to all-zeros. This is the *value* half of pointer decoding; the *varint
+  framing* half is CBOR-40, and the two share the PV 9 pivot but are separate rules — a decoder
+  can get one right and the other wrong.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:279-285`
   ```haskell
   mkPtrNormalized :: Word64 -> Word64 -> Word64 -> Ptr
@@ -1233,15 +1420,25 @@ decode call; there is no version-free codec.
 
 ### CBOR-40: The 7-bit varint used inside pointer addresses has width checks on the FIRST byte
 - **Severity**: VALIDITY
-- **Applies to**: PV >= 7 (strict pointer decoding)
+- **Verified**: CORRECTED by review 2026-09-03 — strict varint decoding starts at PV 9, not PV 7, and the first-byte test is an overflow check, not a minimality check
+- **Applies to**: PV >= 9 (strict pointer decoding). **PV 7..8 still use the lenient `Word64`
+  path**: `fromCborBothAddr` selects `fromCborRigorousBothAddr True` there
+  (`Address.hs:462-468`), `isPtrLenient = True` reaches `decodeStakeReference`
+  (`Address.hs:716-730`), which picks `decodePtrLenient` — three unbounded
+  `decodeVariableLengthWord64`s followed by `mkPtrNormalized` (`Address.hs:780-789`).
+  `decodePtr`/`decodeVariableLengthWord32` is reached only from PV 9.
 - **Behaviour**: `decodeVariableLengthWord32` allows at most 5 continuation groups and, on the
   last group, additionally checks the *first* byte satisfies `b0 .&. 0b11110000 == 0b10000000`,
   failing with `"More than 32bits was supplied"`. `decodeVariableLengthWord16` uses
   `0b11111100 == 0b10000000` and 3 groups. `decodeVariableLengthWord64` (the legacy path)
   has **no bound at all** — it loops via `fix`.
-- **Naive-implementation trap**: A generic LEB128-style varint reader with no leading-bit check;
-  redundant-encoding inputs would then be accepted at PV ≥ 7.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:858-872`
+  The first-byte test is an **overflow** check, not a canonicity check: it only rejects values
+  that do not fit 32 bits. A non-minimal encoding with leading zero groups passes it — e.g.
+  `80 80 80 80 00` uses all five groups and decodes to slot **0** at PV 9.
+- **Naive-implementation trap**: A generic LEB128-style varint reader with no leading-bit check
+  would accept true 33-bit-plus values at PV ≥ 9. Conversely, *adding* a minimality check would
+  reject pointer addresses the Haskell node accepts (see CBOR-87).
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:852-873`
   ```haskell
   decodeVariableLengthWord32 name buf = do
     off0 <- get
@@ -1255,42 +1452,79 @@ decode call; there is no version-free codec.
           pure res
     d7 (d7 (d7 (d7 d7last))) 0
   ```
-- **Consequence if wrong**: address accepted that the Haskell node rejects.
-- **Test vector**: pointer whose slot is `90 80 80 80 00` (redundant leading group) must fail at PV 7.
+- **Consequence if wrong**: address accepted that the Haskell node rejects, or rejected that it
+  accepts.
+- **Test vector**: two pointers, both five 7-bit groups long:
+  - slot varint `90 80 80 80 00` (first byte `0x90`, so `0x90 .&. 0xf0 = 0x90 ≠ 0x80` — a real
+    33-bit value): **PV 7 → accepted and normalised to `Ptr 0 0 0`** by `mkPtrNormalized`;
+    **PV 9 → fails** with `Decoding SlotNo: More than 32bits was supplied`.
+  - slot varint `80 80 80 80 00` (non-minimal, all leading groups zero): **PV 9 → accepted**,
+    decodes to slot `0`. Minimality is not checked at any version.
 - **Existing golden data**: NONE.
 
 ---
 
-### CBOR-41: Rational — tag 30 added at PV 9, denominator checks differ by version
-- **Severity**: VALIDITY
-- **Applies to**: every `UnitInterval` / `NonNegativeInterval` / `Rational` field
-- **Behaviour**:
-  - Encode: `encodeTag 30 <> [num, den]` from PV 9; bare `[num, den]` before.
-  - Decode: PV 1 requires **exact** list length 2 and rejects `d <= 0` with
-    `DecoderErrorCustom "Rational" "invalid denominator"`. PV 2..8 allows definite or indefinite
-    framing and rejects only `d == 0` with `"Denominator cannot be zero"` — a **negative
-    denominator is accepted** at PV ≥ 2. PV ≥ 9 additionally `allowTag 30` (permitted, not required).
-  - There is a prepared-but-unused `_decodeRationalFuture` that would *enforce* the tag from PV 10.
-- **Naive-implementation trap**: Requiring tag 30 at PV ≥ 9 (untagged is still valid), or
-  rejecting negative denominators at PV ≥ 2.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:464-483` and `:518-526`;
-  encoder `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:301-306`
+### CBOR-41: Every `UnitInterval`/`NonNegativeInterval`/`PositiveInterval` on the wire is ALWAYS tagged 30, at every version
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — every BoundedRatio on the wire is tagged 30 in every era, encoder and decoder
+- **Applies to**: every `UnitInterval` / `NonNegativeInterval` / `PositiveInterval` field (the
+  `BoundedRatio` family) — all eras. Separately: bare `Rational`/`Ratio` values, of which there
+  are none in any tx or block field.
+- **Behaviour**: **Two codecs exist, and the one that matters is not the versioned one.**
+  - **(a) `BoundedRatio`** (`UnitInterval`, `NonNegativeInterval`, `PositiveInterval`, …) bypasses
+    the versioned codec entirely. `ToCBOR (BoundedRatio b a) = Plain.encodeRatioWithTag toCBOR u`
+    and `EncCBOR` is the `ToCBOR` default, so **tag 30 is ALWAYS emitted, in every era including
+    Shelley**. `FromCBOR` is `Plain.decodeRationalWithTag`, which `assertTag 30`, so the tag is
+    **ALWAYS required** — untagged input fails at every version. Denominator `0` is rejected
+    (`"Denominator cannot be zero"`). The pre-PV-12 decoder accepts a definite *or* indefinite
+    pair (`decodeCollectionWithLen decodeListLenOrIndef`); from PV 12 the pair is decoded as the
+    bounded integral type `a` via `decodeIntegralRational`, which also `assertTag 30`.
+  - **(b) bare `Rational`/`Ratio`** follows the versioned rule: `encodeRatio` emits the tag from
+    PV 9 and bare `[num, den]` before; `decodeRational` uses `allowTag 30` (permitted, not
+    required) and rejects `d <= 0` only at PV < 2, so a **negative denominator is accepted** from
+    PV 2. There is a prepared-but-unused `_decodeRationalFuture` that would *enforce* the tag
+    from PV 10. **No tx or block field uses this codec** — the only bare `Rational` in a
+    wire-adjacent type is `individualPoolStake` (`.../State/PoolDistr.hs:69`), which is ledger
+    state / node-to-client.
+- **Naive-implementation trap**: Emitting a bare `[num, den]` for a Shelley pool margin or a
+  pre-Conway PParamsUpdate field because "tag 30 was added at PV 9". It was not: the CDDL says
+  `unit_interval = #6.30([uint, uint])` for every era, Shelley included. Symmetrically,
+  *accepting* an untagged `UnitInterval` is wrong at every version.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:381-385, 387-403, 405, 407-427`
+  ```haskell
+  instance (…) => ToCBOR (BoundedRatio b a) where
+    toCBOR (BoundedRatio u) = Plain.encodeRatioWithTag toCBOR u
+  instance (…) => FromCBOR (BoundedRatio b a) where
+    fromCBOR = do
+      r <- Plain.decodeRationalWithTag
+      …
+  instance (ToCBOR (BoundedRatio b a), Typeable b, Typeable a) => EncCBOR (BoundedRatio b a)
+  ```
+  the `assertTag 30` in `.../libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Plain.hs:159-168`
+  and in `decodeIntegralRational`
+  (`.../libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:263-273`);
+  CDDL `.../eras/shelley/impl/cddl/data/shelley.cddl:176`.
+  The **unused** versioned codec is at
+  `.../Binary/Encoding/Encoder.hs:301-306` and `.../Binary/Decoding/Decoder.hs:464-483`:
   ```haskell
   encodeRatio encodeNumeric r =
     ifEncodingVersionAtLeast (natVersion @9)
       (encodeRatioWithTag encodeNumeric r)
       (encodeRatioNoTag encodeNumeric r)
   ```
-- **Consequence if wrong**: PParams / PParamsUpdate bytes differ → governance action hash differs.
-- **Test vector**: `1 % 2` → PV 8: `82 01 02`; PV 9: `d8 1e 82 01 02`.
-  Decoding `82 01 02` at PV 9 must succeed. Decoding `82 01 20` (denominator −1) must succeed at
-  PV 2 and fail at PV 1.
+- **Consequence if wrong**: the *encoder* rule determines pool-registration-certificate and
+  PParamsUpdate bytes, hence the TxBody hash and the tx id, on the forge path.
+- **Test vector**: a pool margin of `1 % 2` inside a Shelley (PV 2) `StakePoolParams` encodes as
+  `d8 1e 82 01 02` — and identically at PV 9. Decoding `82 01 02` as a `UnitInterval` **fails at
+  every PV** (`assertTag 30`). For the unused bare codec: `82 20 20` decoded as a `Rational` at
+  PV 2 yields `1 % 1` (the negative denominator is normalised, not rejected).
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/golden/pparams.json` (JSON, not CBOR).
 
 ---
 
 ### CBOR-42: `allowTag` fails on a *different* tag; `assertTag` fails on *no* tag
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: every "optional tag" site (set tag 258, rational tag 30)
 - **Behaviour**: `allowTag t` peeks; if there is no tag it does nothing; if there is a tag it
   consumes it and **fails unless it equals `t`**. So a set encoded with, say, tag 259 is a
@@ -1314,15 +1548,37 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-43: `Maybe`/`StrictMaybe` are encoded as a 0- or 1-element ARRAY, not `null`
-- **Severity**: VALIDITY
-- **Applies to**: all eras; but several specific fields use the `null` variant instead
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the null-optional site list now covers pool relays and metadata, Conway certificates and the governance types
+- **Applies to**: all eras; the `null` convention is the rule in every pool certificate and in
+  the whole Conway governance family, not a handful of exceptions.
 - **Behaviour**: `encodeMaybe`/`encodeStrictMaybe`: `Nothing → 80`, `Just x → 81 <x>`.
-  The `null` variants (`encodeNullMaybe`, `encodeNullStrictMaybe`) are used explicitly at
-  specific sites — the Dijkstra block body's leios/peras certs, Dijkstra TxBody key 24's map
-  values, and the tx-level `auxiliary_data/ nil`. `decodeMaybe` requires exact-length arrays at
-  PV < 2 and allows indefinite from PV 2; `decodeStrictMaybe` always allows both, because
-  "Byron never used `StrictMaybe`".
-- **Naive-implementation trap**: Encoding optionals as `f6` (null) uniformly.
+  The `null` variants (`encodeNullMaybe`, `encodeNullStrictMaybe`) encode `Nothing` as `f6` and
+  `Just x` as the **bare** `x`, with no wrapper at all. `decodeMaybe` requires exact-length
+  arrays at PV < 2 and allows indefinite from PV 2; `decodeStrictMaybe` always allows both,
+  because "Byron never used `StrictMaybe`".
+  The `null` convention is used at these wire sites (grep over `eras/*/impl/src` and
+  `libs/cardano-ledger-core/src`):
+  - **`StakePoolParams`** — `sppMetadata` (`.../State/StakePool.hs:688`, decoder `:709`) and the
+    relay `port` / `ipv4` / `ipv6` fields of `SingleHostAddr` and `SingleHostName`
+    (`StakePool.hs:419-429`, decoder `:435-446`). These are in **every** pool registration
+    certificate from Shelley onwards.
+  - **Conway certificates** — `RegDRep`, `UpdateDRep` and `ResignCommitteeColdCert` anchors
+    (`.../Conway/TxCert.hs:657, 663, 673`).
+  - **Governance** — `VotingProcedure` anchor (`.../Conway/Governance/Procedures.hs:505`),
+    `GovAction` previous-action-id and policy (`Procedures.hs:984-996`), `Constitution`
+    guardrails script (`Procedures.hs:1053`).
+  - **`MaxPledgeLeverage`** PParam (`.../Core/PParams.hs:373-377`) — see CBOR-91.
+  - Alonzo genesis cost models (`.../Alonzo/Genesis.hs:100, 108`), Dijkstra account-balance
+    intervals (`.../Dijkstra/Scripts.hs:674-675`), account state
+    (`.../Conway/State/Account.hs:133-146`, `.../Shelley/State/Account.hs:67, 79`).
+  - **Tx-level auxiliary data** in every era: Shelley (`.../Shelley/Tx.hs:162, 256`), Alonzo
+    (`.../Alonzo/Tx.hs:443, 503`), Dijkstra (`.../Dijkstra/Tx.hs:398, 404, 415`).
+  - Dijkstra block body leios/peras certs (`.../Dijkstra/BlockBody/Internal.hs:186-187`,
+    decoder `:200-201`).
+- **Naive-implementation trap**: Encoding optionals as `f6` uniformly — **or** as `80`/`81 x`
+  uniformly. Both are wrong roughly half the time. Getting a pool relay's absent port wrong
+  changes the TxBody bytes of a certificate that appears in ordinary mainnet traffic.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:318-343`
   ```haskell
   encodeMaybe encodeValue = \case
@@ -1335,28 +1591,45 @@ decode call; there is no version-free codec.
     Just x -> encodeValue x
   ```
   and `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:615-619`.
-- **Consequence if wrong**: field bytes differ → hash differs.
+- **Consequence if wrong**: field bytes differ → TxBody hash differs → tx id differs.
 - **Test vector**: `SNothing :: StrictMaybe Coin` → `80`; `SJust (Coin 1)` → `81 01`.
-- **Existing golden data**: `eras/*/impl/golden/tx.cbor`.
+  Contrast a `SingleHostAddr` relay with no port and no IPv6:
+  `84 00 f6 44 04 03 02 01 f6` (4-element sum: tag `00`, `f6` port, IPv4 bytes, `f6` IPv6) —
+  **not** `84 00 80 … 80`.
+- **Existing golden data**: `eras/*/impl/golden/tx.cbor` (every era's example tx carries a pool
+  registration certificate with `null` relay fields).
 
 ---
 
 ### CBOR-44: PV 12 relaxes fixed-arity records to accept indefinite arrays — but only where a decoder was explicitly changed
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — the six Summands types already accepted indefinite arrays at every version; the real PV-12 relaxation is the RecD/enforceSize family
 - **Applies to**: PV 12 (Dijkstra)
-- **Behaviour**: A large set of decoders gained a PV-12 branch that swaps `decodeListLenOf n`
+- **Behaviour**: A set of decoders gained a PV-12 branch that swaps `decodeListLenOf n`
   (definite only) for `decodeRecordNamed "…" (const n)` (definite or indefinite + break).
-  Confirmed sites: tuples `(a,b)` / `(a,b,c)`
-  (`.../Decoding/DecCBOR.hs:287-296`), `CertifiedVRF` (`.../DecCBOR.hs:634-641`),
-  `ExUnits` and `Prices` (`.../Plutus/ExUnits.hs:208-243`), `Datum`
-  (`.../Plutus/Data.hs:303-318`), `Credential` (`.../Credential.hs:327-344`), `Nonce`
-  (`.../BaseTypes.hs:582-596`), `Anchor` (`.../BaseTypes.hs:1005-1010`), `DRep`
-  (`.../DRep.hs:92`), `Delegatee` (`.../Conway/TxCert.hs:419`), `ValidityInterval`
-  (`.../Allegra/Scripts.hs:155`), `MaryValue` (`.../Mary/Value.hs:308`), and the whole Conway
-  governance procedure family (`.../Conway/Governance/Procedures.hs:183, 489, 561, 630, 929, 1038`).
-  This list is exact and exhaustive for `natVersion @12` in `libs/cardano-ledger-core/src` and
-  `eras/*/impl/src`; anything **not** on it still requires definite framing at PV 12.
-- **Naive-implementation trap**: Blanket-accepting indefinite arrays at PV 12 (or nowhere).
+  The `natVersion @12` sites split into two groups, and only the second is a behaviour change:
+  - **Already accepted indefinite framing at every version** — `Credential`, `Nonce`, `DRep`,
+    `Delegatee`, `Datum`, `GovAction`, `AlonzoScript`. These are `Summands` decoders, and
+    `decodeClosed (Summands nm f) = decodeRecordSum nm (decodE . f)`
+    (`.../Decoding/Coders.hs:512`) routes through `decodeRecordSum` → `decodeListLike` /
+    `decodeListLikeT`, which consume the fields first and then accept **either** a definite
+    length **or** a break token (`Decoder.hs:681-700`). Their PV-12 branches change only the
+    error text. This is the same mechanism CBOR-54 describes.
+  - **Newly accept indefinite framing at PV 12** — the `RecD` / `decodeListLenOf` /
+    `enforceSize` family: tuples `(a,b)`/`(a,b,c)` (`.../Decoding/DecCBOR.hs:287-296`),
+    `CertifiedVRF` (`.../DecCBOR.hs:632-645`), `ExUnits` and `Prices`
+    (`.../Plutus/ExUnits.hs:207-243`), `Anchor` (`.../BaseTypes.hs:1003-1010`),
+    `ValidityInterval` (`.../Allegra/Scripts.hs:153-159`), the `MaryValue` pair
+    (`.../Mary/Value.hs:306-317`), `GovActionId` / `VotingProcedure` / `ProposalProcedure` /
+    `Committee` / `Constitution`
+    (`.../Conway/Governance/Procedures.hs:181-189, 487-497, 559-571, 628-638, 1036-1046`), and
+    the **Allegra-shaped auxiliary-data array** (`.../Alonzo/TxAuxData.hs:245-257`, see CBOR-88).
+    The mechanism is `decodeCount (RecD cn) n = decodeRecordNamed "RecD" (const n) (pure (n, cn))`
+    (`Coders.hs:482`): the length check runs **before** any field is read, so an indefinite
+    array fails immediately with `DecoderErrorCustom "RecD" "Excess terms in array"`.
+- **Naive-implementation trap**: Blanket-accepting indefinite arrays at PV 12 (or nowhere) — but
+  the sharper trap is testing the rule with a `Summands` type such as `Credential`, which
+  accepts indefinite framing at *every* version and therefore proves nothing.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:287-296`
   ```haskell
   -- | Decode a tuple-shaped CBOR list of fixed arity. Starting at protocol
@@ -1369,44 +1642,64 @@ decode call; there is no version-free codec.
       (decodeListLenOf n *> body)
   ```
 - **Consequence if wrong**: block accepted/rejected inconsistently at the Dijkstra boundary.
-- **Test vector**: `9f 00 <keyhash> ff` (indefinite `Credential`) → fails at PV 11, succeeds at PV 12.
+- **Test vector**: use a `RecD` type. `ExUnits` as `9f 01 02 ff` (indefinite 2-element array) →
+  at PV 11 **fails** with `DecoderErrorCustom "RecD" "Excess terms in array"`; at PV 12
+  **succeeds** as `ExUnits 1 2` (`.../Plutus/ExUnits.hs:207-215`). `Anchor` as
+  `9f <url> <hash32> ff` behaves the same way.
+  Do **not** use `9f 00 <keyhash> ff` (indefinite `Credential`): that succeeds at PV 11 too,
+  because `Credential` is a `Summands` decoder.
 - **Existing golden data**: NONE.
 
 ---
 
-### CBOR-45: `decodeAnnSet` — tag allowed from PV 9, duplicates rejected only from PV 12
-- **Severity**: VALIDITY
-- **Applies to**: annotator-decoded sets (native scripts, Plutus scripts in witness sets)
-- **Behaviour**: The tag is *allowed* from PV 9 (`whenDecoderVersionAtLeast (natVersion @9) $
-  allowTag setTag`) but duplicates are only rejected from PV 12 — three protocol versions later
-  than the ordinary `decodeSet` (CBOR-02). So a Conway witness set (PV 9..11) with a duplicated
-  script is accepted.
-- **Naive-implementation trap**: Applying the PV-9 duplicate rule of `decodeSet` to
-  annotator-decoded sets.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Annotated.hs:233-247`
+### CBOR-45: REFUTED — `decodeAnnSet` does NOT decode witness-set scripts; it has no wire-type users at all
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
+- **Applies to**: nothing on the wire. The real witness-set rules are **CBOR-84**.
+- **Behaviour**: `decodeAnnSet` and its Coders wrapper `setDecodeA` are **dead code for wire
+  types**. The only references in the whole ledger tree are the two definitions and one
+  benchmark; no era module and no core module calls either. The rule they implement — tag
+  allowed from PV 9, duplicates rejected only from PV 12 — is therefore not the witness-set
+  rule, and taking it as such is wrong for three of the eight witness-set keys:
+  - **Keys 0 and 2** (vkey and bootstrap witnesses) and **key 1** (native scripts) do happen to
+    follow that shape, but via entirely different code (`nativeScriptsDecoder`,
+    `addrWitsSetDecoder`).
+  - **Keys 3, 6 and 7** (Plutus scripts) do **not**: `scriptDecoderV9` uses
+    `decodeMapLikeEnforceNoDuplicates`, so duplicate Plutus scripts (by script hash) are
+    rejected from **PV 9**, not PV 12.
+  See CBOR-84 for the per-key regimes as they actually are.
+- **Naive-implementation trap**: Implementing "annotator sets reject duplicates only from PV 12"
+  as a blanket rule for the witness set. A Conway (PV 9..11) witness set with the same PlutusV1
+  script twice is **rejected** by the Haskell node, not accepted.
+- **Evidence**: definitions only —
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Annotated.hs:235-247`
+  and `.../Binary/Decoding/Coders.hs:615-620`; the sole call site is
+  `.../libs/cardano-ledger-binary/bench/Bench.hs:128, 131`.
+  `grep -rl 'decodeAnnSet\|setDecodeA' --include='*.hs' eras/ libs/cardano-ledger-core/` returns
+  nothing. The real decoders are `nativeScriptsDecoder`
+  (`.../eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:689-706`) and
+  `alonzoPlutusScriptDecoder` / `scriptDecoderV9` (`TxWits.hs:733-754`):
   ```haskell
-  -- | Starting with protocol version 12 this decoder matches the length of a list with the size of
-  -- the Set in order to enforce there are no duplicates.
-  decodeAnnSet dec = do
-    whenDecoderVersionAtLeast (natVersion @9) $
-      allowTag setTag
-    xs <- decodeList dec
-    v <- getDecoderVersion
-    pure $ do
-      s <- Set.fromList <$> sequence xs
-      when (v >= natVersion @12 && Set.size s /= length xs) $
-        Annotator $ const (Left $ DecoderErrorCustom "Set" "Duplicates detected")
-      pure s
+  scriptDecoderV9 decodeScript = do
+    allowTag setTag
+    scriptMap <- decodeMapLikeEnforceNoDuplicates decodeListLenOrIndef $ do
+      asHashedScriptPair <$> decodeScript
+    when (Map.null scriptMap) $ fail "Empty list of scripts is not allowed"
+    pure scriptMap
   ```
-- **Consequence if wrong**: witness set rejected on Conway that the Haskell node accepts.
-- **Test vector**: witness set field 1 (native scripts) with the same script twice →
-  accepted at PV 9/10/11, rejected at PV 12.
-- **Existing golden data**: NONE.
+- **Consequence if wrong**: a duplicated Plutus script would be accepted at PV 9..11, which the
+  Haskell node rejects → chain divergence.
+- **Test vector**: witness set key 3 with the same PlutusV1 script twice → **accepted at PV 5..8**
+  (collapses to one entry), **rejected from PV 9**. Contrast key 0 with the same vkey witness
+  twice → accepted at PV 5..11 (collapses), rejected at PV 12.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Binary/Golden.hs:187-198`
+  (`goldenDuplicateVKeyWitsDisallowed`) and `:212-229` (`goldenDuplicatePlutusScriptsDisallowed`).
 
 ---
 
 ### CBOR-46: `Url` / `DnsName` byte bound rises from 64 to 128 at PV 9
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: pool metadata URLs, relay DNS names, anchors
 - **Behaviour**: `textDecCBOR 64` before PV 9, `textDecCBOR 128` from PV 9. The bound is on
   UTF-8 bytes.
@@ -1426,6 +1719,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-47: CostModels decoding becomes fully lenient at PV 9 — length checks only exist before that
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: PParams / PParamsUpdate cost models
 - **Behaviour**: Before PV 9, a cost model must be an array of **exactly**
   `costModelInitParamCount lang` integers, and only PlutusV1/V2 are decodable at all
@@ -1451,6 +1745,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-48: `ExUnits` fields are bounded by `maxBound :: Int64` even though the type is `Natural`
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+
 - **Behaviour**: Each `ExUnits` component is decoded as `Word64` and then rejected if it exceeds
   `maxBound :: Int64` with `DecoderErrorCustom "ExUnits field" "values must not exceed maxBound :: Int64"`.
@@ -1472,6 +1767,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-49: `decodeFull` rejects leftover bytes; `unsafeDeserialize` does NOT
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all top-level decode entry points
 - **Behaviour**: `decodeFullDecoder` returns `DecoderErrorLeftover` if the input is not consumed
   in full. `unsafeDeserialize` deliberately does not — its Haddock says so. Every network-facing
@@ -1495,8 +1791,13 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-50: `decodeVector` chunks allocation to avoid a length-driven DoS
-- **Severity**: DoS
-- **Applies to**: all `Vector` fields
+- **Severity**: COSMETIC
+- **Verified**: CORRECTED by review 2026-09-03 — no ledger wire type is decoded with decodeVector
+- **Applies to**: **no ledger wire type** — general implementation guidance only.
+  `grep -rn 'decodeVector\|encodeVector' eras/*/impl/src libs/cardano-ledger-core/src
+  libs/cardano-ledger-api/src` returns nothing, and `VMap` goes through `decodeVMap`
+  (list accumulation, `Decoder.hs:877-881`), not the container-skeleton path. The pattern is
+  still worth copying for any length-prefixed allocation you do write.
 - **Behaviour**: The decoder reads the declared length, compares it against `peekAvailable`
   (bytes still buffered), and if the length exceeds what is available it allocates in chunks of
   `max limit 128` rather than trusting the declared length. A naive `new T[declaredLength]`
@@ -1518,14 +1819,17 @@ decode call; there is no version-free codec.
         return $! concatList containers
   ```
 - **Consequence if wrong**: remote OOM.
-- **Test vector**: `9a ffffffff <no further bytes>` decoded as a vector must fail without
-  allocating 4 G elements.
+- **Test vector**: library-level only. `9a ffffffff <no further bytes>` decoded through any
+  length-prefixed container decoder must fail without allocating 4 G elements. There is no
+  on-chain type that exercises this path in the Haskell node, so it cannot be a differential
+  vector — treat it as a self-imposed hardening requirement.
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-51: `OutputVRF` length is only checked from PV 12
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: block headers, PV 12+
 - **Behaviour**: Before PV 12 an `OutputVRF` of any byte length decodes successfully; from PV 12
   it must equal `sizeOutputVRF` for the algorithm, else
@@ -1545,12 +1849,20 @@ decode call; there is no version-free codec.
   ```
 - **Consequence if wrong**: header rejected that the Haskell node accepts.
 - **Test vector**: header with a 31-byte VRF output → accepted at PV 11, rejected at PV 12.
+  Note the decoding context: headers and blocks are decoded at `eraProtVerLow @era`
+  (`decodeShelleyBlock = eraDecoder @era …`,
+  `<C>/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Block.hs:327-329`,
+  see CBOR-15/CBOR-79), so "PV 12" here means "a **Dijkstra-era** header", not "a header seen
+  while the chain is at PV 12". The `hbVrfRes` field is a `CertifiedVRF` decoded with plain
+  `decCBOR` inside `decodeRecordNamed "HeaderBody" (const 10)`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-protocol/src/Cardano/Protocol/Praos/BlockHeader.hs:204-217`).
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-52: Mempool transactions on the wire are wrapped in tag 24 (CBOR-in-CBOR)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: node-to-node / node-to-client TxSubmission
 - **Behaviour**: `ToCBOR (GenTx (ShelleyBlock proto era))` is `wrapCBORinCBOR toCBOR tx`, i.e.
   `tag 24 || bytes(<tx cbor>)`. The tx id is **not** transmitted — it is recomputed. The
@@ -1572,11 +1884,15 @@ decode call; there is no version-free codec.
 
 ### CBOR-53: `Credential` serialisation is deliberately UNVERSIONED (node-to-client compatibility)
 - **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-03 — there is no PV-12 relaxation on the Credential decode side
 - **Applies to**: all eras
 - **Behaviour**: The `ToCBOR`/`FromCBOR` (plain) instances pin `shelleyProtVer` (= 2)
   regardless of the actual era, with an explicit `NOTE` saying the encoding must not change
   without a coordinated consensus change. The versioned `EncCBOR` is a plain
-  `encodeListLen 2 <> tag <> hash`, with only the PV-12 indefinite relaxation on the decode side.
+  `encodeListLen 2 <> tag <> hash`, with an **identical decode shape at every version**:
+  indefinite arrays are accepted throughout, because both the pre-PV-12 `Summands "Credential"`
+  path and the PV-12 `decodeRecordSum "Credential"` path go through `decodeListLikeT`
+  (see CBOR-44 and CBOR-54). Only the error text changes at PV 12.
 - **Naive-implementation trap**: Threading the current version into node-to-client credential
   encodings.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:319-325` and `:346-351`
@@ -1597,6 +1913,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-54: `Sum`/`Rec` encodings — sum constructors are `[tag, fields…]` with the tag counted in the array length
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: every sum type encoded with the Coders DSL (certificates, gov actions, scripts, …)
 - **Behaviour**: `encodeCountPrefix n (Sum _ tag) = encodeListLen (n + 1) <> encodeWord tag`.
   The array length is *fields + 1*. The dual `decodeRecordSum` decodes the word, then the
@@ -1614,6 +1931,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-55: `Nonce` is a sum whose *nothing* case is a 1-element array
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `NeutralNonce → 81 00`, `Nonce n → 82 01 <hash>`. Not `f6`, not `80`.
 - **Naive-implementation trap**: Encoding the neutral nonce as null or as an empty array.
@@ -1630,7 +1948,8 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-56: `IPv4`/`IPv6` are encoded LITTLE-ENDIAN inside a bytestring
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: pool relays, all eras
 - **Behaviour**: `ipv4ToBytes = BSL.toStrict . runPut . putWord32le . fromIPv4w` — the four
   address octets are emitted **little-endian**, i.e. reversed relative to the usual network byte
@@ -1649,7 +1968,7 @@ decode call; there is no version-free codec.
     putWord32le w4
   ```
   Changelog note that the decoders "reject leftover bytes unconditionally, regardless of
-  protocol version": `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/CHANGELOG.md:28`.
+  protocol version": `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/CHANGELOG.md:26`.
 - **Consequence if wrong**: pool relay bytes differ → pool registration hash differs.
 - **Test vector**: `1.2.3.4` → `44 04 03 02 01`.
 - **Existing golden data**: NONE.
@@ -1658,28 +1977,53 @@ decode call; there is no version-free codec.
 
 ### CBOR-57: `UTCTime` is a 3-element `[year, dayOfYear, picoseconds]` record
 - **Severity**: COSMETIC
-- **Applies to**: Byron-era / genesis structures
+- **Verified**: CORRECTED by review 2026-09-03 — the framing regimes are inverted (PV >= 2 is definite-only) and the type reaches the wire only through SystemStart
+- **Applies to**: `SystemStart` on the node-to-client queries. **Not** Byron or genesis
+  structures: no ledger era type uses `UTCTime` on the wire at all — `grep 'UTCTime'` over
+  `eras/*/impl/src` and `libs/cardano-ledger-core/src` finds only the instance definitions
+  (`EncCBOR.hs:354-355`, `DecCBOR.hs:515-516`), and the only path to the wire is
+  `deriving instance EncCBOR SystemStart` (`EncCBOR.hs:441`).
 - **Behaviour**: Not tag 0 / tag 1 (RFC 8949 date-time). It is
   `encodeListLen 3 <> encodeInteger year <> encodeInt dayOfYear <> encodeInteger picos`.
-  Decoding requires exactly 3 elements (definite at PV < 2, definite-or-indefinite from PV 2).
-- **Naive-implementation trap**: Using standard CBOR date-time tags.
+  Decoding requires exactly 3 elements, and the framing rule is the **reverse** of what the
+  module's own haddock says: **PV ≥ 2 accepts DEFINITE framing only** (`enforceSize`, which is
+  `decodeListLen >>= matchSize` and fails on `TkListBegin`), while **PV < 2 accepts definite or
+  indefinite** (`decodeRecordNamed`).
+- **Naive-implementation trap**: Using standard CBOR date-time tags; or trusting the haddock at
+  `Decoder.hs:1306-1311`, which claims the opposite ("[>= 2] - Allows variable list length
+  encoding"). The cross-cutting PV-2 summary in this catalogue used to repeat that error.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/Encoder.hs:549-557`
-  and `.../Decoding/Decoder.hs:1312-1328`.
-- **Consequence if wrong**: genesis hash mismatch.
-- **Test vector**: `1970-01-01T00:00:00Z` → `83 19 07b2 01 00`.
+  and `.../Decoding/Decoder.hs:1312-1317`
+  ```haskell
+  decodeUTCTime =
+    ifDecoderVersionAtLeast
+      (natVersion @2)
+      (enforceSize "UTCTime" 3 >> timeDecoder)
+      (decodeRecordNamed "UTCTime" (const 3) timeDecoder)
+  ```
+  with `enforceSize` at `.../Decoder.hs:1353-1354` (definite only) and `decodeRecordNamed` at
+  `.../Decoder.hs:644-647` → `decodeListLikeT` (`:681-700`, definite or break).
+- **Consequence if wrong**: node-to-client `SystemStart` query result rejected or mis-parsed.
+- **Test vector**: `1970-01-01T00:00:00Z` → `83 19 07b2 01 00`, which decodes at **every** PV.
+  The indefinite form `9f 19 07b2 01 00 ff` decodes at **PV 0/1 only** and **fails from PV 2**
+  (`decodeListLen: unexpected token TkListBegin`).
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-58: `SlotNo`, `BlockNo` and `WithOrigin` go through the `serialise` package, not `EncCBOR`
 - **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-03 — the vector now demands a GHCi-derived expected value for the serialise-package shape
 - **Applies to**: all eras
 - **Behaviour**: `EncCBOR SlotNo = fromPlainEncoding . Serialise.encode` — the encoding is
   whatever `Codec.Serialise` does for `Word64` (a bare unsigned integer), and it is **not**
   version-dependent. `WithOrigin t` likewise. There is a `TODO: Remove usage of 'serialise'
   package` at the site.
 - **Naive-implementation trap**: Assuming `WithOrigin` follows the ledger's `Maybe` convention
-  (`80`/`81 x`). `Serialise`'s `Maybe` encoding is a *different* shape.
+  (`80`/`81 x`). `WithOrigin` derives `Serialise` generically (in `cardano-base`,
+  `cardano-slotting/src/Cardano/Slotting/Slot.hs:52-64` — outside the pinned ground-truth set),
+  so its shape is whatever the `serialise` package's generic derivation produces, which is
+  **not** the ledger's `Maybe` shape and must be read off the running code rather than assumed.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/EncCBOR.hs:431-446`
   ```haskell
   -- TODO: Remove usage of 'serialise' package
@@ -1692,13 +2036,19 @@ decode call; there is no version-free codec.
   Note this **conflicts** with `encodeWithOrigin` (`.../Encoder.hs:311-312`), which uses the
   `Maybe` list convention. Both exist; call sites choose.
 - **Consequence if wrong**: ledger-state / query serialisation mismatch.
-- **Test vector**: `SlotNo 5` → `05`.
+- **Test vector**: `SlotNo 5` → `05`. For `WithOrigin` the expected bytes must be **derived, not
+  guessed**: read them off GHCi with
+  `Base16.encode (serialize' v (Origin :: WithOrigin SlotNo))` and
+  `Base16.encode (serialize' v (At (SlotNo 5)))`, then contrast against the
+  `encodeWithOrigin` shape (`80` for `Origin`, `81 05` for `At (SlotNo 5)`) to confirm which
+  convention a given call site uses.
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-59: `Natural` encoding round-trips through `Integer`, and `decodeNatural` rejects negatives after the fact
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all eras
 - **Behaviour**: `encCBOR @Natural = encCBOR . toInteger` (so large values become bignums via
   `cborg`'s `encodeInteger`), and `decodeNatural` decodes an `Integer` and then fails with
@@ -1724,6 +2074,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-60: Byron addresses are recognised by the leading byte `0x82` and decoded as full Byron CBOR
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: bootstrap (Byron) addresses in all eras
 - **Behaviour**: The address header discriminator is `headerByron = 0b10000010` (0x82), i.e.
   the CBOR `array(2)` head that every Byron address begins with. If the first byte is exactly
@@ -1756,6 +2107,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-61: Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+ (TxWits key 5)
 - **Behaviour**:
   - **Encode, PV < 9**: `encodeFoldableEncoder` over `Map.toAscList rs` — a CBOR array whose
@@ -1807,16 +2159,18 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-62: The redeemers MAP form does NOT reject duplicate keys, even at PV 12
-- **Severity**: VALIDITY (**UNVERIFIED** whether reachable in practice — no rule-level check found)
+- **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+ PV 9..13
 - **Behaviour**: `decodeMapRedeemers` collects pairs with `decodeListLikeWithCount` and builds
   the result with `Map.fromList` — last occurrence wins, no size-vs-count check. This is
   unlike every other map in the ledger from PV 9 (CBOR-04). The only emptiness check is
   `"Expected redeemers map to be non-empty"`.
 - **Naive-implementation trap**: Applying the generic PV-9 duplicate rule here and rejecting a
-  transaction the Haskell node accepts. Note also that `Map.fromList` keeps the **last**
-  occurrence, while the surrounding `NE.reverse` means the wire order is preserved into the
-  list — verify which entry actually wins before mirroring.
+  transaction the Haskell node accepts. Note also which entry wins:
+  `decodeListLikeWithCount … (:)` accumulates in reverse, `NE.reverse` restores wire order, and
+  `Map.fromList` then keeps the **last** wire entry — so of two entries with the same purpose
+  key, the **second one on the wire** survives.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:571-582`
   ```haskell
         decodeRedeemersWith nonEmptyDecoder =
@@ -1833,13 +2187,14 @@ decode call; there is no version-free codec.
 - **Consequence if wrong**: tx rejected that the Haskell node accepts; also a script-integrity
   hash divergence risk because the *original bytes* (with the duplicate) are what get hashed.
 - **Test vector**: redeemers map `a2 82 00 00 <v1> 82 00 00 <v2>` at PV 12 → decodes to a
-  single-entry map. Determine experimentally whether `v1` or `v2` survives.
+  single-entry map holding **`v2`** (the last wire entry). The transaction is *not* rejected.
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-63: TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Shelley..Dijkstra
 - **Behaviour**:
   - **Shelley** keys: `0` vkey witnesses, `1` scripts, `2` bootstrap witnesses. Unknown → invalid.
@@ -1873,6 +2228,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-64: Shelley/Alonzo script witnesses are a bare LIST of scripts, re-hashed on decode
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CORRECTED by review 2026-09-03 — the Shelley script-witness decoder is witField 1, not the generic mapTraverseableDecoderA helper
 - **Applies to**: all eras
 - **Behaviour**: The Haskell model is `Map ScriptHash (Script era)`, but the wire format is a
   **list of scripts only** — the hash is recomputed by the decoder
@@ -1889,7 +2245,19 @@ decode call; there is no version-free codec.
           !> Omit null (Key 1 $ E (encCBOR . Map.elems) scripts)
           !> Omit null (Key 2 $ To boots)
   ```
-  decoder `.../Shelley/TxWits.hs:285-292` (`mapTraverseableDecoderA (decodeList decCBOR) (Map.fromElems (hashScript @era))`).
+  decoder `.../Shelley/TxWits.hs:262-269` — the `witField 1` case:
+  ```haskell
+      witField 1 =
+        fieldAA
+          (\x wits -> wits {stwrScriptTxWits = x})
+          ( D $
+              mapTraverseableDecoderA
+                (decodeList decCBOR)
+                (Map.fromElems (hashScript @era))
+          )
+  ```
+  (`mapTraverseableDecoderA` itself is the generic helper at `.../Shelley/TxWits.hs:276-281`;
+  it is not the decoder.)
 - **Consequence if wrong**: witness set bytes differ.
 - **Test vector**: witness set with two identical native scripts at PV 2 → decodes to a
   one-element map, re-encodes to a one-element list.
@@ -1899,13 +2267,19 @@ decode call; there is no version-free codec.
 
 ### CBOR-65: Alonzo/Babbage accept EMPTY witness-set fields, including a known decoder bug on keys 6 and 7
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — the tagged empty-field test covers seven keys, not eight - key 5 is not a set
 - **Applies to**: Alonzo (PV 5..6) and Babbage (PV 7..8)
 - **Behaviour**: All eight witness-set fields (0..7) decode successfully when supplied as an
   **empty** list, even though the encoder always omits them. The test suite documents keys 6
   and 7 as an outright decoder bug that was only neutralised by the PV-9 non-empty rules.
-  From PV 9, keys 0, 1, 2, 3, 4, 5, 6, 7 all require non-empty content; Conway rejects all
-  eight, both untagged and tag-258-tagged.
-- **Naive-implementation trap**: Rejecting empty fields in Alonzo/Babbage.
+  From PV 9, keys 0, 1, 2, 3, 4, 5, 6, 7 all require non-empty content. Conway's failure test
+  covers **all eight untagged** (keys 0..7) but only **seven tagged** (0, 1, 2, 3, 4, 6, 7) —
+  key 5 is redeemers, which is not a set and has no tag-258 form at all.
+  The error string differs by field: keys 0, 1, 2, 4 and 5 fail with
+  `"Empty list found, expected non-empty"`, while keys 3, 6 and 7 (the Plutus script keys) fail
+  with `"Empty list of scripts is not allowed"`.
+- **Naive-implementation trap**: Rejecting empty fields in Alonzo/Babbage; or expecting a
+  tag-258 form on key 5.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/Golden.hs:100-112`
   ```haskell
         describe "Empty fields allowed" $ do
@@ -1921,16 +2295,20 @@ decode call; there is no version-free codec.
           it "plutusV2Script" $ expectSuccessOnEmptyFieldRaw @era version 6
           it "plutusV3Script" $ expectSuccessOnEmptyFieldRaw @era version 7
   ```
-  Conway counterpart: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Binary/Golden.hs:118-156`.
+  Conway counterpart: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Binary/Golden.hs:125-141`
+  ("Untagged", keys 0..7) and `:142-156` ("Tagged", keys 0, 1, 2, 3, 4, 6, 7 — no key 5).
 - **Consequence if wrong**: block rejected that the Haskell node accepts.
-- **Test vector**: witness set `a1 06 80` → decodes at PV 5..8, fails at PV 9+.
-  Also `a1 06 d9 0102 80` (tag-258'd empty) → fails at PV 9+.
+- **Test vector**: witness set `a1 06 80` → decodes at PV 5..8, fails at PV 9+ with
+  `"Empty list of scripts is not allowed"`. Also `a1 06 d9 0102 80` (tag-258'd empty) → fails at
+  PV 9+. `a1 00 80` (empty vkey witnesses) fails at PV 9+ with
+  `"Empty list found, expected non-empty"` — different string, same era boundary.
 - **Existing golden data**: the two test modules above; they can be read as vector definitions.
 
 ---
 
 ### CBOR-66: Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+ decoders (must accept all three)
 - **Behaviour**: `decodeTxAuxDataByTokenType` peeks the token type:
   map → Shelley shape (bare `Map Word64 Metadatum`),
@@ -1968,6 +2346,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-67: Allegra NEVER emits the bare-map aux-data shape, but accepts it (with scripts forced empty)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Allegra, Mary
 - **Behaviour**: The Allegra encoder is unconditionally the 2-element list
   `[metadata, nativeScripts]`. The decoder additionally accepts the Shelley bare-map shape and,
@@ -1984,7 +2363,8 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-68: Aux-data key 1 (native scripts) APPENDS instead of replacing
-- **Severity**: VALIDITY (**UNVERIFIED** whether reachable — duplicate keys are rejected)
+- **Severity**: COSMETIC
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+
 - **Behaviour**: The field updater is
   `\scripts ad -> ad {atadrNativeScripts = atadrNativeScripts ad <> scripts}` rather than a
@@ -2010,6 +2390,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-69: THREE different numberings exist for the four Plutus languages
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Alonzo+
 - **Behaviour**:
   | Language | `Language` CBOR enum | script-hash prefix byte | `AlonzoScript` sum tag | TxWits key | aux-data key |
@@ -2031,14 +2412,26 @@ decode call; there is no version-free codec.
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:713-716`
   (sum tags 1..4), `.../Alonzo/Scripts.hs:579` (`nativeMultiSigTag = "\x00"`).
 - **Consequence if wrong**: script hash mismatch → `MissingScriptWitnessesUTXOW`.
-- **Test vector**: PlutusV2 script bytes `4d01000033222220051200120011` →
-  hash = `blake2b224(0x02 || <those bytes>)`.
+- **Test vector**: the well-known always-succeeds script. What gets hashed is the
+  `originalBytes` of the `Plutus l`, i.e. the **CBOR-wrapped flat program**
+  `4d01000033222220051200120011` (14 bytes: `4d` = bytes(13), then the 13-byte flat program) —
+  *not* the inner 13 bytes.
+  ```
+  PlutusV1 : blake2b224(0x01 ‖ 4d01000033222220051200120011)
+           = 67f33146617a5e61936081db3b2117cbf59bd2123748f58ac9678656
+  PlutusV2 : blake2b224(0x02 ‖ 4d01000033222220051200120011)
+           = 793f8c8cffba081b2a56462fc219cc8fe652d6a338b62c7b134876e7
+  ```
+  The V1 value is the well-known always-succeeds script hash, so this vector is
+  self-checking. Hashing the 13-byte inner flat program instead gives
+  `36137e3d612d23a644283f10585958085aa255bdae4076fcefe414b6` — wrong, and a common mistake.
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-70: `guardPlutus` gates each language behind a minimum protocol version
 - **Severity**: VALIDITY
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: witness-set keys 3/6/7 and aux-data keys 2..5
 - **Behaviour**: Decoding a script of language L fails unless the decoder version is at least:
   PlutusV1 → 5, PlutusV2 → 7, PlutusV3 → 9, PlutusV4 → 12. Error text:
@@ -2064,6 +2457,7 @@ decode call; there is no version-free codec.
 
 ### CBOR-71: Timelock scripts are a strict superset of Shelley MultiSig, sharing tags and the script-hash prefix
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Allegra+
 - **Behaviour**: The Timelock sum tags are chosen so that any Shelley `MultiSig` script
   deserialises unchanged as a Timelock, and both use `scriptPrefixTag = "\x00"` for hashing.
@@ -2093,12 +2487,15 @@ decode call; there is no version-free codec.
 
 ### CBOR-72: `BootstrapWitness` chain code must be exactly 32 bytes only from PV 12
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — the decoder accepts indefinite framing at every PV
 - **Applies to**: bootstrap witnesses, PV 12+
 - **Behaviour**: Before PV 12 the chain code is an unchecked bytestring of any length; from
   PV 12 it must be 32 bytes, else `"ChainCode is expected to be 32 bytes in size"`. The
-  witness itself is a **4-element definite array** `[vkey, signature, chainCode, attributes]`
-  in all eras. The Conway CDDL says `chain_code : bytes`; the Dijkstra CDDL says
-  `chain_code : bytes .size 32`.
+  **encoder** emits a 4-element definite array `[vkey, signature, chainCode, attributes]`
+  (`encodeListLen 4`, `Bootstrap.hs:103`) in all eras, but the **decoder** is
+  `decodeRecordNamed "BootstrapWitness" (const 4)` (`Bootstrap.hs:109-111`), so it accepts
+  definite **or** indefinite framing (`9f … ff`) at every PV. The Conway CDDL says
+  `chain_code : bytes`; the Dijkstra CDDL says `chain_code : bytes .size 32`.
 - **Naive-implementation trap**: Enforcing 32 bytes in Conway.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Bootstrap.hs:79-85`
   ```haskell
@@ -2114,64 +2511,51 @@ decode call; there is no version-free codec.
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:859-865`.
 - **Consequence if wrong**: bootstrap witness rejected in Conway.
 - **Test vector**: bootstrap witness with a 0-byte chain code → succeeds at PV 11, fails at PV 12.
+  Separately, the same witness written with indefinite framing (`9f <vkey> <sig> <cc> <attrs> ff`)
+  **decodes at every PV**, encoder shape notwithstanding.
 - **Existing golden data**: the two CDDL files.
 
 ---
 
-### CBOR-73: Metadatum integers are bounded to the exact CBOR range `-2^64 .. 2^64-1`
-- **Severity**: VALIDITY
-- **Applies to**: all eras
-- **Behaviour**: `2^64-1` and `-(2^64)` are accepted (as major type 0 / 1 respectively);
-  `2^64` and `-(2^64+1)` are rejected because they can only be expressed as bignums, which
-  `decodeMetadatum` refuses (CBOR-32). The Haskell tests assert exactly this.
-- **Naive-implementation trap**: Using a signed 64-bit integer model, which cannot hold
-  `2^64-1`, or a `BigInteger` model with no bound.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Binary/RoundTrip.hs:96-142`
-  ```haskell
-  metadatumIntRangeSpec fromVersion toVersion = do
-    let
-      -- CBOR int range: -2^64 .. 2^64-1
-      maxInt = 2 ^ (64 :: Int) - 1
-      minInt = -(2 ^ (64 :: Int))
-    ...
-    it "Rejects positive big integer (2^64) (binary)" $ expectBinaryRejected (maxInt + 1)
-    it "Rejects negative big integer (-(2^64+1)) (binary)" $ expectBinaryRejected (minInt - 1)
-  ```
-- **Consequence if wrong**: metadata accepted/rejected inconsistently.
-- **Test vector**: `1b ffffffffffffffff` accepted; `3b ffffffffffffffff` (= −2^64) accepted;
-  `c2 49 010000000000000000` (= 2^64) rejected.
-- **Existing golden data**: the spec above is directly runnable:
-  `cabal test cardano-ledger-shelley:tests --test-options='--match "Metadatum"'`.
+### CBOR-73: Folded into CBOR-32
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
+- **Applies to**: n/a — see CBOR-32.
+- **Behaviour**: The `-2^64 .. 2^64-1` bound is the arithmetic consequence of CBOR-32's "no
+  `TypeInteger`, no bignum tags" rule, not a separate check. The bound, its four boundary
+  vectors and the runnable `metadatumIntRangeSpec` reference now live in CBOR-32.
+- **Naive-implementation trap**: see CBOR-32.
+- **Evidence**: see CBOR-32.
+- **Consequence if wrong**: see CBOR-32.
+- **Test vector**: see CBOR-32.
+- **Existing golden data**: see CBOR-32.
 
 ---
 
-### CBOR-74: `MaryValue`'s compact `size` has a documented WRONG branch that is nevertheless live
-- **Severity**: VALIDITY (**UNVERIFIED** exploitability)
-- **Applies to**: Mary vs Alonzo min-UTxO calculations
-- **Behaviour**: The ada-only branch of the compact-size function is annotated
-  `!WARNING! This branch is INCORRECT in the Mary era and should ONLY be used in the Alonzo ERA.`
-  It returns 2 words. Any reimplementation of min-UTxO sizing must reproduce whatever the
-  Haskell does per era, not what the comment says is correct.
-- **Naive-implementation trap**: "Fixing" the size computation.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:233-240`
-  ```haskell
-    -- returns the size, in Word64's, of the CompactValue representation of MaryValue
-    size vv@(MaryValue _ (MultiAsset m))
-      -- when MaryValue contains only ada
-      -- !WARNING! This branch is INCORRECT in the Mary era and should ONLY be
-      -- used in the Alonzo ERA.
-      -- TODO - find a better way to reconcile the mistakes in Mary with what needs
-      -- to be the case in Alonzo.
-      | Map.null m = 2
-  ```
-- **Consequence if wrong**: `OutputTooSmallUTxO` divergence.
-- **Test vector**: ada-only TxOut min-UTxO computation in Mary vs Alonzo.
+### CBOR-74: Moved to the fees/value catalogue — `Val.size` is a min-UTxO rule concern, not serialisation
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
+- **Applies to**: n/a here. This belongs in the **fees/value catalogue** as a `Val.size`
+  min-UTxO concern.
+- **Behaviour**: `Val.size` computes the width of the *in-memory* `CompactValue`
+  representation in `Word64`s; it never appears on the wire and no encoder or decoder consults
+  it. Its documented-wrong ada-only branch
+  (`.../eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:233-240`,
+  `!WARNING! This branch is INCORRECT in the Mary era and should ONLY be used in the Alonzo ERA.`)
+  feeds the min-UTxO rule, so it is a ledger-rule conformance item, not a CBOR one. Note that
+  the *serialisation* half of output sizing — that the size fed to min-UTxO is the **received**
+  byte span, not a re-encoding — is a genuine CBOR finding and stays here as **CBOR-27**.
+- **Naive-implementation trap**: see the fees/value catalogue.
+- **Evidence**: see the fees/value catalogue.
+- **Consequence if wrong**: `OutputTooSmallUTxO` divergence — a rule outcome, not a parse failure.
+- **Test vector**: see the fees/value catalogue.
 - **Existing golden data**: NONE.
 
 ---
 
 ### CBOR-75: Dijkstra transactions have TWO wire shapes, and the `is_valid` flag sits in a different position in each
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Dijkstra (PV 12)
 - **Behaviour**:
   - **Mempool form** (`decodeDijkstraTopTx`): 3-element `[body, wits, auxData]` **or**
@@ -2207,29 +2591,44 @@ decode call; there is no version-free codec.
 - **Consequence if wrong**: every Dijkstra block or mempool submission rejected.
 - **Test vector**: the four `Enc` programs quoted above are literal token sequences; a
   3-element mempool tx `83 <body> a0 f6` must decode to `Phase2Valid`.
+  Note the Haskell **encoder never emits the 4-element mempool form**: `toCBORForMempoolSubmission`
+  uses `OmitC dtIsPhase2Valid` (`.../eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Tx.hs:391-398`),
+  so the flag is always omitted on the mempool path and the 4-element form is decode-only. The
+  golden `eras/dijkstra/impl/golden/tx.cbor` confirms it — it starts `83 b7 …`, a 3-element array.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Binary/Golden.hs:294-415`.
 
 ---
 
-### CBOR-76: Duplicate delegation certificates decode fine before Conway and fail from Conway
+### CBOR-76: Duplicate delegation certificates decode fine Shelley..Babbage and fail from Conway
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — duplicates are accepted through Babbage, not just Shelley and Allegra
 - **Applies to**: TxBody key 4
-- **Behaviour**: Shelley and Allegra store certs in a `StrictSeq` and accept duplicates.
-  Conway stores them in an `OSet` and the decoder rejects duplicates.
-- **Naive-implementation trap**: Using an ordered set everywhere.
+- **Behaviour**: **Shelley through Babbage** (PV 2..8) store certs in a `StrictSeq` and accept
+  duplicates — not just Shelley and Allegra. Conway stores them in an `OSet` and the decoder
+  rejects duplicates with
+  `"Final number of elements: 1 does not match the total count that was decoded: 2"`.
+- **Naive-implementation trap**: Using an ordered set everywhere; or applying the Conway rule
+  from Mary or Alonzo onwards.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Binary/Golden.hs:133-135`
-  (`shelleyDecodeDuplicateDelegCertSucceeds`, "Decodes duplicate delegation certificates successfully")
-  vs `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Binary/Golden.hs:103-106`
+  (`shelleyDecodeDuplicateDelegCertSucceeds`, "Decodes duplicate delegation certificates successfully");
+  the same expectation runs for Alonzo **and Babbage** via
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/Golden.hs:113-114`
+  (`allegraDecodeDuplicateDelegCertSucceeds`), which Babbage's suite re-exports
+  (`.../eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Binary/Golden.hs:24`,
+  `AlonzoGolden.spec @era`). The Mary/Alonzo/Babbage bodies all keep `StrictSeq` certs
+  (`.../eras/allegra/impl/src/Cardano/Ledger/Allegra/TxBody.hs:98`).
+  Conway counterpart: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Binary/Golden.hs:103-113`
   (`conwayDecodeDuplicateDelegCertFails`).
-- **Consequence if wrong**: chain divergence at the Shelley/Allegra segment.
-- **Test vector**: TxBody key 4 containing the same `StakeRegistration` twice → succeeds at PV 2,
-  fails at PV 9.
+- **Consequence if wrong**: chain divergence across the whole Shelley..Babbage segment.
+- **Test vector**: TxBody key 4 containing the same `StakeRegistration` twice → succeeds at
+  PV 2, 3, 4, 5, 6, 7 **and 8**; fails at PV 9.
 - **Existing golden data**: the two test modules above.
 
 ---
 
 ### CBOR-77: The Haskell round-trip harness enforces DECODE-THEN-ENCODE BYTE IDENTITY — mirror it as your primary conformance test
 - **Severity**: INTEROP (test-methodology finding)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: every `EncCBOR`/`DecCBOR` pair, versions 0..13
 - **Behaviour**: `roundTrip` re-serialises the decoded value and **fails if the bytes differ**
   from the input. `embedTripLabelExtra` additionally requires (a) the `dropCBOR` skipper to
@@ -2254,24 +2653,729 @@ decode call; there is no version-free codec.
 
 ---
 
-### CBOR-78: A `Set` may legitimately arrive in FOUR shapes at PV >= 9, and duplicate detection must span all four
+### CBOR-78: Folded into CBOR-02 and CBOR-04
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-03
+- **Applies to**: n/a — see CBOR-02 (sets) and CBOR-04 (maps).
+- **Behaviour**: This restated the PV ≥ 9 four-shape set rule and the duplicate rules already
+  given by CBOR-02 and CBOR-04. The four set byte-vectors now live in CBOR-02's test vector, the
+  two map byte-vectors in CBOR-04's, and both carry the `Success.hs` / `Failure.hs` references.
+- **Naive-implementation trap**: see CBOR-02.
+- **Evidence**: see CBOR-02 and CBOR-04.
+- **Consequence if wrong**: see CBOR-02.
+- **Test vector**: see CBOR-02 and CBOR-04.
+- **Existing golden data**: see CBOR-02 and CBOR-04.
+
+---
+
+### CBOR-79: The codec version is `eraProtVerLow @era` at every network entry point — the live protocol version is never threaded into a codec
+- **Severity**: INTEROP (structural)
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: all eras; blocks, headers, transactions, mempool submissions, `MemoBytes`
+- **Behaviour**: There is exactly one place a codec version comes from, and it is the *era*, not
+  the ledger state. Consensus pins it on both directions of the block codec —
+  `encodeShelleyBlock = toEraCBOR @era` and
+  `decodeShelleyBlock = eraDecoder @era $ (. Full) . runAnnotator <$> decCBOR` — and on the
+  mempool path, where `FromCBOR (GenTx (ShelleyBlock proto era))` unwraps the CBOR-in-CBOR and
+  then runs `eraDecoder @era`. Both helpers resolve to `eraProtVerLow`:
+  `toEraCBOR = toPlainEncoding (eraProtVerLow @era) . encCBOR` and
+  `eraDecoder = toPlainDecoder Nothing (eraProtVerLow @era)`. `MemoBytes` construction uses the
+  same constant (CBOR-22). **Consequence for reading this catalogue: every "PV n" statement means
+  "an era whose `ProtVerLow` ≥ n", never "the chain is currently at PV n".** There is no codec
+  gate at `natVersion @10`, `@11` or `@13` anywhere in the tree; those versions appear only in
+  rule code.
+- **Naive-implementation trap**: Wiring the live `ProtVer` from the ledger state into the codec —
+  "correct" by analogy with the rules, and structurally wrong. It happens to produce identical
+  bytes today, because Conway (9..11), Alonzo (5..6) and Babbage (7..8) have no within-era codec
+  change. The first era that gains one will diverge silently.
+- **Evidence**: `/Users/angerman/Projects/iohk/ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Block.hs:316-320` and `:322-329`
+  ```haskell
+  encodeShelleyBlock = toEraCBOR @era
+
+  decodeShelleyBlock =
+    eraDecoder @era $
+      (. Full) . runAnnotator <$> decCBOR
+  ```
+  mempool: `/Users/angerman/Projects/iohk/ouroboros-consensus/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:261-265`;
+  the two helpers: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core/Era.hs:233` and `:260`.
+- **Consequence if wrong**: no observable difference today; a latent divergence at the next
+  within-era codec change, and confused reasoning about every other finding in this file.
+- **Test vector**: none discriminating today (see CBOR-15). The closest observable proxy is
+  CBOR-22's re-encode-after-edit vector.
+- **Existing golden data**: `eras/*/impl/golden/tx.cbor` are all produced at `eraProtVerLow @era`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/testlib/Test/Cardano/Ledger/Era.hs:164-169`).
+
+---
+
+### CBOR-80: Babbage+ `TxOut` has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Babbage, Conway, Dijkstra (`TxBody` keys 1 and 16)
+- **Behaviour**: The map shape everyone remembers from the Babbage CDDL is **not** the default.
+  The encoder branches on the constructor:
+  - `TxOutCompact addr val` (no datum, no script) → **`encodeListLen 2`**, i.e. `82 <addr> <val>`
+  - `TxOutCompactDH addr val dh` (datum **hash**, no script) → **`encodeListLen 3`**,
+    i.e. `83 <addr> <val> <datahash>`
+  - `TxOutCompactDatum` (inline datum) or `TxOutCompactRefScript` (reference script) → the sparse
+    **map** form via `encodeTxOut`.
+  Since the overwhelming majority of outputs have neither an inline datum nor a reference script,
+  **most Babbage+ outputs on chain are legacy arrays**, byte-identical to Alonzo outputs.
+  The map form is `Keyed` with key 0 = address, key 1 = value (both always present and both
+  required on decode), key 2 = `Datum` **omitted when `NoDatum`**, key 3 = reference script
+  wrapped in `encodeNestedCbor` and omitted when absent.
+  The decoder dispatches on `peekTokenType`: `TypeMapLen`/`TypeMapLenIndef` → the sparse map;
+  **anything else** → the array path, which accepts a definite length of exactly 2 or 3
+  (`"Wrong number of terms in TxOut"` otherwise) **or** an indefinite array of 2 or 3 elements
+  terminated by a break (`"Excess terms in TxOut"` otherwise).
+- **Naive-implementation trap**: Always emitting the map form because the CDDL lists it first, or
+  because a wallet library does. That changes the bytes of nearly every output, hence the TxBody
+  hash, hence the tx id — and it also changes `sizedSize` (CBOR-27) and therefore the min-UTxO
+  and tx-size rule outcomes.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:505-510`
+  ```haskell
+  instance (EraScript era, Val (Value era)) => EncCBOR (BabbageTxOut era) where
+    encCBOR = \case
+      TxOutCompactRefScript addr cv d rs -> encodeTxOut addr cv d (SJust rs)
+      TxOutCompactDatum addr cv d -> encodeTxOut addr cv (Datum d) SNothing
+      TxOutCompactDH addr cv dh -> encodeListLen 3 <> encCBOR addr <> encCBOR cv <> encCBOR dh
+      TxOutCompact addr cv -> encodeListLen 2 <> encCBOR addr <> encCBOR cv
+  ```
+  map encoder `.../Babbage/TxOut.hs:593-599`
+  ```haskell
+  encodeTxOut cAddr cVal datum script =
+    encode $
+      Keyed (,,,,)
+        !> Key 0 (To cAddr)
+        !> Key 1 (To (fromCompact cVal))
+        !> Omit (== NoDatum) (Key 2 (To datum))
+        !> encodeKeyedStrictMaybeWith 3 encodeNestedCbor script
+  ```
+  decoder dispatch and the array path `.../Babbage/TxOut.hs:553-581`; required map fields
+  `[(0, "addr"), (1, "val")]` at `:663-666`.
+- **Consequence if wrong**: TxBody hash mismatch on nearly every Babbage+ transaction → tx id
+  differs → every witness signature invalid.
+- **Test vector**:
+  - ada-only output, no datum, no script → `82 <addr bytes> 1a 001e8480` (2-element array),
+    **not** `a2 00 <addr> 01 1a 001e8480`.
+  - output with a datum **hash** → `83 <addr> <val> 58 20 <32-byte hash>`.
+  - output with an inline datum `01` → map form
+    `a3 00 <addr> 01 <val> 02 82 01 d8 18 41 01` — key 2's value is the `Datum` sum
+    (`Datum d → 82 01 <BinaryData>`, `.../Plutus/Data.hs:297-301`) and `BinaryData` is
+    `d8 18 41 01`.
+  - the same output written as an indefinite 2-element array `9f <addr> <val> ff` must **decode**
+    (and its `sizedSize` must be the received length, CBOR-27), but must never be **emitted**.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/golden/tx.cbor`,
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/golden/tx.cbor` — inspect TxBody
+  key 1 and confirm which outputs are arrays and which are maps.
+
+---
+
+### CBOR-81: Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT `is_valid`, at `eraProtVerLow`
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Shelley..Dijkstra (`getMinFeeTx` / `MaxTxSizeUTxO`)
+- **Behaviour**: `sizeTxF` is **not** the length of the transaction as transmitted. It is
+  `LBS.length (serialize (eraProtVerLow @era) (toCBORForSizeComputation tx))`, and
+  `toCBORForSizeComputation` emits a **3-element** array `[body, wits, auxData/nil]` —
+  deliberately omitting `is_valid`, "so that the size of transactions from Mary is unchanged".
+  The transmitted Alonzo..Conway transaction is a 4-element array (CBOR-82), so the size used for
+  fees is **smaller than the wire size**, by exactly the one byte the `is_valid` flag would add
+  (plus nothing for the array header, which stays one byte). The Shelley analogue has the same
+  shape and the same `eraProtVerLow` pinning.
+- **Naive-implementation trap**: Using the received byte count, or re-serialising the full
+  transaction, to feed `txFeePerByte`. Either gives a min fee one byte's worth too high, and the
+  node rejects a correctly-fee'd transaction with `FeeTooSmallUTxO` — the exact failure mode of
+  the mainnet regression preserved in `hex-block-node-issue-4228.cbor`.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:432-443`
+  ```haskell
+  -- | This ensures that the size of transactions from Mary is unchanged.
+  -- The individual components all store their bytes; the only work we do in this
+  -- function is concatenating
+  toCBORForSizeComputation AlonzoTx {atBody, atWits, atAuxData} =
+    encodeListLen 3
+      <> encCBOR atBody
+      <> encCBOR atWits
+      <> encodeNullStrictMaybe encCBOR atAuxData
+  ```
+  and `.../Alonzo/Tx.hs:324-332`
+  ```haskell
+  sizeAlonzoTxF =
+    to $
+      errorFail
+        . integralToBounded @Int64 @Word32
+        . LBS.length
+        . serialize (eraProtVerLow @era)
+        . toCBORForSizeComputation
+  ```
+  consumed by `alonzoMinFeeTx` (`.../Alonzo/Tx.hs:445-456`); Shelley analogue
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Tx.hs:151-173`.
+- **Consequence if wrong**: min-fee divergence → `FeeTooSmallUTxO` on a transaction the Haskell
+  node accepts, or acceptance of an underpaying transaction.
+- **Test vector**: take `eras/alonzo/impl/golden/tx.cbor` (2276 bytes on the wire), strip the
+  `is_valid` element, re-frame as `encodeListLen 3`, and measure: that length — not 2276 — is
+  what multiplies `txFeePerByte`.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/test-suite/golden/hex-block-node-issue-4228.cbor`
+  is precisely a min-fee differential vector (`FeeTooSmallUTxO (Coin 1006053) (Coin 1001829)`);
+  see appendix B.
+
+---
+
+### CBOR-82: The Alonzo..Conway top-level transaction is a 4-element array with `is_valid` BEFORE the auxiliary data — and the decoder also accepts 3
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Alonzo, Babbage, Conway (PV 5..11)
+- **Behaviour**: The encoder always emits four elements, in the order
+  `[body, wits, is_valid, auxData/nil]` — note `is_valid` sits **third**, before the auxiliary
+  data. The decoder is length-tolerant and shape-driven: after `body` and `wits` it peeks, and if
+  the next token is a boolean it consumes it as `is_valid` and reports arity 4; otherwise it
+  supplies `IsValid True` and reports arity 3. `decodeRecordNamed "AlonzoTx"` then matches that
+  reported arity, so a **3-element** `[body, wits, auxData/nil]` transaction decodes as valid,
+  and both framings (definite and indefinite) are accepted.
+  Dijkstra moves the flag and splits the two contexts — that is CBOR-75.
+- **Naive-implementation trap**: Putting `is_valid` last by analogy with the Dijkstra block form
+  (CBOR-75), or requiring exactly four elements and rejecting the 3-element form.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:496-503`
+  ```haskell
+  toCBORForMempoolSubmission
+    AlonzoTx {atBody, atWits, atAuxData, atIsPhase2Valid} =
+      encode $
+        Rec AlonzoTx
+          !> To atBody
+          !> To atWits
+          !> To atIsPhase2Valid
+          !> E (encodeNullStrictMaybe encCBOR) atAuxData
+  ```
+  (`encCBOR = toCBORForMempoolSubmission` at `:513`) and the decoder at `.../Alonzo/Tx.hs:539-554`
+  ```haskell
+        fmap snd $ decodeRecordNamed "AlonzoTx" fst $ do
+          body <- decCBOR
+          wits <- decCBOR
+          (isValidFlagSupplied, isValid) <-
+            peekTokenType >>= \case
+              TypeBool -> do
+                isValid <- decCBOR
+                pure (True, isValid)
+              _ -> pure (False, IsValid True)
+          auxData <- decodeNullStrictMaybe decCBOR
+          …
+          pure (if isValidFlagSupplied then 4 else 3, tx)
+  ```
+- **Consequence if wrong**: every Alonzo..Conway transaction unparsable, or a phase-2-invalid
+  transaction silently read as valid.
+- **Test vector**: `84 <body> <wits> f5 f6` (4-element, valid, no aux data) and
+  `84 <body> <wits> f4 f6` (phase-2 invalid) must both decode; `83 <body> <wits> f6` must decode
+  as `IsValid True`. Contrast Dijkstra, where the block form is
+  `84 <body> <wits> f6 <is_valid>` — flag **after** the aux data (CBOR-75).
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/golden/tx.cbor`,
+  `.../eras/babbage/impl/golden/tx.cbor`, `.../eras/conway/impl/golden/tx.cbor` — each starts
+  with `84` (Conway's first bytes are `84 b4 00 d9 0102 …`).
+
+---
+
+### CBOR-83: `StakePoolParams` gains an optional BLS key at PV >= 12, and the decoder PEEKS to decide whether it is present
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Dijkstra (PV 12); every pool registration certificate
+- **Behaviour**: `StakePoolParams` is a flat array whose **length is dynamic**, which is why it
+  does not use `EncCBORGroup` (whose `listLen` is static). Below PV 12 it is 9 elements. From
+  PV 12 the encoder inserts the BLS key immediately after `sppVrf` and emits **10** elements when
+  `sppBlsKey` is `SJust`; when it is `SNothing` it emits nothing extra and the array is 9 again.
+  The decoder cannot rely on the length, so after `sppVrf` it peeks:
+  - a list token (`TypeListLen`/`TypeListLen64`/`TypeListLenIndef`) → decode a BLS key, count 1
+  - `TypeNull` → consume the `null`, yield `SNothing`, and **still count 1**
+  - anything else → the field is absent, count 0, and decoding continues with `sppPledge`
+  The counted length `9 + extra` is then matched against the array header by
+  `decodeRecordNamed "StakePoolParams" fst` (definite or indefinite framing).
+  So there are **three** accepted PV-12 encodings: 10 elements with a key, 10 elements with `f6`
+  in the key slot, and 9 elements with the slot absent — and the first field after the slot is a
+  `uint` (`sppPledge`), which is what makes the peek unambiguous.
+- **Naive-implementation trap**: Treating the BLS key as a plain optional and always writing
+  `f6`, which produces a 10-element array where the Haskell encoder produces 9 — different bytes,
+  different TxBody hash. Or assuming a fixed arity and mis-parsing every Dijkstra pool
+  registration.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:670-688`
+  ```haskell
+  withStakePoolParamsFlatEncoding poolParams f =
+    withCurrentEncodingVersion $ \v -> do
+      let (extraLen, blsKeyEncoding)
+            | v >= natVersion @12 =
+                case sppBlsKey poolParams of
+                  SJust lk -> (1, encCBOR lk)
+                  SNothing -> (0, mempty)
+            | otherwise = (0, mempty)
+      f (9 + extraLen) $ …
+  ```
+  decoder `.../State/StakePool.hs:694-720`
+  ```haskell
+      decodeBlsKeyBackwardsCompatible = do
+        peekTokenType >>= \case
+          TypeListLen -> (\lk -> (1, SJust lk)) <$> decCBOR
+          TypeListLen64 -> (\lk -> (1, SJust lk)) <$> decCBOR
+          TypeListLenIndef -> (\lk -> (1, SJust lk)) <$> decCBOR
+          TypeNull -> do
+            decodeNull
+            pure (1, SNothing)
+          _ -> pure (0, SNothing)
+  ```
+- **Consequence if wrong**: Dijkstra pool-registration certificates unparsable, or a length
+  mismatch (`Record StakePoolParams`) on an otherwise valid certificate.
+- **Test vector**: a Dijkstra pool registration with no BLS key must encode as a **9**-element
+  array (`89 <id> <vrf> <pledge> …`), not a 10-element one with `f6`. All three of
+  `8a <id> <vrf> <blskey> <pledge> …`, `8a <id> <vrf> f6 <pledge> …` and
+  `89 <id> <vrf> <pledge> …` must **decode** at PV 12; only the first and third are ever emitted.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/golden/tx.cbor`
+  and `.../eras/dijkstra/impl/cddl/data/dijkstra.cddl`.
+
+---
+
+### CBOR-84: Witness-set duplicate and emptiness rules differ PER KEY and per version — Plutus scripts reject duplicates from PV 9, everything else from PV 12
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Alonzo..Dijkstra `TxWits` keys 0..4, 6, 7 (this replaces the refuted CBOR-45)
+- **Behaviour**: There is no single "witness set" rule. Each key group has its own decoder:
+  - **Keys 0 and 2** (vkey witnesses, bootstrap witnesses):
+    PV < 9 — `Set.fromList <$> decodeList decCBOR`: no tag, duplicates **collapse**, empty
+    accepted. PV 9..11 — `allowTag 258`, `decodeNonEmptyList`, then `Set.fromList`: tag optional,
+    empty **rejected**, duplicates still **collapse**. PV 12 —
+    `decodeNonEmptySetLikeEnforceNoDuplicates`: duplicates **rejected**.
+  - **Key 1** (native scripts): the same three regimes, but the collection is turned into a
+    `Map ScriptHash (Script era)` keyed by the recomputed hash (CBOR-64), so "duplicate" means
+    "same script hash". PV 12 uses `noDuplicateNonEmptySetAsMapDecoderAnn`.
+  - **Keys 3, 6, 7** (PlutusV1/V2/V3 scripts): PV < 9 — `scriptDecoder`, plain `Map.fromList`,
+    duplicates **collapse**, empty accepted. **PV >= 9** — `scriptDecoderV9`: `allowTag 258`,
+    then `decodeMapLikeEnforceNoDuplicates`, so duplicates are **rejected three versions earlier
+    than for every other key**, plus a non-empty check
+    (`"Empty list of scripts is not allowed"`).
+  - **Key 4** (`TxDats`): PV < 9 collapse; PV 9..11 tag + non-empty + collapse; PV 12 no
+    duplicates.
+  - **Key 5** (redeemers) is a map, not a set, and never rejects duplicates at all — CBOR-62.
+- **Naive-implementation trap**: One duplicate rule for the whole witness set. Using PV 12 for
+  Plutus keys accepts a Conway witness set the Haskell node rejects; using PV 9 for keys 0/1/2
+  rejects one it accepts. Note also that the *error* differs: the count-mismatch decoders report
+  `"Final number of elements: N does not match the total count that was decoded: M"` while the
+  annotator ones report `"Duplicates found, expected no duplicates"`.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:616-634` (keys 0/2)
+  ```haskell
+      addrWitsSetDecoder = do
+        let
+          nonEmptyDecoder = do
+            allowTag setTag
+            Set.fromList . NE.toList <$> decodeNonEmptyList decCBOR
+          nonEmptyNoDuplicatesDecoder =
+            decodeNonEmptySetLikeEnforceNoDuplicates Set.insert (\s -> (Set.size s, s)) decCBOR
+        ifDecoderVersionAtLeast (natVersion @12) nonEmptyNoDuplicatesDecoder nonEmptyDecoder
+      setOrListWitsDecoder =
+        ifDecoderVersionAtLeast (natVersion @9) addrWitsSetDecoder (Set.fromList <$> decodeList decCBOR)
+  ```
+  key 1: `nativeScriptsDecoder` at `.../Alonzo/TxWits.hs:689-706`;
+  keys 3/6/7: `alonzoPlutusScriptDecoder` at `:733-742` and `scriptDecoderV9` at `:744-754`
+  ```haskell
+  scriptDecoderV9 decodeScript = do
+    allowTag setTag
+    scriptMap <- decodeMapLikeEnforceNoDuplicates decodeListLenOrIndef $ do
+      asHashedScriptPair <$> decodeScript
+    when (Map.null scriptMap) $ fail "Empty list of scripts is not allowed"
+    pure scriptMap
+  ```
+  key 4: `DecCBOR (Annotator (TxDatsRaw era))` at `.../Alonzo/TxWits.hs:337-356`.
+- **Consequence if wrong**: witness set accepted that the Haskell node rejects, or vice versa →
+  chain divergence.
+- **Test vector**: build a witness set containing the same item twice, per key:
+  - key 0, same vkey witness twice → accepted PV 5..11 (collapses to one), **rejected PV 12**
+  - key 1, same native script twice → accepted PV 5..11, **rejected PV 12**
+  - key 3, same PlutusV1 script twice → accepted PV 5..8, **rejected from PV 9**
+  - key 4, same datum twice → accepted PV 5..11, **rejected PV 12**
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Binary/Golden.hs:187-198`
+  (`goldenDuplicateVKeyWitsDisallowed`), `:201-209` (`goldenDuplicateNativeScriptsDisallowed`),
+  `:212-229` (`goldenDuplicatePlutusScriptsDisallowed`), `:231-239`
+  (`goldenDuplicatePlutusDataDisallowed`); the whole set is driven from `:52-57`.
+
+---
+
+### CBOR-85: A witness set with no key 5 still contributes the era-default empty `Redeemers` bytes to the script-integrity preimage
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Alonzo+ (script integrity hash, TxBody key 11)
+- **Behaviour**: CBOR-24 says the redeemers' original bytes are *always* part of the preimage,
+  even when empty. What "empty" serialises to is not obvious, because the value never came off
+  the wire: the sparse decoder's initial accumulator is `emptyTxWitsRaw`, whose redeemers field
+  is `emptyRedeemers = Redeemers mempty`, and the `Redeemers` pattern synonym constructs through
+  `mkMemoizedEra @era`, i.e. it **serialises at `eraProtVerLow @era`** and memoizes the result.
+  So the bytes are the era's own encoding of an empty redeemers collection:
+  **`a0` in Conway and Dijkstra** (PV ≥ 9, `encCBOR` on an empty `Map` → `encodeMapLen 0`) and
+  **`80` in Alonzo and Babbage** (PV < 9, `encodeFoldableEncoder … []` →
+  `variableListLenEncoding 0` → `encodeListLen 0`).
+- **Naive-implementation trap**: Contributing nothing at all for a transaction with datums but no
+  redeemers (the obvious reading of "omit when empty"), or contributing `a0` in Alonzo/Babbage
+  because that is what the current era does.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:229-233`
+  ```haskell
+  emptyTxWitsRaw :: AlonzoEraScript era => AlonzoTxWitsRaw era
+  emptyTxWitsRaw = AlonzoTxWitsRaw mempty mempty mempty mempty emptyRedeemers
+
+  emptyRedeemers :: AlonzoEraScript era => Redeemers era
+  emptyRedeemers = Redeemers mempty
+  ```
+  the memoizing constructor at `.../Alonzo/TxWits.hs:211-214`
+  (`Redeemers rs' = mkMemoizedEra @era $ RedeemersRaw rs'`), the version split at
+  `.../Alonzo/TxWits.hs:160-172`, and `mkMemoizedEra = mkMemoized (eraProtVerLow @era)`
+  (`.../libs/cardano-ledger-core/src/Cardano/Ledger/MemoBytes/Internal.hs:296-300`).
+- **Consequence if wrong**: `ScriptIntegrityHash` mismatch → `PPViewHashesDontMatch` → every
+  affected script transaction rejected.
+- **Test vector**: a Conway transaction with datums and **no** redeemers — script-integrity
+  preimage = `a0` ‖ `<TxDats original bytes>` ‖ `<encodeLangViews …>`. The same transaction in
+  Babbage — `80` ‖ … . See CBOR-24.
+- **Existing golden data**: NONE.
+
+---
+
+### CBOR-86: A language enabled without a cost model contributes `f6` (null) to its language view, not an empty list
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Alonzo+ (script integrity hash)
+- **Behaviour**: `getLanguageView` builds the view's value as
+  `serialize' version (maybe encodeNull encodeCostModel costModel)` where
+  `costModel = Map.lookup lang (costModelsValid (pp ^. ppCostModelsL))`. If the language is in
+  use but **absent from the valid cost models**, the lookup is `Nothing` and the contribution is
+  the encoding of CBOR `null`, i.e. `f6` — not an empty array, not an omitted entry. For PlutusV1
+  the value is double-bagged as usual (CBOR-26), so it becomes `41 f6`.
+- **Naive-implementation trap**: Treating a missing cost model as "skip this language" (which
+  drops a map entry and changes the map length) or as an empty parameter list `80`/`9f ff`.
+  Either way the language-view map bytes differ and every script transaction under that language
+  fails `PPViewHashesDontMatch`. This is reachable in practice: a governance action can enable a
+  language before its cost model lands.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:572-574`
+  ```haskell
+      costModel = Map.lookup lang (costModelsValid $ pp ^. ppCostModelsL)
+      costModelEncoding = serialize' version $ maybe encodeNull encodeCostModel costModel
+      version = BT.pvMajor $ pp ^. ppProtocolVersionL
+  ```
+- **Consequence if wrong**: `PPViewHashesDontMatch` for every transaction using the affected
+  language.
+- **Test vector**: `PParams` whose `costModelsValid` has no entry for PlutusV1, with PlutusV1 in
+  use → `encodeLangViews {V1 view}` = `a1 41 00 41 f6`. For PlutusV2 under the same conditions →
+  `a1 01 f6`.
+- **Existing golden data**: NONE.
+
+---
+
+### CBOR-87: Non-minimal 7-bit varints inside pointer addresses are ACCEPTED at every version, PV 9 included
 - **Severity**: VALIDITY
-- **Applies to**: PV 9..13
-- **Behaviour**: The Haskell success test asserts all four of
-  (a) definite array, (b) `tag 258` + definite array, (c) indefinite array,
-  (d) `tag 258` + indefinite array
-  decode to the same `Set` for every version 9..maxBound. The failure test asserts duplicate
-  detection in **all four** shapes, and duplicate map-key detection in both definite and
-  indefinite map shapes.
-- **Naive-implementation trap**: Implementing duplicate detection only on the definite path.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/test/Test/Cardano/Ledger/Binary/Success.hs:21-33`
-  (the four encodings) and
-  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/test/Test/Cardano/Ledger/Binary/Failure.hs:34-68`
-  (`"set duplicates are not allowed starting v9"` across all four).
-- **Consequence if wrong**: block accepted that the Haskell node rejects.
-- **Test vector**: `9f 01 01 ff` as `Set Int` at PV 9 → must fail.
-  `d9 0102 9f 01 01 ff` → must fail. `82 01 01` → must fail. `d9 0102 82 01 01` → must fail.
-- **Existing golden data**: `cabal test cardano-ledger-binary:tests --test-options='--match "/Failures/"'`.
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: pointer addresses, all versions
+- **Behaviour**: The strict pointer decoder used from PV 9 bounds the *value*, not the *encoding*.
+  `decodeVariableLengthWord32` reads at most five 7-bit groups and, on the last one, checks that
+  the **first byte** satisfies `b0 .&. 0b11110000 == 0b10000000`. That test asks "do the top bits
+  of the first group contribute anything above 32 bits?" — it does not ask "is this the shortest
+  encoding?". A varint whose leading groups are all zero passes it and decodes to the value those
+  zeros do not change. There is no minimality check anywhere in the address decoder, at any
+  protocol version.
+- **Naive-implementation trap**: Adding a canonicity/minimality check to the varint reader
+  because "PV 9 made pointers strict". A pointer address encoded as `80 80 80 80 00` would then
+  be rejected where the Haskell node accepts it as slot 0 — a block the rest of the network
+  considers valid.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:852-873`
+  ```haskell
+        d7last acc = do
+          res <- decode7BitVarLength name buf (\_ -> failDecoding name "too many bytes.") acc
+          -- Only while decoding the last 7bits we check if there was too many
+          -- bits supplied at the beginning.
+          unless (bufUnsafeIndex buf off0 .&. 0b11110000 == 0b10000000) $
+            failDecoding name "More than 32bits was supplied"
+          pure res
+    d7 (d7 (d7 (d7 d7last))) 0
+  ```
+  the unbounded legacy path used at PV < 9 is `decodeVariableLengthWord64` (`Address.hs:876-882`,
+  `fix (decode7BitVarLength name buf) 0` — no bound at all). See CBOR-40.
+- **Consequence if wrong**: a valid pointer address, hence a valid block, rejected.
+- **Test vector**: pointer address whose slot varint is `80 80 80 80 00` (five groups, all
+  leading bits zero) → decodes to slot `0` at PV 9. Contrast `90 80 80 80 00`, whose first byte
+  fails the mask → `Decoding SlotNo: More than 32bits was supplied` at PV 9, and normalises to
+  `Ptr 0 0 0` at PV 7/8 (CBOR-39).
+- **Existing golden data**: NONE.
+
+---
+
+### CBOR-88: The Allegra-shaped auxiliary-data ARRAY accepts indefinite framing only from PV 12, and the bare-map shape takes a separate PV-12 path
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Alonzo+ decoders (all three aux-data shapes, CBOR-66)
+- **Behaviour**: Of the three aux-data shapes, the **list** shape's framing rule changes at PV 12
+  and the **map** shape's decoder is swapped for a different one:
+  - list shape, PV < 12: `Ann (RecD AlonzoTxAuxDataRaw) <*! …` — and `RecD` runs
+    `decodeRecordNamed "RecD" (const n)` **before any field is read** (CBOR-44), so an indefinite
+    2-element array fails with `DecoderErrorCustom "RecD" "Excess terms in array"`.
+  - list shape, PV 12: `decodeRecordNamed "AlonzoTxAuxDataRaw" (const 2)` around an explicit
+    field sequence — definite **or** indefinite.
+  - map shape, PV < 12: the `Ann (Emit …) <*! Ann From <*! …` program; PV 12:
+    `decodeShelleyPv12`, a plain `decCBOR` for the metadata map with the script fields emitted
+    empty. Both accept definite and indefinite maps, so this one is behaviour-preserving.
+  - tag-259 shape: `TagD 259 $ SparseKeyed …` before PV 12, `assertTag 259 >> decodeSparseKeyed …`
+    from PV 12 (see CBOR-89).
+- **Naive-implementation trap**: Accepting `9f <metadata> <scripts> ff` as Allegra-shaped aux data
+  in Alonzo..Conway. The Haskell node rejects it there and accepts it only in Dijkstra.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:245-257`
+  ```haskell
+        decodeAllegra =
+          decode
+            ( Ann (RecD AlonzoTxAuxDataRaw)
+                <*! Ann From
+                <*! D
+                  (sequence <$> decodeStrictSeq decCBOR)
+                <*! Ann (Emit Map.empty)
+            )
+        decodeDijkstra =
+          decodeRecordNamed "AlonzoTxAuxDataRaw" (const 2) $ do
+            metadata <- decCBOR
+            annScripts <- sequence <$> decodeStrictSeq decCBOR
+            pure $ AlonzoTxAuxDataRaw metadata <$> annScripts <*> pure Map.empty
+  ```
+  dispatch at `.../Alonzo/TxAuxData.hs:217-232`; `decodeShelleyPv12` at `:234-236`;
+  `decodeCount (RecD cn)` at `.../Binary/Decoding/Coders.hs:482`.
+- **Consequence if wrong**: aux data rejected that the Haskell node accepts (Dijkstra), or
+  accepted where it should not be (Alonzo..Conway) → block-level divergence.
+- **Test vector**: aux data `82 a0 80` (definite Allegra shape) decodes at every version ≥ 3.
+  `9f a0 80 ff` (the same content, indefinite) **fails at PV 3..11** with
+  `DecoderErrorCustom "RecD" "Excess terms in array"` and **succeeds at PV 12**.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/allegra/impl/golden/tx.cbor`
+  (definite shape only); the indefinite variant must be constructed with `Twiddle.hs`
+  (appendix H).
+
+---
+
+### CBOR-89: Four sparse-map decoders swap machinery at PV 12 — same accepted inputs, different error strings
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: `TxWits`, Babbage+ `TxOut`, `PParamsUpdate` and Alonzo aux data, at PV 12
+- **Behaviour**: Each of these types is decoded with the Coders-DSL `SparseKeyed` machinery below
+  PV 12 and with `decodeSparseKeyed` from PV 12. The two are **behaviourally identical** on the
+  accepted-input axis — both accept definite and indefinite maps, both reject duplicate keys, both
+  reject unknown keys, both enforce the required-field list. What changes is the **error text**,
+  exactly as CBOR-12 describes for `TxBody`:
+  `DecoderErrorCustom "Duplicate key:" "<k> while decoding type <name>"` and the `Void not a
+  valid key: <k>` wart become `"<TypeName>: Duplicate field key <k>"` and
+  `"<TypeName>: Unknown field key <k>"`.
+  CBOR-12 lists only `TxBody`; the same switch happens for these four as well.
+- **Naive-implementation trap**: None on the accept/reject axis. This matters only if you match
+  error strings — which a differential test harness very often does.
+- **Evidence**: `TxWits` — `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:611-614`
+  ```haskell
+      ifDecoderVersionAtLeast
+        (natVersion @12)
+        (decodeSparseKeyed TypeName [] (pure emptyTxWitsRaw) decoderByKey)
+        (decode $ SparseKeyed "AlonzoTxWits" (pure emptyTxWitsRaw) txWitnessField [])
+  ```
+  `TxOut` — `.../eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:615-619`;
+  `PParamsUpdate` — `.../libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:262-268`;
+  aux data — `.../eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:221-231`.
+- **Consequence if wrong**: none on chain; false failures in a string-matching conformance suite.
+- **Test vector**: `TxWits` with a duplicated key 0 fails at PV 11 with
+  `"Duplicate key:"` / `"0 while decoding type AlonzoTxWits"` and at PV 12 with
+  `"<TypeName>: Duplicate field key 0"`. Both are failures — only the message differs.
+- **Existing golden data**: NONE.
+
+---
+
+### CBOR-90: Reference scripts are decoded at the CURRENT decoder version, inline datums at `eraProtVerLow`
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Babbage+ `TxOut` keys 2 and 3
+- **Behaviour**: The two tag-24-wrapped payloads inside a `TxOut` are validated at **different**
+  versions, and the difference is observable through `guardPlutus` (CBOR-70):
+  - **key 3, `script_ref`** — `decodeCIC` reads `getDecoderVersion` and runs
+    `decodeFullAnnotator version` over the inner bytes, i.e. **the version the outer decoder is
+    running at**. Since blocks are decoded at `eraProtVerLow @era` (CBOR-79), this is the *era*
+    version: a PlutusV4 reference script is decodable only inside a **Dijkstra-era** `TxOut`, and
+    a PlutusV3 one only from Conway.
+  - **key 2, inline datum** — `BinaryData` validates with `decodeFull' (eraProtVerLow @era)`, a
+    constant of the type's own era, not of the decoding context.
+  Both enforce full consumption of the inner bytes.
+- **Naive-implementation trap**: Using one version for both, or using the live protocol version
+  for either. The visible symptom is a reference script whose language gate fires (or fails to
+  fire) one era early.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:769-776`
+  ```haskell
+  decodeCIC :: DecCBOR (Annotator b) => T.Text -> Decoder s b
+  decodeCIC s = do
+    version <- getDecoderVersion
+    lbs <- decodeNestedCborBytes
+    case decodeFullAnnotator version s decCBOR (LBS.fromStrict lbs) of
+      Left e -> fail $ T.unpack s <> ": " <> show e
+      Right x -> pure x
+  ```
+  (reached from `decoderByKey 3` / `bodyFields 3`, `TxOut.hs:639-641, 657-660`) versus
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs:235-239`
+  ```haskell
+  decodeBinaryData (BinaryData sbs) = do
+    let bs = fromShort sbs
+    plutusData <- decodeFull' (eraProtVerLow @era) bs
+    pure (MkData (mkMemoBytesShort plutusData sbs))
+  ```
+- **Consequence if wrong**: a reference script accepted an era early (or rejected an era late) →
+  `MissingScriptWitnessesUTXOW` divergence.
+- **Test vector**: a Babbage `TxOut` whose key 3 wraps a PlutusV3 script must **fail** (`PlutusV3
+  is not supported until 9 major protocol version`), and the same bytes inside a Conway `TxOut`
+  must succeed. A PlutusV4 reference script must fail everywhere before Dijkstra.
+- **Existing golden data**: NONE.
+
+---
+
+### CBOR-91: `MaxPledgeLeverage` uses the `null` optional convention, not the array convention
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: Dijkstra `PParams` / `PParamsUpdate` (CIP-50)
+- **Behaviour**: `MaxPledgeLeverage` wraps a `StrictMaybe NonNegativeInterval` and encodes it with
+  `encodeNullStrictMaybe`, so it is `f6` when unset and the **bare** interval when set — not `80`
+  and `81 <interval>`. Eras before Dijkstra do not have the parameter at all, which is equivalent
+  to `SNothing`. Because the payload is a `BoundedRatio`, the set case is tagged 30 (CBOR-41):
+  `d8 1e 82 <num> <den>`.
+- **Naive-implementation trap**: Encoding it as `StrictMaybe`'s default array shape, or as an
+  untagged rational. Either changes the PParamsUpdate bytes and hence the governance action id.
+  This field is not in the CBOR-07 index table and is easily missed. See CBOR-43 for the full
+  list of `null`-convention sites.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:367-377`
+  ```haskell
+  newtype MaxPledgeLeverage = MaxPledgeLeverage
+    { unMaxPledgeLeverage :: StrictMaybe NonNegativeInterval
+    }
+    …
+  instance EncCBOR MaxPledgeLeverage where
+    encCBOR (MaxPledgeLeverage m) = encodeNullStrictMaybe encCBOR m
+
+  instance DecCBOR MaxPledgeLeverage where
+    decCBOR = MaxPledgeLeverage <$> decodeNullStrictMaybe decCBOR
+  ```
+  the parameter's introduction is recorded at
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/CHANGELOG.md:23-25`.
+- **Consequence if wrong**: `PParamsUpdate` bytes differ → governance action hash differs → the
+  proposal is a different proposal.
+- **Test vector**: `MaxPledgeLeverage SNothing` → `f6`. `MaxPledgeLeverage (SJust (1 % 2))` →
+  `d8 1e 82 01 02`. Not `80` / `81 d8 1e 82 01 02`.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-api/golden/dijkstra/cbor/`
+  (the `queryCurrentPParams` goldens; see appendix D).
+
+---
+
+### CBOR-92: Chunks inside an indefinite-length metadatum bytestring or text must themselves be DEFINITE
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: transaction metadata, all versions
+- **Behaviour**: `decodeMetadatum` accepts chunked bytes and text at **every** protocol version
+  (see the CBOR-30 exception), but the chunks are read with `decodeByteArrayDefinite`, so a
+  nested indefinite chunk is a decode failure rather than a further level of chunking. The
+  concatenation is what the 64-byte limit (CBOR-31) is measured against, and what ends up in the
+  `B`/`S` metadatum value — but the *original bytes*, chunking included, are what the enclosing
+  `TxAuxData` MemoBytes hashes.
+- **Naive-implementation trap**: Recursing on chunks (accepting `5f 5f 41 61 ff ff`), or applying
+  the PV-12 rule of CBOR-30 to metadata and rejecting chunked metadatum leaves in Shelley..Conway.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:171-185`
+  ```haskell
+      TypeBytesIndef -> do
+        !ba <- unBA <$> decodeByteArrayIndefLen
+        when (checkSizes && Prim.sizeofByteArray ba > 64) $
+          decodeError "bytes .size (0..64): bytestring exceeds 64 bytes"
+        return (B ba)
+      …
+      TypeStringIndef -> do
+        !x <- decodeStringIndefLen
+  ```
+  and the chunk decoder itself,
+  `.../libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:1613-1621`
+  ```haskell
+  decodeByteArrayIndefLen = do
+    decodeBytesIndef
+    decodeSequenceLenIndef
+      (flip (:))
+      []
+      (BA . mconcat . reverse . map unBA)
+      decodeByteArrayDefinite
+  ```
+  changelog: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/CHANGELOG.md:21`.
+- **Consequence if wrong**: metadata accepted that the Haskell node rejects, or rejected that it
+  accepts — either way an aux-data-carrying block diverges.
+- **Test vector**: metadatum `5f 41 61 41 62 ff` → `B "ab"` at **every** PV 2..13.
+  `5f 5f 41 61 ff 41 62 ff` (a nested indefinite chunk) → **must fail** at every PV.
+  A chunked value whose concatenation is 65 bytes → accepted at PV 2, rejected from PV 3
+  (CBOR-31).
+- **Existing golden data**: NONE.
+
+---
+
+### CBOR-93: Plutus `Data` re-encoding splits leaves longer than 64 bytes into indefinite-length chunks — including bignums
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: any locally-constructed `Data` value (datums, redeemer data). Never the receive
+  path, which preserves original bytes.
+- **Behaviour**: The 64-byte limit CBOR-31 warns is *not* a ledger rule is a real rule one level
+  down, in the `plutus` package's hand-written `Serialise Data` instance. Encoding a `Data` leaf:
+  - a `B` bytestring of ≤ 64 bytes → a normal definite bytestring
+  - a `B` bytestring of > 64 bytes → `CBOR.encodeBytesIndef` followed by **64-byte definite
+    chunks** and a break
+  - an integer that fits a `Word64` → a normal integer
+  - a larger integer → tag 2 / tag 3 followed by the magnitude **as a chunked bytestring**, by
+    the same rule
+  The decoder enforces the mirror image: no definite bytestring longer than 64 bytes anywhere in
+  a `Data`. The stated rationale is that an indefinite bytestring made of tagged 64-byte chunks
+  is "just as obfuscated as a list of bytestrings", so the limit cannot be evaded.
+- **Naive-implementation trap**: Emitting a 100-byte datum leaf as one definite bytestring. It
+  round-trips through your own code and is rejected by every Haskell node. This only bites when
+  you *construct* a `Data` — a received datum keeps its original bytes (CBOR-21, CBOR-29) and is
+  never re-encoded.
+- **Evidence**: **supporting source outside the pinned ground-truth set** —
+  `/Users/angerman/Projects/iohk/plutus/plutus-core/plutus-core/src/PlutusCore/Data.hs`, notes
+  `[The 64-byte limit]` at `:87-96` and `[Evading the 64-byte limit]` at `:98-142`, encoders at
+  `:145-166` (`encodeData`), `:168-177` (`encodeInteger`), `:193-198` (`encodeBs`), `:201-205`
+  (`to64ByteChunks`)
+  ```haskell
+  encodeBs b | BS.length b <= 64 = CBOR.encodeBytes b
+  encodeBs b = CBOR.encodeBytesIndef <> foldMap encode (to64ByteChunks b) <> CBOR.encodeBreak
+  ```
+  It reaches the ledger only through `PV1.Data`'s instances
+  (`.../libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Encoding/EncCBOR.hs:453-456`,
+  `toCBOR = Serialise.encode`). Pin the exact `plutus` revision before relying on line numbers.
+- **Consequence if wrong**: a locally-built datum or redeemer is rejected by the network, and its
+  datum hash (CBOR-29) differs from the one every other node computes.
+- **Test vector**: a `B` leaf of 100 bytes must encode as
+  `5f 58 40 <64 bytes> 58 24 <36 bytes> ff`, never as `58 64 <100 bytes>`. An integer of `2^600`
+  must encode as `c2 5f 58 40 <chunk> … ff`.
+- **Existing golden data**: NONE in the ledger tree; the `plutus` package's own round-trip suite.
+
+---
+
+### CBOR-94: `IndividualPoolStake` becomes a 4-element array at PV >= 12 — ledger-state format, listed here only for cross-catalogue tracking
+- **Severity**: INTEROP (out of scope for tx/block wire; belongs in the state-serialisation catalogue)
+- **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Applies to**: `PoolDistr` in the ledger state and in node-to-client query results. **Not** a
+  transaction or block field.
+- **Behaviour**: The record grows a fourth field, the pool's registered BLS key, exactly at the
+  era boundary that introduces it. The encoder emits `encodeListLen 4` and the key from PV 12,
+  `encodeListLen 3` and nothing extra before; the decoder computes the expected arity from the
+  decoder version and matches it with `decodeRecordNamed "IndividualPoolStake"`. Note that
+  `individualPoolStake` is one of the very few bare `Rational` fields in the tree, so it uses the
+  *versioned* rational codec (CBOR-41 branch (b)), not the always-tagged `BoundedRatio` one.
+- **Naive-implementation trap**: Reusing one arity across eras when implementing the
+  `queryPoolDistr`-family queries. Recorded here because the reader who implements CBOR-41 will
+  meet the bare-`Rational` codec exactly once, and this is where.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:87-107`
+  ```haskell
+  -- BlsKey is only supported from version 12 (Dijkstra), so the record grows a
+  -- fourth field exactly at the era boundary that introduces it.
+  instance EncCBOR IndividualPoolStake where
+    encCBOR (IndividualPoolStake stake stakeCoin vrf blsKey) =
+      mconcat
+        [ ifEncodingVersionAtLeast (natVersion @12) (encodeListLen 4) (encodeListLen 3)
+        , encCBOR stake
+        , encCBOR stakeCoin
+        , encCBOR vrf
+        , ifEncodingVersionAtLeast (natVersion @12) (encCBOR blsKey) mempty
+        ]
+  ```
+  the bare `Rational` field is declared at `.../State/PoolDistr.hs:69`.
+- **Consequence if wrong**: node-to-client query results mis-parsed; no chain effect.
+- **Test vector**: `IndividualPoolStake` at PV 11 → `83 <rational> <coin> <vrfhash>`;
+  at PV 12 → `84 <rational> <coin> <vrfhash> <blskey-or-null>`.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-api/golden/conway/cbor/`
+  and `.../golden/dijkstra/cbor/` (see appendix D).
 
 ---
 
@@ -2462,13 +3566,13 @@ All era suites are hspec (`Test.Cardano.Ledger.Era.ledgerEraTestMain`), so
 
 | PV | What changes |
 |---|---|
-| **2** | maps/sets/lists gain the 23-element variable framing; set tag 258 dropped; map canonicity check dropped; `Maybe` gains indefinite framing; `UTCTime` gains indefinite framing; metadata 64-byte checks turn ON (`dv > 2`) |
+| **2** | maps/sets gain the 23-element variable framing (`Seq`/`StrictSeq` always had it; lists stop being unconditionally indefinite); set tag 258 dropped; map canonicity check dropped; `Maybe` gains indefinite framing; `UTCTime` **loses** indefinite framing (`enforceSize` from PV 2 — the reverse of the module haddock, CBOR-57); metadata 64-byte checks turn ON (`dv > 2`) |
 | **5 / 7 / 9 / 12** | PlutusV1 / V2 / V3 / V4 become decodable (`guardPlutus`) |
-| **7** | addresses must be fully consumed (no trailing garbage) |
-| **9** | set tag 258 re-introduced (allowed, not required); map/set duplicates rejected; rational tag 30 added; `Url`/`DnsName` 64→128; CostModels lenient; strict `Ptr`; `decodeAnnSet` allows the tag; redeemers switch list→map; witness-set fields must be non-empty; `MultiAsset` zeros rejected instead of pruned; duplicate deleg certs rejected (Conway) |
-| **12** | indefinite bytestrings/text accepted; many fixed-arity records accept indefinite arrays; `decodeAnnSet` rejects duplicates; `MultiAsset` outer map must be non-empty; `OutputVRF` length checked; `ChainCode` must be 32 bytes; redeemers list form forbidden; block body abandons segwit; `is_valid` moves into the transaction |
+| **7** | addresses must be fully consumed (no trailing garbage) — pointers stay lenient until PV 9 |
+| **9** | set tag 258 re-introduced (allowed, not required); map/set duplicates rejected; `Url`/`DnsName` 64→128; CostModels lenient; strict `Ptr` (`decodeVariableLengthWord32`); redeemers switch list→map; witness-set fields must be non-empty; duplicate Plutus scripts in the witness set rejected; `MultiAsset` zeros rejected instead of pruned; duplicate deleg certs rejected (Conway). **Not** on this list: rational tag 30, which is present in every era (CBOR-41) |
+| **12** | indefinite bytestrings/text accepted in ordinary fields; the `RecD`/`enforceSize` family accepts indefinite arrays (the `Summands` family always did); duplicate vkey/bootstrap witnesses, native scripts and datums rejected; `MultiAsset` outer map must be non-empty; `OutputVRF` length checked; `ChainCode` must be 32 bytes; redeemers list form forbidden; `StakePoolParams` gains an optional BLS key; block body abandons segwit; `is_valid` moves into the transaction |
 
-## Top 8 by risk, for implementation ordering
+## Top 10 by risk, for implementation ordering
 
 1. **CBOR-26 / CBOR-25** — language views: double-bagged PlutusV1 key/value, indefinite-length
    V1 cost model, shortlex map ordering. Wrong ⇒ every script tx rejected.
@@ -2478,7 +3582,13 @@ All era suites are hspec (`Test.Cardano.Ledger.Era.ledgerEraTestMain`), so
 4. **CBOR-06 / CBOR-05** — sparse map key order (non-ascending from Alonzo) and Haskell-`Ord`
    map ordering. Wrong ⇒ tx id mismatch.
 5. **CBOR-21 / CBOR-22** — hash over received bytes, re-encode only on mutation at `eraProtVerLow`.
-6. **CBOR-02 / CBOR-04 / CBOR-78** — set tag 258 three-regime rule and the duplicate rules.
-7. **CBOR-18** — unsorted/duplicate `invalid_transactions` and `alignedValidFlags` truncation.
-8. **CBOR-61 / CBOR-75** — redeemers list→map at PV 9 / forbidden at PV 12; Dijkstra's two
-   transaction shapes with `is_valid` in different positions.
+6. **CBOR-02 / CBOR-04** — set tag 258 three-regime rule and the duplicate rules, in all four
+   set framings and both map framings.
+7. **CBOR-80** — the Babbage+ `TxOut` two-shape rule: the encoder emits the legacy 2- or
+   3-element **array** whenever there is no inline datum and no reference script, and the
+   sparse map otherwise. This touches nearly every output on chain.
+8. **CBOR-41 / CBOR-43** — tag 30 on every interval in every era, and the `null` optional
+   convention in every pool certificate. Both are inside the TxBody.
+9. **CBOR-18** — unsorted/duplicate `invalid_transactions` and `alignedValidFlags` truncation.
+10. **CBOR-61 / CBOR-75** — redeemers list→map at PV 9 / forbidden at PV 12; Dijkstra's two
+    transaction shapes with `is_valid` in different positions.
