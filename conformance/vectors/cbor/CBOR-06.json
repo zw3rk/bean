@@ -1,0 +1,67 @@
+{
+  "id": "CBOR-06",
+  "title": "Conway TxBody is a definite-length map whose keys are emitted in program order, not ascending order",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "note": "The non-ascending order begins in Alonzo. The exact key sequence below is Conway's."
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/golden/tx.cbor — a committed Conway transaction, 6947 bytes",
+    "command": "python3 conformance/tools/cbor_inspect.py ../cardano-ledger/eras/conway/impl/golden/tx.cbor --depth 2",
+    "verifiedAt": "2026-09-03",
+    "note": "Read directly out of the committed golden transaction with the structural inspector, which preserves definite-vs-indefinite and key order. This is observed encoder output, not a value derived from reading source."
+  },
+  "cases": [
+    {
+      "name": "conway-txbody-key-order",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "txBodyByteSpan": { "offset": 1, "length": 5910 }
+      },
+      "expect": {
+        "outerShape": "definite-length array of 4",
+        "txBodyShape": "definite-length map of 20 entries, head byte 0xb4",
+        "keyOrder": [0, 13, 18, 1, 16, 17, 2, 3, 4, 5, 8, 14, 9, 11, 7, 15, 19, 20, 21, 22]
+      },
+      "discriminates": "An implementation that emits sparse TxBody fields in ascending key order — the natural choice, and what canonical CBOR would require — produces different bytes and therefore a different transaction id for every transaction. The order is not sorted and is not arbitrary: it is the order the encoder's field list happens to be written in, kept for backward compatibility."
+    },
+    {
+      "name": "sets-carry-tag-258-around-a-definite-array",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "fields": "keys 0 (inputs), 13 (collateral inputs), 18 (reference inputs), 4 (certificates), 14 (required signers)"
+      },
+      "expect": {
+        "encoding": "CBOR tag 258 wrapping a definite-length array",
+        "observedAt": { "key0": 3, "key13": 44, "key18": 85, "key4": 1394, "key14": 2717 }
+      },
+      "discriminates": "An implementation that emits a bare array for a set, or an indefinite-length array inside the tag, changes the transaction bytes. Both are plausible readings of a CDDL that only says `set`."
+    },
+    {
+      "name": "map-fields-are-definite-length",
+      "given": { "fields": "keys 5 (withdrawals) and 9 (mint)" },
+      "expect": { "encoding": "definite-length map", "observedSizes": { "key5": 34, "key9": 46 } },
+      "discriminates": "Catches an implementation that emits indefinite-length maps for the variable-size fields."
+    },
+    {
+      "name": "transaction-id-is-blake2b-256-over-the-body-bytes-as-received",
+      "given": {
+        "file": "cardano-ledger/eras/conway/impl/golden/tx.cbor",
+        "txBodyByteSpan": { "offset": 1, "length": 5910 },
+        "firstBytes": "b400d90102818258",
+        "lastBytes": "0220161a000f4240"
+      },
+      "expect": {
+        "txId": "b5380ee4e37f4a0099113855696b2c4f883a9cf66325b8b0e1df9487c965bd65"
+      },
+      "discriminates": "Pins that the hash covers exactly the body's own byte span — no outer array header, no re-encoding. An implementation that re-serialises a parsed body gets a different id whenever the input was not encoded the way its own encoder would encode it.",
+      "groundTruthStatus": "DERIVED — the byte span is observed from the golden file and the hash is plain Blake2b-256 over it, but the expected id has not yet been confirmed against the Haskell. Confirm with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-conway, then `txIdTx` on the decoded golden transaction."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The first three cases are VERIFIED — read directly from committed golden data. The transaction-id case is DERIVED and holds the whole vector at GROUND_TRUTH_PENDING until it is confirmed against the Haskell."
+}

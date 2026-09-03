@@ -1,0 +1,82 @@
+{
+  "id": "NET-22",
+  "title": "The hard-fork era index used for headers is off by one from the era tag used for blocks",
+  "domain": "network",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "wire",
+  "appliesTo": {
+    "eras": ["byron", "shelley", "allegra", "mary", "alonzo", "babbage", "conway", "dijkstra"],
+    "note": "Applies to the node-to-node wire format and to the on-disk encoding alike; both go through the same hard-fork envelope."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": [
+      "ouroboros-consensus/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs:167-201 — encodeDiskHfcBlock/decodeDiskHfcBlock, the block era tags",
+      "ouroboros-consensus/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Serialisation/Common.hs:474-500 — encodeNestedCtxt/decodeNestedCtxt, the header era index",
+      "sop-extras Data/SOP/Index.hs:193-199 — npWithIndices, which numbers the era list from 0"
+    ],
+    "verifiedAt": "2026-09-03",
+    "note": "Both tables were read in full from the cited sources; every entry below is enumerated in the code rather than inferred from a pattern. No golden file pins them, which is why they are stated exhaustively here."
+  },
+  "cases": [
+    {
+      "name": "block-era-tags",
+      "given": {
+        "encoding": "CBOR 2-element array: [tag, block]. Byron blocks are NOT prefixed — the Byron encoding is itself this 2-tuple, and the later eras extend its tag space."
+      },
+      "expect": {
+        "byronBoundary": 0,
+        "byronRegular": 1,
+        "shelley": 2,
+        "allegra": 3,
+        "mary": 4,
+        "alonzo": 5,
+        "babbage": 6,
+        "conway": 7,
+        "dijkstra": 8,
+        "unknownTag": "DecoderErrorUnknownTag \"CardanoBlock\""
+      },
+      "discriminates": "Byron occupies two tags because an epoch boundary block and a regular block are distinct. An implementation that gives Byron a single tag numbers every later era one too low."
+    },
+    {
+      "name": "header-era-indices",
+      "given": {
+        "encoding": "CBOR 2-element array: [eraIndex, eraSpecificContext], where eraIndex is a plain Word8 numbering the era list from zero"
+      },
+      "expect": {
+        "byron": 0,
+        "shelley": 1,
+        "allegra": 2,
+        "mary": 3,
+        "alonzo": 4,
+        "babbage": 5,
+        "conway": 6,
+        "dijkstra": 7,
+        "invalidIndex": "decodeNestedCtxt: invalid tag <n>"
+      },
+      "discriminates": "The header index has no Byron-boundary/Byron-regular split, so from Shelley onward it is exactly one less than the block tag for the same era. Reusing one table for both silently mis-decodes every Shelley-and-later header."
+    },
+    {
+      "name": "the-two-tables-side-by-side",
+      "given": { "era": "each" },
+      "expect": {
+        "shelley": { "blockTag": 2, "headerIndex": 1 },
+        "allegra": { "blockTag": 3, "headerIndex": 2 },
+        "mary": { "blockTag": 4, "headerIndex": 3 },
+        "alonzo": { "blockTag": 5, "headerIndex": 4 },
+        "babbage": { "blockTag": 6, "headerIndex": 5 },
+        "conway": { "blockTag": 7, "headerIndex": 6 },
+        "dijkstra": { "blockTag": 8, "headerIndex": 7 }
+      },
+      "discriminates": "The single most useful assertion in this vector: for every era from Shelley on, blockTag == headerIndex + 1. A test that only exercises one of the two encodings cannot catch the confusion."
+    },
+    {
+      "name": "era-index-is-capped-at-24",
+      "given": { "eraCount": "more than 24 eras" },
+      "expect": { "error": "npWithIndices out of range" },
+      "discriminates": "The index is deliberately kept below 24 so CBOR encodes it as a single byte equal to its value. An implementation that emits a multi-byte integer head for the index produces a different envelope even for a valid era. Not reachable today with 8 eras, but it fixes the encoding: the index is always exactly one byte."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Both tables are enumerated directly from source and are not in doubt, but no committed golden file pins them and nothing here has been run against the Haskell. Confirm by decoding a real Shelley-or-later block and header from the ImmutableDB, or from a node-to-node capture, and checking the first two bytes."
+}
