@@ -16,27 +16,54 @@
  */
 package com.zw3rk.bean.node.relay;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
+import com.zw3rk.bean.network.mux.MiniProtocolId;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
- * PLAN-RELAY-leios-carriage.md §7, A5.1: the authenticated producer↔relay backhaul admits {@code
- * DemoLeiosNotify} (mux 18, votes) but never {@code DemoLeiosFetch} (mux 19, bodies) — the relay
- * carries no EB bodies, so mux 19 stays off this link entirely (§11).
+ * The authenticated producer↔relay backhaul admits {@code DemoLeiosNotify} (mux 18, votes) and,
+ * since the relay gained a disk-backed EB store, {@code DemoLeiosFetch} (mux 19, bodies).
+ *
+ * <p>Mux 19 was excluded on a budget argument — "EB bodies are out of scope for the 48 MiB relay"
+ * (§11) — that measurement retired: the relay's store is index-only and streams chunk-wise, so
+ * 242.5 MiB of retained EB content costs 164 KiB of heap. Without it the swarm could not serve a
+ * single EB to anyone, and a peer that cannot fetch a closure cannot vote on the announcement.
  */
 final class RelayUpstreamProtocolsTest {
 
   @Test
-  void theBackhaulAdmitsTheDemoLeiosNotifyId() {
+  void theBackhaulAdmitsBothLeiosMiniProtocols() {
     assertTrue(
         RelayUpstreamProtocols.PROTOCOLS.contains(DemoLeiosNotify.MINI_PROTOCOL_ID),
         "mux 18 (votes) must be admitted on the authenticated backhaul");
-    assertFalse(
+    assertTrue(
         RelayUpstreamProtocols.PROTOCOLS.contains(DemoLeiosFetch.MINI_PROTOCOL_ID),
-        "mux 19 (bodies) must NOT be admitted — the relay carries no EB bodies");
+        "mux 19 (EB bodies) must be admitted so the relay can carry closures for the swarm");
+  }
+
+  @Test
+  void theBackhaulAdmitsNothingBeyondItsDeclaredSet() {
+    // The deploy-order hazard this set carries: Mux treats an SDU naming an id outside
+    // allowedProtocols as a FATAL framing violation, so a widening that reaches only one end drops
+    // ChainSync, BlockFetch and the block push along with the new feature. Pinning the exact set
+    // makes any future widening a deliberate, reviewed edit rather than an incidental one.
+    assertEquals(
+        Set.of(
+            MiniProtocolId.HANDSHAKE.number(),
+            MiniProtocolId.CHAIN_SYNC.number(),
+            MiniProtocolId.BLOCK_FETCH.number(),
+            MiniProtocolId.TX_SUBMISSION2.number(),
+            MiniProtocolId.KEEP_ALIVE.number(),
+            MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
+            MiniProtocolId.RELAY_BLOCK_PUSH.number(),
+            DemoLeiosNotify.MINI_PROTOCOL_ID,
+            DemoLeiosFetch.MINI_PROTOCOL_ID),
+        RelayUpstreamProtocols.PROTOCOLS,
+        "the backhaul's admitted set changed — both ends must ship before anything uses it");
   }
 }
