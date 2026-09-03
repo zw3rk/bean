@@ -27,9 +27,9 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 31,
-      "SPEC_ONLY": 710,
-      "VERIFIED": 64
+      "GROUND_TRUTH_PENDING": 33,
+      "SPEC_ONLY": 703,
+      "VERIFIED": 69
     },
     "byReview": {
       "CONFIRMED": 379,
@@ -6432,7 +6432,8 @@
       "consequence": "block validity divergence around hard forks.",
       "testVector": "current PV (10,0). HFI₁ → (10,1), parent SNothing → accepted. HFI₂ → (11,0), parent HFI₁ → accepted (compares against HFI₁'s (10,1)). HFI₃ → (12,0), parent HFI₂ → ProposalCantFollow (SJust HFI₂) (Mismatch (12,0) (10,0)) — compared against the current PV, because 12 > succ 10. Also HFI₄ → (11,0), parent SNothing → accepted; HFI₅ → (12,0), parent HFI₄ → rejected the same way. A (11,0) → (12,0) chain is therefore not proposable while (10,0) is in force.",
       "goldenData": ".../Imp/GovSpec.hs:164-173 \"HardFork\" — secondHardForkFollows majorFollow (:1178-1183) chains cur → minorFollow cur → majorFollow (minorFollow cur), i.e. (10,0)→(10,1)→(11,0); secondHardForkCantFollowMajor (:1225-1243) asserts ProposalCantFollow (SJust gaid1) (Mismatch tooHigh curProtVer); also firstHardForkFollows, firstHardForkCantFollow, secondHardForkCantFollow ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-48.json"
     },
     {
       "id": "GOV-49",
@@ -6478,7 +6479,8 @@
       "consequence": "block validity divergence.",
       "testVector": "ppu = {nOpt ↦ 0} — accepted at PV10, MalformedProposal at PV11. ppu = {coinsPerUTxOByte ↦ 0} — accepted at PV9, MalformedProposal at PV10.",
       "goldenData": ".../Imp/GovSpec.hs:180-242 \"PParamUpdate / PPU needs to be wellformed\", \"PPU cannot be empty\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-50.json"
     },
     {
       "id": "GOV-51",
@@ -7028,7 +7030,8 @@
       "consequence": "wrong script integrity hash → PPViewHashesDontMatch / ScriptIntegrityHashMismatch for every V1 tx; chain divergence if the reimplementer instead *accepts* a hash the Haskell node rejects.",
       "testVector": "cost model params [1,2,3]: - V1: tag=4100, params=459f010203ff - V2: tag=01, params=83010203 - V3: tag=02, params=83010203 Ground truth: getLanguageView pp PlutusV1 in GHCi, or the property test eras/alonzo/impl/test/Test/Cardano/Ledger/Alonzo/Binary/CanonicalSpec.hs:46-53 which prints the base16 of encodeLangViews.",
       "goldenData": "NONE (property test only, no fixed vector) — see SCR-05 vector below.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-01.json"
     },
     {
       "id": "SCR-02",
@@ -7064,7 +7067,8 @@
       "consequence": "wrong script integrity hash for every PlutusV1 transaction.",
       "testVector": "mainnet Alonzo-genesis PlutusV1 cost model (166 params, taken from cardano-node/configuration/cardano/mainnet-alonzo-genesis.json, ordered as in SCR-09): the V1 params byte string is 472 bytes long and begins 5901d5 9f 1a00030259 0001 01 1a00060bc7 19026d 0001 … and ends … 1a00330da7 0101 ff. The full encodeLangViews {PlutusV1} is 475 bytes and begins a1 4100 5901d5 9f 1a00030259 …, with blake2b256(langviews) = 06cdc7fbb87818dc12ece66f8c6a0d87c6da73c9c0187643989c38ede88ad736. Ground truth: recompute with serialize' 5 (encodeLangViews (Set.singleton (getLanguageView pp PlutusV1))).",
       "goldenData": "cardano-node/configuration/cardano/mainnet-alonzo-genesis.json (cost model inputs), cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json. The two files differ: only the ledger copy carries both PlutusV1 (166) and PlutusV2 (175); the cardano-node copy carries PlutusV1 alone. Their V1 maps are byte-identical, so either copy is a valid input for the SCR-02 / SCR-04 vectors.",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-02.json"
     },
     {
       "id": "SCR-03",
@@ -7086,7 +7090,8 @@
       "consequence": "wrong script integrity hash for any tx that uses V1 + V2/V3.",
       "testVector": "*canonical for the mixed-language map order — SCR-52 points here instead of restating it.* With cost models [1,2,3] for both V1 and V2, encodeLangViews {V1,V2} = a2 01 83010203 4100 459f010203ff (note V2 first). The \"obvious\" wrong answer is a2 4100 459f010203ff 01 83010203. Reduce the vector to a single number with blake2b256(a2 01 83010203 4100 459f010203ff) = 8faa258c412ab0e54d22415b95aa6a19bed7656e7ad3c72b61803a328788b9ab (the wrong ordering hashes to something else, so one comparison decides the test).",
       "goldenData": "eras/alonzo/impl/test/Test/Cardano/Ledger/Alonzo/Binary/CanonicalSpec.hs (property: the encoding is canonical CBOR).",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/scripts/SCR-03.json"
     },
     {
       "id": "SCR-04",
@@ -10829,7 +10834,8 @@
       "consequence": "script-locked collateral accepted, or a redeemer-free transaction wrongly rejected.",
       "testVector": "tx with one redeemer and collateral pointing at a script-locked output → ScriptsNotPaidUTxO {txin → txout} (plus InsufficientCollateral if the balance is short). Tx with one redeemer and collateral = {} → NoCollateralInputs and InsufficientCollateral (DeltaCoin 0) …. Both with the redeemer removed → accept.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-77.json"
     },
     {
       "id": "UTX-78",
@@ -10852,7 +10858,8 @@
       "consequence": "cross-network transactions accepted, or valid ones rejected.",
       "testVector": "the two vectors of UTX-25, run per era so the LEDGER-side constructor is pinned as well.",
       "goldenData": "NONE for Shelley–Conway; .../Dijkstra/Imp/EntitiesSpec.hs for the Dijkstra WrongNetworkIn… family.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-78.json"
     },
     {
       "id": "UTX-79",

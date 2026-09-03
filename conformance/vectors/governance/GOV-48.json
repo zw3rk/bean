@@ -1,0 +1,105 @@
+{
+  "id": "GOV-48",
+  "title": "`HardForkInitiation` — `pvCanFollow` and the \"too high major\" special case",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "pvCanFollow": "pvCanFollow (ProtVer curMajor curMinor) (ProtVer newMajor newMinor) = (succVersion curMajor, 0) == (Just newMajor, newMinor) || (curMajor, curMinor + 1) == (newMajor, newMinor)  — exactly a major bump WITH minor reset to 0, or a minor bump by exactly one (eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:302-309)",
+    "preceedingHardFork": "chooses which version `prev` to compare against (Rules/Gov.hs:680-695):",
+    "clause1": "if `mPrev == pgaids ^. grHardForkL` (the proposal's parent IS the current hard-fork root) OR `Just (pvMajor newProtVer) > succVersion (pvMajor (pp ^. ppProtocolVersionL))` (the proposed major exceeds succ(current)) -> compare against the CURRENT protocol version",
+    "clause2": "otherwise -> look the parent HardForkInitiation up in the in-flight proposal set and compare against ITS proposed version",
+    "clause3": "parent absent, or a non-HardForkInitiation parent -> Nothing here; caught by InvalidPrevGovActionId instead",
+    "consequence": "a chain may raise the major AT MOST ONCE above the current PV; only minor bumps can be stacked. The 'too high' override also decides the REPORTED `mismatchExpected`: it is the CURRENT PV, not the parent's proposed version.",
+    "failure": "ProposalCantFollow (StrictMaybe (GovPurposeId HardForkPurpose)) (Mismatch RelGT ProtVer), ConwayGovPredFailure tag 10, with mismatchSupplied = the proposed version and mismatchExpected = the version it was compared against"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:164-179 (\"HardFork\") drives six helpers defined at :1140-1243: `firstHardForkFollows minorFollow` / `majorFollow`, `firstHardForkCantFollow` (asserts `ProposalCantFollow SNothing (Mismatch nextProtVer curProtVer)`), `secondHardForkFollows minorFollow` / `majorFollow` (:1172-1183, which chains `cur -> minorFollow cur -> majorFollow (minorFollow cur)`, i.e. (10,0)->(10,1)->(11,0)), `secondHardForkCantFollow` (:1185-1224, asserting BOTH `Mismatch badProtVer nextProtVer` for an ordinary bad follow AND `Mismatch protVerMajorTooHigh curProtVer` for a too-high major) and `secondHardForkCantFollowMajor` (:1225-1243).",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m HardFork'",
+    "verifiedAt": "2026-09-03",
+    "note": "The concrete (10,0) / (10,1) / (11,0) / (12,0) numbers below instantiate the cited helpers at current PV (10,0)."
+  },
+  "cases": [
+    {
+      "name": "a-minor-bump-then-a-major-bump-chains-correctly",
+      "given": {
+        "currentProtVer": "(10,0)",
+        "proposals": [
+          "HFI1 -> (10,1), parent SNothing",
+          "HFI2 -> (11,0), parent SJust HFI1"
+        ]
+      },
+      "expect": {
+        "HFI1": { "comparedAgainst": "(10,0) — the current PV, since its parent IS the hard-fork root", "accepted": true },
+        "HFI2": { "comparedAgainst": "(10,1) — HFI1's PROPOSED version, looked up in the in-flight proposal set", "accepted": true }
+      },
+      "discriminates": "The shape asserted by `secondHardForkFollows majorFollow` (GovSpec.hs:1172-1183). Note it does NOT by itself separate the two comparison targets — `(11,0)` follows both `(10,0)` and `(10,1)` — so it is a baseline, not a discriminator. The next case is the separator."
+    },
+    {
+      "name": "stacked-minor-bumps-need-the-parent-relative-comparison",
+      "given": {
+        "currentProtVer": "(10,0)",
+        "proposals": [
+          "HFI1 -> (10,1), parent SNothing",
+          "HFI2 -> (10,2), parent SJust HFI1"
+        ]
+      },
+      "expect": {
+        "HFI1": { "accepted": true },
+        "HFI2": { "comparedAgainst": "(10,1)", "accepted": true }
+      },
+      "discriminates": "The clean separator. An implementation that always compares against the CURRENT protocol version rejects HFI2 with `ProposalCantFollow (SJust HFI1) (Mismatch (10,2) (10,0))`, blocking every pre-proposed hard-fork chain. Note `Just (pvMajor (10,2)) > succVersion 10` is False, so the too-high override does not fire and clause 2 applies."
+    },
+    {
+      "name": "a-major-two-above-current-is-rejected-however-it-is-chained",
+      "given": {
+        "currentProtVer": "(10,0)",
+        "proposals": [
+          "HFI1 -> (11,0), parent SNothing  — accepted",
+          "HFI2 -> (12,0), parent SJust HFI1"
+        ]
+      },
+      "expect": {
+        "HFI2": {
+          "error": "ProposalCantFollow",
+          "errorPayload": "(SJust (GovPurposeId HFI1), Mismatch { mismatchSupplied = (12,0), mismatchExpected = (10,0) })",
+          "why": "`Just 12 > succVersion 10 = Just 11`, so the override fires and the comparison target is the CURRENT PV, not HFI1's (11,0)"
+        },
+        "note": "a (11,0) -> (12,0) chain is therefore NOT proposable while (10,0) is in force"
+      },
+      "discriminates": "Two errors at once. (a) Without the override, HFI2 compares against (11,0), `pvCanFollow (11,0) (12,0)` is True, and the chain is accepted — letting the chain pre-commit two majors ahead. (b) The REPORTED `mismatchExpected` is `(10,0)`, not `(11,0)`: an implementation that applies the override to the verdict but reports the parent's version produces the right decision and the wrong failure value, which a conformance harness flags. Asserted directly by `secondHardForkCantFollowMajor` at GovSpec.hs:1225-1243."
+    },
+    {
+      "name": "a-major-bump-must-reset-the-minor-to-zero",
+      "given": {
+        "currentProtVer": "(10,3)",
+        "proposal": "HardForkInitiation SNothing (11,1)"
+      },
+      "expect": {
+        "error": "ProposalCantFollow",
+        "errorPayload": "(SNothing, Mismatch { mismatchSupplied = (11,1), mismatchExpected = (10,3) })",
+        "why": "`(succVersion 10, 0) == (Just 11, 1)` is False (minor 1 /= 0) and `(10, 4) == (11, 1)` is False"
+      },
+      "discriminates": "`pvCanFollow`'s first disjunct hard-codes minor 0. An implementation that checks 'major increases by one' without constraining the minor accepts (11,1), and the protocol version recorded on the chain differs from every other node's."
+    },
+    {
+      "name": "a-non-hardfork-parent-is-a-different-failure",
+      "given": {
+        "currentProtVer": "(10,0)",
+        "proposal": "HardForkInitiation (SJust (GovPurposeId someConstitutionId)) (11,0)"
+      },
+      "expect": {
+        "preceedingHardForkResult": "Nothing — no ProposalCantFollow is produced",
+        "error": "InvalidPrevGovActionId",
+        "why": "the parent is not a node of the grHardFork tree, so `proposalsAddAction` returns Nothing (GOV-27)"
+      },
+      "discriminates": "Clause 3 deliberately declines to report, leaving the ancestry check to do it. An implementation that reports `ProposalCantFollow` here — the natural thing, since the version genuinely cannot be validated — gives the wrong failure for a wrong-purpose parent. Compare GovSpec.hs:958 (\"valid GovPurposeId but invalid purpose\"), which expects `InvalidPrevGovActionId`."
+    }
+  ],
+  "status": "VERIFIED"
+}

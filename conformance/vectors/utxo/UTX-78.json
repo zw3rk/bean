@@ -1,0 +1,138 @@
+{
+  "id": "UTX-78",
+  "title": "WrongNetworkWithdrawal and WrongNetwork (outputs) have no test before Dijkstra",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["shelley", "allegra", "mary", "alonzo", "babbage", "conway"],
+    "rule": "UTXO",
+    "note": "In Dijkstra the withdrawal check moved out of UTXO into ENTITIES and was renamed WrongNetworkInWithdrawals (UTX-55); the Conway->Dijkstra translation function errors on the UTXO constructor. The Dijkstra family is the only one with any test coverage."
+  },
+  "behaviour": {
+    "wrongNetwork": "failureOnNonEmptySet (filter (\\a -> getNetwork a /= netId) outputAddresses) (WrongNetwork netId). Bootstrap addresses are included; their network is derived from the Byron network-magic attribute.",
+    "wrongNetworkWithdrawal": "failureOnNonEmptySet (filter (\\a -> aaNetworkId a /= netId) (Map.keys withdrawals)) (WrongNetworkWithdrawal netId)",
+    "scope": "Shelley/Allegra/Mary/Alonzo run WrongNetwork over outputsTxBodyL; Babbage onwards over allSizedOutputsTxBodyF, which includes the collateral return",
+    "staticness": "both are runTestOnSignal from Alonzo on, so neither is re-run on mempool re-application (UTX-05); both are plain runTest in Shelley/Allegra/Mary",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:486-508"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:486-508",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'WrongNetworkWithdrawal' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. The only WrongNetwork-family assertion outside src/ is in eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/EntitiesSpec.hs, for the renamed Dijkstra constructors. The Alonzo test at eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:40-44 asserts the third, unrelated predicate WrongNetworkInTxBody."
+  },
+  "cases": [
+    {
+      "name": "testnet-output-on-a-mainnet-node",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "tx": {
+          "outputs": [
+            "TxOut (Addr Mainnet (KeyHashObj a) StakeRefNull) 5000000",
+            "TxOut (Addr Testnet (KeyHashObj b) StakeRefNull) 5000000"
+          ],
+          "networkIdField": "not present in Shelley"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "WrongNetwork",
+        "value": "WrongNetwork Mainnet {the Testnet address}",
+        "note": "the failure carries the EXPECTED network and the set of OFFENDING ADDRESSES, not the offending outputs"
+      },
+      "discriminates": "Pins the payload shape as well as the predicate: an address set, not a TxOut list and not the offending network. It also pins that only the wrong-network addresses appear, not all outputs."
+    },
+    {
+      "name": "byron-output-network-comes-from-the-network-magic-attribute",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "tx": {
+          "outputs": [
+            "TxOut (AddrBootstrap byronAddrWithNetworkMagic 42) 5000000"
+          ]
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "WrongNetwork",
+        "value": "WrongNetwork Mainnet {that bootstrap address}",
+        "contrast": "the same address with NO aaNetworkMagic attribute is a mainnet address and is accepted"
+      },
+      "discriminates": "Bootstrap addresses are in scope and their network is derived from a Byron attribute, not from a header nibble as with Shelley addresses. An implementation that skips AddrBootstrap in the network filter — which is easy to do, because the two address types have nothing structural in common — accepts a testnet Byron output on mainnet. The contrast case pins the direction: ABSENT magic means mainnet, it is not 'unknown, therefore skip'."
+    },
+    {
+      "name": "collateral-return-is-in-scope-from-babbage",
+      "given": {
+        "era": "babbage",
+        "network": "Mainnet",
+        "tx": {
+          "outputs": ["one Mainnet address output"],
+          "collateralReturn": "SJust (TxOut (Addr Testnet (KeyHashObj b) StakeRefNull) 3000000)",
+          "collateralInputs": ["one key-locked ada-only mainnet input"],
+          "redeemers": "one"
+        }
+      },
+      "expect": {
+        "babbage": "reject with WrongNetwork Mainnet {the Testnet collateral-return address}",
+        "alonzo": "not expressible — Alonzo has no collateralReturn field",
+        "mary": "not expressible"
+      },
+      "discriminates": "From Babbage the iteration is `allSizedOutputsTxBodyF`. An implementation that keeps the Shelley loop over the regular outputs never inspects the collateral return, and a phase-2-invalid transaction then creates a UTxO entry on the wrong network."
+    },
+    {
+      "name": "wrong-network-withdrawal-fails-twice",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accountState": "the credential IS registered on Mainnet with balance Coin 0",
+        "tx": {
+          "withdrawals": { "AccountAddress Testnet (AccountId cred) -> Coin 0": true }
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "errors": [
+          "WrongNetworkWithdrawal Mainnet {AccountAddress Testnet (AccountId cred)}",
+          "ShelleyWithdrawalsMissingAccounts (Withdrawals {that account -> Coin 0})"
+        ],
+        "why": "the UTXO-side check compares aaNetworkId; the LEDGER-side account lookup filters on network id first (State/Account.hs:262-264) and therefore finds nothing, classifying the withdrawal as MISSING even though the credential is registered",
+        "perEraLedgerConstructor": {
+          "shelley-babbage": "ShelleyWithdrawalsMissingAccounts",
+          "conway pv 9-10": "CertsFailure (WithdrawalsNotInRewardsCERTS (Withdrawals {acct -> Coin 0}))",
+          "conway pv 11": "ConwayWithdrawalsMissingAccounts"
+        }
+      },
+      "discriminates": "The decisive case. ONE malformed field produces TWO failures from two different rules, because the network filter is applied twice for two different reasons. An implementation that resolves the account by credential alone reports only WrongNetworkWithdrawal — and, worse, would DRAIN the mainnet account if the UTXO check were ever relaxed. An implementation that reports only the LEDGER failure has skipped the UTXO predicate entirely. Both mistakes give a one-element list where Haskell gives two."
+    },
+    {
+      "name": "correct-network-withdrawal-of-zero-is-accepted",
+      "given": {
+        "era": "shelley",
+        "network": "Mainnet",
+        "accountState": "the credential is registered on Mainnet with balance Coin 0",
+        "tx": { "withdrawals": { "AccountAddress Mainnet (AccountId cred) -> Coin 0": true } }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The control for case 4 — the ONLY difference is the account address's network id. It also pins that a zero-amount withdrawal from a zero-balance registered account is legal (UTX-41), so that case 4's second failure cannot be blamed on the amount."
+    },
+    {
+      "name": "not-re-run-on-mempool-reapplication-from-alonzo",
+      "given": {
+        "sequence": [
+          "validate a transaction with a wrong-network output while the node is configured for that network: accepted",
+          "re-apply the validated transaction against a node configured for the other network"
+        ]
+      },
+      "expect": {
+        "alonzoOnwards": "accept — validateWrongNetwork is raised with runTestOnSignal and re-application uses ValidateSuchThat (notElem lblStatic)",
+        "shelleyAllegraMary": "reject with WrongNetwork — the same helper runs under a plain runTest there"
+      },
+      "discriminates": "The staticness changed at the Mary/Alonzo boundary and is untested. Note the asymmetry this creates in case 4: on re-application from Alonzo on, the UTXO-side WrongNetworkWithdrawal disappears while the LEDGER-side missing-account failure still fires, so the failure list for the SAME transaction differs between first application and re-application."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts either constructor before Dijkstra. Confirm cases 1-5 by applying the Shelley LEDGER rule (not UTXO alone — case 4 needs both rules) with networkId = Mainnet in GHCi and printing the whole failure list in order. Case 6 needs internalReapplyValidatedTx and is the least certain: the staticness is read off the call sites, but no test in the repository exercises re-application of a network-violating transaction."
+}

@@ -38,9 +38,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 31 |
-| SPEC_ONLY | 710 |
-| VERIFIED | 64 |
+| GROUND_TRUTH_PENDING | 33 |
+| SPEC_ONLY | 703 |
+| VERIFIED | 69 |
 
 See `VECTORS.md` for what each status means.
 
@@ -56,15 +56,15 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 57 | 28 | 0% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 | 0% | 0 |
 | `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 45 | 28 | 100% | 3 |
-| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 48 |
+| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 50 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 46 | 25 | 0% | 1 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 15 | 0% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 0 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
-| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 0 |
+| `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 3 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 | 0% | 1 |
-| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 6 |
+| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 8 |
 
 ## Consensus-critical findings
 
@@ -432,9 +432,9 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
-| `SCR-01` | LangDepView for PlutusV1 double-encodes BOTH the tag and the cost model | all eras from Alonzo on; PlutusV1 only | SPEC_ONLY |
-| `SCR-02` | PlutusV1 cost models use an indefinite-length CBOR array inside the language view | all eras; PlutusV1 only | SPEC_ONLY |
-| `SCR-03` | encodeLangViews sorts by tag length first, so PlutusV1 sorts *last* | Babbage onwards (any tx using more than one Plutus language) | SPEC_ONLY |
+| `SCR-01` | LangDepView for PlutusV1 double-encodes BOTH the tag and the cost model | all eras from Alonzo on; PlutusV1 only | [VERIFIED](vectors/scripts/SCR-01.json) |
+| `SCR-02` | PlutusV1 cost models use an indefinite-length CBOR array inside the language view | all eras; PlutusV1 only | [VERIFIED](vectors/scripts/SCR-02.json) |
+| `SCR-03` | encodeLangViews sorts by tag length first, so PlutusV1 sorts *last* | Babbage onwards (any tx using more than one Plutus language) | [VERIFIED](vectors/scripts/SCR-03.json) |
 | `SCR-04` | the script-integrity preimage is a bare concatenation, and empty TxDats contributes zero bytes | Alonzo onwards | SPEC_ONLY |
 | `SCR-05` | the redeemers and datums fed into the hash are the as-received wire bytes (memoised), not a re-encoding | Alonzo onwards | SPEC_ONLY |
 | `SCR-06` | the script integrity hash is absent iff all three of redeemers, datums and languages are empty | Alonzo onwards | SPEC_ONLY |
@@ -847,9 +847,9 @@ is rediscovered as new.
 | `RWD-48` | CONSENSUS-CRITICAL | Dijkstra adds a maxPledgeLeverage cap to maxPool' (CIP-50); it is SNothing in every earlier era | SPEC_ONLY |
 | `RWD-51` | CONSENSUS-CRITICAL | The prevPParams lag means the reward update built in the FIRST epoch after a hard fork still uses the PRE-fork major version | SPEC_ONLY |
 | `RWD-52` | CONSENSUS-CRITICAL | Dijkstra runs HARDFORK BEFORE SNAP, so a Dijkstra snapshot sees post-hard-fork state | SPEC_ONLY |
-| `SCR-01` | CONSENSUS-CRITICAL | LangDepView for PlutusV1 double-encodes BOTH the tag and the cost model | SPEC_ONLY |
-| `SCR-02` | CONSENSUS-CRITICAL | PlutusV1 cost models use an indefinite-length CBOR array inside the language view | SPEC_ONLY |
-| `SCR-03` | CONSENSUS-CRITICAL | encodeLangViews sorts by tag length first, so PlutusV1 sorts *last* | SPEC_ONLY |
+| `SCR-01` | CONSENSUS-CRITICAL | LangDepView for PlutusV1 double-encodes BOTH the tag and the cost model | [VERIFIED](vectors/scripts/SCR-01.json) |
+| `SCR-02` | CONSENSUS-CRITICAL | PlutusV1 cost models use an indefinite-length CBOR array inside the language view | [VERIFIED](vectors/scripts/SCR-02.json) |
+| `SCR-03` | CONSENSUS-CRITICAL | encodeLangViews sorts by tag length first, so PlutusV1 sorts *last* | [VERIFIED](vectors/scripts/SCR-03.json) |
 | `SCR-04` | CONSENSUS-CRITICAL | the script-integrity preimage is a bare concatenation, and empty TxDats contributes zero bytes | SPEC_ONLY |
 | `SCR-05` | CONSENSUS-CRITICAL | the redeemers and datums fed into the hash are the as-received wire bytes (memoised), not a re-encoding | SPEC_ONLY |
 | `SCR-06` | CONSENSUS-CRITICAL | the script integrity hash is absent iff all three of redeemers, datums and languages are empty | SPEC_ONLY |
@@ -1048,9 +1048,9 @@ is rediscovered as new.
 | `GOV-38` | VALIDITY | hot-key authorisation is allowed for members of *pending* UpdateCommittee proposals; at PV≥11 such members still cannot vote | SPEC_ONLY |
 | `GOV-39` | VALIDITY | DRep registration deposit must match the current param; unregistration refund must match the stored deposit | SPEC_ONLY |
 | `GOV-44` | VALIDITY | vote replacement, same-transaction voting, and vote removal for DReps unregistered in the same tx | SPEC_ONLY |
-| `GOV-48` | VALIDITY | HardForkInitiation — pvCanFollow and the "too high major" special case | SPEC_ONLY |
+| `GOV-48` | VALIDITY | HardForkInitiation — pvCanFollow and the "too high major" special case | [VERIFIED](vectors/governance/GOV-48.json) |
 | `GOV-49` | VALIDITY | guardrails-script hash must match the constitution's, exactly, for TreasuryWithdrawals and ParameterChange only | SPEC_ONLY |
-| `GOV-50` | VALIDITY | ppuWellFormed — the "no zero" list, and its two protocol-version-gated clauses | SPEC_ONLY |
+| `GOV-50` | VALIDITY | ppuWellFormed — the "no zero" list, and its two protocol-version-gated clauses | [VERIFIED](vectors/governance/GOV-50.json) |
 | `GOV-51` | VALIDITY | Conway certificate set — Genesis-delegation and MIR certificates are hard decode failures | SPEC_ONLY |
 | `GOV-52` | VALIDITY | the deposit field on reg/unreg stake certs is optional; the *unregistration* refund must match the recorded deposit, not the parameter | SPEC_ONLY |
 | `GOV-57` | VALIDITY | ensPrevGovActionIds is derived from the proposal-forest roots, not stored independently | SPEC_ONLY |
@@ -1170,8 +1170,8 @@ is rediscovered as new.
 | `UTX-73` | VALIDITY | TooManyCollateralInputs has no test | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-73.json) |
 | `UTX-75` | VALIDITY | CollateralContainsNonADA has no test, and its reported value is chosen three ways | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-75.json) |
 | `UTX-76` | VALIDITY | OutsideForecast has no test, and depends on a *linearly extended* epoch info | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-76.json) |
-| `UTX-77` | VALIDITY | ScriptsNotPaidUTxO and NoCollateralInputs have no test | SPEC_ONLY |
-| `UTX-78` | VALIDITY | WrongNetworkWithdrawal and WrongNetwork (outputs) have no test before Dijkstra | SPEC_ONLY |
+| `UTX-77` | VALIDITY | ScriptsNotPaidUTxO and NoCollateralInputs have no test | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-77.json) |
+| `UTX-78` | VALIDITY | WrongNetworkWithdrawal and WrongNetwork (outputs) have no test before Dijkstra | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-78.json) |
 | `UTX-80` | VALIDITY | The Shelley genesis-delegation and MIR-timing failures have only a trace property | SPEC_ONLY |
 | `UTX-81` | VALIDITY | StakeKeyHasNonZeroAccountBalanceDELEG has no test, and its position in the check order is untested | SPEC_ONLY |
 | `UTX-82` | VALIDITY | ShelleyWithdrawalsMissingAccounts has no test | SPEC_ONLY |

@@ -1,0 +1,153 @@
+{
+  "id": "SCR-01",
+  "title": "LangDepView for PlutusV1 double-encodes BOTH the tag and the cost model",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "encode",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV1",
+      "PlutusV2",
+      "PlutusV3",
+      "PlutusV4"
+    ],
+    "note": "The double-bagging applies to PlutusV1 only, in every era from Alonzo on. V2/V3/V4 tags and params are single encodings. The pre-encoded tag/params are produced at version = pvMajor(ppProtocolVersion) while the enclosing encodeLangViews runs at eraProtVerLow; neither level's bytes depend on the version, so the split has no byte-level consequence — but an implementation must not assume the two are the same version."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:539-576 (getLanguageView, encodeCostModel, encodeLangViews); language enum order at libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:273-278,329-330",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a14100459f010203ff && python3 conformance/tools/blake2b.py --raw 256 a10183010203",
+    "verifiedAt": "2026-09-03",
+    "note": "Every byte below is plain CBOR built from the encoding rule read out of PParams.hs; the digests are unkeyed Blake2b-256 over the stated byte strings and were reproduced here. The construction is cross-checked against the mainnet-genesis case in SCR-02, where the same code path reproduces the three hashes the 2026-09-03 review computed independently — so the byte layout is not merely asserted."
+  },
+  "cases": [
+    {
+      "name": "plutusv1-tag-is-serialize-of-serialize",
+      "given": {
+        "language": "PlutusV1",
+        "rule": "tag = serialize(serialize(PlutusV1))"
+      },
+      "expect": {
+        "innerEncoding": "00",
+        "tag": "4100",
+        "tagLength": 2,
+        "explanation": "encodeInt (fromEnum PlutusV1) = 00 (1 byte); serialising that 1-byte string again gives the CBOR byte string 41 00."
+      },
+      "discriminates": "The single most common way to get every PlutusV1 script integrity hash wrong: emitting the language as a bare uint, tag `00`, exactly as V2/V3/V4 do. `00` and `4100` are different lengths, so this also silently changes the shortlex map order of SCR-03."
+    },
+    {
+      "name": "plutusv2-v3-v4-tags-are-plain-uints",
+      "given": {
+        "languages": [
+          "PlutusV2",
+          "PlutusV3",
+          "PlutusV4"
+        ]
+      },
+      "expect": {
+        "PlutusV2": "01",
+        "PlutusV3": "02",
+        "PlutusV4": "03"
+      },
+      "discriminates": "Catches the mirror-image error — applying the V1 double-bag to every language, giving `4101`/`4102`. Also pins the enum ordinals: the constructor order is PlutusV1|PlutusV2|PlutusV3|PlutusV4, so PlutusV1 is 0, not 1."
+    },
+    {
+      "name": "params-for-cost-model-1-2-3",
+      "given": {
+        "costModelParams": [
+          1,
+          2,
+          3
+        ]
+      },
+      "expect": {
+        "PlutusV1": "459f010203ff",
+        "PlutusV2": "83010203",
+        "PlutusV3": "83010203",
+        "PlutusV1Decomposed": "45 (bytes of length 5) | 9f (indefinite array) | 01 02 03 | ff (break)",
+        "PlutusV2Decomposed": "83 (definite array of 3) | 01 02 03"
+      },
+      "discriminates": "Two independent errors at once: dropping the outer byte-string wrapper for V1 (emitting `9f010203ff` where the ledger emits `459f010203ff`), and using a definite-length array for V1. Either one changes the hash of every PlutusV1 transaction."
+    },
+    {
+      "name": "v1-only-language-view-map",
+      "given": {
+        "languagesUsed": [
+          "PlutusV1"
+        ],
+        "costModelParams": {
+          "PlutusV1": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "cbor": "a14100459f010203ff",
+        "decomposed": "a1 | 4100 | 459f010203ff",
+        "length": 9,
+        "blake2b256": "65ce4d355d5df95b7b8c6e7cda9da56c7b0fb65b92f666982c2474b4c86fc581"
+      },
+      "discriminates": "The whole V1 path in one comparison. The naive encoding `a100 83010203` (bare tag, definite params) hashes to something else entirely; so does `a1 4100 83010203` (right tag, wrong list form)."
+    },
+    {
+      "name": "v2-only-language-view-map",
+      "given": {
+        "languagesUsed": [
+          "PlutusV2"
+        ],
+        "costModelParams": {
+          "PlutusV2": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "cbor": "a10183010203",
+        "decomposed": "a1 | 01 | 83010203",
+        "length": 6,
+        "blake2b256": "8e21a5196ab56e2d59033e2d47227722d33b1e4034f8d96bec854f399d24c730"
+      },
+      "discriminates": "Catches an implementation that generalises the V1 rule to all languages — `a1 4101 459f010203ff` — which is what happens if the double-bagging is implemented as 'the ledger wraps language views' rather than 'the ledger has a PlutusV1 bug'."
+    },
+    {
+      "name": "v3-only-language-view-map",
+      "given": {
+        "languagesUsed": [
+          "PlutusV3"
+        ],
+        "costModelParams": {
+          "PlutusV3": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "cbor": "a10283010203",
+        "blake2b256": "5cc176b545430f189cf725f8757ce6c1f9264f7407c7b59a2a75007382920f47"
+      },
+      "discriminates": "Pins that V3 is tag `02`, not `03`. The `[tag, bytes]` standalone script encoding of SCR-13 offsets the same languages by one (0 native, 1 V1, 2 V2, 3 V3); an implementation that shares one table between the two loses a whole language."
+    }
+  ],
+  "status": "VERIFIED"
+}

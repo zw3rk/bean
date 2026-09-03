@@ -1,0 +1,157 @@
+{
+  "id": "SCR-03",
+  "title": "encodeLangViews sorts by tag length first, so PlutusV1 sorts last",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "note": "The sort exists in Alonzo but is only observable from Babbage on, because Alonzo supports PlutusV1 alone and a one-entry map has no order. Every mixed-language transaction from Babbage onwards depends on it."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:576-586 (encodeLangViews, shortLex on the tag only)",
+    "command": "python3 conformance/tools/blake2b.py --raw 256 a201830102034100459f010203ff && python3 conformance/tools/blake2b.py --raw 256 a24100459f010203ff0183010203",
+    "verifiedAt": "2026-09-03",
+    "note": "The two-language [1,2,3] digest 8faa258c412ab0e54d22415b95aa6a19bed7656e7ad3c72b61803a328788b9ab matches the value the 2026-09-03 review computed independently. The mainnet-cost-model rows were built here from the same committed genesis files as SCR-02."
+  },
+  "cases": [
+    {
+      "name": "v1-plus-v2-cost-models-1-2-3",
+      "given": {
+        "languagesUsed": [
+          "PlutusV1",
+          "PlutusV2"
+        ],
+        "costModelParams": {
+          "PlutusV1": [
+            1,
+            2,
+            3
+          ],
+          "PlutusV2": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "cbor": "a201830102034100459f010203ff",
+        "decomposed": "a2 | 01 83010203 (PlutusV2 first) | 4100 459f010203ff (PlutusV1 last)",
+        "blake2b256": "8faa258c412ab0e54d22415b95aa6a19bed7656e7ad3c72b61803a328788b9ab",
+        "ifSortedByLanguageOrdinal": {
+          "cbor": "a24100459f010203ff0183010203",
+          "blake2b256": "e638a11811eec28b9dec4d3aa338a2552a0d7046dbd444d66f5c9d74daea118f"
+        }
+      },
+      "discriminates": "The canonical mixed-language case. Sorting by the Language enum — V1 before V2, which is what every type-driven implementation does for free — puts PlutusV1 first and produces the second digest. One hash comparison decides it. Note the map size byte `a2` is identical in both, so a length check will not catch this."
+    },
+    {
+      "name": "v1-plus-v2-plus-v3",
+      "given": {
+        "languagesUsed": [
+          "PlutusV1",
+          "PlutusV2",
+          "PlutusV3"
+        ],
+        "costModelParams": {
+          "PlutusV1": [
+            1,
+            2,
+            3
+          ],
+          "PlutusV2": [
+            1,
+            2,
+            3
+          ],
+          "PlutusV3": [
+            1,
+            2,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "cbor": "a3018301020302830102034100459f010203ff",
+        "order": [
+          "PlutusV2 (01)",
+          "PlutusV3 (02)",
+          "PlutusV1 (4100)"
+        ],
+        "blake2b256": "0ad713aead2b3771f22d6dc0382f2b5a7dfd3f089f7d0a786143fa2e8e4d5698",
+        "ifSortedByLanguageOrdinal": {
+          "cbor": "a34100459f010203ff01830102030283010203",
+          "blake2b256": "e9d72dd90f066e40612cae8bccd66ba2474c44b1e1d72a998a4d964f14fff53b"
+        }
+      },
+      "discriminates": "Separates the two halves of shortLex. Among the 1-byte tags the order IS ascending byte value (01 before 02), so an implementation that sorts by ordinal gets V2 and V3 right and only PlutusV1 wrong. A test using V2+V3 alone would pass on a broken implementation."
+    },
+    {
+      "name": "mainnet-cost-models-v1-plus-v2",
+      "given": {
+        "languagesUsed": [
+          "PlutusV1",
+          "PlutusV2"
+        ],
+        "costModelSource": "cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json — PlutusV1 (166, map form) and PlutusV2 (175, array form)"
+      },
+      "expect": {
+        "length": 954,
+        "head": "a20198af1a00030259000101",
+        "layout": "a2 | 01 <478-byte definite V2 array> | 4100 <472-byte byte-string wrapping the indefinite V1 list>",
+        "blake2b256": "9d1de7f159c37e657d570c993fb2218b726686fba861c13b3176a23f6d9e9f4a",
+        "ifSortedByLanguageOrdinal": {
+          "blake2b256": "0ca7e91fb524400ca6af18017b8cb0789a71714873a7af805360dd352e988dc4"
+        }
+      },
+      "discriminates": "The realistic mixed-language transaction: 954 bytes of language view with real mainnet cost models. Combines every trap in section A at once — V1 double-bagging, V1 indefinite list, V2 definite list, and shortlex order. An implementation that gets any one of them wrong fails here."
+    },
+    {
+      "name": "the-sort-key-is-the-tag-alone-not-the-whole-entry",
+      "given": {
+        "languagesUsed": [
+          "PlutusV1",
+          "PlutusV2"
+        ],
+        "costModelSource": "mainnet cost models as in the previous case",
+        "entryLengths": {
+          "PlutusV1 tag+params": 474,
+          "PlutusV2 tag+params": 479
+        }
+      },
+      "expect": {
+        "correctOrder": [
+          "PlutusV2",
+          "PlutusV1"
+        ],
+        "correctHash": "9d1de7f159c37e657d570c993fb2218b726686fba861c13b3176a23f6d9e9f4a",
+        "ifShortlexAppliedToTagPlusParams": {
+          "order": [
+            "PlutusV1",
+            "PlutusV2"
+          ],
+          "hash": "0ca7e91fb524400ca6af18017b8cb0789a71714873a7af805360dd352e988dc4",
+          "why": "the whole PlutusV1 entry is 474 bytes and the PlutusV2 entry is 479, so shortlex over the concatenated pair reverses the order"
+        }
+      },
+      "discriminates": "`sortBy (shortLex `on` tag)` sorts on the tag alone. An implementation that shortlex-sorts the serialised key/value pairs instead — a reasonable reading of 'canonical CBOR map ordering', which does compare whole encoded entries — agrees with the ledger on the [1,2,3] cases above (there the V1 entry is 8 bytes and the V2 entry 5, so pair-shortlex also puts V2 first) and disagrees here, where the 479-byte V2 entry outgrows the 474-byte V1 entry. Without a real cost model in the vector this bug is invisible. The resulting byte string happens to coincide with the ordinal-sort error of the previous case, so a single hash comparison rejects both."
+    }
+  ],
+  "status": "VERIFIED"
+}

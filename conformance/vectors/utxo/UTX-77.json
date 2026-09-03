@@ -1,0 +1,108 @@
+{
+  "id": "UTX-77",
+  "title": "ScriptsNotPaidUTxO and NoCollateralInputs have no test",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO, inside validateCollateral, which runs only when the redeemer map is non-empty (UTX-18)"
+  },
+  "behaviour": {
+    "resolvedCollateral": "utxoCollateral = collateralInputs restricted to the UTxO. Inputs that do not exist in the UTxO are simply absent from this map — they do not appear as anything else here.",
+    "scriptsNotPaid": "failureOnNonEmptyMap (Map.filter (not . vKeyLocked) utxoCollateral) ScriptsNotPaidUTxO — the failure carries the offending TxIn -> TxOut map",
+    "noCollateralInputs": "failureIf (null utxoCollateral) NoCollateralInputs — tests the RESOLVED map, so a collateral set of non-existent inputs fires it",
+    "order": "the four checks are sequenced ScriptsNotPaidUTxO, InsufficientCollateral, CollateralContainsNonADA, NoCollateralInputs",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:329-345"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:329-345",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'ScriptsNotPaidUTxO|NoCollateralInputs' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. Neither constructor is asserted by any test in any era."
+  },
+  "cases": [
+    {
+      "name": "script-locked-collateral-is-rejected",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": { "collateralInputs": ["c0"], "fee": 1000000, "redeemers": "one" },
+        "utxo": { "c0": "TxOut (Addr Testnet (ScriptHashObj sh) StakeRefNull) (10000000 lovelace)" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "errors": ["ScriptsNotPaidUTxO"],
+        "value": "ScriptsNotPaidUTxO (UTxO {c0 -> that TxOut})",
+        "notExpected": ["InsufficientCollateral", "NoCollateralInputs"]
+      },
+      "discriminates": "The collateral must be payable by a VKEY, which is the whole reason collateral inputs are included in spendableInputsTxBodyF and require witnesses (UTX-32). Balance and count are fine here, so a naive implementation that only checks the collateral amount accepts a transaction whose collateral cannot in fact be seized: the script might refuse. The failure carries the whole TxIn -> TxOut map, not just the TxIns."
+    },
+    {
+      "name": "bootstrap-collateral-is-vkey-locked-and-accepted",
+      "given": {
+        "era": "babbage",
+        "tx": { "collateralInputs": ["c0"], "fee": 1000000, "redeemers": "one" },
+        "utxo": { "c0": "TxOut (AddrBootstrap byronAddr) (10000000 lovelace)" }
+      },
+      "expect": { "verdict": "accept for this predicate", "failures": [] },
+      "discriminates": "`vKeyLocked` is true for a bootstrap address as well as for `Addr _ (KeyHashObj _) _`. An implementation that pattern-matches only on the Shelley key-hash shape rejects Byron-funded collateral."
+    },
+    {
+      "name": "empty-collateral-fires-two-failures-not-one",
+      "given": {
+        "era": "babbage",
+        "pparams": { "collateralPercentage": 150 },
+        "tx": { "collateralInputs": [], "fee": 1000000, "redeemers": "one" },
+        "utxo": {}
+      },
+      "expect": {
+        "verdict": "reject",
+        "errors": ["InsufficientCollateral", "NoCollateralInputs"],
+        "values": [
+          "InsufficientCollateral (DeltaCoin 0) (Coin 1500000)",
+          "NoCollateralInputs"
+        ],
+        "note": "the balance of an empty collateral set is DeltaCoin 0, so the sufficiency check fails as well; STS rules do not short-circuit (UTX-01)"
+      },
+      "discriminates": "Two failures, not one. An implementation that returns as soon as it sees an empty collateral set reports only NoCollateralInputs; one that skips the sufficiency check when there is nothing to check reports the same. The Haskell evaluates all four predicates unconditionally and both fire."
+    },
+    {
+      "name": "collateral-pointing-at-a-non-existent-input-also-fires-NoCollateralInputs",
+      "given": {
+        "era": "babbage",
+        "tx": { "collateralInputs": ["cGhost"], "fee": 1000000, "redeemers": "one" },
+        "utxo": { "note": "cGhost is not present" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "errors": ["BadInputsUTxO", "InsufficientCollateral", "NoCollateralInputs"],
+        "values": [
+          "BadInputsUTxO {cGhost}",
+          "InsufficientCollateral (DeltaCoin 0) (Coin 1500000)",
+          "NoCollateralInputs"
+        ]
+      },
+      "discriminates": "The sharpest case here. `null utxoCollateral` tests the RESOLVED map, so a non-empty collateral field whose entries do not exist in the UTxO still fires NoCollateralInputs. An implementation that raises it from `txBody.collateralInputs.isEmpty()` — the obvious reading of the name — reports only BadInputsUTxO and InsufficientCollateral and produces a failure list one element short."
+    },
+    {
+      "name": "both-checks-are-skipped-with-no-redeemers",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "collateralInputs": ["c0"],
+          "redeemers": "empty map",
+          "fee": 1000000
+        },
+        "utxo": { "c0": "TxOut (Addr Testnet (ScriptHashObj sh) StakeRefNull) (1 lovelace)" }
+      },
+      "expect": {
+        "verdict": "accept",
+        "reason": "the collateral block is guarded on a non-empty redeemer map; the script-locked, wildly insufficient collateral is never examined and the input is not spent"
+      },
+      "discriminates": "Same collateral as case 1, plus a deliberately insufficient balance, and it is accepted. An implementation that validates collateral whenever the field is present rejects a legal transaction. Pair this with case 1 to show the guard is exactly the redeemer map."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "Neither constructor is asserted anywhere in cardano-ledger. Confirm by applying the Babbage UTXO rule to the five bodies above in GHCi and comparing the whole failure list, in order — the multi-failure cases 3 and 4 are the ones worth running, because they depend on the non-short-circuiting semantics of UTX-01 as well as on these two predicates."
+}

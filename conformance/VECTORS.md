@@ -91,3 +91,33 @@ cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-shelley
 
 `conformance/tools/build_manifest.py` reads the status back out of each vector
 file, so `MANIFEST.json` always reflects what is actually on disk.
+
+## Consuming these from Bean
+
+A vector is data, not a test. The intended shape is one small runner per `kind`,
+each loading every file in `vectors/**` that declares that kind and asserting
+over its `cases` — so adding a vector adds coverage without adding code.
+
+What a runner owes the vector:
+
+- **Assert the named failure, not just that something failed.** `expect.error`
+  carries the Haskell constructor. Map it once, in one place, to whatever Bean
+  raises, and assert through that mapping. A test that only checks "rejected"
+  passes for a transaction rejected at the wrong altitude, which is exactly the
+  divergence several findings are about.
+- **Treat `expect` fields as exhaustive where they are present.** If a vector
+  states `preimageLength`, check it; a hash that matches for the wrong reason is
+  worth knowing about.
+- **Honour `appliesTo`.** A case gated on a protocol version must run at that
+  version. Several rules change inside Conway, across majors 9, 10 and 11, so
+  "the Conway path" is not one path.
+- **Skip loudly, never silently.** A vector whose `status` is
+  `GROUND_TRUTH_PENDING` should run but report as pending, not vanish. The
+  number of pending vectors is a measure of how much of the catalogue is still
+  unconfirmed, and it should be visible in the build.
+- **Fail on an unknown `kind` or an unparseable file.** Silence there means a
+  vector was added and nothing ran it.
+
+`discriminates` is not machine-readable and is not meant to be. It is there so
+that when a case fails, whoever reads the failure learns what they got wrong
+rather than only that they got something wrong.

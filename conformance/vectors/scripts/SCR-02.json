@@ -1,0 +1,125 @@
+{
+  "id": "SCR-02",
+  "title": "PlutusV1 cost models use an indefinite-length CBOR array inside the language view",
+  "domain": "scripts",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "hash",
+  "appliesTo": {
+    "eras": [
+      "alonzo",
+      "babbage",
+      "conway",
+      "dijkstra"
+    ],
+    "protocolVersions": [
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11
+    ],
+    "languages": [
+      "PlutusV1"
+    ],
+    "note": "PlutusV1 only. This local encodeCostModel is NOT the exported Cardano.Ledger.Plutus.CostModels.encodeCostModel used for protocol-parameter serialisation, which is definite-length for every language; the Alonzo module shadows the name.",
+    "plutusVersion": "plutus-ledger-api 1.67.0.0 — used only for the 166/175 parameter counts; the byte layout itself does not depend on the Plutus release."
+  },
+  "groundTruth": {
+    "method": "computed-locally",
+    "source": "Cost-model values: cardano-node/configuration/cardano/mainnet-alonzo-genesis.json (PlutusV1, 166 entries) and cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json (PlutusV2, 175 entries). The two files' PlutusV1 maps were compared here and are identical. Encoding rule: cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:539-552.",
+    "command": "python3 - <<'EOF'\nimport json,hashlib\ndef u(m,n):\n    return bytes([m<<5|n]) if n<24 else (bytes([m<<5|24,n]) if n<0x100 else (bytes([m<<5|25])+n.to_bytes(2,'big') if n<0x10000 else (bytes([m<<5|26])+n.to_bytes(4,'big') if n<2**32 else bytes([m<<5|27])+n.to_bytes(8,'big'))))\nci=lambda n: u(0,n) if n>=0 else u(1,-n-1)\nbs=lambda b: u(2,len(b))+b\ng=json.load(open('cardano-node/configuration/cardano/mainnet-alonzo-genesis.json'))['costModels']['PlutusV1']\nvals=[g[k] for k in sorted(g)]\nparams=bs(b'\\x9f'+b''.join(ci(v) for v in vals)+b'\\xff')\nlv=b'\\xa1'+bs(b'\\x00')+params\nprint(len(params),len(lv),lv.hex())\nprint(hashlib.blake2b(lv,digest_size=32).hexdigest())\nEOF",
+    "verifiedAt": "2026-09-03",
+    "note": "The digest reproduced here is 06cdc7fbb87818dc12ece66f8c6a0d87c6da73c9c0187643989c38ede88ad736, byte-for-byte the value the 2026-09-03 adversarial review computed independently from the same genesis file. Two independent constructions agreeing on a 475-byte preimage is strong evidence the byte layout is right."
+  },
+  "cases": [
+    {
+      "name": "mainnet-plutusv1-language-view-475-bytes",
+      "given": {
+        "language": "PlutusV1",
+        "costModelSource": "mainnet-alonzo-genesis.json costModels.PlutusV1, 166 entries, ordered by the PlutusV1 ParamName declaration order (SCR-09)",
+        "paramCount": 166,
+        "firstTwelveValues": [
+          197209,
+          0,
+          1,
+          1,
+          396231,
+          621,
+          0,
+          1,
+          150000,
+          1000,
+          0,
+          1
+        ]
+      },
+      "expect": {
+        "paramsLength": 472,
+        "paramsHead": "5901d59f1a000302590001011a00",
+        "paramsTail": "1a00330da70101ff",
+        "langViewsLength": 475,
+        "langViewsHex": "a141005901d59f1a000302590001011a00060bc719026d00011a000249f01903e800011a000249f018201a0025cea81971f70419744d186419744d186419744d186419744d186419744d186419744d18641864186419744d18641a000249f018201a000249f018201a000249f018201a000249f01903e800011a000249f018201a000249f01903e800081a000242201a00067e2318760001011a000249f01903e800081a000249f01a0001b79818f7011a000249f0192710011a0002155e19052e011903e81a000249f01903e8011a000249f018201a000249f018201a000249f0182001011a000249f0011a000249f0041a000194af18f8011a000194af18f8011a0002377c190556011a0002bdea1901f1011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000242201a00067e23187600010119f04c192bd200011a000249f018201a000242201a00067e2318760001011a000242201a00067e2318760001011a0025cea81971f704001a000141bb041a000249f019138800011a000249f018201a000302590001011a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a000249f018201a00330da70101ff",
+        "blake2b256": "06cdc7fbb87818dc12ece66f8c6a0d87c6da73c9c0187643989c38ede88ad736"
+      },
+      "discriminates": "The complete, real-world V1 language view. `5901d5` is the byte-string header for 469 payload bytes, `9f` opens the indefinite list and `ff` closes it. An implementation using a definite-length array emits `5901d4 98a6 …` instead — three bytes shorter and a different digest. This case also catches a wrong parameter order, since the values are hashed positionally."
+    },
+    {
+      "name": "indefinite-vs-definite-is-the-whole-difference",
+      "given": {
+        "language": "PlutusV1",
+        "costModelParams": [
+          1,
+          2,
+          3
+        ]
+      },
+      "expect": {
+        "correctParams": "459f010203ff",
+        "correctLangViews": "a14100459f010203ff",
+        "correctHash": "65ce4d355d5df95b7b8c6e7cda9da56c7b0fb65b92f666982c2474b4c86fc581",
+        "ifDefiniteLengthParams": "4483010203",
+        "ifDefiniteLengthLangViews": "a141004483010203",
+        "ifDefiniteLengthHash": "ffd0ef038468923debdb3141bcbc69af1af111bdbf3b7c5664ea890cc0c91349"
+      },
+      "discriminates": "A minimal pair. Both sides are valid CBOR for the same list [1,2,3]; only the indefinite form is what the ledger hashes. An implementation that normalises to canonical CBOR — the obvious thing to do, and what CIP-21 would ask for — takes the second row."
+    },
+    {
+      "name": "plutusv2-is-definite-length-98af",
+      "given": {
+        "language": "PlutusV2",
+        "costModelSource": "cardano-ledger/eras/alonzo/test-suite/golden/mainnet-alonzo-genesis.json costModels.PlutusV2, 175 entries (a positional JSON array in that file)",
+        "paramCount": 175
+      },
+      "expect": {
+        "arrayHeader": "98af",
+        "paramsLength": 478,
+        "paramsHead": "98af1a00030259000101",
+        "langViewsLength": 480,
+        "blake2b256": "54aa136a4395d5acf6f588b787ad5b0bebf886abefe28d10a11c89175277a8bf",
+        "note": "For V2 there is no byte-string wrapper: the params ARE the array. 98 AF = definite array of 175."
+      },
+      "discriminates": "Catches an implementation that applies the V1 indefinite rule to V2 as well — the natural reading of the source comment, which talks about 'the map of languages to cost models' rather than about one language. The correct rule is per-language and is decided by getCostModelLanguage."
+    },
+    {
+      "name": "array-header-widths",
+      "given": {
+        "paramCounts": [
+          166,
+          175,
+          176,
+          251
+        ]
+      },
+      "expect": {
+        "166": "98a6",
+        "175": "98af",
+        "176": "98b0",
+        "251": "98fb"
+      },
+      "discriminates": "Definite-length headers for the counts a cost model can actually take. An implementation that always writes a 2-byte header (`9800..98ff`) is fine here but breaks below 24 entries; one that always writes the 1-byte form breaks above 23. Both appear in real vectors: the [1,2,3] cases above use `83`."
+    }
+  ],
+  "status": "VERIFIED"
+}

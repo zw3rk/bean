@@ -1,0 +1,99 @@
+{
+  "id": "GOV-50",
+  "title": "`ppuWellFormed` — the \"no zero\" list, and its two protocol-version-gated clauses",
+  "domain": "governance",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11],
+    "note": "Conway gates two clauses on the protocol version. DIJKSTRA APPLIES ALL CLAUSES UNCONDITIONALLY — its instance ignores the `_pv` argument entirely — and additionally rejects `eMax -> EpochInterval 0` (eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:895-912)."
+  },
+  "formula": {
+    "conwayClauses": [
+      "isValid (/= 0) ppuMaxBBSizeL",
+      "isValid (/= 0) ppuMaxTxSizeL",
+      "isValid (/= 0) ppuMaxBHSizeL",
+      "isValid (/= 0) ppuMaxValSizeL",
+      "isValid (/= 0) ppuCollateralPercentageL",
+      "isValid (/= EpochInterval 0) ppuCommitteeMaxTermLengthL",
+      "isValid (/= EpochInterval 0) ppuGovActionLifetimeL",
+      "isValid (/= CompactCoin 0) ppuPoolDepositCompactL",
+      "isValid (/= CompactCoin 0) ppuGovActionDepositCompactL",
+      "isValid (/= CompactCoin 0) ppuDRepDepositCompactL",
+      "hardforkConwayBootstrapPhase pv || isValid ((/= CompactCoin 0) . unCoinPerByte) ppuCoinsPerUTxOByteL   -- PV9 EXEMPTS coinsPerUTxOByte",
+      "ppu /= emptyPParamsUpdate",
+      "pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL                                                  -- nOpt only from PV11"
+    ],
+    "isValid": "the predicate is applied only when the field is `SJust`; an unset field is always fine",
+    "failure": "MalformedProposal (GovAction era), ConwayGovPredFailure tag 1, carrying the whole action",
+    "notablyAbsent": "keyDeposit, minPoolCost, a0, rho, tau, prices, maxTxExUnits, maxBlockExUnits, maxCollateralInputs, drepActivity, committeeMinSize and the two threshold records may all legitimately be set to zero",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:936-955"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:180-242 (\"PParamUpdate\" / \"PPU needs to be wellformed\" :181, \"PPU cannot be empty\" :231)",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"wellformed\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The clause list is copied verbatim from the source. The Dijkstra contrast is read off Dijkstra/PParams.hs:895-912 and is not exercised by any Dijkstra test."
+  },
+  "cases": [
+    {
+      "name": "nOpt-zero-is-fine-at-pv10-and-malformed-at-pv11",
+      "given": { "ppu": { "nOpt": "SJust 0" }, "protocolVersions": [9, 10, 11] },
+      "expect": {
+        "atPV9": { "transactionValid": true },
+        "atPV10": { "transactionValid": true },
+        "atPV11": { "error": "MalformedProposal", "errorPayload": "the whole ParameterChange action" }
+      },
+      "discriminates": "The gate is `pvMajor pv < natVersion @11 || ...`, i.e. the clause applies from PV11 ONWARD — a different family from the bootstrap gate (GOV-16). An implementation that lumps it in with the bootstrap gate rejects `nOpt = 0` at PV10, or accepts it at PV11."
+    },
+    {
+      "name": "coinsPerUTxOByte-zero-is-fine-at-pv9-and-malformed-from-pv10",
+      "given": { "ppu": { "coinsPerUTxOByte": "SJust (CoinPerByte (CompactCoin 0))" }, "protocolVersions": [9, 10, 11] },
+      "expect": {
+        "atPV9": { "transactionValid": true },
+        "atPV10": { "error": "MalformedProposal" },
+        "atPV11": { "error": "MalformedProposal" }
+      },
+      "discriminates": "The opposite polarity from the previous case, and the two are the only two gated clauses. An implementation with one `isBootstrap` flag applied to both accepts `nOpt = 0` at PV11 and rejects `coinsPerUTxOByte = 0` at PV9 — wrong on both."
+    },
+    {
+      "name": "an-empty-update-is-malformed",
+      "given": { "ppu": "emptyPParamsUpdate", "protocolVersions": [9, 10, 11] },
+      "expect": { "error": "MalformedProposal", "atEveryProtocolVersion": true },
+      "discriminates": "This clause is what makes GOV-15's `minBound` fold seed and GOV-14's `NoVotingAllowed` fallback unreachable. An implementation that omits it accepts a proposal with a DRep threshold of 0 and an SPO auto-accept — enactable by the committee alone."
+    },
+    {
+      "name": "the-near-miss-fields-that-may-be-zero",
+      "given": {
+        "protocolVersion": 10,
+        "individualUpdates": [
+          { "keyDeposit": "SJust (Coin 0)" },
+          { "minPoolCost": "SJust (Coin 0)" },
+          { "committeeMinSize": "SJust 0" },
+          { "drepActivity": "SJust (EpochInterval 0)" },
+          { "maxCollateralInputs": "SJust 0" },
+          { "a0": "SJust 0" }
+        ]
+      },
+      "expect": { "eachAccepted": true },
+      "discriminates": "The list is exact, not a general 'no zeroes' rule. Three deposits are guarded (`poolDeposit`, `govActionDeposit`, `drepDeposit`) and `keyDeposit` is NOT; two EpochIntervals are guarded (`committeeMaxTermLength`, `govActionLifetime`) and `drepActivity` is NOT. An implementation that generalises rejects legitimate proposals — and `committeeMaxTermLength = 0` being FORBIDDEN while `committeeMinSize = 0` is allowed is exactly the pair that makes GOV-36's scenario reachable only via a prior parameter state."
+    },
+    {
+      "name": "dijkstra-applies-every-clause-and-adds-eMax",
+      "given": {
+        "era": "dijkstra",
+        "updates": [
+          { "nOpt": "SJust 0" },
+          { "coinsPerUTxOByte": "SJust (CoinPerByte (CompactCoin 0))" },
+          { "eMax": "SJust (EpochInterval 0)" }
+        ]
+      },
+      "expect": { "eachMalformed": true, "regardlessOfProtocolVersion": true },
+      "discriminates": "Dijkstra's `ppuWellFormed` instance takes `_pv` and never uses it, so both Conway gates disappear, AND `eMax -> EpochInterval 0` becomes malformed — a clause Conway does not have at all. An implementation reusing Conway's instance for Dijkstra accepts `eMax = 0`, which no Dijkstra node will.",
+      "derivation": "DERIVED from eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:895-912. No Dijkstra test exercises it."
+    }
+  ],
+  "status": "VERIFIED"
+}
