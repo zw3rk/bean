@@ -1,0 +1,98 @@
+{
+  "id": "GOV-18",
+  "title": "During bootstrap all DRep thresholds are forced to `0`, so the DRep body auto-accepts",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["conway"],
+    "protocolVersions": [9],
+    "note": "PV9 only. At PV>=10 the configured `ppDRepVotingThresholds` are used."
+  },
+  "formula": {
+    "definition": "votingDRepThresholdInternal binds `thresholds | hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL) = def | otherwise = pp ^. ppDRepVotingThresholdsL`",
+    "def": "`instance Default UnitInterval where def = minBound`, so every field of the substituted `DRepVotingThresholds` is 0/1",
+    "combinedWithTheShortCircuit": "`r == minBound || ratio >= unboundRational r` (GOV-10) means `dRepAccepted` returns True for every action WITHOUT computing a DRep ratio at all",
+    "exception": "`InfoAction {} -> NoVotingThreshold` is matched AFTER the threshold record is bound but returns SNothing regardless, so the DRep body still REJECTS InfoAction at PV9",
+    "poolThresholdsAreNotReset": "`votingStakePoolThresholdInternal` reads `pp ^. ppPoolVotingThresholdsL` unconditionally — the SPO thresholds keep their configured values throughout bootstrap",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Internal.hs:502-532"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/RatifySpec.hs:165-219 (\"When CC threshold is 0\"): \"SPOs alone can enact hard-fork during bootstrap\" :177 and \"SPOs alone can enact security group parameter change during bootstrap\" :197. Both enact with NO DRep votes at all — which at PV9 is possible only because the DRep thresholds are zero AND the SPO thresholds are not.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"during bootstrap\"'",
+    "verifiedAt": "2026-09-03"
+  },
+  "cases": [
+    {
+      "name": "pv9-security-group-parameter-change-enacts-with-no-drep-votes",
+      "given": {
+        "protocolVersion": 9,
+        "action": "ParameterChange touching txFeePerByte (a SecurityGroup field, GOV-14)",
+        "configuredDvtPPEconomicGroup": "3/4",
+        "drepVotes": "none at all",
+        "spoVotes": "enough to clear pvtPPSecurityGroup",
+        "committeeVotes": "enough to clear the committee threshold"
+      },
+      "expect": {
+        "votingDRepThreshold": "SJust 0/1",
+        "isDRepAccepted": true,
+        "dRepAcceptedRatioComputed": false,
+        "enacted": true
+      },
+      "discriminates": "`dvtPPEconomicGroup` is configured at 3/4 and is completely ignored. An implementation that reads the configured value blocks every parameter change for the whole bootstrap era, because DReps could not legally vote on one anyway (GOV-17) — a deadlocked chain."
+    },
+    {
+      "name": "pv9-pool-thresholds-are-NOT-reset",
+      "given": {
+        "protocolVersion": 9,
+        "action": "HardForkInitiation",
+        "pvtHardForkInitiation": "51/100",
+        "unPoolDistr": { "P1": 50, "P2": 50 },
+        "pdTotalActiveStake": 100,
+        "gasStakePoolVotes": { "P1": "VoteYes" },
+        "poolRewardAccountDRepDelegation": { "P1": "none", "P2": "none" }
+      },
+      "expect": {
+        "votingStakePoolThreshold": "SJust 51/100 — the CONFIGURED value",
+        "spoAcceptedRatio": "1/2 (HardForkInitiation: silent pools are a plain No at every PV, GOV-03)",
+        "isSpoAccepted": false,
+        "isDRepAccepted": true,
+        "enacted": false
+      },
+      "discriminates": "The asymmetry is the whole point: DRep thresholds go to zero, SPO thresholds do not. An implementation that zeroes both — reading the bootstrap phase as 'governance is off' — enacts the hard fork on a single pool's vote. During bootstrap the SPOs are the ONLY body with a real threshold on a hard fork, so this is the case that decided the 9->10 transition on mainnet."
+    },
+    {
+      "name": "pv9-InfoAction-still-rejects",
+      "given": {
+        "protocolVersion": 9,
+        "action": "InfoAction",
+        "drepVotes": "every DRep votes Yes (legal at PV9 — InfoAction is the ONE action a DRep may vote on during bootstrap, GOV-17)"
+      },
+      "expect": {
+        "votingDRepThreshold": "SNothing",
+        "isDRepAccepted": false,
+        "everEnacted": false
+      },
+      "discriminates": "The `def` substitution happens when the threshold RECORD is bound; the `InfoAction {} -> NoVotingThreshold` branch is matched afterwards and is unaffected. An implementation that short-circuits 'bootstrap => DRep body accepts' before dispatching on the action type enacts InfoAction — consuming the proposal, skipping its expiry refund and setting rsDelayed-adjacent state (GOV-12)."
+    },
+    {
+      "name": "pv10-the-configured-thresholds-return",
+      "given": {
+        "protocolVersion": 10,
+        "action": "ParameterChange touching txFeePerByte",
+        "configuredDvtPPEconomicGroup": "3/4",
+        "reDRepDistr": { "DRepCredential A": 50, "DRepCredential B": 50 },
+        "reDRepState": { "A": { "drepExpiry": 100 }, "B": { "drepExpiry": 100 } },
+        "gasDRepVotes": { "A": "VoteYes" }
+      },
+      "expect": {
+        "votingDRepThreshold": "SJust 3/4",
+        "dRepAcceptedRatio": "1/2",
+        "isDRepAccepted": false
+      },
+      "discriminates": "The paired half of the gate: the same proposal, the same votes, opposite DRep verdicts at PV9 and PV10. An implementation that keeps zeroing the thresholds after bootstrap enacts every parameter change with no DRep support at all — the failure mode with the largest blast radius in this whole catalogue."
+    }
+  ],
+  "status": "VERIFIED"
+}

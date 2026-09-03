@@ -54,6 +54,20 @@ Severity is about consequence, not effort:
 | `INTEROP` | Peers, clients or operator tooling break; the chain holds. |
 | `COSMETIC` | Observable but harmless. |
 
+Where a finding could plausibly take either of two grades, one rule decides it:
+
+> A wire-format or state-machine error is `INTEROP` when its worst outcome is
+> that the node cannot communicate — it fails to connect, stalls, or is
+> disconnected. It is `CONSENSUS-CRITICAL` only when it causes a block or
+> transaction to be *interpreted differently* than the rest of the network
+> interprets it.
+
+So a wrong multiplexer header bit or mini-protocol id is `INTEROP`: nothing
+propagates, but the chain is untouched. A wrong hard-fork era index is
+`CONSENSUS-CRITICAL`: a Conway header read as Babbage is chain data understood
+wrongly, and an encoder using the wrong index emits blocks other nodes read as a
+different era.
+
 Two values occupy the severity field without being severities. `REFUTED` marks a
 claim that was investigated and disproved; `FOLDED` marks one that is true but
 now lives under another id. Both keep their original id, so nothing is

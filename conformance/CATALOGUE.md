@@ -12,9 +12,9 @@ This file is generated. Edit the catalogue under `catalogue/`, then run
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 412 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 197 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 149 | Peers, clients or operator tooling break; the chain does not fork. |
+| CONSENSUS-CRITICAL | 406 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 198 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 154 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 34 | Observable but harmless divergence. |
 | REFUTED | 5 | Claim disproved by review. Kept so it is not rediscovered as new. |
 | FOLDED | 8 | Merged into another finding. Kept so nothing is renumbered. |
@@ -26,11 +26,11 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Verdict | Count |
 |---|---:|
-| CONFIRMED | 378 |
+| CONFIRMED | 379 |
 | CORRECTED | 98 |
 | FOLDED | 8 |
 | NEW | 86 |
-| NOT REVIEWED | 228 |
+| NOT REVIEWED | 227 |
 | REFUTED | 6 |
 | UNVERIFIABLE | 1 |
 
@@ -38,9 +38,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 29 |
-| SPEC_ONLY | 713 |
-| VERIFIED | 63 |
+| GROUND_TRUTH_PENDING | 31 |
+| SPEC_ONLY | 710 |
+| VERIFIED | 64 |
 
 See `VECTORS.md` for what each status means.
 
@@ -55,16 +55,16 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 57 | 28 | 0% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 | 0% | 0 |
-| `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 45 | 29 | 97% | 3 |
-| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 47 |
+| `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 45 | 28 | 100% | 3 |
+| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 48 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 46 | 25 | 0% | 1 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 15 | 0% | 1 |
-| `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 11 | 100% | 1 |
+| `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 0 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
 | `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 0 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 40 | 16 | 0% | 1 |
-| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 4 |
+| `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 6 |
 
 ## Consensus-critical findings
 
@@ -238,7 +238,6 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `FEE-40` | The transaction "size" used for both minFeeTx and maxTxSize is a synthetic re-serialization — distinct from the real on-chain (segwit) encoding AND from the mempool-submission encoding | All eras from Shelley onward (Alonzo+ additionally drops ... | SPEC_ONLY |
 | `FEE-41` | Plutus script execution-unit fee (txscriptfee) rounds with CEILING on the combined mem+step cost — opposite rounding direction from the reference-script tier fee (FEE-35, floor) and monetary expansion (floor) | Alonzo onward (part of every minFeeTx calculation once an... | SPEC_ONLY |
 | `FEE-42` | maxTxExUnits (per-transaction, pointwise) and maxBlockExUnits (block-wide sum, pointwise) are two structurally separate checks enforced in two different STS rules | Alonzo onward | SPEC_ONLY |
-| `FEE-45` | The ada-only Value CBOR ENCODING fast path is a structural Map.null check, not a semantic "worth only ada" check — the encode-side counterpart to the decode-side pruning of FEE-10 | All multi-asset eras | SPEC_ONLY |
 
 ### Conway/Dijkstra governance
 
@@ -258,7 +257,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `GOV-14` | SPOs vote on a ParameterChange only if it touches the SecurityGroup — and the exact membership matters | Conway (PV9-11); Dijkstra adds members — see GOV-54 | [VERIFIED](vectors/governance/GOV-14.json) |
 | `GOV-15` | DRep threshold for ParameterChange is the maximum over the touched groups, and minBound for an empty update | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-15.json) |
 | `GOV-16` | bootstrap phase is pvMajor == 9 exactly | Conway PV9 only | [VERIFIED](vectors/governance/GOV-16.json) |
-| `GOV-18` | during bootstrap all DRep thresholds are forced to 0, so the DRep body auto-accepts | Conway PV9 | SPEC_ONLY |
+| `GOV-18` | during bootstrap all DRep thresholds are forced to 0, so the DRep body auto-accepts | Conway PV9 | [VERIFIED](vectors/governance/GOV-18.json) |
 | `GOV-19` | GovActionId index is the position in the OSet ordering of proposalProcedures | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-19.json) |
 | `GOV-21` | proposal expiry — gasExpiresAfter = proposedIn + govActionLifetime, removed only when gasExpiresAfter < reCurrentEpoch | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-21.json) |
 | `GOV-23` | delayingAction set, and rsDelayed is reset at every pulser start — the delay is *within one pass* | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-23.json) |
@@ -342,14 +341,9 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
-| `NET-01` | Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's | all NtN and NtC versions (framing is unversioned) | SPEC_ONLY |
-| `NET-17` | Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10 | all | SPEC_ONLY |
-| `NET-19` | ChainSync message tags and list lengths (agency-sensitive) | all NtN/NtC versions | SPEC_ONLY |
 | `NET-21` | Point is [] for origin and [slot, hash] for a block; Tip is [point, blockNo] and origin's blockNo is forced to 0 | all | SPEC_ONLY |
 | `NET-22` | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | NtN v14+ with CardanoNodeToNodeVersion2 (all current vers... | [VERIFIED](vectors/network/NET-22.json) |
 | `NET-23` | CBOR-in-CBOR is exactly tag 24 + a definite byte string, and the decoder enforces tag 24 | all | SPEC_ONLY |
-| `NET-25` | BlockFetch tags and the BFStreaming self-loop | all | SPEC_ONLY |
-| `NET-27` | TxSubmission2 is inverted — the *receiver* has agency in StIdle and pulls | all NtN | SPEC_ONLY |
 | `NET-50` | The Byron NtN header carries an extra [[0\|1, size], #6.24(…)] nested-context envelope that no other era has | NtN v14+ with CardanoNodeToNodeVersion2, Byron-era header... | SPEC_ONLY |
 | `NET-51` | TxSubmission2 payloads carry the HFC era envelope — txid is [eraIdx, hash] and tx is [eraIdx, #6.24(bytes)], with Byron special-cased | NtN v14+ with CardanoNodeToNodeVersion2 | SPEC_ONLY |
 | `NET-58` | The mux direction-bit haddock is inverted — the spec and the code agree with each other, not with the comment | all NtN and NtC versions (framing is unversioned) | SPEC_ONLY |
@@ -694,7 +688,6 @@ is rediscovered as new.
 | `FEE-40` | CONSENSUS-CRITICAL | The transaction "size" used for both minFeeTx and maxTxSize is a synthetic re-serialization — distinct from the real on-chain (segwit) encoding AND from the mempool-submission encoding | SPEC_ONLY |
 | `FEE-41` | CONSENSUS-CRITICAL | Plutus script execution-unit fee (txscriptfee) rounds with CEILING on the combined mem+step cost — opposite rounding direction from the reference-script tier fee (FEE-35, floor) and monetary expansion (floor) | SPEC_ONLY |
 | `FEE-42` | CONSENSUS-CRITICAL | maxTxExUnits (per-transaction, pointwise) and maxBlockExUnits (block-wide sum, pointwise) are two structurally separate checks enforced in two different STS rules | SPEC_ONLY |
-| `FEE-45` | CONSENSUS-CRITICAL | The ada-only Value CBOR ENCODING fast path is a structural Map.null check, not a semantic "worth only ada" check — the encode-side counterpart to the decode-side pruning of FEE-10 | SPEC_ONLY |
 | `GOV-01` | CONSENSUS-CRITICAL | RATIFY runs against an epoch-boundary snapshot, not live state | [VERIFIED](vectors/governance/GOV-01.json) |
 | `GOV-02` | CONSENSUS-CRITICAL | SPO acceptance denominator is pdTotalActiveStake − abstainStake, not the sum of votes | [VERIFIED](vectors/governance/GOV-02.json) |
 | `GOV-03` | CONSENSUS-CRITICAL | SPO *default* (non-)vote is action-type- and protocol-version-dependent | [VERIFIED](vectors/governance/GOV-03.json) |
@@ -709,7 +702,7 @@ is rediscovered as new.
 | `GOV-14` | CONSENSUS-CRITICAL | SPOs vote on a ParameterChange only if it touches the SecurityGroup — and the exact membership matters | [VERIFIED](vectors/governance/GOV-14.json) |
 | `GOV-15` | CONSENSUS-CRITICAL | DRep threshold for ParameterChange is the maximum over the touched groups, and minBound for an empty update | [VERIFIED](vectors/governance/GOV-15.json) |
 | `GOV-16` | CONSENSUS-CRITICAL | bootstrap phase is pvMajor == 9 exactly | [VERIFIED](vectors/governance/GOV-16.json) |
-| `GOV-18` | CONSENSUS-CRITICAL | during bootstrap all DRep thresholds are forced to 0, so the DRep body auto-accepts | SPEC_ONLY |
+| `GOV-18` | CONSENSUS-CRITICAL | during bootstrap all DRep thresholds are forced to 0, so the DRep body auto-accepts | [VERIFIED](vectors/governance/GOV-18.json) |
 | `GOV-19` | CONSENSUS-CRITICAL | GovActionId index is the position in the OSet ordering of proposalProcedures | [VERIFIED](vectors/governance/GOV-19.json) |
 | `GOV-21` | CONSENSUS-CRITICAL | proposal expiry — gasExpiresAfter = proposedIn + govActionLifetime, removed only when gasExpiresAfter < reCurrentEpoch | [VERIFIED](vectors/governance/GOV-21.json) |
 | `GOV-23` | CONSENSUS-CRITICAL | delayingAction set, and rsDelayed is reset at every pulser start — the delay is *within one pass* | [VERIFIED](vectors/governance/GOV-23.json) |
@@ -778,14 +771,9 @@ is rediscovered as new.
 | `MEM-30` | CONSENSUS-CRITICAL | A chain tip already in the *future* relative to the slot we're forging for causes an unconditional refusal to forge | SPEC_ONLY |
 | `MEM-31` | CONSENSUS-CRITICAL | A self-forged block later found invalid on adoption causes *every* tx it contained to be force-removed from the mempool, unconditionally | SPEC_ONLY |
 | `MEM-32` | CONSENSUS-CRITICAL | A tx from the wrong era is rejected at the mempool/HFC layer (HardForkApplyTxErrWrongEra), before any era-specific ledger rule runs | SPEC_ONLY |
-| `NET-01` | CONSENSUS-CRITICAL | Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's | SPEC_ONLY |
-| `NET-17` | CONSENSUS-CRITICAL | Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10 | SPEC_ONLY |
-| `NET-19` | CONSENSUS-CRITICAL | ChainSync message tags and list lengths (agency-sensitive) | SPEC_ONLY |
 | `NET-21` | CONSENSUS-CRITICAL | Point is [] for origin and [slot, hash] for a block; Tip is [point, blockNo] and origin's blockNo is forced to 0 | SPEC_ONLY |
 | `NET-22` | CONSENSUS-CRITICAL | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | [VERIFIED](vectors/network/NET-22.json) |
 | `NET-23` | CONSENSUS-CRITICAL | CBOR-in-CBOR is exactly tag 24 + a definite byte string, and the decoder enforces tag 24 | SPEC_ONLY |
-| `NET-25` | CONSENSUS-CRITICAL | BlockFetch tags and the BFStreaming self-loop | SPEC_ONLY |
-| `NET-27` | CONSENSUS-CRITICAL | TxSubmission2 is inverted — the *receiver* has agency in StIdle and pulls | SPEC_ONLY |
 | `NET-50` | CONSENSUS-CRITICAL | The Byron NtN header carries an extra [[0\|1, size], #6.24(…)] nested-context envelope that no other era has | SPEC_ONLY |
 | `NET-51` | CONSENSUS-CRITICAL | TxSubmission2 payloads carry the HFC era envelope — txid is [eraIdx, hash] and tx is [eraIdx, #6.24(bytes)], with Byron special-cased | SPEC_ONLY |
 | `NET-58` | CONSENSUS-CRITICAL | The mux direction-bit haddock is inverted — the spec and the code agree with each other, not with the comment | SPEC_ONLY |
@@ -1051,6 +1039,7 @@ is rediscovered as new.
 | `FEE-24` | VALIDITY | validateTotalCollateral (script-locked address, non-ADA, sufficiency, totalCollateral/return checks) is skipped entirely when the transaction has zero redeemers — but collateral inputs and the return output are still checked elsewhere | SPEC_ONLY |
 | `FEE-32` | VALIDITY | ada cannot be minted — enforced structurally by the Mint field's type, not by a runtime check | SPEC_ONLY |
 | `FEE-38` | VALIDITY | txNonDistinctRefScriptsSize double-counts a reference script used by two different UTxO entries, but dedups an input that is both a spending input and a reference input | SPEC_ONLY |
+| `FEE-45` | VALIDITY | The ada-only Value CBOR ENCODING fast path is a structural Map.null check, not a semantic "worth only ada" check — the encode-side counterpart to the decode-side pruning of FEE-10 | SPEC_ONLY |
 | `GOV-17` | VALIDITY | bootstrap proposal whitelist and DRep vote ban | SPEC_ONLY |
 | `GOV-20` | VALIDITY | proposal deposit must equal the current govActionDeposit exactly | SPEC_ONLY |
 | `GOV-27` | VALIDITY | proposal submission is rejected unless the parent is the current root or an existing node of the same tree | SPEC_ONLY |
@@ -1179,8 +1168,8 @@ is rediscovered as new.
 | `UTX-70` | VALIDITY | InvalidMetadata checks only the Plutus scripts in the auxiliary data — native scripts pass unconditionally | SPEC_ONLY |
 | `UTX-71` | VALIDITY | OutputBootAddrAttrsTooBig has no test in the entire repository | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-71.json) |
 | `UTX-73` | VALIDITY | TooManyCollateralInputs has no test | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-73.json) |
-| `UTX-75` | VALIDITY | CollateralContainsNonADA has no test, and its reported value is chosen three ways | SPEC_ONLY |
-| `UTX-76` | VALIDITY | OutsideForecast has no test, and depends on a *linearly extended* epoch info | SPEC_ONLY |
+| `UTX-75` | VALIDITY | CollateralContainsNonADA has no test, and its reported value is chosen three ways | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-75.json) |
+| `UTX-76` | VALIDITY | OutsideForecast has no test, and depends on a *linearly extended* epoch info | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-76.json) |
 | `UTX-77` | VALIDITY | ScriptsNotPaidUTxO and NoCollateralInputs have no test | SPEC_ONLY |
 | `UTX-78` | VALIDITY | WrongNetworkWithdrawal and WrongNetwork (outputs) have no test before Dijkstra | SPEC_ONLY |
 | `UTX-80` | VALIDITY | The Shelley genesis-delegation and MIR-timing failures have only a trace property | SPEC_ONLY |
@@ -1247,6 +1236,7 @@ is rediscovered as new.
 | `MEM-23` | INTEROP | No explicit tx-id dedup gate on addTx/local submission — a resubmitted duplicate is rejected via a generic ledger double-spend error, not a distinct "already known" error | SPEC_ONLY |
 | `MEM-24` | INTEROP | The P2P inbound TxSubmission path *does* pre-filter already-known txs via mempoolHasTx, before calling addTx — asymmetric with the local-client path (MEM-23) | SPEC_ONLY |
 | `MEM-26` | INTEROP | SubmitFail carries the raw, era-specific ApplyTxErr verbatim — its CBOR encoding *is* the client contract | SPEC_ONLY |
+| `NET-01` | INTEROP | Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's | SPEC_ONLY |
 | `NET-02` | INTEROP | A zero-length SDU is a hard decode error ("short SDU") | SPEC_ONLY |
 | `NET-03` | INTEROP | Maximum SDU payload is 12288 bytes on TCP, 24576 on a Windows named pipe | SPEC_ONLY |
 | `NET-04` | INTEROP | SDU read timeout is 30 s but is *not* applied to the first header byte | SPEC_ONLY |
@@ -1262,10 +1252,14 @@ is rediscovered as new.
 | `NET-14` | INTEROP | Handshake byte limit 5760 on both suites; the 10 s per-state time limit is NtN only | SPEC_ONLY |
 | `NET-15` | INTEROP | Query mode: set query=true, get MsgQueryReply, and the connection is then torn down after 20 s | SPEC_ONLY |
 | `NET-16` | INTEROP | Refusal reasons: 0=VersionMismatch(list), 1=HandshakeDecodeError, 2=Refused | SPEC_ONLY |
+| `NET-17` | INTEROP | Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10 | SPEC_ONLY |
 | `NET-18` | INTEROP | Responder mini-protocols are StartOnDemand; keep-alive is StartOnDemandAny | SPEC_ONLY |
+| `NET-19` | INTEROP | ChainSync message tags and list lengths (agency-sensitive) | SPEC_ONLY |
 | `NET-20` | INTEROP | MsgFindIntersect encodes an empty point list definite (0x80) and a non-empty list indefinite (0x9f…0xff) | SPEC_ONLY |
 | `NET-24` | INTEROP | ChainSync per-state limits: 65535 bytes everywhere; MsgAwaitReply state has a randomised 601–911 s timeout | SPEC_ONLY |
+| `NET-25` | INTEROP | BlockFetch tags and the BFStreaming self-loop | SPEC_ONLY |
 | `NET-26` | INTEROP | BlockFetch byte limits differ by state: 65535 idle/busy, 2 500 000 streaming; timeouts none/60/60 | SPEC_ONLY |
+| `NET-27` | INTEROP | TxSubmission2 is inverted — the *receiver* has agency in StIdle and pulls | SPEC_ONLY |
 | `NET-28` | INTEROP | MsgInit is tag 6, out of sequence with the rest | SPEC_ONLY |
 | `NET-29` | INTEROP | TxSubmission2 list encodings are always indefinite and the decoder rejects definite | SPEC_ONLY |
 | `NET-30` | INTEROP | TxIdAndSize is [txId, uint32] inside a definite 2-element array; the size is consensus' txWireSize and is checked fuzzily, ±32 bytes | SPEC_ONLY |

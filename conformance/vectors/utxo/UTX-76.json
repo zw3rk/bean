@@ -1,0 +1,104 @@
+{
+  "id": "UTX-76",
+  "title": "OutsideForecast has no test, and depends on a linearly extended epoch info",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO (Dijkstra SUBUTXO repeats it per sub-transaction, Rules/SubUtxo.hs:237)"
+  },
+  "behaviour": {
+    "guard": "the check runs ONLY when the redeemer map is non-empty AND invalidHereafter is SJust. Either condition failing means the whole check is skipped, not passed.",
+    "predicate": "isRight (epochInfoSlotToUTCTime (unsafeLinearExtendEpochInfo currentSlot ei) systemStart invalidHereafter)",
+    "extension": "unsafeLinearExtendEpochInfo takes the epoch info's LAST KNOWN epoch parameters and extends them linearly forward from currentSlot, so the horizon is much further out than the un-extended forecast range.",
+    "failure": "OutsideForecast <the invalidHereafter slot>, not the current slot",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:390-398"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:390-398",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'OutsideForecast' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match."
+  },
+  "cases": [
+    {
+      "name": "redeemer-free-transaction-is-never-forecast",
+      "given": {
+        "era": "conway",
+        "tx": {
+          "validityInterval": { "invalidBefore": "SNothing", "invalidHereafter": 4294967295 },
+          "redeemers": "empty map",
+          "note": "invalidHereafter is absurdly far beyond any forecast horizon"
+        },
+        "currentSlot": 1000
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The guard is on the REDEEMER MAP, not on the presence of scripts and not on anything about the interval. An implementation that forecasts for every transaction with an upper bound rejects the ordinary long-dated payment transaction, which is a large fraction of real traffic."
+    },
+    {
+      "name": "same-transaction-with-one-redeemer-is-forecast-and-fails",
+      "given": {
+        "era": "conway",
+        "tx": {
+          "validityInterval": { "invalidBefore": "SNothing", "invalidHereafter": 4294967295 },
+          "redeemers": "one entry, for a Plutus-locked spend input"
+        },
+        "currentSlot": 1000
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutsideForecast",
+        "value": "OutsideForecast (SlotNo 4294967295)",
+        "notExpected": "OutsideForecast (SlotNo 1000)"
+      },
+      "discriminates": "Pairs with the previous case: identical bodies, one witness-set entry apart, opposite verdicts. It also pins the payload — the failure carries the OFFENDING BOUND, not the current slot, which is the more natural thing to report and is what a Java implementation copying the OutsideValidityIntervalUTxO shape would emit."
+    },
+    {
+      "name": "absent-upper-bound-is-not-forecast",
+      "given": {
+        "era": "conway",
+        "tx": {
+          "validityInterval": { "invalidBefore": 900, "invalidHereafter": "SNothing" },
+          "redeemers": "one entry"
+        },
+        "currentSlot": 1000
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "The pattern match is on `ValidityInterval _ (SJust ifj)`; every other shape falls through to `pure ()`. An implementation that substitutes maxBound for an absent invalidHereafter and then forecasts it rejects every script transaction that does not set an upper bound."
+    },
+    {
+      "name": "just-inside-the-extended-horizon-is-accepted",
+      "given": {
+        "era": "conway",
+        "epochInfo": "known up to the end of the current epoch only",
+        "currentSlot": 1000,
+        "tx": {
+          "validityInterval": { "invalidBefore": "SNothing", "invalidHereafter": "the last slot for which unsafeLinearExtendEpochInfo 1000 ei can produce a UTCTime" },
+          "redeemers": "one entry"
+        }
+      },
+      "expect": { "verdict": "accept", "failures": [] },
+      "discriminates": "THE decisive case. The epoch info is extended linearly FROM THE CURRENT SLOT before the conversion, so the usable horizon is far beyond the un-extended forecast range that a naive implementation would use. Using the un-extended `epochInfoSlotToUTCTime ei` rejects this transaction — and every script transaction whose upper bound reaches past the end of the safe zone, which is the normal thing for a wallet to set."
+    },
+    {
+      "name": "one-slot-past-the-extended-horizon-is-rejected",
+      "given": {
+        "era": "conway",
+        "currentSlot": 1000,
+        "tx": {
+          "validityInterval": { "invalidBefore": "SNothing", "invalidHereafter": "the horizon slot of the previous case, plus one" },
+          "redeemers": "one entry"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "OutsideForecast",
+        "value": "OutsideForecast <that slot>"
+      },
+      "discriminates": "Pairs with case 4 to fix the horizon at a single slot rather than 'somewhere far away'. An implementation that extends from the epoch boundary rather than from currentSlot, or that extends by a fixed number of epochs, lands the boundary somewhere else and disagrees on a band of transactions."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts OutsideForecast. Cases 1-3 are pure control flow on the pattern match and are not in doubt. Cases 4 and 5 need the exact horizon slot, which depends on the EpochInfo the harness is built with: obtain it in GHCi by bisecting `epochInfoSlotToUTCTime (unsafeLinearExtendEpochInfo (SlotNo 1000) ei) sysStart` over slot numbers and recording the largest Right, then substitute that number into both cases."
+}

@@ -129,7 +129,7 @@ Cardano version tables) and `$CN` (version gating).
 
 ### NET-01: Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's
 
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN and NtC versions (framing is unversioned)
 - **Behaviour**: every SDU is `[u32be transmission-time][u16be numAndMode][u16be payloadLen][payload]`.
@@ -686,7 +686,7 @@ Cardano version tables) and `$CN` (version gating).
 
 ### NET-17: Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10
 
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: the number space is shared between NtN and NtC deliberately so a single
@@ -733,7 +733,7 @@ Cardano version tables) and `$CN` (version gating).
 
 ### NET-19: ChainSync message tags and list lengths (agency-sensitive)
 
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN/NtC versions
 - **Behaviour**:
@@ -1012,7 +1012,7 @@ Cardano version tables) and `$CN` (version gating).
 
 ### NET-25: BlockFetch tags and the `BFStreaming` self-loop
 
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all
 - **Behaviour**: `MsgRequestRange = [0, point, point]` (BFIdle, client),
@@ -1074,7 +1074,7 @@ Cardano version tables) and `$CN` (version gating).
 
 ### NET-27: TxSubmission2 is inverted — the *receiver* has agency in `StIdle` and pulls
 
-- **Severity**: CONSENSUS-CRITICAL
+- **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: all NtN
 - **Behaviour**: agency is `StInit = ClientAgency`, `StIdle = ServerAgency`,

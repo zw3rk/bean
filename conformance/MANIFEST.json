@@ -3,12 +3,12 @@
   "summary": {
     "findings": 805,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 412,
+      "CONSENSUS-CRITICAL": 406,
       "COSMETIC": 34,
       "FOLDED": 8,
-      "INTEROP": 149,
+      "INTEROP": 154,
       "REFUTED": 5,
-      "VALIDITY": 197
+      "VALIDITY": 198
     },
     "byDomain": {
       "address": 56,
@@ -27,16 +27,16 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 29,
-      "SPEC_ONLY": 713,
-      "VERIFIED": 63
+      "GROUND_TRUTH_PENDING": 31,
+      "SPEC_ONLY": 710,
+      "VERIFIED": 64
     },
     "byReview": {
-      "CONFIRMED": 378,
+      "CONFIRMED": 379,
       "CORRECTED": 98,
       "FOLDED": 8,
       "NEW": 86,
-      "NOT REVIEWED": 228,
+      "NOT REVIEWED": 227,
       "REFUTED": 6,
       "UNVERIFIABLE": 1
     }
@@ -3763,7 +3763,7 @@
       "severity": "COSMETIC",
       "verified": "CORRECTED by review 2026-09-03 — the two-key vector's result depends on which key roots m2's tree and is True for Map.fromList; replaced with a shape-independent three-key vector",
       "appliesTo": "All multi-asset eras (library-level, Data.CanonicalMaps + Cardano.Ledger.Mary.Value) — a deeper subtlety within the same mechanism as FEE-11/FEE-13",
-      "behaviour": "CM.pointwise's recursive case, when a key from the second map is missing from a non-empty first map, returns False immediately without checking whether the corresponding value would compare equal to zero — it only performs the \"missing key ~ zero\" comparison in the base cases where one whole side has already been fully consumed down to Tip (empty): haskell pointwise _ Tip Tip = True pointwise p Tip m@Bin {} = all (zeroC p) m pointwise p m@Bin {} Tip = all (p zeroC) m pointwise p m (Bin _ k v2 ls rs) = case Map.splitLookup k m of (lm, Just v1, rm) -> p v1 v2 && pointwise p ls lm && pointwise p rs rm _ -> False -- does NOT check v2 == zeroC here, even though the \"missing ~ zero\" semantics apply everywhere else in this function Concretely: m1 = MultiAsset {A: {x: 5}} (non-canonical-safe, ordinary) compared against m2 = MultiAsset {A: {x: 5}, B: {y: 0}} (illegally carrying an explicit non-canonical zero at key B, e.g. hand-constructed, bypassing the canonical combinators of FEE-13) evaluates m1 == m2 as False — even though semantically B: {y: 0} \"should\" be indistinguishable from absent. But m3 = MultiAsset {} (fully empty) vs m4 = MultiAsset {A: {x: 0}} (single non-canonical zero entry) evaluates m3 == m4 as True, because that comparison hits the Tip-vs-Bin base case, which DOES check against zeroC.",
+      "behaviour": "CM.pointwise's recursive case, when a key from the second map is missing from a non-empty first map, returns False immediately without checking whether the corresponding value would compare equal to zero — it only performs the \"missing key ~ zero\" comparison in the base cases where one whole side has already been fully consumed down to Tip (empty): haskell pointwise _ Tip Tip = True pointwise p Tip m@Bin {} = all (zeroC p) m pointwise p m@Bin {} Tip = all (p zeroC) m pointwise p m (Bin _ k v2 ls rs) = case Map.splitLookup k m of (lm, Just v1, rm) -> p v1 v2 && pointwise p ls lm && pointwise p rs rm _ -> False -- does NOT check v2 == zeroC here, even though the \"missing ~ zero\" semantics apply everywhere else in this function Worse, the recursion is not symmetric in its operands and not a function of the maps' contents alone. pointwise p m (Bin _ k v2 ls rs) destructures the *second* operand at its tree root (CanonicalMaps.hs:107) and then swaps operand order in the recursive calls (pointwise p ls lm, :109). So for a two-key second operand the answer depends on which key happens to root that operand's weight-balanced tree, and both shapes occur in practice: - root B (e.g. Map.insert A ... (Map.singleton B ...)): splitLookup B m1 finds nothing -> False; - root A (e.g. Map.fromList [(A,...),(B,...)], whose ascending-input insertMax construction roots at the first key): splitLookup A m1 finds {x:5}, then pointwise p rs rm = pointwise p {B:{y:0}} Tip -> the m@Bin{}-vs-Tip base case -> all (\\p\\ zeroC) -> True. A comparison whose result depends on tree shape rather than content is a stronger hazard than a merely asymmetric one. The base case is stable: m3 = MultiAsset {} (fully empty) vs m4 = MultiAsset {A: {x: 0}} evaluates m3 == m4 as True, because that comparison hits the Tip-vs-Bin case, which DOES check against zeroC.",
       "naiveTrap": "Assuming MultiAsset/Value equality treats \"missing\" and \"present-but-zero\" identically and uniformly (a natural simplification, and correct whenever the canonical-arithmetic invariant of FEE-13 holds) — but the reference's own equality function only enforces this uniformly when one side is entirely empty; once BOTH sides are non-empty, a stray non-canonical zero entry on either side breaks equality outright rather than being ignored. A reimplementer who writes their own recursive/hash-based equality \"the obviously correct way\" (treat missing-or-zero as always equivalent, symmetric in both operands) will disagree with the reference on this specific asymmetric case.",
       "evidence": [
         {
@@ -3778,7 +3778,7 @@
         }
       ],
       "consequence": "A reimplementation's own equality/dedup logic could disagree with the reference Eq MultiAsset/Eq MaryValue instance on adversarially- or bug-constructed (non-canonical) values — most concretely relevant to comparing a freshly-decoded pre-PV9 MultiAsset (before pruning, FEE-10) against a post-arithmetic canonical one in any code path that does so before pruning runs.",
-      "testVector": "m1 = {A: {x: 5}} vs m2 = {A: {x: 5}, B: {y: 0}} (both non-empty, one side has a stray zero at a key not present in the other) -> reference m1 == m2 is False. m3 = {} vs m4 = {A: {x: 0}} (one side fully empty) -> reference m3 == m4 is True. The inconsistency between these two structurally-similar-looking cases (a \"spurious\" zero entry sometimes being ignored, sometimes not, depending only on whether the *other* operand happens to be empty) is the crux of the trap. Ground truth: evaluate (==) on hand-constructed MultiAsset values (bypassing the smart constructors) directly against this exact cardano-ledger checkout.",
+      "testVector": "Use a three-key second operand, which is shape-independent because every 3-node weight-balanced tree has the middle key at its root. With A < B < C: m1 = {A:{x:5}, C:{z:7}}, m2 = {A:{x:5}, B:{y:0}, C:{z:7}} -> reference m1 == m2 is False (the root key B is missing from m1, CanonicalMaps.hs:110), while the reversed comparison m2 == m1 is True (whichever of A/C roots m1, the stray B ends up compared against Tip via :105-106). Keep the base-case contrast: m3 = {} vs m4 = {A: {x: 0}} -> m3 == m4 is True. The inconsistency across these cases — a spurious zero sometimes ignored, sometimes not, depending only on the *other* operand and on operand order — is the crux of the trap. Do not use the two-key form m1 = {A:{x:5}} vs m2 = {A:{x:5}, B:{y:0}}: its result is construction-dependent (False if B roots m2, True if A does, e.g. under Map.fromList), so it is not a valid conformance vector. Ground truth: evaluate (==) on hand-constructed MultiAsset values (bypassing the smart constructors) directly against this exact cardano-ledger checkout. (The fromList/insertMax root behaviour was established by case analysis over containers' balance invariant, not by execution — no GHC was available to the review.)",
       "goldenData": "NONE — this is a library-internal edge case unlikely to be covered by ledger-level golden tests, since normal code paths never produce non-canonical values (FEE-13).",
       "severityNote": "COSMETIC (re-graded from VALIDITY by review 2026-09-03: as FEE-11, non-canonical values are unreachable through decode or arithmetic; additionally the original vector was tree-shape-dependent)",
       "status": "SPEC_ONLY"
@@ -3788,8 +3788,9 @@
       "domain": "fees",
       "title": "The ada-only Value CBOR ENCODING fast path is a structural Map.null check, not a semantic \"worth only ada\" check — the encode-side counterpart to the decode-side pruning of FEE-10",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L964",
-      "severity": "CONSENSUS-CRITICAL",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L968",
+      "severity": "VALIDITY",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "All multi-asset eras",
       "behaviour": "instance EncCBOR MaryValue where encCBOR (MaryValue c ma@(MultiAsset m)) = if Map.null m then encCBOR c else encode (Rec MaryValue !> To c !> To ma). When the MultiAsset map is structurally empty, Value encodes as a bare CBOR integer (the ada Coin, matching the pre-Mary Value = Coin wire format); otherwise it encodes as a 2-element array [coin, multiasset]. This is a purely structural check (Map.null), identical in shape to isAdaOnly, not a semantic \"are all quantities zero\" check.",
       "naiveTrap": "Given the self-pruning invariant normally holds (FEE-13), Map.null and \"semantically ada-only\" coincide in practice for values produced entirely through the canonical arithmetic combinators. But any code path that constructs a MaryValue directly (bypassing mempty/canonicalMapUnion) and leaves a residual empty-inner-map policy entry (e.g. MultiAsset (Map.fromList [(pid, Map.empty)]) — an outer map that is non-null but whose value is an empty inner map) will NOT take the ada-only encoding path, producing a materially different (larger) CBOR encoding — and therefore a different TxOut/TxBody hash — than the \"equivalent\" true-ada-only value, even though a hand-rolled reimplementation's own \"is ada only\" predicate might check \"all quantities are zero\" instead of \"outer map is empty\" and disagree with the reference encoder's actual branch condition.",
@@ -3802,7 +3803,8 @@
       ],
       "consequence": "A different serialized byte representation for a \"logically ada-only\" Value than the reference ledger for the same logical content -> signature/hash verification failures, chain divergence, if a reimplementation's own encoder branches on a different (semantic rather than structural) predicate.",
       "testVector": "Value A: MaryValue (Coin 5) (MultiAsset Map.empty) -> encodes as bare 5 (1-3 bytes depending on CBOR int width). Value B: MaryValue (Coin 5) (MultiAsset (Map.singleton pid Map.empty)) (non-canonical, outer map has one entry mapping to an empty inner map) -> encodes as a 2-element array [5, {pid: {}}], a different (larger) byte sequence, even though both arguably \"mean\" 5 ada and nothing else. Reference code never produces value B through normal arithmetic (canonical combinators prune the empty inner map away, dropping the outer key too, per FEE-13), so this is a trap primarily for hand-constructed test/golden data or a reimplementation's own value-normalization logic. Ground truth: Cardano.Ledger.Mary.Value.encCBOR directly.",
-      "goldenData": "NONE targeting this specific non-canonical-encoding edge case; general CBOR round-trip golden tests exist under eras/mary/impl/test-suite.",
+      "goldenData": "NONE targeting this specific non-canonical-encoding edge case. The MA golden and round-trip suite is cardano-ledger/eras/shelley-ma/test-suite (with MaryValue CBOR round-trip properties at cardano-ledger/eras/mary/impl/test/Test/Cardano/Ledger/Mary/ValueSpec.hs:71-100); the previously cited eras/mary/impl/test-suite does not exist.",
+      "severityNote": "VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the divergent branch is reachable only with a hand-built {pid: {}} — every decode path is canonical (Mary/Value.hs:341-342 prunes empty inner maps at PV<9, :339-340 rejects them at PV>=9) and every combinator is canonical (FEE-13))",
       "status": "SPEC_ONLY"
     },
     {
@@ -5619,7 +5621,8 @@
       "consequence": "wrong ratification outcome for the entire bootstrap era.",
       "testVector": "PV9, a security-group ParameterChange, no DRep votes at all, SPO threshold met, committee threshold met → enacted.",
       "goldenData": ".../Imp/RatifySpec.hs:177-219 (\"SPOs alone can enact hard-fork during bootstrap\", \"SPOs alone can enact security group parameter change during bootstrap\") ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-18.json"
     },
     {
       "id": "GOV-19",
@@ -10778,7 +10781,8 @@
       "consequence": "valid Babbage transactions rejected (if the Alonzo rule is carried forward), or a mismatched failure value over node-to-client.",
       "testVector": "the UTX-20 vector, plus the two other reported-value shapes: non-ada only in the return, and non-ada in both.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-75.json"
     },
     {
       "id": "UTX-76",
@@ -10801,7 +10805,8 @@
       "consequence": "valid transactions rejected well inside the forecast horizon.",
       "testVector": "as UTX-24 — a transaction with a redeemer and invalidHereafter beyond the extended horizon → OutsideForecast ifj; the same transaction with an empty redeemer map → accept; and one just inside the horizon → accept.",
       "goldenData": "NONE.",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/utxo/UTX-76.json"
     },
     {
       "id": "UTX-77",
@@ -18164,7 +18169,7 @@
       "title": "Mux SDU header is 8 bytes big-endian; bit 15 is the *sender's* role, not the protocol's",
       "unverified": false,
       "catalogue": "catalogue/13-network-mini-protocols.md#L130",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all NtN and NtC versions (framing is unversioned)",
       "behaviour": "every SDU is [u32be transmission-time][u16be numAndMode][u16be payloadLen][payload]. numAndMode = miniProtocolNum | (0x8000 if sender is the responder). The receiver masks with 0x7fff to get the number and flips the direction bit to find its own queue: an SDU marked ResponderDir is delivered to the receiver's InitiatorDir mini-protocol instance.",
@@ -18189,6 +18194,7 @@
       "consequence": "silently disconnected (decode failure in the wrong protocol instance tears down the whole mux).",
       "testVector": "initiator sends ChainSync MsgRequestNext at ts 0x01020304: 01 02 03 04 00 02 00 02 | 81 00. Responder's MsgAwaitReply: <ts> 80 02 00 02 | 81 01. Ground truth is $ON/docs/network-spec/mux.tex:97-99 plus Codec.hs:47-49; do not use mux.lua as the oracle — its min_mini_protocol_num = 1 (mux.lua:18) makes the dissector skip handshake SDUs (num 0) and its max = 15 drops the Peras protocols 16/17. cardano-ping ($ON/cardano-diffusion/ping/Cardano/Network/Ping.hs) is a usable second reference.",
       "goldenData": "$ON/docs/network-spec/mux.tex:97-99 (normative wording); $ON/network-mux/wireshark-plugin/mux.lua:107-113 (field offsets only — range-limited, see above).",
+      "severityNote": "INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -18590,7 +18596,7 @@
       "title": "Mini-protocol IDs: handshake 0, chain-sync 2, block-fetch 3, tx-submission2 4; NtC uses 5/6/7/9; keep-alive 8, peer-sharing 10",
       "unverified": false,
       "catalogue": "catalogue/13-network-mini-protocols.md#L687",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all",
       "behaviour": "the number space is shared between NtN and NtC deliberately so a single dissector works for both. There is no protocol 1 in Cardano.",
@@ -18605,6 +18611,7 @@
       "consequence": "UnknownMiniProtocol → disconnected (NET-05).",
       "testVector": "see appendix table (b).",
       "goldenData": "$ON/network-mux/wireshark-plugin/mux.lua:18-20 sanity-checks the range 1..15.",
+      "severityNote": "INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -18641,7 +18648,7 @@
       "title": "ChainSync message tags and list lengths (agency-sensitive)",
       "unverified": false,
       "catalogue": "catalogue/13-network-mini-protocols.md#L734",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all NtN/NtC versions",
       "behaviour": "MsgRequestNext = [0] (StIdle→StNext CanAwait, client), MsgAwaitReply = [1] (StNext CanAwait→StNext MustReply, server), MsgRollForward = [2, header, tip] (StNext any→StIdle), MsgRollBackward = [3, point, tip], MsgFindIntersect = [4, points] (StIdle, client), MsgIntersectFound = [5, point, tip], MsgIntersectNotFound = [6, tip] (StIntersect), MsgDone = [7] (StIdle, client). Agency: StIdle = ClientAgency, StNext _ = ServerAgency, StIntersect = ServerAgency. Decoding is keyed on (key, len, state), so a correct tag in the wrong state fails.",
@@ -18656,6 +18663,7 @@
       "consequence": "silently disconnected (DecoderFailure).",
       "testVector": "81 00 = MsgRequestNext; 81 01 = MsgAwaitReply; 81 07 = MsgDone; 82 06 82 80 00 = MsgIntersectNotFound TipGenesis.",
       "goldenData": ".../cddl/specs/chain-sync.cddl:11-18.",
+      "severityNote": "INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -18819,7 +18827,7 @@
       "title": "BlockFetch tags and the BFStreaming self-loop",
       "unverified": false,
       "catalogue": "catalogue/13-network-mini-protocols.md#L1013",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all",
       "behaviour": "MsgRequestRange = [0, point, point] (BFIdle, client), MsgClientDone = [1] (BFIdle, client), MsgStartBatch = [2] (BFBusy, server), MsgNoBlocks = [3] (BFBusy, server), MsgBlock = [4, block] (BFStreaming → BFStreaming, server), MsgBatchDone = [5] (BFStreaming → BFIdle). The range is inclusive on both ends. Agency: BFIdle client, BFBusy and BFStreaming server.",
@@ -18839,6 +18847,7 @@
       "consequence": "silently disconnected.",
       "testVector": "81 02 StartBatch, 81 05 BatchDone, and for MsgBlock use a real length prefix: mainnet blocks need a 2-byte (59) or 4-byte (5a) byte-string length, not 58. Conway golden: 82 04 d8 18 59 1e 7a 82 07 … (Block_Conway, 7802 payload bytes, from OC/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/).",
       "goldenData": ".../cddl/specs/block-fetch.cddl:16-21; OC/ouroboros-consensus-cardano/cddl/node-to-node/blockfetch/block.cddl and golden/cardano/CardanoNodeToNodeVersion2/{Block,SerialisedBlock}_* for the payload.",
+      "severityNote": "INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -18870,7 +18879,7 @@
       "title": "TxSubmission2 is inverted — the *receiver* has agency in StIdle and pulls",
       "unverified": false,
       "catalogue": "catalogue/13-network-mini-protocols.md#L1075",
-      "severity": "CONSENSUS-CRITICAL",
+      "severity": "INTEROP",
       "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "all NtN",
       "behaviour": "agency is StInit = ClientAgency, StIdle = ServerAgency, StTxIds b = ClientAgency, StTxs = ClientAgency, StDone = NobodyAgency. The \"client\" is the *outbound* side (the one with transactions); the \"server\" is the *inbound* side (the one that wants them) and drives the conversation. The client's only spontaneous message is MsgInit; after that it only ever answers. ⚠ *The reference maxNumTxIdsToRequest = 6 cited in the vector below is policy, not protocol, and is unconfirmed against ouroboros-network 1.2.*",
@@ -18885,6 +18894,7 @@
       "consequence": "silently disconnected on the first message.",
       "testVector": "initiator (mux InitiatorDir, protocol 4) sends 81 06 (MsgInit) and then waits; peer replies 84 00 f5 00 <n> — a blocking request with ack = 0 and 1 ≤ n ≤ 10. The exact n is policy, not protocol: the reference implementation uses maxNumTxIdsToRequest = 6 ($ON/ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2/Policy.hs:93), giving 84 00 f5 00 06, but any n in range is conformant. *(Overlap note: the \"first request must be blocking\" rule is stated once, with its enforcement, in NET-31.)*",
       "goldenData": ".../cddl/specs/tx-submission2.cddl:19-24.",
+      "severityNote": "INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)",
       "status": "SPEC_ONLY"
     },
     {

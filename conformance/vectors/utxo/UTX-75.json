@@ -1,0 +1,142 @@
+{
+  "id": "UTX-75",
+  "title": "CollateralContainsNonADA has no test, and its reported value is chosen three ways",
+  "domain": "utxo",
+  "severity": "VALIDITY",
+  "kind": "predicate",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway", "dijkstra"],
+    "rule": "UTXO, inside validateCollateral — which only runs when the redeemer map is non-empty (UTX-18)",
+    "note": "Alonzo and Babbage+ have DIFFERENT predicates, not just different reported values. Alonzo requires the collateral UTxOs to be ada-only outright; Babbage lets the collateral return absorb the tokens."
+  },
+  "behaviour": {
+    "alonzoPredicate": "all collateral UTxOs are ada-only (Alonzo has no collateralReturn field at all)",
+    "babbagePredicate": "utxoCollateralAndReturnHaveOnlyAda || allNonAdaIsConsumedByReturn, where the first is `all collateral UTxOs ada-only AND collateralReturn ada-only` and the second is `isAdaOnly (Sum value(collateral) - value(collateralReturn))`",
+    "reportedValueThreeWays": [
+      "collateralReturn is SNothing -> report collateralBalance = sumAllValue(collateral UTxOs)",
+      "collateralReturn is SJust ret AND the collateral UTxOs are all ada-only -> report ret's own value",
+      "collateralReturn is SJust ret AND some collateral UTxO holds non-ada -> report collateralBalance"
+    ],
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:274-307; Alonzo's version at cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:329-337"
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:274-307 (the full `valueWithNonAda` case expression)",
+    "verifiedAt": "2026-09-03",
+    "note": "Re-confirmed for this vector: `rg -n 'CollateralContainsNonADA' eras libs -g '**/*.hs' -g '!**/src/**'` in cardano-ledger returns no match. The nearest test, eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxosSpec.hs:154-178, uses ada-only collateral and asserts IncorrectTotalCollateralField instead."
+  },
+  "cases": [
+    {
+      "name": "babbage-return-absorbs-all-tokens-so-the-check-passes",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (2000000 lovelace + {P.T: 7}))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrBob (5000000 lovelace + {P.T: 7})" },
+        "derived": {
+          "collateralBalance": "5000000 lovelace + {P.T: 7}",
+          "totalCollateralBalance": "3000000 lovelace + {P.T: 0} — ada-only"
+        }
+      },
+      "expect": {
+        "verdict": "accept for this predicate",
+        "collateralAdaBalance": "DeltaCoin 3000000"
+      },
+      "discriminates": "The whole point of the Babbage relaxation. An implementation that ports the Alonzo rule forward — 'collateral must be ada-only' — rejects a transaction whose token-bearing UTxO is a perfectly ordinary wallet output. Any wallet that keeps its ada in the same UTxOs as its native assets hits this."
+    },
+    {
+      "name": "babbage-return-absorbs-only-part-of-the-tokens",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (2000000 lovelace + {P.T: 6}))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrBob (5000000 lovelace + {P.T: 7})" },
+        "derived": { "totalCollateralBalance": "3000000 lovelace + {P.T: 1} — not ada-only" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "CollateralContainsNonADA",
+        "value": "CollateralContainsNonADA (5000000 lovelace + {P.T: 7})",
+        "reportedValueChosenBy": "collateralReturn is SJust but the collateral UTxOs are NOT ada-only, so valueWithNonAda = collateralBalance, the GROSS sum over the collateral UTxOs"
+      },
+      "discriminates": "One token short of the previous case, and the verdict flips. It also pins the first of the three reported values. The natural thing to report is the leftover — `{P.T: 1}` or the net balance — and that is the one value the Haskell never reports in this branch."
+    },
+    {
+      "name": "babbage-tokens-appear-only-in-the-return",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (2000000 lovelace + {P.T: 3}))",
+          "redeemers": "one"
+        },
+        "utxo": { "c0": "TxOut addrBob (5000000 lovelace) — ada only" },
+        "derived": {
+          "utxoCollateralHasOnlyAda": true,
+          "totalCollateralBalance": "3000000 lovelace + {P.T: -3} — not ada-only"
+        }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "CollateralContainsNonADA",
+        "value": "CollateralContainsNonADA (2000000 lovelace + {P.T: 3})",
+        "reportedValueChosenBy": "collateralReturn is SJust AND utxoCollateralHasOnlyAda, so valueWithNonAda = the RETURN OUTPUT's own value"
+      },
+      "discriminates": "The second reported value, and the case a reimplementation is least likely to think of: the transaction tries to MINT tokens out of the collateral return. The predicate catches it because the net balance has a negative token quantity, which is not ada-only. An implementation that computes `isAdaOnly` on absolute values, or that only inspects the collateral inputs, accepts it — and a transaction that creates native assets from nothing is accepted on the phase-2-invalid path."
+    },
+    {
+      "name": "babbage-no-return-reports-the-gross-collateral",
+      "given": {
+        "era": "babbage",
+        "tx": { "collateralInputs": ["c0"], "collateralReturn": "SNothing", "redeemers": "one" },
+        "utxo": { "c0": "TxOut addrBob (5000000 lovelace + {P.T: 7})" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "CollateralContainsNonADA",
+        "value": "CollateralContainsNonADA (5000000 lovelace + {P.T: 7})",
+        "reportedValueChosenBy": "collateralReturn is SNothing, so valueWithNonAda = collateralBalance"
+      },
+      "discriminates": "The third branch of the case expression. Without a return there is nowhere for the tokens to go, so the tokens really are burnt into the fee pot if this is accepted. An implementation that only enforces the rule when a collateral return is present lets that happen."
+    },
+    {
+      "name": "alonzo-has-no-escape-hatch",
+      "given": {
+        "era": "alonzo",
+        "tx": { "collateralInputs": ["c0"], "redeemers": "one" },
+        "utxo": { "c0": "TxOut addrBob (5000000 lovelace + {P.T: 7})" }
+      },
+      "expect": {
+        "verdict": "reject",
+        "error": "CollateralContainsNonADA",
+        "value": "CollateralContainsNonADA (5000000 lovelace + {P.T: 7})"
+      },
+      "discriminates": "Confirms the era split runs the other way too: the case-1 transaction (token-bearing collateral fully absorbed by a return) is accepted in Babbage and cannot even be expressed in Alonzo, where there is no collateralReturn field. An implementation that shares one collateral routine across the boundary gets one of the two eras wrong."
+    },
+    {
+      "name": "no-redeemers-skips-the-check-entirely",
+      "given": {
+        "era": "babbage",
+        "tx": {
+          "collateralInputs": ["c0"],
+          "collateralReturn": "SJust (TxOut addr (2000000 lovelace + {P.T: 6}))",
+          "redeemers": "none"
+        },
+        "utxo": { "c0": "TxOut addrBob (5000000 lovelace + {P.T: 7})" }
+      },
+      "expect": {
+        "verdict": "accept",
+        "reason": "the whole collateral block of feesOK is guarded on a non-empty redeemer map (UTX-18); the collateral inputs are simply ignored and not spent"
+      },
+      "discriminates": "Same transaction body as case 2, one witness-set field different, opposite verdict. An implementation that keys the collateral checks off 'the transaction has collateral inputs' rather than 'the redeemer map is non-empty' rejects it."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "No test asserts CollateralContainsNonADA in any era. Confirm by applying the Babbage UTXO rule to the four Babbage bodies above in GHCi and printing the reported value in each failing case; the three-way choice is a plain case expression at Babbage/Rules/Utxo.hs:293-299 and can be read off directly, but the accept/reject verdicts of cases 1 and 3 depend on Val.isAdaOnly over a Value with a negative quantity and should be run."
+}
