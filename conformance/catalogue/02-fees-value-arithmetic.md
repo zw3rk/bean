@@ -336,11 +336,12 @@ lookupDepositDState DState {dsAccounts} cred = do
 - **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:135-175` ("Deregistering returns the deposit") exists but is **non-discriminating** for this finding: it sets `keyDeposit = 2` once and never changes it between registration and deregistration, so stored-vs-current cannot be told apart. The vector above must be written as a new Imp scenario.
 
 ### FEE-15: Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by review 2026-09-03: the finding's own stated consequence is a wrong deposit total in `consumed == produced`, which is the same class of divergence as FEE-14; `Shelley/TxCert.hs:611-630`)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: All eras with `POOL`/`DELEG` rule (Shelley onward)
 - **Behaviour**: On `RegPool` for a pool already in `psStakePools`, the code takes the "re-register" branch, which only updates `psFutureStakePoolParamsL` and clears `psRetiringL` — the stored `spsDeposit` in `StakePoolState` is left untouched. `mkStakePoolState (pp ^. ppPoolDepositCompactL) ...` (storing the current deposit param) only happens on first registration (`Nothing` branch). Additionally, `shelleyTotalDepositsTxCerts` explicitly excludes pools that are `isRegPoolRegistered` from the deposit sum, so a re-registration certificate costs zero deposit even if `poolDeposit` param has since increased.
 - **Naive-implementation trap**: Charging a deposit on every `RegPool` cert regardless of prior registration status, or updating the stored deposit to the current param on re-registration.
-- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:262-303`
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:262-306`
 ```haskell
       case Map.lookup sppId psStakePools of
         Nothing -> do
@@ -352,17 +353,18 @@ lookupDepositDState DState {dsAccounts} cred = do
           pure $ ps & psFutureStakePoolParamsL %~ Map.insert sppId stakePoolParams
                      & psRetiringL %~ Map.delete sppId
 ```
-  and `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:610-627` (`shelleyTotalDepositsTxCerts`, `isRegPoolRegistered` filter).
+  and `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:611-630` (`shelleyTotalDepositsTxCerts`, `isRegPoolRegistered` filter).
 - **Consequence if wrong**: Wrong total-deposits computation -> wrong tx balance requirement -> tx wrongly accepted/rejected.
 - **Test vector**: Pool registered with `poolDeposit=500_000_000`. Param later updated to `poolDeposit=600_000_000`. Submit a `RegPool` cert re-registering the same `sppId` (e.g. updating pledge/cost) with zero extra deposit in the tx's balance. Correct: tx balances with zero additional deposit charged; stored deposit for eventual refund remains 500_000_000. A naive implementation charging 600_000_000 again would make a genuinely balanced real-chain tx look imbalanced, or vice versa.
 - **Existing golden data**: NONE found (no dedicated golden re-registration-deposit test located; property tests only, e.g. `cardano-ledger/libs/cardano-ledger-test/src/Test/Cardano/Ledger/Constrained/Conway/TxBodySpec.hs:92-100`)
 
 ### FEE-16: Pool deposit refund at retirement uses the stored per-pool deposit; if reward account is unregistered, refund goes to treasury instead of being lost
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: All eras with `POOLREAP` (Shelley onward)
 - **Behaviour**: At epoch boundary, for each pool retiring this epoch, `spsDeposit sps` (the value stored in `StakePoolState` at registration — see FEE-15) is looked up. Pools are split via `Map.partitionWithKey (\stakeCred _ -> isAccountRegistered stakeCred accounts)` into `refunds` (credited to the reward account balance) and `unclaimedDeposits`. The `unclaimed` sum is added to `casTreasury`, not returned to the pool operator by any other means and not burned.
 - **Naive-implementation trap**: Assuming pool deposit refund always succeeds (goes to the pool's reward account) — a pool operator can deregister their stake key before pool retirement completes, causing the deposit to permanently go to the treasury instead of their wallet.
-- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/PoolReap.hs:179-215`
+- **Evidence**: `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/PoolReap.hs:179-217`
 ```haskell
     accountRefunds =
       Map.fromListWith (<>)
@@ -379,10 +381,11 @@ lookupDepositDState DState {dsAccounts} cred = do
   Stored deposit source: `cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:209-210` (`spsDepositL`).
 - **Consequence if wrong**: Wrong treasury balance and wrong reward-account balance at epoch boundary -> chain divergence in `NewEpoch`/`POOLREAP`.
 - **Test vector**: Pool `p1` registered with deposit 500_000_000, reward account `c1`. Before `p1`'s retirement epoch, deregister `c1` (its own stake key). At `p1`'s retirement epoch: correct behaviour = `casTreasury += 500_000_000`, `c1`'s reward balance unaffected (it doesn't exist). Ground truth: run through `cardano-ledger-test`/`imp-spec` `POOLREAP` tests or reference `db-sync`.
-- **Existing golden data**: `cardano-ledger/eras/shelley/impl/test` POOLREAP spec files (not individually confirmed by line, search `rg -l "unclaimed" eras/shelley/impl/test`)
+- **Existing golden data**: `cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Examples/Combinators.hs:356-394` — `reapPool`, the executable model of this rule: `:381-394` sends the deposit to `casTreasury` when `lookupAccountState` finds no account and to the account balance otherwise. There are **no** hits for `unclaimed` under `eras/shelley/impl/test`; the earlier pointer was wrong. See also FEE-52 for two behaviours the model does not reproduce (per-account `Map.fromListWith (<>)` aggregation, and the deposit-pot reduction using *stored* deposits rather than the current parameter).
 
 ### FEE-17: Conway DRep deposit is validated with EXACT equality, not "at least"
-- **Severity**: VALIDITY
+- **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here: this is an accept/reject check of the same kind as FEE-23, which is graded CONSENSUS-CRITICAL. Grade preserved pending a catalogue-wide normalisation across 01-45; treat it as accept/reject-divergent.)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ConwayRegDRep` requires `deposit == ppDRepDeposit` (current param at time of registration) exactly — over- or under-paying both fail with `ConwayDRepIncorrectDeposit`. This differs from the general UTxO balance rule's usual "at least" semantics elsewhere in the ledger, and from the stake-key deposit which is optional to even specify in Conway (see FEE-20).
 - **Naive-implementation trap**: Treating DRep deposit like fee/collateral checks (`>=`) rather than strict equality; or treating it as optional like the stake key deposit field.
@@ -398,13 +401,14 @@ lookupDepositDState DState {dsAccounts} cred = do
 ```
 - **Consequence if wrong**: Tx wrongly accepted (if naive checks `>=`) or wrongly rejected (if naive uses old/rounded param). Also, `drepDeposit = ppDRepDepositCompact` (the *compact* current param) is what's stored — the refund reference value.
 - **Test vector**: `ppDRepDeposit = 500_000_000`. Submit `RegDRep` cert with `deposit = 500_000_001`. Correct: rejected with `ConwayDRepIncorrectDeposit`. Ground truth: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCert*.hs`.
-- **Existing golden data**: conway Imp GovCert test suite (file present, not line-verified)
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:80-96` — `it "invalid deposit provided with DRep registration cert"`, which submits `expectedDRepDeposit <+> Coin 10` and expects `ConwayDRepIncorrectDeposit (Mismatch supplied expected)`.
 
 ### FEE-18: DRep deposit is never auto-refunded on expiry/inactivity — requires an explicit `UnRegDRep` cert whose refund value must exactly match the stored deposit
 - **Severity**: VALIDITY
+- **Verified**: CORRECTED by review 2026-09-03 — "an explicit signed transaction from anyone" is wrong: UTXOW requires a witness for the DRep credential itself
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: DRep "expiry" (`drepExpiry`, tracked via `vsNumDormantEpochsL`/`computeDRepExpiryVersioned`) only affects whether the DRep is counted in ratification — an expired/inactive DRep's registration and deposit remain in `vsDReps` indefinitely. The deposit is returned only by submitting `ConwayUnRegDRep cred refund`, and `refund` is checked to equal exactly `drepState ^. drepDepositL` (the stored value), else `ConwayDRepIncorrectRefund`.
-- **Naive-implementation trap**: Modelling DRep expiry like a governance-action's automatic epoch-boundary "removed->refunded" lifecycle (FEE-19) — assuming an inactive DRep's deposit is swept back automatically. It is not; it requires an explicit signed transaction from anyone (nothing in this code checks *who* submits `UnRegDRep`, only that the refund amount matches).
+- **Naive-implementation trap**: Modelling DRep expiry like a governance-action's automatic epoch-boundary "removed->refunded" lifecycle (FEE-19) — assuming an inactive DRep's deposit is swept back automatically. It is not; it requires an explicit `UnRegDRep` certificate in a transaction. **The GOVCERT rule alone checks only the refund amount, but the DRep credential must still witness the transaction**, enforced one rule up in UTXOW: `getScriptWitnessConwayTxCert` requires the script hash of `ConwayUnRegDRep`'s credential (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:828`) and `getVKeyWitnessConwayTxCert` requires its key hash (`:848`). "Anyone" cannot deregister a DRep; a port that reads GOVCERT in isolation and concludes otherwise would accept a deposit theft.
 - **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:234-243`
 ```haskell
     ConwayUnRegDRep cred refund -> do
@@ -419,14 +423,15 @@ lookupDepositDState DState {dsAccounts} cred = do
 ```
 - **Consequence if wrong**: A reimplementation that "cleans up" expired DReps and refunds them automatically will diverge on VState contents and on treasury/account balances the moment any DRep goes inactive.
 - **Test vector**: Register DRep with 500_000_000 deposit; let `drepActivity` epochs pass with no votes so it expires. Correct: `vsDReps` entry and its stored deposit remain until an explicit `UnRegDRep` with `refund = 500_000_000`. Ground truth: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCert*.hs` / `RatifySpec.hs` DRep-expiry tests.
-- **Existing golden data**: NONE located precisely; conway Imp Gov specs likely cover expiry separately from deposit refund.
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:97-119` — `it "invalid refund provided with DRep deregistration cert"`, the refund-mismatch case. The expiry half (deposit survives inactivity) is still uncovered by an exact golden.
 
 ### FEE-19: Governance-action deposit refund at epoch boundary is conditional on the return account still being registered; unclaimed amounts go to treasury
 - **Severity**: CONSENSUS-CRITICAL
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `returnProposalDeposits`, run in the `EPOCH` rule over `removedProposals` (enacted or expired governance actions), refunds `gasDeposit gas` to the account keyed by `gasReturnAddr gas`'s credential only if `updateLookupAccountState` finds that credential currently registered in `Accounts`; otherwise the `GovActionId -> Coin` pair is collected into an `unclaimed` map that later flows into the treasury.
 - **Naive-implementation trap**: Assuming the deposit-return address in a `ProposalProcedure` is always paid — a proposer can deregister their stake credential between proposing and the action's enactment/expiry, causing the deposit to be silently redirected to the treasury rather than failing or reverting.
-- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:182-196`
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:183-197`
 ```haskell
 returnProposalDeposits removedProposals oldAccounts =
   foldr' processProposal (oldAccounts, mempty) removedProposals
@@ -442,14 +447,15 @@ returnProposalDeposits removedProposals oldAccounts =
   Deposit/return-address storage: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:259-269` (`gasDepositL`, `gasReturnAddrL`, both read off the original `ProposalProcedure`, i.e. fixed at proposal-submission time — same "stored, not current-param" pattern as FEE-14).
 - **Consequence if wrong**: Wrong account balances and wrong treasury value at every epoch boundary that enacts or expires a governance action whose proposer deregistered — chain divergence.
 - **Test vector**: Submit a `TreasuryWithdrawals` action with `govActionDeposit = 100_000_000_000` and return address credential `c1`. Deregister `c1`'s stake key before the action expires (do not re-register). At expiry epoch: correct = treasury increases by 100_000_000_000 (on top of whatever else moves to treasury that epoch), `c1` balance unaffected. Ground truth: conway `EpochSpec`/`Imp` tests around proposal expiry.
-- **Existing golden data**: NONE located by exact line; likely covered by `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/*` Gov/Epoch specs.
+- **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:416-418` — `it "deposit is moved to treasury when the reward address is not registered"`, whose body is `depositMovesToTreasuryWhenStakingAddressUnregisters` (`:452-`). This is exactly the scenario in the test vector below.
 
 ### FEE-20: Conway stake-key registration/deregistration deposit fields are OPTIONAL (`StrictMaybe Coin`) for Shelley-cert backward compatibility — only checked when present
-- **Severity**: VALIDITY
+- **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here, alongside FEE-17/22/24; grade preserved pending a catalogue-wide normalisation across 01-45)
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ConwayRegCert :: Credential Staking -> StrictMaybe Coin -> ConwayDelegCert` and `ConwayUnRegCert` similarly. If `SNothing`, no deposit/refund check runs at all — `forM_ sMayDeposit checkDepositAgainstPParams` simply does nothing on `SNothing`; the account is still registered with deposit = current `ppKeyDepositCompact` regardless (`registerConwayAccount stakeCred ppKeyDepositCompact Nothing`). Only `ConwayRegDelegCert` (register+delegate in one cert) makes the deposit mandatory (a plain `Coin`, not `StrictMaybe`).
 - **Naive-implementation trap**: Assuming every Conway registration certificate carries an explicit, always-checked deposit value equal to what's charged. In fact the CBOR-encoded amount is optional (old-style Shelley cert encoding is preserved via `SNothing`), and when omitted the ledger silently uses the current param with no on-cert value to cross-check.
-- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:477-491`
+- **Evidence**: `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:475-488`
 ```haskell
 data ConwayDelegCert
   = ConwayRegCert !(Credential Staking) !(StrictMaybe Coin)
@@ -471,6 +477,7 @@ data ConwayDelegCert
 
 ### FEE-21: Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type)
 - **Severity**: INTEROP
+- **Verified**: CONFIRMED by review 2026-09-03
 - **Applies to**: Conway, protocol version boundary at major version 11 (`pvMajor pv > natVersion @10`)
 - **Behaviour**: The underlying check (`deposit == ppKeyDeposit`, `refund == expectedRefund`) is unchanged across the boundary, but the predicate failure reported differs: PV <= 10 emits `IncorrectDepositDELEG deposit` (just the bad value, no mismatch structure); PV >= 11 emits `DepositIncorrectDELEG (Mismatch {mismatchSupplied, mismatchExpected})` / `RefundIncorrectDELEG (Mismatch ...)` with richer info. Gated by `hardforkConwayDELEGIncorrectDepositsAndRefunds`.
 - **Naive-implementation trap**: A reimplementer building only one error-reporting path (e.g. always the richer `Mismatch` form) will emit CBOR-serialised rejection reasons (in local mempool diagnostics / `ApplyTxError`) that don't match cardano-node's for a still-supported protocol version — mostly a client-tooling/diagnostics mismatch, not a chain-validity mismatch, since both forms reject the tx (this is why severity is INTEROP not CONSENSUS-CRITICAL — accept/reject outcome is identical, only the failure's shape differs).
@@ -486,7 +493,8 @@ hardforkConwayDELEGIncorrectDepositsAndRefunds pv = pvMajor pv > natVersion @10
 - **Existing golden data**: `cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:89-131` (exact PV-conditional expected-failure tests)
 
 ### FEE-22: Alonzo collateral sufficiency check is done by cross-multiplication (no division); the reported required-collateral figure uses ceiling division
-- **Severity**: VALIDITY
+- **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here — the now-folded FEE-33 stated the same predicate at CONSENSUS-CRITICAL; grade preserved pending a catalogue-wide normalisation across 01-45)
+- **Verified**: CONFIRMED by review 2026-09-03; FEE-33 folded in here as a duplicate
 - **Applies to**: Alonzo onward (collateral-percentage check)
 - **Behaviour**: The actual pass/fail test is `Val.scale 100 bal >= Val.scale collPerc txfee` — i.e. `bal*100 >= fee*collateralPercentage`, done in Integer, no division at all. Only the informational value embedded in the `InsufficientCollateral` failure computes `rationalToCoinViaCeiling ((collPerc * fee) % 100)` — i.e. `ceiling(fee*collateralPercentage / 100)` — as "the minimum you needed." These two are mathematically equivalent (`bal >= ceil(a/b) <=> bal*b >= a` for integer `b>0`), so the accept/reject boundary itself is correct either way if a reimplementer uses ceiling division consistently — but floor division or a Double-based computation of the reported minimum will produce the wrong number in the rejection message and, if that miscomputed value is then used as the actual comparison target (a natural refactor: "compute required, then compare"), can flip the accept/reject boundary at the exact tie value.
 - **Naive-implementation trap**: Implementing "required collateral" via `floor` or `Double` division, and/or performing the boolean check as `bal >= requiredCollateral` computed with floor rounding instead of the ledger's exact cross-multiplication or ceiling — off-by-one at exact tie fractions.

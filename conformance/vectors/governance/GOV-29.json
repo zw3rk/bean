@@ -1,0 +1,107 @@
+{
+  "id": "GOV-29",
+  "title": "Refund destination is the proposal's return-account **credential**; if the account is gone the deposit goes to the treasury",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "definition": "returnProposalDeposits removedProposals oldAccounts = foldr' processProposal (oldAccounts, mempty) removedProposals, where processProposal adds `gasDeposit` to the BALANCE of the account found by `updateLookupAccountState addRefund cred accounts` with `cred = gasReturnAddr gas ^. accountAddressCredentialL`; if no such account exists the pair `(gasId, gasDeposit)` is recorded as UNCLAIMED",
+    "unclaimed": "moved into the treasury together with the era's donations: `casTreasuryL <>~ (utxoState0 ^. utxosDonationL <> fold unclaimed)` (Rules/Epoch.hs:351-354)",
+    "networkId": "DROPPED for the lookup — the account is found by credential alone, even though the return address carried a network id that GOV validated at proposal time (GOV-64)",
+    "amount": "the STORED `gasDeposit`, not the current `govActionDeposit` parameter (GOV-20)",
+    "appliesTo": "all three removal categories alike — enacted, removed-because-a-sibling-enacted, and expired (GOV-28)",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:188-197 and :351-354"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:498-... (\"emits event GovInfoEvent\") for the event's four components, and :85-107 (\"Expired proposal deposit refunded\", `govActionDeposit = Coin 999`) for the ordinary refund path.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"GovInfoEvent\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The ordinary-refund and unclaimed-to-treasury paths are both read off Epoch.hs:188-197 and :351-354. The `GovInfoEvent` fourth component is the unclaimed map, which the cited event test observes."
+  },
+  "cases": [
+    {
+      "name": "ordinary-refund-to-the-return-account",
+      "given": {
+        "protocolVersion": 10,
+        "govActionDeposit": 999,
+        "govActionLifetime": 1,
+        "sequence": ["epoch p: register account R; propose with return address R and deposit 999; cast no votes"]
+      },
+      "expect": {
+        "atBoundaryEnteringPPlus3": {
+          "balanceOfR": "+999",
+          "treasury": "unchanged",
+          "utxosDeposited": "reduced by 999",
+          "unclaimed": "empty"
+        }
+      },
+      "discriminates": "Baseline. `utxosDeposited` is recomputed from `totalObligation`, so an implementation that credits R but forgets to drop the obligation — or vice versa — breaks the ledger-value invariant even though the account balance looks right."
+    },
+    {
+      "name": "return-account-deregistered-before-the-refund-goes-to-the-treasury",
+      "given": {
+        "protocolVersion": 10,
+        "govActionDeposit": 1000,
+        "sequence": [
+          "epoch p: register account R; propose with return address R and deposit 1000",
+          "epoch p+1: deregister R",
+          "the proposal expires and is removed at a later boundary"
+        ]
+      },
+      "expect": {
+        "treasury": "+1000",
+        "accountR": "absent — no account is created",
+        "anyOtherAccountCredited": false,
+        "govInfoEventFourthComponent": "{gaid -> Coin 1000}",
+        "utxosDeposited": "reduced by 1000"
+      },
+      "discriminates": "Three wrong answers, all of which break preservation of value in different directions. (a) BURNING the deposit loses 1000 from the ledger total. (b) Leaving it in the deposits pot leaves `utxosDeposited` above `totalObligation`, which the ledger recomputes and will disagree about. (c) CREATING a fresh account for R re-registers a credential the user deliberately closed, and gives it a balance with no deposit recorded. Only 'move it to the treasury' matches — and the unclaimed map is folded in together with `utxosDonation`, so a single treasury delta covers both."
+    },
+    {
+      "name": "the-network-id-is-dropped-for-the-lookup",
+      "given": {
+        "protocolVersion": 10,
+        "note": "The return address was validated against the ledger network at proposal time (GOV-64), but the refund looks the account up by `gasReturnAddr ^. accountAddressCredentialL` — the bare credential.",
+        "state": "account R registered with credential c; the proposal's return address is (network=Testnet, credential=c)"
+      },
+      "expect": {
+        "lookupKey": "c",
+        "refundDelivered": true
+      },
+      "discriminates": "The exact mirror of GOV-64. An implementation that keys accounts by the full address rather than the credential fails the lookup, records every refund as unclaimed and sends every proposal deposit to the treasury — a silent, systematic transfer that only shows up as a growing treasury and shrinking user balances."
+    },
+    {
+      "name": "the-refunded-amount-is-the-stored-deposit-not-the-current-parameter",
+      "given": {
+        "protocolVersion": 10,
+        "sequence": [
+          "epoch p: govActionDeposit = 1000; submit proposal P paying 1000",
+          "later: a ParameterChange raising govActionDeposit to 2000 is enacted",
+          "later still: P expires"
+        ]
+      },
+      "expect": { "refund": 1000 },
+      "discriminates": "`gasDeposit` is stored on the GovActionState. An implementation refunding `pp ^. ppGovActionDepositL` pays 2000 for a 1000 deposit, creating 1000 lovelace out of nothing. The reverse case — the parameter LOWERED — destroys value instead. Paired with GOV-20's proposal-time equality check, this pins both ends of the deposit's life."
+    },
+    {
+      "name": "enacted-and-sibling-pruned-proposals-are-refunded-too",
+      "given": {
+        "protocolVersion": 10,
+        "state": "forest with root children A and B, B having child B1; A is enacted",
+        "deposits": { "A": 1000, "B": 1000, "B1": 1000 }
+      },
+      "expect": {
+        "refunded": { "A": 1000, "B": 1000, "B1": 1000 },
+        "totalMoved": 3000,
+        "note": "all three go to their own recorded return addresses, and each falls back to the treasury independently if its account is gone"
+      },
+      "discriminates": "An implementation that refunds only expired proposals — reading 'deposit refund' as 'you get it back if it fails' — keeps 3000 lovelace permanently in the deposits pot, and the successful proposer never gets their deposit back. All three removal categories are handled by the same fold over `removedProposals`."
+    }
+  ],
+  "status": "VERIFIED"
+}

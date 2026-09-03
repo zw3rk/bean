@@ -12,8 +12,8 @@ This file is generated. Edit the catalogue under `catalogue/`, then run
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 405 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 200 | A transaction or block is wrongly accepted or rejected. |
+| CONSENSUS-CRITICAL | 406 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 199 | A transaction or block is wrongly accepted or rejected. |
 | INTEROP | 135 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 30 | Observable but harmless divergence. |
 | REFUTED | 4 | Claim disproved by review. Kept so it is not rediscovered as new. |
@@ -26,10 +26,10 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Verdict | Count |
 |---|---:|
-| CONFIRMED | 353 |
-| CORRECTED | 95 |
+| CONFIRMED | 360 |
+| CORRECTED | 96 |
 | NEW | 63 |
-| NOT REVIEWED | 258 |
+| NOT REVIEWED | 250 |
 | REFUTED | 12 |
 | UNVERIFIABLE | 1 |
 
@@ -37,9 +37,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Status | Count |
 |---|---:|
-| GROUND_TRUTH_PENDING | 14 |
-| SPEC_ONLY | 714 |
-| VERIFIED | 54 |
+| GROUND_TRUTH_PENDING | 15 |
+| SPEC_ONLY | 711 |
+| VERIFIED | 56 |
 
 See `VECTORS.md` for what each status means.
 
@@ -51,11 +51,11 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | Domain | Catalogue | Findings | Consensus-critical | Reviewed | Vectors |
 |---|---|---:|---:|---:|---:|
 | `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 47 | 33 | 100% | 0 |
-| `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 23 |
+| `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 24 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 57 | 28 | 0% | 1 |
 | `config` | [Node config, genesis, topology](catalogue/14-node-config-genesis.md) | 50 | 12 | 0% | 0 |
-| `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 45 | 28 | 31% | 3 |
-| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 36 |
+| `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 45 | 29 | 48% | 3 |
+| `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 38 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 46 | 25 | 0% | 1 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 34 | 15 | 0% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 48 | 8 | 100% | 1 |
@@ -121,7 +121,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `CBOR-14` | Block body hash (Alonzo/Babbage/Conway) — 4 segments; the empty isValid segment is ALWAYS hashed | Alonzo, Babbage, Conway (PV 5..11) | [VERIFIED](vectors/cbor/CBOR-14.json) |
 | `CBOR-16` | The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold | Shelley..Conway | [VERIFIED](vectors/cbor/CBOR-16.json) |
 | `CBOR-17` | Aux-data segment index range check, and duplicate index keys only rejected from PV 9 | Shelley..Conway | SPEC_ONLY |
-| `CBOR-18` | invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results | Alonzo, Babbage, Conway (PV 5..11) | SPEC_ONLY |
+| `CBOR-18` | invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results | Alonzo, Babbage, Conway (PV 5..11) | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-18.json) |
 | `CBOR-19` | The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era | all eras | [VERIFIED](vectors/cbor/CBOR-19.json) |
 | `CBOR-20` | Dijkstra abandons segwit entirely — flat hash, is_valid moved into each transaction | Dijkstra (PV 12) | SPEC_ONLY |
 | `CBOR-21` | Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path | all eras | [VERIFIED](vectors/cbor/CBOR-21.json) |
@@ -218,6 +218,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `FEE-12` | A negative asset quantity CANNOT be decoded into a TxOut's Value at all — the decoder itself is unsigned (Word64-based); only the Mint field's decoder is signed (Int64-bounded) | All eras from Mary onward | SPEC_ONLY |
 | `FEE-13` | canonicalMapUnion (MultiAsset's <>) self-prunes results that sum to exactly zero | All eras — governs every Value/MultiAsset addition (<+>/<... | SPEC_ONLY |
 | `FEE-14` | Deposit refunds always use the amount stored at registration time, never the current PParam — true since Shelley, not a Conway novelty | All eras Shelley through Dijkstra (stake key deposits) | SPEC_ONLY |
+| `FEE-15` | Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration | All eras with POOL/DELEG rule (Shelley onward) | SPEC_ONLY |
 | `FEE-16` | Pool deposit refund at retirement uses the stored per-pool deposit; if reward account is unregistered, refund goes to treasury instead of being lost | All eras with POOLREAP (Shelley onward) | SPEC_ONLY |
 | `FEE-19` | Governance-action deposit refund at epoch boundary is conditional on the return account still being registered; unclaimed amounts go to treasury | Conway, Dijkstra | SPEC_ONLY |
 | `FEE-23` | Babbage+ collateral sufficiency/equality checks use NET collateral (inputs minus collateral-return output), not gross collateral input sum | Babbage, Conway, Dijkstra | SPEC_ONLY |
@@ -260,8 +261,8 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `GOV-24` | STALE COMMENT — a delayed proposal does *not* get its expiry extended | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-24.json) |
 | `GOV-25` | competing proposals are considered in a global priority order, then submission order, in one sequential fold | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-25.json) |
 | `GOV-26` | prevActionAsExpected — only *parented* actions are chained; TreasuryWithdrawals and InfoAction are always "as expected" | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-28` | enactment prunes siblings + their descendants; expiry prunes descendants | Conway, Dijkstra | SPEC_ONLY |
-| `GOV-29` | refund destination is the proposal's return-account credential; if the account is gone the deposit goes to the treasury | Conway, Dijkstra | SPEC_ONLY |
+| `GOV-28` | enactment prunes siblings + their descendants; expiry prunes descendants | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-28.json) |
+| `GOV-29` | refund destination is the proposal's return-account credential; if the account is gone the deposit goes to the treasury | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-29.json) |
 | `GOV-31` | treasury-withdrawal sum check is cumulative within a RATIFY pass, against a snapshot treasury | Conway, Dijkstra | [VERIFIED](vectors/governance/GOV-31.json) |
 | `GOV-32` | at the boundary, withdrawals to accounts that vanished are silently dropped and the funds stay in the treasury | Conway, Dijkstra | [GROUND_TRUTH_PENDING](vectors/governance/GOV-32.json) |
 | `GOV-34` | UpdateCommittee semantics — remove first, then union with additions, threshold always replaced | Conway, Dijkstra | SPEC_ONLY |
@@ -612,7 +613,7 @@ is rediscovered as new.
 | `CBOR-14` | CONSENSUS-CRITICAL | Block body hash (Alonzo/Babbage/Conway) — 4 segments; the empty isValid segment is ALWAYS hashed | [VERIFIED](vectors/cbor/CBOR-14.json) |
 | `CBOR-16` | CONSENSUS-CRITICAL | The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold | [VERIFIED](vectors/cbor/CBOR-16.json) |
 | `CBOR-17` | CONSENSUS-CRITICAL | Aux-data segment index range check, and duplicate index keys only rejected from PV 9 | SPEC_ONLY |
-| `CBOR-18` | CONSENSUS-CRITICAL | invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results | SPEC_ONLY |
+| `CBOR-18` | CONSENSUS-CRITICAL | invalid_transactions list is NOT checked for sortedness or duplicates — alignedValidFlags produces surprising results | [GROUND_TRUTH_PENDING](vectors/cbor/CBOR-18.json) |
 | `CBOR-19` | CONSENSUS-CRITICAL | The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era | [VERIFIED](vectors/cbor/CBOR-19.json) |
 | `CBOR-20` | CONSENSUS-CRITICAL | Dijkstra abandons segwit entirely — flat hash, is_valid moved into each transaction | SPEC_ONLY |
 | `CBOR-21` | CONSENSUS-CRITICAL | Segment/MemoBytes hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path | [VERIFIED](vectors/cbor/CBOR-21.json) |
@@ -666,6 +667,7 @@ is rediscovered as new.
 | `FEE-12` | CONSENSUS-CRITICAL | A negative asset quantity CANNOT be decoded into a TxOut's Value at all — the decoder itself is unsigned (Word64-based); only the Mint field's decoder is signed (Int64-bounded) | SPEC_ONLY |
 | `FEE-13` | CONSENSUS-CRITICAL | canonicalMapUnion (MultiAsset's <>) self-prunes results that sum to exactly zero | SPEC_ONLY |
 | `FEE-14` | CONSENSUS-CRITICAL | Deposit refunds always use the amount stored at registration time, never the current PParam — true since Shelley, not a Conway novelty | SPEC_ONLY |
+| `FEE-15` | CONSENSUS-CRITICAL | Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration | SPEC_ONLY |
 | `FEE-16` | CONSENSUS-CRITICAL | Pool deposit refund at retirement uses the stored per-pool deposit; if reward account is unregistered, refund goes to treasury instead of being lost | SPEC_ONLY |
 | `FEE-19` | CONSENSUS-CRITICAL | Governance-action deposit refund at epoch boundary is conditional on the return account still being registered; unclaimed amounts go to treasury | SPEC_ONLY |
 | `FEE-23` | CONSENSUS-CRITICAL | Babbage+ collateral sufficiency/equality checks use NET collateral (inputs minus collateral-return output), not gross collateral input sum | SPEC_ONLY |
@@ -703,8 +705,8 @@ is rediscovered as new.
 | `GOV-24` | CONSENSUS-CRITICAL | STALE COMMENT — a delayed proposal does *not* get its expiry extended | [VERIFIED](vectors/governance/GOV-24.json) |
 | `GOV-25` | CONSENSUS-CRITICAL | competing proposals are considered in a global priority order, then submission order, in one sequential fold | [VERIFIED](vectors/governance/GOV-25.json) |
 | `GOV-26` | CONSENSUS-CRITICAL | prevActionAsExpected — only *parented* actions are chained; TreasuryWithdrawals and InfoAction are always "as expected" | SPEC_ONLY |
-| `GOV-28` | CONSENSUS-CRITICAL | enactment prunes siblings + their descendants; expiry prunes descendants | SPEC_ONLY |
-| `GOV-29` | CONSENSUS-CRITICAL | refund destination is the proposal's return-account credential; if the account is gone the deposit goes to the treasury | SPEC_ONLY |
+| `GOV-28` | CONSENSUS-CRITICAL | enactment prunes siblings + their descendants; expiry prunes descendants | [VERIFIED](vectors/governance/GOV-28.json) |
+| `GOV-29` | CONSENSUS-CRITICAL | refund destination is the proposal's return-account credential; if the account is gone the deposit goes to the treasury | [VERIFIED](vectors/governance/GOV-29.json) |
 | `GOV-31` | CONSENSUS-CRITICAL | treasury-withdrawal sum check is cumulative within a RATIFY pass, against a snapshot treasury | [VERIFIED](vectors/governance/GOV-31.json) |
 | `GOV-32` | CONSENSUS-CRITICAL | at the boundary, withdrawals to accounts that vanished are silently dropped and the funds stay in the treasury | [GROUND_TRUTH_PENDING](vectors/governance/GOV-32.json) |
 | `GOV-34` | CONSENSUS-CRITICAL | UpdateCommittee semantics — remove first, then union with additions, threshold always replaced | SPEC_ONLY |
@@ -1028,7 +1030,6 @@ is rediscovered as new.
 | `CFG-43` | VALIDITY | The opcert.counter file's human-readable description text is *not* authoritative — the real counter value lives only in the CBOR payload | SPEC_ONLY |
 | `CFG-44` | VALIDITY | VRF private-key file permission check — "other" permissions are a hard startup error, "group" permissions are only a warning | SPEC_ONLY |
 | `CFG-47` | VALIDITY | KES signing key supplied via --shelley-kes-key must hash-match the hot key hash embedded in the operational certificate — checked by cardano-node itself, before consensus ever sees it | SPEC_ONLY |
-| `FEE-15` | VALIDITY | Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration | SPEC_ONLY |
 | `FEE-17` | VALIDITY | Conway DRep deposit is validated with EXACT equality, not "at least" | SPEC_ONLY |
 | `FEE-18` | VALIDITY | DRep deposit is never auto-refunded on expiry/inactivity — requires an explicit UnRegDRep cert whose refund value must exactly match the stored deposit | SPEC_ONLY |
 | `FEE-20` | VALIDITY | Conway stake-key registration/deregistration deposit fields are OPTIONAL (StrictMaybe Coin) for Shelley-cert backward compatibility — only checked when present | SPEC_ONLY |

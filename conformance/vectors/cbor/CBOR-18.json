@@ -1,0 +1,84 @@
+{
+  "id": "CBOR-18",
+  "title": "invalid_transactions is NOT checked for sortedness or duplicates, and alignedValidFlags is not a set membership test",
+  "domain": "cbor",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "decode",
+  "appliesTo": {
+    "eras": ["alonzo", "babbage", "conway"],
+    "protocolVersions": [5, 6, 7, 8, 9, 10, 11],
+    "note": "The fourth block body segment. Dijkstra removed it (CBOR-20)."
+  },
+  "groundTruth": {
+    "method": "derived-from-source",
+    "source": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244 (the range check, which is the ONLY check) and :299-307 (alignedValidFlags), with the truncation at :247-250 (Seq.zipWith4)",
+    "verifiedAt": "2026-09-03",
+    "note": "Transcription of alignedValidFlags into Python:\n  def aligned(n, xs, prev=-1):\n      if not xs: return ['V']*n\n      x = xs[0]\n      return ['V']*(x-prev-1) + ['I'] + aligned(n-(x-prev), xs[1:], x)\nThe well-formed cases below are that function evaluated exactly, then truncated to bodiesLength by Seq.zipWith4. They involve no negative replicate count and are therefore unambiguous. The malformed cases are NOT settled — see statusNote."
+  },
+  "cases": [
+    {
+      "name": "the-only-validation-is-a-range-check",
+      "given": {
+        "bodiesLength": 3,
+        "segment": "83 00 01 02",
+        "outOfRange": "81 03"
+      },
+      "expect": {
+        "sortednessChecked": false,
+        "duplicatesChecked": false,
+        "rangeChecked": true,
+        "outOfRangeError": "Some IsValid index is not in the range: 0 .. 2",
+        "alsoChecked": "bodiesLength == witsLength, with the error `different number of transaction bodies (N) and witness sets (M)`"
+      },
+      "discriminates": "Everything a reasonable implementation would validate here — ascending order, no duplicates — is NOT validated. An implementation that rejects `82 01 00` as unsorted rejects a block the Haskell node accepts, which is a chain fork. Only the index range and the body/witness count are checked."
+    },
+    {
+      "name": "well-formed-ascending-indices-mark-exactly-those-transactions",
+      "given": {
+        "cases": [
+          { "bodiesLength": 3, "segmentCbor": "820002", "indices": [0, 2] },
+          { "bodiesLength": 5, "segmentCbor": "820103", "indices": [1, 3] },
+          { "bodiesLength": 2, "segmentCbor": "80", "indices": [] },
+          { "bodiesLength": 1, "segmentCbor": "8100", "indices": [0] },
+          { "bodiesLength": 4, "segmentCbor": "8400010203", "indices": [0, 1, 2, 3] }
+        ]
+      },
+      "expect": {
+        "flags": {
+          "3_[0,2]": ["Phase2Invalid", "Phase2Valid", "Phase2Invalid"],
+          "5_[1,3]": ["Phase2Valid", "Phase2Invalid", "Phase2Valid", "Phase2Invalid", "Phase2Valid"],
+          "2_[]": ["Phase2Valid", "Phase2Valid"],
+          "1_[0]": ["Phase2Invalid"],
+          "4_[0,1,2,3]": ["Phase2Invalid", "Phase2Invalid", "Phase2Invalid", "Phase2Invalid"]
+        },
+        "lengthAlwaysEquals": "bodiesLength"
+      },
+      "discriminates": "The baseline every implementation must get right, including the empty-segment case (`80`, all valid) which is the shape of essentially every block on chain. Also pins that the flag sequence is positional and dense, not a sparse lookup: the decoder builds a full-length sequence and zips it with the bodies."
+    },
+    {
+      "name": "duplicate-and-unsorted-indices-are-the-divergence-surface",
+      "given": {
+        "cases": [
+          { "bodiesLength": 2, "segmentCbor": "820000", "indices": [0, 0] },
+          { "bodiesLength": 2, "segmentCbor": "820100", "indices": [1, 0] },
+          { "bodiesLength": 3, "segmentCbor": "820101", "indices": [1, 1] },
+          { "bodiesLength": 3, "segmentCbor": "820200", "indices": [2, 0] }
+        ],
+        "note": "All four pass the range check, so the decoder reaches alignedValidFlags with them."
+      },
+      "expect": {
+        "setBasedImplementationWouldGive": {
+          "2_[0,0]": ["Phase2Invalid", "Phase2Valid"],
+          "2_[1,0]": ["Phase2Valid", "Phase2Invalid"],
+          "3_[1,1]": ["Phase2Valid", "Phase2Invalid", "Phase2Valid"],
+          "3_[2,0]": ["Phase2Invalid", "Phase2Valid", "Phase2Invalid"]
+        },
+        "haskellGives": "UNRESOLVED — every one of these four evaluates Seq.replicate with a NEGATIVE count (-1, -2, -1 and -3 respectively). Data.Sequence.replicate is documented to `error` on a negative argument, in which case the decoder throws rather than producing flags; the catalogue instead records these as producing a longer-than-bodiesLength sequence that Seq.zipWith4 truncates, e.g. [Invalid, Invalid, Valid] -> [Invalid, Invalid] for bodiesLength 2 and indices [0,0]. The two readings differ observably: a crash versus an accepted block with different phase-2 outcomes."
+      },
+      "discriminates": "Whichever reading is right, a HashSet-of-invalid-indices implementation is wrong: it produces the flags in setBasedImplementationWouldGive, which is a normal, accepted block with a different UTxO outcome. That is silent chain divergence — collateral consumed for a transaction the other implementation settles normally. This case exists to force the question to be answered before an implementation ships, not to be passed as written.",
+      "groundTruthStatus": "OPEN — the negative-replicate semantics must be settled first."
+    }
+  ],
+  "status": "GROUND_TRUTH_PENDING",
+  "statusNote": "The range-check case and the well-formed-indices case are exact evaluations of the transcribed alignedValidFlags and involve no negative replicate count; they are safe to implement against. The malformed-index case is genuinely OPEN: the catalogue states a negative Seq.replicate count yields an empty sequence, but containers defines `replicate n x | n >= 0 = ... | otherwise = error \"replicate takes a nonnegative integer argument\"`. Settle it with: cd ../cardano-ledger && nix develop -c cabal repl cardano-ledger-alonzo, then evaluate `alignedValidFlags 2 [0,0]` and `alignedValidFlags 2 [1,0]` and record whether they return a sequence or throw. Do not promote this vector until that is answered."
+}

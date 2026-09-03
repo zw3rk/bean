@@ -3,12 +3,12 @@
   "summary": {
     "findings": 782,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 405,
+      "CONSENSUS-CRITICAL": 406,
       "COSMETIC": 30,
       "FOLDED": 8,
       "INTEROP": 135,
       "REFUTED": 4,
-      "VALIDITY": 200
+      "VALIDITY": 199
     },
     "byDomain": {
       "address": 47,
@@ -27,15 +27,15 @@
       "utxo": 85
     },
     "byStatus": {
-      "GROUND_TRUTH_PENDING": 14,
-      "SPEC_ONLY": 714,
-      "VERIFIED": 54
+      "GROUND_TRUTH_PENDING": 15,
+      "SPEC_ONLY": 711,
+      "VERIFIED": 56
     },
     "byReview": {
-      "CONFIRMED": 353,
-      "CORRECTED": 95,
+      "CONFIRMED": 360,
+      "CORRECTED": 96,
       "NEW": 63,
-      "NOT REVIEWED": 258,
+      "NOT REVIEWED": 250,
       "REFUTED": 12,
       "UNVERIFIABLE": 1
     }
@@ -552,7 +552,8 @@
       "consequence": "chain divergence (different UTxO after the block).",
       "testVector": "2-tx Alonzo block with isValid segment 82 00 00 ([0,0]). Expected per-tx flags: [Phase2Invalid, Phase2Invalid]. Ground truth in GHCi: alignedValidFlags 2 [0,0] → fromList [Phase2Invalid,Phase2Invalid,Phase2Valid], then Seq.zipWith4 truncates. Also try [1,0] on 2 bodies → [Phase2Valid, Phase2Invalid].",
       "goldenData": "NONE. This is the single best candidate for a new differential test. ---",
-      "status": "SPEC_ONLY"
+      "status": "GROUND_TRUTH_PENDING",
+      "vector": "vectors/cbor/CBOR-18.json"
     },
     {
       "id": "CBOR-19",
@@ -3015,7 +3016,8 @@
       "title": "Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration",
       "unverified": false,
       "catalogue": "catalogue/02-fees-value-arithmetic.md#L338",
-      "severity": "VALIDITY",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "All eras with POOL/DELEG rule (Shelley onward)",
       "behaviour": "On RegPool for a pool already in psStakePools, the code takes the \"re-register\" branch, which only updates psFutureStakePoolParamsL and clears psRetiringL — the stored spsDeposit in StakePoolState is left untouched. mkStakePoolState (pp ^. ppPoolDepositCompactL) ... (storing the current deposit param) only happens on first registration (Nothing branch). Additionally, shelleyTotalDepositsTxCerts explicitly excludes pools that are isRegPoolRegistered from the deposit sum, so a re-registration certificate costs zero deposit even if poolDeposit param has since increased.",
       "naiveTrap": "Charging a deposit on every RegPool cert regardless of prior registration status, or updating the stored deposit to the current param on re-registration.",
@@ -3023,17 +3025,18 @@
         {
           "file": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs",
           "line": 262,
-          "endLine": 303
+          "endLine": 306
         },
         {
           "file": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs",
-          "line": 610,
-          "endLine": 627
+          "line": 611,
+          "endLine": 630
         }
       ],
       "consequence": "Wrong total-deposits computation -> wrong tx balance requirement -> tx wrongly accepted/rejected.",
       "testVector": "Pool registered with poolDeposit=500_000_000. Param later updated to poolDeposit=600_000_000. Submit a RegPool cert re-registering the same sppId (e.g. updating pledge/cost) with zero extra deposit in the tx's balance. Correct: tx balances with zero additional deposit charged; stored deposit for eventual refund remains 500_000_000. A naive implementation charging 600_000_000 again would make a genuinely balanced real-chain tx look imbalanced, or vice versa.",
       "goldenData": "NONE found (no dedicated golden re-registration-deposit test located; property tests only, e.g. cardano-ledger/libs/cardano-ledger-test/src/Test/Cardano/Ledger/Constrained/Conway/TxBodySpec.hs:92-100)",
+      "severityNote": "CONSENSUS-CRITICAL (re-graded from VALIDITY by review 2026-09-03: the finding's own stated consequence is a wrong deposit total in consumed == produced, which is the same class of divergence as FEE-14; Shelley/TxCert.hs:611-630)",
       "status": "SPEC_ONLY"
     },
     {
@@ -3041,8 +3044,9 @@
       "domain": "fees",
       "title": "Pool deposit refund at retirement uses the stored per-pool deposit; if reward account is unregistered, refund goes to treasury instead of being lost",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L360",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L361",
       "severity": "CONSENSUS-CRITICAL",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "All eras with POOLREAP (Shelley onward)",
       "behaviour": "At epoch boundary, for each pool retiring this epoch, spsDeposit sps (the value stored in StakePoolState at registration — see FEE-15) is looked up. Pools are split via Map.partitionWithKey (\\stakeCred _ -> isAccountRegistered stakeCred accounts) into refunds (credited to the reward account balance) and unclaimedDeposits. The unclaimed sum is added to casTreasury, not returned to the pool operator by any other means and not burned.",
       "naiveTrap": "Assuming pool deposit refund always succeeds (goes to the pool's reward account) — a pool operator can deregister their stake key before pool retirement completes, causing the deposit to permanently go to the treasury instead of their wallet.",
@@ -3050,7 +3054,7 @@
         {
           "file": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/PoolReap.hs",
           "line": 179,
-          "endLine": 215
+          "endLine": 217
         },
         {
           "file": "cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs",
@@ -3060,7 +3064,7 @@
       ],
       "consequence": "Wrong treasury balance and wrong reward-account balance at epoch boundary -> chain divergence in NewEpoch/POOLREAP.",
       "testVector": "Pool p1 registered with deposit 500_000_000, reward account c1. Before p1's retirement epoch, deregister c1 (its own stake key). At p1's retirement epoch: correct behaviour = casTreasury += 500_000_000, c1's reward balance unaffected (it doesn't exist). Ground truth: run through cardano-ledger-test/imp-spec POOLREAP tests or reference db-sync.",
-      "goldenData": "cardano-ledger/eras/shelley/impl/test POOLREAP spec files (not individually confirmed by line, search rg -l \"unclaimed\" eras/shelley/impl/test)",
+      "goldenData": "cardano-ledger/eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Examples/Combinators.hs:356-394 — reapPool, the executable model of this rule: :381-394 sends the deposit to casTreasury when lookupAccountState finds no account and to the account balance otherwise. There are no hits for unclaimed under eras/shelley/impl/test; the earlier pointer was wrong. See also FEE-52 for two behaviours the model does not reproduce (per-account Map.fromListWith (<>) aggregation, and the deposit-pot reduction using *stored* deposits rather than the current parameter).",
       "status": "SPEC_ONLY"
     },
     {
@@ -3068,8 +3072,9 @@
       "domain": "fees",
       "title": "Conway DRep deposit is validated with EXACT equality, not \"at least\"",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L384",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L386",
       "severity": "VALIDITY",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "ConwayRegDRep requires deposit == ppDRepDeposit (current param at time of registration) exactly — over- or under-paying both fail with ConwayDRepIncorrectDeposit. This differs from the general UTxO balance rule's usual \"at least\" semantics elsewhere in the ledger, and from the stake-key deposit which is optional to even specify in Conway (see FEE-20).",
       "naiveTrap": "Treating DRep deposit like fee/collateral checks (>=) rather than strict equality; or treating it as optional like the stake key deposit field.",
@@ -3082,7 +3087,8 @@
       ],
       "consequence": "Tx wrongly accepted (if naive checks >=) or wrongly rejected (if naive uses old/rounded param). Also, drepDeposit = ppDRepDepositCompact (the *compact* current param) is what's stored — the refund reference value.",
       "testVector": "ppDRepDeposit = 500_000_000. Submit RegDRep cert with deposit = 500_000_001. Correct: rejected with ConwayDRepIncorrectDeposit. Ground truth: cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCert*.hs.",
-      "goldenData": "conway Imp GovCert test suite (file present, not line-verified)",
+      "goldenData": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:80-96 — it \"invalid deposit provided with DRep registration cert\", which submits expectedDRepDeposit <+> Coin 10 and expects ConwayDRepIncorrectDeposit (Mismatch supplied expected).",
+      "severityNote": "VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here: this is an accept/reject check of the same kind as FEE-23, which is graded CONSENSUS-CRITICAL. Grade preserved pending a catalogue-wide normalisation across 01-45; treat it as accept/reject-divergent.)",
       "status": "SPEC_ONLY"
     },
     {
@@ -3090,11 +3096,12 @@
       "domain": "fees",
       "title": "DRep deposit is never auto-refunded on expiry/inactivity — requires an explicit UnRegDRep cert whose refund value must exactly match the stored deposit",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L403",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L406",
       "severity": "VALIDITY",
+      "verified": "CORRECTED by review 2026-09-03 — \"an explicit signed transaction from anyone\" is wrong: UTXOW requires a witness for the DRep credential itself",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "DRep \"expiry\" (drepExpiry, tracked via vsNumDormantEpochsL/computeDRepExpiryVersioned) only affects whether the DRep is counted in ratification — an expired/inactive DRep's registration and deposit remain in vsDReps indefinitely. The deposit is returned only by submitting ConwayUnRegDRep cred refund, and refund is checked to equal exactly drepState ^. drepDepositL (the stored value), else ConwayDRepIncorrectRefund.",
-      "naiveTrap": "Modelling DRep expiry like a governance-action's automatic epoch-boundary \"removed->refunded\" lifecycle (FEE-19) — assuming an inactive DRep's deposit is swept back automatically. It is not; it requires an explicit signed transaction from anyone (nothing in this code checks *who* submits UnRegDRep, only that the refund amount matches).",
+      "naiveTrap": "Modelling DRep expiry like a governance-action's automatic epoch-boundary \"removed->refunded\" lifecycle (FEE-19) — assuming an inactive DRep's deposit is swept back automatically. It is not; it requires an explicit UnRegDRep certificate in a transaction. The GOVCERT rule alone checks only the refund amount, but the DRep credential must still witness the transaction, enforced one rule up in UTXOW: getScriptWitnessConwayTxCert requires the script hash of ConwayUnRegDRep's credential (cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:828) and getVKeyWitnessConwayTxCert requires its key hash (:848). \"Anyone\" cannot deregister a DRep; a port that reads GOVCERT in isolation and concludes otherwise would accept a deposit theft.",
       "evidence": [
         {
           "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs",
@@ -3104,7 +3111,7 @@
       ],
       "consequence": "A reimplementation that \"cleans up\" expired DReps and refunds them automatically will diverge on VState contents and on treasury/account balances the moment any DRep goes inactive.",
       "testVector": "Register DRep with 500_000_000 deposit; let drepActivity epochs pass with no votes so it expires. Correct: vsDReps entry and its stored deposit remain until an explicit UnRegDRep with refund = 500_000_000. Ground truth: cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCert*.hs / RatifySpec.hs DRep-expiry tests.",
-      "goldenData": "NONE located precisely; conway Imp Gov specs likely cover expiry separately from deposit refund.",
+      "goldenData": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovCertSpec.hs:97-119 — it \"invalid refund provided with DRep deregistration cert\", the refund-mismatch case. The expiry half (deposit survives inactivity) is still uncovered by an exact golden.",
       "status": "SPEC_ONLY"
     },
     {
@@ -3112,16 +3119,17 @@
       "domain": "fees",
       "title": "Governance-action deposit refund at epoch boundary is conditional on the return account still being registered; unclaimed amounts go to treasury",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L424",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L428",
       "severity": "CONSENSUS-CRITICAL",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "returnProposalDeposits, run in the EPOCH rule over removedProposals (enacted or expired governance actions), refunds gasDeposit gas to the account keyed by gasReturnAddr gas's credential only if updateLookupAccountState finds that credential currently registered in Accounts; otherwise the GovActionId -> Coin pair is collected into an unclaimed map that later flows into the treasury.",
       "naiveTrap": "Assuming the deposit-return address in a ProposalProcedure is always paid — a proposer can deregister their stake credential between proposing and the action's enactment/expiry, causing the deposit to be silently redirected to the treasury rather than failing or reverting.",
       "evidence": [
         {
           "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs",
-          "line": 182,
-          "endLine": 196
+          "line": 183,
+          "endLine": 197
         },
         {
           "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs",
@@ -3131,7 +3139,7 @@
       ],
       "consequence": "Wrong account balances and wrong treasury value at every epoch boundary that enacts or expires a governance action whose proposer deregistered — chain divergence.",
       "testVector": "Submit a TreasuryWithdrawals action with govActionDeposit = 100_000_000_000 and return address credential c1. Deregister c1's stake key before the action expires (do not re-register). At expiry epoch: correct = treasury increases by 100_000_000_000 (on top of whatever else moves to treasury that epoch), c1 balance unaffected. Ground truth: conway EpochSpec/Imp tests around proposal expiry.",
-      "goldenData": "NONE located by exact line; likely covered by cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/* Gov/Epoch specs.",
+      "goldenData": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs:416-418 — it \"deposit is moved to treasury when the reward address is not registered\", whose body is depositMovesToTreasuryWhenStakingAddressUnregisters (:452-). This is exactly the scenario in the test vector below.",
       "status": "SPEC_ONLY"
     },
     {
@@ -3139,16 +3147,17 @@
       "domain": "fees",
       "title": "Conway stake-key registration/deregistration deposit fields are OPTIONAL (StrictMaybe Coin) for Shelley-cert backward compatibility — only checked when present",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L447",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L452",
       "severity": "VALIDITY",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "ConwayRegCert :: Credential Staking -> StrictMaybe Coin -> ConwayDelegCert and ConwayUnRegCert similarly. If SNothing, no deposit/refund check runs at all — forM_ sMayDeposit checkDepositAgainstPParams simply does nothing on SNothing; the account is still registered with deposit = current ppKeyDepositCompact regardless (registerConwayAccount stakeCred ppKeyDepositCompact Nothing). Only ConwayRegDelegCert (register+delegate in one cert) makes the deposit mandatory (a plain Coin, not StrictMaybe).",
       "naiveTrap": "Assuming every Conway registration certificate carries an explicit, always-checked deposit value equal to what's charged. In fact the CBOR-encoded amount is optional (old-style Shelley cert encoding is preserved via SNothing), and when omitted the ledger silently uses the current param with no on-cert value to cross-check.",
       "evidence": [
         {
           "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs",
-          "line": 477,
-          "endLine": 491
+          "line": 475,
+          "endLine": 488
         },
         {
           "file": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs",
@@ -3159,6 +3168,7 @@
       "consequence": "A reimplementer requiring the deposit field to always be present/checked will reject valid Shelley-style certs re-encoded/still-produced in Conway; one that ignores this and always charges a fixed amount could miscompute total deposits if it doesn't separately track that ConwayRegDelegCert's deposit is mandatory and must equal the param too (checkDepositAgainstPParams deposit at Deleg.hs:297).",
       "testVector": "Submit ConwayRegCert cred SNothing in Conway. Correct: registration succeeds, deposit charged = current ppKeyDepositL, no on-cert amount to validate. Submit ConwayRegCert cred (SJust wrongAmount): correct = reject with DepositIncorrectDELEG/IncorrectDepositDELEG (see FEE-21).",
       "goldenData": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/DelegSpec.hs:89 (uses RegDepositTxCert with wrongDeposit, implying the deposit-present path)",
+      "severityNote": "VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here, alongside FEE-17/22/24; grade preserved pending a catalogue-wide normalisation across 01-45)",
       "status": "SPEC_ONLY"
     },
     {
@@ -3166,8 +3176,9 @@
       "domain": "fees",
       "title": "Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type)",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L472",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L478",
       "severity": "INTEROP",
+      "verified": "CONFIRMED by review 2026-09-03",
       "appliesTo": "Conway, protocol version boundary at major version 11 (pvMajor pv > natVersion @10)",
       "behaviour": "The underlying check (deposit == ppKeyDeposit, refund == expectedRefund) is unchanged across the boundary, but the predicate failure reported differs: PV <= 10 emits IncorrectDepositDELEG deposit (just the bad value, no mismatch structure); PV >= 11 emits DepositIncorrectDELEG (Mismatch {mismatchSupplied, mismatchExpected}) / RefundIncorrectDELEG (Mismatch ...) with richer info. Gated by hardforkConwayDELEGIncorrectDepositsAndRefunds.",
       "naiveTrap": "A reimplementer building only one error-reporting path (e.g. always the richer Mismatch form) will emit CBOR-serialised rejection reasons (in local mempool diagnostics / ApplyTxError) that don't match cardano-node's for a still-supported protocol version — mostly a client-tooling/diagnostics mismatch, not a chain-validity mismatch, since both forms reject the tx (this is why severity is INTEROP not CONSENSUS-CRITICAL — accept/reject outcome is identical, only the failure's shape differs).",
@@ -3188,8 +3199,9 @@
       "domain": "fees",
       "title": "Alonzo collateral sufficiency check is done by cross-multiplication (no division); the reported required-collateral figure uses ceiling division",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L488",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L495",
       "severity": "VALIDITY",
+      "verified": "CONFIRMED by review 2026-09-03; FEE-33 folded in here as a duplicate",
       "appliesTo": "Alonzo onward (collateral-percentage check)",
       "behaviour": "The actual pass/fail test is Val.scale 100 bal >= Val.scale collPerc txfee — i.e. bal*100 >= fee*collateralPercentage, done in Integer, no division at all. Only the informational value embedded in the InsufficientCollateral failure computes rationalToCoinViaCeiling ((collPerc * fee) % 100) — i.e. ceiling(fee*collateralPercentage / 100) — as \"the minimum you needed.\" These two are mathematically equivalent (bal >= ceil(a/b) <=> bal*b >= a for integer b>0), so the accept/reject boundary itself is correct either way if a reimplementer uses ceiling division consistently — but floor division or a Double-based computation of the reported minimum will produce the wrong number in the rejection message and, if that miscomputed value is then used as the actual comparison target (a natural refactor: \"compute required, then compare\"), can flip the accept/reject boundary at the exact tie value.",
       "naiveTrap": "Implementing \"required collateral\" via floor or Double division, and/or performing the boolean check as bal >= requiredCollateral computed with floor rounding instead of the ledger's exact cross-multiplication or ceiling — off-by-one at exact tie fractions.",
@@ -3203,6 +3215,7 @@
       "consequence": "Tx wrongly accepted or rejected at the exact boundary where fee x collateralPercentage is not a multiple of 100.",
       "testVector": "collateralPercentage = 150, fee = 333 lovelace. 150 x 333 = 49950; 49950 / 100 = 499.5 -> correct minimum collateral = 500 (ceiling). bal = 499: correct = REJECTED (499x100=49900 < 49950). A floor-based reimplementation computing required = floor(499.5) = 499 and checking bal >= 499 would WRONGLY ACCEPT this tx. Ground truth: run this exact (fee, collateralPercentage, bal) triple through cardano-ledger's ALONZO/BABBAGE UTXO STS.",
       "goldenData": "NONE located as a dedicated fee/collateral golden file; covered indirectly by Imp/property tests in eras/alonzo/impl/test and eras/babbage/impl/testlib.",
+      "severityNote": "VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here — the now-folded FEE-33 stated the same predicate at CONSENSUS-CRITICAL; grade preserved pending a catalogue-wide normalisation across 01-45)",
       "status": "SPEC_ONLY"
     },
     {
@@ -3210,7 +3223,7 @@
       "domain": "fees",
       "title": "Babbage+ collateral sufficiency/equality checks use NET collateral (inputs minus collateral-return output), not gross collateral input sum",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L509",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L517",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Babbage, Conway, Dijkstra",
       "behaviour": "collAdaBalance computes sumAllCoin(collateralInputs) - coin(collateralReturnTxOut) when a collateralReturn output is present (else just the input sum). This net value bal is what's used for (a) the >= ceiling(fee*collPerc/100) sufficiency check, and (b) the equality check against the optional totalCollateral field (bal == totalCollateral). Both checks operate on money that will actually leave the collateral inputs, i.e. what's left after subtracting whatever the collateral return sends back to the spender.",
@@ -3237,7 +3250,7 @@
       "domain": "fees",
       "title": "All collateral validation (script-locked address, non-ADA, sufficiency, totalCollateral/return checks) is skipped entirely when the transaction has zero redeemers",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L528",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L536",
       "severity": "VALIDITY",
       "appliesTo": "Alonzo onward",
       "behaviour": "In feesOK, validateTotalCollateral pp txBody utxoCollateral (which bundles the script-locked-address check, non-ADA check, sufficiency check, totalCollateral-equality check, and non-empty-collateral-inputs check) is only invoked unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL). A transaction that sets collateralInputsTxBodyL, collateralReturnTxBodyL, and/or totalCollateralTxBodyL but carries no redeemers (e.g. it only spends native-script or vkey-locked UTxOs) skips every one of these checks — even a nonsensical totalCollateral field that doesn't match the actual collateral input sum is not validated.",
@@ -3259,7 +3272,7 @@
       "domain": "fees",
       "title": "On Phase-2 script failure, the fee actually collected equals net collateral (collAdaBalance), added to the fee pot; the return output becomes a real UTxO entry",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L546",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L554",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Babbage, Conway, Dijkstra",
       "behaviour": "When a transaction fails Plutus (phase-2) validation, UTXOS deletes the collateral inputs from the UTxO set, inserts the collateralReturn output (via collOuts) as a new UTxO entry at a synthetic TxIn (mkCollateralTxIn), and adds collAdaBalance txBody utxoDel (the net collateral, i.e. gross collateral inputs minus the return output's coin — same quantity as FEE-23) to utxosFees. This is explicitly commented -- NEW to Babbage.",
@@ -3281,7 +3294,7 @@
       "domain": "fees",
       "title": "Coin is unbounded signed Integer, but the on-chain CompactForm Coin is Word64",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L566",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L574",
       "severity": "INTEROP",
       "appliesTo": "all eras",
       "behaviour": "newtype Coin = Coin {unCoin :: Integer} — arbitrary precision, can go negative via Val's (<->) (x <+> ((-1) <x> y)) and the Group/Abelian instance derived via Sum Integer. The serialized/in-memory-compact representation CompactForm Coin = CompactCoin Word64 is bounded; toCompact/integerToWord64 reject negative or >maxBound::Word64 values by returning Nothing, and compactCoinOrError calls error on failure.",
@@ -3297,7 +3310,7 @@
       "domain": "fees",
       "title": "CompactForm Coin addition/subtraction silently wraps on Word64 overflow/underflow — no bounds checking",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L592",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L600",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "all eras (account balances, governance-proposal deposit summation)",
       "behaviour": "addCompactCoin (CompactCoin x) (CompactCoin y) = CompactCoin (x + y) and subtractCompactCoin (CompactCoin amount) (CompactCoin source) = CompactCoin $ subtract amount source operate directly on Word64 with no overflow/underflow check. The doc comment explicitly warns about this. Used for reward/deposit account balance updates in Cardano.Ledger.State.Account and governance-proposal deposit accumulation in Cardano.Ledger.Conway.Governance.Proposals.",
@@ -3319,7 +3332,7 @@
       "domain": "fees",
       "title": "DeltaCoin is a distinct signed newtype used for reserves/treasury/fee deltas each epoch boundary",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L614",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L622",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Shelley onward, RewardUpdate, InstantaneousRewards (MIR), CertState",
       "behaviour": "newtype DeltaCoin = DeltaCoin Integer, separate from Coin. fromDeltaCoin (DeltaCoin x) | x < 0 = Nothing | otherwise = Just (Coin x) — converting a negative DeltaCoin to a Coin is explicitly rejected. RewardUpdate carries deltaT, deltaR, deltaF :: DeltaCoin representing signed movements between treasury/reserves/fee pot at epoch boundary; StakeAddressesMIR :: Map (Credential Staking) DeltaCoin lets an MIR certificate move a negative amount out of a stake account. IncrementalStake.hs:121-122 applies these via addDeltaCoin (Coin x) (DeltaCoin y) = Coin (x + y) (unchecked signed add).",
@@ -3346,7 +3359,7 @@
       "domain": "fees",
       "title": "monetary expansion (rho) formula — floor rounding, min 1 eta cap, and a d >= 0.8 short-circuit",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L639",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L647",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Shelley onward (decentralization param d is forced to 0 post-Shelley but the branch remains live code)",
       "behaviour": "startStep computes: haskell deltaR1 = rationalToCoinViaFloor $ min 1 eta * unboundRational (pr ^. ppRhoL) * fromIntegral reserves d = unboundRational (pr ^. ppDG) expectedBlocks = floor $ (1 - d) * unboundRational (activeSlotVal asc) * fromIntegral (unEpochSize slotsPerEpoch) blocksMade = fromIntegral $ Map.foldr (+) 0 b' :: Integer eta | d >= 0.8 = 1 | otherwise = -- We use unsafe division here, because any sane configuration -- should never have expectedBlocks anywhere close to zero blocksMade % expectedBlocks rationalToCoinViaFloor = Coin . floor — floor, not round or ceiling. eta (pool-performance/\"actual vs expected blocks\" ratio) is capped at 1 via min 1 eta, so above-expected block production never inflates monetary expansion beyond the nominal rho * reserves. When d >= 0.8 (high centralization, effectively only relevant to early Shelley/pre-decentralization configs), eta is hardcoded to 1 regardless of actual blocks produced, to avoid the \"unsafe division\" by a near-zero expectedBlocks.",
@@ -3368,7 +3381,7 @@
       "domain": "fees",
       "title": "treasury cut (tau) formula — floor rounding applied to (fees + deltaR1), not to fees alone",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L668",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L676",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Shelley onward",
       "behaviour": "Immediately after deltaR1 is computed (FEE-29), startStep does: haskell Coin rPot = ssFee ss <> deltaR1 deltaT1 = floor $ unboundRational (pr ^. ppTauL) * fromIntegral rPot _R = Coin $ rPot - deltaT1 The treasury cut tau is applied to the combined reward pot rPot = fees + deltaR1 (fees collected this epoch plus the monetary-expansion amount just floored), not to fees alone and not to reserves. deltaT1 uses a bare floor (semantically identical to rationalToCoinViaFloor). _R (funds actually available for pool/member rewards) is rPot - deltaT1, a plain Integer subtraction (never negative since tau <= 1 by UnitInterval bounds and deltaT1 <= rPot).",
@@ -3390,7 +3403,7 @@
       "domain": "fees",
       "title": "UnitInterval/NonNegativeInterval/PositiveUnitInterval/PositiveInterval are backed by Ratio Word64, not arbitrary-precision Rational, and construction can fail with Nothing",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L684",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L692",
       "severity": "INTEROP",
       "appliesTo": "all eras (protocol parameters: rho, tau, pool margins, a0, decentralization d, Plutus cost-model interval params, etc.)",
       "behaviour": "newtype BoundedRatio b a = BoundedRatio (Ratio a) and all four interval types are BoundedRatio <Tag> Word64. fromRationalBoundedRatio checks n < minVal || d < minVal || n > maxVal || d > maxVal = Nothing after reducing to lowest terms (numerator/denominator of a Haskell Ratio are always coprime, denominator > 0), where minVal/maxVal are the bounds of the underlying type (0 and maxBound::Word64). PositiveInterval/PositiveUnitInterval additionally have minBound = positiveIntervalEpsilon = BoundedRatio (1 % 10^19) (maxDecimalsWord64 = 19) — strictly greater than the smallest representable positive quantity, not a mathematical \"> 0\" test against arbitrary precision. Ord is deliberately implemented by promoting to arbitrary-precision Rational first: instance Integral a => Ord (BoundedRatio b a) where compare (BoundedRatio a) (BoundedRatio b) = compare (promoteRatio a) (promoteRatio b) with the comment \"Deriving Ord instance can lead to integer overflow. We must go through Rational.\"",
@@ -3406,7 +3419,7 @@
       "domain": "fees",
       "title": "ada cannot be minted — enforced structurally by the Mint field's type, not by a runtime check",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L705",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L713",
       "severity": "VALIDITY",
       "appliesTo": "Mary era onward (introduction of multi-asset/mint field)",
       "behaviour": "newtype MultiAsset = MultiAsset (Map PolicyID (Map AssetName Integer)) (cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:159), where PolicyID is newtype PolicyID = PolicyID {policyID :: ScriptHash} — a script hash. The transaction body's mint field is typed mintTxBodyL :: Lens' (TxBody l era) MultiAsset (Mary/TxBody.hs:71) and in Conway ctbrMint :: MultiAsset (Conway/TxBody.hs:399). Ada/lovelace is represented exclusively by the separate Coin component of Value/MaryValue (MaryValue Coin MultiAsset — ada amount is never keyed by a PolicyID, and ada has no associated script/policy at all). There is consequently no bit pattern in a validly-typed Mint field that represents \"mint N ada\" — it is excluded by the type's structure (no ada slot exists in MultiAsset), not by a validation rule that could in principle be forgotten or mis-implemented. The CDDL grammar for multiasset<...> requires each key to be a policy_id = script_hash, giving no encoding for \"no policy / ada\" either, so this is excluded at the schema level too.",
@@ -3431,7 +3444,7 @@
       "domain": "fees",
       "title": "Alonzo InsufficientCollateral reported-error value confirms exact ceiling equivalence, but naive division must never use floating point",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L721",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L729",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Alonzo onward (collateral checks)",
       "behaviour": "See FEE-22 for the primary finding. Restated with emphasis on the double-computation risk: the actual pass/fail predicate 100 * balance >= collateralPercentage * fee is pure integer multiplication with no division and no rational rounding at all. A reimplementer who — instead of replicating the cross-multiplication — computes required = ceil(fee * collateralPercentage / 100.0) using IEEE-754 double-precision division risks producing an incorrect required at fee values near the 2^53 double-precision integer-exactness boundary (roughly 9 quadrillion lovelace, astronomically larger than real fees, but still a documented correctness boundary worth encoding as BigDecimal/BigInteger ceiling division, never double).",
@@ -3453,7 +3466,7 @@
       "domain": "fees",
       "title": "Coin CBOR decode of the base type only ever reads Word64, never arbitrary-precision — a decoded Coin is implicitly bounded even though the type is Integer",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L731",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L739",
       "severity": "INTEROP",
       "appliesTo": "all eras",
       "behaviour": "instance FromCBOR Coin where fromCBOR = Coin . toInteger <$> Plain.decodeWord64 and instance DecCBOR Coin delegates to the same. Despite Coin's Haskell representation being unbounded Integer (allowing negative/huge intermediate values in-memory, FEE-26/FEE-28), any Coin value that arrives over the wire (transaction outputs, fee field, deposits, etc.) is decoded strictly as a CBOR-encoded Word64 — so on-chain/wire Coin values are always in [0, 2^64-1]; negative or >Word64::maxBound values are simply not decodable at the CBOR layer, independent of any later semantic/business-rule check.",
@@ -3475,7 +3488,7 @@
       "domain": "fees",
       "title": "Conway reference-script fee tiering — exact exponential formula, per-tier floor, hardcoded 25,600-byte tier and 1.2x multiplier",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L749",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L757",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee, where refScriptsFee = tierRefScriptFee multiplier sizeIncrement refScriptCostPerByte refScriptsSize. tierRefScriptFee walks tiers of sizeIncrement bytes each, multiplying the per-byte price by multiplier at every tier boundary, and takes a single floor only at the very end for the currently-partial (final) tier: haskell tierRefScriptFee multiplier sizeIncrement | multiplier <= 0 || sizeIncrement <= 0 = error \"Size increment and multiplier must be positive\" | otherwise = go 0 where go !acc !curTierPrice !n | n < sizeIncrement = Coin $ floor (acc + toRational n * curTierPrice) | otherwise = go (acc + sizeIncrementRational * curTierPrice) (multiplier * curTierPrice) (n - sizeIncrement) sizeIncrementRational = toRational sizeIncrement multiplier = 1.2, sizeIncrement = 25_600 bytes (both hardcoded — see FEE-36). Each full tier's *exact* Rational contribution (sizeIncrement * curTierPrice) is accumulated in acc (never individually rounded); only the running total for the final, partial tier is floored, once, at the end. refScriptCostPerByte (the base/tier-0 price) is the one genuinely updatable parameter, ppMinFeeRefScriptCostPerByteL.",
@@ -3498,7 +3511,7 @@
       "domain": "fees",
       "title": "ppRefScriptCostMultiplierG (1.2x) and ppRefScriptCostStrideG (25,600 bytes) are HARDCODED CONSTANTS disguised as protocol-parameter accessors — not updatable via governance",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L772",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L780",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "Despite living in the ConwayEraPParams typeclass alongside genuinely updatable fields, ppRefScriptCostMultiplierG and ppRefScriptCostStrideG are SimpleGetters (read-only, ...G suffix, not ...L Lens suffix) whose instance implementation *ignores the actual PParams value entirely* and returns a compile-time constant: haskell ppRefScriptCostMultiplierG = L.to . const . fromJust $ boundRational 1.2 ppRefScriptCostStrideG = L.to . const $ knownNonZeroBounded @25_600 L.to . const means: no matter what PParams instance is passed in, always return 1.2 / 25_600. There is no PParamsUpdate field, no CBOR encoding, and no ppUpdate entry for either — they cannot be changed by any protocol-parameter-update governance action, ever, for the life of the Conway/Dijkstra era. Confirmed by the CHANGELOG: earlier field names refScriptCostMultiplier/refScriptCostStride (which read like real fields) were explicitly *removed* and replaced with the ...G-suffixed hardcoded getters.",
@@ -3518,7 +3531,7 @@
       "domain": "fees",
       "title": "ppMaxRefScriptSizePerTxG (204,800 bytes) and ppMaxRefScriptSizePerBlockG (1,048,576 bytes) are ALSO hardcoded constants, not real protocol parameters",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L787",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L795",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Conway, Dijkstra",
       "behaviour": "Same pattern as FEE-36 — ppMaxRefScriptSizePerTxG = L.to . const $ 200 * 1024 (= 204,800 bytes) and ppMaxRefScriptSizePerBlockG = L.to . const $ 1024 * 1024 (= 1,048,576 bytes), both SimpleGetters that ignore the actual PParams argument. These bound txNonDistinctRefScriptsSize per-transaction (ConwayTxRefScriptsSizeTooBig check in the LEDGER rule) and the cumulative reference-script size across an entire block (BodyRefScriptsSizeTooBig check in BBODY), respectively.",
@@ -3545,7 +3558,7 @@
       "domain": "fees",
       "title": "txNonDistinctRefScriptsSize double-counts a reference script used by two different UTxO entries, but dedups an input that is both a spending input and a reference input",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L797",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L805",
       "severity": "VALIDITY",
       "appliesTo": "Conway, Dijkstra (reference-script size accounting for fees, FEE-35, and for the size caps, FEE-37)",
       "behaviour": "txNonDistinctRefScriptsSize utxo tx = getSum $ foldMap (Sum . originalBytesSize . snd) refScripts, where refScripts is computed from getReferenceScriptsNonDistinct utxo inputs and inputs = referenceInputsTxBodyL \\Set.union\\ inputsTxBodyL. The name is explicit and there is an in-source doc comment: \"Duplicate scripts will be counted as many times as they occur, since there is never a reason to include an input with the same reference script.\" So if two distinct TxIns (whether in the spending-inputs set or the reference-inputs set) both happen to carry the *same* script (byte-identical or otherwise), that script's byte size is counted TWICE toward both the fee (FEE-35) and the size caps (FEE-37). The Set.union of referenceInputsTxBodyL and inputsTxBodyL DOES deduplicate the case where the exact same TxIn appears in both sets (as reference input and again as a spending input) — that specific overlap is counted only once.",
@@ -3567,7 +3580,7 @@
       "domain": "fees",
       "title": "Block-level reference-script size accounting is protocol-version-gated: independent per-tx sums (PV<=10) vs. a running intra-block UTxO accumulator (PV>10)",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L820",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L828",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Conway (PV 9-10 vs PV 11+), Dijkstra",
       "behaviour": "totalRefScriptSizeInBlock computes the block-wide reference-script total used against ppMaxRefScriptSizePerBlockG (FEE-37) differently depending on protocol version: haskell totalRefScriptSizeInBlock protVer txs (UTxO utxo) | pvMajor protVer <= natVersion @10 = getSum $ foldMap' (Monoid.Sum . txNonDistinctRefScriptsSize (UTxO utxo)) txs | otherwise = snd $ F.foldl' accum (utxo, 0) txs where accum (!accUtxo, !accSum) tx = let updatedUtxo = accUtxo Map.union unUTxO toAdd toAdd | Phase2Valid <- tx ^. isPhase2ValidTxL = txouts $ tx ^. bodyTxL | otherwise = collOuts $ tx ^. bodyTxL in (updatedUtxo, accSum + txNonDistinctRefScriptsSize (UTxO accUtxo) tx) At PV<=10, every transaction's txNonDistinctRefScriptsSize is computed against the SAME starting-of-block utxo snapshot, independently, then summed — a tx cannot reference a script created by an earlier tx *within the same block* for this size accounting (that output wouldn't exist in the starting utxo yet, so referencing it would actually fail resolution elsewhere; this branch is effectively a simple sum over independently-evaluated per-tx sizes). At PV>10, the accumulator accUtxo is updated after each tx with that tx's outputs (txouts if phase-2-valid, else its collOuts/collateral-return output if phase-2 invalid — mirroring the real post-tx UTxO state, FEE-25), so txNonDistinctRefScriptsSize for a later tx in the block sees a UTxO that includes earlier same-block txs' outputs, allowing correct sizing when a later tx references a script that only came into existence earlier in the same block.",
@@ -3589,7 +3602,7 @@
       "domain": "fees",
       "title": "The transaction \"size\" used for both minFeeTx and maxTxSize is a synthetic re-serialization — distinct from the real on-chain (segwit) encoding AND from the mempool-submission encoding",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L845",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L853",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "All eras from Shelley onward (Alonzo+ additionally drops the IsValid byte)",
       "behaviour": "sizeTxF (used by both shelleyMinFeeTx/alonzoMinFeeTx's <×> term, FEE-01-equivalent formula, AND by validateMaxTxSizeUTxO's txSize <= maxTxSize check) is defined as: haskell sizeShelleyTxF = to $ errorFail . integralToBounded . LBS.length . serialize (eraProtVerLow @era) . toCBORForSizeComputation toCBORForSizeComputation ShelleyTx {stBody, stWits, stAuxData} = encodeListLen 3 <> encCBOR stBody <> encCBOR stWits <> encodeNullStrictMaybe encCBOR stAuxData (Alonzo/Babbage/Conway/Dijkstra versions are structurally identical, explicitly omitting the atIsPhase2Valid/IsValid field \"for compatibility with Mary\" — see toCBORForSizeComputation's haddock at Alonzo/Tx.hs:488.) This is a THIRD, distinct CBOR shape from (a) the actual on-chain block encoding, where transactions are \"deconstructed using segwit\" (bodies, witness sets, and aux data stored in three separate block-level segregated sequences, not as a per-tx 3-tuple), and (b) toCBORForMempoolSubmission, the encoding used \"for transmission from node to node, or from wallet to node\" — the in-source comment states explicitly: \"this serialisation is neither the serialisation used on-chain... nor the serialisation used for computing the transaction size.\" Additionally, the size-computation encoding is always serialized at the era's fixed eraProtVerLow (natVersion @(ProtVerLow era), a compile-time-fixed lower bound for the era), not the chain's actual currently-negotiated protocol version — relevant whenever an era spans multiple protocol versions with different CBOR encoding rules for body/wits/auxdata internals (e.g. the PV9/PV12 MultiAsset decode-shape gating of FEE-10 lives inside TxBody/TxOut encoding that this synthetic wrapper re-serializes).",
@@ -3631,7 +3644,7 @@
       "domain": "fees",
       "title": "Plutus script execution-unit fee (txscriptfee) rounds with CEILING on the combined mem+step cost — opposite rounding direction from the reference-script tier fee (FEE-35, floor) and monetary expansion (floor)",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L861",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L869",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "Alonzo onward (part of every minFeeTx calculation once any redeemer exists)",
       "behaviour": "txscriptfee Prices {prMem, prSteps} ExUnits {exUnitsMem = m, exUnitsSteps = s} = Coin $ ceiling $ (fromIntegral m * unboundRational prMem) + (fromIntegral s * unboundRational prSteps). The memory-unit cost and step-unit cost are each computed as exact Rational products (ExUnits count times the UnitInterval-typed price-per-unit), SUMMED as exact Rationals, and only THEN rounded — with ceiling, not floor — exactly once, at the very end. This directly parallels the collateral formula's ceiling (FEE-22/FEE-33) but is the OPPOSITE rounding direction from tierRefScriptFee (FEE-35, floor) and from monetaryExpansion/treasuryCut (FEE-29/FEE-30, floor) — there is no single, uniform \"ledger rounds down\" or \"ledger rounds up\" rule; each formula's rounding direction must be individually verified against source.",
@@ -3653,7 +3666,7 @@
       "domain": "fees",
       "title": "maxTxExUnits (per-transaction, pointwise) and maxBlockExUnits (block-wide sum, pointwise) are two structurally separate checks enforced in two different STS rules",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L879",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L887",
       "severity": "VALIDITY",
       "appliesTo": "Alonzo onward",
       "behaviour": "validateExUnitsTooBigUTxO (in UTXO/UTXOS) checks a single transaction's total redeemer ExUnits (totExUnits tx = foldMap snd $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) against pp ^. ppMaxTxExUnitsL, using pointWiseExUnits (<=) — an independent <= comparison on BOTH the mem and steps components (zipSemiExUnits, All-combined), i.e. a tx can be rejected on the memory bound alone even if steps are far under budget, or vice versa. Separately, in BBODY, validateExUnits txs (pp ^. ppMaxBlockExUnitsL) sums totExUnits over EVERY transaction in the block (foldMap totExUnits txs) and applies the same pointwise <= check against ppMaxBlockExUnitsL — a block-level aggregate cap independent of (and checked in a different STS rule from) the per-tx cap.",
@@ -3685,7 +3698,7 @@
       "domain": "fees",
       "title": "maxCollateralInputs is checked with inclusive <= against a Word16-typed parameter; the input count is a Set TxIn size, so no duplicate-input trap exists here",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L889",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L897",
       "severity": "COSMETIC",
       "appliesTo": "Alonzo onward",
       "behaviour": "validateTooManyCollateralInputs pp txBody = failureUnless (numColl <= maxColl) $ TooManyCollateralInputs ... where numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL and maxColl = pp ^. ppMaxCollateralInputsL :: Word16. Because collateralInputsTxBodyL is typed as a Set TxIn (not a list), structural duplicate TxIns are impossible to submit in the first place — there is no separate dedup step needed, unlike the reference-script size accounting of FEE-38. The comparison is inclusive (<=, exactly maxColl collateral inputs is allowed).",
@@ -3707,7 +3720,7 @@
       "domain": "fees",
       "title": "MultiAsset's canonical-map pointwise equality has an asymmetric recursion bug: a non-canonical zero entry is treated inconsistently depending on which side of the comparison it's on",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L908",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L916",
       "severity": "VALIDITY",
       "appliesTo": "All multi-asset eras (library-level, Data.CanonicalMaps + Cardano.Ledger.Mary.Value) — a deeper subtlety within the same mechanism as FEE-11/FEE-13",
       "behaviour": "CM.pointwise's recursive case, when a key from the second map is missing from a non-empty first map, returns False immediately without checking whether the corresponding value would compare equal to zero — it only performs the \"missing key ~ zero\" comparison in the base cases where one whole side has already been fully consumed down to Tip (empty): haskell pointwise _ Tip Tip = True pointwise p Tip m@Bin {} = all (zeroC p) m pointwise p m@Bin {} Tip = all (p zeroC) m pointwise p m (Bin _ k v2 ls rs) = case Map.splitLookup k m of (lm, Just v1, rm) -> p v1 v2 && pointwise p ls lm && pointwise p rs rm _ -> False -- does NOT check v2 == zeroC here, even though the \"missing ~ zero\" semantics apply everywhere else in this function Concretely: m1 = MultiAsset {A: {x: 5}} (non-canonical-safe, ordinary) compared against m2 = MultiAsset {A: {x: 5}, B: {y: 0}} (illegally carrying an explicit non-canonical zero at key B, e.g. hand-constructed, bypassing the canonical combinators of FEE-13) evaluates m1 == m2 as False — even though semantically B: {y: 0} \"should\" be indistinguishable from absent. But m3 = MultiAsset {} (fully empty) vs m4 = MultiAsset {A: {x: 0}} (single non-canonical zero entry) evaluates m3 == m4 as True, because that comparison hits the Tip-vs-Bin base case, which DOES check against zeroC.",
@@ -3734,7 +3747,7 @@
       "domain": "fees",
       "title": "The ada-only Value CBOR ENCODING fast path is a structural Map.null check, not a semantic \"worth only ada\" check — the encode-side counterpart to the decode-side pruning of FEE-10",
       "unverified": false,
-      "catalogue": "catalogue/02-fees-value-arithmetic.md#L928",
+      "catalogue": "catalogue/02-fees-value-arithmetic.md#L936",
       "severity": "CONSENSUS-CRITICAL",
       "appliesTo": "All multi-asset eras",
       "behaviour": "instance EncCBOR MaryValue where encCBOR (MaryValue c ma@(MultiAsset m)) = if Map.null m then encCBOR c else encode (Rec MaryValue !> To c !> To ma). When the MultiAsset map is structurally empty, Value encodes as a bare CBOR integer (the ada Coin, matching the pre-Mary Value = Coin wire format); otherwise it encodes as a 2-element array [coin, multiasset]. This is a purely structural check (Map.null), identical in shape to isAdaOnly, not a semantic \"are all quantities zero\" check.",
@@ -5842,7 +5855,8 @@
       "consequence": "divergent proposal set and refunds.",
       "testVector": "root SNothing for PParamUpdate; children A and B; A has children A1, A2; B has child B1. Enact A. Expected: B, B1 removed (refunded); A removed and promoted to root; A1, A2 become the new root children.",
       "goldenData": ".../Imp/GovSpec.hs:474-510 \"Subtrees are pruned when competing proposals are enacted\"; .../Imp/GovSpec.hs:262-297 \"Subtrees are pruned when proposals expire\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-28.json"
     },
     {
       "id": "GOV-29",
@@ -5865,7 +5879,8 @@
       "consequence": "wrong refunds and a broken preservation-of-value check.",
       "testVector": "register account R, propose with return address R and deposit 1000, then deregister R, then let the proposal expire. Expected: treasury increases by 1000; no account receives it; GovInfoEvent's fourth component contains {gaid ↦ Coin 1000}.",
       "goldenData": ".../Imp/EpochSpec.hs:496-... \"emits event GovInfoEvent\" ---",
-      "status": "SPEC_ONLY"
+      "status": "VERIFIED",
+      "vector": "vectors/governance/GOV-29.json"
     },
     {
       "id": "GOV-30",

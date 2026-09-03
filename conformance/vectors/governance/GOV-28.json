@@ -1,0 +1,99 @@
+{
+  "id": "GOV-28",
+  "title": "Enactment prunes siblings + their descendants; expiry prunes descendants",
+  "domain": "governance",
+  "severity": "CONSENSUS-CRITICAL",
+  "kind": "transition",
+  "appliesTo": {
+    "eras": ["conway", "dijkstra"],
+    "protocolVersions": [9, 10, 11]
+  },
+  "formula": {
+    "order": "proposalsApplyEnactment FIRST removes every expired id together with its WHOLE DESCENDANT SUBTREE (`proposalsRemoveWithDescendants expiredGais props`, Proposals.hs:504), then folds the enacted sequence",
+    "perEnactment": [
+      "delete every SIBLING (other child of the current root of that purpose tree) together with its descendants",
+      "promote the enacted id to be the new root of that purpose tree",
+      "re-parent the enacted node's own children as the new root children"
+    ],
+    "refunds": "all three categories — enacted, removed-because-a-sibling-enacted, and expired — are refunded identically, from the stored `gasDeposit` to the stored return address (GOV-20, GOV-29)",
+    "parentlessActions": "TreasuryWithdrawals and InfoAction are in the OMap but in no tree (GOV-26), so they are never pruned as siblings and never have descendants",
+    "source": "cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Proposals.hs:500-552"
+  },
+  "groundTruth": {
+    "method": "haskell-golden",
+    "source": "cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs:474-510 (\"Subtrees are pruned when competing proposals are enacted\"), :511-602 (\"...over multiple rounds\"), :262-297 (\"Subtrees are pruned when proposals expire\"), :298-473 (\"...over multiple rounds\"), and :603-687 (\"Subtrees are pruned for both enactment and expiry over multiple rounds\", marked `disableInConformanceIt` against formal-ledger-specifications#923 — the Haskell behaviour is the chain's). Forest-level property tests at cardano-ledger/eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Proposals.hs.",
+    "command": "cd ../cardano-ledger && nix develop -c cabal test cardano-ledger-conway-test --test-options='-m \"Subtrees are pruned\"'",
+    "verifiedAt": "2026-09-03",
+    "note": "The concrete forests below are hand-built instances of the shapes those ImpTests generate; the pruning rule they assert is the one applied."
+  },
+  "cases": [
+    {
+      "name": "enacting-A-deletes-sibling-B-and-Bs-descendants",
+      "given": {
+        "protocolVersion": 10,
+        "purpose": "PParamUpdate, whose root is SNothing",
+        "forest": {
+          "rootChildren": ["A", "B"],
+          "A": { "children": ["A1", "A2"] },
+          "B": { "children": ["B1"] }
+        },
+        "event": "A is enacted"
+      },
+      "expect": {
+        "removed": ["A (enacted)", "B (sibling)", "B1 (descendant of a sibling)"],
+        "newRoot": "SJust (GovPurposeId A)",
+        "newRootChildren": ["A1", "A2"],
+        "surviving": ["A1", "A2"],
+        "refunded": ["A", "B", "B1"],
+        "refundCategories": { "A": "enacted", "B": "removed due to enactment", "B1": "removed due to enactment" }
+      },
+      "discriminates": "Four errors. (a) Removing only the enacted node leaves B and B1 in flight, and B is then a sibling of the NEW root and would compete again. (b) Removing direct siblings without descendants leaves B1 orphaned, pointing at a parent that no longer exists — after which `prevActionAsExpected` can never be satisfied for it and it lingers until expiry. (c) Failing to re-parent A1 and A2 as root children makes them unratifiable. (d) Refunding only the enacted proposal loses 2 deposits from the deposits pot, which `utxosDeposited` recomputes from `totalObligation` — so the ledger-value invariant breaks."
+    },
+    {
+      "name": "expiry-cascades-to-descendants",
+      "given": {
+        "protocolVersion": 10,
+        "purpose": "PParamUpdate",
+        "forest": { "rootChildren": ["A"], "A": { "children": ["A1"], "A1children": ["A11"] } },
+        "event": "A expires (gasExpiresAfter < reCurrentEpoch) and nothing is enacted"
+      },
+      "expect": {
+        "removed": ["A", "A1", "A11"],
+        "newRoot": "unchanged — expiry does NOT promote anything",
+        "refunded": ["A", "A1", "A11"]
+      },
+      "discriminates": "A1 and A11 have not themselves expired — they may have been proposed much later with plenty of lifetime left — and they still go. An implementation that expires nodes individually keeps A1 and A11, whose parent id now names a proposal that no longer exists; they can never satisfy `prevActionAsExpected` and their deposits are refunded on a different, later schedule. Two deposits move at the wrong boundary."
+    },
+    {
+      "name": "expiry-is-applied-before-enactment-in-the-same-boundary",
+      "given": {
+        "protocolVersion": 10,
+        "purpose": "PParamUpdate",
+        "forest": { "rootChildren": ["A", "B"], "B": { "children": ["B1"] } },
+        "eventsAtOneBoundary": ["B expires", "A is enacted"]
+      },
+      "expect": {
+        "step1_expiryPass": { "removed": ["B", "B1"] },
+        "step2_enactmentFold": { "siblingsOfA": "none left", "removed": ["A"], "newRoot": "SJust A" },
+        "totalRemoved": ["A", "B", "B1"],
+        "refunded": ["A", "B", "B1"]
+      },
+      "discriminates": "The order matters when a node is both expired and a sibling of an enacted one: `proposalsRemoveWithDescendants expiredGais` runs FIRST (Proposals.hs:504), so B is already gone when the sibling sweep runs. An implementation doing enactment first, then expiry, reaches the same final set here but reports different removal CATEGORIES in the GovInfoEvent — and diverges outright if a node is a descendant of both."
+    },
+    {
+      "name": "parentless-actions-are-never-pruned-as-siblings",
+      "given": {
+        "protocolVersion": 10,
+        "state": "a NewConstitution C is enacted; a TreasuryWithdrawals W and an InfoAction I are both in flight",
+        "note": "W and I have no parent and belong to no purpose tree (GOV-26)"
+      },
+      "expect": {
+        "removedByTheEnactment": ["C", "and every sibling of C in the constitution tree, with descendants"],
+        "W": "still in the proposal set",
+        "I": "still in the proposal set"
+      },
+      "discriminates": "An implementation that models the proposal set as one forest with a synthetic root, and prunes 'everything at the same level', deletes W and I when any root-level action enacts — refunding two deposits early and losing a treasury withdrawal that the chain would enact one boundary later (GOV-23's second case shows exactly that sequence)."
+    }
+  ],
+  "status": "VERIFIED"
+}
