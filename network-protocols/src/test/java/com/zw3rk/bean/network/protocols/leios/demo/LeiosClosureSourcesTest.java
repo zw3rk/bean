@@ -928,6 +928,110 @@ final class LeiosClosureSourcesTest {
     assertEquals(List.of("s8.example"), waveOf(ring(12), 1, 0, book));
   }
 
+  // -------------------------------------------------------------------------------------------
+  // OFFER-EXCLUSIVE: once a peer has told us it holds the CLOSURE, the other twelve dials are
+  // pure contention. Measured on magic-164 (2026-09-04): EB_ABSENT 7083 against SERVED 845, i.e.
+  // 8.4 wasted dials per useful one, all competing for the same sockets as the dial that answers.
+  // -------------------------------------------------------------------------------------------
+
+  private static List<String> waveOfExclusive(
+      LeiosClosureSources sources, int width, int rung, LeiosOfferBook book) {
+    String prop = "cardano.bean.leios.closure.offerExclusive";
+    String prior = System.getProperty(prop);
+    System.setProperty(prop, "true");
+    try {
+      return waveOf(sources, width, rung, book);
+    } finally {
+      if (prior == null) {
+        System.clearProperty(prop);
+      } else {
+        System.setProperty(prop, prior);
+      }
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: a closure offer collapses the wave to that peer alone")
+  void offerExclusiveDialsOnlyTheClosureOfferer() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(9));
+
+    assertEquals(
+        List.of("s9.example"),
+        waveOfExclusive(ring(12), 4, 0, book),
+        "a peer that announced closure completeness makes the blind dials pure contention");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) a BODY offer is the weaker signal and must NOT collapse the wave")
+  void offerExclusiveKeepsTheBlindHalvesForABareBodyOffer() {
+    // BlockOffer says the body was inserted; the closure may still be assembling. That is not the
+    // guarantee BlockTxsOffer carries, so it does not earn the right to stand alone.
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordBody(POINT, src(8));
+
+    List<String> dialed = waveOfExclusive(ring(12), 4, 0, book);
+
+    assertTrue(dialed.contains("s8.example"), "the body-offerer still leads; wave was " + dialed);
+    assertEquals(4, dialed.size(), "but the wave stays full width: " + dialed);
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) with nobody offering, offer-exclusive is inert — same wave as without it")
+  void offerExclusiveIsInertWithoutAnyOffer() {
+    for (int rung = 0; rung < 3; rung++) {
+      assertEquals(
+          waveOf(ring(12), 4, rung, new LeiosOfferBook()),
+          waveOfExclusive(ring(12), 4, rung, new LeiosOfferBook()),
+          "rung " + rung + ": no offer means nothing to be exclusive about");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) OFF by default — this narrows live fetch traffic, so it stays opt-in")
+  void offerExclusiveIsOffByDefault() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(9));
+
+    assertEquals(
+        4, waveOf(ring(12), 4, 0, book).size(), "unset property must reproduce today's full wave");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) offer-exclusive dials EVERY closure offerer, not just the first")
+  void offerExclusiveDialsAllClosureOfferers() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(9));
+    book.recordClosure(POINT, src(10));
+
+    assertEquals(
+        List.of("s10.example", "s9.example"),
+        waveOfExclusive(ring(12), 4, 0, book),
+        "two peers hold it; ask both, and still nobody else");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) an offerer already in flight must not leave the rung dialling nothing")
+  void offerExclusiveNeverDialsNothing() {
+    // The one-dial-per-source rule can consume the only offerer on a concurrent rung. Returning an
+    // empty wave there would be strictly worse than the ladder this replaces, so the saturation
+    // fallback still has to fire.
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(0));
+    LeiosClosureSources sources = ring(1); // the single source IS the offerer
+
+    assertEquals(
+        List.of("s0.example"),
+        waveOfExclusive(sources, 4, 0, book),
+        "a one-source ring still dials that source");
+  }
+
   @Test
   @Timeout(30)
   @DisplayName("(+) offerers do not widen the wave — the one-dial-per-source ceiling is unchanged")

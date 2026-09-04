@@ -71,6 +71,23 @@ public final class LeiosClosureSources {
    * Share of a rung's wave spent re-dialling sources that already answered absent for this EB:
    * {@code REDIAL_NUMERATOR/REDIAL_DENOMINATOR}, i.e. half. See {@link #claimWave}.
    */
+  /**
+   * Dial ONLY the peers that offered this EB's closure, when any did.
+   *
+   * <p>A {@code BlockTxsOffer} is upstream's statement that the offering peer's own closure
+   * COMPLETED, so it is the one signal in the wave that is not a guess. Once we hold it, the rest
+   * of the width is contention: measured on magic-164 (2026-09-04) the ring answered {@code
+   * EB_ABSENT} 7083 times against {@code SERVED} 845 — 8.4 wasted dials for every useful one,
+   * racing the dial that will answer for the same sockets and the same virtual threads.
+   *
+   * <p>A bare body offer does NOT qualify: {@code BlockOffer} follows body insertion while the
+   * closure may still be assembling, so it keeps the blind halves as insurance.
+   *
+   * <p>OFF by default: this narrows live fetch traffic, so it stays opt-in until measured, exactly
+   * as {@code targetLast} did.
+   */
+  public static final String OFFER_EXCLUSIVE_PROPERTY = "cardano.bean.leios.closure.offerExclusive";
+
   private static final int REDIAL_NUMERATOR = 1;
 
   private static final int REDIAL_DENOMINATOR = 2;
@@ -334,6 +351,8 @@ public final class LeiosClosureSources {
     Set<LeiosClosureSource> inFlight = ConcurrentHashMap.newKeySet();
     int width = Math.max(1, Math.min(maxInFlight, sources.size()));
     AbsentMemory absent = new AbsentMemory();
+    // Read once per dialer, not per rung: the wave path runs inside the vote window.
+    boolean offerExclusive = Boolean.getBoolean(OFFER_EXCLUSIVE_PROPERTY);
     return new LeiosClosurePuller.Dialer() {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos) {
@@ -344,7 +363,7 @@ public final class LeiosClosureSources {
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
         return race(
             point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent,
-            offerBook);
+            offerBook, offerExclusive);
       }
     };
   }
@@ -458,8 +477,9 @@ public final class LeiosClosureSources {
       int width,
       Set<LeiosClosureSource> inFlight,
       AbsentMemory absent,
-      LeiosOfferBook offerBook) {
-    List<Attempt> wave = claimWave(point, rung, width, inFlight, absent, offerBook);
+      LeiosOfferBook offerBook,
+      boolean offerExclusive) {
+    List<Attempt> wave = claimWave(point, rung, width, inFlight, absent, offerBook, offerExclusive);
     // One slot per attempt: an attempt can always publish its verdict and exit, even after the
     // rung stopped listening. Nothing in the wave can ever block on this queue.
     ArrayBlockingQueue<Boolean> verdicts = new ArrayBlockingQueue<>(wave.size());
@@ -559,7 +579,8 @@ public final class LeiosClosureSources {
       int width,
       Set<LeiosClosureSource> inFlight,
       AbsentMemory absent,
-      LeiosOfferBook offerBook) {
+      LeiosOfferBook offerBook,
+      boolean offerExclusive) {
     int n = sources.size();
     Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
     int redialQuota = saidAbsent.isEmpty() ? 0 : (width * REDIAL_NUMERATOR) / REDIAL_DENOMINATOR;
@@ -576,6 +597,17 @@ public final class LeiosClosureSources {
     // is the rollback, and it is what the "empty book reproduces today's wave" test pins.
     if (offerBook != null) {
       claimOfferers(offerBook.closureOfferers(point), wave, width, inFlight);
+      // OFFER-EXCLUSIVE. A BlockTxsOffer is upstream's statement that the peer's own closure
+      // COMPLETED, so once one arrives the remaining width buys nothing and costs contention:
+      // measured on magic-164 (2026-09-04) the ring answered EB_ABSENT 7083 times against SERVED
+      // 845 -- 8.4 wasted dials per useful one, racing the dial that will actually answer for the
+      // same sockets. Only a CLOSURE offer earns this; a bare body offer says the body was
+      // inserted while the closure may still be assembling, so it keeps the blind halves below.
+      // `wave` may still be empty here if the offerer is already dialling on a concurrent rung --
+      // fall through in that case, or the rung would dial nothing at all.
+      if (offerExclusive && !wave.isEmpty()) {
+        return wave;
+      }
       claimOfferers(offerBook.bodyOfferers(point), wave, width, inFlight);
     }
 
