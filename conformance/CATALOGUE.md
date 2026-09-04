@@ -6,15 +6,15 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**918 findings** across 16 domains.
+**967 findings** across 18 domains.
 
 ## By severity
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 409 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 247 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 187 | Peers, clients or operator tooling break; the chain does not fork. |
+| CONSENSUS-CRITICAL | 445 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 254 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 193 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 53 | Observable but harmless divergence. |
 | REFUTED | 9 | Claim disproved by review. Kept so it is not rediscovered as new. |
 | FOLDED | 13 | Merged into another finding. Kept so nothing is renumbered. |
@@ -29,7 +29,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | CONFIRMED | 551 |
 | CORRECTED | 144 |
 | FOLDED | 13 |
-| NEW | 137 |
+| NEW | 186 |
 | NOT REVIEWED | 61 |
 | REFUTED | 11 |
 | UNVERIFIABLE | 1 |
@@ -39,7 +39,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Status | Count |
 |---|---:|
 | GROUND_TRUTH_PENDING | 193 |
-| SPEC_ONLY | 584 |
+| SPEC_ONLY | 633 |
 | VERIFIED | 141 |
 
 See `VECTORS.md` for what each status means.
@@ -60,10 +60,12 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `fees` | [Fees, value arithmetic, deposits](catalogue/02-fees-value-arithmetic.md) | 54 | 37 | 100% | 3 |
 | `governance` | [Conway/Dijkstra governance](catalogue/04-conway-governance.md) | 70 | 43 | 100% | 67 |
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 59 | 33 | 100% | 1 |
+| `headers` | [Header and block acceptance](catalogue/20-header-block-boundaries.md) | 28 | 16 | 100% | 0 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 44 | 1 | 100% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 52 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
+| `rules` | [Rule accept/reject boundaries](catalogue/19-rule-boundaries.md) | 21 | 20 | 100% | 0 |
 | `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 61 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 44 | 2 | 100% | 1 |
 | `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 59 |
@@ -360,6 +362,27 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `HFK-53` | Plutus script semantics are keyed on the live major protocol version, not on the era — builtin availability changes at 9, 10 and 11 inside Conway | Alonzo onward, every major protocol version bump, includi... | SPEC_ONLY |
 | `HFK-54` | Ten CBOR decoders change shape at "PV9" and twenty at "PV12" — and none of them is named by a hardfork* predicate | Conway (the @9 gates) and Dijkstra (the @12 gates). Becau... | SPEC_ONLY |
 
+### Header and block acceptance
+
+| ID | Finding | Applies to | Vector |
+|---|---|---|---|
+| `HDR-03` | The "actual body size" is the concatenated length of the *received* segment slices — no outer array header, no re-encoding — except in Dijkstra | Shelley–Conway (segment concatenation); Dijkstra (whole-b... | SPEC_ONLY |
+| `HDR-04` | The ChainSync rollForward order is fixed, and only three of its five steps can reject | all eras; this is the *only* path by which a header from ... | SPEC_ONLY |
+| `HDR-05` | The clock-skew boundary is strict on the rejecting side — a header arriving exactly skew early is accepted | all eras; a node-wide configuration constant, not a chain... | SPEC_ONLY |
+| `HDR-06` | A header beyond the forecast horizon blocks; it is never rejected — the observable difference is a stalled peer, not a failed one | all Shelley-based eras | SPEC_ONLY |
+| `HDR-07` | Block number is strict successor equality, not monotonicity — and it is the *first* check of all | all eras. Shelley-based blocks take the default (succ); B... | SPEC_ONLY |
+| `HDR-08` | Slot monotonicity is >= against succ(tipSlot) — strict for every Shelley-based era, non-strict only for a Byron EBB | Shelley through Dijkstra: strict (hdrSlot > tipSlot). Byr... | SPEC_ONLY |
+| `HDR-11` | Both size checks in the envelope are inclusive (<=), and the body-size check compares the header's declared size against the ledger view's maximum | TPraos and Praos alike (envelopeCheck is shared) | SPEC_ONLY |
+| `HDR-15` | The TPraos overlay branch is chosen before any VRF or opcert work, and a non-active overlay slot fails unconditionally | TPraos only (Shelley, Allegra, Mary), and only while d > 0 | SPEC_ONLY |
+| `HDR-16` | Praos's opcert checks run in a fixed six-step order, and two of them straddle the counter | Praos (Alonzo onward). TPraos runs the same list minus st... | SPEC_ONLY |
+| `HDR-17` | An issuer absent from the pool distribution fails at the *lookup*, before any VRF arithmetic — including when f = 1 | Praos and TPraos alike (praosVrfChecks mirrors doValidate... | SPEC_ONLY |
+| `HDR-18` | checkLeaderNatValue has three outcomes, not two — MaxReached is a rejection | all eras | SPEC_ONLY |
+| `HDR-21` | When a whole block is applied, the body is validated before the header — the opposite of the ChainSync order and of the doc comment | all eras, all blocks; this is the ChainDB's validation path | SPEC_ONLY |
+| `HDR-24` | The body-size and body-hash checks are == and both are reachable with an empty body | Shelley–Conway (segmented body); Dijkstra changes both qu... | SPEC_ONLY |
+| `HDR-25` | Two headers in the same slot: rejected on the same chain, accepted on different chains — the difference between validity and selection | all Shelley-based eras | SPEC_ONLY |
+| `HDR-27` | At an epoch boundary nothing in header validation changes; the boundary lives entirely in tickChainDepState, and it fires once however many epochs are skipped | all Shelley-based eras | SPEC_ONLY |
+| `HDR-28` | At a hard-fork boundary the era check compares the header against the ledger view's era, which is the forecast era for the header's own slot | Cardano (the HFC); every era transition | SPEC_ONLY |
+
 ### Mempool and block forging
 
 | ID | Finding | Applies to | Vector |
@@ -456,6 +479,31 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `RWD-48` | Dijkstra adds a maxPledgeLeverage cap to maxPool' (CIP-50); it is SNothing in every earlier era | Dijkstra onwards | SPEC_ONLY |
 | `RWD-51` | The prevPParams lag means the reward update built in the FIRST epoch after a hard fork still uses the PRE-fork major version | every hard fork that changes reward behaviour — pv 2 -> 3... | SPEC_ONLY |
 | `RWD-52` | Dijkstra runs HARDFORK BEFORE SNAP, so a Dijkstra snapshot sees post-hard-fork state | Dijkstra only (Shelley..Conway have no HARDFORK step insi... | SPEC_ONLY |
+
+### Rule accept/reject boundaries
+
+| ID | Finding | Applies to | Vector |
+|---|---|---|---|
+| `RUL-01` | Shelley/Allegra/Mary/Alonzo/Babbage withdrawals must drain the account exactly, and the comparison is == against the pre-CERTS balance | LEDGER, Shelley (pv 2) through Babbage (pv 8); Conway pv ... | SPEC_ONLY |
+| `RUL-02` | Conway ConwayTreasuryValueMismatch is exact equality against the chain-account treasury, and is skipped entirely for a phase-2-invalid transaction | LEDGER, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-03` | ConwayTxRefScriptsSizeTooBig compares <= against a hardcoded 204 800, and the size double-counts a script shared by two UTxO entries | LEDGER, Conway (pv 9–11); Dijkstra uses batchNonDistinctR... | SPEC_ONLY |
+| `RUL-04` | ConwayWdrlNotDelegatedToDRep fires only at pv ≥ 10, is keyed on key-hash accounts only, and reads the pre-CERTS account state | LEDGER, Conway pv 10 and 11, Dijkstra | SPEC_ONLY |
+| `RUL-05` | At pv 11 the withdrawal check, the drain and the DRep-expiry bumps move from CERTS to LEDGER — the failure constructor changes, and so does the order relative to the certificates | LEDGER/CERTS, Conway pv 10 → pv 11 transition, and Dijkstra | SPEC_ONLY |
+| `RUL-06` | Shelley ttl is ttl >= slot — inclusive, and the source comment says the opposite | UTXO, Shelley only (pv 2); the ttl field disappears at Al... | SPEC_ONLY |
+| `RUL-07` | Allegra-and-later ValidityInterval — lower bound inclusive, upper bound exclusive, SNothing on either side is ±∞ | UTXO and SUBUTXO, Allegra (pv 3) through Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-09` | OutsideForecast fires only when the transaction has at least one redeemer *and* an SJust invalidHereafter; the epoch info is linearly extended first | UTXO (Alonzo pv 5 → Dijkstra pv 12) and SUBUTXO (Dijkstra) | SPEC_ONLY |
+| `RUL-10` | InputSetEmptyUTxO tests the spending input set only, /= Set.empty, and is never relaxed | UTXO, all eras Shelley → Dijkstra; SUBUTXO in Dijkstra (p... | SPEC_ONLY |
+| `RUL-11` | BadInputsUTxO is a set difference against the UTxO, and a transaction cannot spend an output it creates | UTXO, all eras | SPEC_ONLY |
+| `RUL-12` | FeeTooSmallUTxO is minFee <= txFee — equality is accepted, and it is the only comparison in the fee block | UTXO, all eras Shelley → Dijkstra | SPEC_ONLY |
+| `RUL-13` | The size that feeds both minFee and maxTxSize is body + wits + auxData + 1, which is the wire size minus one byte from Alonzo on | UTXO, Shelley → Dijkstra; the discrepancy exists only fro... | SPEC_ONLY |
+| `RUL-14` | The size term of minFee multiplies a Word32 by a Coin, and both era formulas add the flat term after the multiplication with no rounding | UTXO, Shelley → Dijkstra | SPEC_ONLY |
+| `RUL-15` | txscriptfee rounds with ceiling on the combined mem+steps cost, never on each term separately | UTXO fee, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-16` | Conway's reference-script fee is a per-tier floor with a hardcoded 25 600-byte stride and a 1.2× multiplier — the price jumps at exactly 25 601 bytes | UTXO fee, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-17` | MaxTxSizeUTxO is txSize <= maxTxSize with both sides Word32, and the compared size is the one from RUL-13 | UTXO, all eras; Dijkstra checks it only on the top-level ... | SPEC_ONLY |
+| `RUL-18` | ValueNotConservedUTxO is equality of two Values, and the mint is split — positive quantities join consumed, negative quantities join produced as their absolute value | UTXO, all eras; Dijkstra evaluates it batch-wide (RUL-81) | SPEC_ONLY |
+| `RUL-19` | A stake credential registered and deregistered in the same transaction refunds ppKeyDeposit, not the stored deposit — and the fold is order-sensitive | value conservation, all eras Shelley → Dijkstra | SPEC_ONLY |
+| `RUL-20` | The pool deposit is charged once per distinct pool id per transaction, and not at all for a pool already in psStakePools | value conservation, all eras | SPEC_ONLY |
+| `RUL-21` | Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal count is a list length, so duplicate proposals each pay | value conservation, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 
 ### Plutus/ledger script integration
 
@@ -775,6 +823,22 @@ is rediscovered as new.
 | `GOV-61` | CONSENSUS-CRITICAL | at PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind | [VERIFIED](vectors/governance/GOV-61.json) |
 | `GOV-66` | CONSENSUS-CRITICAL | a ParameterChange enacted earlier in a pass changes the thresholds for later actions in the same pass | [VERIFIED](vectors/governance/GOV-66.json) |
 | `GOV-68` | CONSENSUS-CRITICAL | pdTotalActiveStake can never be zero — the SPO denominator only collapses through abstention | [GROUND_TRUTH_PENDING](vectors/governance/GOV-68.json) |
+| `HDR-03` | CONSENSUS-CRITICAL | The "actual body size" is the concatenated length of the *received* segment slices — no outer array header, no re-encoding — except in Dijkstra | SPEC_ONLY |
+| `HDR-04` | CONSENSUS-CRITICAL | The ChainSync rollForward order is fixed, and only three of its five steps can reject | SPEC_ONLY |
+| `HDR-05` | CONSENSUS-CRITICAL | The clock-skew boundary is strict on the rejecting side — a header arriving exactly skew early is accepted | SPEC_ONLY |
+| `HDR-06` | CONSENSUS-CRITICAL | A header beyond the forecast horizon blocks; it is never rejected — the observable difference is a stalled peer, not a failed one | SPEC_ONLY |
+| `HDR-07` | CONSENSUS-CRITICAL | Block number is strict successor equality, not monotonicity — and it is the *first* check of all | SPEC_ONLY |
+| `HDR-08` | CONSENSUS-CRITICAL | Slot monotonicity is >= against succ(tipSlot) — strict for every Shelley-based era, non-strict only for a Byron EBB | SPEC_ONLY |
+| `HDR-11` | CONSENSUS-CRITICAL | Both size checks in the envelope are inclusive (<=), and the body-size check compares the header's declared size against the ledger view's maximum | SPEC_ONLY |
+| `HDR-15` | CONSENSUS-CRITICAL | The TPraos overlay branch is chosen before any VRF or opcert work, and a non-active overlay slot fails unconditionally | SPEC_ONLY |
+| `HDR-16` | CONSENSUS-CRITICAL | Praos's opcert checks run in a fixed six-step order, and two of them straddle the counter | SPEC_ONLY |
+| `HDR-17` | CONSENSUS-CRITICAL | An issuer absent from the pool distribution fails at the *lookup*, before any VRF arithmetic — including when f = 1 | SPEC_ONLY |
+| `HDR-18` | CONSENSUS-CRITICAL | checkLeaderNatValue has three outcomes, not two — MaxReached is a rejection | SPEC_ONLY |
+| `HDR-21` | CONSENSUS-CRITICAL | When a whole block is applied, the body is validated before the header — the opposite of the ChainSync order and of the doc comment | SPEC_ONLY |
+| `HDR-24` | CONSENSUS-CRITICAL | The body-size and body-hash checks are == and both are reachable with an empty body | SPEC_ONLY |
+| `HDR-25` | CONSENSUS-CRITICAL | Two headers in the same slot: rejected on the same chain, accepted on different chains — the difference between validity and selection | SPEC_ONLY |
+| `HDR-27` | CONSENSUS-CRITICAL | At an epoch boundary nothing in header validation changes; the boundary lives entirely in tickChainDepState, and it fires once however many epochs are skipped | SPEC_ONLY |
+| `HDR-28` | CONSENSUS-CRITICAL | At a hard-fork boundary the era check compares the header against the ledger view's era, which is the forecast era for the header's own slot | SPEC_ONLY |
 | `HFK-01` | CONSENSUS-CRITICAL | Byron address bytes are wrapped verbatim into a Shelley bootstrap address, never re-derived | SPEC_ONLY |
 | `HFK-02` | CONSENSUS-CRITICAL | TxId hashes are byte-reinterpreted across the Byron/Shelley hash-algorithm boundary | SPEC_ONLY |
 | `HFK-04` | CONSENSUS-CRITICAL | Byron genesis/delegation verification keys are never translated — GenDelegs comes 100% from the Shelley genesis file | SPEC_ONLY |
@@ -848,6 +912,26 @@ is rediscovered as new.
 | `PRA-46` | CONSENSUS-CRITICAL | VRF verification re-derives the output and compares it — the header's output field is authenticated | [GROUND_TRUTH_PENDING](vectors/praos/PRA-46.json) |
 | `PRA-47` | CONSENSUS-CRITICAL | The chain-selection VRF tiebreaker uses different values in TPraos and Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-47.json) |
 | `PRA-48` | CONSENSUS-CRITICAL | There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots | [GROUND_TRUTH_PENDING](vectors/praos/PRA-48.json) |
+| `RUL-01` | CONSENSUS-CRITICAL | Shelley/Allegra/Mary/Alonzo/Babbage withdrawals must drain the account exactly, and the comparison is == against the pre-CERTS balance | SPEC_ONLY |
+| `RUL-02` | CONSENSUS-CRITICAL | Conway ConwayTreasuryValueMismatch is exact equality against the chain-account treasury, and is skipped entirely for a phase-2-invalid transaction | SPEC_ONLY |
+| `RUL-03` | CONSENSUS-CRITICAL | ConwayTxRefScriptsSizeTooBig compares <= against a hardcoded 204 800, and the size double-counts a script shared by two UTxO entries | SPEC_ONLY |
+| `RUL-04` | CONSENSUS-CRITICAL | ConwayWdrlNotDelegatedToDRep fires only at pv ≥ 10, is keyed on key-hash accounts only, and reads the pre-CERTS account state | SPEC_ONLY |
+| `RUL-05` | CONSENSUS-CRITICAL | At pv 11 the withdrawal check, the drain and the DRep-expiry bumps move from CERTS to LEDGER — the failure constructor changes, and so does the order relative to the certificates | SPEC_ONLY |
+| `RUL-06` | CONSENSUS-CRITICAL | Shelley ttl is ttl >= slot — inclusive, and the source comment says the opposite | SPEC_ONLY |
+| `RUL-07` | CONSENSUS-CRITICAL | Allegra-and-later ValidityInterval — lower bound inclusive, upper bound exclusive, SNothing on either side is ±∞ | SPEC_ONLY |
+| `RUL-09` | CONSENSUS-CRITICAL | OutsideForecast fires only when the transaction has at least one redeemer *and* an SJust invalidHereafter; the epoch info is linearly extended first | SPEC_ONLY |
+| `RUL-10` | CONSENSUS-CRITICAL | InputSetEmptyUTxO tests the spending input set only, /= Set.empty, and is never relaxed | SPEC_ONLY |
+| `RUL-11` | CONSENSUS-CRITICAL | BadInputsUTxO is a set difference against the UTxO, and a transaction cannot spend an output it creates | SPEC_ONLY |
+| `RUL-12` | CONSENSUS-CRITICAL | FeeTooSmallUTxO is minFee <= txFee — equality is accepted, and it is the only comparison in the fee block | SPEC_ONLY |
+| `RUL-13` | CONSENSUS-CRITICAL | The size that feeds both minFee and maxTxSize is body + wits + auxData + 1, which is the wire size minus one byte from Alonzo on | SPEC_ONLY |
+| `RUL-14` | CONSENSUS-CRITICAL | The size term of minFee multiplies a Word32 by a Coin, and both era formulas add the flat term after the multiplication with no rounding | SPEC_ONLY |
+| `RUL-15` | CONSENSUS-CRITICAL | txscriptfee rounds with ceiling on the combined mem+steps cost, never on each term separately | SPEC_ONLY |
+| `RUL-16` | CONSENSUS-CRITICAL | Conway's reference-script fee is a per-tier floor with a hardcoded 25 600-byte stride and a 1.2× multiplier — the price jumps at exactly 25 601 bytes | SPEC_ONLY |
+| `RUL-17` | CONSENSUS-CRITICAL | MaxTxSizeUTxO is txSize <= maxTxSize with both sides Word32, and the compared size is the one from RUL-13 | SPEC_ONLY |
+| `RUL-18` | CONSENSUS-CRITICAL | ValueNotConservedUTxO is equality of two Values, and the mint is split — positive quantities join consumed, negative quantities join produced as their absolute value | SPEC_ONLY |
+| `RUL-19` | CONSENSUS-CRITICAL | A stake credential registered and deregistered in the same transaction refunds ppKeyDeposit, not the stored deposit — and the fold is order-sensitive | SPEC_ONLY |
+| `RUL-20` | CONSENSUS-CRITICAL | The pool deposit is charged once per distinct pool id per transaction, and not at all for a pool already in psStakePools | SPEC_ONLY |
+| `RUL-21` | CONSENSUS-CRITICAL | Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal count is a list length, so duplicate proposals each pay | SPEC_ONLY |
 | `RWD-01` | CONSENSUS-CRITICAL | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | SPEC_ONLY |
 | `RWD-03` | CONSENSUS-CRITICAL | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | SPEC_ONLY |
 | `RWD-04` | CONSENSUS-CRITICAL | The current pv<=2 rule (Set minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations | SPEC_ONLY |
@@ -1121,6 +1205,12 @@ is rediscovered as new.
 | `GOV-65` | VALIDITY | empty voting_procedures and proposal_procedures fields are decode errors | [GROUND_TRUTH_PENDING](vectors/governance/GOV-65.json) |
 | `GOV-67` | VALIDITY | currentTreasuryValue in the tx body, when present, must equal the live treasury exactly | [GROUND_TRUTH_PENDING](vectors/governance/GOV-67.json) |
 | `GOV-70` | VALIDITY | at PV9 the Plutus V3 script context omits the deposit and refund on stake reg/unreg certificates | [GROUND_TRUTH_PENDING](vectors/governance/GOV-70.json) |
+| `HDR-02` | VALIDITY | The block-body decoder enforces three structural equalities before any rule runs, and the empty-body case makes the aux-data range empty | SPEC_ONLY |
+| `HDR-09` | VALIDITY | At genesis the previous-hash check compares *constructors only* — there is no genesis hash to match | SPEC_ONLY |
+| `HDR-12` | VALIDITY | The obsolete-node check is inclusive, is the first of the three era envelope checks, and its right-hand side is a node-configuration constant (11, or 12 with experimental hard forks) | SPEC_ONLY |
+| `HDR-20` | VALIDITY | The ChainDB drops a block before validating it in three cases, and the block-number test is against the immutable tip's anchor, weakly | SPEC_ONLY |
+| `HDR-22` | VALIDITY | revalidateHeader performs no protocol validation and its envelope check is compiled out of release builds | SPEC_ONLY |
+| `HDR-26` | VALIDITY | A repeated block number is rejected on the same chain and is normal across forks; the *only* era where it is legal on one chain is Byron | SPEC_ONLY |
 | `HFK-03` | VALIDITY | Zero-value Byron outputs are silently dropped, not carried into the Shelley UTxO | SPEC_ONLY |
 | `HFK-06` | VALIDITY | nesBprev/nesBcur (blocks-made history) reset to empty at the Byron→Shelley boundary | SPEC_ONLY |
 | `HFK-07` | VALIDITY | The Shelley reserves pot at the boundary is maxLovelaceSupply − sum(translated UTxO), and the treasury starts at exactly 0 | SPEC_ONLY |
@@ -1163,6 +1253,7 @@ is rediscovered as new.
 | `PRA-39` | VALIDITY | Ledger-view forecast range is at+1 … at+stabilityWindow (exclusive upper bound at+1+W), and it always uses 3k/f | [GROUND_TRUTH_PENDING](vectors/praos/PRA-39.json) |
 | `PRA-45` | VALIDITY | isNewEpoch uses EpochNo 0 as the reference at Origin | [GROUND_TRUTH_PENDING](vectors/praos/PRA-45.json) |
 | `PRA-51` | VALIDITY | On an f = 1 network the PoolDistr domain becomes validity-relevant, because the leader check no longer looks at stake | [GROUND_TRUTH_PENDING](vectors/praos/PRA-51.json) |
+| `RUL-08` | VALIDITY | A validity interval whose lower bound exceeds its upper bound is not a structural error — it is simply unsatisfiable, and the degenerate empty interval [n, n) rejects at every slot | SPEC_ONLY |
 | `RWD-26` | VALIDITY | A Ptr's slot component is truncated to 32 bits when the pointer is created | SPEC_ONLY |
 | `RWD-35` | VALIDITY | Retirement epoch must satisfy currentEpoch < e <= currentEpoch + eMax (both bounds strict/inclusive as written) | SPEC_ONLY |
 | `RWD-38` | VALIDITY | Delegating to an unregistered pool is a predicate failure; certificate effects are sequential within a transaction and across transactions in a block | SPEC_ONLY |
@@ -1315,6 +1406,12 @@ is rediscovered as new.
 | `GOV-47` | INTEROP | enacted PParams reach the ledger via FuturePParams, and only when a ParameterChange or HardForkInitiation was enacted | [VERIFIED](vectors/governance/GOV-47.json) |
 | `GOV-55` | INTEROP | Dijkstra re-encodes GOVCERT deposit/refund mismatches with a different CBOR shape | [GROUND_TRUTH_PENDING](vectors/governance/GOV-55.json) |
 | `GOV-69` | INTEROP | the order of GOV's predicate checks fixes which failure a conformance harness sees | [GROUND_TRUTH_PENDING](vectors/governance/GOV-69.json) |
+| `HDR-01` | INTEROP | A malformed block or header is a *deserialisation* failure, not a validation failure — different layer, different observable | SPEC_ONLY |
+| `HDR-10` | INTEROP | validateEnvelope's five stages, and which failures mask which | SPEC_ONLY |
+| `HDR-13` | INTEROP | The ledger's own sequence check (prtlSeqChecks) is not run by the node — and its order is different from the one that is | SPEC_ONLY |
+| `HDR-14` | INTEROP | Praos reports one protocol failure; TPraos reports all of them, and the list order is set by an accumulate-then-reverse-per-nesting-level rule | SPEC_ONLY |
+| `HDR-19` | INTEROP | blockMatchesHeader is a BlockFetch and storage check, not a ledger rule — the body hash is enforced twice, in two layers, with two different verdicts | SPEC_ONLY |
+| `HDR-23` | INTEROP | BBODY accumulates — a block can fail four ways at once and all four are reported | SPEC_ONLY |
 | `HFK-09` | INTEROP | On mainnet, ShelleyGenesis's initialFunds is empty — the genesisUTxO/initialFundsPseudoTxIn machinery is never exercised by the real Byron→Shelley hard fork | SPEC_ONLY |
 | `HFK-22` | INTEROP | Alonzo's genesis costModels JSON must contain PlutusV1; any other language key is silently ignored, not rejected | SPEC_ONLY |
 | `HFK-39` | INTEROP | The node's default maximum supported protocol version is hardcoded to 11 (Conway) unless an experimental-hardforks configuration flag is set, in which case 12 (Dijkstra) is announced | SPEC_ONLY |

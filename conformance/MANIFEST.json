@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "summary": {
-    "findings": 918,
+    "findings": 967,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 409,
+      "CONSENSUS-CRITICAL": 445,
       "COSMETIC": 53,
       "FOLDED": 13,
-      "INTEROP": 187,
+      "INTEROP": 193,
       "REFUTED": 9,
-      "VALIDITY": 247
+      "VALIDITY": 254
     },
     "byDomain": {
       "address": 56,
@@ -20,24 +20,26 @@
       "fees": 54,
       "governance": 70,
       "hardfork": 59,
+      "headers": 28,
       "mempool": 44,
       "network": 62,
       "praos": 52,
       "rewards": 52,
+      "rules": 21,
       "scripts": 62,
       "storage": 44,
       "utxo": 85
     },
     "byStatus": {
       "GROUND_TRUTH_PENDING": 193,
-      "SPEC_ONLY": 584,
+      "SPEC_ONLY": 633,
       "VERIFIED": 141
     },
     "byReview": {
       "CONFIRMED": 551,
       "CORRECTED": 144,
       "FOLDED": 13,
-      "NEW": 137,
+      "NEW": 186,
       "NOT REVIEWED": 61,
       "REFUTED": 11,
       "UNVERIFIABLE": 1
@@ -25698,6 +25700,1544 @@
       "consequence": "mempool admission diverges from the reference under any explicit override — a client that submits a transaction the real node accepts gets MempoolFull from the reimplementation, or the reverse.",
       "testVector": "with maxBlockBodySize = 65536: {\"MempoolCapacityBytesOverride\": 1000000} → capacity is 16 × oneBlock, i.e. 1,048,576 bytes, not 1,000,000. {\"MempoolCapacityBytesOverride\": 65536} → exactly 1 × oneBlock. {\"MempoolCapacityBytesOverride\": 65537} → 2 × oneBlock, i.e. the capacity more than doubles for one extra configured byte. {\"MempoolCapacityBytesOverride\": 1} → 1 × oneBlock (the max 1 floor), not a one-byte mempool. {\"MempoolCapacityBytesOverride\": \"NoOverride\"} → 2 × oneBlock, the same as omitting the key.",
       "goldenData": "cardano-node/configuration/cardano/mainnet-config.yaml:265-277 (the commented documentation of the field, which describes it purely in bytes and does not mention the rounding) --- Source: FromJSON PartialNodeConfiguration in cardano-node/cardano-node/src/Cardano/Node/Configuration/POM.hs:322-473, defaults in defaultPartialNodeConfiguration (:726-796) and role-dependent overrides in makeNodeConfiguration (:804-999), cross-referenced with ouroboros-network's Diffusion/Configuration.hs for concrete default numbers. \"Required\" = parse fails if absent and no default fills it in. Two facts govern the whole table and are easy to miss: The file may be YAML or JSON. It is read with Data.Yaml.decodeFileThrow (POM.hs:71 for the import, :1017 for the call), so every shipped .json config is simply the JSON subset of YAML. Consequences: YAML 1.1 scalar rules apply, so PeerSharing: yes is the boolean true, and MinNodeVersion: 11.1.0 is a string only because it contains two dots (11.1 would be the number 11.1). Parse failures surface as AesonException \"Error in $: …\", which is why every error string quoted in this catalogue is shown with an Error in $: prefix. Relative paths resolve against the file that names them, not the working directory. After decoding, parseNodeConfigurationFP rewrites every path in the config with adjustFilePaths (takeDirectory fp </>) (POM.hs:1018-1019), so ByronGenesisFile: mainnet-byron-genesis.json means \"next to the config file\". The topology reader does the same against the *topology* file's own directory (TopologyP2P.hs:102-103), which matters for peerSnapshotFile. A reimplementation that resolves either against getcwd finds the files only when the node happens to be started from the right directory. Merge order is defaultPartialNodeConfiguration <> configYamlPc <> partialConf (Run.hs:217) — built-in defaults, then the config file, then the CLI. Because Last keeps the rightmost Just, any field carrying a Last (Just …) default in POM.hs:726-796 can never be Nothing by the time makeNodeConfiguration runs, which makes the corresponding \"Missing …\" error branch unreachable from the config-file path (see CFG-07 and CFG-16 for two such branches). | JSON field | Type | Default when omitted | file:line | |---|---|---|---| | Protocol | string enum (\"Cardano\" only; any other value is a parse failure, CFG-01) | CardanoProtocol | POM.hs:348, Protocol/Types.hs:36-40 | | SocketPath | string (path) | — (CLI/env alternative exists) | POM.hs:328 | | DatabasePath | string (path) or object {\"ImmutableDbPath\": …, \"VolatileDbPath\": …} → MultipleDbPaths; anything else fails NodeDatabasePaths must be an object or a string | OnePathForAllDbs \"mainnet/db/\" | POM.hs:329, 730; Orphans.hs:35-43 | | DiffusionMode | \"InitiatorOnly\" \\| \"InitiatorAndResponder\"; else Parsing NodeDiffusionMode failed: can be either 'InitiatorOnly' or 'InitiatorAndResponder' | InitiatorAndResponderDiffusionMode | POM.hs:330-331, 732; Types.hs:157-165 | | ExperimentalProtocolsEnabled (was TestEnableDevelopmentNetworkProtocols) | bool; old key present without the new one is a parse failure (CFG-07) | False | POM.hs:332-341, 733 | | MaxConcurrencyBulkSync | int (Word) | unset (Nothing) | POM.hs:344, Types.hs:117-125 | | MaxConcurrencyDeadline | int (Word) | unset (Nothing) | POM.hs:345, Types.hs:117-125 | | ByronGenesisFile / GenesisFile | string (path) | required (one of the two; both present is an error whose text lacks a space, CFG-02) | POM.hs:585-595 | | ByronGenesisHash | hex string, exactly 64 hex chars (Hash Blake2b_256) | unset (no hash check, CFG-33) | POM.hs:596, Types.hs:205-206 | | RequiresNetworkMagic | \"RequiresMagic\" \\| \"RequiresNoMagic\", plus the legacy aliases \"NMMustBeJust\" (= Magic) and \"NMMustBeNothing\" (= NoMagic) | RequiresNoMagic | POM.hs:598-599; ProtocolMagic.hs:136-144 | | PBftSignatureThreshold | double | unset | POM.hs:600 | | LastKnownBlockVersion-Major | int (Word16) | required | POM.hs:601 | | LastKnownBlockVersion-Minor | int (Word16) | required | POM.hs:602 | | LastKnownBlockVersion-Alt | int (Word8) or null | required to be present — .: fails on a missing key; only an explicit null yields 0 (CFG-06) | POM.hs:603 | | MaxKnownMajorProtocolVersion | int | *unparsed — no effect* (CFG-18) | n/a | | MinNodeVersion | string | *unparsed — no effect* (CFG-18) | n/a | | ApplicationName | string | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:3) | | ApplicationVersion | int | *unparsed — no effect*, same class as CFG-18 | n/a (present at testnet-template-config.json:4) | | EnableP2P | bool | *unparsed — no effect*; the literal string survives only inside a topology parse-error hint (CFG-35) | n/a (TopologyP2P.hs:120) | | ShelleyGenesisFile / GenesisFile | string (path) | required (one of the two) | POM.hs:615-625 | | ShelleyGenesisHash | hex string | unset (no hash check) | POM.hs:626 | | AlonzoGenesisFile | string (path) | required | POM.hs:634 | | AlonzoGenesisHash | hex string | unset | POM.hs:635 | | ConwayGenesisFile | string (path) | required (CFG-09) | POM.hs:642 | | ConwayGenesisHash | hex string | unset | POM.hs:643 | | DijkstraGenesisFile | string (path) | required only if ExperimentalHardForksEnabled (CFG-08) | POM.hs:650 | | DijkstraGenesisHash | hex string | unset | POM.hs:651 | | ExperimentalHardForksEnabled (was TestEnableDevelopmentHardForkEras) | bool; old key alone is a parse failure, same rule as CFG-07 | False | POM.hs:659-668 | | TestShelleyHardForkAtEpoch | int | unset | POM.hs:670 | | TestShelleyHardForkAtVersion | int | unset; never reaches a hard-fork trigger (CFG-53) | POM.hs:671 | | TestAllegraHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:673-674 | | TestMaryHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:676-677 | | TestAlonzoHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:679-680 | | TestBabbageHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:682-683 | | TestConwayHardForkAtEpoch/Version | int | unset; Version inert (CFG-53) | POM.hs:685-686 | | TestDijkstraHardForkAtEpoch/Version | int | unset; only read if ExperimentalHardForksEnabled; Version inert (CFG-53) | POM.hs:688-690 | | CheckpointsFile | string (path) | unset (no checkpoints) | POM.hs:718 | | CheckpointsFileHash | hex string (blake2b-256 of the raw file bytes; mismatch → CheckpointsHashMismatch) | unset | POM.hs:719, Protocol/Checkpoints.hs:64-71 | | MempoolCapacityBytesOverride | int (Word32) \\| \"NoOverride\" | unset → 2 blocks. The override is rounded up to whole blocks, minimum 1 — the capacity is never the literal byte count (CFG-54) | POM.hs:475-487; Mempool/Capacity.hs:56-79 | | SnapshotInterval (top-level, deprecated) | int (slots); ≤ 0 → Non-positive SnapshotInterval: Just 0 | fallback under LedgerDB/LedgerDB.Snapshots; ignored when Snapshots: \"Mithril\"; presence logs a MovedTopLevelOption Warning at startup | POM.hs:494-497, 522-523; Run.hs:548-553 | | NumOfDiskSnapshots (top-level, deprecated) | int | as above (fallback + MovedTopLevelOption Warning) | POM.hs:498, 522-523 | | LedgerDB.QueryBatchSize | int | DefaultQueryBatchSize | POM.hs:544 | | LedgerDB.Backend | \"V2InMemory\" \\| \"V2LSM\" | \"V2InMemory\" | POM.hs:545-552 | | LedgerDB.LSMDatabasePath/LSMExportPath | string (path), only read when Backend: V2LSM | unset | POM.hs:549-550 | | LedgerDB.Snapshots | \"Mithril\" \\| object; any other name → Unknown named ledger snapshot policy: X. Expected \"Mithril\" or an object with snapshot options. | flat/legacy fields (CFG-11) | POM.hs:565-581 | | LedgerDB.Snapshots.SnapshotInterval | int (slots) | 40 × securityParam (dynamic, CFG-11) | Snapshots.hs:639-676 | | LedgerDB.Snapshots.NumOfDiskSnapshots | int | 2 | Snapshots.hs:675 | | LedgerDB.Snapshots.SlotOffset | int (slots) | 0 | Snapshots.hs:671 | | LedgerDB.Snapshots.RateLimit | integer seconds only — goes through secondsToDiffTime :: Integer -> DiffTime, so a fractional value is a parse error | 600 (10 min) | Snapshots.hs:672, POM.hs:525 | | LedgerDB.Snapshots.MinDelay/MaxDelay | integer seconds. Setting only one is silently ignored (the pair falls back to the default range) — it is not an error. MinDelay > MaxDelay is an error: Invalid ledger snapshot delay range, MinDelay > MaxDelay: 700 > 600 | 300/600 | POM.hs:526-535 | | ProtocolIdleTimeout | seconds (DiffTime) | 5 — *value UNVERIFIED at the pinned version; the constant is not in the fetched Configuration.hs* | POM.hs:751; wiring at :368 | | TimeWaitTimeout | seconds (DiffTime) | 60 — *value UNVERIFIED at the pinned version, as above* | POM.hs:753; wiring at :369 | | EgressPollInterval | seconds (DiffTime) | 0 (defaultEgressPollInterval) | POM.hs:755 | | ChainSyncIdleTimeout | seconds. 0 is a sentinel meaning \"no idle timeout at all\", not \"time out immediately\" (CFG-52) | NoTimeoutOverride → defaultChainSyncIdleTimeout = 3373s, defined in cardano-diffusion (Cardano.Network.Diffusion.Configuration), not consensus | POM.hs:398, 759, 883-887; Run.hs:88, 513-517 | | MempoolTimeoutSoft | seconds (DiffTime — a JSON number only; a string fails at parse time) | 1.0 (all-or-nothing with the other two, CFG-14) | POM.hs:889-897 | | MempoolTimeoutHard | seconds (DiffTime) | 1.5 | POM.hs:889-897 | | MempoolTimeoutCapacity | seconds (DiffTime) | 5.0 | POM.hs:889-897 | | AcceptedConnectionsLimit | object {hardLimit,softLimit,delay} — all three keys required by the instance | hard 512/soft 384/delay 5s | POM.hs:757, DiffConfig:76-81 | | TargetNumberOfRootPeers | int | 100 (BP) / 60 (relay) (CFG-17) | POM.hs:378, 817-823 | | TargetNumberOfKnownPeers | int | 100 (BP) / 150 (relay) | POM.hs:379 | | TargetNumberOfEstablishedPeers | int | 30 | POM.hs:380 | | TargetNumberOfActivePeers | int | 20 | POM.hs:381 | | TargetNumberOfKnownBigLedgerPeers | int | 15 | POM.hs:382 | | TargetNumberOfEstablishedBigLedgerPeers | int | 10 | POM.hs:383 | | TargetNumberOfActiveBigLedgerPeers | int | 5 | POM.hs:384 | | SyncTargetNumberOfRootPeers | int | 0 | POM.hs:385, 774 | | SyncTargetNumberOfKnownPeers | int | 150 | POM.hs:386, 775 | | SyncTargetNumberOfEstablishedPeers | int | 10 | POM.hs:387, 776 | | SyncTargetNumberOfActivePeers | int | 5 | POM.hs:388, 777 | | SyncTargetNumberOfKnownBigLedgerPeers | int | 100 | POM.hs:389, 778 | | SyncTargetNumberOfEstablishedBigLedgerPeers | int | 40 | POM.hs:390, 779 | | SyncTargetNumberOfActiveBigLedgerPeers | int | 30 | POM.hs:391, 780 | | MinBigLedgerPeersForTrustedState | int | 5 | POM.hs:394, 783 | | ConsensusMode | \"GenesisMode\" \\| \"PraosMode\" — the constructor names, via a generic FromJSON. \"Genesis\"/\"Praos\" are parse failures (CFG-16) | PraosMode | POM.hs:396, 785; ConsensusMode.hs:15-29 | | PeerSharing | bool (bare, not enum string) | role-dependent (CFG-15) | POM.hs:405, 899-905 | | LowLevelGenesisOptions | object (GenesisConfigFlags); sub-keys EnableCSJ, EnableLoEAndGDD, EnableLoP (each default true), BlockFetchGracePeriod, BucketCapacity, BucketRate, CSJJumpSize, GDDRateLimit (each unset) | never required — defaultGenesisConfigFlags survives the merge, so \"Missing GenesisConfigFlags\" is unreachable (CFG-16). Ignored entirely in PraosMode | POM.hs:408, 789, 907-913; Orphans.hs:48-58; Node/Genesis.hs:88-99 | | ResponderCoreAffinityPolicy / ForkPolicy (deprecated alias; the deprecated key wins when both are set, CFG-20) | \"NoResponderCoreAffinity\" \\| \"ResponderCoreAffinity\" | NoResponderCoreAffinity | POM.hs:216, 410-413, 791 | | EnableRpc | bool | False — supplied by makeRpcConfig, not by the parser. *Verified against cardano-rpc-11.0.0.0; the node pins ^>=11.2, so UNVERIFIED at the exact pin* | POM.hs:417, 950; cardano-rpc Cardano/Rpc/Server/Config.hs:73 | | RpcSocketPath | string (path) | rpc.sock in the node socket's own directory — not unset. Enabling RPC without a node socket is a hard error: Configuration error: gRPC endpoint was enabled but node socket file was not specified…. *Same version caveat as EnableRpc* | POM.hs:418, 950; cardano-rpc Config.hs:76-79, 88-91 | | TxSubmissionLogicVersion | \"TxSubmissionLogicV1\" \\| \"TxSubmissionLogicV2\"; else Invalid JSON for TxSubmissionLogicVersion | TxSubmissionLogicV1 (CFG-21) | POM.hs:421, 794 | | TxSubmissionInitDelay | seconds (number). null also yields the default; NoTxSubmissionInitDelay is unreachable from the config file | TxSubmissionInitDelay 60 — defaultTxSubmissionInitDelay in ouroboros-network (Ouroboros/Network/TxSubmission/Inbound/V2/Types.hs), not consensus | POM.hs:422-425, 795 | | StartAsNonProducingNode | bool. Only suppresses setBlockForging; the role-based defaults for PeerSharing and the peer targets still key off hasProtocolFile, so a node with credentials still gets block-producer defaults | False | POM.hs:325, 738; Run.hs:397-398 | | TraceOptionMetricsPrefix | string | \"cardano.node.metrics.\" (CFG-48) | DefaultTraceConfig.hs:14 | | TraceOptionResourceFrequency | int (ms) | trace-dispatcher default | mainnet-config.yaml:132 | | TraceOptionForwarder | object | trace-dispatcher default | mainnet-config.yaml:145-148 | | TraceOptionNodeName / TraceOptionLedgerMetricsFrequency | string / int | trace-dispatcher defaults | trace-dispatcher ConfigurationParser.hs | | TraceOptions | object (per-namespace tracer config). At trace-dispatcher rev 0d697f14 this key is required, and a non-empty value replaces defaultCardanoConfig's option map wholesale rather than merging per namespace. *UNVERIFIED at the pinned ^>=2.13.0* | defaultCardanoConfig (DefaultTraceConfig.hs) | DefaultTraceConfig.hs:12-68 | Note: TraceOption*/TraceOptions are not parsed by PartialNodeConfiguration's FromJSON instance at all — they are parsed independently, from the same YAML/JSON file, by Cardano.Logging's own TraceConfig decoder (outside this repo's scope). Aeson tolerates the same file being decoded twice by two different partial records, each ignoring keys it doesn't recognize, which is how these two independently-defined config surfaces coexist in one file.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-01",
+      "domain": "rules",
+      "title": "Shelley/Allegra/Mary/Alonzo/Babbage withdrawals must drain the account exactly, and the comparison is == against the pre-CERTS balance",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L40",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "LEDGER, Shelley (pv 2) through Babbage (pv 8); Conway pv 9–10 via CERTS; Conway pv 11+ back in LEDGER (RUL-05)",
+      "behaviour": "testIncompleteAndMissingWithdrawals splits the withdrawal map into two classes and reports each with its own constructor. The predicate is withdrawalAmount == fromCompact (account ^. balanceAccountStateL) — equality, not <=. There is no inclusive side: any amount other than the exact stored balance is rejected. The balance read is the one *before* any certificate in this transaction is applied, and before drainAccounts. An account that is absent from Accounts, or whose AccountAddress carries the wrong network id, is classified missing (ShelleyWithdrawalsMissingAccounts) rather than incomplete (ShelleyIncompleteWithdrawals) — two different failures for what a naive implementation treats as one. Sharpens UTX-41, UTX-42.",
+      "naiveTrap": "writing if (withdrawal > balance) reject;. That accepts a partial withdrawal, which Haskell rejects. The second trap is evaluating the balance *after* applying this transaction's UnRegCert, which makes a \"deregister and withdraw everything in one transaction\" pattern fail.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/State/Account.hs",
+          "lines": "213-217",
+          "line": 213,
+          "endLine": 217
+        },
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs",
+          "lines": "366-374",
+          "line": 366,
+          "endLine": 374
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects (partial withdrawal), and the ada accounting then diverges permanently because drainAccounts zeroes the account regardless.",
+      "testVector": "account balance = 1 000 000 lovelace, registered, correct network. - Accepted: withdrawal of exactly 1_000_000. - Rejected: withdrawal of 999_999 → ShelleyIncompleteWithdrawals with Mismatch {mismatchSupplied = Coin 999999, mismatchExpected = Coin 1000000}. - Rejected: withdrawal of 1_000_001 → the same constructor, same shape. - Accepted (degenerate): balance = 0, withdrawal of exactly Coin 0. - Rejected (degenerate): withdrawal of Coin 0 from an unregistered account → ShelleyWithdrawalsMissingAccounts, *not* ShelleyIncompleteWithdrawals.",
+      "goldenData": "eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/LedgerSpec.hs covers the reject side; the zero-from-unregistered case is NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-02",
+      "domain": "rules",
+      "title": "Conway ConwayTreasuryValueMismatch is exact equality against the chain-account treasury, and is skipped entirely for a phase-2-invalid transaction",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L80",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "LEDGER, Conway (pv 9–11) and Dijkstra (pv 12)",
+      "behaviour": "currentTreasuryValue is a StrictMaybe Coin. SNothing → no check at all. SJust v → v == actualTreasuryValue where actualTreasuryValue is chainAccountState ^. casTreasuryL, i.e. the treasury pot *at the start of the block's LEDGER application*, not after this transaction's donation or after any treasury withdrawal enacted this epoch. The whole block including this check sits inside if tx ^. isPhase2ValidTxL == Phase2Valid, so a phase-2-invalid transaction may declare any treasury value it likes. Sharpens UTX-85.",
+      "naiveTrap": "comparing against a treasury value that already includes this transaction's treasuryDonation, or one recomputed after the epoch boundary's RATIFY/ENACT withdrawals. Both give an off-by-one-transaction value.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs",
+          "lines": "460-470",
+          "line": 460,
+          "endLine": 470
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (if you compare post-donation), or accepts one it rejects (if you skip the check).",
+      "testVector": "chain treasury = 1_000_000_000 lovelace, tx donates 500_000. - Accepted: currentTreasuryValue = SJust (Coin 1_000_000_000). - Accepted: currentTreasuryValue = SNothing (no check). - Rejected: SJust (Coin 1_000_500_000) (post-donation figure) → ConwayTreasuryValueMismatch (Mismatch 1000500000 1000000000). - Rejected: SJust (Coin 999_999_999).",
+      "goldenData": "NONE — no test asserts this constructor (UTX-85).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-03",
+      "domain": "rules",
+      "title": "ConwayTxRefScriptsSizeTooBig compares <= against a hardcoded 204 800, and the size double-counts a script shared by two UTxO entries",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L112",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "LEDGER, Conway (pv 9–11); Dijkstra uses batchNonDistinctRefScriptsSize (RUL-82)",
+      "behaviour": "totalRefScriptSize <= maxRefScriptSizePerTx — inclusive accept at equality. maxRefScriptSizePerTx is pp ^. ppMaxRefScriptSizePerTxG, which is L.to . const $ 200 * 1024 = 204_800 — a getter that *looks* like a protocol parameter but is a constant and cannot be changed by governance (FEE-37). The measured quantity is txNonDistinctRefScriptsSize utxo tx: the sum of originalBytesSize over the reference scripts attached to referenceInputs ∪ inputs (union of *sets of TxIn*, so an input that is both a spending input and a reference input is counted once), but with no deduplication by script hash — the same 100 kB script sitting on two different UTxO entries counts 200 kB (FEE-38). Both sides are Int.",
+      "naiveTrap": "deduplicating by script hash (the natural Set<ScriptHash> in Java), which under-counts and accepts a transaction the network rejects. The second trap is measuring the *re-serialised* script rather than originalBytesSize, which for a script decoded from a non-canonical encoding differs.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs",
+          "lines": "478-487",
+          "line": 478,
+          "endLine": 487
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs",
+          "lines": "166-170",
+          "line": 166,
+          "endLine": 170
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs",
+          "lines": "982",
+          "line": 982
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects.",
+      "testVector": "one reference input carrying a reference script of exactly 204 800 original bytes, no other reference scripts. - Accepted: total 204 800. - Rejected: total 204 801 → ConwayTxRefScriptsSizeTooBig (Mismatch {mismatchSupplied = 204801, mismatchExpected = 204800}). - Sharp case: two *distinct* reference inputs, each carrying the same script of 102 401 bytes. Deduped size 102 401 (would be accepted); actual size 204 802 → rejected.",
+      "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs (reject side only); the duplicate-script case is NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-04",
+      "domain": "rules",
+      "title": "ConwayWdrlNotDelegatedToDRep fires only at pv ≥ 10, is keyed on key-hash accounts only, and reads the pre-CERTS account state",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L149",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "LEDGER, Conway pv 10 and 11, Dijkstra",
+      "behaviour": "the check is guarded by unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)), and hardforkConwayBootstrapPhase pv = pvMajor pv == natVersion @9. So it is off at pv 9 exactly and on at pv 10 and above — note this is an equality test, not a <, so it would also be off at pv 8 (unreachable). Only withdrawal accounts whose credential is a KeyHashObj are examined (credKeyHash returns Nothing for a script credential); a script-credential account with no DRep delegation is always fine. The account state consulted is certState ^. certDStateL . accountsL taken *before* CERTS, deliberately, so that \"unregister the account and withdraw in the same transaction\" still works. Sharpens UTX-43.",
+      "naiveTrap": "applying the check to script accounts too, which rejects a transaction the network accepts; or reading the account state after the certificates, which rejects the deregister-and-withdraw pattern.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs",
+          "lines": "494-504",
+          "line": 494,
+          "endLine": 504
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs",
+          "lines": "257-258",
+          "line": 257,
+          "endLine": 258
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (script accounts), or accepts one it rejects (missing the check at pv 10).",
+      "testVector": "a registered key-hash account with balance 1 000 000, not delegated to any DRep, withdrawing exactly 1 000 000. - Accepted at pv = 9. - Rejected at pv = 10 → ConwayWdrlNotDelegatedToDRep [kh]. - Accepted at pv = 10 if the same account is delegated to DRepAlwaysAbstain (any SJust in dRepDelegationAccountStateL satisfies the check — the DRep need not be registered, and need not be a credential DRep). - Accepted at pv = 10 if the account credential is a ScriptHashObj with no delegation at all.",
+      "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs; the script-credential accept case is NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-05",
+      "domain": "rules",
+      "title": "At pv 11 the withdrawal check, the drain and the DRep-expiry bumps move from CERTS to LEDGER — the failure constructor changes, and so does the order relative to the certificates",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L188",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "LEDGER/CERTS, Conway pv 10 → pv 11 transition, and Dijkstra",
+      "behaviour": "hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule pv = pvMajor pv > natVersion @10, i.e. false at pv 10, true at pv 11. Below the gate, CERTS' Empty base case runs withdrawalsThatDoNotDrainAccounts and reports *both* classes fused into one constructor: WithdrawalsNotInRewardsCERTS (Withdrawals (unWithdrawals invalid <> fmap mismatchSupplied incomplete)). At and above the gate, LEDGER runs testIncompleteAndMissingWithdrawals and reports them as two constructors, ConwayWithdrawalsMissingAccounts and ConwayIncompleteWithdrawals. The *predicate itself is identical*; only the reporting and the rule that hosts it change. Sharpens UTX-64.",
+      "naiveTrap": "emitting one constructor for both eras. A conformance harness that compares failure sets will diverge at exactly pv 11.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs",
+          "lines": "233-250",
+          "line": 233,
+          "endLine": 250
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs",
+          "lines": "399-408",
+          "line": 399,
+          "endLine": 408
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs",
+          "lines": "283-284",
+          "line": 283,
+          "endLine": 284
+        }
+      ],
+      "consequence": "same accept/reject verdict, different ApplyTxError — an interop break over node-to-client, and a conformance-test failure.",
+      "testVector": "registered account balance 1 000 000, withdrawal of 999 999. - pv = 10: rejected with ConwayCertsFailure (WithdrawalsNotInRewardsCERTS (Withdrawals {ra ↦ Coin 999999})). - pv = 11: rejected with ConwayIncompleteWithdrawals {ra ↦ Mismatch 999999 1000000}. - Both accept a withdrawal of exactly 1 000 000.",
+      "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/LedgerSpec.hs — reject side at both versions. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-06",
+      "domain": "rules",
+      "title": "Shelley ttl is ttl >= slot — inclusive, and the source comment says the opposite",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L218",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, Shelley only (pv 2); the ttl field disappears at Allegra",
+      "behaviour": "failureUnless (ttl >= slot). A transaction whose ttl equals the current slot is valid. The Haddock immediately above says \"it must be strictly less than the slot, so fail if it is (>=)\", which describes neither the code nor the intent — treat the comment as wrong. Contrast RUL-07: from Allegra on the upper bound is exclusive, so the same numeric bound flips meaning across the Allegra hard fork. Sharpens UTX-07.",
+      "naiveTrap": "porting the *comment* rather than the code, or reusing the Allegra slot < top convention for Shelley. Both reject a transaction the network accepts at exactly one slot.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "426-430",
+          "line": 426,
+          "endLine": 430
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts. A wallet that sets ttl = currentSlot (a legal, minimal choice) is silently unable to transact.",
+      "testVector": "current slot = 1 000 000. - Accepted: ttl = 1_000_000 (equality). - Accepted: ttl = 1_000_001. - Rejected: ttl = 999_999 → ExpiredUTxO (Mismatch {mismatchSupplied = SlotNo 999999, mismatchExpected = SlotNo 1000000}).",
+      "goldenData": "NONE for the equality case; eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs covers only a clearly-past ttl.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-07",
+      "domain": "rules",
+      "title": "Allegra-and-later ValidityInterval — lower bound inclusive, upper bound exclusive, SNothing on either side is ±∞",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L246",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO and SUBUTXO, Allegra (pv 3) through Dijkstra (pv 12)",
+      "behaviour": "four explicit cases. (SNothing, SNothing) → always true. (SNothing, SJust top) → slot < top. (SJust bottom, SNothing) → bottom <= slot. (SJust bottom, SJust top) → bottom <= slot && slot < top. So the interval is [invalidBefore, invalidHereafter). invalidHereafter == currentSlot is rejected; invalidBefore == currentSlot is accepted. Sharpens UTX-08, UTX-72.",
+      "naiveTrap": "writing slot <= top (the symmetric-looking form), or carrying the Shelley ttl >= slot convention forward. Either accepts a transaction the network rejects at exactly the upper-bound slot — and fee-minimising wallets set invalidHereafter as tightly as they dare, so this slot is hit constantly.",
+      "evidence": [
+        {
+          "file": "eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs",
+          "lines": "504-509",
+          "line": 504,
+          "endLine": 509
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects (with <=), or rejects one it accepts (if the lower bound is made exclusive).",
+      "testVector": "ValidityInterval (SJust 1_000_000) (SJust 1_000_010). - Rejected: slot 999 999 → OutsideValidityIntervalUTxO vi (SlotNo 999999). - Accepted: slot 1 000 000 (largest rejected below / smallest accepted). - Accepted: slot 1 000 009 (largest accepted). - Rejected: slot 1 000 010 (smallest rejected above) → OutsideValidityIntervalUTxO.",
+      "goldenData": "NONE (UTX-72 — the constructor has no test anywhere in the repository).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-08",
+      "domain": "rules",
+      "title": "A validity interval whose lower bound exceeds its upper bound is not a structural error — it is simply unsatisfiable, and the degenerate empty interval [n, n) rejects at every slot",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L276",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO and SUBUTXO, Allegra through Dijkstra",
+      "behaviour": "there is no well-formedness check on ValidityInterval at decode time or in the rule. inInterval evaluates bottom <= slot && slot < top, which for bottom >= top is false for every slot. Such a transaction is therefore *decodable, mempool-submittable, and permanently invalid* — never a decoder failure, always OutsideValidityIntervalUTxO. The same holds for bottom == top.",
+      "naiveTrap": "validating invalidBefore <= invalidHereafter at parse time and throwing a decode error. That produces a different failure class (and, in a block context, a different rejection reason for the whole block).",
+      "evidence": [
+        {
+          "file": "eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs",
+          "lines": "504-509",
+          "line": 504,
+          "endLine": 509
+        },
+        {
+          "file": "eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs"
+        }
+      ],
+      "consequence": "rejects at the wrong layer — a decode error where the network produces a rule failure. In a block, that is the difference between \"invalid block\" and \"invalid transaction reason X\".",
+      "testVector": "- ValidityInterval (SJust 100) (SJust 100): rejected at slot 99, 100 and 101 — every slot — with OutsideValidityIntervalUTxO. Decoding succeeds. - ValidityInterval (SJust 200) (SJust 100): identical behaviour. - ValidityInterval SNothing SNothing: accepted at every slot including slot 0.",
+      "goldenData": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-09",
+      "domain": "rules",
+      "title": "OutsideForecast fires only when the transaction has at least one redeemer *and* an SJust invalidHereafter; the epoch info is linearly extended first",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L302",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO (Alonzo pv 5 → Dijkstra pv 12) and SUBUTXO (Dijkstra)",
+      "behaviour": "a three-way gate before any comparison happens. vldt must be ValidityInterval _ (SJust ifj); the redeemer map must be non-empty (not . null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL); only then is epochInfoSlotToUTCTime (unsafeLinearExtendEpochInfo slotNo ei) sysSt ifj required to be Right. An SNothing upper bound, or an empty redeemer map, means *no check at all* — a script transaction with zero redeemers is exempt. The boundary is not numeric: it is \"the slot is inside the forecast range that the hard-fork combinator can convert\", and unsafeLinearExtendEpochInfo widens that range by extrapolating the current era's slot length forward from slotNo. Sharpens UTX-24, UTX-76.",
+      "naiveTrap": "running the check unconditionally (rejects a redeemer-less transaction the network accepts), or using the un-extended epoch info (rejects a transaction whose invalidHereafter sits in the extrapolated tail).",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs",
+          "lines": "390-398",
+          "line": 390,
+          "endLine": 398
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (unconditional check), or accepts one it rejects.",
+      "testVector": "with a stable forecast horizon of H slots from the current slot s (mainnet: H = 3 * k / f = 129600 slots at k = 2160, f = 0.05): - Accepted: redeemers present, invalidHereafter = s + H (the last convertible slot). - Rejected: redeemers present, invalidHereafter = s + H + 1 → OutsideForecast (SlotNo (s+H+1)). - Accepted: zero redeemers, invalidHereafter = s + H + 1_000_000 — no check runs. - Accepted: redeemers present, invalidHereafter = SNothing.",
+      "goldenData": "NONE (UTX-76). ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-10",
+      "domain": "rules",
+      "title": "InputSetEmptyUTxO tests the spending input set only, /= Set.empty, and is never relaxed",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L341",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, all eras Shelley → Dijkstra; SUBUTXO in Dijkstra (per sub-transaction)",
+      "behaviour": "failureUnless (inputs /= Set.empty) InputSetEmptyUTxO where inputs is txb ^. inputsTxBodyL — the *spending* inputs. Reference inputs and collateral inputs do not count. A transaction with zero spending inputs, one reference input and one collateral input is still rejected. The boundary is degenerate: 0 rejected, 1 accepted. Sharpens UTX-09.",
+      "naiveTrap": "testing allInputsTxBodyF (the union with reference and collateral inputs) instead, which accepts a transaction the network rejects.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "439-442",
+          "line": 439,
+          "endLine": 442
+        },
+        {
+          "file": "eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs",
+          "lines": "383",
+          "line": 383
+        },
+        {
+          "file": "eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxo.hs",
+          "lines": "243",
+          "line": 243
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects.",
+      "testVector": "- Rejected: inputs = {}, referenceInputs = {aRealRefInput}, collateralInputs = {aRealCollateralInput} → InputSetEmptyUTxO. - Accepted: inputs = {oneRealInput} (size 1). - Dijkstra: a sub-transaction with inputs = {} is rejected with SubInputSetEmptyUTxO even when the top-level transaction has inputs (UTX-68).",
+      "goldenData": "eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs (reject side).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-11",
+      "domain": "rules",
+      "title": "BadInputsUTxO is a set difference against the UTxO, and a transaction cannot spend an output it creates",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L370",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, all eras",
+      "behaviour": "Set.filter (Map.notMember unUTxO utxo) inputs — the UTxO consulted is the one *before* this transaction's outputs are added (updateUTxOAndInstantStake runs strictly after every predicate). So a self-referential transaction whose input is TxIn (txIdTxBody txBody) 0 and whose output 0 is the corresponding entry is rejected. Which set of inputs is checked widens per era: Shelley/Allegra/Mary check inputsTxBodyL alone; Alonzo checks inputsAndCollateral; Babbage/Conway check allInputs (spending ∪ collateral ∪ reference); Dijkstra checks allInputs against the *original* UTxO and, separately, spending inputs against the current UTxO (RUL-83). Sharpens UTX-53.",
+      "naiveTrap": "computing txouts first and unioning it into the UTxO before validating inputs — the \"obvious\" ordering — which accepts a self-spending transaction the network rejects.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "472-476",
+          "line": 472,
+          "endLine": 476
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects.",
+      "testVector": "transaction T produces two outputs at indices 0 and 1. - Rejected: inputs = {TxIn (txId T) 0} and nothing else in the UTxO → BadInputsUTxO {TxIn (txId T) 0} and ValueNotConservedUTxO (both fire; see RUL-84 for the interaction). - Accepted: inputs = {aPreExistingUtxoEntry}, size 1, present in the UTxO. - Babbage+ degenerate: a reference input that is not in the UTxO is also a BadInputsUTxO (Alonzo would not have caught it — Alonzo checks inputsAndCollateral only).",
+      "goldenData": "eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:322-326 (testSpendNonexistentInput) — asserts both ValueNotConservedUTxO and BadInputsUTxO. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-12",
+      "domain": "rules",
+      "title": "FeeTooSmallUTxO is minFee <= txFee — equality is accepted, and it is the only comparison in the fee block",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L409",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, all eras Shelley → Dijkstra",
+      "behaviour": "failureUnless (minFee <= txFee), with minFee = getMinFeeTxUtxo pp tx utxo and txFee = txBody ^. feeTxBodyL. Paying exactly the minimum is valid; paying one lovelace less is not. Both sides are Coin, which is Integer-backed, so there is no overflow at the comparison — but every term that *builds* minFee has its own rounding (RUL-14, RUL-15, RUL-16). The identical form appears three times: Shelley validateFeeTooSmallUTxO, Alonzo feesOK Part 1, Babbage feesOK Part 1. Fee minimisation drives real transactions to sit exactly on this boundary, so a one-lovelace disagreement in any term is immediately fatal.",
+      "naiveTrap": "none in the comparison itself; every trap is upstream, in the size (RUL-13), the script fee (RUL-15) or the reference-script tier (RUL-16).",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "453-459",
+          "line": 453,
+          "endLine": 459
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs",
+          "lines": "309-311",
+          "line": 309,
+          "endLine": 311
+        },
+        {
+          "file": "eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs",
+          "lines": "204-208",
+          "line": 204,
+          "endLine": 208
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects (fee one lovelace short), or rejects one it accepts.",
+      "testVector": "Shelley with txFeePerByte = 44, txFeeFixed = 155381, ledger size 1 000 bytes ⇒ minFee = 44 * 1000 + 155381 = 199_381. - Accepted: fee = 199_381 (exact equality — the fee-minimising choice). - Rejected: fee = 199_380 → FeeTooSmallUTxO (Mismatch {mismatchSupplied = Coin 199380, mismatchExpected = Coin 199381}). - Accepted: fee = 199_382.",
+      "goldenData": "eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:433 — FeeTooSmallUTxO $ Mismatch (Coin 1) (Coin 279); reject side only.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-13",
+      "domain": "rules",
+      "title": "The size that feeds both minFee and maxTxSize is body + wits + auxData + 1, which is the wire size minus one byte from Alonzo on",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L441",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, Shelley → Dijkstra; the discrepancy exists only from Alonzo (pv 5) on",
+      "behaviour": "sizeTxF serialises toCBORForSizeComputation, which for Alonzo and later is encodeListLen 3 <> body <> wits <> encodeNullStrictMaybe auxData — a three-element array. The on-the-wire and mempool encodings use encodeListLen 4 and additionally emit the IsValid boolean (one byte, 0xF4/0xF5). The array header is one byte in both cases (0x83 vs 0x84). Therefore ledgerSize = wireSize - 1 for every Alonzo-and-later transaction. For Shelley, Allegra and Mary the two coincide. The independent sizeTxForFeeCalculation reimplements the same number as originalBytesSize body + originalBytesSize wits + strictMaybe 1 originalBytesSize auxData + 1 and a PreCondition assertion (compiled out by default) asserts the two agree. Sharpens UTX-15, UTX-74, FEE-40.",
+      "naiveTrap": "the natural Java expression is serialise(tx).length. That is the wire size and over-counts by exactly one byte from Alonzo on. It inflates minFee by txFeePerByte lovelace (44 on mainnet) — so a transaction paying the true minimum is rejected — and it shifts the maxTxSize boundary down by one byte. One mistake, two divergent predicates.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs",
+          "lines": "439-443",
+          "line": 439,
+          "endLine": 443
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs",
+          "lines": "324-332",
+          "line": 324,
+          "endLine": 332
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs",
+          "lines": "204-210",
+          "line": 204,
+          "endLine": 210
+        },
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "673-678",
+          "line": 673,
+          "endLine": 678
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (fee appears one txFeePerByte short), and separately rejects a transaction that is exactly at maxTxSize.",
+      "testVector": "an Alonzo/Babbage/Conway transaction whose wire encoding is exactly 16 385 bytes, with maxTxSize = 16384 and txFeePerByte = 44, txFeeFixed = 155381. - Ledger size = 16 384. MaxTxSizeUTxO does not fire (16384 <= 16384). minFee = 44 * 16384 + 155381 = 876_277. - A Java implementation using serialise(tx).length = 16385 computes minFee = 876_321 (44 more) and additionally fires MaxTxSizeUTxO (Mismatch 16385 16384). Both verdicts are wrong. - Shelley control: the same transaction shape in Shelley has ledger size == wire size, so the two agree; the bug appears only at the Alonzo boundary.",
+      "goldenData": "NONE for the exact-boundary case (UTX-74).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-14",
+      "domain": "rules",
+      "title": "The size term of minFee multiplies a Word32 by a Coin, and both era formulas add the flat term after the multiplication with no rounding",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L487",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, Shelley → Dijkstra",
+      "behaviour": "shelleyMinFeeTx pp tx = (tx ^. sizeTxF <×> (fromCompact . unCoinPerByte) (pp ^. ppTxFeePerByteL)) <+> pp ^. ppTxFeeFixedL. sizeTxF is Word32; <×> is Val.scale, which for Coin is Coin (fromIntegral i * c) over Integer. There is no rounding and no saturation — Coin is unbounded Integer internally (FEE-26). alonzoMinFeeTx appends <+> txscriptfee prices (totExUnits tx); getConwayMinFeeTx appends <+> tierRefScriptFee …. The three terms are summed exactly, each rounded independently *inside* its own function (RUL-15 ceiling, RUL-16 floor), never at the end.",
+      "naiveTrap": "computing the whole fee as one Rational and rounding once at the end. ceil(a) + floor(b) is not round(a + b); the two differ by up to one lovelace, and that lands exactly on RUL-12's boundary. The second trap is int size * long feePerByte in Java overflowing 32-bit before the widening.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Tx.hs",
+          "lines": "265-267",
+          "line": 265,
+          "endLine": 267
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs",
+          "lines": "453-458",
+          "line": 453,
+          "endLine": 458
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs",
+          "lines": "109-118",
+          "line": 109,
+          "endLine": 118
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (fee one lovelace short by a rounding difference).",
+      "testVector": "Conway, txFeePerByte = 44, txFeeFixed = 155381, ledger size 500, prMem = 577/10000, prSteps = 721/10_000_000, exUnits = (mem 1, steps 0), minFeeRefScriptCostPerByte = 15, refScriptsSize = 1. - Size term: 44 * 500 = 22_000; flat: 155_381. - Script term: ceiling (1 * 577/10000 + 0) = ceiling 0.0577 = 1. - Ref-script term: floor (0 + 1 * 15) = 15. - minFee = 22000 + 155381 + 1 + 15 = 177_397. Accepted at fee = 177_397. - Rejected at fee = 177_396. - Single-rounding trap: ceiling(22000 + 155381 + 0.0577 + 15) = 177_397 here, but with exUnits = (mem 1, steps 1) the true value is 22000 + 155381 + ceiling(0.0577 + 0.0000721) + 15 = 177_397, while floor of the sum of the two fractional terms would give 177_396 if the implementation floors the script fee. Reject/accept flips on the rounding direction.",
+      "goldenData": "eras/alonzo/test-suite/test/Test/Cardano/Ledger/Alonzo/Golden.hs:238 mentions FeeTooSmallUTxO (Coin 1006053) (Coin 1001829) in a comment; no assertion.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-15",
+      "domain": "rules",
+      "title": "txscriptfee rounds with ceiling on the combined mem+steps cost, never on each term separately",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L527",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO fee, Alonzo (pv 5) → Dijkstra (pv 12)",
+      "behaviour": "Coin $ ceiling ((fromIntegral m * unboundRational prMem) + (fromIntegral s * unboundRational prSteps)). One ceiling, applied to the sum. prMem and prSteps are NonNegativeInterval, backed by Ratio Word64 (FEE-31), so the arithmetic is exact rational, not floating point. m and s are Natural (unbounded). The ExUnits summed are foldMap snd $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL — the *declared* units in the redeemer map, not the units actually consumed. Sharpens FEE-41.",
+      "naiveTrap": "ceil(m*prMem) + ceil(s*prSteps), which can be one lovelace higher than the ledger's value and rejects a minimally-fee'd transaction. Or computing in double, where 577.0/10000.0 * 1e9 is not exactly representable.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs",
+          "lines": "198-203",
+          "line": 198,
+          "endLine": 203
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (per-term ceiling over-charges), or accepts one it rejects (floor instead of ceiling).",
+      "testVector": "prMem = 577/10000, prSteps = 721/10_000_000. - exUnits = (mem 0, steps 0) ⇒ ceiling 0 = 0. Zero redeemers ⇒ zero script fee. - exUnits = (mem 1, steps 1): exact value 0.0577 + 0.0000721 = 0.0577721; ledger ceiling = 1. Per-term ceiling would give 1 + 1 = 2 — one lovelace too many, and the transaction that pays the true minimum is then rejected. - exUnits = (mem 1_000_000, steps 500_000_000): 57700 + 36050 = 93750 exactly; ceiling = 93750 (no rounding). Largest accepted script fee contribution 93 750; a transaction paying a total fee one lovelace below the resulting minFee is rejected with FeeTooSmallUTxO.",
+      "goldenData": "NONE for the rounding boundary.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-16",
+      "domain": "rules",
+      "title": "Conway's reference-script fee is a per-tier floor with a hardcoded 25 600-byte stride and a 1.2× multiplier — the price jumps at exactly 25 601 bytes",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L562",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO fee, Conway (pv 9–11) and Dijkstra (pv 12)",
+      "behaviour": "tierRefScriptFee multiplier sizeIncrement basePrice n accumulates sizeIncrement * curTierPrice per whole stride, multiplying the price by multiplier each time, and applies one floor at the end over acc + toRational n * curTierPrice. The stride is ppRefScriptCostStrideG = knownNonZeroBounded @25_600 and the multiplier is ppRefScriptCostMultiplierG = boundRational 1.2 — both L.to . const, i.e. hardcoded and not governance-updatable (FEE-36). The recursion terminates when n < sizeIncrement, so a size that is an exact multiple of 25 600 pays nothing for the final tier. Sharpens FEE-35.",
+      "naiveTrap": "flooring each tier's contribution separately (the natural loop body total += floor(stride * price)), which differs whenever a tier price is fractional — and every tier after the first is, because 1.2× of an integer price is fractional 4 times out of 5. The second trap is using double for 1.2^k * basePrice, which drifts after a handful of tiers.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs",
+          "lines": "133-142",
+          "line": 133,
+          "endLine": 142
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs",
+          "lines": "984-985",
+          "line": 984,
+          "endLine": 985
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts, or accepts one it rejects — and the error grows with reference-script size, so large-script transactions diverge worst.",
+      "testVector": "minFeeRefScriptCostPerByte = 15, stride 25 600, multiplier 6/5. - size 25_599 ⇒ floor (0 + 25599 * 15) = 383_985. - size 25_600 ⇒ one full tier, then n = 0: floor (25600*15 + 0) = 384_000. This is the last byte priced at 15. - size 25_601 ⇒ floor (384000 + 1 * 18) = 384_018. The marginal byte costs 18, not 15 — a naive linear formula gives 384 015, three lovelace low, and the transaction paying the true minimum is then rejected. - size 51_200 ⇒ floor (384000 + 25600*18) = 844_800. - size 51_201 ⇒ floor (844800 + 21.6) = 844_821 — note floor, so 844 821 and not 844 822. - size 0 ⇒ Coin 0 (no reference scripts ⇒ no term).",
+      "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs exercises tiering; no assertion at exactly 25 600/25 601. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-17",
+      "domain": "rules",
+      "title": "MaxTxSizeUTxO is txSize <= maxTxSize with both sides Word32, and the compared size is the one from RUL-13",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L611",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, all eras; Dijkstra checks it only on the top-level transaction",
+      "behaviour": "failureUnless (txSize <= maxTxSize) — inclusive accept at equality. txSize = tx ^. sizeTxF :: Word32; maxTxSize = pp ^. ppMaxTxSizeL :: Word32. In Dijkstra the sub-transaction rule has a SubMaxTxSizeUTxO constructor but the SUBUTXO transition never calls validateMaxTxSizeUTxO, so a sub-transaction is bounded only by the top-level transaction that contains it. Sharpens UTX-15, UTX-74.",
+      "naiveTrap": "comparing the wire size (RUL-13). Also: representing the size as a signed int in Java is fine for maxTxSize <= 2^31-1, but the ledger's integralToBounded @Int64 @Word32 throws for a transaction over 4 294 967 295 bytes rather than failing the predicate — an unreachable case on-chain, but a different failure mode for a fuzzer.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "575-584",
+          "line": 575,
+          "endLine": 584
+        },
+        {
+          "file": "eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs",
+          "lines": "448",
+          "line": 448
+        },
+        {
+          "file": "eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxo.hs",
+          "lines": "226-265",
+          "line": 226,
+          "endLine": 265
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts (off-by-one on the size), or accepts one it rejects.",
+      "testVector": "maxTxSize = 16384. - Accepted: ledger size 16 384 (largest accepted). - Rejected: ledger size 16 385 → MaxTxSizeUTxO (Mismatch {mismatchSupplied = 16385, mismatchExpected = 16384}). - Alonzo+ cross-check: the wire encoding of the accepted transaction is 16 385 bytes.",
+      "goldenData": "NONE (UTX-74). ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-18",
+      "domain": "rules",
+      "title": "ValueNotConservedUTxO is equality of two Values, and the mint is split — positive quantities join consumed, negative quantities join produced as their absolute value",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L646",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "UTXO, all eras; Dijkstra evaluates it batch-wide (RUL-81)",
+      "behaviour": "failureUnless (consumedValue == producedValue). There is no inclusive side — the two Values must be *equal*, ada component and every asset quantity. The terms, from Mary on: - consumed = sumUTxO(inputs ◁ utxo) + inject(refunds + withdrawals) + mint⁺ where mint⁺ = filterMultiAsset (\\_ _ -> (> 0)) mint — strictly greater than zero, so a zero-quantity mint entry contributes nothing to either side. - produced = sumAllValue(outputs) + inject(fee + totalDeposits) + mint⁻ where mint⁻ = mapMaybeMultiAsset (\\_ _ v -> if v < 0 then Just (negate v) else Nothing) mint. Conway adds <+> inject (txBody ^. treasuryDonationTxBodyL) to produced, and totalDeposits gains DRep deposits and numProposals × ppGovActionDeposit. Sharpens UTX-10, FEE-49.",
+      "naiveTrap": "adding the whole signed mint to consumed (so burns appear as negative consumption). The two forms agree on the *ada* balance and on totals, but they differ in the MultiAsset equality because MaryValue's canonical map prunes entries that sum to zero (FEE-13) at different points. The second trap is forgetting the Conway treasuryDonation term on the produced side.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs",
+          "lines": "520-526",
+          "line": 520,
+          "endLine": 526
+        },
+        {
+          "file": "eras/mary/impl/src/Cardano/Ledger/Mary/UTxO.hs",
+          "lines": "72-81",
+          "line": 72,
+          "endLine": 81
+        },
+        {
+          "file": "eras/mary/impl/src/Cardano/Ledger/Mary/UTxO.hs",
+          "lines": "93-97",
+          "line": 93,
+          "endLine": 97
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs",
+          "lines": "115-117",
+          "line": 115,
+          "endLine": 117
+        }
+      ],
+      "consequence": "accepts a transaction the network rejects — the worst class of divergence, because it mints or destroys ada.",
+      "testVector": "one input worth Coin 10_000_000, no withdrawals, no certificates, fee 200_000, one output. - Accepted: output value Coin 9_800_000 (10_000_000 == 9_800_000 + 200_000). - Rejected: output 9_800_001 → ValueNotConservedUTxO (Mismatch {mismatchSupplied = <consumed 10000000>, mismatchExpected = <produced 10000001>}). - Rejected: output 9_799_999. - Mint sign case: same transaction with mint = {P.A ↦ +5, P.B ↦ -3} and an input holding 3 of P.B. Consumed gains {P.A ↦ 5}; produced gains {P.B ↦ 3}. The output must therefore hold {P.A ↦ 5} and no P.B for the equality to hold. - Degenerate: mint = {P.A ↦ 0} — contributes to neither side. In Conway (pv ≥ 9) a zero-quantity mint entry is a decoder rejection, not a rule failure (FEE-10).",
+      "goldenData": "eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:322-326; Conway donation term only in Dijkstra (UTX-83).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-19",
+      "domain": "rules",
+      "title": "A stake credential registered and deregistered in the same transaction refunds ppKeyDeposit, not the stored deposit — and the fold is order-sensitive",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L691",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "value conservation, all eras Shelley → Dijkstra",
+      "behaviour": "shelleyTotalRefundsTxCerts folds left over the certificate list carrying a set regCreds of credentials registered *by an earlier certificate in this same transaction*. On an unregistration certificate it checks regCreds first: if the credential is there, the refund is the *current* pp ^. ppKeyDepositL and the credential is removed from the set; only otherwise does it fall through to lookupDeposit cred, the amount stored at the original registration. So a register-then-deregister pair inside one transaction is a no-op on the deposit pot at the current parameter, while a deregistration of a previously-registered credential refunds whatever was paid then — which can differ if keyDeposit changed by governance. Sharpens UTX-11, FEE-14.",
+      "naiveTrap": "always using the stored deposit. For the same-tx register/deregister pair there *is* no stored deposit yet, so the natural Optional.orElse(0) refunds zero, produced exceeds consumed by keyDeposit, and a valid transaction is rejected with ValueNotConservedUTxO.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs",
+          "lines": "643-660",
+          "line": 643,
+          "endLine": 660
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts.",
+      "testVector": "ppKeyDeposit = 2_000_000; credential c not previously registered. - Certificates [RegTxCert c, UnRegTxCert c]: deposits = 2_000_000, refunds = 2_000_000, net deposit change 0. Accepted with input == output + fee. - Certificates [UnRegTxCert c, RegTxCert c] (reversed): refunds = 0 (the regCreds set is still empty when the unregistration is seen, and lookupDeposit c is Nothing), deposits = 2_000_000. The transaction must supply 2 000 000 more — and DELEG separately rejects it with StakeKeyNotRegisteredDELEG. - Credential d registered in an earlier epoch when keyDeposit was 1_000_000, now ppKeyDeposit = 2_000_000, certificate [UnRegTxCert d]: refund 1_000_000, not 2 000 000.",
+      "goldenData": "eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/DelegSpec.hs; the ordering-reversed case is NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-20",
+      "domain": "rules",
+      "title": "The pool deposit is charged once per distinct pool id per transaction, and not at all for a pool already in psStakePools",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L733",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "value conservation, all eras",
+      "behaviour": "numNewRegPoolCerts = Set.size (foldl' addNewPoolIds Set.empty certs), where a pool id is added only if not (isRegPoolRegistered sppId || Set.member sppId regPoolIds). Two RegPoolTxCert for the *same* id in one transaction cost one deposit; a re-registration of an already-registered pool costs zero. There is no refund path in this function — pool deposits are returned at POOLREAP, not here (FEE-15, FEE-52). Sharpens UTX-12.",
+      "naiveTrap": "certs.stream().filter(isRegPool).count() * poolDeposit, which over-charges for duplicates and for re-registrations, so produced exceeds consumed and a valid transaction is rejected.",
+      "evidence": [
+        {
+          "file": "eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs",
+          "lines": "625-630",
+          "line": 625,
+          "endLine": 630
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts.",
+      "testVector": "ppPoolDeposit = 500_000_000, pool P not yet registered. - Certificates [RegPool P]: deposit 500 000 000. Certificates [RegPool P, RegPool P] (two registrations, different parameters, same id): deposit still 500 000 000, not 1 000 000 000. - Pool Q already in psStakePools, certificates [RegPool Q]: deposit 0. - The value equation therefore accepts consumed = outputs + fee + 500_000_000 in the first two cases and consumed = outputs + fee in the third.",
+      "goldenData": "eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/PoolSpec.hs \"re-register a pool\"; the duplicate-in-one-tx case is NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "RUL-21",
+      "domain": "rules",
+      "title": "Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal count is a list length, so duplicate proposals each pay",
+      "unverified": false,
+      "catalogue": "catalogue/19-rule-boundaries.md#L764",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the rule-boundary pass",
+      "appliesTo": "value conservation, Conway (pv 9–11) and Dijkstra (pv 12)",
+      "behaviour": "conwayTotalDepositsTxBody = getTotalDepositsTxCerts … <+> conwayProposalsDeposits pp txBody with conwayProposalsDeposits pp txBody = length (txBody ^. proposalProceduresTxBodyL) <×> pp ^. ppGovActionDepositL, and conwayDRepDepositsTxCerts pp certs = nDReps <×> depositPerDRep counting RegDRepTxCert occurrences. The proposal container is an OSet, so structurally identical proposals are already deduplicated by the *decoder*; a duplicate certificate, by contrast, makes the transaction undecodable from Conway on (UTX-69). Sharpens FEE-49.",
+      "naiveTrap": "forgetting either term (the transaction is then rejected for ValueNotConservedUTxO even though the proposal itself is fine), or counting RegDRep certificates that the DELEG/GOVCERT rule will reject — the deposit is charged regardless of whether GOVCERT accepts the certificate, because both predicates run.",
+      "evidence": [
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs",
+          "lines": "378-391",
+          "line": 378,
+          "endLine": 391
+        },
+        {
+          "file": "eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs",
+          "lines": "878-881",
+          "line": 878,
+          "endLine": 881
+        }
+      ],
+      "consequence": "rejects a transaction the network accepts.",
+      "testVector": "ppGovActionDeposit = 100_000_000_000, ppDRepDeposit = 500_000_000, one input worth Coin 300_000_000_000, fee 200_000, one output. - Two distinct proposals and one RegDRepTxCert: deposits = 2 * 100_000_000_000 + 500_000_000 = 200_500_000_000. Accepted with output = 300_000_000_000 - 200_500_000_000 - 200_000 = 99_499_800_000. - Rejected with output 99_499_800_001 → ValueNotConservedUTxO. - Degenerate: zero proposals and zero certificates ⇒ deposit term Coin 0.",
+      "goldenData": "eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs (accept side, indirectly).",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-01",
+      "domain": "headers",
+      "title": "A malformed block or header is a *deserialisation* failure, not a validation failure — different layer, different observable",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L24",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all eras, TPraos and Praos; both the ChainSync and BlockFetch mini-protocols",
+      "behaviour": "Nothing in validateEnvelope, updateChainDepState or BBODY can ever see a header or block that did not decode. CBOR failures (decodeRecordNamed \"Block\" arity mismatch, decodeRecordNamed \"BHBody\" arity mismatch, a fail inside the block-body decoder) are raised by the codec inside the mini-protocol codec and terminate the connection with a DeserialiseFailure. They never become a HeaderError, never enter the ChainDB's invalid-block map, and therefore never cause the block hash to be remembered as invalid. Position in the order: strictly before every check in this file.",
+      "naiveTrap": "A Java node that decodes leniently (accepts a 6-element block array, ignores trailing fields, tolerates an indefinite-length array where a definite one is specified) will *validate* a block the Haskell node never even parsed, and will report a validation verdict where the Haskell node reported a protocol violation. The reverse is worse: decoding strictly where Haskell is lenient rejects blocks the network accepts.",
+      "evidence": [
+        {
+          "file": "cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Block.hs",
+          "lines": "42",
+          "line": 42
+        },
+        {
+          "file": "cl/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Block.hs",
+          "lines": "42",
+          "line": 42
+        },
+        {
+          "file": "cl/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Block.hs",
+          "lines": "39",
+          "line": 39
+        },
+        {
+          "file": "cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs",
+          "lines": "221",
+          "line": 221
+        },
+        {
+          "file": "cl/libs/cardano-protocol/src/Cardano/Protocol/Praos/BlockHeader.hs",
+          "lines": "206",
+          "line": 206
+        }
+      ],
+      "consequence": "rejects a block the network accepts, or accepts one it rejects; and in either case reports the wrong class of failure to the peer.",
+      "testVector": "a Babbage block whose outer array is 85 … (5 elements) must decode and proceed to validation; the identical block re-encoded as 84 … (4 elements, header + 3 body segments, isValid dropped) must fail decoding with \"Block: expected 5, got 4\" and must not appear as a validation error.",
+      "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_* and Header_*. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-02",
+      "domain": "headers",
+      "title": "The block-body decoder enforces three structural equalities before any rule runs, and the empty-body case makes the aux-data range empty",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L60",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "Shelley–Mary (two checks), Alonzo–Conway (three checks); Dijkstra has none of them because it abandoned segwit (CBOR-20)",
+      "behaviour": "In decode order: 1. Aux-data index range — inside the third segment's slice: every key k of the auxiliary-data map must satisfy 0 <= k && k <= bodiesLength - 1. This runs *before* the bodies/wits count check. For a body with zero transactions, bodiesLength - 1 == -1, so the range is empty and *any* aux-data entry fails. 2. Counts — bodiesLength == witsLength, else fail \"different number of transaction bodies (n) and witness sets (m)\". 3. isValid index range (Alonzo+) — every index in the phase-2-invalid list must satisfy 0 <= x && x <= bodiesLength - 1. Duplicates are *not* rejected here; a repeated index simply collapses when alignedValidFlags re-expands it, and the re-encoded isValid segment would then differ from the received one, which surfaces later as WrongBlockBodySizeBBODY.",
+      "naiveTrap": "doing these as ledger rules (so they report LedgersFailure instead of a decode failure), or doing the count check before the aux-data range check, or using k < bodiesLength written as unsigned arithmetic — which for bodiesLength = 0 wraps and admits every index.",
+      "evidence": [
+        {
+          "file": "cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/BlockBody/Internal.hs",
+          "lines": "230-238",
+          "line": 230,
+          "endLine": 238
+        },
+        {
+          "file": "cl/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs",
+          "lines": "225-241",
+          "line": 225,
+          "endLine": 241
+        }
+      ],
+      "consequence": "accepts a block the network rejects (a body with 2 bodies and 3 witness sets), or reports it as a ledger failure rather than a protocol violation.",
+      "testVector": "an Alonzo body with bodies = [], wits = [], auxData = {0: <metadata>}, isValid = [] must fail decoding (\"Some Auxiliarydata index is not in the range: 0 .. -1\"); the same body with auxData = {} must decode and be a legal empty block.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-03",
+      "domain": "headers",
+      "title": "The \"actual body size\" is the concatenated length of the *received* segment slices — no outer array header, no re-encoding — except in Dijkstra",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L98",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens PRA-33",
+      "appliesTo": "Shelley–Conway (segment concatenation); Dijkstra (whole-body encoding)",
+      "behaviour": "blockBodySize protVer body = BS.length (serialize' v (encCBORGroup body)), and encCBORGroup for a Shelley/Alonzo body is encodePreEncoded (bodyBytes <> witsBytes <> auxDataBytes [<> isValidBytes]). Those four ByteStrings come from withSlice at decode time, so they are the original received bytes of block-array elements 2..5. serialize' of encodePreEncoded bs is bs, so the measured quantity is exactly len(elem2) + len(elem3) + len(elem4) [+ len(elem5)] — not the whole block minus the header (that would additionally count the outer 84/85 array header byte), and not a re-serialisation at the current protocol version. Dijkstra breaks the pattern: its body is one CBOR value and blockBodySize uses encCBOR, so the body's own 3-element array header is counted.",
+      "naiveTrap": "blockBytes.length - headerBytes.length (off by the outer array header, and by nothing else — so it is off by exactly 1 byte for every Shelley–Conway block, which makes *every* block fail WrongBlockBodySizeBBODY by one); or re-encoding the parsed transactions (CBOR-15: segments are serialised at eraProtVerLow, not the current version).",
+      "evidence": [
+        {
+          "file": "cl/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs",
+          "lines": "180-185",
+          "line": 180,
+          "endLine": 185
+        },
+        {
+          "file": "cl/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs",
+          "lines": "119",
+          "line": 119
+        }
+      ],
+      "consequence": "every block is rejected with WrongBlockBodySizeBBODY, and every block forged is rejected by the network.",
+      "testVector": "the empty Shelley body is 80 80 a0 — declared block_body_size must be 3; 4 (the whole 84 <hdr> 80 80 a0 minus the header, i.e. including the 84) must be rejected with WrongBlockBodySizeBBODY (Mismatch {supplied = 3, expected = 4}). The empty Alonzo+ body is 80 80 a0 80 — declared size 4, and 5 must be rejected.",
+      "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_* (negative vectors for the size field only — see PRA-33's measurements 2985 / 1520). ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-04",
+      "domain": "headers",
+      "title": "The ChainSync rollForward order is fixed, and only three of its five steps can reject",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L139",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all eras; this is the *only* path by which a header from a peer reaches validateHeader",
+      "behaviour": "For every MsgRollForward, in this exact order: 1. recordHeaderArrival hdr — timestamps the arrival. No verdict. 2. checkKnownInvalid — if getIsInvalidBlock (headerHash hdr) is Just reason, disconnect with InvalidBlock. This fires on a header whose *hash* is already in the ChainDB's invalid set, before any of the header's own fields are looked at. 3. Jumping.jgOnRollForward / setLatestSlot. No verdict. 4. checkTime — two sub-steps (HDR-05, HDR-06). Can disconnect (clock skew) or block indefinitely (past horizon / beyond forecast). It never rejects for \"the slot is in the future\" on its own. 5. checkValid → HeaderStateHistory.validateHeader → envelope then protocol. Disconnect with HeaderError on any failure. 6. checkLoP — leaky-bucket accounting; can disconnect with EmptyBucket, which is a liveness verdict, not a validity one. A header therefore reaches the envelope check only after its arrival time has been accepted and the ledger view for its slot is available.",
+      "naiveTrap": "validating the header first and checking time afterwards. That inverts which exception a misbehaving peer sees, and — worse — it validates a far-future header against a ledger view the Haskell node would have refused to compute. It also loses the *blocking* semantics of step 4: a Java node that rejects instead of waits will disconnect from honest peers that are merely ahead of its own selection.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "1489-1516",
+          "line": 1489,
+          "endLine": 1516
+        }
+      ],
+      "consequence": "rejects a header the network accepts (turning a wait into a disconnection), or reports the wrong exception, changing peer-punishment behaviour.",
+      "testVector": "a well-formed header whose hash is already in the invalid set and whose block number is also wrong must produce InvalidBlock, not HeaderError (HeaderEnvelopeError (UnexpectedBlockNo …)). Remove the hash from the invalid set and the same header must produce the HeaderError.",
+      "goldenData": "NONE. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-05",
+      "domain": "headers",
+      "title": "The clock-skew boundary is strict on the rejecting side — a header arriving exactly skew early is accepted",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L188",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all eras; a node-wide configuration constant, not a chain parameter",
+      "behaviour": "With onset = the wall-clock start of the header's slot (obtained from the hard-fork summary of *the peer's* chain at the intersection) and arrival = the local monotonic time at which the header was received: ageUponArrival = arrival - onset -- negative if the header is early tooEarly = skew < negate ageUponArrival So the header is rejected iff onset - arrival > skew, i.e. the boundary is inclusive on the accepting side: exactly skew seconds early is fine. If not too early, the client sleeps until the onset (threadDelay (negate ageNow)) and then proceeds — this is the whole of \"Ouroboros Chronos\" in the client. defaultClockSkew = 2 s; cardano-node passes llrnMaxClockSkew through unchanged. A header for a slot arbitrarily far in the future is *not* rejected by this check, because arrival is compared against that slot's onset, not against the current slot: it is rejected only if it arrives more than skew before its own onset — which for a far-future slot it certainly does. The check is therefore equivalent to \"the header must not be minted more than skew before its slot\", measured in wall-clock seconds, not slots.",
+      "naiveTrap": "implementing this as a *slot* comparison (hdrSlot <= currentSlot + 1). That is a different predicate with a different granularity (1 slot = 1 s on mainnet, so it looks similar and is not), and it loses the sleep — a Java node would reject the header the Haskell node buffers for 0.9 s and then accepts.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client/InFutureCheck.hs",
+          "lines": "154-175",
+          "line": 154,
+          "endLine": 175
+        },
+        {
+          "file": "ChainSync/Client.hs",
+          "lines": "1775",
+          "line": 1775
+        }
+      ],
+      "consequence": "disconnects from honest peers (rejects a header the network accepts) or accepts headers minted arbitrarily far ahead of their slot, which is a censorship/grinding lever.",
+      "testVector": "slot onset t, skew = 2 s. A header arriving at t - 2.000000000000 s is accepted (and the client sleeps 2 s). The same header arriving at t - 2.000000000001 s is rejected with FarFutureHeaderException { ageUponArrival = -2.000000000001, tolerableClockSkew = 2 } and the connection is torn down with InFutureHeaderExceedsClockSkew.",
+      "goldenData": "NONE; ol/ouroboros-consensus/src/unstable-consensus-testlib/Test/Util/Orphans/Arbitrary.hs:180-193 generates skews in [0,5] and names skew0/skew1. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-06",
+      "domain": "headers",
+      "title": "A header beyond the forecast horizon blocks; it is never rejected — the observable difference is a stalled peer, not a failed one",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L234",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens PRA-39 / SEL-39 with the *disposition* rather than the bound",
+      "appliesTo": "all Shelley-based eras",
+      "behaviour": "projectLedgerView slot lst runs forecastFor (ledgerViewForecastAt cfg lst) slot. OutsideForecastRange{} is turned into Nothing, which makes readLedgerState retry the STM transaction until the node's own selection advances far enough. The peer is not disconnected, no error is recorded, and the header is neither accepted nor rejected — it is simply not yet processed. The same is true one step earlier for judgeHeaderArrival returning PastHorizon{} (HDR-04 step 4a). The only way out of either wait is the local chain advancing, or the intersection with the local chain disappearing (NoLongerIntersects, which restarts intersection finding rather than failing). The bound itself: for a ledger tip at slot s, maxFor = s + 1 + stabilityWindow and the predicate is for < maxFor, plus a special case NotOrigin for == at for the tip slot itself. So the answerable set is {s} ∪ [s+1, s+stabilityWindow], and stabilityWindow = 3k/f (129 600 slots on mainnet) — the *randomness* stabilisation window (4k/f from Conway) is not used here.",
+      "naiveTrap": "throwing \"header too far ahead\" as a validation error. Every syncing node routinely receives headers past its own horizon; a Java node that rejects them disconnects from every peer it is behind and cannot sync at all. The second trap is using the Conway randomnessStabilisationWindow (4k/f = 172 800) here, which extends the horizon by 43 200 slots and lets the node validate headers against a ledger view the Haskell node refuses to compute (PRA-48).",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/SupportsProtocol.hs",
+          "lines": "52-78",
+          "line": 52,
+          "endLine": 78
+        },
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/ChainSync/Client.hs",
+          "lines": "1866-1880",
+          "line": 1866,
+          "endLine": 1880
+        }
+      ],
+      "consequence": "rejects a header the network accepts (and cannot sync), or selects a different chain by validating against an unauthorised ledger view.",
+      "testVector": "ledger tip at slot s, mainnet k = 2160, f = 1/20, stabilityWindow = 129600. A header at slot s + 129600 is forecastable and proceeds to validateHeader. A header at slot s + 129601 returns OutsideForecastRange { outsideForecastAt = At s, outsideForecastMaxFor = s + 129601, outsideForecastFor = s + 129601 } and the client waits — the assertion is that no exception is raised and the connection stays up.",
+      "goldenData": "NONE. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-07",
+      "domain": "headers",
+      "title": "Block number is strict successor equality, not monotonicity — and it is the *first* check of all",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L285",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens SEL-20",
+      "appliesTo": "all eras. Shelley-based blocks take the default (succ); Byron overrides it for EBBs (HDR-15); the HFC falls back to succ across an era boundary (SEL-24)",
+      "behaviour": "unless (actualBlockNo == expectedBlockNo) where expectedBlockNo = expectedNextBlockNo p (annTipInfo tip) (getTipInfo hdr) (annTipBlockNo tip) and the Shelley default is succ. ==, not >=, not >. At Origin, expectedBlockNo = expectedFirstBlockNo p, which for Cardano resolves through the HFC to Byron's BlockNo 0. This is the first predicate in validateEnvelope, ahead of the slot check and the previous-hash check.",
+      "naiveTrap": "\"monotonically increasing\" — a natural reading of a chain invariant, and it is wrong in both directions: tipBlockNo + 2 must be rejected, and (for Byron) tipBlockNo itself must sometimes be accepted. The second trap is doing this check *after* the previous-hash check, which is the intuitive order (identify the parent, then check continuity) and reports the wrong error for a header that is wrong in both ways.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "377-380",
+          "line": 377,
+          "endLine": 380
+        }
+      ],
+      "consequence": "rejects a header the network accepts, or accepts a chain with a gap in its block numbering, which then diverges in chain selection because blockNo is the primary key of the chain order (SEL-01).",
+      "testVector": "tip at BlockNo 100, SlotNo 500, hash H. A header with blockNo = 101, slot = 501, prevHash = BlockHash H is accepted. The same header with blockNo = 102 is rejected with UnexpectedBlockNo (BlockNo 101) (BlockNo 102); with blockNo = 100 it is rejected with UnexpectedBlockNo (BlockNo 101) (BlockNo 100).",
+      "goldenData": "NONE dedicated; ol/ouroboros-consensus/test/consensus-test/Test/Consensus/HeaderValidation.hs exercises the module. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-08",
+      "domain": "headers",
+      "title": "Slot monotonicity is >= against succ(tipSlot) — strict for every Shelley-based era, non-strict only for a Byron EBB",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L320",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens SEL-21 with the per-era resolution",
+      "appliesTo": "Shelley through Dijkstra: strict (hdrSlot > tipSlot). Byron: non-strict exactly when the tip is an EBB and the new header is not",
+      "behaviour": "unless (actualSlotNo >= expectedSlotNo) with expectedSlotNo = minimumNextSlotNo p …, whose default is succ. Composing: for Shelley-based blocks the predicate is hdrSlot >= tipSlot + 1, i.e. strictly increasing. The >= (rather than ==) is what permits gaps: empty slots are normal and a header may skip any number of them. At Origin the bound is minimumPossibleSlotNo p = SlotNo 0, so a first header at slot 0 is legal. This is the second predicate, after the block number and before the previous hash.",
+      "naiveTrap": "implementing the *ledger's* prtlSeqChecks instead (HDR-13), which checks the slot first and uses sL < slot — the same predicate but in the wrong position, so a header that is wrong in both slot and block number reports the wrong error. The other trap is == (rejecting legal gaps).",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "381-383",
+          "line": 381,
+          "endLine": 383
+        },
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Ledger.hs",
+          "lines": "742-744",
+          "line": 742,
+          "endLine": 744
+        }
+      ],
+      "consequence": "accepts a second header in the tip's own slot on the same chain (a chain the network rejects), or rejects a legal gap.",
+      "testVector": "Shelley tip at SlotNo 500, BlockNo 100. A header at slot = 501, blockNo = 101 is accepted; at slot = 900, blockNo = 101 accepted (gaps are legal); at slot = 500, blockNo = 101 rejected with UnexpectedSlotNo (SlotNo 501) (SlotNo 500).",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-09",
+      "domain": "headers",
+      "title": "At genesis the previous-hash check compares *constructors only* — there is no genesis hash to match",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L356",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all eras",
+      "behaviour": "checkPrevHash' is a three-case function on the pair (WithOrigin (HeaderHash blk), ChainHash blk): (Origin, GenesisHash) -> True -- no bytes compared (NotOrigin h, BlockHash h') -> h == h' _ -> False -- mixed constructors always fail So at Origin the *only* requirement is that the header's prev_hash field is CBOR null (PrevHash = GenesisHash); the value of any hash in it is irrelevant because such a header is rejected outright. Symmetrically, a header carrying null when the tip is not Origin is rejected. Position: third, after the block number and slot.",
+      "naiveTrap": "inventing a \"genesis hash\" constant (32 zero bytes, or the hash of the genesis file) and comparing against it. Every Shelley-era prev_hash is a real hash and the Byron genesis EBB carries null; a constant would either reject the real first block or accept a forged one.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "384-397",
+          "line": 384,
+          "endLine": 397
+        }
+      ],
+      "consequence": "rejects the first block of the chain, or accepts a header that claims genesis parentage mid-chain.",
+      "testVector": "tip Origin. A header with prev_hash = null (f6) is accepted by this predicate; a header with prev_hash = <32 bytes of 0x00> is rejected with UnexpectedPrevHash Origin (BlockHash 0000…). Conversely, tip NotOrigin H: a header with prev_hash = H is accepted, prev_hash = null is rejected with UnexpectedPrevHash (NotOrigin H) GenesisHash.",
+      "goldenData": "NONE dedicated; PRA-18 records the related prevHashToNonce GenesisHash = NeutralNonce. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-10",
+      "domain": "headers",
+      "title": "validateEnvelope's five stages, and which failures mask which",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L396",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens SEL-20 by naming the masking behaviour",
+      "appliesTo": "all eras",
+      "behaviour": "validateEnvelope is a plain Except, so it short-circuits at the first failure. The five stages, in order: 1. UnexpectedBlockNo (HDR-07) 2. UnexpectedSlotNo (HDR-08) 3. UnexpectedPrevHash (HDR-09) 4. CheckpointMismatch (SEL-64) — fires only when blockNo hdr is a key of the configured checkpoint map; keyed on block number, compared on header hash 5. OtherHeaderEnvelopeError = additionalEnvelopeChecks, which for Cardano is the HFC's era match (HardForkEnvelopeErrWrongEra, SEL-23) followed by the matched era's own envelopeChecks (HDR-11, HDR-12). A header that is simultaneously (a) from the wrong era, (b) at the wrong block number and (c) over the header-size limit reports only UnexpectedBlockNo. A header from the wrong era with a correct block number, slot and prev hash reports HardForkEnvelopeErrWrongEra and never the size failure.",
+      "naiveTrap": "computing all five and reporting the \"most serious\", or reporting the era mismatch first because it seems like a precondition for the others. It is not: block number, slot and previous hash are checked era-independently against the annotated tip, before anything looks at which era the header claims to be from.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "377-389",
+          "line": 377,
+          "endLine": 389
+        },
+        {
+          "file": "HardFork/Combinator/Ledger.hs",
+          "lines": "375-390",
+          "line": 375,
+          "endLine": 390
+        },
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Ledger.hs",
+          "lines": "751-752",
+          "line": 751,
+          "endLine": 752
+        }
+      ],
+      "consequence": "reports a different failure to the peer for the same header — observably different, and it changes the ChainSync client's punishment decision.",
+      "testVector": "tip is Babbage at BlockNo 100. Submit a Conway header with blockNo = 102, correct slot and prev hash: must report UnexpectedBlockNo (BlockNo 101) (BlockNo 102). Fix the block number to 101 and resubmit: must now report OtherHeaderEnvelopeError (HardForkEnvelopeErrWrongEra …).",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-11",
+      "domain": "headers",
+      "title": "Both size checks in the envelope are inclusive (<=), and the body-size check compares the header's declared size against the ledger view's maximum",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L439",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; gives PRA-32 its straddles and its interaction with PRA-33",
+      "appliesTo": "TPraos and Praos alike (envelopeCheck is shared)",
+      "behaviour": "Two of the three envelope-check predicates are sizes: - ehvHeaderSize <= fromIntegral (ccMaxBHSize ccd) — ehvHeaderSize is originalBytesSize hdr, the length of the received header CBOR, an Int; ccMaxBHSize is a Word16 from the ledger view (plvMaxHeaderSize in Praos, tplvChainChecks in TPraos). - ehvBodySize <= ccMaxBBSize ccd — ehvBodySize is the header's declared block_body_size field (Word32), *not* the actual body, which the header check has no access to. Both Word32. Because the two body-size checks live in different stages against different quantities, the accept/reject matrix has four cells (with M = ccMaxBBSize): | declared | actual | envelope (header time) | BBODY (block time) | |---|---|---|---| | M | M | pass | pass | | M | M+1 | pass | WrongBlockBodySizeBBODY (Mismatch M+1 M) | | M+1 | M+1 | BlockSizeTooLarge (M+1) M | not reached | | M+1 | M | BlockSizeTooLarge (M+1) M | not reached | A body that is over the limit but *declares* itself at the limit therefore passes header validation and is only caught when the block itself is fetched and applied. That is the intended design (the header cannot see the body), and it is the reason the ChainSync and BlockFetch verdicts for such a block differ.",
+      "naiveTrap": "< instead of <= on either (rejects the exactly-maximal block the network accepts); comparing the *actual* body size at header time (a Java node with the whole block in hand will be tempted to, and will then reject a header the network accepts); measuring the header by re-encoding rather than by the received byte length (PRA-27: the KES signature is over an encoding at the header's own declared protocol version, so a re-encoding at a different version has a different length).",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/EnvelopeChecks.hs",
+          "lines": "86-91",
+          "line": 86,
+          "endLine": 91
+        },
+        {
+          "file": "Shelley/Protocol/TPraos.hs",
+          "lines": "66-77",
+          "line": 66,
+          "endLine": 77
+        },
+        {
+          "file": "Shelley/Protocol/Praos.hs",
+          "lines": "59-75",
+          "line": 59,
+          "endLine": 75
+        }
+      ],
+      "consequence": "rejects a header the network accepts (< instead of <=, at exactly the limit — which real blocks hit), or accepts an over-sized block.",
+      "testVector": "maxBBSize = 90112. A header declaring block_body_size = 90112 is accepted by the envelope; declaring 90113 is rejected with BlockSizeTooLarge 90113 90112. Separately, maxBHSize = 1100: the golden Header_Shelley (996 bytes) passes, and with maxBHSize = 996 it still passes, with maxBHSize = 995 it fails HeaderSizeTooLarge 996 995.",
+      "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Header_*. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-12",
+      "domain": "headers",
+      "title": "The obsolete-node check is inclusive, is the first of the three era envelope checks, and its right-hand side is a node-configuration constant (11, or 12 with experimental hard forks)",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L489",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens PRA-31 / SEL-26 with the boundary and the concrete value",
+      "appliesTo": "TPraos (reads the header's bprotver major) and Praos (reads the ledger view's plvProtocolVersion major)",
+      "behaviour": "unless (ehvProtVer <= maxpv) $ throwError $ ObsoleteNode ehvProtVer maxpv. <=, inclusive. maxpv = MaxMajorProtVer (pvMajor cardanoProtocolVersion), which cardano-node sets to natVersion @11 normally and natVersion @12 when npcExperimentalHardForksEnabled. It runs *before* both size checks, so a header that is both from a too-new protocol version and oversized reports ObsoleteNode. Note that in TPraos the ledger view's own protocol version is fetched into ccProtocolVersion (tplvChainChecks lv) and then never read — envelopeCheck takes ehvProtVer as a separate argument, which TPraos fills from the header. In Praos the same field is read, because ehvProtVer is taken from plvProtocolVersion lv.",
+      "naiveTrap": "hard-wiring the node's supported version to the era's eraProtVerHigh, or reading the header's version in Praos (where the header field is present but is *not* what the check consults — it is instead consulted by Conway's HeaderProtVerTooHigh, HFK-51, in a different stage entirely).",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Protocol/EnvelopeChecks.hs",
+          "lines": "83-85",
+          "line": 83,
+          "endLine": 85
+        },
+        {
+          "file": "cardano-node/src/Cardano/Node/Protocol/Cardano.hs",
+          "lines": "192-194",
+          "line": 192,
+          "endLine": 194
+        },
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/ouroboros-consensus-cardano/Ouroboros/Consensus/Cardano/Node.hs",
+          "lines": "673-674",
+          "line": 673,
+          "endLine": 674
+        }
+      ],
+      "consequence": "the node keeps validating after the network has moved past the version it understands (accepts blocks it cannot interpret), or refuses the current chain.",
+      "testVector": "default configuration, maxpv = 11. Praos era, ledger view at ProtVer 11 0: every header is accepted by this predicate. Advance the ledger view to ProtVer 12 0: every header, including a perfectly-formed one, is rejected with ObsoleteNode 12 11. Restart with --experimental-hard-forks-enabled and the same header is accepted.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-13",
+      "domain": "headers",
+      "title": "The ledger's own sequence check (prtlSeqChecks) is not run by the node — and its order is different from the one that is",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L529",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all Shelley-based eras",
+      "behaviour": "cardano-ledger defines prtlSeqChecks, which checks, in this order: sL < slot (WrongSlotIntervalPrtclSeq), then bL + 1 == bn (WrongBlockNoPrtclSeq), then ph == bheaderPrev bhb (WrongBlockSequencePrtclSeq). This is the function the Shelley specification's CHAIN rule uses. The node never calls it. Its only call site in either repository is the ledger's own test-suite CHAIN rule. The node's equivalent is consensus's validateEnvelope, whose order is block number → slot → previous hash — the *first two swapped* relative to the specification.",
+      "naiveTrap": "implementing from the Shelley specification / the ledger's CHAIN rule. The three predicates are individually identical (up to sL < slot vs slot >= sL + 1, which agree for SlotNo), but a header wrong in both slot and block number reports WrongSlotIntervalPrtclSeq in the specification and UnexpectedBlockNo in the node. There is also no PrtlSeqFailure constructor anywhere in the node's error type.",
+      "evidence": [
+        {
+          "file": "cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Prtcl.hs",
+          "lines": "227-233",
+          "line": 227,
+          "endLine": 233
+        },
+        {
+          "file": "cl/eras/shelley/test-suite/src/Test/Cardano/Ledger/Shelley/Rules/Chain.hs",
+          "lines": "324",
+          "line": 324
+        },
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "377-386",
+          "line": 377,
+          "endLine": 386
+        }
+      ],
+      "consequence": "reports a different failure for the same header — no chain divergence by itself, but every conformance vector on a doubly-wrong header disagrees.",
+      "testVector": "tip (bL = 100, sL = 500, hash H). Header with blockNo = 100, slot = 500, prevHash = H: the node reports UnexpectedBlockNo (BlockNo 101) (BlockNo 100); the specification's prtlSeqChecks would report WrongSlotIntervalPrtclSeq 500 500. A Java node must produce the former.",
+      "goldenData": "NONE. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-14",
+      "domain": "headers",
+      "title": "Praos reports one protocol failure; TPraos reports all of them, and the list order is set by an accumulate-then-reverse-per-nesting-level rule",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L568",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens PRA-35 and generalises PRA-49",
+      "appliesTo": "TPraos (Shelley, Allegra, Mary) vs Praos (Alonzo onward)",
+      "behaviour": "The two protocols do not merely order their checks differently (PRA-35) — they have different *failure algebras*: - Praos: ValidationErr (Praos c) = PraosValidationErr c, a single constructor. updateChainDepState is a plain Except do-block, so the first failing predicate throws and everything after it is skipped. A header with a bad opcert counter *and* a bad leader value yields exactly CounterTooSmallOCERT. - TPraos: ValidationErr (TPraos c) = ChainTransitionError c, which wraps a NonEmpty (PredicateFailure (PRTCL c)). The STS interpreter's Predicate clause accumulates and carries on; SubTrans runs the sub-rule even when the parent is already failing. So the same doubly-bad header yields a two-element list. The list order follows from two mechanics in applyRuleInternal, and it is not simply \"chronological\" or \"reverse chronological\": - a failing Predicate prepends its errors → within one rule's own predicates the order is reverse chronological; - a SubTrans prepends the sub-rule's already-accumulated list one element at a time in that list's order → each nesting level re-reverses the sub-rule's list. Worked out for the TPraos nesting PRTCL → OVERLAY → OCERT, for a header that fails both the leader-value check (in OVERLAY) and the counter check (in OCERT): OCERT acc = [CounterTooSmallOCERT] OVERLAY acc = [OcertFailure (CounterTooSmallOCERT), VRFLeaderValueTooBig] -- SubTrans prepended PRTCL acc = [OverlayFailure (VRFLeaderValueTooBig), OverlayFailure (OcertFailure (CounterTooSmallOCERT))] -- re-reversed So the *observable* ChainTransitionError lists the VRF failure first. Contrast BBODY (HDR-23), which has only one nesting level (to LEDGERS) and therefore comes out reverse-chronological at the top.",
+      "naiveTrap": "a single unified \"first failure wins\" model. It is right for Alonzo-onward and wrong for Shelley/Allegra/Mary, where a Java node returning one error where Haskell returns two is observably different on every replayed Shelley-era negative vector. The ordering is the second trap: neither \"append in the order the checks ran\" nor a blanket \"reverse it\" reproduces the list, and the error's CBOR encoding is order-sensitive.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs",
+          "lines": "479-494",
+          "line": 479,
+          "endLine": 494
+        },
+        {
+          "file": "Protocol/TPraos.hs",
+          "lines": "313",
+          "line": 313
+        },
+        {
+          "file": "cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/API.hs",
+          "lines": "503-504",
+          "line": 503,
+          "endLine": 504
+        },
+        {
+          "file": "cl/libs/small-steps/src/Control/State/Transition/Extended.hs",
+          "lines": "702-722",
+          "line": 702,
+          "endLine": 722
+        },
+        {
+          "file": "cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs",
+          "lines": "291",
+          "line": 291
+        },
+        {
+          "file": "Rules/Prtcl.hs",
+          "lines": "189",
+          "line": 189
+        }
+      ],
+      "consequence": "reports a different error (or a different number of errors, or the same errors in a different order) than the network for the same header. No chain divergence by itself.",
+      "testVector": "a Mary header with both a stale opcert counter (m > n) and a leader value above threshold must yield ChainTransitionError (OverlayFailure (VRFLeaderValueTooBig …) :| [OverlayFailure (OcertFailure (CounterTooSmallOCERT m n))]) — two elements, VRF first. The equivalent Alonzo header must yield the single CounterTooSmallOCERT (Praos runs KES/opcert before VRF, PRA-35).",
+      "goldenData": "ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs:240-260 (expectedError per mutation, Praos side only). ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-15",
+      "domain": "headers",
+      "title": "The TPraos overlay branch is chosen before any VRF or opcert work, and a non-active overlay slot fails unconditionally",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L642",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens PRA-36/PRA-37 with the pipeline position",
+      "appliesTo": "TPraos only (Shelley, Allegra, Mary), and only while d > 0",
+      "behaviour": "overlayTransition computes firstSlotNo for the header's slot and then branches on lookupInOverlaySchedule firstSlotNo gkeys d asc slot: - Nothing (not an overlay slot) → praosVrfChecks: pool lookup, VRF-key match, the two VRF proofs, leader value. - Just NonActiveSlot → failBecause (NotActiveSlotOVERLAY slot). No VRF check runs at all. Any header in such a slot fails, whatever its contents. - Just (ActiveSlot gkey) → the genesis-delegate path: UnknownGenesisKeyOVERLAY if the key is not in GenDelegs, then vkh == coerceKeyRole genDelegsKey ?! WrongGenesisColdKeyOVERLAY, then pbftVrfChecks — which checks the VRF key against the *genesis delegate's* registered VRF hash and verifies both VRF proofs, but does not apply the leader-value threshold. In an overlay active slot the leader value is unconstrained. Only after the branch completes does trans @(OCERT c) run.",
+      "naiveTrap": "applying the stake-based leader check in overlay slots. In an overlay active slot a genesis delegate leads with certainty and the bheaderL value is *not* compared against anything; a Java node that compares it will reject roughly d of all Shelley-era blocks. The mirror trap is omitting the NonActiveSlot rejection, which accepts a block in a slot the network reserves for nobody.",
+      "evidence": [
+        {
+          "file": "cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs",
+          "lines": "263-282",
+          "line": 263,
+          "endLine": 282
+        }
+      ],
+      "consequence": "rejects a header the network accepts (every overlay block), or accepts one in a slot nobody may use.",
+      "testVector": "d = 1/2, f = 1/20 so ascInv = 20, epoch first slot S, 7 genesis keys. A header at a slot classified NonActiveSlot must be rejected with NotActiveSlotOVERLAY even with a perfectly valid VRF proof and leader value 0. A header at a slot classified ActiveSlot g, signed by g's delegate, with a leader value of certNatMax - 1 (i.e. the worst possible) must be accepted.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-16",
+      "domain": "headers",
+      "title": "Praos's opcert checks run in a fixed six-step order, and two of them straddle the counter",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L685",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; gives PRA-21/PRA-22/PRA-23 their straddles and their order",
+      "appliesTo": "Praos (Alonzo onward). TPraos runs the same list minus step 6 (PRA-21)",
+      "behaviour": "With kp = floor(slot / slotsPerKESPeriod) (PRA-24, MEM-28), c0 the certificate's start period, n its counter and m the chain's recorded counter for this issuer: 1. c0 <= kp else KESBeforeStartOCERT c0 kp — inclusive: kp == c0 is legal. 2. kp < c0 + maxKESEvo else KESAfterEndOCERT kp c0 maxKESEvo — strict: kp == c0 + maxKESEvo is the first rejected period. Half-open [c0, c0 + maxKESEvo). 3. verifySignedDSIGN vkcold (ocertToSignable oc) tau else InvalidSignatureOCERT n c0. 4. verifySignedKES () vk_hot t hvSigned hvSignature with t = kp - c0 else InvalidKesSignatureOCERT. 5. currentIssueNo — Nothing → NoCounterForKeyHashOCERT hk; the lookup falls back to Just 0 when the issuer is a *key of the pool distribution* (PRA-22). 6. m <= n else CounterTooSmallOCERT m n, then n <= m + 1 else CounterOverIncrementedOCERT m n. The admissible set is exactly {m, m+1} — a two-sided bound. The counter state praosStateOCertCounters is updated with Map.insert hk n on *every* accepted header, so the bound is relative to the immediately preceding block by the same issuer on this chain, not to any global counter.",
+      "naiveTrap": "treating the counter as monotone (m <= n only) — correct for TPraos, wrong for Praos. And treating the KES window as closed at both ends: kp == c0 + maxKESEvo must be rejected, which is exactly the period at which a pool's certificate expires and the operator is expected to have rotated.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs",
+          "lines": "634-668",
+          "line": 634,
+          "endLine": 668
+        },
+        {
+          "file": "cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/OCert.hs",
+          "lines": "101-107",
+          "line": 101,
+          "endLine": 107
+        }
+      ],
+      "consequence": "accepts a header the network rejects (an over-incremented counter is a key-compromise signal), or rejects a legal rotation.",
+      "testVector": "mainnet maxKESEvo = 62, slotsPerKESPeriod = 129600. Certificate with c0 = 10, chain counter m = 5. - KES window: a header at slot 72 * 129600 - 1 = 9331199 gives kp = 71 = c0 + 61 → accepted; at slot 72 * 129600 = 9331200 gives kp = 72 = c0 + 62 → rejected, KESAfterEndOCERT (KESPeriod 72) (KESPeriod 10) 62. - Counter: n = 6 → accepted (5 <= 6 <= 6); n = 7 → rejected, CounterOverIncrementedOCERT 5 7; n = 4 → rejected, CounterTooSmallOCERT 5 4. - Same two counter vectors on a Mary header: n = 7 must be accepted (TPraos has no upper bound), n = 4 still rejected.",
+      "goldenData": "ol/ouroboros-consensus-protocol/src/unstable-protocol-testlib/Test/Ouroboros/Consensus/Protocol/Praos/Header.hs. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-17",
+      "domain": "headers",
+      "title": "An issuer absent from the pool distribution fails at the *lookup*, before any VRF arithmetic — including when f = 1",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L737",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; sharpens PRA-05 / PRA-51",
+      "appliesTo": "Praos and TPraos alike (praosVrfChecks mirrors doValidateVRFSignature)",
+      "behaviour": "doValidateVRFSignature opens with case Map.lookup hk pd of Nothing -> throwError $ VRFKeyUnknown hk. Only in the Just branch does it compare the VRF key hash, verify the proof and evaluate the leader threshold. Consequences at the edges: - Pool not in the distribution → VRFKeyUnknown, regardless of the VRF proof's validity, the leader value, or f. - Empty distribution (pd = Map.empty) → *every* header fails VRFKeyUnknown, so no chain can be extended. This is a total-stall state, not a permissive one. - f = 1 → checkLeaderNatValue short-circuits to True (PRA-05), but only for issuers that survived the lookup. f = 1 does not make an unknown pool a leader. - sigma = 0 (registered pool with zero stake) → the lookup succeeds, the VRF proof is verified, and checkLeaderNatValue returns False because recip_q >= 1 == acc' gives ABOVE (PRA-06). The failure is VRFLeaderValueTooBig 〈certNat〉 0 f, not VRFKeyUnknown. These four are distinguishable, and the error a peer sees differs in each case.",
+      "naiveTrap": "sigma = poolDistr.getOrDefault(hk, 0) followed by the threshold test. That collapses \"unknown pool\" into \"zero stake\": both are rejected, but with different errors, and — critically — it inverts under f = 1, where the default-to-zero version *accepts* an unknown pool while Haskell rejects it.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs",
+          "lines": "584-600",
+          "line": 584,
+          "endLine": 600
+        },
+        {
+          "file": "cl/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs",
+          "lines": "203-214",
+          "line": 203,
+          "endLine": 214
+        },
+        {
+          "file": "cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs",
+          "lines": "380-388",
+          "line": 380,
+          "endLine": 388
+        }
+      ],
+      "consequence": "on an f = 1 network, accepts blocks from pools with no stake at all — a chain the network rejects. On any network, reports the wrong error.",
+      "testVector": "f = 1 (activeSlotVal f == maxBound). Pool P not in pd, with a valid VRF proof: must be rejected with VRFKeyUnknown P. Insert P into pd with IndividualPoolStake 0 … and the identical header must be accepted (the f = 1 short-circuit). Now set f = 1/20: the same header is rejected with VRFLeaderValueTooBig 〈certNat〉 0 (1/20).",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-18",
+      "domain": "headers",
+      "title": "checkLeaderNatValue has three outcomes, not two — MaxReached is a rejection",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L781",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; boundary detail on PRA-01/PRA-04",
+      "appliesTo": "all eras",
+      "behaviour": "The leader predicate is haskell checkLeaderNatValue bn σ f = if activeSlotVal f == maxBound then True else case taylorExpCmp 3 recip_q x of ABOVE _ _ -> False BELOW _ _ -> True MaxReached _ -> False with recip_q = certNatMax / (certNatMax - certNat) as a FixedPoint (or certNatMax itself in the degenerate certNat == certNatMax branch, PRA-52) and x = -σ * activeSlotLog f. Boundaries, all with the sign conventions of PRA-03 (round toward negative infinity): - σ = 0 → x = 0, exp(0) = 1, recip_q >= 1, comparison is >= → ABOVE → not a leader. - σ = 1 → the test reduces to certNat / certNatMax < f, but computed through the three-term Taylor comparison, so values within the error band return MaxReached and are rejected. - f = 1 → the whole computation is skipped and the answer is unconditionally True. - certNat = certNatMax → certNatMax - certNat = 0, the nonZero guard fails, and recip_q becomes fromIntegral certNatMax rather than a division (PRA-52).",
+      "naiveTrap": "implementing p < 1 - (1-f)^σ with double. It agrees with the Haskell almost everywhere and disagrees on exactly the headers that sit in the Taylor error band — which is where an adversary would aim.",
+      "evidence": [
+        {
+          "file": "cl/libs/cardano-protocol/src/Cardano/Protocol/TPraos/BlockHeader.hs",
+          "lines": "380-402",
+          "line": 380,
+          "endLine": 402
+        }
+      ],
+      "consequence": "accepts a header the network rejects, or vice versa — a direct fork.",
+      "testVector": "σ = 0, any f < 1, any certNat: rejected (VRFLeaderValueTooBig with sigma = 0). Same header with σ the smallest positive value for which taylorExpCmp 3 returns BELOW: accepted. And the pair (f = 1, σ = 0) → accepted, (f = 1 - ε, σ = 0) → rejected: the f = 1 branch is an exact equality on activeSlotVal f == maxBound.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-19",
+      "domain": "headers",
+      "title": "blockMatchesHeader is a BlockFetch and storage check, not a ledger rule — the body hash is enforced twice, in two layers, with two different verdicts",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L819",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all Shelley-based eras",
+      "behaviour": "blockMatchesHeader hdr blk = hashBlockBody blockBody == pHeaderBodyHash shelleyHdr — the *same* comparison that BBODY's validateBlockBodyHash performs, at a different layer: - The BlockFetch client calls it on every fetched block via BlockFetchConsensusInterface.blockMatchesHeader. A mismatch is a mini-protocol violation: the peer is disconnected and the block never reaches the ChainDB, so its hash is never recorded as invalid. - nodeCheckIntegrity (verifyBlockIntegrity = verifyHeaderIntegrity && blockMatchesHeader) is wired only into immCheckIntegrity / volCheckIntegrity, i.e. it guards blocks read back *off disk*. It is not part of admission. - InvalidBodyHashBBODY is the ledger verdict, reached only for a block that already passed BlockFetch (i.e. one this node forged itself, or one read from disk with the integrity check disabled). Consequently a body-hash mismatch from a peer is *observed* as a disconnection, and the hash is not added to the ChainDB's invalid set — so the same peer may re-offer the same header.",
+      "naiveTrap": "enforcing the body hash only in the ledger rule. A Java node that does so accepts the bad block into its block store, records it as invalid, and then rejects the *header* on every subsequent ChainSync offer (HDR-04 step 2) — an observably different interaction. Conversely, treating verifyHeaderIntegrity as validation is wrong in the other direction: PRA-41 records that it is strictly weaker than header validation.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Block.hs",
+          "lines": "220-226",
+          "line": 220,
+          "endLine": 226
+        },
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Integrity.hs",
+          "lines": "20-22",
+          "line": 20,
+          "endLine": 22
+        },
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/Args.hs",
+          "lines": "203,211",
+          "line": 203
+        },
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/BlockFetch/ClientInterface.hs",
+          "lines": "161-162",
+          "line": 161,
+          "endLine": 162
+        }
+      ],
+      "consequence": "a different peer-facing interaction for a corrupt body, and a different invalid-block set — which changes which headers are refused later.",
+      "testVector": "fetch a block whose body is one byte different from the one the header commits to. Expected: the BlockFetch connection is torn down and ChainDB.getIsInvalidBlock (blockHash blk) remains Nothing. Forge the same block locally and apply it: expected InvalidBodyHashBBODY (Mismatch {supplied = <actual>, expected = <header>}) and the hash *is* recorded as invalid.",
+      "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_* (positive vectors for the hash itself, per PRA-34). ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-20",
+      "domain": "headers",
+      "title": "The ChainDB drops a block before validating it in three cases, and the block-number test is against the immutable tip's anchor, weakly",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L862",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; pipeline position for SEL-17",
+      "appliesTo": "all eras",
+      "behaviour": "chainSelSync decides in this order, before anything is written or validated: 1. olderThanImmTip hdr immBlockNo → IgnoreBlockOlderThanImmTip. immBlockNo is AF.anchorBlockNo curChain, the block number of the *anchor* of the current k-block fragment — i.e. the immutable tip. The comparison is weak (SEL-17), with the documented EBB exception at equality. 2. isMember (blockHash b) → IgnoreBlockAlreadyInVolatileDB, and the promise resolves as \"written to disk = True\". 3. hash in cdbInvalid → IgnoreInvalidBlock and the peer is punished with InvalidBlockPunishment.BlockItself. 4. otherwise: VolatileDB.putBlock then chainSelectionForBlock. None of these is a validity verdict about the block: an *ignored* block is neither accepted nor rejected, and case 1 in particular silently discards blocks on forks deeper than k.",
+      "naiveTrap": "reporting \"invalid\" for case 1. A block older than the immutable tip is perfectly valid; it is merely unreachable. A node that records it as invalid will refuse its header forever afterwards (HDR-04 step 2) and will diverge from Haskell on any peer that legitimately serves an old fork.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Storage/ChainDB/Impl/ChainSel.hs",
+          "lines": "414-452",
+          "line": 414,
+          "endLine": 452
+        }
+      ],
+      "consequence": "rejects a header the network accepts on a later re-offer; or wastes validation effort on unreachable forks.",
+      "testVector": "current chain anchored at BlockNo 1000 (immutable tip), selection at BlockNo 1002160. A block with blockNo = 1000 is ignored with IgnoreBlockOlderThanImmTip and must not enter the invalid set. A block with blockNo = 1001 on a fork is not ignored and proceeds to validation.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-21",
+      "domain": "headers",
+      "title": "When a whole block is applied, the body is validated before the header — the opposite of the ChainSync order and of the doc comment",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L908",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all eras, all blocks; this is the ChainDB's validation path",
+      "behaviour": "ExtLedgerState's applyHelper is an Except do-block that binds the *ledger* result first: haskell applyHelper f opts cfg blk TickedExtLedgerState{..} = do ledgerResult <- withExcept ExtValidationErrorLedger $ f opts (configLedger …) blk tickedLedgerState hdr <- withExcept ExtValidationErrorHeader $ validateHeader @blk … (getHeader blk) tickedHeaderState pure $ … So a block whose header fails validation and whose body fails BBODY reports ExtValidationErrorLedger, never ExtValidationErrorHeader. This directly contradicts the Haddock in the Shelley ledger module, which documents the order as applyChainTickLedgerResult, then validateHeader (envelope + PRTCL), then applyBlockLedgerResult (BBODY). The comment is the *conceptual* order; the code is the opposite for the last two. This means the same block is reported two different ways depending on how it arrived: - Header over ChainSync, body over BlockFetch: HeaderError at stage 2/3, and the body is never fetched. - Whole block (self-forged, or replayed from disk, or delivered by BlockFetch for a header this node already accepted): ExtValidationErrorLedger from BBODY.",
+      "naiveTrap": "following the doc comment, or following intuition (\"validate the header, it's cheap, before you run the transactions\"). Either produces ExtValidationErrorHeader where Haskell produces ExtValidationErrorLedger, for every block that is wrong in both ways. Since the two are recorded in the ChainDB's invalid-block map with different reasons and drive different peer punishment, this is observable.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Ledger/Extended.hs",
+          "lines": "189-204",
+          "line": 189,
+          "endLine": 204
+        },
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Ledger.hs",
+          "lines": "590-599",
+          "line": 590,
+          "endLine": 599
+        }
+      ],
+      "consequence": "reports the wrong error class for a doubly-invalid block, changing what is recorded in the invalid set and how the serving peer is punished. Not a fork by itself, but it is a divergence in observable behaviour.",
+      "testVector": "construct a block with (a) a body whose declared size is wrong and (b) an opcert counter below the chain's recorded counter. Applying it with applyBlockLedgerResult @ExtLedgerState must yield ExtValidationErrorLedger (BlockTransitionError [WrongBlockBodySizeBBODY …]). Fix only (a) and it must yield ExtValidationErrorHeader (HeaderProtocolError (CounterTooSmallOCERT …)).",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-22",
+      "domain": "headers",
+      "title": "revalidateHeader performs no protocol validation and its envelope check is compiled out of release builds",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L957",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all eras; used by reapplyBlockLedgerResult, i.e. every ledger-database replay and every re-application of an already-validated block",
+      "behaviour": "revalidateHeader calls reupdateChainDepState (which for Praos is the pure state update — nonce evolution, counter insertion — with no KES, no VRF, no opcert check at all) and wraps the whole thing in assertWithMsg envelopeCheck. assertWithMsg is: haskell assertWithMsg :: HasCallStack => Either String () -> a -> a #if ENABLE_ASSERTIONS assertWithMsg (Left msg) _ = error msg #endif assertWithMsg _ a = a With assertions off — the default for a release build — the envelope check's result is discarded and the header state is updated unconditionally. The same is true on the ledger side: reapplySTS uses asoValidation = ValidateNone, so every Predicate clause in BBODY returns its value without evaluating the condition.",
+      "naiveTrap": "making the \"reapply\" path re-run validation. Functionally safe, but it changes *timing* profoundly (a full ledger replay becomes hours of KES verification) and it changes behaviour on a corrupted database: Haskell will happily replay a block that no longer validates, whereas a Java node that revalidates will refuse to start. The precondition is documented and must be honoured, not checked.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "552-575",
+          "line": 552,
+          "endLine": 575
+        },
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Util/Assert.hs",
+          "lines": "9-13",
+          "line": 9,
+          "endLine": 13
+        },
+        {
+          "file": "cl/libs/small-steps/src/Control/State/Transition/Extended.hs",
+          "lines": "637-650",
+          "line": 637,
+          "endLine": 650
+        }
+      ],
+      "consequence": "no acceptance difference on a healthy database; a large timing difference, and a startup-behaviour difference on a damaged one.",
+      "testVector": "take a valid chain, corrupt one block's KES signature in the volatile store with the integrity check disabled, and replay. Haskell (release build) completes the replay; a revalidating implementation stops with InvalidKesSignatureOCERT. Both must agree that applyBlockLedgerResult (not reapply) on the same block fails.",
+      "goldenData": "NONE. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-23",
+      "domain": "headers",
+      "title": "BBODY accumulates — a block can fail four ways at once and all four are reported",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L1001",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the header-boundary pass",
+      "appliesTo": "all Shelley-based eras",
+      "behaviour": "BBODY is an STS transition rule, so ?! records a failure and continues; trans @LEDGERS runs even when the body-size and body-hash predicates have already failed. The result is collected by applyBlockEither: haskell applyBlockEither … = case failure of [] -> Right (newEpochStateResult, events) f : fs -> Left $ BlockTransitionError $ f :| fs So a Conway block that (a) declares the wrong body size, (b) has a wrong body hash and (c) contains an invalid transaction produces a three-element BlockTransitionError. Ordering: BBODY has exactly one nesting level (to LEDGERS), so by the mechanics in HDR-14 its top-level list comes out reverse chronological — the last check to fail is the head. The per-era rule composition is: - Shelley–Mary (bbodyTransition): size → hash → LEDGERS. - Alonzo–Babbage (alonzoBbodyTransition): size → hash → LEDGERS → TooManyExUnits. - Conway–Dijkstra (conwayBbodyTransition >> alonzoBbodyTransition): HeaderProtVerTooHigh (gated, HFK-51) → BodyRefScriptsSizeTooBig → size → hash → LEDGERS → TooManyExUnits. Note that Conway's two checks run first, ahead of the size and hash checks that every other era does first.",
+      "naiveTrap": "short-circuiting at the first failure. That is right for the *protocol* side in Praos (HDR-14) and wrong for the ledger side in every era. It is also the natural thing to write, because running the transactions after the body hash has already failed looks like wasted work — and it is, deliberately, so that the operator sees every reason at once.",
+      "evidence": [
+        {
+          "file": "cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Bbody.hs",
+          "lines": "229-249",
+          "line": 229,
+          "endLine": 249
+        },
+        {
+          "file": "cl/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Bbody.hs",
+          "lines": "195-223",
+          "line": 195,
+          "endLine": 223
+        },
+        {
+          "file": "cl/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs",
+          "lines": "277",
+          "line": 277
+        },
+        {
+          "file": "cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Validation.hs",
+          "lines": "155-158",
+          "line": 155,
+          "endLine": 158
+        }
+      ],
+      "consequence": "reports one failure where the network reports several — every negative conformance vector on a multiply-invalid block disagrees.",
+      "testVector": "a Conway block with a wrong block_body_size, a wrong block_body_hash, and one transaction spending a non-existent input. Expected: BlockTransitionError [LedgersFailure …, InvalidBodyHashBBODY …, WrongBlockBodySizeBBODY …] — three elements, in that order (LEDGERS ran last, so it is the head). Fix the body hash and the list must have two elements.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-24",
+      "domain": "headers",
+      "title": "The body-size and body-hash checks are == and both are reachable with an empty body",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L1047",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; boundaries for PRA-33 / PRA-34 / CBOR-13 / CBOR-14",
+      "appliesTo": "Shelley–Conway (segmented body); Dijkstra changes both quantities (CBOR-20, HDR-03)",
+      "behaviour": "Both validateBlockBodySize and validateBlockBodyHash are exact equalities against the header's declared field. Neither has a special case for an empty body: a block with zero transactions is perfectly legal and carries a fully-determined, non-trivial body hash — blake2b256(H(80) ‖ H(80) ‖ H(a0)) for Shelley–Mary and blake2b256(H(80) ‖ H(80) ‖ H(a0) ‖ H(80)) for Alonzo–Conway — with a declared size of 3 and 4 bytes respectively (HDR-03). There is no lower bound on the number of transactions and no upper bound other than the size and ex-units limits. The size measured by blockBodySize protVer takes the ProtVer from the ledger's current parameters (pp ^. ppProtocolVersionL), not from the header — but since the segments are pre-encoded byte slices the version argument is inert for Shelley–Conway. It becomes live in Dijkstra, where encCBOR really re-serialises.",
+      "naiveTrap": "special-casing the empty body to a zero hash or a zero size; or computing the hash over the *concatenated* segments rather than over the concatenated segment *hashes* (PRA-34's discriminating check).",
+      "evidence": [
+        {
+          "file": "cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Bbody.hs",
+          "lines": "261-273, 284-296",
+          "line": 261,
+          "endLine": 273
+        }
+      ],
+      "consequence": "every empty block is rejected — and empty blocks occur on mainnet.",
+      "testVector": "a Babbage block with zero transactions, block_body_size = 4, block_body_hash = blake2b256(H(80) ‖ H(80) ‖ H(a0) ‖ H(80)) must be accepted. The same block with block_body_size = 0 must be rejected with WrongBlockBodySizeBBODY (Mismatch {supplied = 4, expected = 0}); with the hash replaced by blake2b256(80 80 a0 80) (the concatenation, not the hash-of-hashes) it must be rejected with InvalidBodyHashBBODY.",
+      "goldenData": "ol/ouroboros-consensus-cardano/golden/cardano/CardanoNodeToNodeVersion2/Block_*. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-25",
+      "domain": "headers",
+      "title": "Two headers in the same slot: rejected on the same chain, accepted on different chains — the difference between validity and selection",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L1086",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; ties SEL-04/SEL-05 to the acceptance boundary",
+      "appliesTo": "all Shelley-based eras",
+      "behaviour": "Nothing in header validation, protocol validation or BBODY rejects a slot for being \"already taken\". Two distinct headers for slot s: - Extending the same tip — both are valid; each becomes the head of its own one-block extension. Neither can extend the other, because validateEnvelope's slot check requires hdrSlot >= tipSlot + 1 (HDR-08), so a second header at slot s on top of a block at slot s is rejected with UnexpectedSlotNo (s+1) s. - Different issuers — both fully valid. Chain selection breaks the tie on the VRF value, preferring the lower one (SEL-05), with the era-dependent choice of which VRF value (SEL-09) and the RestrictedVRFTiebreaker 5 slot-distance bound (SEL-06). - The same issuer — also both fully valid; the opcert issue-number tiebreaker arms only when *both* the slot and the issuer match (SEL-04). Note that the opcert counter rule (HDR-16) is per-chain state, so the same counter n is legal on both forks. This is the single sharpest place where \"accepted\" and \"selected\" come apart: a Java node that rejects a same-slot sibling is not merely reporting differently — it will fail to fetch and store a block the network keeps, and will therefore be unable to switch to the winning fork.",
+      "naiveTrap": "a \"one block per slot\" invariant, enforced globally rather than per-chain. It is true per chain and false across the block store.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs",
+          "lines": "377-389",
+          "line": 377,
+          "endLine": 389
+        },
+        {
+          "file": "ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs",
+          "lines": "479-494",
+          "line": 479,
+          "endLine": 494
+        },
+        {
+          "file": "cl/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Bbody.hs",
+          "lines": "229-249",
+          "line": 229,
+          "endLine": 249
+        },
+        {
+          "file": "HeaderValidation.hs",
+          "lines": "381",
+          "line": 381
+        },
+        {
+          "file": "Protocol/Praos.hs",
+          "lines": "522-523",
+          "line": 522,
+          "endLine": 523
+        }
+      ],
+      "consequence": "selects a different chain — the node cannot follow the fork the network chooses.",
+      "testVector": "tip T at BlockNo 100, SlotNo 500. Headers A and B, both at BlockNo 101, SlotNo 501, both with prevHash = hash T, from two different pools with valid proofs: both accepted, and the selection must prefer the one with the lower VRF tiebreaker value. Now a header C at BlockNo 102, SlotNo 501 with prevHash = hash A: rejected with UnexpectedSlotNo (SlotNo 502) (SlotNo 501).",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-26",
+      "domain": "headers",
+      "title": "A repeated block number is rejected on the same chain and is normal across forks; the *only* era where it is legal on one chain is Byron",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L1125",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; the boundary behind SEL-13/SEL-14/SEL-22",
+      "appliesTo": "Byron (EBBs) versus every Shelley-based era (never)",
+      "behaviour": "Byron overrides both BasicEnvelopeValidation defaults, and only for the EBB transitions: haskell expectedNextBlockNo _ (TipInfoIsEBB _ prevIsEBB) (TipInfoIsEBB _ curIsEBB) b = case (prevIsEBB, curIsEBB) of (IsNotEBB, IsEBB) -> b; _otherwise -> succ b minimumNextSlotNo _ (TipInfoIsEBB _ prevIsEBB) (TipInfoIsEBB _ curIsEBB) s = case (prevIsEBB, curIsEBB) of (IsEBB, IsNotEBB) -> s; _otherwise -> succ s So an EBB repeats its predecessor's block number, and the block after an EBB may reuse the EBB's slot. Byron additionally rejects an EBB outside an epoch-boundary slot: fromIsEBB newIsEBB && not (slot mod epochSlots == 0) → UnexpectedEBBInSlot. Shelley-based headers have headerIsEBB = const Nothing and take the unmodified succ defaults, so neither relaxation is ever available from Shelley onward. The HFC composes these by matching the two tip infos; on an era mismatch it falls back to succ for both (SEL-24), which is correct at every Cardano hard-fork boundary because no Shelley-based era has EBBs.",
+      "naiveTrap": "a Java node targeting Shelley onward may skip EBBs entirely — that is correct for the eras it validates, but it must still get expectedFirstBlockNo right, which for the *Cardano* block resolves through the HFC to Byron's BlockNo 0, not to Shelley's first block number.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/HeaderValidation.hs",
+          "lines": "38-76",
+          "line": 38,
+          "endLine": 76
+        },
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Block.hs",
+          "lines": "236-251",
+          "line": 236,
+          "endLine": 251
+        },
+        {
+          "file": "ol/ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Block.hs",
+          "lines": "228",
+          "line": 228
+        }
+      ],
+      "consequence": "rejects every Byron EBB (so the node cannot sync mainnet from genesis), or accepts a repeated block number in a Shelley-based era.",
+      "testVector": "Byron, epochSlots = 21600. Tip is a non-EBB at BlockNo 100, SlotNo 21599. An EBB at BlockNo 100, SlotNo 21600 is accepted. The same EBB at SlotNo 21601 is rejected with OtherHeaderEnvelopeError (UnexpectedEBBInSlot (SlotNo 21601)), and at BlockNo 101, SlotNo 21600 with UnexpectedBlockNo (BlockNo 100) (BlockNo 101). The Shelley-era analogue of the first vector must be rejected with UnexpectedBlockNo (BlockNo 101) (BlockNo 100).",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-27",
+      "domain": "headers",
+      "title": "At an epoch boundary nothing in header validation changes; the boundary lives entirely in tickChainDepState, and it fires once however many epochs are skipped",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L1174",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; the acceptance-side framing of SEL-51 / SEL-52 / PRA-45",
+      "appliesTo": "all Shelley-based eras",
+      "behaviour": "A header in the first slot of a new epoch is not treated specially by validateEnvelope or by any predicate in updateChainDepState. The epoch boundary is a *state* transition applied by tickChainDepState before validation, gated on isNewEpoch ei (praosStateLastSlot st) slot. Two boundary facts that matter for acceptance: - isNewEpoch uses EpochNo 0 as the reference at Origin (PRA-45), and deliberately computes the target epoch by division from the *old* epoch's first slot rather than by calling epochInfoEpoch on the new slot — because the new slot may be past the horizon (SEL-52). - The rotation is applied once no matter how many epochs the tick spans (SEL-51). A header three epochs past the tip therefore validates against an epoch nonce that has been rotated once, not three times. Since validateEnvelope's slot check only demands hdrSlot >= tipSlot + 1, such a header is entirely legal to offer. Consequently the \"header in a past epoch\" case cannot arise on a chain: hdrSlot > tipSlot forces the header's epoch to be >= the tip's. The only way to see a stale epoch nonce is to validate against a HeaderState that was not ticked.",
+      "naiveTrap": "rotating the nonce once per skipped epoch (the natural loop), or deriving the new epoch with a direct slot→epoch conversion that throws past the horizon.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Ledger/Util.hs",
+          "lines": "29-42",
+          "line": 29,
+          "endLine": 42
+        },
+        {
+          "file": "Protocol/Praos.hs",
+          "lines": "442-467",
+          "line": 442,
+          "endLine": 467
+        }
+      ],
+      "consequence": "validates every header of the new epoch against the wrong epoch nonce — every VRF proof fails, a total fork.",
+      "testVector": "mainnet epoch length 432 000. Chain-dep state last slot 431999 (last slot of epoch e), a header at slot 432000: isNewEpoch is True, the nonce rotates once, and the header must verify against candidateNonce ⭒ lastEpochBlockNonce. A header at slot 431999 + 1 + 432000 = 864000 (two epochs later): isNewEpoch is still True and the nonce still rotates exactly once — the header must verify against the same nonce as the first vector, not a twice-rotated one.",
+      "goldenData": "NONE dedicated. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HDR-28",
+      "domain": "headers",
+      "title": "At a hard-fork boundary the era check compares the header against the ledger view's era, which is the forecast era for the header's own slot",
+      "unverified": false,
+      "catalogue": "catalogue/20-header-block-boundaries.md#L1218",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the header-boundary pass; the straddle for SEL-23 / SEL-50",
+      "appliesTo": "Cardano (the HFC); every era transition",
+      "behaviour": "additionalEnvelopeChecks for HardForkBlock matches the header's era index against State.tip hardForkView — the tip of the ledger view, which the ChainSync client obtained by forecasting to the header's slot (HDR-06). Ticking to a slot at or past the next era's first slot performs the era transition (SEL-50), so the ledger view's era is the era of the *header's* slot, not of the ledger's tip. Therefore: - Last slot of the old era → the view is in the old era → an old-era header is accepted, a new-era header gives HardForkEnvelopeErrWrongEra. - First slot of the new era → the view is in the new era → a new-era header is accepted, an old-era header gives HardForkEnvelopeErrWrongEra. The wrong-era failure is raised twice in two layers with two types (SEL-61), and it is the *fifth* stage of validateEnvelope (HDR-10), so it is masked by any block-number, slot, previous-hash or checkpoint failure.",
+      "naiveTrap": "comparing the header's era against the era of the ledger *state* (i.e. of the tip block) rather than of the forecast view. Those differ for exactly the headers at the boundary — which is where the fork would occur.",
+      "evidence": [
+        {
+          "file": "ol/ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Ledger.hs",
+          "lines": "375-390",
+          "line": 375,
+          "endLine": 390
+        }
+      ],
+      "consequence": "rejects the first block of the new era, or accepts an old-era block after the fork — either way, a fork at exactly the hard-fork boundary.",
+      "testVector": "Babbage→Conway at first-Conway-slot S. Ledger tip at slot S - 1 (Babbage). A Babbage header at slot S - 1 + 1 = S: the forecast view is already Conway, so this must be rejected with HardForkEnvelopeErrWrongEra. A Conway header at the same slot S: must be accepted. Move the header to slot S - 1… which is impossible (the tip is there), so use tip at S - 2: a Babbage header at S - 1 must be accepted and a Conway header at S - 1 rejected.",
+      "goldenData": "NONE dedicated. --- Each stage lists the failures it can produce and whether that failure rejects the block, merely refuses to select it, or blocks (neither accept nor reject). 1. Wire decode (decodeRecordNamed, block-body decoder) — *rejects, as a protocol violation*. - Block array arity (4 / 5 / 2 by era), BHBody arity (15 TPraos / 10 Praos), BHeader/Header arity 2. - Aux-data index range 0 .. bodiesLength-1; bodiesLength == witsLength; isValid index range. - Not a HeaderError; kills the connection; the hash is never recorded as invalid. 2. ChainSync arrival — *disconnect or block*. - checkKnownInvalid → InvalidBlock (disconnect). - judgeHeaderArrival PastHorizon → block. - handleHeaderArrival tooEarly → FarFutureHeaderException / InFutureHeaderExceedsClockSkew (disconnect); otherwise sleep to the slot onset. - projectLedgerView OutsideForecastRange → block. 3. validateEnvelope — *rejects*; short-circuits, first failure only. 1. UnexpectedBlockNo — == succ(tipBlockNo); BlockNo 0 at Origin. 2. UnexpectedSlotNo — >= succ(tipSlotNo); SlotNo 0 at Origin. 3. UnexpectedPrevHash — constructor match, then hash equality. 4. CheckpointMismatch — only for block numbers in the checkpoint map. 5. OtherHeaderEnvelopeError: a. HardForkEnvelopeErrWrongEra (era of the *ledger view*), b. ObsoleteNode (<=; header's protver in TPraos, ledger view's in Praos), c. HeaderSizeTooLarge (<=; received header bytes vs maxBHSize), d. BlockSizeTooLarge (<=; declared body size vs maxBBSize). 4. updateChainDepState — *rejects*. - Praos (Alonzo+), Except, one failure: KES start → KES end → opcert DSIGN → header KES → counter present → m <= n → n <= m+1; then VRF: pool lookup → VRF key match → VRF proof → leader value. - TPraos (Shelley–Mary), STS, all failures as a reverse-ordered NonEmpty: UPDN (cannot fail) → OVERLAY (schedule branch: NotActiveSlotOVERLAY / UnknownGenesisKeyOVERLAY / WrongGenesisColdKeyOVERLAY / praosVrfChecks / pbftVrfChecks) → OCERT (same list as Praos minus the over-increment bound). 5. BlockFetch delivery — *disconnect*. blockMatchesHeader (body hash). Not recorded as invalid. 6. ChainDB admission — *ignore, not reject*. Older than the immutable tip / already in the volatile DB / hash already known invalid. 7. Block application (ExtLedgerState.applyHelper) — *rejects*. 1. TICK (applyChainTickLedgerResult), which also produces the LedgerView and the ticked HeaderState. 2. BBODY → ExtValidationErrorLedger. Accumulates. Conway order: HeaderProtVerTooHigh → BodyRefScriptsSizeTooBig → WrongBlockBodySizeBBODY → InvalidBodyHashBBODY → LEDGERS → TooManyExUnits. 3. validateHeader (stages 3 and 4 above) → ExtValidationErrorHeader. The header is validated after the body — the reverse of stages 3/4 in the ChainSync path. 8. Chain selection — *refuses to select*, never rejects. blockNo, then the protocol tiebreaker (SEL-01…SEL-13), the LoE/GDD caps (SEL-54, SEL-55), Peras weights (SEL-65). Can a block fail two ways at once with only one reported? Yes, in three places, and the answer differs per place: validateEnvelope short-circuits (one of five); Praos's updateChainDepState short-circuits (one of eleven); ExtLedgerState.applyHelper short-circuits *between* the ledger and the header, always in the ledger's favour. Against that, TPraos's PRTCL and every era's BBODY accumulate and report all of them, newest first. | # | Boundary | Predicate | Inclusive side | Status | |---|---|---|---|---| | 1 | Block array arity | == 4 / 5 / 2 by era | exact | established (HDR-01, CBOR-19) | | 2 | Aux-data index | 0 <= k <= bodiesLength - 1 | both | established (HDR-02) | | 3 | Bodies vs witnesses | bodiesLength == witsLength | exact | established (HDR-02) | | 4 | Actual body size | Σ len(segment slices); Dijkstra len(encCBOR body) | n/a | established (HDR-03) | | 5 | Clock skew | skew < onset - arrival rejects | accepting side (== accepted) | established (HDR-05) | | 6 | Forecast horizon | for < tipSlot + 1 + 3k/f, plus for == tipSlot | last answerable tipSlot + 3k/f | established (HDR-06) — blocks, does not reject | | 7 | Block number | == succ(tipBlockNo); BlockNo 0 at Origin | exact | established (HDR-07) | | 8 | Slot number | >= succ(tipSlotNo); SlotNo 0 at Origin | tipSlot + 1 accepted | established (HDR-08) | | 9 | Prev hash at genesis | constructor match only | n/a | established (HDR-09) | | 10 | Checkpoint | fires only for block numbers in the map | n/a | established (SEL-64, position HDR-10) | | 11 | Header size | headerBytes <= maxBHSize | == accepted | established (HDR-11) | | 12 | Declared body size | declared <= maxBBSize | == accepted | established (HDR-11) | | 13 | Actual vs declared body size | actual == declared | exact | established (HDR-24, PRA-33) | | 14 | Obsolete node | protVer <= maxpv; maxpv = 11 (12 experimental) | == accepted | established (HDR-12) | | 15 | Conway header protver | hdrMajor <= succ(ledgerMajor), gated on network | == accepted | established (HFK-51; position HDR-23) | | 16 | KES window start | c0 <= kp | kp == c0 accepted | established (HDR-16, PRA-23) | | 17 | KES window end | kp < c0 + maxKESEvo | kp == c0 + maxKESEvo - 1 accepted | established (HDR-16, PRA-23) | | 18 | Opcert counter lower | m <= n | n == m accepted | established (HDR-16) | | 19 | Opcert counter upper | n <= m + 1 (Praos only) | n == m+1 accepted | established (HDR-16, PRA-21) | | 20 | Unknown issuer counter | Just 0 if in the pool distribution, else Nothing | n/a | established (HDR-16, PRA-22) | | 21 | Pool in distribution | Map.lookup hk pd before all VRF work | n/a | established (HDR-17) | | 22 | sigma = 0 | recip_q >= 1 → ABOVE → not a leader | rejecting | established (HDR-18, PRA-06) | | 23 | f = 1 | activeSlotVal f == maxBound → always a leader | exact equality on maxBound | established (HDR-18, PRA-05) | | 24 | sigma = 1 exact threshold on certNat | taylorExpCmp 3 recip_q x | — | UNVERIFIED — settled by evaluating taylorExpCmp 3 at FixedPoint precision for a fixed f and bisecting certNat; requires running the Haskell, not reading it | | 25 | Overlay non-active slot | unconditional NotActiveSlotOVERLAY | n/a | established (HDR-15) | | 26 | Overlay active slot leader value | not checked | n/a | established (HDR-15) | | 27 | Epoch boundary | isNewEpoch, one rotation regardless of span | n/a | established (HDR-27, SEL-51) | | 28 | Hard-fork boundary | header era vs ledger view era | n/a | established (HDR-28) | | 29 | Byron EBB block number | repeats predecessor's | n/a | established (HDR-26) | | 30 | Byron EBB slot | slot mod epochSlots == 0 | exact | established (HDR-26) | | 31 | Immutable-tip drop | weak <= against the fragment anchor | ignore, not reject | established (HDR-20, SEL-17) | | 32 | Empty body hash | blake2b256 of 3 or 4 segment hashes | n/a | established (HDR-24, PRA-34) | | 33 | Empty body size | 3 bytes (Shelley–Mary) / 4 (Alonzo–Conway) | n/a | established (HDR-24) | | 34 | Max transactions per block | none; bounded only by size and ex-units | n/a | established (HDR-24) | | 35 | Same slot, same chain | rejected by boundary 8 | n/a | established (HDR-25) | | 36 | Same slot, different chains | accepted; selection tiebreaks | n/a | established (HDR-25) | | 37 | Duplicate isValid indices | not rejected at decode; surfaces as a size mismatch | n/a | UNVERIFIED — alignedValidFlags is total on a sorted list with duplicates but its behaviour on an *unsorted* list is not obvious from the code; settled by a round-trip test with isValIdxs = [1,0] and [0,0] | | 38 | Trailing bytes after a block | — | — | UNVERIFIED — depends on the mini-protocol codec's use of deserialiseFromBytes vs deserialiseFullDecoder, which lives in ouroboros-network, outside both read-only trees |",
       "status": "SPEC_ONLY"
     },
     {
