@@ -342,7 +342,9 @@ public final class DijkstraTx {
    * stake_deregistration}), the deposit-free reg/dereg. Conway still accepts them, so this is the
    * decode-time enforcement of the Dijkstra cert delta — a focused scan of the {@code certificates}
    * set that reads only each cert's leading tag. The surviving tags (2-4, 7-18) are left for the
-   * reused Conway cert decoder to handle (their wire shape is unchanged).
+   * reused Conway cert decoder to handle (their wire shape is unchanged), and so is the Dijkstra
+   * <em>addition</em> <b>19</b> ({@code bls_key_registration_cert}, cardano-ledger#6048) — a tag
+   * this scan must pass through, not reject.
    */
   private static void requireNoRemovedCertificateTags(byte[] certs) {
     CborReader r = new CborReader(MemorySegment.ofArray(certs));

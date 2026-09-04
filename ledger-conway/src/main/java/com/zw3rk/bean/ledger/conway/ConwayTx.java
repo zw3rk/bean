@@ -644,11 +644,11 @@ public final class ConwayTx {
         () -> {
           long fields = r.readArrayHeader(); // [tag, ...]
           // The node decodes the certificate tag as a bounded word and fails on any value outside
-          // the closed set 0..18 (invalidKey); a bare `(int) readUInt()` kept only the low 32
+          // its closed set (invalidKey); a bare `(int) readUInt()` kept only the low 32
           // bits, so a hostile uint such as 0x1_0000_0001 aliased tag 1 and was dispatched as a
           // valid certificate the node rejects. Validate the full 64-bit argument before
           // narrowing (C-CRIT-01); CborException is the reject the decode paths already propagate.
-          int tag = new StrictCborReader(r).readSmallTag(18);
+          int tag = new StrictCborReader(r).readSmallTag(MAX_CERTIFICATE_TAG);
           long rest = fields - 1;
           switch (tag) {
             case 0 -> { // stake_registration => +keyDeposit (no required witness)
@@ -853,10 +853,122 @@ public final class ConwayTx {
               }
               skipItems(r, rest);
             }
+            case 19 -> {
+              // bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
+              // — the dedicated Leios voting-key registration (cardano-ledger#6048), Dijkstra-only
+              // upstream. Shelley..Babbage never carried it, so reject it there the way tags 5/6
+              // are rejected from Conway on. From Conway on it is ACCEPTED unconditionally; see
+              // decodeLeiosKeyRegistration for why there is no Conway/Dijkstra gate here.
+              if (preConway) {
+                throw new IllegalStateException(
+                    "certificate tag 19 (bls_key_registration) is not valid before Conway");
+              }
+              decodeLeiosKeyRegistration(r, rest, witnesses, certs);
+            }
             default -> throw new IllegalStateException("unknown certificate tag " + tag);
           }
         });
     return new Certificates(keyRegs[0], keyDeregs[0], poolReg[0], deposits[0], refunds[0], certs);
+  }
+
+  /**
+   * The largest certificate tag bean's cert decoder dispatches. 0..18 is the deployed Conway set;
+   * <b>19</b> is the Dijkstra {@code bls_key_registration_cert} of cardano-ledger#6048.
+   *
+   * <p>Raising this bound is the whole reason the follow survives the respin: at 18 the first
+   * tag-19 transaction on chain made {@link StrictCborReader#readSmallTag} throw {@code
+   * "discriminant 19 exceeds the allowed maximum 18"}, which fails the block and stops bean
+   * following. Tag 20 and up still throw — the alias guard (C-CRIT-01) is unchanged.
+   */
+  private static final int MAX_CERTIFICATE_TAG = 19;
+
+  /** Logged, rate-free: an unrecognised-but-tolerated certificate must never be silent. */
+  private static final System.Logger LOG = System.getLogger(ConwayTx.class.getName());
+
+  /**
+   * Decode a {@code bls_key_registration_cert} body — the fields after the tag.
+   *
+   * <p><b>Why this never throws on a shape it does not recognise.</b> cardano-ledger#6048 is still
+   * an open pull request; its field layout can move before the release is cut. A decoder that
+   * insisted on the surveyed layout would turn a layout change into the very outage raising the
+   * tag bound was meant to prevent. So every remaining field is consumed as a <em>raw item</em>
+   * first — which leaves the reader correctly positioned for the next certificate whatever the
+   * fields turn out to be — and only then interpreted. A body that does not match the surveyed
+   * shape yields no {@link Cert}, is logged as tolerated-but-unmodelled, and the block continues.
+   *
+   * <p><b>Why there is no Conway/Dijkstra gate.</b> Upstream the certificate is Dijkstra-only, so
+   * accepting it inside a Conway block is a (very unlikely) over-acceptance. bean has no reliable
+   * era signal at this point: the shared cert decoder is reached from the segregated body decode,
+   * the CIP-176 non-segregated Dijkstra decode, standalone Dijkstra transactions, the mempool and
+   * several projections, and the segregated shape itself is <em>not</em> a Conway marker — the
+   * magic-164 legacy Leios ranking block is a six-segment segregated Dijkstra body. Threading an
+   * era flag through all of those and getting one of them wrong reintroduces the outage on the one
+   * chain that will actually carry these certificates, which is a far worse trade. bean already
+   * accepts the sibling Dijkstra-only shape ({@code pool_params.leios_key}) in the same decoder for
+   * the same reason. The pre-Conway arm above is gated because <em>that</em> era signal is
+   * explicit and reliable.
+   */
+  private static void decodeLeiosKeyRegistration(
+      CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs) {
+    List<byte[]> fields = new ArrayList<>();
+    if (rest < 0) { // indefinite-length certificate array — read to its break
+      while (!r.tryReadBreak()) {
+        fields.add(bytes(r.readRawItem()));
+      }
+    } else {
+      for (long i = 0; i < rest; i++) {
+        fields.add(bytes(r.readRawItem()));
+      }
+    }
+    byte[] poolId = byteStringOfSize(fields, 0, 28);
+    byte[] blsPubKey = byteStringOfSize(fields, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
+    byte[] blsPop = byteStringOfSize(fields, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+    if (poolId != null) {
+      // The pool cold key authorises, exactly as for tags 3/4: a bare 28-byte pool key-hash added
+      // to `witnesses`, NOT addCredWitness — upstream's getScriptWitnessDijkstraTxCert returns
+      // Nothing for this certificate, so a script credential can never stand in for the cold key.
+      // (This is the tag-16 reg_drep witness gap in mirror image: there the miss was omitting a
+      // needed script witness, here it would be admitting one that must not exist.)
+      witnesses.add(poolId);
+    }
+    if (fields.size() == 3 && poolId != null && blsPubKey != null && blsPop != null) {
+      certs.add(new Cert.LeiosKeyRegister(poolId, blsPubKey, blsPop));
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "tolerated an unrecognised bls_key_registration_cert (tag 19): "
+            + fields.size()
+            + " field(s), pool_keyhash="
+            + (poolId == null ? "malformed" : "ok")
+            + ", bls_pubkey="
+            + (blsPubKey == null ? "malformed" : "ok")
+            + ", bls_possession_proof="
+            + (blsPop == null ? "malformed" : "ok")
+            + " — decoded past it so the follow continues, but the key does NOT reach ledger state."
+            + " Expected (19, bytes .size 28, bytes .size 96, bytes .size 48) per"
+            + " cardano-ledger#6048; re-verify the layout at the release pin");
+  }
+
+  /**
+   * The payload of raw CBOR item {@code index}, when it is a definite-length byte string of exactly
+   * {@code size} bytes; {@code null} for anything else (absent, wrong major type, wrong length,
+   * malformed). Never throws — the caller tolerates every {@code null}.
+   */
+  private static byte[] byteStringOfSize(List<byte[]> rawItems, int index, int size) {
+    if (index >= rawItems.size()) {
+      return null;
+    }
+    try {
+      CborReader item = new CborReader(MemorySegment.ofArray(rawItems.get(index)));
+      if (item.peekMajorType() != 2) {
+        return null;
+      }
+      byte[] value = bytes(item.readByteString());
+      return value.length == size ? value : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   /**

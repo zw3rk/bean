@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
+import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -189,6 +190,13 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
         new DijkstraLedgerValidator(viewOf(state), pparams, networkId);
     validator.setCertState(certState);
     validator.setGovState(govState);
+    // The Dijkstra tag-19 rule needs a BLS proof-of-possession check, and ledger-dijkstra must not
+    // depend on crypto-ffi-sodium (LedgerConwayDependencyBoundaryTest). node-app has both, so this
+    // is where the cryptographic half of BlsKeyPossessionProofInvalidPOOL is supplied — the same
+    // structural/cryptographic split as PoolParameters.encodeLeiosKey vs
+    // LeiosOperatorBlsKey.verifiedRegistrationSlot. This is the only production construction site
+    // of the validator, so wiring it here covers both mempool admission and block apply.
+    validator.setLeiosPossessionProofVerifier(BlsVote::verifyPossessionProof);
     if (requireLiveState) {
       validator.requireCertState();
       validator.requireGovState();

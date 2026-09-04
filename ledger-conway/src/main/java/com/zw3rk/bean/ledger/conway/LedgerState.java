@@ -132,6 +132,32 @@ public final class LedgerState implements RewardAccountView {
   private final Map<String, PoolParameters> currentPoolParams = new HashMap<>();
 
   /**
+   * Registered pools' <b>Leios voting keys</b>: pool id (hex) → the key most recently registered by
+   * a {@code bls_key_registration_cert} (Dijkstra certificate tag 19, cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">#6048</a>). Upstream's home for
+   * this is {@code spsBlsKey :: StrictMaybe BlsKeyState} on the pool's state, set by the CERT rule
+   * as {@code spsBlsKeyL .~ SJust (BlsKeyState blsKey currentEpoch)}.
+   *
+   * <p>Three properties this map must reproduce, all from the #6048 diff:
+   *
+   * <ul>
+   *   <li><b>Re-registration renews.</b> Registering again overwrites the key and re-stamps the
+   *       epoch — rotation is re-registration, there is no separate rotation certificate.
+   *   <li><b>A pool re-registration does NOT clobber it.</b> Upstream's POOL rule preserves {@code
+   *       spsBlsKey} across a pool re-registration, so {@link #putPoolParams} deliberately leaves
+   *       this map alone.
+   *   <li><b>Reap clears it.</b> A reaped pool's whole state goes, this included.
+   * </ul>
+   *
+   * <p>The recorded epoch is not decoration: activation is judged from it (a key enters the mark
+   * snapshot at the next boundary and the active committee at the one after) and so is expiry
+   * ({@code maxKeyAgeEpochs}). Every mutation records its inverse in the per-block undo journal, so
+   * a reorg restores the map bit-for-bit — the same discipline {@link #putPool}/{@link
+   * #putPoolParams} follow.
+   */
+  private final Map<String, LeiosKeyState> poolLeiosKeys = new HashMap<>();
+
+  /**
    * Pools scheduled to retire: pool id (hex) → the epoch the retirement takes effect. A
    * pool-retirement certificate records its target here; {@link #reapRetiredPools} drops the pool
    * when the chain crosses into that epoch (cardano-ledger's POOLREAP at the EPOCH rule). A
@@ -342,6 +368,8 @@ public final class LedgerState implements RewardAccountView {
           removeDelegation(dereg.cred()); // a deregistered credential no longer delegates
           removeStakeDeposit(dereg.cred()); // the deposit was refunded — no longer owed
         }
+        case StakeDelegationCerts.LeiosKeyRegistration k ->
+            putPoolLeiosKey(HEX.formatHex(k.poolId()), k.blsPubKey(), k.blsPop());
         case StakeDelegationCerts.MirMove mir -> applyMir(mir);
       }
     }
@@ -538,6 +566,75 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Record {@code poolIdHex}'s Leios voting key, stamped with the current epoch — upstream's {@code
+   * spsBlsKeyL .~ SJust (BlsKeyState blsKey currentEpoch)}. Re-registering renews (overwrite +
+   * re-stamp); the prior entry is journalled so a reorg restores it.
+   *
+   * <p>Note what is <em>not</em> checked here: whether the pool is registered
+   * ({@code StakePoolNotRegisteredOnKeyPOOL}) and whether the proof of possession verifies
+   * ({@code BlsKeyPossessionProofInvalidPOOL}). Both are transaction-validity rules, enforced
+   * before a transaction is applied — the possession proof by a verifier injected from node-app,
+   * because {@code ledger-conway} does not (and must not) depend on {@code crypto-ffi-sodium}.
+   * This method is the state effect of an already-valid certificate.
+   */
+  private void putPoolLeiosKey(String poolIdHex, byte[] blsPubKey, byte[] blsPop) {
+    LeiosKeyState prior = poolLeiosKeys.get(poolIdHex);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            poolLeiosKeys.remove(poolIdHex);
+          } else {
+            poolLeiosKeys.put(poolIdHex, prior);
+          }
+        });
+    poolLeiosKeys.put(poolIdHex, new LeiosKeyState(blsPubKey, blsPop, currentEpoch()));
+  }
+
+  /**
+   * A pool's registered Leios voting key and the epoch its registration was recorded in —
+   * upstream's {@code BlsKeyState}. The epoch is what activation (two boundaries) and expiry
+   * ({@code maxKeyAgeEpochs}) are judged against; {@code -1} means the epoch was unknown when the
+   * certificate was folded (a state seeded before the epoch was, which the activation filter then
+   * treats as "not yet activatable" rather than guessing).
+   */
+  public record LeiosKeyState(byte[] blsPubKey, byte[] blsPop, long registeredEpoch) {
+    public LeiosKeyState {
+      blsPubKey = blsPubKey.clone();
+      blsPop = blsPop.clone();
+    }
+
+    /** The 96-byte compressed G2 verification key. <b>Returns a copy.</b> */
+    @Override
+    public byte[] blsPubKey() {
+      return blsPubKey.clone();
+    }
+
+    /** The 48-byte compressed G1 proof of possession. <b>Returns a copy.</b> */
+    @Override
+    public byte[] blsPop() {
+      return blsPop.clone();
+    }
+  }
+
+  /** The Leios voting key registered for {@code poolIdHex}, or empty when the pool has none. */
+  public Optional<LeiosKeyState> poolLeiosKeyOf(String poolIdHex) {
+    return Optional.ofNullable(poolLeiosKeys.get(poolIdHex));
+  }
+
+  /** Every registered Leios voting key, keyed by lowercase pool-id hex. An unmodifiable view. */
+  public Map<String, LeiosKeyState> poolLeiosKeys() {
+    return java.util.Collections.unmodifiableMap(poolLeiosKeys);
+  }
+
+  /**
+   * Seed the Leios voting keys from a checkpoint / bootstrap snapshot. Not journalled — seeding
+   * happens before any block is applied, so there is nothing to roll back to.
+   */
+  public void seedPoolLeiosKeys(Map<String, LeiosKeyState> keys) {
+    poolLeiosKeys.putAll(keys);
+  }
+
+  /**
    * Schedule {@code poolIdHex} to retire at {@code epoch} (recording the prior target for undo).
    */
   private void scheduleRetirement(String poolIdHex, long epoch) {
@@ -603,6 +700,11 @@ public final class LedgerState implements RewardAccountView {
       PoolParameters priorParams = poolParams.remove(hex);
       PoolParameters priorCurrent = currentPoolParams.remove(hex);
       Long priorEpoch = pendingRetirements.remove(hex);
+      // POOLREAP drops the pool's whole state, so its Leios voting key goes with it — a reaped
+      // pool must not keep a committee-visible key. (Re-registration is the case that PRESERVES
+      // the key; retirement is not. Confirm against the merged PoolReap.hs at the release pin —
+      // plan §8-U5.)
+      LeiosKeyState priorLeiosKey = poolLeiosKeys.remove(hex);
       recordUndo(
           () -> {
             if (priorVrf != null) {
@@ -616,6 +718,9 @@ public final class LedgerState implements RewardAccountView {
             }
             if (priorEpoch != null) {
               pendingRetirements.put(hex, priorEpoch);
+            }
+            if (priorLeiosKey != null) {
+              poolLeiosKeys.put(hex, priorLeiosKey);
             }
           });
     }
@@ -2363,7 +2468,55 @@ public final class LedgerState implements RewardAccountView {
       Map<String, PoolParameters> currentPoolParams,
       long poolDeposit,
       long govActionLifetime,
-      Map<Governance.GovActionId, ProposalDeposit> proposalDeposits) {
+      Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+      // Dijkstra tag-19 Leios voting keys (cardano-ledger#6048): pool id hex -> key + the epoch it
+      // was registered in. Not derivable from anything else in the checkpoint, and the epoch stamp
+      // is what activation and expiry are judged from, so it must travel with the state.
+      Map<String, LeiosKeyState> poolLeiosKeys) {
+
+    /**
+     * Without the Leios voting keys — the pre-#6048 shape. Kept so every existing construction site
+     * (and every checkpoint written before the keys existed) still means the same thing: a state
+     * with no registered Leios keys.
+     */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          Map.of());
+    }
 
     /** The immutable mark/set/go triple + operating epoch — a capture of {@link StakeSnapshots}. */
     public record Snapshots(
@@ -2391,6 +2544,7 @@ public final class LedgerState implements RewardAccountView {
       bootstrapStakeDeposits = Map.copyOf(bootstrapStakeDeposits);
       currentPoolParams = Map.copyOf(currentPoolParams);
       proposalDeposits = Map.copyOf(proposalDeposits);
+      poolLeiosKeys = Map.copyOf(poolLeiosKeys);
     }
   }
 
@@ -2424,7 +2578,8 @@ public final class LedgerState implements RewardAccountView {
         currentPoolParams,
         poolDeposit,
         govActionLifetime,
-        proposalDeposits);
+        proposalDeposits,
+        poolLeiosKeys);
   }
 
   /**
@@ -2475,6 +2630,8 @@ public final class LedgerState implements RewardAccountView {
     govActionLifetime = snap.govActionLifetime();
     proposalDeposits.clear();
     proposalDeposits.putAll(snap.proposalDeposits());
+    poolLeiosKeys.clear();
+    poolLeiosKeys.putAll(snap.poolLeiosKeys());
   }
 
   /**

@@ -207,8 +207,11 @@ final class Regression_crit01_discriminant_uint64_alias {
 
   @Test
   void aSmallOutOfRangeCertificateTagIsStillRejected() {
-    // Under-reject control (regime-agnostic): 19 was rejected before the fix and stays rejected.
-    assertThrows(RuntimeException.class, () -> ConwayTx.decodeBody(bodyWithTwoFieldCert(19)));
+    // Under-reject control (regime-agnostic): the first tag past the closed set stays rejected.
+    // That set grew by exactly one when cardano-ledger#6048 added the Dijkstra
+    // bls_key_registration_cert at tag 19 (see Regression_leios_bls_key_registration_cert_tag19),
+    // so the control moved from 19 to 20 — the alias guard itself is unchanged.
+    assertThrows(RuntimeException.class, () -> ConwayTx.decodeBody(bodyWithTwoFieldCert(20)));
   }
 
   // ---- drep (closed set 0..3) ---------------------------------------------

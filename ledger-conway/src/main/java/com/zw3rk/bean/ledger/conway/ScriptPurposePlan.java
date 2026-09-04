@@ -406,6 +406,10 @@ public final class ScriptPurposePlan {
       case Cert.ResignColdCommittee r -> r.cold();
       case Cert.PoolRegister ignored -> null;
       case Cert.PoolRetire ignored -> null;
+      // getScriptWitnessDijkstraTxCert returns Nothing for the Leios key registration: the pool
+      // cold key is the only witness and a script credential can never authorise one, so it is
+      // never a Certifying script purpose.
+      case Cert.LeiosKeyRegister ignored -> null;
     };
   }
 

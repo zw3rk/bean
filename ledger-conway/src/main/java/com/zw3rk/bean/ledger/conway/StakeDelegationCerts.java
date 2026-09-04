@@ -89,6 +89,7 @@ public final class StakeDelegationCerts {
           PoolDelegation,
           PoolRegistration,
           PoolRetirement,
+          LeiosKeyRegistration,
           MirMove {}
 
   /**
@@ -160,6 +161,42 @@ public final class StakeDelegationCerts {
     @Override
     public byte[] poolId() {
       return poolId.clone();
+    }
+  }
+
+  /**
+   * A pool's <b>Leios voting-key registration</b> (Dijkstra certificate tag 19, cardano-ledger
+   * <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">#6048</a>): the registering
+   * pool, its 96-byte compressed G2 BLS verification key, and the 48-byte proof of possession.
+   *
+   * <p>Registering again <em>renews</em> — upstream's rule is {@code spsBlsKeyL .~ SJust
+   * (BlsKeyState blsKey currentEpoch)}, so rotation is simply re-registration, and the recorded
+   * epoch is what activation and expiry are judged against.
+   */
+  public record LeiosKeyRegistration(byte[] poolId, byte[] blsPubKey, byte[] blsPop)
+      implements StakeCert {
+    public LeiosKeyRegistration {
+      poolId = poolId.clone();
+      blsPubKey = blsPubKey.clone();
+      blsPop = blsPop.clone();
+    }
+
+    /** The registering pool's 28-byte cold-key hash. The returned array is a copy. */
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+
+    /** The 96-byte compressed G2 Leios verification key. The returned array is a copy. */
+    @Override
+    public byte[] blsPubKey() {
+      return blsPubKey.clone();
+    }
+
+    /** The 48-byte compressed G1 proof of possession. The returned array is a copy. */
+    @Override
+    public byte[] blsPop() {
+      return blsPop.clone();
     }
   }
 
@@ -345,7 +382,12 @@ public final class StakeDelegationCerts {
     }
 
     public boolean isEmpty() {
-      return poolDelegations.isEmpty()
+      // `ordered` is the authority: every bucket contributes to it, and a certificate that has no
+      // bucket at all — the Dijkstra Leios key registration (tag 19) — appears ONLY there. Without
+      // this term a transaction carrying nothing but a key registration looked empty, the fold was
+      // skipped, and the key never reached ledger state.
+      return ordered.isEmpty()
+          && poolDelegations.isEmpty()
           && stakeRegistrations.isEmpty()
           && stakeDeregistrations.isEmpty()
           && poolRegistrations.isEmpty()
@@ -524,6 +566,33 @@ public final class StakeDelegationCerts {
               ordered.add(p);
               read += 2;
             }
+            case 19 -> {
+              // (19, pool_keyhash, bls_pubkey, bls_possession_proof) — the Dijkstra Leios
+              // voting-key registration (cardano-ledger#6048). Read defensively, for the same
+              // reason ConwayTx#decodeLeiosKeyRegistration does: #6048 is still open, and a fold
+              // that threw on an unexpected layout would wedge the follow that decode exists to
+              // keep alive. Every field is consumed as a RAW ITEM, so the reader stays aligned
+              // whatever the layout turns out to be, and the key only reaches ledger state when
+              // all three fields match the surveyed shape.
+              List<byte[]> raw = new ArrayList<>();
+              if (n < 0) { // indefinite-length certificate array — read to its break
+                while (!r.tryReadBreak()) {
+                  raw.add(CborSegments.bytes(r.readRawItem()));
+                }
+              } else {
+                for (long f = read; f < n; f++) {
+                  raw.add(CborSegments.bytes(r.readRawItem()));
+                }
+                read = (int) n;
+              }
+              byte[] poolId = byteStringOfSize(raw, 0, 28);
+              byte[] blsPubKey = byteStringOfSize(raw, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
+              byte[] blsPop =
+                  byteStringOfSize(raw, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+              if (raw.size() == 3 && poolId != null && blsPubKey != null && blsPop != null) {
+                ordered.add(new LeiosKeyRegistration(poolId, blsPubKey, blsPop));
+              }
+            }
             case 6 -> { // (6, move_instantaneous_reward) — pre-Conway MIR (removed in Conway)
               MirMove mir = decodeMir(r);
               mirMoves.add(mir);
@@ -557,6 +626,28 @@ public final class StakeDelegationCerts {
    * {@link CborReader#readInt}) or a bare {@code coin} (a cross-pot transfer). The reader is left
    * aligned past the whole 2-element array.
    */
+  /**
+   * The payload of already-consumed raw CBOR item {@code index}, when it is a definite-length byte
+   * string of exactly {@code size} bytes; {@code null} for anything else (absent, wrong major
+   * type, wrong length, malformed). Never throws — the tolerant tag-19 fold treats every {@code
+   * null} as "not the surveyed shape" and simply does not record the key.
+   */
+  private static byte[] byteStringOfSize(List<byte[]> rawItems, int index, int size) {
+    if (index >= rawItems.size()) {
+      return null;
+    }
+    try {
+      CborReader item = new CborReader(MemorySegment.ofArray(rawItems.get(index)));
+      if (item.peekMajorType() != 2) {
+        return null;
+      }
+      byte[] value = CborSegments.bytes(item.readByteString());
+      return value.length == size ? value : null;
+    } catch (RuntimeException e) {
+      return null;
+    }
+  }
+
   private static MirMove decodeMir(CborReader r) {
     r.readArrayHeader(); // [pot, distribution / coin] — a 2-element array
     boolean fromReserves = r.readUInt() == 0; // 0 = reserves, 1 = treasury

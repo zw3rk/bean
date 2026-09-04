@@ -694,6 +694,9 @@ public final class Phase2Validator {
       case Cert.ResignColdCommittee r -> r.cold();
       case Cert.PoolRegister p -> null;
       case Cert.PoolRetire p -> null;
+      // Key-only, like the pool certificates: upstream's getScriptWitnessDijkstraTxCert is Nothing
+      // for the Leios key registration, so no script ever guards it.
+      case Cert.LeiosKeyRegister p -> null;
     };
   }
 
