@@ -730,10 +730,28 @@ public final class LeiosProducerService {
    */
   private volatile com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook;
 
+  /**
+   * The vote-dedup gate, for the status line.
+   *
+   * <p>The gate exists because the notify-only intake links subscribe to ~13 peers, so without it
+   * every vote batch would be re-broadcast to every downstream subscriber once per link. That is
+   * the amplification the gate prevents — and until now nothing rendered its counters anywhere:
+   * {@code status()} was called only from tests, so {@code vote-dedup:} never once reached the log.
+   * The gate was therefore working invisibly, and "the counter never printed" was mistaken for
+   * possible evidence that it was not firing. An instrument nobody can read is not an instrument.
+   */
+  private volatile com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedup;
+
   /** Attach the offer book for the status line ({@code null} omits the fragment). */
   public void setOfferBook(
       com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook) {
     this.offerBook = offerBook;
+  }
+
+  /** Attach the vote-dedup gate for the status line ({@code null} omits the fragment). */
+  public void setVoteDedupGate(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate gate) {
+    this.voteDedup = gate;
   }
 
   /** Per-seat own-vote placement relative to our own certificate close, for the status line. */
@@ -3506,7 +3524,11 @@ public final class LeiosProducerService {
         voteValidateStatusFragment(),
         // OFFER-GRAPH HEALTH: how much positive (point, peer) provenance the notify-only intake
         // links delivered. Omitted entirely when the offer graph is not armed.
-        offerBook == null ? "" : " | " + offerBook.status());
+        offerBook == null ? "" : " | " + offerBook.status(),
+        // The gate's own counters: dropped should be roughly (links - 1) x admitted once the
+        // intake links are up. Near-zero with intakes running means the duplicates are arriving
+        // somewhere the gate does not cover, which is the failure this fragment exists to expose.
+        voteDedup == null ? "" : " | " + voteDedup.status());
   }
 
   /**

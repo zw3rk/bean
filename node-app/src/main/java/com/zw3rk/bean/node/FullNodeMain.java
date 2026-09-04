@@ -2813,6 +2813,7 @@ public final class FullNodeMain {
         }
         if (leiosProducer != null) {
           leiosProducer.setOfferBook(offerBook); // status-line gauge; null ⇒ fragment omitted
+          leiosProducer.setVoteDedupGate(voteDedupGate); // ditto: DISABLED renders seen=0 dropped=0
           leiosProducer.setAnnouncedClosureAcquirer(
               point -> {
                 var puller = closurePullerRef.get();
