@@ -6,15 +6,15 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**1168 findings** across 22 domains.
+**1174 findings** across 22 domains.
 
 ## By severity
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 546 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 326 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 220 | Peers, clients or operator tooling break; the chain does not fork. |
+| CONSENSUS-CRITICAL | 548 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 328 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 222 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 54 | Observable but harmless divergence. |
 | REFUTED | 9 | Claim disproved by review. Kept so it is not rediscovered as new. |
 | FOLDED | 13 | Merged into another finding. Kept so nothing is renumbered. |
@@ -29,7 +29,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | CONFIRMED | 551 |
 | CORRECTED | 144 |
 | FOLDED | 13 |
-| NEW | 387 |
+| NEW | 393 |
 | NOT REVIEWED | 61 |
 | REFUTED | 11 |
 | UNVERIFIABLE | 1 |
@@ -39,7 +39,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Status | Count |
 |---|---:|
 | GROUND_TRUTH_PENDING | 193 |
-| SPEC_ONLY | 834 |
+| SPEC_ONLY | 840 |
 | VERIFIED | 141 |
 
 See `VECTORS.md` for what each status means.
@@ -64,7 +64,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `hardfork` | [Era translation and hard fork](catalogue/08-era-translation-hardfork.md) | 59 | 33 | 100% | 1 |
 | `haskell` | [Haskell semantics that leak into consensus](catalogue/16-haskell-semantics-leaks.md) | 25 | 12 | 100% | 0 |
 | `headers` | [Header and block acceptance](catalogue/20-header-block-boundaries.md) | 28 | 16 | 100% | 0 |
-| `historical` | [Historical replay divergence](catalogue/17-historical-replay.md) | 25 | 12 | 100% | 0 |
+| `historical` | [Historical replay divergence](catalogue/17-historical-replay.md) | 31 | 14 | 100% | 0 |
 | `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 44 | 1 | 100% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 52 |
@@ -464,6 +464,8 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `HIS-17` | Alonzo's Plutus context silently drops Byron-address inputs and outputs; Babbage+ raises a translation error — the switch became an era instance | Alonzo PV5/PV6 for the lenient form; Babbage PV7 onward f... | SPEC_ONLY |
 | `HIS-20` | DRep un-registration did not clear its delegators' forward delegation for the first weeks of mainnet Conway | Conway PV9, from 2024-09-01 (epoch 507) until the node re... | SPEC_ONLY |
 | `HIS-22` | POOLREAP now clears delegations through a derived index rather than scanning the account map | every era, PV2 onward — POOLREAP is the Shelley rule reus... | SPEC_ONLY |
+| `HIS-26` | Adding PlutusV4 to the Language enum retroactively re-interprets cost-model key 3 in every Conway PV9/PV10 block | Conway PV9 (from 2024-09-01) and PV10 (from 2025-01-29) —... | SPEC_ONLY |
+| `HIS-28` | Babbage's pointer-address decoder was changed from hard-failing to normalising, and the Ptr a Plutus script sees is now clamped to 32/16/16 bits | two overlapping windows — the script-context clamping app... | SPEC_ONLY |
 
 ### Mempool and block forging
 
@@ -1043,6 +1045,8 @@ is rediscovered as new.
 | `HIS-17` | CONSENSUS-CRITICAL | Alonzo's Plutus context silently drops Byron-address inputs and outputs; Babbage+ raises a translation error — the switch became an era instance | SPEC_ONLY |
 | `HIS-20` | CONSENSUS-CRITICAL | DRep un-registration did not clear its delegators' forward delegation for the first weeks of mainnet Conway | SPEC_ONLY |
 | `HIS-22` | CONSENSUS-CRITICAL | POOLREAP now clears delegations through a derived index rather than scanning the account map | SPEC_ONLY |
+| `HIS-26` | CONSENSUS-CRITICAL | Adding PlutusV4 to the Language enum retroactively re-interprets cost-model key 3 in every Conway PV9/PV10 block | SPEC_ONLY |
+| `HIS-28` | CONSENSUS-CRITICAL | Babbage's pointer-address decoder was changed from hard-failing to normalising, and the Ptr a Plutus script sees is now clamped to 32/16/16 bits | SPEC_ONLY |
 | `HSK-01` | CONSENSUS-CRITICAL | Every hash ordering is UNSIGNED bytewise, because Hash packs big-endian Word64s — Java's byte is signed | SPEC_ONLY |
 | `HSK-02` | CONSENSUS-CRITICAL | Ord on UnitInterval and friends is hand-written *because* base's Ord (Ratio Word64) overflows — comparison must promote to Integer | SPEC_ONLY |
 | `HSK-07` | CONSENSUS-CRITICAL | Data.Map.union is LEFT-biased, and three rules depend on it to mean "the new value replaces the old" | SPEC_ONLY |
@@ -1498,6 +1502,8 @@ is rediscovered as new.
 | `HIS-18` | VALIDITY | The ZeroTreasuryWithdrawals check was un-gated, so a zero-sum treasury-withdrawal proposal that PV9 accepted is now rejected | SPEC_ONLY |
 | `HIS-19` | VALIDITY | Three new un-gated ceilings on the proposed protocol version — one of them in a decoder | SPEC_ONLY |
 | `HIS-21` | VALIDITY | Numeric protocol parameters were narrowed from Natural to fixed-width words, so an out-of-range historical update proposal no longer decodes | SPEC_ONLY |
+| `HIS-27` | VALIDITY | Cost-model parameters were narrowed from Integer to Int64, at every protocol version | SPEC_ONLY |
+| `HIS-30` | VALIDITY | The language set that feeds ScriptIntegrityHash was narrowed from *provided* scripts to *needed* scripts | SPEC_ONLY |
 | `HSK-03` | VALIDITY | Ord Reward violates the compare x y == EQ ⟺ x == y law, so Set Reward silently drops rewards that differ only in amount | SPEC_ONLY |
 | `HSK-04` | VALIDITY | ExUnits deliberately has NO Ord; the OrdExUnits newtype that PParams actually stores is *lexicographic*, not the pointwise order the rules use | SPEC_ONLY |
 | `HSK-05` | VALIDITY | Eq and Ord for CostModel deliberately skip a record field, and that equality decides PPUP vote tallying | SPEC_ONLY |
@@ -1734,6 +1740,8 @@ is rediscovered as new.
 | `HIS-15` | INTEROP | DelegateeNotRegisteredDELEG moved from DELEGS to DELEG and withdrawal draining moved from DELEGS to LEDGER — both change the CBOR shape of pre-Conway ApplyTxError | SPEC_ONLY |
 | `HIS-23` | INTEROP | The reward pulser's step size and the shape of NewEpochState changed repeatedly, ungated — the amounts are preserved, the serialised state is not | SPEC_ONLY |
 | `HIS-24` | INTEROP | The hard-fork combinator no longer treats the last known era as eternal | SPEC_ONLY |
+| `HIS-29` | INTEROP | The redeemer-pointer index narrowed from Word64 to Word32, turning a predicate failure into a decoder failure | SPEC_ONLY |
+| `HIS-31` | INTEROP | collectTwoPhaseScriptInputs dropped NoWitness and reversed the certificate ordering | SPEC_ONLY |
 | `HSK-06` | INTEROP | DRep's derived Ord puts the key hash FIRST — the exact inverse of Credential's, which the same value is otherwise interchangeable with | SPEC_ONLY |
 | `HSK-10` | INTEROP | Predicate failures come out reverse-chronologically inside a rule and chronologically across a trans boundary | SPEC_ONLY |
 | `HSK-17` | INTEROP | merge in the Plutus script collector reverses both the script list and the error list | SPEC_ONLY |

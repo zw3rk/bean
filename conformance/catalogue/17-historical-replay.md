@@ -1054,3 +1054,201 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 - **Mainnet exposure**: **NONE** for a non-forging node.
 - **Test vector**: not applicable.
 - **Existing golden data**: NONE.
+
+---
+
+## F. Plutus context, cost models and script collection
+
+### HIS-26: Adding `PlutusV4` to the `Language` enum retroactively re-interprets cost-model key 3 in every Conway PV9/PV10 block
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Conway PV9 (from 2024-09-01) and PV10 (from 2025-01-29) — every block decoded
+  with decoder version ≥ 9, until the release carrying `bdade84949` (2025-06-05).
+- **Behaviour**: `decodeCostModels` uses the *lenient* decoder from decoder version 9 onward.
+  `mkCostModelsLenient` looks each map key up with `mkLanguageEnum`; a key it does not recognise
+  goes into `costModelsUnknown` untouched, while a key it *does* recognise is passed to
+  `mkCostModel`, which **fails the whole decoder** if the parameter list is too short. When PV9
+  and PV10 were running, `Language` had three constructors, so `mkLanguageEnum 3 = Nothing` and a
+  cost-model entry at key 3 was retained as unknown. Today `mkLanguageEnum 3 = Just PlutusV4` with
+  `costModelInitParamCount PlutusV4 = 251`, so the same entry is either promoted into
+  `costModelsValid` (changing `ppCostModelsL` and `getLanguageView`) or, if it carries fewer than
+  251 parameters, aborts deserialisation.
+- **Naive-implementation trap**: keying the "known languages" set off the enum you happen to have
+  compiled. The set of recognised cost-model keys is *protocol-version-dependent state*, and there
+  is no `ifDecoderVersionAtLeast` on `mkLanguageEnum` or `mkCostModelsLenient`. Every future
+  language added to `Language` repeats this. A conforming implementation must treat key ≥ 3 as
+  unknown for PV9/PV10, key ≥ 4 as unknown for PV11, and so on.
+- **Evidence**: `bdade84949` (2025-06-05, Lucsanszky, "Add `PlutusV4`").
+  Before: `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:224-228` at that commit's
+  parent — `data Language = PlutusV1 | PlutusV2 | PlutusV3`.
+  After: `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:273-278` and `:296-302`.
+  Consumer: `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:426-443`; the
+  decoder-version gate that *is* present is at `:311-317`. Not gated on the new language.
+- **Consequence if wrong**: either the block fails to deserialise (sync stops) or the enacted
+  protocol parameters differ from the historical ones. `flattenCostModels` re-serialises unknown
+  and valid entries identically, so the ledger-state bytes match — but `costModelsValid` and
+  therefore `getLanguageView` do not, which changes `ScriptIntegrityHash` computation for any
+  transaction using that language.
+- **Mainnet exposure**: **UNKNOWN**, probably NONE — no mainnet governance action is known to have
+  proposed a cost model at key 3. Settling query (db-sync):
+  `SELECT gap.id, gap.description FROM gov_action_proposal gap WHERE gap.type = 'ParameterChange'
+   AND gap.description::text LIKE '%costModels%';` then inspect each for a key `3` entry. Also
+  check the Conway genesis and every enacted `epoch_param.cost_model_id`.
+- **Test vector**: Conway PV9 `ParameterChange` with `cost_models = {3: [1,2,3]}`.
+  Historical: decodes, `costModelsUnknown = {3 ↦ [1,2,3]}`, `costModelsValid` untouched.
+  Current source: `fail "CostModel construction failure: …"` — the transaction does not decode.
+- **Existing golden data**: NONE.
+
+### HIS-27: Cost-model parameters were narrowed from `Integer` to `Int64`, at every protocol version
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Alonzo PV5/PV6 and Babbage PV7/PV8 (the legacy `decodeCostModelLegacy` path) and
+  Conway PV9+ (the lenient path).
+- **Behaviour**: `cmValues :: ![Int64]` and `mkCostModel :: Language -> [Int64] -> …` where they
+  were `[Integer]`; `decodeCostModelLegacy` now decodes `[Int64]`. A cost-model parameter outside
+  `[-2^63, 2^63-1]` used to decode as an `Integer` and be handed to Plutus'
+  `mkEvaluationContext`; it now aborts the CBOR decoder.
+- **Naive-implementation trap**: using a 64-bit integer type for cost-model parameters, which is
+  what current source says. Re-encoding of in-range values is byte-identical, so this only bites
+  on an absurd proposal.
+- **Evidence**: `7c59e3a230` (2024-04-18, Alexey Kuleshevich, "Switch CostModel parameter type to
+  `Int64`"). Before: `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:116-119`,
+  `:216` at that commit's parent. After: `:129`, `:278-291`, `:323`. Not gated.
+- **Consequence if wrong**: an update proposal or governance action carrying an out-of-range
+  cost-model parameter makes the transaction undecodable, so the block cannot be replayed.
+- **Mainnet exposure**: **UNKNOWN**, near-certainly NONE — mainnet cost models came from Plutus'
+  own parameter sets. Settling method: byte-level scan of pre-Conway `ProposedPPUpdates` key 18
+  (`costmdls`) and Conway `ParameterChange` actions for any integer outside `Int64`.
+- **Test vector**: Alonzo `ProposedPPUpdates` with a `costmdls` entry containing `2^70`.
+  Historical: decodes; the value reaches Plutus. Current: decoder error.
+- **Existing golden data**: NONE.
+
+### HIS-28: Babbage's pointer-address decoder was changed from hard-failing to normalising, and the `Ptr` a Plutus script sees is now clamped to 32/16/16 bits
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: two overlapping windows — the script-context clamping applies to Alonzo PV5/PV6
+  and Babbage PV7/PV8 (pointer stake references still reached `transStakeReference`); the decoder
+  change applies to Babbage PV7/PV8 only.
+- **Behaviour**: two ungated changes and one moved gate.
+  1. `decodePtrLenient` used to read a full `Word64` slot and `Word16` tx/cert indices, and
+     `transStakeReference` handed the script `PV1.StakingPtr <word64Slot> txIx certIx`. It now
+     builds the pointer with `mkPtrNormalized`, which clamps the **entire** pointer to
+     `Ptr 0 0 0` when the slot exceeds `Word32` or either index exceeds `Word16`, and
+     `transStakeReference` reads the narrowed `SlotNo32`.
+  2. The decoder-version gate for pointer strictness moved from `natVersion @7` to `natVersion @9`,
+     so Babbage PV7/PV8 changed from `fromCborRigorousBothAddr` (hard failure on an out-of-range
+     pointer) to `fromCborRigorousBothAddr True` (normalise to zeros).
+  3. See HIS-08 for the third change, which re-serialises the stored compact address.
+- **Naive-implementation trap**: implementing one pointer decoder. Three regimes are needed —
+  decoder version < 7 (fully lenient, trailing junk tolerated), 7–8 (pointer-lenient, no junk),
+  ≥ 9 (strict) — and the *value* handed to a Plutus script must be the clamped one from Alonzo
+  onward but the un-clamped `Word64` one for any historical state built before 2025-01. See
+  ADR-04 / ADR-06 / ADR-08 in `07-address-crypto-encodings.md` for the current three-tier shape;
+  what this entry adds is that tier 7–8 *changed* in 2025 and the clamping is 2025 too.
+- **Evidence**:
+  - `eae67bed75` (2025-01-11, Alexey Kuleshevich, "Make pointers normalized upon deserialization").
+    Before: `libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:732-737` and
+    `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:137` at that commit's parent.
+    After: `Address.hs:784-789`, `Credential.hs:280-286`, `Plutus/TxInfo.hs:135-136`. Not gated.
+  - `e9a8eab79e` / `79c45797f4` (2025-03-03, "Make TxOut decoding more lenient for eras prior to
+    Conway"). Before: `Address.hs:429-430` — `ifDecoderVersionAtLeast (natVersion @7)
+    fromCborRigorousBothAddr fromCborBackwardsBothAddr`. After: `Address.hs:459-475`, the nested
+    7/9 form; and `Credential.hs`'s `DecCBORGroup Ptr` gate moved from `natVersion @7` to
+    `natVersion @9`.
+- **Consequence if wrong**: (a) a Plutus script spending a UTxO at a bogus pointer address sees a
+  different `StakingPtr`, so the script context `Data` differs and the script result can flip;
+  (b) a Babbage transaction with an out-of-range pointer address in an output used to be
+  undecodable and is now accepted with the pointer rewritten to `(0,0,0)`, which changes both
+  validity and the UTxO.
+- **Mainnet exposure**: **UNKNOWN**. The lenient path exists precisely because mainnet has bogus
+  pointer addresses (ADR-04), but whether any of them is out of `Word32`/`Word16` range, and
+  whether any was ever an input to a Plutus script, is not answerable from db-sync's decoded
+  columns. Settling method: scan the pre-Conway UTxO for pointer addresses whose decoded slot ≥ 2^32
+  or index ≥ 2^16, then intersect with transactions carrying redeemers.
+- **Test vector**: Alonzo tx with a Plutus script spending an output at a pointer address whose
+  slot varint encodes `2^33`. Historical `txInfoInputs[i].txInInfoResolved.txOutAddress` has
+  `StakingPtr 8589934592 txIx certIx`; current source has `StakingPtr 0 0 0`.
+- **Existing golden data**: `libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs`
+  and `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs`
+  (edited by `eae67bed75`), for the address side only.
+
+### HIS-29: The redeemer-pointer index narrowed from `Word64` to `Word32`, turning a predicate failure into a decoder failure
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Alonzo PV5 onward.
+- **Behaviour**: `RdmrPtr` used to be `RdmrPtr !Tag !Word64`; the redeemer map key is now
+  `AsIx Word32` inside `AlonzoPlutusPurpose`. A redeemer key with an index ≥ 2^32 used to decode
+  and then produce `ExtraRedeemers` in UTXOW; it now aborts the CBOR decoding of `Redeemers`.
+- **Naive-implementation trap**: none for on-chain data — both paths reject the transaction, so no
+  historical block distinguishes them. Relevant when replaying a *rejected* transaction, or fuzzing.
+- **Evidence**: `57ecbdf4ef` (2023-12-09, Alexey Kuleshevich, "Introduce PlutusPurpose: …").
+  Before: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:141-145` at that commit's parent.
+  After: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:345-348`, with `AsIx` deriving
+  `DecCBOR` newtype-wise at `:283-285`. Not gated. The index→item resolution functions
+  (`alonzoRedeemerPointer`/`alonzoRedeemerPointerInverse`,
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxBody.hs:515-581`) are semantically unchanged from
+  the old `rdptr`/`rdptrInv`.
+- **Consequence if wrong**: failure mode changes from `ExtraRedeemers` to a decoder error.
+- **Mainnet exposure**: **NONE** for replay, by construction.
+- **Test vector**: Alonzo witness set with `redeemers = {[0, 4294967296]: (d, ex)}`.
+  Historical: decodes, `ExtraRedeemers [RdmrPtr Spend 4294967296]`. Current: decoder error.
+- **Existing golden data**: NONE.
+
+### HIS-30: The language set that feeds `ScriptIntegrityHash` was narrowed from *provided* scripts to *needed* scripts
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Alonzo PV5/PV6 (both commits landed before the Babbage fork, so PV7+ never ran
+  the wide form).
+- **Behaviour**: `languages tx utxo` used to fold over **all** scripts in the witness set
+  (`txscripts @era utxo tx`); it now folds over `plutusScriptsUsed`, the intersection of needed and
+  provided. That set is what `getLanguageView` is applied to when computing the expected
+  `ScriptIntegrityHash`, so attaching an unneeded Plutus script witness of a second language used
+  to change the hash a transaction had to carry.
+- **Naive-implementation trap**: this is **masked** in Alonzo, because
+  `Shelley.validateMissingScripts` rejects extraneous script witnesses there (see HIS-11), so no
+  valid Alonzo transaction can exercise the difference. Recorded because the masking depends on a
+  rule in a different module, and because the mask itself was rewritten (HIS-11).
+- **Evidence**: `ce6ea30bd3` (2022-06-20, Jared Corduan, "integrity hash not needed for all ref
+  scripts") and `07fe80b214` (2022-06-07, Jared Corduan), which also changed the missing-cost-model
+  selection from list-first to `Set.lookupMin`. Before:
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxInfo.hs:787-789` at `ce6ea30bd3^`. Current:
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:157-158`, consumed at
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:382`. Not gated.
+- **Consequence if wrong**: a different expected `ScriptIntegrityHash`, hence
+  `PPViewHashesDontMatch`, for an Alonzo transaction carrying an unneeded Plutus witness — if such
+  a transaction could exist, which HIS-11's rule says it cannot.
+- **Mainnet exposure**: **NONE**, contingent on the extraneous-script rule. Worth confirming with a
+  real Alonzo replay if you want certainty.
+- **Test vector**: not constructible while `validateMissingScripts` stands.
+- **Existing golden data**: NONE.
+
+### HIS-31: `collectTwoPhaseScriptInputs` dropped `NoWitness` and reversed the certificate ordering
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Alonzo PV5 onward.
+- **Behaviour**: two ungated changes to script collection.
+  1. A needed-but-unprovided script used to yield `Left (NoWitness hash)`; the current
+     list-comprehension `Just s <- [lookupPlutusScriptRunnable sh]` silently skips it, and the
+     `CollectError.NoWitness` constructor is dead code. Masked by
+     `MissingScriptWitnessesUTXOW` in UTXOW, which rejects the transaction first.
+  2. The certificate segment of `scriptsNeeded` changed from `foldl' addOnlyCwitness []`
+     (a prepend, hence **reverse** of the certificate sequence) to `reverse certPurposes`
+     (forward order). This changes which script is named first in `FailedUnexpectedly` and the
+     order of `MissingRedeemers`; validity is unaffected because every script must pass and
+     ExUnits are per-redeemer.
+- **Naive-implementation trap**: the ordering. Note that the same commit *deliberately preserved*
+  the "a duplicate certificate reuses the index of its first occurrence" quirk via
+  `addUniqueTxCertPurpose` (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:326-361`),
+  reproducing the old `StrictSeq.findIndexL (==)` behaviour — get that right, and get the list
+  order right too.
+- **Evidence**: `731b80c0b4` (2022-04-05, Jared Corduan, "clean up the collectTwoPhaseScriptInputs
+  function"), before at `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PlutusScriptApi.hs:184-196`,
+  dead constructor now at `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Context.hs:406`;
+  `1223871cf0` (2024-01-17, Alexey Kuleshevich, "Implement new indexed way of dealing with
+  PlutusPurpose"), current code at `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:326-361`.
+  Neither is gated.
+- **Consequence if wrong**: different `CollectErrors` content and ordering; no state divergence.
+- **Mainnet exposure**: **NONE** for replay.
+- **Test vector**: Alonzo tx with certificates `[c0, c1, c2]` all script-witnessed and no
+  redeemers. Historical `MissingRedeemers` order: `c2, c1, c0`. Current: `c0, c1, c2`.
+- **Existing golden data**: NONE.

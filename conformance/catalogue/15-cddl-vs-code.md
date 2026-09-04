@@ -31,12 +31,12 @@ Four properties exist to connect them
 | Era | roundTripCbor | genValidate (encoder ⊨ CDDL) | antiCbor (decoder ⊭ CDDL-invalid) | twiddled |
 |---|---|---|---|---|
 | Shelley (`eras/shelley/impl/test/Test/Cardano/Ledger/Shelley/Binary/CddlSpec.hs`) | yes | only `Addr`, `BootstrapWitness` | yes, but **5 blocks `xdescribe`d** | no (`noTwiddle`) |
-| Allegra (`eras/allegra/impl/test/.../CddlSpec.hs:17-24`) | yes | **none** | **none** | no |
-| Mary (`eras/mary/impl/test/.../CddlSpec.hs:17-28`) | yes | **none** | **none** | no |
-| Alonzo (`eras/alonzo/impl/test/.../CddlSpec.hs:27-53`) | yes | **none** | **none** | no |
-| Babbage (`eras/babbage/impl/test/.../CddlSpec.hs:43-79`) | yes | only `block` | **none** | no |
-| Conway (`eras/conway/impl/test/.../CddlSpec.hs:57-155`) | yes | yes | yes, but **6 blocks `xdescribe`d** | no |
-| Dijkstra (`eras/dijkstra/impl/test/.../CddlSpec.hs:72-114`) | yes | yes | yes | **yes** |
+| Allegra (`eras/allegra/impl/test/.../CddlSpec.hs:13-24`) | yes | **none** | **none** | no |
+| Mary (`eras/mary/impl/test/.../CddlSpec.hs:13-28`) | yes | **none** | **none** | no |
+| Alonzo (`eras/alonzo/impl/test/.../CddlSpec.hs:23-53`) | yes | **none** | **none** | no |
+| Babbage (`eras/babbage/impl/test/.../CddlSpec.hs:39-78`) | yes | only `block` | **none** | no |
+| Conway (`eras/conway/impl/test/.../CddlSpec.hs:53-155`) | yes | yes | yes, but **6 blocks `xdescribe`d** | no |
+| Dijkstra (`eras/dijkstra/impl/test/.../CddlSpec.hs:68-114`) | yes | yes | yes | **yes** |
 | Byron | — | — | — | — (no Huddle spec at all) |
 
 Consequences an implementer must internalise:
@@ -687,7 +687,7 @@ Consequences an implementer must internalise:
 ### CDL-15: `cost_model` list length is exact and mandatory before PV 9, and completely unconstrained from PV 9 — and the CDDL's stated V3 length is wrong
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CODE-STRICTER before PV 9; CDDL-SILENT/WRONG from PV 9
+- **Direction**: CODE-STRICTER + CDDL-SILENT
 - **Applies to**: Alonzo..Dijkstra, `protocol_param_update` key 18
 - **Behaviour**: three separate disagreements sit on this one rule.
   1. **Before PV 9** (`decodeCostModelLegacy`) the list length must equal `costModelInitParamCount`
@@ -755,7 +755,7 @@ Consequences an implementer must internalise:
 ### CDL-16: Conway's CDDL puts cost-model key 3 in the unknown-language catch-all; the decoder treats it as PlutusV4
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CODE-LAXER (semantic, not shape)
+- **Direction**: CODE-LAXER
 - **Applies to**: Conway (PV 9..11)
 - **Behaviour**: `conway.cddl` declares `language = 0 .. 2` and writes the cost-model map as
   `{? 0 : …, ? 1 : …, ? 2 : …, * 3 .. 255 => [* int64]}`, i.e. key 3 is an *unknown* language whose
@@ -838,7 +838,7 @@ Consequences an implementer must internalise:
 ### CDL-18: `alonzo.cddl` key 17 is labelled "ada per utxo byte" but Alonzo's key 17 is ada per 8-byte *word*
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CDDL-SILENT (the grammar is shape-correct and semantics-wrong)
+- **Direction**: CDDL-SILENT
 - **Applies to**: Alonzo (PV 5..6) versus Babbage+ (PV 7..)
 - **Behaviour**: key 17 is `coin` in both `alonzo.cddl` and `babbage.cddl`, with the identical trailing
   comment `; ada per utxo byte`. In Alonzo the parameter is `coinsPerUTxOWord`, applied per **8-byte
@@ -1148,7 +1148,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 ### CDL-26: `attributes = {* any => any}` is three different things depending on where it appears — and in three of them it must be empty
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CODE-STRICTER (block/header/proposal) and CODE-LAXER (address/tx unknown keys)
+- **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Byron (PV 0..1)
 - **Behaviour**: one CDDL rule, `{* any => any}`, is used in six places with three different decoders.
   - In the **block extra-body data** (`byron.cddl:8`), the **block header extra data** (`:180`) and
@@ -1239,7 +1239,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 ### CDL-28: Byron `ssccert` field order and `sscshares` shape in the CDDL do not match the decoder
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CDDL-SILENT (the grammar is simply wrong)
+- **Direction**: CDDL-SILENT
 - **Applies to**: Byron SSC payloads (PV 0..1)
 - **Behaviour**: two independent grammar errors.
   1. `ssccert = [vsspubkey, pubkey, epochid, signature]` — four elements, with the epoch third. The
@@ -1366,7 +1366,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 ### CDL-31: Byron `pubkey` and `signature` are `bytes` in the CDDL and exactly-64-byte canonically-encoded values in the decoder — while several *hashes* are not length-checked at all
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CODE-STRICTER for keys/signatures, CODE-LAXER for dropped hashes
+- **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Byron (PV 0..1)
 - **Behaviour**: `pubkey = bytes` and `signature = bytes` are unconstrained in the grammar. In the
   decoder, `decCBORXPub` requires a byte string that `CC.xpub` accepts — exactly 64 bytes — and it
@@ -1412,7 +1412,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 ### CDL-32: The Conway/Dijkstra non-emptiness rules are decoder-only — the encoders will happily produce transactions no node can decode
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CDDL-SILENT (the grammar states the rule; the *encoder* does not implement it)
+- **Direction**: CDDL-SILENT
 - **Applies to**: Conway (PV 9..11) and Dijkstra (PV 12)
 - **Behaviour**: `conway.cddl` marks a dozen fields non-empty — `{+ voter => {+ gov_action_id => …}}`
   for `voting_procedures`, `{+ …}` for `withdrawals` and `mint`, `nonempty_oset` for `certificates`
@@ -1567,7 +1567,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 ### CDL-35: `bytes .size (0 .. 64)` means "total" in `metadatum` and "per chunk" in `plutus_data` — in the same file
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CODE-STRICTER (metadatum) / CODE-LAXER (plutus data)
+- **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Allegra..Dijkstra for the metadatum bound (PV 3+); every Plutus-capable era for the
   plutus bound
 - **Behaviour**: `conway.cddl` contains the same constraint twice with opposite meanings.
@@ -1640,9 +1640,9 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
       | S !T.Text
     ```
   - the outer map's type:
-    `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxAuxData.hs:53-54`
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxAuxData.hs:52-54`
     (`Map Word64 Metadatum`), routed through
-    `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:806-812`
+    `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:805-813`
 - **Consequence if wrong**: rejects what the network accepts, or accepts and then computes a
   different auxiliary-data hash.
 - **Test vector**: a metadatum `a2 01 01 01 02` — `{1: 1, 1: 2}` **nested inside** a metadatum value.
@@ -1656,7 +1656,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 ### CDL-37: Dijkstra's auxiliary-data key 5 (PlutusV4) decodes and is then invisible to the ledger
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
-- **Direction**: CDDL-SILENT (and a live inconsistency in the ledger)
+- **Direction**: CDDL-SILENT
 - **Applies to**: Dijkstra (PV 12)
 - **Behaviour**: `dijkstra.cddl:914` lists `? 5 : [* plutus_v4_script]` inside `auxiliary_data_map`,
   and the decoder agrees: `auxDataField 5` exists and `guardPlutus PlutusV4` passes because PlutusV4's
@@ -1798,7 +1798,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
             TypeBytesIndef -> decodeMemPack
             _ -> decodeBabbageTxOut fromCborBackwardsBothAddr
     ```
-    (mirrored at `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:413-420`)
+    (mirrored at `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:415-422`)
 - **Consequence if wrong**: cannot read what the node wrote, and accepts on the state path what it
   must reject on the wire path.
 - **Test vector**: a `TxIn` encoded as a MemPack bytestring (32-byte txid ++ little-endian `Word16`
@@ -1853,3 +1853,96 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/golden/translations.cbor`
 
 ---
+
+## Summary
+
+### By direction
+
+| Direction | Count | Ids |
+|---|---|---|
+| **CODE-LAXER** — the decoder accepts what the CDDL forbids | 11 | CDL-01, CDL-02, CDL-03, CDL-04, CDL-05, CDL-06, CDL-07, CDL-14, CDL-16, CDL-27, CDL-39 |
+| **CODE-STRICTER** — the decoder rejects what the CDDL allows | 10 | CDL-08, CDL-09, CDL-17, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-33, CDL-34 |
+| **CDDL-SILENT** — a decoder rule the grammar cannot express | 15 | CDL-10, CDL-11, CDL-12, CDL-13, CDL-18, CDL-19, CDL-20, CDL-28, CDL-29, CDL-30, CDL-32, CDL-36, CDL-37, CDL-38, CDL-40 |
+| **Both directions in one rule** | 4 | CDL-15, CDL-26, CDL-31, CDL-35 |
+| **Total** | **40** | |
+
+### By era
+
+| Era | PV | Ids |
+|---|---|---|
+| Byron | 0–1 | CDL-20, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-26, CDL-27, CDL-28, CDL-29, CDL-30, CDL-31 |
+| Shelley | 2 | CDL-01, CDL-02, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-36 |
+| Allegra | 3 | CDL-01, **CDL-03**, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36 |
+| Mary | 4 | CDL-01, CDL-04, **CDL-05**, CDL-07, CDL-08, CDL-09, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36 |
+| Alonzo | 5–6 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, **CDL-14**, CDL-15, **CDL-18**, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-39, CDL-40 |
+| Babbage | 7–8 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, **CDL-12**, CDL-15, CDL-18, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, **CDL-38**, CDL-39, CDL-40 |
+| Conway | 9–11 | CDL-01, CDL-04, CDL-08, CDL-09, **CDL-10**, CDL-11, CDL-12, CDL-15, **CDL-16**, CDL-19, **CDL-32**, CDL-33, CDL-34, CDL-35, CDL-36, CDL-38, CDL-39, CDL-40 |
+| Dijkstra | 12 | **CDL-06**, CDL-08, CDL-09, CDL-10, CDL-12, **CDL-13**, CDL-15, **CDL-17**, CDL-19, CDL-32, CDL-33, CDL-34, CDL-35, CDL-36, **CDL-37**, CDL-38, CDL-39, CDL-40 |
+
+Bold marks a finding that first appears (or only exists) in that era.
+
+### By severity
+
+| Severity | Count | Ids |
+|---|---|---|
+| CONSENSUS-CRITICAL | 11 | CDL-02, CDL-04, CDL-05, CDL-10, CDL-18, CDL-21, CDL-22, CDL-25, CDL-29, CDL-33, CDL-38 |
+| VALIDITY | 21 | CDL-01, CDL-03, CDL-06, CDL-07, CDL-09, CDL-11, CDL-14, CDL-15, CDL-16, CDL-23, CDL-24, CDL-26, CDL-27, CDL-30, CDL-31, CDL-32, CDL-34, CDL-35, CDL-36, CDL-37, CDL-40 |
+| INTEROP | 8 | CDL-08, CDL-12, CDL-13, CDL-17, CDL-19, CDL-20, CDL-28, CDL-39 |
+
+### How much of the CDDL can a reimplementer trust?
+
+Structurally, a great deal; semantically, much less than it looks.
+
+The **field numbering, the key sets, the array arities, the sum-constructor tags and the integer
+widths are reliable.** Across seven eras and roughly two hundred rules, only three of those matched
+badly: Shelley's `int32` threshold (CDL-02), Allegra's missing key 9 (CDL-03) and Alonzo's
+single-valued `language` (CDL-14). Every `uint .size N` in `protocol_param_update` maps exactly onto
+the Haskell width; every `redeemer_tag`, `voter`, `drep`, `certificate` and `gov_action` tag list is
+exactly what the decoder branches on; the Babbage `transaction_output` map's required keys, unknown-key
+rejection and duplicate-key rejection are all as written; the Praos and Leios header arities are right;
+the Plutus constructor-tag ranges are right. If you build your field tables and your sum dispatch from
+the CDDL, you will be right almost everywhere.
+
+What you cannot get from the CDDL at all is **anything that varies with the protocol version inside a
+single era's grammar, and anything about identity**. The grammar is indexed by era; the decoders are
+indexed by version, and the two only coincide because no era currently spans a pivot. That coincidence
+is load-bearing and undocumented — `Url`/`DnsName` at 64 versus 128 bytes, the rational components at
+signed-arbitrary-precision versus `Word64`, `MultiAsset` pruning versus rejection, cost-model lengths,
+duplicate handling in four different flavours. Every one of those is written into the CDDL as if it
+were an era property. Change a single `ProtVerHigh` and half of the seven files become wrong.
+
+The **numeric ranges are the weakest part.** `uint` and `int` are used as "an integer" throughout, and
+in seven places the decoder is narrower (Byron's `Lovelace`, `LovelacePortion`, `TxIn` index; Dijkstra's
+`positive_interval` epsilon; `ex_units`; `MultiAsset`'s compact bound; `AssetName`) and in four places
+wider (Shelley's `int32`, the rational components, `delta_coin`, the header's protocol version). None
+of these is discoverable from the grammar.
+
+**Ordering, duplicates, byte preservation and canonical form are entirely absent, by construction** —
+and the ledger depends on all four. The single most dangerous instance is CDL-10: `nonempty_oset`,
+`nonempty_set` and `nonempty_list` are three rule names with one identical body, standing for
+order-preserving-and-semantic, order-discarding-and-re-sorted, and order-discarding-with-a-different-
+duplicate-pivot. A validator sees no difference; a node that gets it wrong applies certificates in the
+wrong order and computes a different ledger state while cheerfully accepting the block.
+
+The **comments are not specification and several of them are false**: the address header table lists
+patterns the decoder rejects (CDL-33), Alonzo's key 17 is labelled per-byte when it is per-word
+(CDL-18), Conway states 223 Plutus-V3 cost-model parameters where the code uses 251 (CDL-15), and
+Babbage asserts the two `transaction_output` forms are interchangeable when they are not (CDL-38).
+Treat every `;` line as a hint to go and check, never as a rule.
+
+**Byron is a special case: `byron.cddl` should not be used at all.** It does not parse, it has no test
+wiring, four of its rules are dead, one whole wire format is missing, two rules have the wrong shape,
+and three of its alternative branches describe formats no decoder implements — in the direction that
+makes a node *accept* what the network rejects. Build the Byron codec from the 100 golden files and
+the decoders.
+
+Finally, the **test wiring tells you where to be careful.** For Allegra, Mary, Alonzo and Babbage there
+is no property anywhere asserting that the decoder rejects CDDL-invalid input, and none asserting that
+the encoder's output is CDDL-valid; only "a CDDL-generated term decodes" runs. Unsurprisingly, four of
+the five most severe findings in this file (CDL-03, CDL-05, CDL-14, CDL-18) live in exactly those four
+eras. Conway and Dijkstra have the full property set, but Conway ships with six `xdescribe`d blocks —
+the maintainers' own list of known disagreements, in both directions, on `transaction_body`,
+`transaction`, `protocol_param_update`, `proposal_procedure`, `gov_action` and `datum_option`.
+
+A practical rule: **derive your structure from the CDDL, derive your predicates from the decoders, and
+never derive a hash from anything you re-encoded.**

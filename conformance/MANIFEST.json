@@ -1,14 +1,14 @@
 {
   "schema": 1,
   "summary": {
-    "findings": 1168,
+    "findings": 1174,
     "bySeverity": {
-      "CONSENSUS-CRITICAL": 546,
+      "CONSENSUS-CRITICAL": 548,
       "COSMETIC": 54,
       "FOLDED": 13,
-      "INTEROP": 220,
+      "INTEROP": 222,
       "REFUTED": 9,
-      "VALIDITY": 326
+      "VALIDITY": 328
     },
     "byDomain": {
       "address": 56,
@@ -24,7 +24,7 @@
       "hardfork": 59,
       "haskell": 25,
       "headers": 28,
-      "historical": 25,
+      "historical": 31,
       "mempool": 44,
       "network": 62,
       "praos": 52,
@@ -36,14 +36,14 @@
     },
     "byStatus": {
       "GROUND_TRUTH_PENDING": 193,
-      "SPEC_ONLY": 834,
+      "SPEC_ONLY": 840,
       "VERIFIED": 141
     },
     "byReview": {
       "CONFIRMED": 551,
       "CORRECTED": 144,
       "FOLDED": 13,
-      "NEW": 387,
+      "NEW": 393,
       "NOT REVIEWED": 61,
       "REFUTED": 11,
       "UNVERIFIABLE": 1
@@ -26342,7 +26342,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L687",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CODE-STRICTER before PV 9; CDDL-SILENT/WRONG from PV 9",
+      "direction": "CODE-STRICTER + CDDL-SILENT",
       "appliesTo": "Alonzo..Dijkstra, protocol_param_update key 18",
       "behaviour": "three separate disagreements sit on this one rule. 1. Before PV 9 (decodeCostModelLegacy) the list length must equal costModelInitParamCount exactly — 166 for V1, 175 for V2 — and a shorter *or longer* list is a hard DeserialiseFailure. alonzo.cddl's [166*166 int64] and babbage.cddl's {? 0 : [166*166 int64], ? 1 : [175*175 int64]} describe this correctly, and both directions of the check are exercised at /Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs:76-80. 2. From PV 9 (decodeCostModelsLenient) there is no length check at all. Not \"extra entries ignored\" — a list of length zero for a known language decodes and lands in costModelsValid. The in-tree spec asserts exactly this (count <- choose (0, validCount - 1) then cmRes \\shouldSatisfy\\ not . null . costModelsValid). 3. The Conway/Dijkstra CDDL comment states the V3 parameter count as 223. The code says 251, for both V3 and V4. Nothing in the grammar carries the real number.",
       "naiveTrap": "a single cost-model parser with one length rule. Before PV 9 a 166-entry V1 model is mandatory and 165 or 167 must fail; from PV 9 *anything* is accepted, including [], and padding a V3 model to the comment's 223 produces a CostModels value that will never match the node's.",
@@ -26390,7 +26390,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L755",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CODE-LAXER (semantic, not shape)",
+      "direction": "CODE-LAXER",
       "appliesTo": "Conway (PV 9..11)",
       "behaviour": "conway.cddl declares language = 0 .. 2 and writes the cost-model map as {? 0 : …, ? 1 : …, ? 2 : …, * 3 .. 255 => [* int64]}, i.e. key 3 is an *unknown* language whose payload is carried opaquely. The Language enum in the code already contains PlutusV4, so mkLanguageEnum 3 = Just PlutusV4, and mkCostModelsLenient therefore routes key 3 into costModelsValid — building a real Plutus evaluation context for it (via PV3.mkEvaluationContext) — instead of into costModelsUnknown. Both readings accept the same bytes, but they build different CostModels values, and the difference is observable: updateCostModels deletes an unknown entry once a valid model for the same language arrives, and queryCurrentPParams reports the two buckets separately. The first genuinely unknown key is 4 (firstUnknownLang = fromEnum (maxBound @Language) + 1).",
       "naiveTrap": "bucketing by the CDDL's 0 .. 2 / 3 .. 255 split. A Conway node built that way holds a different protocol-parameter value than the network for identical bytes, and diverges on the next parameter update that touches cost models.",
@@ -26472,7 +26472,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L838",
       "severity": "CONSENSUS-CRITICAL",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CDDL-SILENT (the grammar is shape-correct and semantics-wrong)",
+      "direction": "CDDL-SILENT",
       "appliesTo": "Alonzo (PV 5..6) versus Babbage+ (PV 7..)",
       "behaviour": "key 17 is coin in both alonzo.cddl and babbage.cddl, with the identical trailing comment ; ada per utxo byte. In Alonzo the parameter is coinsPerUTxOWord, applied per 8-byte word of the serialised output; from Babbage it is coinsPerUTxOByte, applied per byte. The two differ by a factor of 8 in the min-UTxO computation. The confusion is not confined to the CDDL: the PParam record's own JSON name for the Alonzo parameter is also \"utxoCostPerByte\". Nothing on the wire distinguishes them — only the era does.",
       "naiveTrap": "sharing one protocol-parameter record and one min-UTxO formula across Alonzo and Babbage because the grammar and the JSON name are identical. Every Alonzo min-UTxO computation is then off by 8×, and outputs are wrongly accepted or wrongly rejected.",
@@ -26757,7 +26757,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L1148",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CODE-STRICTER (block/header/proposal) and CODE-LAXER (address/tx unknown keys)",
+      "direction": "CODE-STRICTER + CODE-LAXER",
       "appliesTo": "Byron (PV 0..1)",
       "behaviour": "one CDDL rule, {* any => any}, is used in six places with three different decoders. - In the block extra-body data (byron.cddl:8), the block header extra data (:180) and the update proposal (:153) the field is read by dropEmptyAttributes, which decodes a map length and fails unless it is exactly zero. No key of any kind is permitted. - In addresses and transactions the field is decCBOR @(Map Word8 LBS.ByteString), so keys must be uint ≤ 255 and values must be byte strings — not any => any — and unrecognised keys are retained verbatim in UnparsedFields and re-emitted, which the closed addrattr map at :53-55 forbids. - Address attribute key 2 is not opaque bytes: its contents must themselves be a complete, minimally-encoded uint32 (the network magic), decoded with decodeWord32Canonical and decodeFullDecoder, so trailing bytes fail. Additionally, at byronProtVer every map goes through decodeMapSkel, which demands definite length, strictly increasing keys and no duplicates — see CBOR-04.",
       "naiveTrap": "a single Map<Object,Object> attributes parser. It accepts a non-empty block-header attribute map that the node refuses, and it loses the unknown-field preservation that address round-tripping (and therefore address hashing) depends on.",
@@ -26850,7 +26850,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L1239",
       "severity": "INTEROP",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CDDL-SILENT (the grammar is simply wrong)",
+      "direction": "CDDL-SILENT",
       "appliesTo": "Byron SSC payloads (PV 0..1)",
       "behaviour": "two independent grammar errors. 1. ssccert = [vsspubkey, pubkey, epochid, signature] — four elements, with the epoch third. The decoder drops them in the order bytes, word64, bytes, bytes, i.e. the wire order is [vsspubkey, epochid, signature, pubkey]. An implementer following the grammar reads a byte string where a uint is required and fails on the second element. 2. sscshares = {* addressid => [addressid, [* vssdec]]} claims the map's values are two-element arrays. The decoder reads a nested map: dropMap dropBytes dropInnerSharesMap where dropInnerSharesMap = dropMap dropBytes (dropList dropBytes). The real shape is {* addressid => {* addressid => [* vssdec]}} — a CBOR map header where the grammar says an array header.",
       "naiveTrap": "implementing either rule as written. Both fail on the first byte of the mismatched element, so the failure is at least loud.",
@@ -26957,7 +26957,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L1366",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CODE-STRICTER for keys/signatures, CODE-LAXER for dropped hashes",
+      "direction": "CODE-STRICTER + CODE-LAXER",
       "appliesTo": "Byron (PV 0..1)",
       "behaviour": "pubkey = bytes and signature = bytes are unconstrained in the grammar. In the decoder, decCBORXPub requires a byte string that CC.xpub accepts — exactly 64 bytes — and it uses decodeBytesCanonical, so chunked/indefinite byte strings and non-minimal length headers are rejected; the in-source comment explains why (\"we serialize them before hashing to get KeyHashes\"). decCBORXSignature likewise requires exactly 64 bytes. In the *other* direction, several fields the grammar types as hash (= bytes .size 32) are read with dropBytes, which accepts a byte string of any length: the block header's extraProof (byron.cddl:181), the EBB header's bodyProof (:209) and the sscproof hashes. The EBB header's protocolMagic, typed u32 at :207, is read with dropInt32 — which accepts negative integers — and then discarded entirely, so EBBs carry no magic check.",
       "naiveTrap": "accepting any-length keys (which then hash differently), or rejecting a 31-byte extraProof that the Haskell node happily ignores.",
@@ -27005,7 +27005,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L1412",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CDDL-SILENT (the grammar states the rule; the *encoder* does not implement it)",
+      "direction": "CDDL-SILENT",
       "appliesTo": "Conway (PV 9..11) and Dijkstra (PV 12)",
       "behaviour": "conway.cddl marks a dozen fields non-empty — {+ voter => {+ gov_action_id => …}} for voting_procedures, {+ …} for withdrawals and mint, nonempty_oset for certificates and proposal_procedures, nonempty_set for required_signers/collateral/reference_inputs, [+ redeemer] / {+ … } for redeemers, nonempty_list/nonempty_set for every witness-set key. The decoders enforce all of these. The encoders enforce none of them: EncCBOR (VotingProcedures era) is deriving newtype over the raw nested Map, so a Voter with an empty inner map is emitted as-is; Redeemers' encoder emits an empty map; the transaction-body Omit combinators only suppress the *outer* container. The consequence is that a value constructed in memory, serialised, and handed to a peer can be undecodable by the very code that produced it. The ledger's own test suite has had to grow bespoke generators to work around this — genNonEmptyVotingProcedures, genNonEmptyRedeemers, genNonEmptyAccountBalanceIntervals, genDatumPresent, genNonEmptyTxDats — each of which exists solely to stop arbitrary from building a value whose encoding fails to round-trip.",
       "naiveTrap": "modelling these fields as ordinary collections in the transaction builder and relying on the serialiser. A Java node that builds a VotingProcedures with one voter and zero votes, or a Redeemers with zero entries, produces bytes that every Cardano node rejects with a deserialisation error — and, because the transaction body is memoized over those bytes, its own transaction id will refer to something unparseable. The invariants must be enforced at construction, not at encode time.",
@@ -27137,7 +27137,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L1567",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CODE-STRICTER (metadatum) / CODE-LAXER (plutus data)",
+      "direction": "CODE-STRICTER + CODE-LAXER",
       "appliesTo": "Allegra..Dijkstra for the metadatum bound (PV 3+); every Plutus-capable era for the plutus bound",
       "behaviour": "conway.cddl contains the same constraint twice with opposite meanings. - For a metadatum, an indefinite-length bytestring is decoded, concatenated, and the *concatenated* length is compared to 64. A chunked bytestring of two 40-byte chunks is rejected. - For plutus data, bounded_bytes is checked per chunk with no running total; the CDDL file admits this in a comment but the rule as written still says bytes .size (0 .. 64). A chunked bytestring of ten thousand 64-byte chunks is a perfectly legal plutus B value, and the encoder itself produces exactly that shape for any leaf longer than 64 bytes (CBOR-93). Additionally the metadatum bound is gated on the *decoder version* (dv > natVersion @2), not on the era type — there is a single Metadatum decoder for all eras.",
       "naiveTrap": "one boundedBytes(64) helper shared between the metadata codec and the Plutus-data codec. It is wrong in both directions: it rejects almost every real datum (which exceed 64 bytes and are therefore chunked), and it accepts oversized metadata.",
@@ -27188,15 +27188,15 @@
         },
         {
           "file": "cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/TxAuxData.hs",
-          "lines": "53-54",
-          "line": 53,
+          "lines": "52-54",
+          "line": 52,
           "endLine": 54
         },
         {
           "file": "cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs",
-          "lines": "806-812",
-          "line": 806,
-          "endLine": 812
+          "lines": "805-813",
+          "line": 805,
+          "endLine": 813
         }
       ],
       "consequence": "rejects what the network accepts, or accepts and then computes a different auxiliary-data hash.",
@@ -27212,7 +27212,7 @@
       "catalogue": "catalogue/15-cddl-vs-code.md#L1656",
       "severity": "VALIDITY",
       "verified": "NEW 2026-09-04, from the CDDL-versus-code pass",
-      "direction": "CDDL-SILENT (and a live inconsistency in the ledger)",
+      "direction": "CDDL-SILENT",
       "appliesTo": "Dijkstra (PV 12)",
       "behaviour": "dijkstra.cddl:914 lists ? 5 : [* plutus_v4_script] inside auxiliary_data_map, and the decoder agrees: auxDataField 5 exists and guardPlutus PlutusV4 passes because PlutusV4's threshold is exactly natVersion @12. The scripts land in atadrPlutusScripts. But every consumer enumerates [PlutusV1 .. eraMaxLanguage @era], and eraMaxLanguage @DijkstraEra is PlutusV3. So getAlonzoTxAuxDataScripts never returns them, validateAlonzoTxAuxData never sees them, and the AlonzoTxAuxData bidirectional pattern's *builder* would error on the very value the decoder just produced — the in-source comment at TxAuxData.hs:201-203 asserts an invariant (\"does not contain scripts with languages that are not supported in this era\") that the decoder violates. Note the script path disagrees with the aux-data path: mkPlutusScript @DijkstraEra does accept SPlutusV4.",
       "naiveTrap": "either extreme. Rejecting key 5 (because \"Dijkstra's max language is V3\") rejects a transaction the node decodes; accepting it and *using* the script makes the Java node evaluate a script the Haskell node ignores. The faithful behaviour is: accept, store, and then drop it from the script set.",
@@ -27349,9 +27349,9 @@
         },
         {
           "file": "cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs",
-          "lines": "413-420",
-          "line": 413,
-          "endLine": 420
+          "lines": "415-422",
+          "line": 415,
+          "endLine": 422
         }
       ],
       "consequence": "cannot read what the node wrote, and accepts on the state path what it must reject on the wire path.",
@@ -27398,7 +27398,7 @@
       ],
       "consequence": "a denial-of-service on a legal input, or — if the guard is set too low — rejecting what the network accepts.",
       "testVector": "9f 9f 9f … ff ff ff nested 100 000 deep, wrapped in a #6.24 datum. Required verdict: accept (it is legal), without exhausting the stack. The realistic ceiling is maxTxSize, currently 16 384 bytes, which still permits ~16 000 levels of nesting.",
-      "goldenData": "/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/golden/translations.cbor ---",
+      "goldenData": "/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/golden/translations.cbor --- | Direction | Count | Ids | |---|---|---| | CODE-LAXER — the decoder accepts what the CDDL forbids | 11 | CDL-01, CDL-02, CDL-03, CDL-04, CDL-05, CDL-06, CDL-07, CDL-14, CDL-16, CDL-27, CDL-39 | | CODE-STRICTER — the decoder rejects what the CDDL allows | 10 | CDL-08, CDL-09, CDL-17, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-33, CDL-34 | | CDDL-SILENT — a decoder rule the grammar cannot express | 15 | CDL-10, CDL-11, CDL-12, CDL-13, CDL-18, CDL-19, CDL-20, CDL-28, CDL-29, CDL-30, CDL-32, CDL-36, CDL-37, CDL-38, CDL-40 | | Both directions in one rule | 4 | CDL-15, CDL-26, CDL-31, CDL-35 | | Total | 40 | | | Era | PV | Ids | |---|---|---| | Byron | 0–1 | CDL-20, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-26, CDL-27, CDL-28, CDL-29, CDL-30, CDL-31 | | Shelley | 2 | CDL-01, CDL-02, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-36 | | Allegra | 3 | CDL-01, CDL-03, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36 | | Mary | 4 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36 | | Alonzo | 5–6 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, CDL-14, CDL-15, CDL-18, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-39, CDL-40 | | Babbage | 7–8 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, CDL-12, CDL-15, CDL-18, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-38, CDL-39, CDL-40 | | Conway | 9–11 | CDL-01, CDL-04, CDL-08, CDL-09, CDL-10, CDL-11, CDL-12, CDL-15, CDL-16, CDL-19, CDL-32, CDL-33, CDL-34, CDL-35, CDL-36, CDL-38, CDL-39, CDL-40 | | Dijkstra | 12 | CDL-06, CDL-08, CDL-09, CDL-10, CDL-12, CDL-13, CDL-15, CDL-17, CDL-19, CDL-32, CDL-33, CDL-34, CDL-35, CDL-36, CDL-37, CDL-38, CDL-39, CDL-40 | Bold marks a finding that first appears (or only exists) in that era. | Severity | Count | Ids | |---|---|---| | CONSENSUS-CRITICAL | 11 | CDL-02, CDL-04, CDL-05, CDL-10, CDL-18, CDL-21, CDL-22, CDL-25, CDL-29, CDL-33, CDL-38 | | VALIDITY | 21 | CDL-01, CDL-03, CDL-06, CDL-07, CDL-09, CDL-11, CDL-14, CDL-15, CDL-16, CDL-23, CDL-24, CDL-26, CDL-27, CDL-30, CDL-31, CDL-32, CDL-34, CDL-35, CDL-36, CDL-37, CDL-40 | | INTEROP | 8 | CDL-08, CDL-12, CDL-13, CDL-17, CDL-19, CDL-20, CDL-28, CDL-39 | Structurally, a great deal; semantically, much less than it looks. The field numbering, the key sets, the array arities, the sum-constructor tags and the integer widths are reliable. Across seven eras and roughly two hundred rules, only three of those matched badly: Shelley's int32 threshold (CDL-02), Allegra's missing key 9 (CDL-03) and Alonzo's single-valued language (CDL-14). Every uint .size N in protocol_param_update maps exactly onto the Haskell width; every redeemer_tag, voter, drep, certificate and gov_action tag list is exactly what the decoder branches on; the Babbage transaction_output map's required keys, unknown-key rejection and duplicate-key rejection are all as written; the Praos and Leios header arities are right; the Plutus constructor-tag ranges are right. If you build your field tables and your sum dispatch from the CDDL, you will be right almost everywhere. What you cannot get from the CDDL at all is anything that varies with the protocol version inside a single era's grammar, and anything about identity. The grammar is indexed by era; the decoders are indexed by version, and the two only coincide because no era currently spans a pivot. That coincidence is load-bearing and undocumented — Url/DnsName at 64 versus 128 bytes, the rational components at signed-arbitrary-precision versus Word64, MultiAsset pruning versus rejection, cost-model lengths, duplicate handling in four different flavours. Every one of those is written into the CDDL as if it were an era property. Change a single ProtVerHigh and half of the seven files become wrong. The numeric ranges are the weakest part. uint and int are used as \"an integer\" throughout, and in seven places the decoder is narrower (Byron's Lovelace, LovelacePortion, TxIn index; Dijkstra's positive_interval epsilon; ex_units; MultiAsset's compact bound; AssetName) and in four places wider (Shelley's int32, the rational components, delta_coin, the header's protocol version). None of these is discoverable from the grammar. Ordering, duplicates, byte preservation and canonical form are entirely absent, by construction — and the ledger depends on all four. The single most dangerous instance is CDL-10: nonempty_oset, nonempty_set and nonempty_list are three rule names with one identical body, standing for order-preserving-and-semantic, order-discarding-and-re-sorted, and order-discarding-with-a-different- duplicate-pivot. A validator sees no difference; a node that gets it wrong applies certificates in the wrong order and computes a different ledger state while cheerfully accepting the block. The comments are not specification and several of them are false: the address header table lists patterns the decoder rejects (CDL-33), Alonzo's key 17 is labelled per-byte when it is per-word (CDL-18), Conway states 223 Plutus-V3 cost-model parameters where the code uses 251 (CDL-15), and Babbage asserts the two transaction_output forms are interchangeable when they are not (CDL-38). Treat every ; line as a hint to go and check, never as a rule. Byron is a special case: byron.cddl should not be used at all. It does not parse, it has no test wiring, four of its rules are dead, one whole wire format is missing, two rules have the wrong shape, and three of its alternative branches describe formats no decoder implements — in the direction that makes a node *accept* what the network rejects. Build the Byron codec from the 100 golden files and the decoders. Finally, the test wiring tells you where to be careful. For Allegra, Mary, Alonzo and Babbage there is no property anywhere asserting that the decoder rejects CDDL-invalid input, and none asserting that the encoder's output is CDDL-valid; only \"a CDDL-generated term decodes\" runs. Unsurprisingly, four of the five most severe findings in this file (CDL-03, CDL-05, CDL-14, CDL-18) live in exactly those four eras. Conway and Dijkstra have the full property set, but Conway ships with six xdescribed blocks — the maintainers' own list of known disagreements, in both directions, on transaction_body, transaction, protocol_param_update, proposal_procedure, gov_action and datum_option. A practical rule: derive your structure from the CDDL, derive your predicates from the decoders, and never derive a hash from anything you re-encoded.",
       "status": "SPEC_ONLY"
     },
     {
@@ -29304,6 +29304,240 @@
       "consequence": "none for archival replay.",
       "mainnetExposure": "NONE for a non-forging node.",
       "testVector": "not applicable.",
+      "goldenData": "NONE. ---",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HIS-26",
+      "domain": "historical",
+      "title": "Adding PlutusV4 to the Language enum retroactively re-interprets cost-model key 3 in every Conway PV9/PV10 block",
+      "unverified": false,
+      "catalogue": "catalogue/17-historical-replay.md#L1062",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the historical-replay pass",
+      "appliesTo": "Conway PV9 (from 2024-09-01) and PV10 (from 2025-01-29) — every block decoded with decoder version ≥ 9, until the release carrying bdade84949 (2025-06-05).",
+      "behaviour": "decodeCostModels uses the *lenient* decoder from decoder version 9 onward. mkCostModelsLenient looks each map key up with mkLanguageEnum; a key it does not recognise goes into costModelsUnknown untouched, while a key it *does* recognise is passed to mkCostModel, which fails the whole decoder if the parameter list is too short. When PV9 and PV10 were running, Language had three constructors, so mkLanguageEnum 3 = Nothing and a cost-model entry at key 3 was retained as unknown. Today mkLanguageEnum 3 = Just PlutusV4 with costModelInitParamCount PlutusV4 = 251, so the same entry is either promoted into costModelsValid (changing ppCostModelsL and getLanguageView) or, if it carries fewer than 251 parameters, aborts deserialisation.",
+      "naiveTrap": "keying the \"known languages\" set off the enum you happen to have compiled. The set of recognised cost-model keys is *protocol-version-dependent state*, and there is no ifDecoderVersionAtLeast on mkLanguageEnum or mkCostModelsLenient. Every future language added to Language repeats this. A conforming implementation must treat key ≥ 3 as unknown for PV9/PV10, key ≥ 4 as unknown for PV11, and so on.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs",
+          "lines": "224-228",
+          "line": 224,
+          "endLine": 228
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs",
+          "lines": "273-278",
+          "line": 273,
+          "endLine": 278
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs",
+          "lines": "426-443",
+          "line": 426,
+          "endLine": 443
+        }
+      ],
+      "consequence": "either the block fails to deserialise (sync stops) or the enacted protocol parameters differ from the historical ones. flattenCostModels re-serialises unknown and valid entries identically, so the ledger-state bytes match — but costModelsValid and therefore getLanguageView do not, which changes ScriptIntegrityHash computation for any transaction using that language.",
+      "mainnetExposure": "UNKNOWN, probably NONE — no mainnet governance action is known to have proposed a cost model at key 3. Settling query (db-sync): SELECT gap.id, gap.description FROM gov_action_proposal gap WHERE gap.type = 'ParameterChange' AND gap.description::text LIKE '%costModels%'; then inspect each for a key 3 entry. Also check the Conway genesis and every enacted epoch_param.cost_model_id.",
+      "testVector": "Conway PV9 ParameterChange with cost_models = {3: [1,2,3]}. Historical: decodes, costModelsUnknown = {3 ↦ [1,2,3]}, costModelsValid untouched. Current source: fail \"CostModel construction failure: …\" — the transaction does not decode.",
+      "goldenData": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HIS-27",
+      "domain": "historical",
+      "title": "Cost-model parameters were narrowed from Integer to Int64, at every protocol version",
+      "unverified": false,
+      "catalogue": "catalogue/17-historical-replay.md#L1102",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the historical-replay pass",
+      "appliesTo": "Alonzo PV5/PV6 and Babbage PV7/PV8 (the legacy decodeCostModelLegacy path) and Conway PV9+ (the lenient path).",
+      "behaviour": "cmValues :: ![Int64] and mkCostModel :: Language -> [Int64] -> … where they were [Integer]; decodeCostModelLegacy now decodes [Int64]. A cost-model parameter outside [-2^63, 2^63-1] used to decode as an Integer and be handed to Plutus' mkEvaluationContext; it now aborts the CBOR decoder.",
+      "naiveTrap": "using a 64-bit integer type for cost-model parameters, which is what current source says. Re-encoding of in-range values is byte-identical, so this only bites on an absurd proposal.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs",
+          "lines": "116-119",
+          "line": 116,
+          "endLine": 119
+        }
+      ],
+      "consequence": "an update proposal or governance action carrying an out-of-range cost-model parameter makes the transaction undecodable, so the block cannot be replayed.",
+      "mainnetExposure": "UNKNOWN, near-certainly NONE — mainnet cost models came from Plutus' own parameter sets. Settling method: byte-level scan of pre-Conway ProposedPPUpdates key 18 (costmdls) and Conway ParameterChange actions for any integer outside Int64.",
+      "testVector": "Alonzo ProposedPPUpdates with a costmdls entry containing 2^70. Historical: decodes; the value reaches Plutus. Current: decoder error.",
+      "goldenData": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HIS-28",
+      "domain": "historical",
+      "title": "Babbage's pointer-address decoder was changed from hard-failing to normalising, and the Ptr a Plutus script sees is now clamped to 32/16/16 bits",
+      "unverified": false,
+      "catalogue": "catalogue/17-historical-replay.md#L1126",
+      "severity": "CONSENSUS-CRITICAL",
+      "verified": "NEW 2026-09-04, from the historical-replay pass",
+      "appliesTo": "two overlapping windows — the script-context clamping applies to Alonzo PV5/PV6 and Babbage PV7/PV8 (pointer stake references still reached transStakeReference); the decoder change applies to Babbage PV7/PV8 only.",
+      "behaviour": "two ungated changes and one moved gate. 1. decodePtrLenient used to read a full Word64 slot and Word16 tx/cert indices, and transStakeReference handed the script PV1.StakingPtr <word64Slot> txIx certIx. It now builds the pointer with mkPtrNormalized, which clamps the entire pointer to Ptr 0 0 0 when the slot exceeds Word32 or either index exceeds Word16, and transStakeReference reads the narrowed SlotNo32. 2. The decoder-version gate for pointer strictness moved from natVersion @7 to natVersion @9, so Babbage PV7/PV8 changed from fromCborRigorousBothAddr (hard failure on an out-of-range pointer) to fromCborRigorousBothAddr True (normalise to zeros). 3. See HIS-08 for the third change, which re-serialises the stored compact address.",
+      "naiveTrap": "implementing one pointer decoder. Three regimes are needed — decoder version < 7 (fully lenient, trailing junk tolerated), 7–8 (pointer-lenient, no junk), ≥ 9 (strict) — and the *value* handed to a Plutus script must be the clamped one from Alonzo onward but the un-clamped Word64 one for any historical state built before 2025-01. See ADR-04 / ADR-06 / ADR-08 in 07-address-crypto-encodings.md for the current three-tier shape; what this entry adds is that tier 7–8 *changed* in 2025 and the clamping is 2025 too.",
+      "evidence": [
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs",
+          "lines": "732-737",
+          "line": 732,
+          "endLine": 737
+        },
+        {
+          "file": "libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs",
+          "lines": "137",
+          "line": 137
+        },
+        {
+          "file": "Address.hs",
+          "lines": "784-789",
+          "line": 784,
+          "endLine": 789
+        },
+        {
+          "file": "Credential.hs",
+          "lines": "280-286",
+          "line": 280,
+          "endLine": 286
+        },
+        {
+          "file": "Plutus/TxInfo.hs",
+          "lines": "135-136",
+          "line": 135,
+          "endLine": 136
+        },
+        {
+          "file": "Address.hs",
+          "lines": "429-430",
+          "line": 429,
+          "endLine": 430
+        },
+        {
+          "file": "Address.hs",
+          "lines": "459-475",
+          "line": 459,
+          "endLine": 475
+        },
+        {
+          "file": "Credential.hs"
+        }
+      ],
+      "consequence": "(a) a Plutus script spending a UTxO at a bogus pointer address sees a different StakingPtr, so the script context Data differs and the script result can flip; (b) a Babbage transaction with an out-of-range pointer address in an output used to be undecodable and is now accepted with the pointer rewritten to (0,0,0), which changes both validity and the UTxO.",
+      "mainnetExposure": "UNKNOWN. The lenient path exists precisely because mainnet has bogus pointer addresses (ADR-04), but whether any of them is out of Word32/Word16 range, and whether any was ever an input to a Plutus script, is not answerable from db-sync's decoded columns. Settling method: scan the pre-Conway UTxO for pointer addresses whose decoded slot ≥ 2^32 or index ≥ 2^16, then intersect with transactions carrying redeemers.",
+      "testVector": "Alonzo tx with a Plutus script spending an output at a pointer address whose slot varint encodes 2^33. Historical txInfoInputs[i].txInInfoResolved.txOutAddress has StakingPtr 8589934592 txIx certIx; current source has StakingPtr 0 0 0.",
+      "goldenData": "libs/cardano-ledger-core/test/Test/Cardano/Ledger/AddressSpec.hs and eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/Serialisation/Golden/Address.hs (edited by eae67bed75), for the address side only.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HIS-29",
+      "domain": "historical",
+      "title": "The redeemer-pointer index narrowed from Word64 to Word32, turning a predicate failure into a decoder failure",
+      "unverified": false,
+      "catalogue": "catalogue/17-historical-replay.md#L1175",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the historical-replay pass",
+      "appliesTo": "Alonzo PV5 onward.",
+      "behaviour": "RdmrPtr used to be RdmrPtr !Tag !Word64; the redeemer map key is now AsIx Word32 inside AlonzoPlutusPurpose. A redeemer key with an index ≥ 2^32 used to decode and then produce ExtraRedeemers in UTXOW; it now aborts the CBOR decoding of Redeemers.",
+      "naiveTrap": "none for on-chain data — both paths reject the transaction, so no historical block distinguishes them. Relevant when replaying a *rejected* transaction, or fuzzing.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs",
+          "lines": "141-145",
+          "line": 141,
+          "endLine": 145
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs",
+          "lines": "345-348",
+          "line": 345,
+          "endLine": 348
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxBody.hs",
+          "lines": "515-581",
+          "line": 515,
+          "endLine": 581
+        }
+      ],
+      "consequence": "failure mode changes from ExtraRedeemers to a decoder error.",
+      "mainnetExposure": "NONE for replay, by construction.",
+      "testVector": "Alonzo witness set with redeemers = {[0, 4294967296]: (d, ex)}. Historical: decodes, ExtraRedeemers [RdmrPtr Spend 4294967296]. Current: decoder error.",
+      "goldenData": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HIS-30",
+      "domain": "historical",
+      "title": "The language set that feeds ScriptIntegrityHash was narrowed from *provided* scripts to *needed* scripts",
+      "unverified": false,
+      "catalogue": "catalogue/17-historical-replay.md#L1197",
+      "severity": "VALIDITY",
+      "verified": "NEW 2026-09-04, from the historical-replay pass",
+      "appliesTo": "Alonzo PV5/PV6 (both commits landed before the Babbage fork, so PV7+ never ran the wide form).",
+      "behaviour": "languages tx utxo used to fold over all scripts in the witness set (txscripts @era utxo tx); it now folds over plutusScriptsUsed, the intersection of needed and provided. That set is what getLanguageView is applied to when computing the expected ScriptIntegrityHash, so attaching an unneeded Plutus script witness of a second language used to change the hash a transaction had to carry.",
+      "naiveTrap": "this is masked in Alonzo, because Shelley.validateMissingScripts rejects extraneous script witnesses there (see HIS-11), so no valid Alonzo transaction can exercise the difference. Recorded because the masking depends on a rule in a different module, and because the mask itself was rewritten (HIS-11).",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxInfo.hs",
+          "lines": "787-789",
+          "line": 787,
+          "endLine": 789
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs",
+          "lines": "157-158",
+          "line": 157,
+          "endLine": 158
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs",
+          "lines": "382",
+          "line": 382
+        }
+      ],
+      "consequence": "a different expected ScriptIntegrityHash, hence PPViewHashesDontMatch, for an Alonzo transaction carrying an unneeded Plutus witness — if such a transaction could exist, which HIS-11's rule says it cannot.",
+      "mainnetExposure": "NONE, contingent on the extraneous-script rule. Worth confirming with a real Alonzo replay if you want certainty.",
+      "testVector": "not constructible while validateMissingScripts stands.",
+      "goldenData": "NONE.",
+      "status": "SPEC_ONLY"
+    },
+    {
+      "id": "HIS-31",
+      "domain": "historical",
+      "title": "collectTwoPhaseScriptInputs dropped NoWitness and reversed the certificate ordering",
+      "unverified": false,
+      "catalogue": "catalogue/17-historical-replay.md#L1225",
+      "severity": "INTEROP",
+      "verified": "NEW 2026-09-04, from the historical-replay pass",
+      "appliesTo": "Alonzo PV5 onward.",
+      "behaviour": "two ungated changes to script collection. 1. A needed-but-unprovided script used to yield Left (NoWitness hash); the current list-comprehension Just s <- [lookupPlutusScriptRunnable sh] silently skips it, and the CollectError.NoWitness constructor is dead code. Masked by MissingScriptWitnessesUTXOW in UTXOW, which rejects the transaction first. 2. The certificate segment of scriptsNeeded changed from foldl' addOnlyCwitness [] (a prepend, hence reverse of the certificate sequence) to reverse certPurposes (forward order). This changes which script is named first in FailedUnexpectedly and the order of MissingRedeemers; validity is unaffected because every script must pass and ExUnits are per-redeemer.",
+      "naiveTrap": "the ordering. Note that the same commit *deliberately preserved* the \"a duplicate certificate reuses the index of its first occurrence\" quirk via addUniqueTxCertPurpose (eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs:326-361), reproducing the old StrictSeq.findIndexL (==) behaviour — get that right, and get the list order right too.",
+      "evidence": [
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PlutusScriptApi.hs",
+          "lines": "184-196",
+          "line": 184,
+          "endLine": 196
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Context.hs",
+          "lines": "406",
+          "line": 406
+        },
+        {
+          "file": "eras/alonzo/impl/src/Cardano/Ledger/Alonzo/UTxO.hs",
+          "lines": "326-361",
+          "line": 326,
+          "endLine": 361
+        }
+      ],
+      "consequence": "different CollectErrors content and ordering; no state divergence.",
+      "mainnetExposure": "NONE for replay.",
+      "testVector": "Alonzo tx with certificates [c0, c1, c2] all script-witnessed and no redeemers. Historical MissingRedeemers order: c2, c1, c0. Current: c0, c1, c2.",
       "goldenData": "NONE.",
       "status": "SPEC_ONLY"
     },
