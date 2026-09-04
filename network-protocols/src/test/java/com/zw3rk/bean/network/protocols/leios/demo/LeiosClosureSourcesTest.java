@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios.demo;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -1030,6 +1031,78 @@ final class LeiosClosureSourcesTest {
         List.of("s0.example"),
         waveOfExclusive(sources, 4, 0, book),
         "a one-source ring still dials that source");
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // OFFER-ONLY: never dial a peer that has not told us it holds this EB. Measured on magic-164
+  // (2026-09-05): 15 of 17 points DO get a closure offer (offer-book closure-pts=15 pts=17), but
+  // rung 0 fires off the header announce before the offer lands, so we blind-dial anyway --
+  // 1334 dials across 147 EBs, EB_ABSENT 1023 against SERVED 135. Waiting for the SIGNAL beats
+  // both blind dialling and the fixed announceDeferMillis wait that was tried and falsified.
+  // -------------------------------------------------------------------------------------------
+
+  private static List<String> waveOfOfferOnly(
+      LeiosClosureSources sources, int width, int rung, LeiosOfferBook book) {
+    String prop = "cardano.bean.leios.closure.offerOnly";
+    String prior = System.getProperty(prop);
+    System.setProperty(prop, "true");
+    try {
+      return waveOf(sources, width, rung, book);
+    } finally {
+      if (prior == null) {
+        System.clearProperty(prop);
+      } else {
+        System.setProperty(prop, prior);
+      }
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) THE FIX: with nobody offering, offer-only dials NOTHING — it waits")
+  void offerOnlyDialsNothingWithoutAnOffer() {
+    assertEquals(
+        List.of(),
+        waveOfOfferOnly(ring(12), 4, 0, new LeiosOfferBook()),
+        "a rung with no offer must cost zero sockets, not twelve blind guesses");
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) an empty wave must not crash the rung — ArrayBlockingQueue(0) throws")
+  void offerOnlyEmptyWaveIsSurvivable() {
+    // race() sizes its verdict queue from the wave; a zero-capacity ArrayBlockingQueue throws.
+    assertDoesNotThrow(() -> waveOfOfferOnly(ring(12), 4, 0, new LeiosOfferBook()));
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) offer-only dials the closure offerer and nobody else")
+  void offerOnlyDialsTheClosureOfferer() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordClosure(POINT, src(9));
+
+    assertEquals(List.of("s9.example"), waveOfOfferOnly(ring(12), 4, 0, book));
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) offer-only still accepts a body offer — it is an offer, not a guess")
+  void offerOnlyAcceptsABodyOfferer() {
+    LeiosOfferBook book = new LeiosOfferBook();
+    book.recordBody(POINT, src(8));
+
+    assertEquals(List.of("s8.example"), waveOfOfferOnly(ring(12), 4, 0, book));
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) offer-only is OFF by default — unset reproduces today's blind wave")
+  void offerOnlyIsOffByDefault() {
+    assertEquals(
+        4,
+        waveOf(ring(12), 4, 0, new LeiosOfferBook()).size(),
+        "unset must still dial the full blind width");
   }
 
   @Test

@@ -88,6 +88,30 @@ public final class LeiosClosureSources {
    */
   public static final String OFFER_EXCLUSIVE_PROPERTY = "cardano.bean.leios.closure.offerExclusive";
 
+  /**
+   * Never dial a peer that has not offered this EB. The strict form of {@link
+   * #OFFER_EXCLUSIVE_PROPERTY}: where that one only collapses the wave once an offer exists, this
+   * one also refuses to blind-dial when none does — the rung costs zero sockets and the ladder
+   * tries again, by which time the offer has usually landed.
+   *
+   * <p><b>Why waiting beats guessing.</b> Measured on magic-164 (2026-09-05), 15 of 17 tracked
+   * points DID acquire a closure offer ({@code offer-book closure-pts=15 pts=17}) — but rung 0
+   * fires off the header announce, before the offer arrives, so we blind-dialled anyway: 1334
+   * dials across 147 EBs for {@code EB_ABSENT} 1023 against {@code SERVED} 135. The offers were
+   * coming; we just asked the network first. This waits for the SIGNAL rather than for a fixed
+   * {@code announceDeferMillis} interval, which is the form of the defer that was tried and
+   * falsified.
+   *
+   * <p>A body offer still counts: it is a peer telling us something true about this EB, not a
+   * guess. Only the blind halves are removed.
+   *
+   * <p>OFF by default, and strictly narrower than {@code offerExclusive} — with no offer at all
+   * this dials NOTHING, so it can starve acquisition if the offer intake is unhealthy. That is the
+   * risk it trades for: it is only correct while {@code offer-book closure-pts} tracks {@code
+   * pts}.
+   */
+  public static final String OFFER_ONLY_PROPERTY = "cardano.bean.leios.closure.offerOnly";
+
   private static final int REDIAL_NUMERATOR = 1;
 
   private static final int REDIAL_DENOMINATOR = 2;
@@ -353,6 +377,7 @@ public final class LeiosClosureSources {
     AbsentMemory absent = new AbsentMemory();
     // Read once per dialer, not per rung: the wave path runs inside the vote window.
     boolean offerExclusive = Boolean.getBoolean(OFFER_EXCLUSIVE_PROPERTY);
+    boolean offerOnly = Boolean.getBoolean(OFFER_ONLY_PROPERTY);
     return new LeiosClosurePuller.Dialer() {
       @Override
       public boolean pull(DemoPoint point, long replyTimeoutNanos) {
@@ -363,7 +388,7 @@ public final class LeiosClosureSources {
       public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
         return race(
             point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent,
-            offerBook, offerExclusive);
+            offerBook, offerExclusive, offerOnly);
       }
     };
   }
@@ -478,8 +503,16 @@ public final class LeiosClosureSources {
       Set<LeiosClosureSource> inFlight,
       AbsentMemory absent,
       LeiosOfferBook offerBook,
-      boolean offerExclusive) {
-    List<Attempt> wave = claimWave(point, rung, width, inFlight, absent, offerBook, offerExclusive);
+      boolean offerExclusive,
+      boolean offerOnly) {
+    List<Attempt> wave =
+        claimWave(point, rung, width, inFlight, absent, offerBook, offerExclusive, offerOnly);
+    if (wave.isEmpty()) {
+      // Only reachable under offerOnly: nobody has offered this EB yet, so this rung deliberately
+      // spends nothing and the ladder tries again. Returning early is not optional — the verdict
+      // queue below is sized from the wave, and ArrayBlockingQueue(0) throws.
+      return false;
+    }
     // One slot per attempt: an attempt can always publish its verdict and exit, even after the
     // rung stopped listening. Nothing in the wave can ever block on this queue.
     ArrayBlockingQueue<Boolean> verdicts = new ArrayBlockingQueue<>(wave.size());
@@ -580,7 +613,8 @@ public final class LeiosClosureSources {
       Set<LeiosClosureSource> inFlight,
       AbsentMemory absent,
       LeiosOfferBook offerBook,
-      boolean offerExclusive) {
+      boolean offerExclusive,
+      boolean offerOnly) {
     int n = sources.size();
     Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
     int redialQuota = saidAbsent.isEmpty() ? 0 : (width * REDIAL_NUMERATOR) / REDIAL_DENOMINATOR;
@@ -609,6 +643,12 @@ public final class LeiosClosureSources {
         return wave;
       }
       claimOfferers(offerBook.bodyOfferers(point), wave, width, inFlight);
+      if (offerOnly) {
+        return wave; // possibly EMPTY: no offer means no dial, and the rung costs nothing
+      }
+    }
+    if (offerOnly) {
+      return wave; // no book at all under offerOnly is the same statement: nobody offered
     }
 
     // Re-dial half: oldest absent answer first — it has had the longest to become true.
