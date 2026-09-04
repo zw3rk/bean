@@ -93,6 +93,31 @@ Protocol-version gates used to live in `Cardano.Ledger.HardForks`. That module
 is gone; the predicates now live in each era's `Era.hs`. Anything citing
 `HardForks.hs` is either historical or stale — treat it as suspect.
 
+## One writer per file
+
+This tree is built by many agents at once, and the files are large. Two rules,
+both learned by breaking them:
+
+**A catalogue file has one writer at a time.** While an agent owns a file,
+nobody else edits it — not to fix a citation, not to correct a provenance note.
+That happened here: a coordinator edit to `18-decoder-boundaries.md` landed
+between an agent's write and its next read. The agent's work survived only
+because it replaced text by exact match and aborted when the match failed. A
+fuzzy or offset-based edit would have silently destroyed one side, and the
+result would have looked perfectly well-formed.
+
+**Corrections travel to the owner, not into the file.** If you find an error in
+a file someone else is writing, report it and let them apply it. The generator
+cannot detect a lost paragraph — `make conformance-check` verifies structure,
+not content, so an overwrite passes every check in this repository.
+
+The same episode produced a second lesson worth recording, because it is the
+error this catalogue exists to catch. An agent observed a correction appear
+shortly after another agent's message and concluded that agent had written it.
+It had not. Sequence is not causation, and a post-hoc inference stated as a
+finding is exactly the failure mode the review passes exist to remove — it just
+happened to be about the repository rather than about the ledger.
+
 ## Review verdicts
 
 Every finding carries a `**Verified**` bullet recording what a second agent found
