@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.Arrays;
@@ -195,6 +196,40 @@ final class Regression_leios_bls_key_registration_cert_tag19 {
         bodyWithCerts(w -> w.writeArrayHeader(1).writeArrayHeader(1).writeUInt(LEIOS_CERT_TAG));
     Transaction tx = assertDoesNotThrow(() -> ConwayTx.decodeBody(body));
     assertTrue(tx.certificates().certs().isEmpty());
+  }
+
+  /**
+   * (+) <b>The actual follow path.</b> Everything above drives {@code ConwayTx.decodeBody}
+   * directly; a musashi block reaches that decoder through {@link
+   * ConwayBlockBody#decodeNonSegregated} — the CIP-176 non-segregated body the respun network
+   * forges, which is what {@code ConwayShapedBody} routes a Dijkstra block to. This is the shape
+   * that actually stops the node, so it is asserted on the shape and not only on the decoder.
+   */
+  @Test
+  void aNonSegregatedDijkstraBlockCarryingATag19CertificateStillDecodes() {
+    byte[] txBody = bodyWithLeiosKeyCert();
+    byte[] witnessSet = new CborWriter().writeMapHeader(0).toByteArray();
+    byte[] blockBody =
+        new CborWriter()
+            .writeArrayHeader(4)
+            .writeNull() // invalid_transactions
+            .writeArrayHeader(1)
+            .writeArrayHeader(3) // [transaction_body, transaction_witness_set, auxiliary/nil]
+            .writeEncoded(txBody)
+            .writeEncoded(witnessSet)
+            .writeNull()
+            .writeNull() // leios_certificate
+            .writeNull() // peras_certificate
+            .toByteArray();
+
+    ConwayBlockBody decoded =
+        assertDoesNotThrow(() -> ConwayBlockBody.decodeNonSegregated(blockBody));
+    assertEquals(1, decoded.transactions().size());
+    Cert.LeiosKeyRegister reg =
+        assertInstanceOf(
+            Cert.LeiosKeyRegister.class,
+            decoded.transactions().get(0).tx().certificates().certs().get(0));
+    assertArrayEquals(filled(28, 0xAA), reg.poolId());
   }
 
   /**
