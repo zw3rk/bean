@@ -136,6 +136,14 @@ would have been worse than silence.
 Which is the rule this whole catalogue runs on, applied to itself: **state what
 you checked, how far, and what would settle the rest.**
 
+With one refinement, from that agent's own retraction: it had written the caveat
+when reporting to its peer, then opened its report to the coordinator with the
+flat conclusion. **A caveat that does not survive into the conclusion is not a
+caveat** — the conclusion is the only place it matters, because that is the part
+that gets acted on. The same defect appears in findings: an honest limitation
+buried in the body under an overstated title is an overstated finding. Put the
+bound where the claim is.
+
 ## Review verdicts
 
 Every finding carries a `**Verified**` bullet recording what a second agent found
