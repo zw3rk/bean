@@ -2129,6 +2129,69 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ---
 
+### BND-47: `EpochInterval` is `Word32` while `EpochNo` and `SlotNo` are `Word64` — the three epoch/slot scalars do NOT share a width
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Applies to**: `poolRetireMaxEpoch` (update key 7, all eras) and Conway's
+  `committeeMaxTermLength` (28), `govActionLifetime` (29) and `dRepActivity` (32)
+- **Behaviour**: the three types are neighbours in `Cardano.Slotting.Slot`, are used side by side,
+  and the CDDL writes all of them as `uint` — but `EpochInterval` is half the width of the other
+  two, so it **rejects everything at or above 2^32** while the identical payload in an `EpochNo`
+  or `SlotNo` field decodes cleanly. The two 64-bit types also reach `Word64` by *different*
+  routes, so neither is evidence about the third:
+  - `SlotNo` — `fromPlainDecoder Serialise.decode`, the `serialise` package's `Word64` codec,
+    bypassing the ledger's own `DecCBOR Word64` and all of its version gating;
+  - `EpochNo` — a standalone newtype-deriving onto the ledger's `DecCBOR Word64`;
+  - `EpochInterval` — a standalone newtype-deriving onto `DecCBOR Word32` → `decodeWord32`.
+
+  All three are unsigned, reject major type 1 and bignums, accept non-minimal heads, and are
+  version-independent. `EpochInterval` is reachable from a transaction body in Conway and
+  Dijkstra through tx-body key 20 → `OSet ProposalProcedure` → `pProcGovAction` →
+  `GovAction/ParameterChange` → `PParamsUpdate`, so this is a transaction-level boundary, not a
+  ledger-state one.
+- **Naive-implementation trap**: Grouping the three under one "epoch or slot number" reader. A
+  64-bit reader for `EpochInterval` **over-accepts by a factor of 2^32**: it admits a governance
+  proposal whose `dRepActivity` is 2^32, which the Haskell node rejects at deserialisation. The
+  divergence is silent — the transaction parses, validates and is forwarded.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-base/cardano-slotting/src/Cardano/Slotting/Slot.hs:117-132`
+  (outside the ledger repo; package version 0.2.0.0)
+  ```haskell
+  newtype EpochNo = EpochNo {unEpochNo :: Word64}
+    deriving stock (Eq, Ord, Generic)
+    deriving (Show) via Quiet EpochNo
+    deriving newtype (Enum, Serialise, ToCBOR, FromCBOR, NoThunks, ToJSON, FromJSON, NFData)
+  ...
+  newtype EpochInterval = EpochInterval
+    { unEpochInterval :: Word32
+    }
+  ```
+  with the ledger's derivings at
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:659, 669`
+  (`deriving instance DecCBOR EpochNo` / `deriving instance DecCBOR EpochInterval`) landing on
+  `:166-167`
+  ```haskell
+  instance DecCBOR Word32 where
+    decCBOR = decodeWord32
+  ```
+  The update tags are at `eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:416`
+  (`ppUpdate = Just $ PParamUpdate 7 ppuEMaxL`) and
+  `eras/conway/impl/src/Cardano/Ledger/Conway/PParams.hs:1300, 1310, 1336` (28, 29, 32); the
+  reachability chain is `eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:864-872`
+  (`ParameterChange … !(PParamsUpdate era) …`) and `:538` (`pProcGovAction :: !(GovAction era)`).
+- **Consequence if wrong**: accepts what the network rejects.
+- **Test vector**: a `PParamsUpdate` carrying only `poolRetireMaxEpoch` (key 7).
+  - inside: `a1071affffffff` (`{7: 4294967295}`) → `EpochInterval 4294967295`, **ACCEPTED**
+  - outside: `a1071b0000000100000000` (`{7: 4294967296}`) → **REJECTED**, `"expected word32"`
+  - inside, non-minimal: `a1071a00000000` (`{7: 0}` in a full-width head) → **ACCEPTED**
+  - inside, Conway `dRepActivity`: `a1181a1affffffff` (`{32: 4294967295}`) → **ACCEPTED**;
+    outside: `a1181a1b0000000100000000` → **REJECTED**
+  - the contrast that exposes the trap: the identical eight payload bytes
+    `1b0000000100000000` (2^32) as a `SlotNo` in tx-body key 3 (`ttl`) → **ACCEPTED**. Legal in
+    one field, fatal in the other.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/golden/pparams-update.json` (JSON, ordinary values only)
+
+---
+
 ## Edges checked and found already documented
 
 These were worked through on the same axes and are already answered in the existing catalogue;
@@ -2197,8 +2260,9 @@ one and a Java implementation needs the whole set at once. All of these accept a
 | `Port` | `Word16` | `0 .. 65535` | — |
 | redeemer `AsIx` index | `Word32` | `0 .. 2^32-1` | BND-40 |
 | `GovActionIx` | `Word16` | `0 .. 65535` | — |
-| `EpochInterval` (`poolRetireMaxEpoch`, `committeeMaxTermLength`, `govActionLifetime`, `dRepActivity`) | `Word32` | `0 .. 2^32-1` | — |
-| `EpochNo`, `SlotNo` | `Word64` | `0 .. 2^64-1` | — |
+| `EpochInterval` (`poolRetireMaxEpoch`, `committeeMaxTermLength`, `govActionLifetime`, `dRepActivity`) | `Word32` | `0 .. 2^32-1` — **not 64-bit** | BND-47 |
+| `EpochNo` | `Word64`, via the ledger's `DecCBOR Word64` | `0 .. 2^64-1` | BND-47 |
+| `SlotNo` (`ttl`, `invalid_before`) | `Word64`, via the `serialise` package | `0 .. 2^64-1`, never version-gated | BND-47 |
 | `maxBlockBodySize`, `maxTxSize`, `maxValueSize` | `Word32` | `0 .. 2^32-1` | — |
 | `maxBlockHeaderSize`, `stakePoolTargetNum`, `collateralPercentage`, `maxCollateralInputs`, `committeeMinSize` | `Word16` | `0 .. 65535` | — |
 | `ProtVer` major | `Version` (`Word32` inside) | `0 .. min(13, eraProtVerHigh + 1)` | BND-15 |
@@ -2256,25 +2320,14 @@ two versions, so it is very likely unchanged at 0.2.1.0 — but 0.2.1.0 itself w
 the `Word64` width and the newtype-derived `Serialise` instance as verified, and "0.2.1.0 says the
 same" as strong inference.
 
-`EpochInterval` **was** read from source and is `Word32`, not `Word64`:
-`cardano-base/cardano-slotting/src/Cardano/Slotting/Slot.hs:127-129`
-(`newtype EpochInterval { unEpochInterval :: Word32 }`), decoded by the derived instance at
-`libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:669`. It agrees with the
-CDDL's `epoch_interval = uint .size 4` (`eras/conway/impl/cddl/data/conway.cddl:729`).
-
-This one is worth stating loudly, because the natural inference is wrong by a factor of 2^32.
-`EpochInterval` sits beside `SlotNo` and `EpochNo` in the same structures and reads like a sibling
-of theirs, and both of those genuinely are `Word64`. Grouping the three together — the obvious
-thing to do — gives an implementation that accepts `2^32 .. 2^64-1` where the Haskell rejects
-them: an over-acceptance bug on `poolRetireMaxEpoch`, `committeeMaxTermLength`, `govActionLifetime`
-and `dRepActivity`, all of which reach a transaction body through key 20 and a parameter-change
-proposal. Note also that the two `Word64` fields get their width by *different* routes — `SlotNo`
-through the `serialise` package's own codec, bypassing the ledger's `DecCBOR Word64` entirely, and
-`EpochNo` through the ledger's — so neither is evidence about the third.
-
-`EpochNo` remains inferred rather than read: its width comes from the CDDL together with the
-coercion sites at `libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:311` and
-`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:204`.
+`EpochNo` and `EpochInterval` have also been read from the same file — `Slot.hs:117-120`
+(`Word64`) and `:127-132` (**`Word32`**), decoded by the standalone derivings at
+`DecCBOR.hs:659` and `:669`. The width difference between them is the trap and is written up
+separately as **BND-47**; the short version is that grouping the three epoch/slot scalars under
+one 64-bit reader over-accepts `EpochInterval` by a factor of 2^32. The same version caveat
+applies to both: the declarations are identical in the 0.1.0.1 copy, so the widths are stable
+across the versions available here, but 0.2.1.0 itself was not read. The CDDL agrees
+(`eras/conway/impl/cddl/data/conway.cddl:729`, `epoch_interval = uint .size 4`).
 
 ---
 
@@ -2334,6 +2387,7 @@ examined in this pass.
 | `ChainCode` / `OutputVRF` | V (**A any length ≤ PV 11**, BND-45) | V (exact from PV 12) | n/a | n/a | n/a | A | V (PV 12) | n/a | as left |
 | `BootstrapWitness` attributes | A | **A at any length, no check ever (BND-45)** | n/a | n/a | n/a | A | V (PV 12) | n/a | A any bytes |
 | `Block` / block header | n/a | **R unless `BHBody` arity is 15 (BND-46)** | `KESPeriod` is `Word`, `ocertN` `Word64` | n/a | n/a | A | **A at every PV (BND-12)** | n/a | n/a |
+| `SlotNo` / `EpochNo` / `EpochInterval` | n/a | **R at 2^32 for `EpochInterval` only (BND-47)** | R negative, R bignum | n/a | n/a | A | n/a | n/a | n/a |
 | Any collection header | n/a | **R at length ≥ 2^63 (BND-07)** | n/a | n/a | n/a | A | n/a | n/a | n/a |
 
 Blank cells are edges this pass did not reach. The remaining gaps worth a pass of their own:
