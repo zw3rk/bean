@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.leios;
 
+import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.util.ArrayList;
@@ -59,13 +60,17 @@ import java.util.function.Function;
  * key hash from the <em>live</em> {@code registeredPools} map rather than from the frozen snapshot
  * — so the join stays internally consistent with the distribution bean already serves.
  *
- * <p><b>Known divergence.</b> That is not identical to upstream. A pool that re-registers with a
- * new {@code leios_key} mid-epoch is picked up here immediately, while a node reading a frozen
+ * <p><b>Known divergence, for the LEGACY slot only.</b> A pool that re-registers with a new {@code
+ * pool_params.leios_key} mid-epoch is picked up here immediately, while a node reading a frozen
  * {@code PoolDistr} keeps the old key until the snapshot rotates. Inside that window bean would
  * seat a key the network does not, and that pool's votes would not verify for bean (and bean's
- * would not verify for it, if it were one of bean's own). This has no fix at this layer — closing
- * it means snapshotting the key with the stake, i.e. mirroring upstream's {@code PoolDistr} change
- * into bean's {@code StakeSnapshot}. Recorded rather than papered over.
+ * would not verify for it, if it were one of bean's own). Nothing at this layer can fix it: the
+ * legacy slot carries no epoch, so there is nothing to judge visibility against.
+ *
+ * <p>The <b>dedicated</b> tag-19 registration (cardano-ledger#6048) does carry one, and that
+ * divergence is closed for it — see {@link LeiosVotingKeys}, which applies upstream's two-boundary
+ * activation and its expiry bound before a key may seat anything. The dedicated source is
+ * preferred; the legacy slot remains the fallback until the merged era confirms it is gone.
  */
 public final class LeiosBlsStakeLoader {
 
@@ -97,18 +102,48 @@ public final class LeiosBlsStakeLoader {
   public static LeiosBlsStakeDistribution join(
       PoolDistribution distribution,
       Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
+    return join(distribution, poolParametersByPoolIdHex, LeiosVotingKeys.NONE, -1);
+  }
+
+  /**
+   * Join one epoch's distribution with the registered Leios keys, preferring the <b>dedicated</b>
+   * tag-19 registrations over the legacy {@code pool_params.leios_key} slot.
+   *
+   * <p>cardano-ledger#6048 moves the key out of {@code pool_params} into its own certificate, and
+   * gives it an activation delay and an expiry ({@link LeiosVotingKeys}). Both sources are read
+   * here, in that order, for the whole of the transition: the dedicated map is authoritative when
+   * it has an <em>active</em> key for the pool, and the legacy slot is the fallback so bean keeps
+   * keying seats correctly on today's chain, where the certificate does not exist yet. Passing
+   * {@link LeiosVotingKeys#NONE} is exactly the pre-#6048 behaviour.
+   *
+   * <p>Retiring the legacy slot is a release-pin decision, not this change's: it waits until the
+   * merged era confirms {@code pool_params} no longer carries the field.
+   *
+   * @param votingKeys the dedicated tag-19 registrations, with their activation/expiry policy
+   * @param distributionEpoch the epoch {@code distribution} operates in — what activation and
+   *     expiry are judged against. A negative value means "unknown", which disables the dedicated
+   *     source entirely rather than guessing an epoch and seating a key early.
+   */
+  public static LeiosBlsStakeDistribution join(
+      PoolDistribution distribution,
+      Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex,
+      LeiosVotingKeys votingKeys,
+      long distributionEpoch) {
     Objects.requireNonNull(distribution, "distribution");
     Objects.requireNonNull(poolParametersByPoolIdHex, "poolParametersByPoolIdHex");
+    Objects.requireNonNull(votingKeys, "votingKeys");
     List<LeiosBlsStake> out = new ArrayList<>(distribution.pools().size());
     for (PoolDistribution.PoolStake pool : distribution.pools()) {
-      out.add(entryFor(pool, poolParametersByPoolIdHex));
+      out.add(entryFor(pool, poolParametersByPoolIdHex, votingKeys, distributionEpoch));
     }
     return new LeiosBlsStakeDistribution(List.copyOf(out), distribution.totalActiveStake());
   }
 
   private static LeiosBlsStake entryFor(
       PoolDistribution.PoolStake pool,
-      Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex) {
+      Function<String, Optional<PoolParameters>> poolParametersByPoolIdHex,
+      LeiosVotingKeys votingKeys,
+      long distributionEpoch) {
     byte[] poolId = pool.poolId();
     // A zero denominator would be a malformed distribution entry; PoolDistribution tolerates it,
     // and LeiosBlsStake requires a positive one. Normalise to σ = 0/1 rather than throwing: the
@@ -120,16 +155,26 @@ public final class LeiosBlsStakeLoader {
       num = 0;
       den = 1;
     }
-    Optional<PoolParameters> params =
-        Objects.requireNonNull(
-            poolParametersByPoolIdHex.apply(HEX.formatHex(poolId)),
-            "pool parameters lookup must not return null");
-    Optional<byte[]> rawLeiosKey = params.flatMap(PoolParameters::rawLeiosKey);
+    String poolIdHex = HEX.formatHex(poolId);
     // Absolute stake for the quorum weights, taken from the SAME field the retired legacy path read
     // (FullNodeMain.toPoolStakes built its PoolStake.stake from pool.totalStake()), so committee
     // member weights are copied across unchanged rather than recomputed — the proven tally and
     // quorum arithmetic see byte-identical numbers.
-    return LeiosBlsStake.fromRegistration(poolId, pool.totalStake(), num, den, rawLeiosKey);
+    long stake = pool.totalStake();
+    if (distributionEpoch >= 0) {
+      Optional<LedgerState.LeiosKeyState> dedicated =
+          votingKeys.activeFor(poolIdHex, distributionEpoch);
+      if (dedicated.isPresent()) {
+        LedgerState.LeiosKeyState key = dedicated.get();
+        return new LeiosBlsStake(poolId, stake, num, den, key.blsPubKey(), key.blsPop());
+      }
+    }
+    Optional<PoolParameters> params =
+        Objects.requireNonNull(
+            poolParametersByPoolIdHex.apply(poolIdHex),
+            "pool parameters lookup must not return null");
+    Optional<byte[]> rawLeiosKey = params.flatMap(PoolParameters::rawLeiosKey);
+    return LeiosBlsStake.fromRegistration(poolId, stake, num, den, rawLeiosKey);
   }
 
   /**

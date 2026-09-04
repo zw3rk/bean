@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
+import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
@@ -2566,7 +2567,8 @@ public final class FullNodeMain {
                   followEpochSchedule(
                       snapshotStateBytes == null && shelleyGenesis.isPresent(),
                       shelleyGenesis,
-                      network))
+                      network),
+                  leiosMaxKeyAgeEpochs(shelleyGenesis))
               : null;
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
@@ -2647,7 +2649,8 @@ public final class FullNodeMain {
       // committee pool(s)" forever). A virtual thread polls the tracker's epoch and re-selects the
       // committee from poolDistributionForEpoch when it advances.
       if (leiosProducer != null && ledgerStateTracker != null) {
-        startLeiosCommitteeRefresher(ledgerStateTracker, leiosProducer, running::get);
+        startLeiosCommitteeRefresher(
+            ledgerStateTracker, leiosProducer, running::get, leiosMaxKeyAgeEpochs(shelleyGenesis));
       }
       // #116 demo wire (--leios-wire demo): the demo-servable store for the magic-164 prototype's
       // DemoLeiosNotify(18)/DemoLeiosFetch(19). A PRODUCER routes its forged EBs into it
@@ -5524,7 +5527,8 @@ public final class FullNodeMain {
       List<Path> poolKeysDirs,
       String network,
       Mempool mempool,
-      EpochSchedule epochs) {
+      EpochSchedule epochs,
+      long leiosMaxKeyAgeEpochs) {
     if (tracker == null) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5565,7 +5569,8 @@ public final class FullNodeMain {
       }
       // A failed leios_key join means the committee cannot be keyed, so there is nothing safe to
       // vote under (BEAN-ADR-20260817-10). Fail closed.
-      Optional<LeiosBlsStakeDistribution> w32Input = leiosW32Distribution(tracker, pd.get());
+      Optional<LeiosBlsStakeDistribution> w32Input =
+          leiosW32Distribution(tracker, pd.get(), epoch, leiosMaxKeyAgeEpochs);
       if (w32Input.isEmpty()) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -5624,11 +5629,38 @@ public final class FullNodeMain {
    *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
    *     committee ({@code BEAN-ADR-20260817-10}).
    */
+  /**
+   * {@code maxKeyAgeEpochs} for this network, derived from the KES genesis constants exactly as
+   * cardano-ledger#6047 derives it — it is not a governed protocol parameter. Without a Shelley
+   * genesis there is nothing to derive it from, and the answer is "no expiry": a Leios voting key
+   * that never expires costs at worst a stale seat, while a guessed bound could expire a key the
+   * network still honours and silently un-key our own pools.
+   */
+  static long leiosMaxKeyAgeEpochs(Optional<ShelleyGenesis> shelleyGenesis) {
+    return shelleyGenesis
+        .map(
+            g ->
+                LeiosVotingKeys.maxKeyAgeEpochs(
+                    g.maxKesEvolutions(), g.slotsPerKesPeriod(), g.epochLength()))
+        .orElse(Long.MAX_VALUE);
+  }
+
   private static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
-      LedgerStateTracker tracker, PoolDistribution pd) {
+      LedgerStateTracker tracker,
+      PoolDistribution pd,
+      long distributionEpoch,
+      long leiosMaxKeyAgeEpochs) {
     try {
       LedgerState ledger = tracker.ledgerState();
-      return Optional.of(LeiosBlsStakeLoader.join(pd, ledger::currentPoolParametersOf));
+      // The dedicated tag-19 registrations (cardano-ledger#6048), filtered to those the network
+      // considers active for THIS epoch: two boundaries after registration, and not yet expired.
+      // Without that filter bean would key a seat up to two epochs before every other node does
+      // and disagree with the network about which certificates are valid — see LeiosVotingKeys.
+      LeiosVotingKeys votingKeys =
+          new LeiosVotingKeys(ledger.poolLeiosKeys(), leiosMaxKeyAgeEpochs);
+      return Optional.of(
+          LeiosBlsStakeLoader.join(
+              pd, ledger::currentPoolParametersOf, votingKeys, distributionEpoch));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5655,7 +5687,8 @@ public final class FullNodeMain {
   private static void startLeiosCommitteeRefresher(
       LedgerStateTracker tracker,
       LeiosProducerService producer,
-      java.util.function.BooleanSupplier running) {
+      java.util.function.BooleanSupplier running,
+      long leiosMaxKeyAgeEpochs) {
     LeiosCommitteeRefresher refresher = new LeiosCommitteeRefresher(producer);
     Thread.ofVirtual()
         .name("leios-committee-refresh")
@@ -5668,7 +5701,11 @@ public final class FullNodeMain {
                     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
                       PoolDistribution dist = pd.get();
-                      refresher.onEpoch(epoch, () -> leiosW32Distribution(tracker, dist));
+                      refresher.onEpoch(
+                          epoch,
+                          () ->
+                              leiosW32Distribution(
+                                  tracker, dist, epoch, leiosMaxKeyAgeEpochs));
                     }
                   }
                 } catch (RuntimeException e) {
