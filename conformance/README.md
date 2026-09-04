@@ -111,12 +111,30 @@ a file someone else is writing, report it and let them apply it. The generator
 cannot detect a lost paragraph — `make conformance-check` verifies structure,
 not content, so an overwrite passes every check in this repository.
 
-The same episode produced a second lesson worth recording, because it is the
-error this catalogue exists to catch. An agent observed a correction appear
-shortly after another agent's message and concluded that agent had written it.
-It had not. Sequence is not causation, and a post-hoc inference stated as a
-finding is exactly the failure mode the review passes exist to remove — it just
-happened to be about the repository rather than about the ledger.
+The same episode produced two further lessons, both the error this catalogue
+exists to catch, and both about the repository rather than the ledger.
+
+First: an agent saw a correction appear shortly after another agent's message
+and concluded that agent had written it. It had not. **Sequence is not
+causation**, and a post-hoc inference stated as a finding is the failure mode the
+review passes exist to remove.
+
+Second, and sharper: a different agent then searched for the repository, the
+branch and four commits, found none of them, and reported that the work might
+not exist. All of it existed. It had searched `cardano-ledger` and `cardano-node`
+— the two read-only trees — while the work lives in a third repository it never
+looked in, and it ran `find` at a depth shallower than the file's path.
+**Absence of evidence from a bounded search is not evidence of absence.**
+
+That agent did the one thing that made the error recoverable: it stated its
+bounds explicitly — which repositories it searched, to what depth, and that a
+repository elsewhere would not appear — and said it was not asserting
+fabrication. Anyone reading it could see immediately where to look next. A
+negative result with its bounds attached is useful; the same result stated flatly
+would have been worse than silence.
+
+Which is the rule this whole catalogue runs on, applied to itself: **state what
+you checked, how far, and what would settle the rest.**
 
 ## Review verdicts
 
