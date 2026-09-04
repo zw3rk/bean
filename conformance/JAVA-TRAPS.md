@@ -65,6 +65,14 @@ exactly why no Haskell test covers it.
 *Governs:* `GOV-58`, and through it `GOV-05`, `GOV-07`, `GOV-09`, `GOV-21`,
 `GOV-35`, `GOV-36`. Also every slot and epoch boundary in `PRA-*` and `SEL-*`.
 
+And the widths are not uniform, which is the second half of this trap.
+`SlotNo` and `EpochNo` are `Word64`; `EpochInterval` — sitting right beside them
+in the same structures, and reading like a sibling — is `Word32`
+(`cardano-slotting/src/Cardano/Slotting/Slot.hs:127-129`). Treating the three
+alike accepts `2^32 .. 2^64-1` where the ledger rejects it. The two `Word64`
+fields even reach their width by different routes, so neither is evidence about
+the third: read each one.
+
 *Rule:* wrap unsigned 64-bit quantities in a type whose comparison operators are
 unsigned. Never compare them with `<`.
 

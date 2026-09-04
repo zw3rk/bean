@@ -2256,11 +2256,25 @@ two versions, so it is very likely unchanged at 0.2.1.0 — but 0.2.1.0 itself w
 the `Word64` width and the newtype-derived `Serialise` instance as verified, and "0.2.1.0 says the
 same" as strong inference.
 
-`EpochInterval` and `EpochNo` were **not** read from source. Their widths are inferred from the
-CDDL (`eras/conway/impl/cddl/data/conway.cddl:729`, `epoch_interval = uint .size 4`) together
-with the coercion sites in the ledger
-(`libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:311`,
-`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:204`).
+`EpochInterval` **was** read from source and is `Word32`, not `Word64`:
+`cardano-base/cardano-slotting/src/Cardano/Slotting/Slot.hs:127-129`
+(`newtype EpochInterval { unEpochInterval :: Word32 }`), decoded by the derived instance at
+`libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:669`. It agrees with the
+CDDL's `epoch_interval = uint .size 4` (`eras/conway/impl/cddl/data/conway.cddl:729`).
+
+This one is worth stating loudly, because the natural inference is wrong by a factor of 2^32.
+`EpochInterval` sits beside `SlotNo` and `EpochNo` in the same structures and reads like a sibling
+of theirs, and both of those genuinely are `Word64`. Grouping the three together — the obvious
+thing to do — gives an implementation that accepts `2^32 .. 2^64-1` where the Haskell rejects
+them: an over-acceptance bug on `poolRetireMaxEpoch`, `committeeMaxTermLength`, `govActionLifetime`
+and `dRepActivity`, all of which reach a transaction body through key 20 and a parameter-change
+proposal. Note also that the two `Word64` fields get their width by *different* routes — `SlotNo`
+through the `serialise` package's own codec, bypassing the ledger's `DecCBOR Word64` entirely, and
+`EpochNo` through the ledger's — so neither is evidence about the third.
+
+`EpochNo` remains inferred rather than read: its width comes from the CDDL together with the
+coercion sites at `libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:311` and
+`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:204`.
 
 ---
 
