@@ -401,7 +401,13 @@ public final class LeiosEbFollower {
         OfferGraph.off());
   }
 
-  /** The implementation: explicit {@link Tuning} AND an explicit {@link OfferGraph}. */
+  /**
+   * As above, arming the inbound vote trace from {@code -Dcardano.bean.leios.vote.trace.seats}.
+   *
+   * <p>Every production entry point lands here, so the {@code hop=recv} probe is armed by the
+   * property alone — no wiring change in {@code FullNodeMain}, and nothing to forget at a call
+   * site. The 12-arg form below is the test seam that proves this delegation actually happens.
+   */
   static void follow(
       String host,
       int port,
@@ -414,6 +420,41 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<LeiosClosurePuller> pullerReady,
       Tuning tuning,
       OfferGraph offerGraph) {
+    follow(
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
+        tuning,
+        offerGraph,
+        productionVoteHop());
+  }
+
+  /**
+   * The implementation: explicit {@link Tuning}, {@link OfferGraph} AND {@link LeiosVoteTrace.Hop}.
+   *
+   * <p>{@code voteHop} is rebound to each connection's {@code Mux.peerLabel()} as it is dialled —
+   * the same label the serve hop stamps — so a served vote and its echo back over the same route
+   * carry the same {@code link=} and join without a lookup table.
+   */
+  static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      Tuning tuning,
+      OfferGraph offerGraph,
+      LeiosVoteTrace.Hop voteHop) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
@@ -565,6 +606,9 @@ public final class LeiosEbFollower {
             try {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
               MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+              // Bind hop=recv to THIS connection. Once per dial, never per vote; unarmed it
+              // rebinds to LeiosVoteTrace.Hop.OFF itself and allocates nothing.
+              LeiosVoteTrace.Hop connectionHop = voteHop.on(mux.peerLabel());
               // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux
               // is the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
               // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
@@ -606,7 +650,8 @@ public final class LeiosEbFollower {
                     TARGETED_REPLY_TIMEOUT_NANOS,
                     puller,
                     activity,
-                    offerGraph.voteGate());
+                    offerGraph.voteGate(),
+                    connectionHop);
               }
             } finally {
               // The servers die with the connection: interrupt (task #26 — a notify server
@@ -645,6 +690,18 @@ public final class LeiosEbFollower {
         }
       }
     }
+  }
+
+  /**
+   * The exact {@code hop=recv} probe production uses: armed from {@code
+   * -Dcardano.bean.leios.vote.trace.seats}, sinking to this class's log.
+   *
+   * <p>Named rather than inlined so a test can assert that the property really does arm it — the
+   * failure this guards is the one the serve hop already suffered: a probe plumbed all the way
+   * through, looking deployed, reading a property that armed nothing.
+   */
+  static LeiosVoteTrace.Hop productionVoteHop() {
+    return LeiosVoteTrace.Hop.recv(line -> LOG.log(System.Logger.Level.INFO, line));
   }
 
   private static void backoff(BooleanSupplier running, long backoffMillis) {
@@ -1112,7 +1169,8 @@ public final class LeiosEbFollower {
         replyTimeoutNanos,
         null,
         null,
-        LeiosVoteDedupGate.DISABLED);
+        LeiosVoteDedupGate.DISABLED,
+        LeiosVoteTrace.Hop.OFF);
   }
 
   /**
@@ -1140,7 +1198,8 @@ public final class LeiosEbFollower {
         replyTimeoutNanos,
         puller,
         null,
-        LeiosVoteDedupGate.DISABLED);
+        LeiosVoteDedupGate.DISABLED,
+        LeiosVoteTrace.Hop.OFF);
   }
 
   /** As above, also touching {@code activity} per drained notification (watchdog + rotation). */
@@ -1178,9 +1237,49 @@ public final class LeiosEbFollower {
       LeiosClosurePuller puller,
       NotifyActivity activity,
       LeiosVoteDedupGate voteGate) {
+    return followInto(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        LeiosVoteTrace.Hop.OFF);
+  }
+
+  /**
+   * As above, stamping {@code hop=recv} for every vote that arrives on this link ({@link
+   * LeiosVoteTrace.Hop}).
+   *
+   * <p>This is the inbound counterpart of the {@code hop=serve} probe in {@link
+   * DemoLeiosNotifyServer}: joined on {@code (rb, seat)} the pair times a full round trip of one
+   * of our own votes over this route, which is the only propagation measurement available while
+   * the certifier that freezes the certificate runs on somebody else's machine. {@link
+   * LeiosVoteTrace.Hop#OFF} is the default of every other overload and emits nothing.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop) {
     java.util.Objects.requireNonNull(puller, "puller");
     return followIntoImpl(
-        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, activity, voteGate);
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        voteHop);
   }
 
   /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
@@ -1192,7 +1291,8 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
       NotifyActivity activity,
-      LeiosVoteDedupGate voteGate) {
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -1288,6 +1388,12 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.Votes v -> {
+          // hop=recv, BEFORE the dedup gate and on the WIRE batch. The gate admits a vote on
+          // whichever link delivers it first and drops the other twelve arrivals, so tracing
+          // post-gate would collapse thirteen routes into one and time only the winner — the
+          // opposite of the per-route round trip this probe exists to measure. n/pos then also
+          // mean on this hop exactly what they mean on the serve hop: position in the REAL batch.
+          voteHop.observe(v.votes());
           // The gate returns the caller's OWN list when it filtered nothing, so the disabled gate
           // deposits precisely what arrived — an empty batch included. An all-duplicate batch is
           // dropped whole rather than re-broadcast to every downstream subscriber.

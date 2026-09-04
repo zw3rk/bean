@@ -126,6 +126,26 @@ public final class LeiosOfferIntake {
       LeiosVoteDedupGate voteGate,
       BooleanSupplier running,
       Tuning tuning) {
+    run(source, store, book, voteGate, running, tuning, productionVoteHop());
+  }
+
+  /**
+   * As above with an explicit {@link LeiosVoteTrace.Hop} — the inbound counterpart of the {@code
+   * hop=serve} probe.
+   *
+   * <p>Each intake link is its own route, and each gets its own {@code link=} label (this
+   * connection's {@code Mux.peerLabel()}), so a {@code serve}/{@code recv} join on {@code (rb,
+   * seat)} times our own vote's round trip <b>per peer</b> instead of averaging thirteen peers
+   * into one number.
+   */
+  static void run(
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      BooleanSupplier running,
+      Tuning tuning,
+      LeiosVoteTrace.Hop voteHop) {
     String peerLabel = source.host() + ":" + source.port();
     while (running.getAsBoolean()) {
       LeiosEbFollower.NotifyActivity activity = new LeiosEbFollower.NotifyActivity(peerLabel);
@@ -149,8 +169,18 @@ public final class LeiosOfferIntake {
                           mux::close));
           startInactivityWatchdog(mux, activity, running, tuning, peerLabel);
           MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
+          // Once per dial, never per vote; unarmed this rebinds to Hop.OFF itself.
+          LeiosVoteTrace.Hop connectionHop = voteHop.on(mux.peerLabel());
           while (running.getAsBoolean()) {
-            drain(notify, source, store, book, voteGate, NOTIFICATIONS_PER_BATCH, activity);
+            drain(
+                notify,
+                source,
+                store,
+                book,
+                voteGate,
+                NOTIFICATIONS_PER_BATCH,
+                activity,
+                connectionHop);
           }
         }
       } catch (RuntimeException disconnected) {
@@ -170,6 +200,18 @@ public final class LeiosOfferIntake {
   }
 
   /**
+   * The exact {@code hop=recv} probe production uses on an intake link: armed from {@code
+   * -Dcardano.bean.leios.vote.trace.seats} alone, sinking to this class's log.
+   *
+   * <p>Read here for the same reason {@link DemoLeiosNotifyServer} reads it in its constructor,
+   * and named for the same reason: a probe plumbed through but never armed at the call site looks
+   * deployed and measures nothing.
+   */
+  static LeiosVoteTrace.Hop productionVoteHop() {
+    return LeiosVoteTrace.Hop.recv(line -> LOG.log(System.Logger.Level.INFO, line));
+  }
+
+  /**
    * Drain up to {@code maxNotifications} notifications from ONE peer, recording every offer against
    * {@code source} and depositing only the votes the gate admits. Fetches nothing.
    */
@@ -181,6 +223,24 @@ public final class LeiosOfferIntake {
       LeiosVoteDedupGate voteGate,
       int maxNotifications,
       LeiosEbFollower.NotifyActivity activity) {
+    return drain(
+        notify, source, store, book, voteGate, maxNotifications, activity, LeiosVoteTrace.Hop.OFF);
+  }
+
+  /**
+   * As above, stamping {@code hop=recv} for every vote heard on this link ({@link
+   * LeiosVoteTrace.Hop}). {@link LeiosVoteTrace.Hop#OFF} — the default of the overload above —
+   * emits nothing.
+   */
+  public static Stats drain(
+      MuxChannel notify,
+      LeiosClosureSource source,
+      LeiosRelayStore store,
+      LeiosOfferBook book,
+      LeiosVoteDedupGate voteGate,
+      int maxNotifications,
+      LeiosEbFollower.NotifyActivity activity,
+      LeiosVoteTrace.Hop voteHop) {
     int bodyOffers = 0;
     int closureOffers = 0;
     int votesAdmitted = 0;
@@ -209,6 +269,11 @@ public final class LeiosOfferIntake {
           closureOffers++;
         }
         case DemoLeiosNotify.Votes v -> {
+          // hop=recv on the WIRE batch, BEFORE the gate: the gate admits a vote on whichever of
+          // the ~13 links delivers it first and drops the rest, so a post-gate probe would time
+          // only the winning route and report nothing at all for the other twelve — which is
+          // precisely the per-route comparison this measurement exists to make.
+          voteHop.observe(v.votes());
           List<DemoLeiosNotify.Vote> admitted = voteGate.admit(v.votes());
           // An all-duplicate batch is dropped whole. `admit` returns the caller's OWN list when it
           // filtered nothing, so an unarmed gate deposits exactly what arrived, empty batch

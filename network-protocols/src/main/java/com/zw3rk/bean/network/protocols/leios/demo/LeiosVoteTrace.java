@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -33,11 +34,24 @@ import java.util.stream.Collectors;
  *
  * <pre>{@code
  * VTRACE hop=serve rb=7554ea190ed0 seat=39 t=1788333648252 node=fra link=peer:1.2.3.4 n=6 pos=5
+ * VTRACE hop=recv rb=7554ea190ed0 seat=39 t=1788333648497 node=fra link=peer:1.2.3.4 n=6 pos=5
  * }</pre>
  *
  * <p>Records join offline across both repositories and every relay machine. Clocks here are good to
  * a fraction of a millisecond against effects of tens of milliseconds to seconds, so no skew
  * correction is applied.
+ *
+ * <p><b>The serve/recv pair is the only propagation measurement available to us.</b> Everything up
+ * to the cast is already measured and already optimal: bean emits all six of its committee seats
+ * atomically (0 ms spread across the whole batch in 131 of 134 measured batches) and casts at
+ * announce+3, the earliest legal slot. Every remaining millisecond of the gap between casting 98%
+ * of votable blocks and being credited with ~44% is therefore DOWNSTREAM of the cast, in
+ * propagation — and a certificate is frozen inside a certifier we do not run and cannot instrument.
+ * But our own votes echo back to us from the peers and the relay we are connected to, so joining
+ * {@code hop=serve} to {@code hop=recv} on {@code (rb, seat)} times a full round trip through each
+ * route, with no change to any other machine. {@code link} is the {@code Mux.peerLabel()} of the
+ * connection on BOTH hops ({@code out host:port} for a link we dialled, {@code inbound:/addr:port}
+ * for one we accepted), so the two sides join on the route as well as on the vote.
  *
  * <p><b>Cardinality</b> is bounded by an explicit traced-seat allow-list rather than by sampling. A
  * relay ring carries every pool's votes — 40+ per RB — but only our own seats need tracing, which
@@ -167,6 +181,73 @@ public final class LeiosVoteTrace {
       }
     }
     return out;
+  }
+
+  /**
+   * One <b>bound</b> observation point: a {@link LeiosVoteTrace}, the hop name it stamps, the link
+   * it watches, and the sink its records go to.
+   *
+   * <p><b>Why a bundle and not three parameters.</b> The inbound hop sits at the bottom of long
+   * overload chains — {@code LeiosEbFollower.followInto} has six public/package forms and {@code
+   * LeiosOfferIntake.drain} another — while the only code that knows the link label is the code
+   * that dialled the socket, several frames up. One immutable value rebound per connection ({@link
+   * #on}) carries the same information at a fraction of the churn, and keeps the sink injectable so
+   * the wiring itself is testable rather than merely present.
+   *
+   * <p><b>Off costs nothing.</b> {@link #observe} returns on the same single boolean the serve hop
+   * pays, before it builds a timestamp, a node label, or a record. With {@code
+   * -Dcardano.bean.leios.vote.trace.seats} unset every ingest path holds {@link #OFF}, allocates
+   * nothing per vote and logs nothing at all.
+   */
+  public record Hop(LeiosVoteTrace trace, String hop, String link, Consumer<String> sink) {
+
+    /** Observes nothing, ever — the default every call site that predates this probe keeps. */
+    public static final Hop OFF = new Hop(LeiosVoteTrace.OFF, "recv", "?", line -> {});
+
+    /**
+     * The {@code recv} hop, armed from {@code -Dcardano.bean.leios.vote.trace.seats} and not yet
+     * bound to a link.
+     *
+     * <p>Read from the property HERE, exactly as {@link DemoLeiosNotifyServer} reads it for the
+     * serve hop, and for the same reason: an earlier revision of the serve probe plumbed a trace
+     * through but left every call site passing {@code OFF}, so the property armed nothing while the
+     * code looked correctly deployed.
+     */
+    public static Hop recv(Consumer<String> sink) {
+      LeiosVoteTrace trace = fromSystemProperty();
+      return trace == LeiosVoteTrace.OFF ? OFF : new Hop(trace, "recv", "?", sink);
+    }
+
+    /**
+     * The same hop bound to {@code label} — the {@code Mux.peerLabel()} of the connection the votes
+     * arrived on, so a record joins the serve side on the route as well as on the vote. Called once
+     * per connection, never per vote; an unarmed hop rebinds to itself.
+     */
+    public Hop on(String label) {
+      return trace == LeiosVoteTrace.OFF ? this : new Hop(trace, hop, label, sink);
+    }
+
+    /**
+     * Emit one record per traced vote in {@code batch}, head THROUGH tail.
+     *
+     * <p>This runs on the vote-INGEST path, so a measurement fault must never become an ingest
+     * fault: anything thrown while building or sinking a record is swallowed here, because the
+     * alternative is aborting the drain loop and taking the connection down with it. Measuring
+     * diffusion is not worth losing diffusion.
+     */
+    public void observe(List<DemoLeiosNotify.Vote> batch) {
+      if (!trace.enabled()) {
+        return;
+      }
+      try {
+        long now = System.currentTimeMillis();
+        for (String line : trace.recordBatch(hop, batch, node(), link, now)) {
+          sink.accept(line);
+        }
+      } catch (RuntimeException traceFault) {
+        // deliberately swallowed — see the method doc
+      }
+    }
   }
 
   /**

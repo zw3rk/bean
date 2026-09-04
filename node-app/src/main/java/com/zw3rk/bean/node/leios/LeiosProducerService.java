@@ -3481,7 +3481,13 @@ public final class LeiosProducerService {
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
-            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s%s",
+            // SEVEN trailing %s, one per optional fragment below, counted against the argument
+            // list every time either changes. The vote-dedup fragment was appended as an argument
+            // WITHOUT its placeholder and String.format discards a surplus argument in silence —
+            // no exception, no warning, just a counter that never printed. The comment below
+            // guards the format string against untrusted TEXT; this one guards it against a
+            // miscount, which is the same failure mode with a quieter symptom.
+            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
