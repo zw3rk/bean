@@ -6,13 +6,13 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**1178 findings** across 22 domains.
+**1179 findings** across 22 domains.
 
 ## By severity
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 549 | Getting this wrong forks the chain or rejects valid blocks. |
+| CONSENSUS-CRITICAL | 550 | Getting this wrong forks the chain or rejects valid blocks. |
 | VALIDITY | 328 | A transaction or block is wrongly accepted or rejected. |
 | INTEROP | 225 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 54 | Observable but harmless divergence. |
@@ -28,8 +28,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 |---|---:|
 | CONFIRMED | 551 |
 | CORRECTED | 144 |
+| FIRST PASS ONLY | 261 |
 | FOLDED | 13 |
-| NEW | 397 |
+| NEW | 137 |
 | NOT REVIEWED | 61 |
 | REFUTED | 11 |
 | UNVERIFIABLE | 1 |
@@ -39,7 +40,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Status | Count |
 |---|---:|
 | GROUND_TRUTH_PENDING | 193 |
-| SPEC_ONLY | 844 |
+| SPEC_ONLY | 845 |
 | VERIFIED | 141 |
 
 See `VECTORS.md` for what each status means.
@@ -54,7 +55,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 54 |
 | `adversarial-ledger` | adversarial-ledger | 31 | 12 | 0% | 0 |
 | `adversarial-network` | adversarial-network | 30 | 2 | 0% | 0 |
-| `boundaries` | [Decoder acceptance boundaries](catalogue/18-decoder-boundaries.md) | 46 | 23 | 100% | 0 |
+| `boundaries` | [Decoder acceptance boundaries](catalogue/18-decoder-boundaries.md) | 47 | 24 | 100% | 0 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `cddl` | [CDDL specification versus code](catalogue/15-cddl-vs-code.md) | 40 | 11 | 100% | 0 |
 | `chainsel` | [Chain selection, HFC, time](catalogue/10-chain-selection-hfc-time.md) | 67 | 31 | 100% | 1 |
@@ -170,6 +171,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `BND-41` | BLS keys are FULLY validated at decode (subgroup and infinity); Ed25519 and VRF keys are not validated at all | the PV-12 StakePoolParams BLS key versus every other key ... | SPEC_ONLY |
 | `BND-45` | ChainCode and OutputVRF are UNCONSTRAINED below PV 12, and a bootstrap witness's attributes are unconstrained at every version | BootstrapWitness (all eras) and OutputVRF inside every bl... | SPEC_ONLY |
 | `BND-46` | The block header's OCert is a 4-element GROUP spliced into BHBody, so the header's arity is 15 — not a nested array | TPraos and Praos block headers, all eras | SPEC_ONLY |
+| `BND-47` | EpochInterval is Word32 while EpochNo and SlotNo are Word64 — the three epoch/slot scalars do NOT share a width | poolRetireMaxEpoch (update key 7, all eras) and Conway's ... | SPEC_ONLY |
 
 ### CBOR serialisation and hashing
 
@@ -845,6 +847,7 @@ is rediscovered as new.
 | `BND-41` | CONSENSUS-CRITICAL | BLS keys are FULLY validated at decode (subgroup and infinity); Ed25519 and VRF keys are not validated at all | SPEC_ONLY |
 | `BND-45` | CONSENSUS-CRITICAL | ChainCode and OutputVRF are UNCONSTRAINED below PV 12, and a bootstrap witness's attributes are unconstrained at every version | SPEC_ONLY |
 | `BND-46` | CONSENSUS-CRITICAL | The block header's OCert is a 4-element GROUP spliced into BHBody, so the header's arity is 15 — not a nested array | SPEC_ONLY |
+| `BND-47` | CONSENSUS-CRITICAL | EpochInterval is Word32 while EpochNo and SlotNo are Word64 — the three epoch/slot scalars do NOT share a width | SPEC_ONLY |
 | `CBOR-01` | CONSENSUS-CRITICAL | The 23-element threshold flips definite ↔ indefinite framing | [VERIFIED](vectors/cbor/CBOR-01.json) |
 | `CBOR-02` | CONSENSUS-CRITICAL | Set encoding has THREE regimes, and tag 258 is forbidden in the middle one | [VERIFIED](vectors/cbor/CBOR-02.json) |
 | `CBOR-04` | CONSENSUS-CRITICAL | Map duplicate-key handling changes at PV 2 and again at PV 9 | SPEC_ONLY |

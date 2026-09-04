@@ -305,6 +305,11 @@ def build() -> dict:
             if raw_verdict.upper().startswith(keyword):
                 verdict = keyword
                 break
+        # "NEW … from the X pass" is a first-pass claim that no second agent has read
+        # back. "NEW … from review gap analysis" was found *by* a review. Only the
+        # latter has been checked, and conflating them overstates the evidence.
+        if verdict == "NEW" and "pass" in raw_verdict.lower():
+            verdict = "FIRST PASS ONLY"
         by_review[verdict] = by_review.get(verdict, 0) + 1
 
     if incomplete:
