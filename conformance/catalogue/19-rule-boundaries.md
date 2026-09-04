@@ -793,3 +793,994 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
   - Rejected with output `99_499_800_001` → `ValueNotConservedUTxO`.
   - Degenerate: zero proposals and zero certificates ⇒ deposit term `Coin 0`.
 - **Existing golden data**: `eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/GovSpec.hs` (accept side, indirectly).
+
+---
+
+## G. UTXO — outputs
+
+### RUL-22: Shelley `OutputTooSmallUTxO` is a strict `<` on the **ada component only**, against a flat `ppMinUTxOValue`
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Shelley only (pv 2)
+- **Behaviour**: `filter (\txOut -> txOut ^. coinTxOutL < getMinCoinTxOut pp txOut)`, and
+  for Shelley `getMinCoinTxOut pp _ = pp ^. ppMinUTxOValueL`. The comparison reads
+  `coinTxOutL`, so it is a plain `Coin` comparison; equality is **accepted**. The value
+  is a constant that does not depend on the output at all. A zero-value output is
+  rejected whenever `ppMinUTxOValue > 0`, and **accepted** when `ppMinUTxOValue == 0`.
+- **Naive-implementation trap**: `<=`, which rejects an output sitting exactly at the
+  minimum — precisely where wallets place change.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:542-545`
+  ```haskell
+  outputsTooSmall =
+    filter
+      (\txOut -> txOut ^. coinTxOutL < getMinCoinTxOut pp txOut)
+      (toList outputs)
+  ```
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/TxOut.hs:94`.
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: `ppMinUTxOValue = 1_000_000`.
+  - Accepted: output of exactly `Coin 1_000_000` (largest rejected is one below).
+  - Rejected: `Coin 999_999` → `OutputTooSmallUTxO [txOut]`.
+  - Degenerate: `ppMinUTxOValue = 0` ⇒ an output of `Coin 0` is accepted.
+- **Existing golden data**: `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:546` — `OutputTooSmallUTxO [mkBasicTxOut bobAddr (Coin 1)]`; reject side only, far from the boundary.
+
+### RUL-23: Allegra/Mary use `Val.pointwise (<)`, which for any output holding a positive token is **always false** — the min-ada check silently does not apply to multi-asset outputs in the current source
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Allegra (pv 3) and Mary (pv 4)
+- **Behaviour**: `Val.pointwise (<) v (Val.inject (getMinCoinTxOut pp txOut))` expands,
+  for `MaryValue`, to `p c d && CM.pointwise (CM.pointwise p) x y` with `y = Map.empty`.
+  `CanonicalMaps.pointwise p m@Bin{} Tip = all (`p` zeroC) m`, so the multi-asset part
+  requires **every asset quantity to be `< 0`**. Quantities inside a decoded `TxOut`
+  value are `Word64`-derived and hence non-negative (`FEE-12`), so the conjunct is false
+  and the failure never fires for a multi-asset output. For an *ada-only* output both
+  maps are `Tip` and `pointwise _ Tip Tip = True`, so the check reduces to `c < mv` and
+  works. Sharpens `UTX-13`, `FEE-46`; that entry records that mainnet's Mary ran the
+  strict form, so this is a source-tree/historical divergence.
+- **Naive-implementation trap**: implementing the *documented* semantics
+  ("value ≥ scaledMinDeposit"), which rejects multi-asset outputs the current source
+  accepts. Which behaviour is correct depends on whether you are replaying mainnet
+  history or matching this source tree — decide explicitly and record it.
+- **Evidence**: `eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:278-284`
+  ```haskell
+  outputsTooSmall =
+    filter
+      ( \txOut ->
+          let v = txOut ^. valueTxOutL
+           in Val.pointwise (<) v (Val.inject $ getMinCoinTxOut pp txOut)
+      )
+      (Map.elems outputs)
+  ```
+  `libs/cardano-data/src/Data/CanonicalMaps.hs:104-110`;
+  `eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:230-231`.
+- **Consequence if wrong**: rejects a transaction this source tree accepts (if you
+  implement the intended rule), or accepts one mainnet's Mary rejected (if you copy the
+  current source and replay history).
+- **Test vector**: Mary, `ppMinUTxOValue = 1_000_000`, output holding
+  `MaryValue (Coin 1) (MultiAsset {P ↦ {"" ↦ 1}})`.
+  - `scaledMinDeposit` for that value: `representationSize = 1*12 + 1*28 + 0 = 40`;
+    `roundupBytesToWords 40 = 5`; `repOverhead = 4 + 1 + 1 = 6`; `size v = 11`;
+    `utxoEntrySizeWithoutVal = 6 + 14 + 7 = 27`;
+    `coinsPerUTxOWord = quot 1_000_000 27 = 37_037`;
+    `max 1_000_000 (37_037 * (27 + 11)) = 1_407_406`.
+  - **Current source**: the output holding `Coin 1` is **accepted** — the predicate
+    cannot fire.
+  - **Intended/mainnet-historical rule**: largest rejected `Coin 1_407_405`, smallest
+    accepted `Coin 1_407_406`.
+  - Ada-only control: output of `Coin 999_999` is rejected in both readings; `Coin 1_000_000` accepted.
+- **Existing golden data**: `eras/mary/test-suite` legacy examples only (`UTX-79`).
+
+### RUL-24: Alonzo `OutputTooSmallUTxO` is `not (Val.pointwise (>=) v (inject minCoin))`, which is `coin(v) < minCoin` for any decodable value — and `minCoin = utxoEntrySize × coinsPerUTxOWord`
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Alonzo (pv 5–6)
+- **Behaviour**: the multi-asset conjunct is `all (>= 0)` over every asset quantity,
+  which always holds, so the effective predicate is `coin v < minCoin` — equality
+  accepted. `minCoin = utxoEntrySize txOut * cpw` where
+  `utxoEntrySize = 27 + Val.size v + dataHashSize dh`, `dataHashSize SNothing = 0`,
+  `dataHashSize (SJust _) = 10`, and `Val.size` for an ada-only `MaryValue` is the
+  hardcoded `2` (documented as *wrong for Mary*, correct only from Alonzo — `FEE-05`).
+  All arithmetic is `Integer`. Sharpens `FEE-02`, `FEE-54`.
+- **Naive-implementation trap**: computing `utxoEntrySize` from the serialised output
+  length (the Babbage formula), which gives a completely different number in Alonzo.
+  The second trap is omitting the flat `+10` for an output that carries a datum **hash**
+  — a 10-word surcharge, `344_820` lovelace at `coinsPerUTxOWord = 34482`.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:411-418`
+  ```haskell
+  outputsTooSmall =
+    filter
+      ( \txOut ->
+          let v = txOut ^. valueTxOutL
+           in not $ Val.pointwise (>=) v (Val.inject $ getMinCoinTxOut pp txOut)
+      )
+  ```
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:372-374, 508-519`;
+  `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs:263-265`.
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: `coinsPerUTxOWord = 34_482` (Alonzo mainnet).
+  - Ada-only output, no datum hash: `utxoEntrySize = 27 + 2 + 0 = 29`;
+    `minCoin = 29 * 34_482 = 999_978`.
+    Accepted: `Coin 999_978`. Rejected: `Coin 999_977` → `OutputTooSmallUTxO [txOut]`.
+  - Ada-only output **with** a datum hash: `27 + 2 + 10 = 39`;
+    `minCoin = 39 * 34_482 = 1_344_798`. Accepted at 1 344 798, rejected at 1 344 797.
+  - One policy, one empty-named asset, no datum hash: `Val.size = 11`;
+    `utxoEntrySize = 27 + 11 = 38`; `minCoin = 38 * 34_482 = 1_310_316`.
+  - Degenerate: `Coin 0` output is rejected at any positive `coinsPerUTxOWord`;
+    accepted when `coinsPerUTxOWord = 0`.
+- **Existing golden data**: `eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs` (reject side).
+
+### RUL-25: Babbage/Conway/Dijkstra min-UTxO is `(160 + sizedSize txOut) × coinsPerUTxOByte`, where `sizedSize` is the byte span of the output **as it arrived on the wire**
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO (Babbage pv 7 → Dijkstra pv 12) and SUBUTXO (Dijkstra)
+- **Behaviour**: `babbageMinUTxOValue pp sizedTxOut = Coin $ fromIntegral (160 + sizedSize sizedTxOut) * fromIntegral cpb`.
+  The rule receives `f (Sized (TxOut era))` and uses `getMinCoinSizedTxOut`, so the size
+  is the **recorded decode span**, never a re-serialisation — two byte-different but
+  semantically equal encodings of the same output therefore have different minimums
+  (`FEE-03`, `FEE-47`). `160` is a hardcoded memory-overhead approximation, not a
+  parameter. The comparison is again `not (Val.pointwise (>=) v (inject minSize))`,
+  i.e. `coin v < minCoin`, equality accepted. Note the failure constructor is
+  `BabbageOutputTooSmallUTxO`, a **different** constructor from Alonzo's
+  `OutputTooSmallUTxO`, and it carries `[(TxOut, Coin)]` rather than `[TxOut]`.
+- **Naive-implementation trap**: re-serialising the `TxOut` to measure it. For a
+  canonically-encoded output this coincides; for one that arrived with a non-minimal
+  integer encoding, an indefinite-length map, or a legacy Babbage array shape, it does
+  not — and the transaction is then accepted or rejected on the wrong number. The
+  second trap: raising the output's ada value to satisfy the bound can itself grow the
+  output's byte length and raise the bound (a 5-byte uint becoming a 9-byte uint adds
+  4 bytes ⇒ `4 × cpb` more), so the fixpoint must be iterated.
+- **Evidence**: `eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:674-681`
+  ```haskell
+  babbageMinUTxOValue pp sizedTxOut =
+    Coin $ fromIntegral (constantOverhead + sizedSize sizedTxOut) * fromIntegral cpb
+    where
+      CoinPerByte (CompactCoin cpb) = pp ^. ppCoinsPerUTxOByteL
+      -- 160 = 20 words * 8bytes
+  ```
+  `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:323-338`.
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: `coinsPerUTxOByte = 4_310`, a simple key-address ada-only output whose
+  decode span is 39 bytes.
+  - `minCoin = (160 + 39) * 4_310 = 199 * 4_310 = 857_690`.
+  - Accepted: `Coin 857_690` (largest rejected is one below; both values encode as the
+    same 5-byte CBOR uint, so the span stays 39).
+  - Rejected: `Coin 857_689` →
+    `BabbageOutputTooSmallUTxO [(txOut, Coin 857690)]`.
+  - Fixpoint case: an output whose ada value is `4_294_967_295` (5-byte uint, span 39)
+    needs 857 690; raising it to `4_294_967_296` makes the uint 9 bytes, span 43,
+    minimum `(160+43)*4310 = 874_930` — still satisfied, but an implementation that
+    computes the minimum from the *old* span and then writes a larger value must
+    re-check.
+  - Degenerate: `coinsPerUTxOByte = 0` ⇒ every output including `Coin 0` is accepted.
+- **Existing golden data**: `eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxoSpec.hs:52` — `BabbageOutputTooSmallUTxO [(txOut, getMinCoinTxOut pp txOut)]`; reject side only.
+
+### RUL-26: `OutputTooBigUTxO` is `serialisedValueSize > maxValSize` — **strictly greater** rejects; Allegra/Mary use a hardcoded 4 000 and Alonzo+ the protocol parameter
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Allegra (pv 3) → Dijkstra (pv 12); SUBUTXO in Dijkstra
+- **Behaviour**: Allegra/Mary: `BSL.length (serialize version v) > maxValSize` with
+  `maxValSize = 4000 :: Int64` **written into the rule**, not a parameter (`FEE-07`).
+  Alonzo and later: `serSize > pp ^. ppMaxValSizeL`, where `serSize = BSL.length (serialize (pvMajor protVer) v)`.
+  In both cases the measured thing is the **re-serialised `Value` alone** — not the
+  whole `TxOut`, and not `Val.size` (the word-count used for min-UTxO), which is a
+  completely unrelated notion of "size" (`FEE-08`). Equality is **accepted**. Allegra/
+  Mary report `[TxOut]`; Alonzo+ report `[(Int, Int, TxOut)]` (actual, limit, output);
+  the Allegra→Conway injection pads with `(0,0,_)`.
+- **Naive-implementation trap**: measuring the `TxOut` rather than the `Value`, or
+  reusing `Val.size`. Also: the serialisation uses the **current protocol major**, so a
+  `Value` containing a zero-quantity asset is pruned before encoding at pv < 9 and
+  rejected outright at pv ≥ 9 — the same bytes can pass at pv 8 and fail at pv 9 for a
+  different reason (`FEE-53`).
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:438-444`
+  ```haskell
+  accum ans txOut =
+    let v = txOut ^. valueTxOutL
+        serSize = fromIntegral $ BSL.length $ serialize (pvMajor protVer) v
+     in if serSize > maxValSize then (fromIntegral serSize, fromIntegral maxValSize, txOut) : ans else ans
+  ```
+  `eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:257-265`
+  (`maxValSize = 4000 :: Int64`).
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: Alonzo+, `ppMaxValSize = 5_000`.
+  - Accepted: a `Value` whose CBOR encoding is exactly 5 000 bytes.
+  - Rejected: 5 001 bytes → `OutputTooBigUTxO [(5001, 5000, txOut)]`.
+  - Mary: the identical `Value` at 4 000 bytes is accepted, at 4 001 rejected, and
+    **`ppMaxValSize` is ignored entirely** — set it to 100 000 and the bound is still
+    4 000.
+  - Independent hard cap: `isMultiAssetSmallEnough` requires
+    `44 * (total asset entries) + 28 * (number of policies) <= 65535`, asserted at
+    `CompactValue` construction (`FEE-09`). With one policy and `n` assets, the largest
+    accepted `n` is `⌊(65535 - 28)/44⌋ = 1488`; `n = 1489` gives `65_544 > 65_535`.
+- **Existing golden data**: `eras/mary/test-suite` legacy example (`UTX-79`); no boundary test.
+
+### RUL-27: `OutputBootAddrAttrsTooBig` measures the derivation-path plus **unknown** attribute bytes and rejects at `> 64`
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, all eras (Shelley reports it directly; Allegra+ inject it)
+- **Behaviour**: `bootstrapAddressAttrsSize addr > 64`. The measured quantity is *not*
+  the full Byron address attribute map: the network-magic attribute is excluded, and
+  only the derivation path and any unrecognised attributes are counted. Equality at 64
+  is **accepted**. Non-bootstrap outputs are skipped by the `case … of Just addr / _ -> False`.
+  Sharpens `UTX-14`, `UTX-71`.
+- **Naive-implementation trap**: measuring the whole serialised attribute map, which
+  includes the 2–5 byte network magic on testnets and therefore rejects addresses the
+  network accepts on testnet while agreeing on mainnet — a divergence that only shows up
+  off mainnet.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:558-565`
+  ```haskell
+  outputsAttrsTooBig =
+    filter
+      ( \txOut -> case txOut ^. bootAddrTxOutF of
+          Just addr -> bootstrapAddressAttrsSize addr > 64
+          _ -> False
+      )
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: a Byron output address with a derivation path of exactly 64 counted
+  bytes and no unknown attributes.
+  - Accepted: 64.
+  - Rejected: 65 → `OutputBootAddrAttrsTooBig [txOut]`.
+  - Skipped: a Shelley-era output at any size — the predicate returns `False` for
+    non-bootstrap addresses.
+- **Existing golden data**: NONE anywhere in the repository (`UTX-71`).
+
+### RUL-28: The three network-id checks are **separate predicates** with different constructors, and an absent `txNetworkId` is always accepted
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, all eras (the third from Alonzo)
+- **Behaviour**: (1) `validateWrongNetwork` filters outputs by `getNetwork a /= netId`
+  and reports `WrongNetwork netId [addrs]`; (2) `validateWrongNetworkWithdrawal` filters
+  withdrawal keys by `aaNetworkId a /= netId` and reports `WrongNetworkWithdrawal netId [accountAddrs]`;
+  (3) `validateWrongNetworkInTxBody` is `SNothing -> pure ()` / `SJust bid -> netId == bid`,
+  reporting `WrongNetworkInTxBody (Mismatch bid netId)`. A transaction with **no**
+  `networkId` field is fine at any network. The `netId` itself comes from the STS reader
+  environment (`asks networkId`), not from the protocol parameters. All three are
+  `runTestOnSignal` from Alonzo on, so they are **skipped on mempool re-application**
+  (`UTX-05`). Sharpens `UTX-25`, `UTX-78`.
+- **Naive-implementation trap**: fusing them into one check, which changes the reported
+  failure set; or defaulting an absent `txNetworkId` to the node's network and then
+  comparing, which is a no-op here but diverges if the default is ever wrong.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:486-492`,
+  `:502-508`; `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:454-459`
+  ```haskell
+  validateWrongNetworkInTxBody netId txBody =
+    case txBody ^. networkIdTxBodyL of
+      SNothing -> pure ()
+      SJust bid -> failureUnless (netId == bid) $ WrongNetworkInTxBody Mismatch {...}
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts (an absent field
+  treated as a mismatch), or reports the wrong constructor.
+- **Test vector**: node on `Testnet`.
+  - Accepted: `txNetworkId = SNothing`, all outputs and withdrawals on Testnet.
+  - Accepted: `txNetworkId = SJust Testnet`.
+  - Rejected: `txNetworkId = SJust Mainnet` → `WrongNetworkInTxBody (Mismatch Mainnet Testnet)`
+    — **and nothing else**, if outputs and withdrawals are on Testnet.
+  - Rejected: one Mainnet output plus one Mainnet withdrawal, `txNetworkId = SNothing` ⇒
+    **two** failures, `WrongNetwork Testnet [addr]` and `WrongNetworkWithdrawal Testnet [acct]`.
+- **Existing golden data**: NONE before Dijkstra for (1) and (2) (`UTX-78`).
+
+---
+
+## H. UTXO — collateral
+
+### RUL-29: The whole collateral block is gated on a **non-empty redeemer map**, and in Dijkstra on the redeemers of the *batch*
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
+- **Behaviour**: `feesOK` Part 2 is
+  `unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $ validateCollateral …`.
+  Zero redeemers ⇒ `ScriptsNotPaidUTxO`, `InsufficientCollateral`,
+  `CollateralContainsNonADA`, `IncorrectTotalCollateralField` and `NoCollateralInputs`
+  are **all skipped** — even if the transaction supplies collateral inputs. The
+  boundary is the *count of redeemers*: 0 skips, 1 enforces. Note the gate is on the
+  redeemer **map being non-empty**, not on the execution units being non-zero, so a
+  redeemer with `ExUnits 0 0` still turns the block on. `TooManyCollateralInputs`
+  (RUL-33) is outside the gate and always runs. In Dijkstra the gate widens to
+  `hasRedeemers tx || any hasRedeemers (subTransactions)`. Sharpens `UTX-18`, `FEE-24`, `FEE-51`.
+- **Naive-implementation trap**: gating on `totExUnits /= 0` (the comment in the Alonzo
+  source says "If the total ExUnits are 0 in both Memory and Steps, no further part
+  needs to be checked", which the code does **not** do), or gating on
+  "the transaction has Plutus scripts". Both change the verdict for a transaction with a
+  zero-cost redeemer and no collateral.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:312-314`
+  ```haskell
+  , -- Part 2: (txrdmrs tx ≠ ∅ ⇒ validateCollateral)
+    unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
+      validateCollateral pp txBody utxoCollateral
+  ```
+  Dijkstra: `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:308-316`.
+- **Consequence if wrong**: accepts a transaction the network rejects (missing
+  collateral on a script transaction), or rejects one it accepts (demanding collateral
+  from a redeemer-less transaction).
+- **Test vector**: transaction with `collateralInputs = {}` and `fee = 200_000`.
+  - Accepted: redeemer map empty. No collateral failure of any kind.
+  - Rejected: redeemer map `{ Spending 0 ↦ (datum, ExUnits 0 0) }` ⇒
+    `NoCollateralInputs` **and** `InsufficientCollateral (DeltaCoin 0) (Coin 300000)`
+    (at `collateralPercentage = 150`) — two failures from one added redeemer.
+  - Dijkstra: top-level transaction with zero redeemers but one sub-transaction with one
+    redeemer ⇒ the collateral block runs on the **top-level** transaction's collateral.
+- **Existing golden data**: NONE for the zero-`ExUnits` redeemer case.
+
+### RUL-30: `InsufficientCollateral` is a **cross-multiplication** `balance × 100 >= fee × collateralPercentage`, and the number in the failure is a *ceiling division* that agrees with it
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
+- **Behaviour**: `Val.scale (100 :: Int) bal >= Val.scale collPerc (toDeltaCoin txfee)`.
+  No division, therefore no rounding, therefore no lost lovelace. The reported required
+  amount is `rationalToCoinViaCeiling ((fromIntegral collPerc * unCoin txfee) %. knownNonZero @100)`
+  — `Coin . ceiling`. The two agree exactly: `bal*100 >= fee*p` ⟺ `bal >= ceil(fee*p/100)`
+  for integers. `bal` is a `DeltaCoin`, i.e. **signed**; the Alonzo form uses the gross
+  collateral input sum, the Babbage+ form uses the net balance (RUL-31). Sharpens
+  `UTX-19`, `FEE-22`.
+- **Naive-implementation trap**: `bal >= fee * collPerc / 100` with Java integer
+  division, which **floors** and therefore accepts a collateral one lovelace short.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:356-363`
+  ```haskell
+  validateInsufficientCollateral pp txBody bal =
+    failureUnless (Val.scale (100 :: Int) bal >= Val.scale collPerc (toDeltaCoin txfee)) $
+      InsufficientCollateral bal $
+        rationalToCoinViaCeiling $ (fromIntegral collPerc * unCoin txfee) %. knownNonZero @100
+  ```
+  `libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:144-145`.
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: `collateralPercentage = 150`.
+  - `fee = 200_000` ⇒ required `ceil(300_000) = 300_000`.
+    Accepted: collateral balance `300_000` (`30_000_000 >= 30_000_000`).
+    Rejected: `299_999` → `InsufficientCollateral (DeltaCoin 299999) (Coin 300000)`.
+  - **Rounding-sensitive case**: `fee = 1` ⇒ `ceil(1.5) = 2`.
+    Accepted: balance `2` (`200 >= 150`).
+    Rejected: balance `1` (`100 >= 150` is false) → `InsufficientCollateral (DeltaCoin 1) (Coin 2)`.
+    Java integer division `1 * 150 / 100 = 1` would **accept** balance 1. This is the
+    single most likely place for a Java implementation to diverge on a script transaction.
+  - Degenerate: `fee = 0` ⇒ required 0; balance `0` accepted (`0 >= 0`), but
+    `NoCollateralInputs` still fires if the collateral set is empty.
+- **Existing golden data**: `eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:117` — `InsufficientCollateral (toDeltaCoin collateral) expectedCollateral`; reject side only.
+
+### RUL-31: From Babbage the collateral balance is **net of the collateral return**, and the same net figure is both the sufficiency input and the fee taken on a phase-2 failure
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO/UTXOS, Babbage (pv 7) → Dijkstra (pv 12)
+- **Behaviour**: `collAdaBalance txBody utxoCollateral = toDeltaCoin (colbal <-> collateralReturn.coin)`
+  when the return is `SJust`, otherwise `colbal`. This single `DeltaCoin`:
+  (a) feeds `validateInsufficientCollateral` (RUL-30); (b) is compared for equality with
+  `totalCollateral` (RUL-32); (c) becomes the fee actually collected on
+  `Phase2Invalid` — `utxosFees <> Coin collateralFees`. `<->` on `Coin` is exact
+  subtraction over `Integer`, so a return larger than the collateral inputs yields a
+  **negative** balance, which then fails RUL-30 rather than wrapping. Sharpens `UTX-21`,
+  `UTX-27`, `FEE-23`, `FEE-25`.
+- **Naive-implementation trap**: using the gross collateral sum (the Alonzo semantics),
+  which accepts a transaction whose return output takes back too much. In Java, holding
+  the balance in an unsigned type turns the negative case into a huge positive and
+  accepts it.
+- **Evidence**: `eras/babbage/impl/src/Cardano/Ledger/Babbage/Collateral.hs:36-41`
+  ```haskell
+  collAdaBalance txBody utxoCollateral = toDeltaCoin $
+    case txBody ^. collateralReturnTxBodyL of
+      SNothing -> colbal
+      SJust txOut -> colbal <-> (txOut ^. coinTxOutL @era)
+    where colbal = sumAllCoin utxoCollateral
+  ```
+  `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:492-502`.
+- **Consequence if wrong**: accepts a transaction the network rejects, and on phase-2
+  failure collects the wrong fee, which diverges the ada pot permanently.
+- **Test vector**: `collateralPercentage = 150`, `fee = 200_000`, collateral inputs
+  summing to `Coin 5_000_000`.
+  - Accepted: `collateralReturn = SJust (txOut with Coin 4_700_000)` ⇒ net `300_000`
+    (largest return that still passes).
+  - Rejected: return `Coin 4_700_001` ⇒ net `299_999` →
+    `InsufficientCollateral (DeltaCoin 299999) (Coin 300000)`.
+  - Rejected: return `Coin 5_000_001` ⇒ net `DeltaCoin (-1)`; `-100 >= 30_000_000` is
+    false → the same constructor with a **negative** supplied value.
+  - On `Phase2Invalid` with the accepted case, the fee pot grows by `300_000`, not by
+    `5_000_000`, and a new UTxO entry appears at `TxIn (txId) (fromIntegral |outputs|)`.
+- **Existing golden data**: `eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxosSpec.hs:178` (`IncorrectTotalCollateralField`); the negative-net case is NONE.
+
+### RUL-32: `IncorrectTotalCollateralField` is exact equality between the **net** balance and the declared `totalCollateral`; an absent field skips the check
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Babbage (pv 7) → Dijkstra (pv 12)
+- **Behaviour**: `SNothing -> pure ()`, `SJust tc -> failureUnless (bal == toDeltaCoin tc)`.
+  There is no inclusive side. The compared `bal` is the *net* figure of RUL-31, so the
+  declared value must equal `collateralInputs − collateralReturn`, not the gross sum.
+- **Naive-implementation trap**: comparing against the gross collateral sum; or treating
+  `SNothing` as "0" and then requiring the balance to be zero.
+- **Evidence**: `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:312-315`
+  ```haskell
+  validateCollateralEqBalance bal txcoll =
+    case txcoll of
+      SNothing -> pure ()
+      SJust tc -> failureUnless (bal == toDeltaCoin tc) (IncorrectTotalCollateralField bal tc)
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: collateral inputs `5_000_000`, return `4_000_000` ⇒ net `1_000_000`.
+  - Accepted: `totalCollateral = SJust (Coin 1_000_000)`.
+  - Accepted: `totalCollateral = SNothing`.
+  - Rejected: `SJust (Coin 5_000_000)` (the gross figure) →
+    `IncorrectTotalCollateralField (DeltaCoin 1000000) (Coin 5000000)`.
+  - Rejected: `SJust (Coin 999_999)` and `SJust (Coin 1_000_001)` alike.
+- **Existing golden data**: `eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxosSpec.hs:178` — `IncorrectTotalCollateralField (DeltaCoin 3_000_000) (Coin 1_000_000)`; reject side only.
+
+### RUL-33: `TooManyCollateralInputs` is `<=` on a `Word16` count of a **`Set TxIn`**, so duplicate collateral inputs cannot inflate it, and the check runs even with zero redeemers
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12). **Absent from the current Alonzo transition** — see `UTX-17`; it is called from Babbage's `babbageUtxoValidation` and Dijkstra's transition, and was enforced throughout mainnet's Alonzo.
+- **Behaviour**: `failureUnless (numColl <= maxColl)` with
+  `numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL :: Word16` and
+  `maxColl = pp ^. ppMaxCollateralInputsL :: Word16`. Inclusive accept at equality. The
+  count is a **set** size — the CBOR decoder for the collateral field yields a `Set TxIn`,
+  so a repeated `TxIn` on the wire collapses and there is no duplicate-inflation trap
+  here (`FEE-43`). This predicate sits outside the redeemer gate of RUL-29.
+- **Naive-implementation trap**: counting the decoded *list* length in Java rather than
+  the distinct set, which rejects a transaction the network accepts.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:489-495`
+  ```haskell
+  validateTooManyCollateralInputs pp txBody =
+    failureUnless (numColl <= maxColl) $
+      TooManyCollateralInputs Mismatch {mismatchSupplied = numColl, mismatchExpected = maxColl}
+    where
+      maxColl, numColl :: Word16
+      maxColl = pp ^. ppMaxCollateralInputsL
+      numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: `maxCollateralInputs = 3`.
+  - Accepted: 3 distinct collateral `TxIn`s.
+  - Rejected: 4 distinct → `TooManyCollateralInputs (Mismatch {mismatchSupplied = 4, mismatchExpected = 3})`.
+  - Accepted: 4 collateral entries on the wire of which two are identical ⇒ set size 3.
+  - Degenerate: 0 collateral inputs is accepted by *this* predicate (`0 <= 3`);
+    `NoCollateralInputs` catches it separately, and only when redeemers are present.
+- **Existing golden data**: NONE (`UTX-73`).
+
+### RUL-34: `NoCollateralInputs` tests the **UTxO-restricted** collateral map, so a collateral input that is not in the UTxO produces *two* failures
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
+- **Behaviour**: `failureIf (null utxoCollateral) NoCollateralInputs`, where
+  `utxoCollateral = Map.restrictKeys utxo collateral`. It is the *resolved* collateral
+  that must be non-empty, not the declared set. A transaction declaring one collateral
+  input that does not exist in the UTxO gets `NoCollateralInputs` from here **and**
+  `BadInputsUTxO` from RUL-11 (Alonzo checks `inputsAndCollateral`; Babbage+ check
+  `allInputs`) **and** `InsufficientCollateral (DeltaCoin 0) …`. Three failures, one
+  cause. `ScriptsNotPaidUTxO` reports the same map filtered by `not . vKeyLocked`, so a
+  script-locked collateral input is rejected — the address must be a key hash, checked
+  via `isKeyHashAddr` / `isKeyHashCompactAddr`.
+- **Naive-implementation trap**: testing `collateralInputs.isEmpty()` instead of the
+  resolved map, which reports a different (smaller) failure set.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:300-304, 333-335`
+  ```haskell
+  utxoCollateral = Map.restrictKeys utxo collateral
+  …
+  , failureIf (null utxoCollateral) NoCollateralInputs
+  ```
+  `:344-345` (`ScriptsNotPaidUTxO`), `:275-279` (`vKeyLocked`).
+- **Consequence if wrong**: different `ApplyTxError` for the same verdict — an interop
+  break, and a conformance-test failure on ordered failure lists.
+- **Test vector**: redeemers present, `collateralPercentage = 150`, `fee = 200_000`.
+  - Accepted: one collateral input, present in the UTxO, key-locked, holding `Coin 300_000`.
+  - Rejected: one collateral input **not** in the UTxO ⇒
+    `{BadInputsUTxO, NoCollateralInputs, InsufficientCollateral (DeltaCoin 0) (Coin 300000)}`.
+  - Rejected: one collateral input present in the UTxO but at a **script** address
+    holding `Coin 300_000` ⇒ `ScriptsNotPaidUTxO` only; the sufficiency check passes.
+- **Existing golden data**: NONE (`UTX-77`).
+
+### RUL-35: `CollateralContainsNonADA` accepts non-ada collateral from Babbage **iff** the return output absorbs every token exactly, and the reported value is chosen three different ways
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO; Alonzo form (pv 5–6) forbids all non-ada; Babbage+ (pv 7–12) allows it conditionally
+- **Behaviour**: Alonzo: `failureUnless (areAllAdaOnly collateralTxOuts)` — any token at
+  all rejects. Babbage+: accept if
+  `(collateralIsAdaOnly && returnIsAdaOnly) || Val.isAdaOnly (collateralBalance <-> returnValue)`.
+  So the tokens must net to **exactly zero**, not merely be ≤ the return. The reported
+  value is: the collateral balance when there is no return; the *return output's* value
+  when the collateral inputs are ada-only but the return is not; and the collateral
+  balance otherwise. Sharpens `UTX-20`, `FEE-48`, `UTX-75`.
+- **Naive-implementation trap**: checking `returnTokens >= collateralTokens` rather than
+  equality; the surplus case is rejected by Haskell.
+- **Evidence**: `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:274-307`
+  ```haskell
+  onlyAdaInCollateral = utxoCollateralAndReturnHaveOnlyAda || allNonAdaIsConsumedByReturn
+  allNonAdaIsConsumedByReturn = Val.isAdaOnly totalCollateralBalance
+  totalCollateralBalance = case txBody ^. collateralReturnTxBodyL of
+    SNothing -> collateralBalance
+    SJust retTxOut -> collateralBalance <-> (retTxOut ^. valueTxOutL @era)
+  ```
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: collateral inputs holding `MaryValue (Coin 5_000_000) {P.A ↦ 7}`.
+  - Accepted: return output holding `MaryValue (Coin 4_700_000) {P.A ↦ 7}` — net
+    `{P.A ↦ 0}`, pruned to empty by the canonical map, so `isAdaOnly` holds.
+  - Rejected: return holding `{P.A ↦ 6}` ⇒ net `{P.A ↦ 1}` →
+    `CollateralContainsNonADA (MaryValue (Coin 5000000) {P.A ↦ 7})` (the *collateral*
+    balance is reported, because the inputs are not ada-only).
+  - Rejected: return holding `{P.A ↦ 8}` ⇒ net `{P.A ↦ -1}`; `isAdaOnly` is false for a
+    negative entry too.
+  - Alonzo control: the accepted case above is **rejected** in Alonzo, which has no
+    return output and demands `areAllAdaOnly` of the inputs.
+- **Existing golden data**: NONE (`UTX-75`).
+
+### RUL-36: Dijkstra adds `PtrPresentInCollateralReturn` — a *static* check on the collateral return address's staking reference
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Dijkstra (pv 12) only
+- **Behaviour**: `failOnJustStatic` on the pattern
+  `SJust collateralReturn` with `Addr _ _ (StakeRefPtr {})`. The boundary is
+  categorical, not numeric: a collateral return to an address with `StakeRefPtr` is
+  rejected; `StakeRefBase` and `StakeRefNull` are accepted, as is `SNothing`.
+  Because it is `failOnJustStatic` it is skipped on mempool re-application (`UTX-62`).
+  A *regular* output to a pointer address is still fine — the restriction is on the
+  collateral return alone.
+- **Naive-implementation trap**: extending the restriction to all outputs, which rejects
+  transactions the network accepts. Pointer addresses remain spendable and constructible
+  (`UTX-48`).
+- **Evidence**: `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:256-261`
+  ```haskell
+  validateNoPtrInCollateralReturn txBody = do
+    let hasCollateralTxOut = do
+          SJust collateralReturn <- pure $ txBody ^. collateralReturnTxBodyL
+          Addr _ _ (StakeRefPtr {}) <- pure $ collateralReturn ^. addrTxOutL
+          Just collateralReturn
+    failOnJustStatic hasCollateralTxOut (injectFailure . PtrPresentInCollateralReturn)
+  ```
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**:
+  - Accepted: `collateralReturn = SNothing`.
+  - Accepted: `collateralReturn = SJust (txOut at Addr net pay StakeRefNull)`.
+  - Accepted: `collateralReturn = SJust (txOut at Addr net pay (StakeRefBase cred))`.
+  - Rejected: `collateralReturn = SJust (txOut at Addr net pay (StakeRefPtr (Ptr 0 0 0)))`
+    → `PtrPresentInCollateralReturn txOut`. Note the all-zero pointer, which the lenient
+    decoder produces for out-of-range pointers (`UTX-49`), is still a `StakeRefPtr`.
+- **Existing golden data**: `eras/dijkstra/impl/testlib/Test/Cardano/Ledger/Dijkstra/Imp/UtxoSpec.hs` (reject side).
+
+---
+
+## I. UTXO — execution units and reference inputs
+
+### RUL-37: `ExUnitsTooBigUTxO` is **componentwise** `<=`, not a comparison of a scalar cost
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
+- **Behaviour**: `pointWiseExUnits (<=) totalExUnits maxTxExUnits`, which is
+  `(mem₁ <= mem₂) && (steps₁ <= steps₂)`. Both components must be within bound; either
+  alone over the bound rejects. The summed units are the **declared** ones in the
+  redeemer map (`foldMap snd … unRedeemersL`), added as `Natural` with no saturation.
+  Sharpens `UTX-23`, `FEE-42`.
+- **Naive-implementation trap**: comparing `OrdExUnits` (which exists for the failure
+  payload and has a lexicographic-ish ordering) or comparing a derived scalar fee.
+  Either accepts a transaction over the bound in one component.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:472-479`
+  ```haskell
+  validateExUnitsTooBigUTxO pp tx =
+    failureUnless (pointWiseExUnits (<=) totalExUnits maxTxExUnits) $
+      ExUnitsTooBigUTxO Mismatch {mismatchSupplied = OrdExUnits totalExUnits, mismatchExpected = OrdExUnits maxTxExUnits}
+  ```
+  `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/ExUnits.hs:152-157`.
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: `maxTxExUnits = ExUnits {exUnitsMem = 14_000_000, exUnitsSteps = 10_000_000_000}`.
+  - Accepted: total `(14_000_000, 10_000_000_000)` — exactly the bound in both components.
+  - Rejected: `(14_000_001, 0)` → `ExUnitsTooBigUTxO (Mismatch (OrdExUnits (14000001,0)) (OrdExUnits (14000000,10000000000)))`.
+  - Rejected: `(0, 10_000_000_001)`.
+  - Degenerate: total `(0, 0)` — a redeemer declaring zero units — is accepted here but
+    still switches on the collateral block (RUL-29).
+- **Existing golden data**: `eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxoSpec.hs:88` (reject side).
+
+### RUL-38: `BabbageNonDisjointRefInputs` is enforced at **protocol majors 9 and 10 only** — not in Babbage, not from pv 11
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXO, Conway pv 9 and pv 10; off at pv ≤ 8 and pv ≥ 11
+- **Behaviour**: the check is wrapped in
+  `when (pvMajor pv > eraProtVerHigh @BabbageEra && pvMajor pv < natVersion @11)`.
+  `eraProtVerHigh @BabbageEra = 8`, so the window is `8 < pv < 11`, i.e. **exactly 9 and
+  10**. Inside the window, `inputs ∩ referenceInputs` must be empty. Outside it, an input
+  may be both spent and referenced — and `txNonDistinctRefScriptsSize` deliberately
+  counts such an input only once (RUL-03). Sharpens `UTX-22`.
+- **Naive-implementation trap**: enforcing it "from Conway on", which rejects at pv 11
+  a transaction the network accepts. Or enforcing it in Babbage, where the module lives.
+- **Evidence**: `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:222-229`
+  ```haskell
+  disjointRefInputs pp inputs refInputs =
+    when
+      ( pvMajor (pp ^. ppProtocolVersionL) > eraProtVerHigh @BabbageEra
+          && pvMajor (pp ^. ppProtocolVersionL) < natVersion @11 )
+      (failureOnNonEmpty common BabbageNonDisjointRefInputs)
+    where common = inputs `Set.intersection` refInputs
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts (at pv 11), or
+  accepts one it rejects (at pv 9/10).
+- **Test vector**: `inputs = {i}`, `referenceInputs = {i}` for the same `TxIn i`.
+  - Accepted at `pv = 8` (Babbage).
+  - Rejected at `pv = 9` and `pv = 10` → `BabbageNonDisjointRefInputs [i]`.
+  - Accepted at `pv = 11` and at `pv = 12` (Dijkstra — the Dijkstra transition does not
+    call `disjointRefInputs` at all).
+- **Existing golden data**: `eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs` (reject side at pv 9/10).
+
+---
+
+## J. UTXOW
+
+### RUL-39: The auxiliary-data check is a strict four-way case on `(auxDataHash, auxData)`, and each arm has its own constructor
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXOW, all eras Shelley → Dijkstra
+- **Behaviour**: `(SNothing, SNothing) -> pure ()`; `(SJust mdh, SNothing) -> MissingTxMetadata mdh`;
+  `(SNothing, SJust md) -> MissingTxBodyMetadataHash (hashTxAuxData md)`;
+  `(SJust mdh, SJust md) ->` *both* `hashTxAuxData md == mdh` (else `ConflictingMetadataHash`)
+  *and* `validateTxAuxData cache pv md` (else `InvalidMetadata`). Note the last arm runs
+  **both** predicates — a transaction with a wrong hash *and* malformed Plutus scripts in
+  its auxiliary data produces two failures. `validateTxAuxData` is `const True` before
+  Alonzo, so `InvalidMetadata` is unreachable in Shelley/Allegra/Mary, and from Alonzo it
+  examines only the **Plutus** scripts in the auxiliary data — native scripts pass
+  unconditionally (`UTX-70`). Sharpens `UTX-37`.
+- **Naive-implementation trap**: collapsing the two `SJust`/`SNothing` mismatch arms into
+  one "metadata mismatch" failure, or short-circuiting after the hash check.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:443-454`
+  ```haskell
+  case (txBody ^. auxDataHashTxBodyL, tx ^. auxDataTxL) of
+    (SNothing, SNothing) -> pure ()
+    (SJust mdh, SNothing) -> failure $ MissingTxMetadata mdh
+    (SNothing, SJust md') -> failure $ MissingTxBodyMetadataHash (hashTxAuxData md')
+    (SJust mdh, SJust md') -> sequenceA_
+      [ failureUnless (hashTxAuxData md' == mdh) $ ConflictingMetadataHash $ Mismatch {...}
+      , failureUnless (validateTxAuxData (stAnnTx ^. cacheStAnnTxG) pv md') InvalidMetadata ]
+  ```
+- **Consequence if wrong**: same verdict, different `ApplyTxError`.
+- **Test vector**:
+  - Accepted: both absent.
+  - Accepted: `auxDataHash = SJust h`, `auxData = SJust d` with `hashTxAuxData d == h`.
+  - Rejected: hash present, data absent → `MissingTxMetadata h` (one failure).
+  - Rejected: data present, hash absent → `MissingTxBodyMetadataHash (hash d)` (one failure).
+  - Rejected: both present, `h` wrong **and** `d` containing a malformed PlutusV3 script
+    ⇒ **two** failures, `ConflictingMetadataHash` and `InvalidMetadata`.
+- **Existing golden data**: `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs`; the two-failure arm is NONE.
+
+### RUL-40: `MIRInsufficientGenesisSigsUTXOW` requires `|genSig| >= quorum` and only when at least one MIR certificate is present
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXOW, Shelley (pv 2) → Babbage (pv 8); MIR certificates do not exist from Conway
+- **Behaviour**: `not (null mirCerts) ==> Set.size genSig >= fromIntegral coreNodeQuorum`,
+  where `genSig = genDelegates ∩ witsKeyHashes` and `genDelegates` are the *delegate*
+  key hashes from `dsGenDelegs` (not the genesis keys themselves). Inclusive accept at
+  equality. `coreNodeQuorum` is a `Word64` from the reader environment (Shelley genesis
+  `updateQuorum`), not a protocol parameter. With zero MIR certificates the implication
+  is vacuously true regardless of witnesses.
+- **Naive-implementation trap**: counting genesis **keys** rather than their current
+  delegates, or using `>` instead of `>=`, which rejects a transaction witnessed by
+  exactly a quorum.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:469-482`
+  ```haskell
+  genDelegates = Set.fromList $ asWitness . genDelegKeyHash <$> Map.elems genMapping
+  genSig = Set.intersection genDelegates khAsSet
+  … failureUnless (not (null mirCerts) ==> Set.size genSig >= fromIntegral coreNodeQuorum)
+      $ MIRInsufficientGenesisSigsUTXOW genSig
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: 7 genesis delegates, `coreNodeQuorum = 5`, one `MIRCert`.
+  - Accepted: exactly 5 distinct genesis-delegate vkey witnesses.
+  - Rejected: 4 → `MIRInsufficientGenesisSigsUTXOW <the 4-element set>`.
+  - Accepted: 0 genesis witnesses and **no** MIR certificate.
+  - Trap case: 5 witnesses by genesis *keys* whose delegates are different hashes ⇒
+    `genSig` is empty ⇒ rejected.
+- **Existing golden data**: only a trace property (`UTX-80`); no unit assertion.
+
+### RUL-41: Missing vs. extraneous scripts are two separate set differences, and which scripts are validated changes at Babbage
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXOW, all eras
+- **Behaviour**: Shelley/Alonzo: `sNeeded \\ sProvided → MissingScriptWitnessesUTXOW`
+  and `sProvided \\ sNeeded → ExtraneousScriptWitnessesUTXOW`, both emitted from the same
+  `sequenceA_`, so a transaction that is simultaneously missing one script and supplying
+  a superfluous one produces **two** failures. Native-script *validation* differs: Shelley
+  and Alonzo validate **every** provided native script (`validateFailedNativeScripts`
+  filters `scriptsProvided` with no reference to what is needed); Babbage and later
+  validate only the **needed** ones (`validateFailedBabbageScripts` intersects with
+  `neededHashes`). From Babbage a script supplied in the witness set that is *also*
+  reachable as a reference script is `ExtraneousScriptWitnessesUTXOW`. Sharpens
+  `UTX-34`, `UTX-35`, `UTX-36`.
+- **Naive-implementation trap**: validating all provided native scripts in Babbage,
+  which rejects a transaction the network accepts when a supplied-but-unneeded timelock
+  happens to be unsatisfied.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:393-396`
+  ```haskell
+  [ failureOnNonEmptySet (sNeeded `Set.difference` sProvided) MissingScriptWitnessesUTXOW
+  , failureOnNonEmptySet (sProvided `Set.difference` sNeeded) ExtraneousScriptWitnessesUTXOW ]
+  ```
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:379-384` (all provided);
+  `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:232-244` (needed only).
+- **Consequence if wrong**: rejects a transaction the network accepts (Babbage), or
+  reports a different failure set.
+- **Test vector**: one script input needing hash `h₁`.
+  - Accepted: witness set provides exactly `{h₁}`.
+  - Rejected: provides `{}` ⇒ `MissingScriptWitnessesUTXOW {h₁}` (one failure).
+  - Rejected: provides `{h₂}` ⇒ **two** failures,
+    `MissingScriptWitnessesUTXOW {h₁}` and `ExtraneousScriptWitnessesUTXOW {h₂}`.
+  - Babbage-only: provides `{h₁, h₂}` where `h₂` is an unneeded timelock requiring a slot
+    in the future ⇒ `ExtraneousScriptWitnessesUTXOW {h₂}` only; Alonzo would additionally
+    report `ScriptWitnessNotValidatingUTXOW {h₂}`.
+- **Existing golden data**: `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/UnitTests.hs:379-403` asserts a two-failure set for the vkey analogue.
+
+### RUL-42: `PPViewHashesDontMatch` becomes `ScriptIntegrityHashMismatch` at exactly pv 11 — same predicate, different constructor and payload
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXOW, Alonzo (pv 5) → Dijkstra (pv 12)
+- **Behaviour**: the predicate is `suppliedScriptIntegrityHash == computedScriptIntegrityHash`
+  — equality of two `StrictMaybe ScriptHash`, so "both absent" is accepted and
+  "supplied absent, computed present" is rejected. The constructor is selected by
+  `if pvMajor pv < natVersion @11 then PPViewHashesDontMatch mismatch else ScriptIntegrityHashMismatch mismatch expectedScriptIntegrity`,
+  and the pv-11 form carries the **original bytes** of the script integrity so a client
+  can see what was hashed. Sharpens `UTX-38`.
+- **Naive-implementation trap**: emitting one constructor for all versions.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:294-298`
+  ```haskell
+  failureUnless (suppliedScriptIntegrityHash == computedScriptIntegrityHash) $
+    if pvMajor (pp ^. ppProtocolVersionL) < natVersion @11
+      then PPViewHashesDontMatch mismatch
+      else ScriptIntegrityHashMismatch mismatch expectedScriptIntegrity
+  ```
+- **Consequence if wrong**: same verdict, different `ApplyTxError`.
+- **Test vector**: a transaction with one redeemer, correct datums, `scriptIntegrityHash`
+  set to a wrong 32-byte hash `h'`.
+  - `pv = 10`: `PPViewHashesDontMatch (Mismatch (SJust h') (SJust h))`.
+  - `pv = 11`: `ScriptIntegrityHashMismatch (Mismatch (SJust h') (SJust h)) (SJust <bytes>)`.
+  - Accepted at both when `h' == h`.
+  - Accepted at both when the transaction has no redeemers, no datums and no cost models
+    in play, so both sides are `SNothing`.
+- **Existing golden data**: `eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxowSpec.hs` (reject side at both versions).
+
+### RUL-43: `hasExactSetOfRedeemers` is a **symmetric difference**, so a redeemer for a native script is "extra" and a missing one is reported by pointer
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: UTXOW, Alonzo (pv 5) → Dijkstra (pv 12)
+- **Behaviour**: `redeemersNeeded` is built only from needed script hashes that resolve
+  to a **non-native** provided script (`not (isNativeScript script)`); a needed hash with
+  no provided script contributes no redeemer requirement (it will be caught by
+  `MissingScriptWitnessesUTXOW` instead). `extSymmetricDifference` then splits the
+  supplied redeemer pointers into `extraRdmrs` (`ExtraRedeemers`) and `missingRdmrs`
+  (`MissingRedeemers`), both emitted. Redeemer *indices* for duplicate certificates use
+  the index of the first occurrence (`UTX-39`).
+- **Naive-implementation trap**: requiring a redeemer for every needed script hash,
+  including native ones, which rejects a transaction the network accepts.
+- **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:258-274`
+  ```haskell
+  redeemersNeeded =
+    [ (hoistPlutusPurpose toAsIx sp, (hoistPlutusPurpose toAsItem sp, sh))
+    | (sp, sh) <- scriptsNeeded, Just script <- [Map.lookup sh scriptsProvided], not (isNativeScript script) ]
+  ```
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: two script inputs, one locked by a native timelock `n`, one by a
+  PlutusV3 script `p`; both scripts supplied.
+  - Accepted: exactly one redeemer, `Spending (index of p's input)`.
+  - Rejected: two redeemers (one also for `n`'s input) ⇒ `ExtraRedeemers [that pointer]`.
+  - Rejected: zero redeemers ⇒ `MissingRedeemers [(purpose, hash of p)]`.
+  - Rejected: one redeemer pointing at `n`'s input ⇒ **both** `ExtraRedeemers` and
+    `MissingRedeemers`.
+- **Existing golden data**: `eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Imp/UtxowSpec.hs`.
+
+---
+
+## K. DELEG and POOL — Shelley through Babbage
+
+### RUL-44: `MIRCertificateTooLateinEpochDELEG` is `slot < firstSlotOfNextEpoch - stabilityWindow` — **strictly less**, so the boundary slot itself is rejected
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: DELEG, Shelley (pv 2) → Babbage (pv 8)
+- **Behaviour**: `tooLate = epochInfoFirst ei (curEpochNo + 1) *- Duration stabilityWindow`,
+  and the predicate is `slot < tooLate`. Equality is **rejected**. `*-` is saturating
+  slot subtraction (it clamps at 0), so in the first `stabilityWindow` slots of the chain
+  `tooLate` is `SlotNo 0` and every MIR certificate is rejected. The check runs for
+  **every** MIR certificate regardless of pot or target, before any amount arithmetic.
+- **Naive-implementation trap**: `slot <= tooLate`, which accepts a MIR certificate one
+  slot too late; or computing `tooLate` from the *current* epoch's first slot.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:438-445`
+  ```haskell
+  let firstSlot = epochInfoFirst ei newEpoch
+      tooLate = firstSlot *- Duration sp
+      newEpoch = addEpochInterval curEpochNo (EpochInterval 1)
+  … slot < tooLate ?! MIRCertificateTooLateinEpochDELEG (Mismatch slot tooLate)
+  ```
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: epoch length 432 000, `stabilityWindow = 129_600`, current epoch 300
+  ⇒ first slot of epoch 301 = 129 600 000; `tooLate = 129_470_400`.
+  - Accepted: `slot = 129_470_399` (largest accepted).
+  - Rejected: `slot = 129_470_400` →
+    `MIRCertificateTooLateinEpochDELEG (Mismatch (SlotNo 129470400) (SlotNo 129470400))`
+    — note supplied == expected in the reported mismatch, which is *not* a contradiction:
+    the relation is `RelLT`.
+  - Degenerate: at chain slot 0 with epoch 0, `tooLate = 0 *- 129600 = SlotNo 0`, and
+    `0 < 0` is false ⇒ every MIR certificate in the first stability window is rejected.
+- **Existing golden data**: only a trace property (`UTX-80`).
+
+### RUL-45: `InsufficientForInstantaneousRewardsDELEG` is `<=` against a pot that includes the pending delta from **earlier MIR certificates in the same transaction**
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: DELEG, Shelley (pv 2) → Babbage (pv 8)
+- **Behaviour**: `requiredForRewards <= available` — inclusive accept at equality, where
+  `requiredForRewards = fold combinedMap` is the sum over the **union** of this
+  certificate's map with the already-accumulated `dsIRewards` map. At pv > 4 the union
+  is `Map.unionWith (<>)` (values *added*, negatives allowed provided every sum stays
+  `>= 0`, else `MIRProducesNegativeUpdate`) and `available = potAmount + delta`; at
+  pv ≤ 4 it is `Map.union` (left-biased *override*), negatives are rejected outright with
+  `MIRNegativesNotCurrentlyAllowed`, and `available = potAmount` with no delta.
+- **Naive-implementation trap**: using `Map.union` semantics at pv 5+ (silently dropping
+  an accumulated amount) or `unionWith (+)` at pv ≤ 4 (double-counting a repeated
+  credential). Both change the sum that is compared.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:391-400, 454-463`
+  ```haskell
+  if hardforkAlonzoAllowMIRTransfer pv
+    then do let cm = Map.unionWith (<>) credCoinMap' instantaneousRewards
+            all (>= mempty) cm ?! MIRProducesNegativeUpdate
+            pure (cm, potAmount `addDeltaCoin` delta)
+    else do all (>= mempty) credCoinMap ?! MIRNegativesNotCurrentlyAllowed
+            pure (Map.union credCoinMap' instantaneousRewards, potAmount)
+  …
+  requiredForRewards <= available ?! InsufficientForInstantaneousRewardsDELEG targetPot Mismatch {...}
+  ```
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: reserves pot `1_000_000_000`, `deltaReserves = 0`, `dsIRewards` empty.
+  - Accepted: a MIR to reserves totalling exactly `1_000_000_000`.
+  - Rejected: totalling `1_000_000_001` →
+    `InsufficientForInstantaneousRewardsDELEG ReservesMIR (Mismatch (Coin 1000000001) (Coin 1000000000))`.
+  - pv ≥ 5, credential `c` already at `Coin 400_000_000` in `iRReserves`, this
+    certificate adds `{c ↦ +600_000_000}` ⇒ combined `1_000_000_000` — accepted;
+    `{c ↦ +600_000_001}` — rejected.
+  - pv ≤ 4, same starting state, certificate `{c ↦ 600_000_000}` ⇒ the union
+    **overrides** to `600_000_000` — accepted with far more headroom. Same input, two
+    different verdicts across pv 4/5.
+- **Existing golden data**: only a trace property (`UTX-80`).
+
+### RUL-46: `SendToOppositePotMIR` has a **two-sided** bound: `coin >= 0` and `coin <= availableAfterMIR`
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: DELEG, Alonzo (pv 5) → Babbage (pv 8); at pv ≤ 4 the whole construct is `MIRTransferNotCurrentlyAllowed`
+- **Behaviour**: two separate predicates, both inclusive:
+  `coin >= mempty ?! MIRNegativeTransfer targetPot coin` and
+  `coin <= available ?! InsufficientForTransferDELEG targetPot (Mismatch coin available)`.
+  `available = availableAfterMIR targetPot chainAccountState (dsIRewards ds)`, i.e. the
+  pot **after** subtracting everything already committed by earlier MIR certificates.
+  A transfer of exactly `Coin 0` is accepted and is a no-op. At pv ≤ 4 the whole
+  construct fails with `MIRTransferNotCurrentlyAllowed` before either bound is examined.
+- **Naive-implementation trap**: allowing negative transfers (the type is `Coin`, which
+  is signed `Integer`, so a negative value is representable and *decodable* — the check
+  is a runtime one), or comparing against the raw pot rather than `availableAfterMIR`.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:401-419`
+  ```haskell
+  let available = availableAfterMIR targetPot chainAccountState (dsIRewards ds)
+  coin >= mempty ?! MIRNegativeTransfer targetPot coin
+  coin <= available ?! InsufficientForTransferDELEG targetPot (Mismatch coin available)
+  ```
+- **Consequence if wrong**: accepts a transaction the network rejects.
+- **Test vector**: `availableAfterMIR ReservesMIR = 1_000_000_000`.
+  - Accepted: `Coin 0` (lower boundary, no-op), `Coin 1_000_000_000` (upper boundary).
+  - Rejected: `Coin (-1)` → `MIRNegativeTransfer ReservesMIR (Coin (-1))` **and**
+    (both predicates run) the `<=` check passes, so exactly one failure.
+  - Rejected: `Coin 1_000_000_001` →
+    `InsufficientForTransferDELEG ReservesMIR (Mismatch (Coin 1000000001) (Coin 1000000000))`.
+  - pv = 4: any of the above → `MIRTransferNotCurrentlyAllowed`, a single failure.
+- **Existing golden data**: NONE.
+
+### RUL-47: `StakeKeyNonZeroAccountBalanceDELEG` fires **before** `StakeKeyNotRegisteredDELEG`, and an unregistered credential produces only the latter
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: DELEG, all eras (Shelley form and Conway form both)
+- **Behaviour**: `unregisterShelleyAccount` returns `(mAccountState, accounts)`; the
+  balance check is a `Maybe` computation that requires `mAccountState` to be `Just`, so
+  for an unregistered credential it yields `Nothing` and **no** balance failure. The
+  registration check runs afterwards and adds `StakeKeyNotRegisteredDELEG`. The balance
+  predicate is `guard (accountBalance /= mempty)` — **any** non-zero balance rejects; the
+  boundary is 0 accepted, 1 rejected. Conway's form is identical in shape. Sharpens
+  `UTX-81`.
+- **Naive-implementation trap**: reporting a zero-balance failure for a missing account
+  (a Java `map.getOrDefault(cred, ZERO)` reads 0 and passes, which is right by accident),
+  or ordering the two so that the registration failure comes first — the accumulator
+  order is observable (`UTX-02`).
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:310-321`
+  ```haskell
+  let !(!mAccountState, !accounts) = unregisterShelleyAccount cred (ds ^. accountsL)
+      checkStakeKeyHasZeroRewardBalance = do
+        accountState <- mAccountState
+        let accountBalance = accountState ^. balanceAccountStateL
+        guard (accountBalance /= mempty)
+        Just $ fromCompact accountBalance
+  failOnJust checkStakeKeyHasZeroRewardBalance StakeKeyNonZeroAccountBalanceDELEG
+  case mAccountState of
+    Nothing -> do failBecause $ StakeKeyNotRegisteredDELEG cred; pure certState
+  ```
+- **Consequence if wrong**: different `ApplyTxError` for the same verdict.
+- **Test vector**:
+  - Accepted: `UnRegTxCert c` where `c` is registered with balance exactly `Coin 0`.
+  - Rejected: balance `Coin 1` → `StakeKeyNonZeroAccountBalanceDELEG (Coin 1)` **only**.
+  - Rejected: `c` unregistered → `StakeKeyNotRegisteredDELEG c` **only** (no balance failure).
+  - Composite: within one transaction, `[Withdrawal draining c to 0, UnRegTxCert c]` is
+    accepted because withdrawals are drained before CERTS (`UTX-42`).
+- **Existing golden data**: NONE (`UTX-81`).
+
+### RUL-48: `StakePoolCostTooLowPOOL` is `sppCost >= minPoolCost` — equality accepted; the existing ImpTest can generate the accepted value
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: POOL, all eras Shelley → Dijkstra
+- **Behaviour**: `sppCost >= minPoolCost ?! StakePoolCostTooLowPOOL (Mismatch sppCost minPoolCost)`.
+  Inclusive accept at equality. It applies to registration **and** re-registration alike.
+  Worth noting: the ImpTest draws the "too low" cost with
+  `Coin <$> choose (0, unCoin minPoolCost)` — an **inclusive** QuickCheck range that
+  includes `minPoolCost` itself, which is accepted. With the ImpTest default
+  `ppMinPoolCost = 340_000_000` the collision probability is ~1/3.4×10⁸, so the test is
+  effectively but not formally sound; it is direct evidence that the boundary is inclusive.
+- **Naive-implementation trap**: `>` , which rejects a pool declaring exactly the minimum
+  cost — a common configuration.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:252-261`
+  ```haskell
+  let minPoolCost = pp ^. ppMinPoolCostL
+  sppCost >= minPoolCost ?! injectFailure (StakePoolCostTooLowPOOL Mismatch {...})
+  ```
+  Test range at `eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/PoolSpec.hs:43`;
+  default at `eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/ImpTest.hs:877`.
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**: `ppMinPoolCost = 170_000_000`.
+  - Accepted: `sppCost = 170_000_000` (smallest accepted).
+  - Rejected: `sppCost = 169_999_999` →
+    `StakePoolCostTooLowPOOL (Mismatch {mismatchSupplied = Coin 169999999, mismatchExpected = Coin 170000000})`.
+  - Degenerate: `ppMinPoolCost = 0` ⇒ `sppCost = 0` accepted.
+- **Existing golden data**: `eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/PoolSpec.hs:40-58` — reject side ("register a pool with too low cost", "re-register a pool with too low cost"); accept side at equality is NONE.
+
+### RUL-49: `StakePoolRetirementWrongEpochPOOL` is a genuinely **two-sided** bound: `cEpoch < e && e <= limitEpoch`
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: POOL, all eras Shelley → Dijkstra
+- **Behaviour**: one predicate with two conjuncts and **one** failure constructor
+  carrying **two** mismatches. Lower bound **exclusive**: retiring in the current epoch
+  is rejected. Upper bound **inclusive**: `e == currentEpoch + ppEMax` is accepted.
+  `limitEpoch = addEpochInterval cEpoch (pp ^. ppEMaxL)`. Both mismatches are populated
+  even when only one conjunct fails, so the failure payload does not identify which side
+  was violated — the reader must compare the numbers.
+- **Naive-implementation trap**: making the lower bound inclusive (`cEpoch <= e`), which
+  accepts a same-epoch retirement the network rejects; or the upper bound exclusive,
+  which rejects the maximum-horizon retirement.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:307-322`
+  ```haskell
+  let maxEpoch = pp ^. ppEMaxL
+      limitEpoch = addEpochInterval cEpoch maxEpoch
+  (cEpoch < e && e <= limitEpoch)
+    ?! injectFailure (StakePoolRetirementWrongEpochPOOL (Mismatch e cEpoch) (Mismatch e limitEpoch))
+  ```
+- **Consequence if wrong**: accepts a transaction the network rejects (same-epoch
+  retirement), or rejects one it accepts (max-horizon retirement).
+- **Test vector**: `currentEpoch = 500`, `ppEMax = EpochInterval 18` ⇒ `limitEpoch = 518`.
+  - Rejected: `e = 500` (largest rejected below) →
+    `StakePoolRetirementWrongEpochPOOL (Mismatch 500 500) (Mismatch 500 518)`.
+  - Accepted: `e = 501` (smallest accepted).
+  - Accepted: `e = 518` (largest accepted).
+  - Rejected: `e = 519` (smallest rejected above) →
+    `StakePoolRetirementWrongEpochPOOL (Mismatch 519 500) (Mismatch 519 518)`.
+  - Overflow: `addEpochInterval (EpochNo n) (EpochInterval m) = EpochNo (n + fromIntegral m)`
+    is plain **`Word64` addition and wraps** (see RUL-51). With
+    `currentEpoch = 2^64 - 1` and `ppEMax = EpochInterval 18`, `limitEpoch` wraps to 17,
+    so `e <= limitEpoch` holds only for `e <= 17` while `cEpoch < e` demands
+    `e >= 2^64`; every retirement epoch is then rejected. Unreachable on a real chain,
+    but a fuzzer will find it.
+- **Existing golden data**: `eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/PoolSpec.hs:282-312` — **both** reject sides (`EpochInterval 0` and `ppEMax + 1`); the two accept sides at 501 and 518 are NONE (line 318 uses `EpochInterval 10`, well inside).
+
+### RUL-50: `PoolMedataHashTooBig` is `sizeofByteArray <= 32` and only at pv > (5,0) — a **`ProtVer` comparison including the minor version**
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Applies to**: POOL, Alonzo (pv 5, minor > 0) → Dijkstra
+- **Behaviour**: `restrictPoolMetadataHash pv = pv > ProtVer (natVersion @5) 0` — a
+  comparison of the whole `ProtVer`, **minor version included**. So it is off at exactly
+  `(5,0)` and on at `(5,1)`, unlike the other gates in this file which compare
+  `pvMajor` only. Inside the gate, `sizeofByteArray (pmHash pmd) <= fromIntegral (hashSize ([] @HASH))`
+  where `HASH = Blake2b_256`, so the bound is **32** and equality is accepted. The check
+  runs only when `sppMetadata` is `SJust`.
+- **Naive-implementation trap**: gating on `pvMajor >= 5`, which turns the check on one
+  minor version early; or using 28 (`ADDRHASH`, Blake2b_224) as the bound.
+- **Evidence**: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:245-250`
+  ```haskell
+  when (SoftForks.restrictPoolMetadataHash pv) $
+    forM_ sppMetadata $ \pmd ->
+      let s = sizeofByteArray $ pmHash pmd
+       in s <= fromIntegral (hashSize ([] @HASH)) ?! injectFailure (PoolMedataHashTooBig sppId s)
+  ```
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/SoftForks.hs:9-12`;
+  `libs/cardano-ledger-core/src/Cardano/Ledger/Hashes.hs:119` (`type HASH = Hash.Blake2b_256`).
+- **Consequence if wrong**: rejects a transaction the network accepts.
+- **Test vector**:
+  - Accepted: metadata hash of exactly 32 bytes at any protocol version.
+  - Rejected at `pv = (5,1)` and above: 33 bytes → `PoolMedataHashTooBig kh 33`.
+  - Accepted at `pv = (5,0)` and below: 33 bytes, or 1 000 bytes — no check runs.
+  - Accepted: `sppMetadata = SNothing` at any size (vacuous).
+- **Existing golden data**: `eras/shelley/impl/testlib/Test/Cardano/Ledger/Shelley/Imp/PoolSpec.hs:79-93` — reject side, drawn from `choose (33, 82)`; marked `disableInConformanceIt`.

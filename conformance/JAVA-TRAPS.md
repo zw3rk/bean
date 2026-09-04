@@ -9,6 +9,46 @@ Each entry names the findings it governs. Fixing the root cause fixes all of the
 fixing them one at a time does not, because the next one will be written the same
 way.
 
+## 0. Hashes compare unsigned, and every Java default is signed
+
+`Ord (PackedBytes n)` — the ordering underneath *every* hash in Cardano —
+compares the bytes as unsigned `Word64` words
+(`cardano-base/cardano-crypto-class/src/Cardano/Crypto/PackedBytes.hs:85-92`):
+
+```haskell
+instance Ord (PackedBytes n) where
+  compare (PackedBytes32 x0 x1 x2 x3) (PackedBytes32 y0 y1 y2 y3) =
+    compare x0 y0 <> compare x1 y1 <> compare x2 y2 <> compare x3 y3
+```
+
+Java's `byte` is signed. `Arrays.compare(byte[], byte[])` is signed. Reading
+eight bytes into a `long` for a fast path is signed. Each of those orders
+`0x80…` *before* `0x00…`, and the Haskell orders it after.
+
+Measured over 200 000 random 32-byte pairs, **50.3% order differently**. The
+smallest example is a one-byte difference:
+
+| | `7f00…` vs `8000…` |
+|---|---|
+| unsigned — Haskell, and `Arrays.compareUnsigned` | `7f00… < 8000…` |
+| signed — `byte`, `Arrays.compare`, a `long` fast path | `7f00… > 8000…` |
+
+This one instance is the base of `Ord` for `TxId`, `ScriptHash`, `KeyHash`,
+`PolicyID`, `Credential`, `Voter` and `DRep`. So it decides the serialised order
+of every `Set` and `Map` field that is keyed by a hash — which changes the
+transaction id — and it decides every redeemer index assigned by position.
+
+It is the most consequential entry in this file because it is silent, systemic,
+and roughly a coin flip. A test suite built from a handful of hand-made hashes
+has about even odds of passing.
+
+*Governs:* `HSK-01`, and through it every ordering finding in the catalogue —
+`CBOR-05`, `CBOR-06`, `SCR-32`, `SCR-59`, and the redeemer-index findings.
+
+*Rule:* one comparator, `Arrays.compareUnsigned`, used for every hash type, and
+never a raw `byte`, `Arrays.compare`, or a signed-`long` fast path. If the
+codebase has more than one place that orders hashes, that is already the bug.
+
 ## 1. `Word64` is unsigned, and Java's `long` is not
 
 Epoch numbers, slot numbers, coin quantities and certificate counters are all
