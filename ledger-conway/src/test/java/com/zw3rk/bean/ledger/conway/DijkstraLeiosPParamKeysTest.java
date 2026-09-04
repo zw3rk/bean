@@ -38,9 +38,9 @@ import org.junit.jupiter.api.Test;
  * <ul>
  *   <li>{@code PParamGroups} <b>fails open</b> — an unlisted key contributes no group, so a
  *       proposal touching only Leios parameters computed a DRep threshold of {@code max ∅ = 0}
- *       (auto-accept) and told SPOs they had no vote. Upstream classifies all nine as
- *       NetworkGroup + SecurityGroup, i.e. an SPO vote is <em>required</em>. The wrong answer, on
- *       the parameters that govern the Leios round schedule.
+ *       (auto-accept) and told SPOs they had no vote. Upstream classifies all nine as NetworkGroup
+ *       + SecurityGroup, i.e. an SPO vote is <em>required</em>. The wrong answer, on the parameters
+ *       that govern the Leios round schedule.
  *   <li>{@code Enact} <b>fails closed</b> — an unmapped key is a malformed proposal and throws,
  *       which the enactor catches, warns about, and then permanently disarms that boundary. Every
  *       parameter enacted at that boundary is lost and bean serves stale parameters afterwards.
@@ -157,7 +157,9 @@ final class DijkstraLeiosPParamKeysTest {
         "the co-proposed Conway parameter is applied; the Leios one has no served slot yet");
   }
 
-  /** (-) A key past the window is still a malformed proposal — the guard was widened, not removed. */
+  /**
+   * (-) A key past the window is still a malformed proposal — the guard was widened, not removed.
+   */
   @Test
   void aKeyPastTheWindowIsStillMalformed() {
     IllegalArgumentException e =
@@ -296,8 +298,8 @@ final class DijkstraLeiosPParamKeysTest {
   /**
    * The VALUE of the single entry in a one-parameter {@code ChangedParameters} map. Comparing
    * values rather than whole maps is what lets a new tag be checked against an already-verified one
-   * carrying the same type: the tag itself differs (and even differs in CBOR width — 20 is one byte,
-   * 47 is two), and the tag is not what is under test.
+   * carrying the same type: the tag itself differs (and even differs in CBOR width — 20 is one
+   * byte, 47 is two), and the tag is not what is under test.
    */
   private static byte[] soleValueOf(byte[] changedParameters) {
     com.zw3rk.bean.cbor.CborReader r =

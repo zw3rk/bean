@@ -99,8 +99,7 @@ final class LeiosKeyRegistrationStateTest {
   void theFoldReadsTheCertificateOffTheWire() {
     TxStakeCerts certs = foldOf(0xAA, 0xBB, 0xCC);
     assertEquals(1, certs.ordered().size());
-    LeiosKeyRegistration reg =
-        assertInstanceOf(LeiosKeyRegistration.class, certs.ordered().get(0));
+    LeiosKeyRegistration reg = assertInstanceOf(LeiosKeyRegistration.class, certs.ordered().get(0));
     assertArrayEquals(filled(28, 0xAA), reg.poolId());
     assertArrayEquals(filled(96, 0xBB), reg.blsPubKey());
     assertArrayEquals(filled(48, 0xCC), reg.blsPop());
@@ -148,7 +147,9 @@ final class LeiosKeyRegistrationStateTest {
     assertEquals(1, s.poolLeiosKeys().size());
   }
 
-  /** (+) Registering again renews: rotation is re-registration, there is no rotation certificate. */
+  /**
+   * (+) Registering again renews: rotation is re-registration, there is no rotation certificate.
+   */
   @Test
   void reRegisteringRenewsTheKey() {
     LedgerState s = new LedgerState();

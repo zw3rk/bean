@@ -186,7 +186,9 @@ public final class DijkstraLedgerValidator {
 
   private static final java.util.HexFormat HEX = java.util.HexFormat.of();
 
-  /** Injected proof-of-possession verifier for tag-19 certificates; null => the check is skipped. */
+  /**
+   * Injected proof-of-possession verifier for tag-19 certificates; null => the check is skipped.
+   */
   private LeiosPossessionProofVerifier leiosPopVerifier;
 
   /** One warning per validator when a tag-19 certificate arrives with no verifier wired. */
@@ -261,16 +263,16 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Wire the proof-of-possession verifier the tag-19 certificate rule needs
-   * ({@code BlsKeyPossessionProofInvalidPOOL}). Leaving it unset <b>skips</b> the cryptographic
-   * half of the rule — deliberately fail-open, and logged the first time it matters.
+   * Wire the proof-of-possession verifier the tag-19 certificate rule needs ({@code
+   * BlsKeyPossessionProofInvalidPOOL}). Leaving it unset <b>skips</b> the cryptographic half of the
+   * rule — deliberately fail-open, and logged the first time it matters.
    *
    * <p>Fail-open is the wrong default for a validity rule, and it is chosen anyway: fail-closed
    * would mean that a single unwired call site turns every valid key registration on chain into a
    * rejected block, i.e. exactly the follow outage the tag-19 work exists to prevent. Under-
-   * rejecting costs a transaction-validity divergence on a transaction that is invalid for
-   * everyone else — bad, loud in the logs, and recoverable; over-rejecting stops the node. Every
-   * production path must wire it; the warning is how an unwired one is found.
+   * rejecting costs a transaction-validity divergence on a transaction that is invalid for everyone
+   * else — bad, loud in the logs, and recoverable; over-rejecting stops the node. Every production
+   * path must wire it; the warning is how an unwired one is found.
    */
   public void setLeiosPossessionProofVerifier(LeiosPossessionProofVerifier verifier) {
     this.leiosPopVerifier = verifier;
@@ -755,9 +757,9 @@ public final class DijkstraLedgerValidator {
    *       BlsKeyPossessionProofInvalidPOOL}.
    * </ol>
    *
-   * <p>Both make the <em>transaction</em> invalid — a change from the w30 {@code pool_params}
-   * slot, where a bad proof merely produced a keyless committee seat. bean must apply the same
-   * rule at both mempool admission and block apply, or its transaction validity (and with it every
+   * <p>Both make the <em>transaction</em> invalid — a change from the w30 {@code pool_params} slot,
+   * where a bad proof merely produced a keyless committee seat. bean must apply the same rule at
+   * both mempool admission and block apply, or its transaction validity (and with it every
    * downstream state hash) diverges from the network.
    *
    * <p>Each half degrades to a skip when the state it needs is not wired: no {@link CertState}

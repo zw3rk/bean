@@ -890,11 +890,11 @@ public final class ConwayTx {
    *
    * <p><b>Why this never throws on a shape it does not recognise.</b> cardano-ledger#6048 is still
    * an open pull request; its field layout can move before the release is cut. A decoder that
-   * insisted on the surveyed layout would turn a layout change into the very outage raising the
-   * tag bound was meant to prevent. So every remaining field is consumed as a <em>raw item</em>
-   * first — which leaves the reader correctly positioned for the next certificate whatever the
-   * fields turn out to be — and only then interpreted. A body that does not match the surveyed
-   * shape yields no {@link Cert}, is logged as tolerated-but-unmodelled, and the block continues.
+   * insisted on the surveyed layout would turn a layout change into the very outage raising the tag
+   * bound was meant to prevent. So every remaining field is consumed as a <em>raw item</em> first —
+   * which leaves the reader correctly positioned for the next certificate whatever the fields turn
+   * out to be — and only then interpreted. A body that does not match the surveyed shape yields no
+   * {@link Cert}, is logged as tolerated-but-unmodelled, and the block continues.
    *
    * <p><b>Why there is no Conway/Dijkstra gate.</b> Upstream the certificate is Dijkstra-only, so
    * accepting it inside a Conway block is a (very unlikely) over-acceptance. bean has no reliable
@@ -905,8 +905,8 @@ public final class ConwayTx {
    * era flag through all of those and getting one of them wrong reintroduces the outage on the one
    * chain that will actually carry these certificates, which is a far worse trade. bean already
    * accepts the sibling Dijkstra-only shape ({@code pool_params.leios_key}) in the same decoder for
-   * the same reason. The pre-Conway arm above is gated because <em>that</em> era signal is
-   * explicit and reliable.
+   * the same reason. The pre-Conway arm above is gated because <em>that</em> era signal is explicit
+   * and reliable.
    */
   private static void decodeLeiosKeyRegistration(
       CborReader r, long rest, List<byte[]> witnesses, List<Cert> certs) {

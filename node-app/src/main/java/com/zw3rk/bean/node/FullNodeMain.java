@@ -22,8 +22,8 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
-import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
@@ -5703,9 +5703,7 @@ public final class FullNodeMain {
                       PoolDistribution dist = pd.get();
                       refresher.onEpoch(
                           epoch,
-                          () ->
-                              leiosW32Distribution(
-                                  tracker, dist, epoch, leiosMaxKeyAgeEpochs));
+                          () -> leiosW32Distribution(tracker, dist, epoch, leiosMaxKeyAgeEpochs));
                     }
                   }
                 } catch (RuntimeException e) {

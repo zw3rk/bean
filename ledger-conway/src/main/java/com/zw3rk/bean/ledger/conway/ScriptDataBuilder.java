@@ -352,8 +352,8 @@ public final class ScriptDataBuilder {
    * Re-encode one {@code protocol_param_update} value by its parameter tag's type.
    *
    * <p>The {@code default} arm reads a scalar, so every tag whose value is <em>not</em> a plain
-   * integer must be listed: an unlisted interval or array makes {@code readBigInteger} throw, and
-   * a Plutus script inspecting that proposal then fails phase-2 — bean rejecting a transaction the
+   * integer must be listed: an unlisted interval or array makes {@code readBigInteger} throw, and a
+   * Plutus script inspecting that proposal then fails phase-2 — bean rejecting a transaction the
    * network accepts. That is why the Dijkstra and Leios types below are here even though bean does
    * not otherwise model those parameters yet.
    *

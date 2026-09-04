@@ -66,7 +66,8 @@ public record LeiosVotingKeys(
   public LeiosVotingKeys {
     byPoolIdHex = Map.copyOf(Objects.requireNonNull(byPoolIdHex, "byPoolIdHex"));
     if (maxKeyAgeEpochs <= 0) {
-      throw new IllegalArgumentException("maxKeyAgeEpochs must be positive, got " + maxKeyAgeEpochs);
+      throw new IllegalArgumentException(
+          "maxKeyAgeEpochs must be positive, got " + maxKeyAgeEpochs);
     }
   }
 

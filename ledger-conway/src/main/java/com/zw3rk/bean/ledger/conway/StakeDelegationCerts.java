@@ -165,8 +165,8 @@ public final class StakeDelegationCerts {
   }
 
   /**
-   * A pool's <b>Leios voting-key registration</b> (Dijkstra certificate tag 19, cardano-ledger
-   * <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">#6048</a>): the registering
+   * A pool's <b>Leios voting-key registration</b> (Dijkstra certificate tag 19, cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">#6048</a>): the registering
    * pool, its 96-byte compressed G2 BLS verification key, and the 48-byte proof of possession.
    *
    * <p>Registering again <em>renews</em> — upstream's rule is {@code spsBlsKeyL .~ SJust
@@ -587,8 +587,7 @@ public final class StakeDelegationCerts {
               }
               byte[] poolId = byteStringOfSize(raw, 0, 28);
               byte[] blsPubKey = byteStringOfSize(raw, 1, PoolParameters.LEIOS_PUBKEY_SIZE);
-              byte[] blsPop =
-                  byteStringOfSize(raw, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
+              byte[] blsPop = byteStringOfSize(raw, 2, PoolParameters.LEIOS_POSSESSION_PROOF_SIZE);
               if (raw.size() == 3 && poolId != null && blsPubKey != null && blsPop != null) {
                 ordered.add(new LeiosKeyRegistration(poolId, blsPubKey, blsPop));
               }
@@ -628,9 +627,9 @@ public final class StakeDelegationCerts {
    */
   /**
    * The payload of already-consumed raw CBOR item {@code index}, when it is a definite-length byte
-   * string of exactly {@code size} bytes; {@code null} for anything else (absent, wrong major
-   * type, wrong length, malformed). Never throws — the tolerant tag-19 fold treats every {@code
-   * null} as "not the surveyed shape" and simply does not record the key.
+   * string of exactly {@code size} bytes; {@code null} for anything else (absent, wrong major type,
+   * wrong length, malformed). Never throws — the tolerant tag-19 fold treats every {@code null} as
+   * "not the surveyed shape" and simply does not record the key.
    */
   private static byte[] byteStringOfSize(List<byte[]> rawItems, int index, int size) {
     if (index >= rawItems.size()) {

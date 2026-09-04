@@ -570,12 +570,12 @@ public final class LedgerState implements RewardAccountView {
    * spsBlsKeyL .~ SJust (BlsKeyState blsKey currentEpoch)}. Re-registering renews (overwrite +
    * re-stamp); the prior entry is journalled so a reorg restores it.
    *
-   * <p>Note what is <em>not</em> checked here: whether the pool is registered
-   * ({@code StakePoolNotRegisteredOnKeyPOOL}) and whether the proof of possession verifies
-   * ({@code BlsKeyPossessionProofInvalidPOOL}). Both are transaction-validity rules, enforced
-   * before a transaction is applied — the possession proof by a verifier injected from node-app,
-   * because {@code ledger-conway} does not (and must not) depend on {@code crypto-ffi-sodium}.
-   * This method is the state effect of an already-valid certificate.
+   * <p>Note what is <em>not</em> checked here: whether the pool is registered ({@code
+   * StakePoolNotRegisteredOnKeyPOOL}) and whether the proof of possession verifies ({@code
+   * BlsKeyPossessionProofInvalidPOOL}). Both are transaction-validity rules, enforced before a
+   * transaction is applied — the possession proof by a verifier injected from node-app, because
+   * {@code ledger-conway} does not (and must not) depend on {@code crypto-ffi-sodium}. This method
+   * is the state effect of an already-valid certificate.
    */
   private void putPoolLeiosKey(String poolIdHex, byte[] blsPubKey, byte[] blsPop) {
     LeiosKeyState prior = poolLeiosKeys.get(poolIdHex);

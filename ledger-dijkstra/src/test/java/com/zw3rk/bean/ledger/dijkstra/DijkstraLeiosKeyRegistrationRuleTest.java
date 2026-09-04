@@ -71,6 +71,7 @@ final class DijkstraLeiosKeyRegistrationRuleTest {
    * tests would pass for the wrong reason.
    */
   private static final byte[] POOL_ID = Blake2b.hash224(Ed25519.derivePublicKey(filled(32, 0x42)));
+
   private static final byte[] BLS_PUBKEY = filled(96, 0xBB);
   private static final byte[] GOOD_POP = filled(48, 0xCC);
   private static final byte[] BAD_POP = filled(48, 0xDD);
@@ -152,10 +153,8 @@ final class DijkstraLeiosKeyRegistrationRuleTest {
 
       Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
       utxo.put(
-          new Transaction.Input(inputTxId, 0),
-          new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
-      this.validator =
-          new DijkstraLedgerValidator(input -> Optional.ofNullable(utxo.get(input)));
+          new Transaction.Input(inputTxId, 0), new UtxoEntry(1_170_000, payCred, MultiAsset.EMPTY));
+      this.validator = new DijkstraLedgerValidator(input -> Optional.ofNullable(utxo.get(input)));
       this.validator.setCertState(certState);
     }
   }
@@ -172,7 +171,9 @@ final class DijkstraLeiosKeyRegistrationRuleTest {
     assertDoesNotThrow(() -> f.validator.validate(DijkstraTx.decodeTransaction(f.tx)));
   }
 
-  /** (-) A proof that does not verify makes the transaction invalid, not merely the seat keyless. */
+  /**
+   * (-) A proof that does not verify makes the transaction invalid, not merely the seat keyless.
+   */
   @Test
   void anInvalidPossessionProofRejectsTheTransaction() {
     Fixture f = new Fixture(BAD_POP, withPoolRegistered());
@@ -181,9 +182,7 @@ final class DijkstraLeiosKeyRegistrationRuleTest {
         assertThrows(
             ValidationException.class,
             () -> f.validator.validate(DijkstraTx.decodeTransaction(f.tx)));
-    assertTrue(
-        e.getMessage().contains("BlsKeyPossessionProofInvalidPOOL"),
-        e.getMessage());
+    assertTrue(e.getMessage().contains("BlsKeyPossessionProofInvalidPOOL"), e.getMessage());
   }
 
   /** (-) Registering a key for a pool that is not registered is refused. */

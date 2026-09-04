@@ -113,7 +113,8 @@ final class LeiosDedicatedKeyJoinTest {
         LeiosBlsStakeLoader.join(pd, noLegacyKeys(), dedicated(1, sk(1), 10), 11);
     LeiosSeatCommittee committee = LeiosSeatCommittee.select(joined.entries(), 99, 100);
 
-    assertEquals(1, committee.size(), "the pool keeps its seat — a dropped seat shifts every index");
+    assertEquals(
+        1, committee.size(), "the pool keeps its seat — a dropped seat shifts every index");
     assertFalse(committee.resolveSeat(0).orElseThrow().keyed(), "but it is not keyed yet");
   }
 

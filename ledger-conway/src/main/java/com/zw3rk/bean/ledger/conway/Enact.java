@@ -76,15 +76,15 @@ public final class Enact {
    *
    * <p>The window runs to <b>48</b>, not 33: Dijkstra adds the ref-script fee tiers (34–37), max
    * pledge leverage (38) and min pool margin (39), and cardano-ledger#6002 adds the nine Leios
-   * parameters (40–48). {@code applyParameterChange} treats an unmapped key as a malformed
-   * proposal and throws, so leaving them out meant that ratifying any Dijkstra-era parameter change
-   * aborted the whole epoch boundary's enactment and left bean serving stale parameters.
+   * parameters (40–48). {@code applyParameterChange} treats an unmapped key as a malformed proposal
+   * and throws, so leaving them out meant that ratifying any Dijkstra-era parameter change aborted
+   * the whole epoch boundary's enactment and left bean serving stale parameters.
    *
    * <p><b>[inferred]</b> The index mapping simply continues past 33 ({@code key - 3}), which
    * assumes the served Dijkstra parameters array appends 34–48 in tag order after Conway's 31
-   * entries. A shorter (Conway-length) array is tolerated either way — {@code
-   * applyParameterChange} skips an index past its end — so this only decides where the value lands
-   * once bean serves a Dijkstra-length array. Re-verify against the release's array shape.
+   * entries. A shorter (Conway-length) array is tolerated either way — {@code applyParameterChange}
+   * skips an index past its end — so this only decides where the value lands once bean serves a
+   * Dijkstra-length array. Re-verify against the release's array shape.
    */
   public static int arrayIndexForUpdateKey(long key) {
     if (key >= 0 && key <= 11) {

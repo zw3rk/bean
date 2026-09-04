@@ -34,7 +34,8 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression: the <b>follow outage</b> the Dijkstra Leios voting-key registration would have caused.
+ * Regression: the <b>follow outage</b> the Dijkstra Leios voting-key registration would have
+ * caused.
  *
  * <p>bean's certificate decoder read its tag with {@code readSmallTag(18)} — the deployed Conway
  * closed set. cardano-ledger <a href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">
@@ -152,7 +153,8 @@ final class Regression_leios_bls_key_registration_cert_tag19 {
             });
     Transaction tx = ConwayTx.decodeBody(body);
     assertEquals(2, tx.certificates().certs().size());
-    Cert.PoolRetire retire = assertInstanceOf(Cert.PoolRetire.class, tx.certificates().certs().get(1));
+    Cert.PoolRetire retire =
+        assertInstanceOf(Cert.PoolRetire.class, tx.certificates().certs().get(1));
     assertEquals(742, retire.epoch());
     assertArrayEquals(filled(28, 0xDD), retire.poolId());
   }

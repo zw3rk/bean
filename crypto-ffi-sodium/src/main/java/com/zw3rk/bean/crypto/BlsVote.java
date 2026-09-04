@@ -278,7 +278,9 @@ public final class BlsVote {
     return verifyUnderDst(publicKey, message, signature, DEMO_VOTE_DST);
   }
 
-  /** {@code verifyDSIGN dst vk message sig} — the pairing check; false (never throws) on garbage. */
+  /**
+   * {@code verifyDSIGN dst vk message sig} — the pairing check; false (never throws) on garbage.
+   */
   private static boolean verifyUnderDst(
       byte[] publicKey, byte[] message, byte[] signature, byte[] dst) {
     try {
@@ -334,10 +336,9 @@ public final class BlsVote {
    *
    * <p><b>#695 is still OPEN.</b> Flipping the tag changes the bytes bean puts on chain, so the
    * choice is a flag whose default is <em>today's</em> behaviour ({@link #SIGNING_SUITE}). The flip
-   * at the respin is a one-line configuration change: {@code
-   * -Dcardano.bean.leios.pop.dst=pop}. Flipping early would make bean register proofs the
-   * <em>current</em> network rejects, and judge the current network's proofs invalid — the exact
-   * failure the flag exists to avoid.
+   * at the respin is a one-line configuration change: {@code -Dcardano.bean.leios.pop.dst=pop}.
+   * Flipping early would make bean register proofs the <em>current</em> network rejects, and judge
+   * the current network's proofs invalid — the exact failure the flag exists to avoid.
    */
   public enum PopDst {
     /**
@@ -368,10 +369,10 @@ public final class BlsVote {
   }
 
   /**
-   * The system property selecting the PoP domain-separation tag: {@code sig} (default, pre-#695)
-   * or {@code pop} (post-#695). Anything else is a hard error rather than a silent fallback — a
-   * typo here decides whether our registrations are accepted, and the failure is otherwise
-   * invisible until a seat sits keyless on chain.
+   * The system property selecting the PoP domain-separation tag: {@code sig} (default, pre-#695) or
+   * {@code pop} (post-#695). Anything else is a hard error rather than a silent fallback — a typo
+   * here decides whether our registrations are accepted, and the failure is otherwise invisible
+   * until a seat sits keyless on chain.
    */
   public static final String POP_DST_PROPERTY = "cardano.bean.leios.pop.dst";
 
@@ -431,12 +432,12 @@ public final class BlsVote {
   }
 
   /**
-   * Verify a <b>registered-key</b> proof of possession under the {@linkplain #activePopDst() active}
-   * PoP tag — cardano-base's {@code verifyPossessionProofDSIGN}: the 48-byte G1 {@code proof} must
-   * be a signature by {@code publicKey}'s secret over {@code publicKey}'s own 96 compressed bytes.
-   * Returns {@code false} (never throws) on malformed input, so one bad registration cannot take a
-   * committee down — the upstream {@code mkLeiosCommittee} contract, which drops such a seat to
-   * keyless.
+   * Verify a <b>registered-key</b> proof of possession under the {@linkplain #activePopDst()
+   * active} PoP tag — cardano-base's {@code verifyPossessionProofDSIGN}: the 48-byte G1 {@code
+   * proof} must be a signature by {@code publicKey}'s secret over {@code publicKey}'s own 96
+   * compressed bytes. Returns {@code false} (never throws) on malformed input, so one bad
+   * registration cannot take a committee down — the upstream {@code mkLeiosCommittee} contract,
+   * which drops such a seat to keyless.
    */
   public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof) {
     return verifyPossessionProof(publicKey, proof, ACTIVE_POP_DST);
