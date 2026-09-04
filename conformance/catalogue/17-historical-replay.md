@@ -1252,3 +1252,222 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 - **Test vector**: Alonzo tx with certificates `[c0, c1, c2]` all script-witnessed and no
   redeemers. Historical `MissingRedeemers` order: `c2, c1, c0`. Current: `c0, c1, c2`.
 - **Existing golden data**: NONE.
+
+---
+
+## G. Deposits, refunds and protocol-parameter adoption
+
+### HIS-32: Deregistration refunds changed from `count × the current keyDeposit` to `the deposit actually recorded at registration` — safe only because mainnet never changed `keyDeposit`
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Shelley PV2 through Babbage PV7 (the change shipped mid-Babbage).
+- **Behaviour**: the historical `keyRefunds` was
+  ```haskell
+  keyRefunds pp tx = length deregistrations <×> getField @"_keyDeposit" pp
+    where deregistrations = filter isDeRegKey (toList $ tx ^. certsTxBodyL)
+  ```
+  — the number of deregistration certificates multiplied by the **current** `keyDeposit`
+  parameter, with no check that the credential was ever registered. Current source looks the
+  deposit up per credential (`lookupAccountDeposit`), refunding the amount recorded **at
+  registration time** and **zero** for an unregistered credential. The same rework applies to pool
+  deposits at POOLREAP.
+- **Naive-implementation trap**: neither form is wrong-looking; they differ only when the deposit
+  parameter changed between a credential's registration and its deregistration. On mainnet
+  `keyDeposit` has been 2 ada and `poolDeposit` 500 ada since Shelley genesis, so the two agree
+  numerically for all valid history — **but that is a property of the parameter history, not of
+  the code**, and it is the only thing standing between the two implementations. If you implement
+  the per-credential form (correct today) you must also be sure your `keyDeposit` history matches;
+  if you implement the historical count-times-current form you get the same answer only under the
+  same assumption.
+- **Evidence**: `546b83dd5f` (2022-12-12, Tim Sheard, "Redo how we manage deposits (#3127)") —
+  the same commit that removed the `TooManyCollateralInputs` call site (see UTX-17 in
+  `06-utxo-witness-rules.md`). Before: `eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:199-208`
+  at `546b83dd5f^`. After: `eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:636-660`, reached
+  through `eras/shelley/impl/src/Cardano/Ledger/Shelley/State/CertState.hs:93-94` and
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:110-118`. No protocol-version gate.
+- **Consequence if wrong**: `consumed` differs, so `ValueNotConservedUTxO` fires or fails to fire;
+  `utxosDeposited` drifts; the deposit pot and hence the treasury/reserves accounting drift at the
+  next epoch boundary. Silent and cumulative.
+- **Mainnet exposure**: **NONE**, contingent on one fact. Settling query (db-sync):
+  `SELECT DISTINCT key_deposit, pool_deposit FROM epoch_param ORDER BY 1,2;`
+  — if that returns exactly one row (2000000, 500000000), the two forms coincide for all history.
+  Also worth checking that no `DeRegKey` for an unregistered credential appears in an accepted
+  transaction, which DELEG should have prevented:
+  `SELECT count(*) FROM stake_deregistration d WHERE NOT EXISTS
+   (SELECT 1 FROM stake_registration r WHERE r.addr_id = d.addr_id AND r.tx_id < d.tx_id);`
+- **Test vector**: register credential `c` while `keyDeposit = 2000000`; enact a PPU setting
+  `keyDeposit = 4000000`; deregister `c`. Historical refund: `Coin 4000000` (the current
+  parameter). Current source: `Coin 2000000` (the recorded deposit).
+- **Existing golden data**: NONE.
+
+### HIS-33: A key registered and then deregistered twice in one transaction used to refund **twice**
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Shelley PV2 through Babbage PV8 (the change shipped 2023-03-17).
+- **Behaviour**: the refund accumulator used to be seeded with the real `RewardDeposits` UMap;
+  `RegKey k` did `UM.insert` (a replace) and `DeRegKey k` paid the refund but did **not** remove
+  `k` from the accumulator. So `RegKey k; DeRegKey k; DeRegKey k` for a never-registered `k`
+  produced `2 × keyDeposit` in `consumed`. Current source tracks a `Set` and does
+  `Set.delete cred regCreds` after paying.
+- **Naive-implementation trap**: none for valid blocks — the second `DeRegKey` fails DELEG with
+  `StakeKeyNotRegisteredDELEG` under both versions, so no accepted transaction distinguishes them.
+  It changes the `consumed` value reported inside the failure. Every other ordering
+  (`DeRegKey;RegKey;DeRegKey`, `RegKey;DeRegKey`, repeated deregistration of a previously
+  registered key) is arithmetically identical.
+- **Evidence**: `1599ee55b7` (2023-03-17, Alexey Kuleshevich, "Change the way `produced` and
+  `consumed` work:"). Before: `eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/RefundsAndDeposits.hs`
+  at `1599ee55b7^` (`UM.insert'` is `insertWith' (\_old new -> new)`). After:
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/TxCert.hs:640-660`. Not gated.
+  `totalCertsDeposits` in the same commit (list-fold with a `Map` accumulator → `Set.size` of new
+  pool ids) is behaviour-preserving.
+- **Consequence if wrong**: a different `ValueNotConservedUTxO` payload; no state divergence.
+- **Mainnet exposure**: **NONE** for replay, by construction.
+- **Test vector**: Mary tx with certificates `[RegKey c, DeRegKey c, DeRegKey c]`.
+  Historical `consumed` includes `2 × keyDeposit`; current includes `1 × keyDeposit`.
+  Both transactions are rejected.
+- **Existing golden data**: NONE.
+
+### HIS-34: Shelley-era protocol-parameter adoption moved from "compute at the epoch boundary" to "compute eagerly, then solidify" — equivalent, but it introduces a liveness precondition the old rule did not have
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: Shelley PV2 through Babbage PV8 (the eras that have PPUP/UPEC/NEWPP).
+- **Behaviour**: UPEC used to call `votedValue sgsCurProposals pp quorum` **at the epoch boundary**.
+  Now `votedFuturePParams` runs inside PPUP on every accepted proposal and inside `updatePpup` at
+  the boundary, storing a `PotentialPParamsUpdate`; TICK's `solidifyNextEpochPParams` promotes it
+  to `DefinitePParamsUpdate` once `slot >= pointOfNoReturn`, and UPEC then only reads
+  `nextEpochPParams`. `knownFuturePParams` returns `Just` **only** for `DefinitePParamsUpdate`.
+- **Naive-implementation trap**: implementing the new state machine and omitting the solidify step.
+  PPUP already refuses current-epoch proposals at `slot >= firstSlotNextEpoch - 2*stabilityWindow`,
+  which is the **same** slot as `pointOfNoReturn`, so the potential value is always fixed before
+  the solidify window opens and the results match — **provided at least one TICK occurs in
+  `[pointOfNoReturn, firstSlotNextEpoch)`**. That is a ~3-day span on mainnet and has always
+  contained blocks, but it is a precondition the epoch-boundary formulation did not have. If that
+  window ever contained no block, current source silently drops a protocol-parameter update the
+  historical code would have applied.
+- **Evidence**: `c49e43f6bd` (2024-04-09, "Implement future PParams for Shelley") and
+  `c6942ff6be` (2024-05-02, "Improve safety of `PParams` prediction with the use of new specialized
+  type `FuturePParams`"). Before: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Upec.hs` at
+  `c49e43f6bd^`. After: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Tick.hs:180-192` and
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:231-239`. Not gated.
+  Related and verified equivalent: `6b0437e4b0` (2024-04-09, "Fix a problem where HFC is out of
+  sync with ledger") moved the `maxTxSize + maxBHSize < maxBBSize` adoption guard from NEWPP into
+  `votedFuturePParams`; when the guard fails, `fromMaybe pp Nothing = pp`, exactly the old branch.
+  What genuinely changed is the value published in `sgsGovState`'s new `sgsFuturePParams` field,
+  which did not exist before 2024 and so has no historical counterpart.
+  Also verified unchanged by the same pass: the quorum comparison is `>= quorumN` before and
+  after — **a proposal exactly at quorum is applied** — and the deadline is
+  `firstSlotNextEpoch *- Duration (2 * stabilityWindow)` with strict `slot < tooLate`.
+- **Consequence if wrong**: a dropped or duplicated protocol-parameter update at an epoch
+  boundary, which changes every parameter-dependent computation from that epoch on.
+- **Mainnet exposure**: **NONE** — every mainnet epoch has blocks in the final two stability
+  windows. Settling query: `SELECT epoch_no, count(*) FROM block WHERE slot_no >=
+  (SELECT max(slot_no) FROM block WHERE epoch_no = e.epoch_no) - 259200 GROUP BY 1;` per epoch —
+  or simply confirm no mainnet epoch has a 3-day gap in `block.slot_no`.
+- **Test vector**: not constructible from mainnet data.
+- **Existing golden data**: NONE.
+
+### HIS-35: `BHBody.bsize` and three size parameters were narrowed from `Natural` to fixed-width words
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Applies to**: all eras. Companion to HIS-21.
+- **Behaviour**: `maxTxSize :: Natural → Word32`, `maxBBSize :: Natural → Word32`,
+  `maxBHSize :: Natural → Word16`, and the block header's `bsize :: Natural → Word32`.
+  A block header claiming `bsize >= 2^32` used to decode and then produce `BlockSizeTooLargeCHAIN`;
+  it now fails to decode. `chainChecks` itself still compares `bhBSize <= ccMaxBBSize` with no
+  truncation, so the check is otherwise unchanged.
+- **Naive-implementation trap**: none in practice — `maxBBSize` is 90112 on mainnet, so no valid
+  header can approach `2^32`. Recorded because it converts a predicate failure into a decoder
+  failure and because `maxBHSize` is now `Word16` (bound 65535), which is a much tighter type than
+  the CDDL implies.
+- **Evidence**: `31e7723e95` and `62c6ea8cdd` (both 2023-12-19, Tim Sheard) and `2e6ca95cd2`
+  (2023-12-28). Not gated. `libs/cardano-ledger-core/src/Cardano/Ledger/Chain.hs:71-82` for the
+  surviving comparison.
+- **Consequence if wrong**: an out-of-range header is refused at the decoder rather than by
+  `BlockSizeTooLargeCHAIN`.
+- **Mainnet exposure**: **NONE**.
+- **Test vector**: header with `bsize = 2^33`. Historical: decodes, `BlockSizeTooLargeCHAIN`.
+  Current: decoder error.
+- **Existing golden data**: NONE.
+
+---
+
+## Summary
+
+35 divergences, by the era whose blocks they affect. "Exposure" is whether a mainnet block is
+known to exercise the difference: **C** = confirmed, **U** = unknown offline, **N** = none
+(either the historical rule rejected the transaction so it cannot be on chain, or the difference
+is provably unreachable).
+
+| Era (protocol major) | Consensus-critical | Validity | Interop | Cosmetic | Findings |
+|---|---|---|---|---|---|
+| Byron (0–1) | — | — | — | — | none found; the Byron packages have had no semantic change since 2020 |
+| Shelley (2) | 4 | 2 | 5 | — | HIS-03 U, HIS-04 U, HIS-05 U, HIS-09 **C**, HIS-08 U, HIS-21 U, HIS-11 N, HIS-13 N, HIS-15 N, HIS-33 N, HIS-34 N |
+| Allegra (3), Mary (4) | 3 | 2 | 5 | — | same set as Shelley minus HIS-05 and HIS-09, plus HIS-32 N |
+| Alonzo (5) | 5 | 2 | 3 | — | HIS-01 U, HIS-02 **C**, HIS-16 U, HIS-17 U, HIS-28 U, HIS-27 U, HIS-30 N, HIS-12 N, HIS-29 N, HIS-31 N |
+| Alonzo (6) | 4 | 2 | 3 | — | as Alonzo 5 without HIS-01 |
+| Babbage (7–8) | 4 | 3 | 4 | — | HIS-03 U, HIS-04 U, HIS-16 U, HIS-28 U, HIS-07 N, HIS-08 U, HIS-27 U, HIS-12 N, HIS-29 N, HIS-31 N, HIS-32 N |
+| Conway (9) | 3 | 3 | 2 | — | HIS-10 U, HIS-20 U, HIS-26 U, HIS-18 N, HIS-19 U, HIS-27 U, HIS-29 N, HIS-31 N |
+| Conway (10–11) | 2 | 2 | 2 | — | HIS-10 U, HIS-26 U (PV10 only), HIS-19 U, HIS-27 U |
+| Cross-era (chain selection, HFC, epoch boundary) | 2 | — | 4 | 1 | HIS-06 U, HIS-22 U, HIS-14 N, HIS-23 N, HIS-24 N, HIS-35 N, HIS-25 N |
+
+By severity: **15 consensus-critical, 7 validity, 12 interop, 1 cosmetic.**
+By exposure: **2 confirmed** (HIS-02, HIS-09), **15 unknown**, **18 none**.
+
+### How much of the chain can a from-scratch node replay from current source alone?
+
+Not all of it, and the parts it cannot replay are not evenly spread. The honest picture is this.
+
+**Byron is fine.** Three years of chain, and the Byron packages have had no semantic change since
+before the Shelley hard fork — only module moves, `cardano-prelude` removal and GHC compatibility.
+Nothing in this pass touched a Byron rule.
+
+**Shelley through Mary is mostly fine but has three sharp edges,** and two of them are in the CBOR
+decoder rather than in a rule, which is the worst place for them: a rule-level over-rejection
+costs you a wrong answer, a decoder-level over-rejection costs you the sync. `Coin` lost its
+`decodeInteger` leniency (HIS-03), IPv4/IPv6 relay addresses lost their trailing-byte tolerance
+(HIS-04), and Shelley-era metadata never had the 64-byte limit the CDDL claimed for six years
+(HIS-05). All three are "unknown offline" for the same reason: db-sync stores decoded values, so
+answering them needs a byte-level pass over an ImmutableDB. None of them can be found by reading
+the current source, because in each case the current source is the *stricter* side and looks
+perfectly reasonable. The one that is confirmed to bite is HIS-09: at protocol version 2 a
+credential earning both a leader and a member reward keeps the **leader** reward, and the only
+comment left in the tree explaining the ordering describes the opposite. Pool owners delegating
+to their own pools are the normal case, so this fires in the first PV2 reward payout, around
+epoch 211.
+
+**Alonzo is where current source stops describing the chain.** Protocol version 5 handed every
+Plutus script a *constant* timestamp — `resolution` applied to a `Pico`, which is the class
+constant 10^12 regardless of its argument — and the switch that recorded this was deleted in
+November 2022 with the note that removing it "creates the same ledger state" (HIS-01). That claim
+is not reproducible from the repository. Separately, mainnet Alonzo demonstrably contains
+transactions whose validity upper bound lies past the forecast horizon (HIS-02); they only
+validated because the hard-fork combinator of the day treated the last known era as eternal, and
+they only *still* validate because the ledger wraps its `EpochInfo` in
+`unsafeLinearExtendEpochInfo`. An implementation that builds a correct, bounded era summary and
+translates slots through it — the obvious and otherwise-correct design — stops syncing at the
+first such block. Both of these are invisible from the current tree.
+
+**Babbage and Conway are shorter but not clean.** The pointer-address decoder tier for PV7/PV8 was
+changed in 2025 from hard-failing to normalising (HIS-28); the `Language` enum gained `PlutusV4`
+in 2025 and thereby retroactively re-interpreted cost-model key 3 in every PV9/PV10 block
+(HIS-26); Conway DRep un-registration did not clear its delegators' forward delegations for the
+first weeks of mainnet Conway (HIS-20); and DRep un-registration refunds are now taken from the
+certificate rather than the ledger state, which is unchecked for phase-2-invalid transactions
+(HIS-10).
+
+**The systemic problem is that gates keep moving.** `Cardano/Ledger/Shelley/HardForks.hs` no
+longer exists; several genuine protocol-version conditions are now era-dispatched instance methods
+that a `pvMajor` grep will never find (HIS-16, HIS-17); the metadata gate migrated from a
+`ProtVer`-with-minor comparison in a rule to a decoder-version comparison in a decoder (HIS-05);
+and the pointer gate moved from version 7 to version 9 (HIS-28). Any inventory of "the conditional
+rules" built by reading the current tree is therefore incomplete by construction. The only
+reliable inventory is `git log`, which is what this file is.
+
+**What this means practically.** A from-scratch node built from current source alone will sync
+Byron, will very probably sync Shelley through Mary but will produce wrong reward amounts from
+epoch 211 onward, and will stop somewhere in Alonzo. Fifteen of the thirty-five findings cannot be
+settled without either a db-sync instance or a byte-level pass over mainnet, and for eight of them
+db-sync is not enough because it stores decoded values rather than the original CBOR. The cheapest
+way to close most of that gap is not more archaeology: it is a differential replay — run the
+Java implementation and a Haskell node over the same epoch ranges and diff the ledger state at
+each epoch boundary. This file tells you where to look first when the diff is non-empty.

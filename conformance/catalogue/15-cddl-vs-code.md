@@ -30,12 +30,12 @@ Four properties exist to connect them
 
 | Era | roundTripCbor | genValidate (encoder ⊨ CDDL) | antiCbor (decoder ⊭ CDDL-invalid) | twiddled |
 |---|---|---|---|---|
-| Shelley (`eras/shelley/impl/test/Test/Cardano/Ledger/Shelley/Binary/CddlSpec.hs`) | yes | only `Addr`, `BootstrapWitness` | yes, but **5 blocks `xdescribe`d** | no (`noTwiddle`) |
+| Shelley (`eras/shelley/impl/test/.../CddlSpec.hs:32-84`) | yes | only `Addr`, `BootstrapWitness` | yes, but **7 blocks `xdescribe`d** (`:47,54,59,65,68,71,75`) | no (`noTwiddle`) |
 | Allegra (`eras/allegra/impl/test/.../CddlSpec.hs:13-24`) | yes | **none** | **none** | no |
 | Mary (`eras/mary/impl/test/.../CddlSpec.hs:13-28`) | yes | **none** | **none** | no |
 | Alonzo (`eras/alonzo/impl/test/.../CddlSpec.hs:23-53`) | yes | **none** | **none** | no |
 | Babbage (`eras/babbage/impl/test/.../CddlSpec.hs:39-78`) | yes | only `block` | **none** | no |
-| Conway (`eras/conway/impl/test/.../CddlSpec.hs:53-155`) | yes | yes | yes, but **6 blocks `xdescribe`d** | no |
+| Conway (`eras/conway/impl/test/.../CddlSpec.hs:53-155`) | yes | yes | yes, but **6 blocks `xdescribe`d** (`:66,97,106,119,129,134`) | no |
 | Dijkstra (`eras/dijkstra/impl/test/.../CddlSpec.hs:68-114`) | yes | yes | yes | **yes** |
 | Byron | — | — | — | — (no Huddle spec at all) |
 
@@ -49,7 +49,8 @@ Consequences an implementer must internalise:
   `protocol_param_update`; Conway `proposal_procedure`, `gov_action`), `"fix certificate"` (Shelley
   `certificate`), `"fix transaction fields"` (Shelley `transaction`), `"fix problems with fields"`
   (Conway `transaction_body`, **both** directions), `"fix NoDatum"` (Conway `datum_option`),
-  `"fix protocol_param_update"` and `"fix txbody"` (Conway).
+  `"fix protocol_param_update"` and `"fix txbody"` (Conway), plus `"too many discards"` (Shelley
+  `metadata`, a generator problem rather than a disagreement).
 - `noTwiddle` is applied in every era except Dijkstra, so generated terms use canonical framing only.
 - Byron's `byron.cddl` is hand-written, has no generator, no validator wiring, and **does not even parse**:
   `encoded-cbor` (referenced at `byron.cddl:60,70,129`) and `bigint` (`:128,132-136`) are never defined.
@@ -1597,10 +1598,16 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
           when (checkSizes && Prim.sizeofByteArray ba > 64) $
             decodeError "bytes .size (0..64): bytestring exceeds 64 bytes"
     ```
-  - the per-chunk Plutus rule is in `plutus-core`'s `PlutusCore.Data`
-    (`decodeBoundedBytes` / `decodeBoundedBytesIndefLen`), reached through
-    `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs`;
-    see **CBOR-92** and **CBOR-93**
+  - the per-chunk Plutus rule lives in `PlutusCore.Data`, in the `plutus-core` package, which is a
+    cabal dependency and is **not vendored** in the pinned ledger tree
+    (`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/cardano-ledger-core.cabal:142-143`
+    — `plutus-core,` / `plutus-ledger-api >=1.67`). Cite it by symbol, never by line: the relevant
+    decoders are `decodeBoundedBytes` and `decodeBoundedBytesIndefLen`, whose per-chunk check reads
+    `unless (BS.length b <= 64) $ fail "ByteString exceeds 64 bytes"`. That text is byte-identical
+    across plutus-core 1.0.0.0 and 1.19.0.0, but the line numbers drift by +11 between just those
+    two, and neither is the >=1.67 the build actually resolves. The ledger side is reached through
+    `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs`.
+    The behaviour itself is already pinned independently by **CBOR-92** and **CBOR-93**
 - **Consequence if wrong**: both directions.
 - **Test vector**: `5f 5828<40 bytes> 5828<40 bytes> ff` — an indefinite bytestring totalling 80
   bytes in two 40-byte chunks. As a `metadatum` at PV 3+: **reject**. As plutus `bounded_bytes`:
@@ -1839,9 +1846,15 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
   - `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/cddl/data/conway.cddl:350-360`
     — the file's own admission that `bounded_bytes` "does not have this limit"
   - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs:220-223`
-    — `bs <- decodeNestedCborBytes; either fail pure $! makeBinaryData (toShort bs)`; the recursion
-    itself lives in `plutus-core`'s `PlutusCore.Data` (`decodeList`, `decodeMap`, `decodeConstr`),
-    which has no depth parameter
+    — `bs <- decodeNestedCborBytes; either fail pure $! makeBinaryData (toShort bs)`. The ledger
+    imposes no depth or total-size bound of its own anywhere on this path; the recursion itself is in
+    `PlutusCore.Data` (`decodeList`, `decodeMap`, `decodeConstr`), which the pinned tree does not
+    vendor. ⚠ *Whether `plutus-core` carries a depth counter of its own was NOT verified against the
+    version the build resolves (`plutus-ledger-api >=1.67`,
+    `.../cardano-ledger-core.cabal:143`); the two checkouts on this machine are 1.0.0.0 and 1.19.0.0,
+    both older, and neither has one. Confirm against the resolved tarball before relying on the
+    absence of an upstream guard — the finding's substance (the CDDL states no bound, and the ledger
+    adds none) does not depend on it.*
   - the only structural bound in the ledger is the enclosing `Data` memoization —
     `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs:111`
     — `newtype Data era = MkData (MemoBytes (PlutusData era))`

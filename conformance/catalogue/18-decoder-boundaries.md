@@ -2216,10 +2216,50 @@ one and a Java implementation needs the whole set at once. All of these accept a
 | `refScriptCostStride` (Dijkstra) | `NonZero Word32` | `1 .. 2^32-1` | — |
 
 `EpochInterval`, `EpochNo` and `SlotNo` come from `cardano-slotting`, which is not vendored in
-this repository; their widths are established from the CDDL
-(`eras/conway/impl/cddl/data/conway.cddl:729`, `epoch_interval = uint .size 4`;
-`eras/dijkstra/impl/cddl/data/dijkstra.cddl:75`, `slot = uint .size 8`) together with the
-coercion sites in the ledger (`libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:311`,
+the ledger repository.
+
+**`SlotNo` is verified from source.** A checkout outside the ledger repo,
+`/Users/angerman/Projects/iohk/cardano-base/cardano-slotting/src/Cardano/Slotting/Slot.hs:36-40`
+(package version 0.2.0.0, and identically at 0.1.0.1 in
+`/Users/angerman/Projects/iohk/foliage/_cache/cardano-slotting/0.1.0.1/src/Cardano/Slotting/Slot.hs:32-35`):
+```haskell
+newtype SlotNo = SlotNo {unSlotNo :: Word64}
+  deriving stock (Eq, Ord, Generic)
+  deriving (Show) via Quiet SlotNo
+  deriving newtype (Enum, Bounded, Num, NFData, Serialise, NoThunks, ToJSON, FromJSON)
+```
+The `deriving newtype … Serialise` is the load-bearing clause. The ledger's instance is
+`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:651-653`
+```haskell
+instance DecCBOR SlotNo where
+  decCBOR = fromPlainDecoder Serialise.decode
+```
+so the slot decoder *is* the `Serialise Word64` codec. Three consequences for transaction-body
+key 3 (`ttl` / `invalid_hereafter`) and key 8 (`invalid_before`) in every era:
+- unsigned 64-bit — a CBOR negative (major type 1) is rejected, and so is anything above 2^64-1;
+- **non-canonical encodings are accepted** — an over-long uint for a small slot decodes fine,
+  the same trap as `TxIx` (BND-13);
+- **no version gating whatsoever** — it bypasses the ledger's own `DecCBOR Word64` and the
+  `ifDecoderVersionAtLeast` machinery entirely, so the behaviour is byte-for-byte identical from
+  Shelley to Dijkstra while its neighbours in the same map are version-gated. This is the
+  mechanism CBOR-58 describes; the point here is that `ttl` is one of its users.
+`Bounded` is likewise newtype-derived, so `maxBound = 2^64-1` — the value Shelley uses as its
+in-memory default `ttl` (`eras/shelley/impl/src/Cardano/Ledger/Shelley/TxBody.hs:192`,
+`stbrTtl = SlotNo maxBound`), which is never wire-visible because key 3 is required (CBOR-08).
+Test vector: `1bffffffffffffffff` as a `ttl` → **ACCEPTED** at every PV;
+`c249010000000000000000` (2^64 as a bignum) → **REJECTED**; `20` (= -1) → **REJECTED**;
+`1b0000000000000001` (slot 1 in a full-width head) → **ACCEPTED**.
+
+*Provenance caveat*: the nix closure for this ledger checkout resolves cardano-slotting 0.2.1.0,
+while the two copies read here are 0.2.0.0 and 0.1.0.1. The declaration is identical across those
+two versions, so it is very likely unchanged at 0.2.1.0 — but 0.2.1.0 itself was not read. Treat
+the `Word64` width and the newtype-derived `Serialise` instance as verified, and "0.2.1.0 says the
+same" as strong inference.
+
+`EpochInterval` and `EpochNo` were **not** read from source. Their widths are inferred from the
+CDDL (`eras/conway/impl/cddl/data/conway.cddl:729`, `epoch_interval = uint .size 4`) together
+with the coercion sites in the ledger
+(`libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:311`,
 `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:204`).
 
 ---
