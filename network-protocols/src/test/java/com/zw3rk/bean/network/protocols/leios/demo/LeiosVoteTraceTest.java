@@ -102,6 +102,38 @@ final class LeiosVoteTraceTest {
 
   @Test
   @Timeout(30)
+  void allTracesEverySeatIncludingOnesNeverSeenBefore() {
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("all");
+    assertTrue(trace.enabled(), "\"all\" is an explicit opt-in, so it must be enabled");
+    // The committee is redrawn every boundary and can grow, so "all" cannot be a fixed set: it has
+    // to answer for a seat index this process has never observed.
+    for (int seat : new int[] {0, 4, 113, 200, Integer.MAX_VALUE}) {
+      assertTrue(trace.traces(seat), "seat " + seat + " must be traced under \"all\"");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void allIsCaseInsensitiveAndTolerantOfSurroundingSpace() {
+    for (String spelling : new String[] {"ALL", " all ", "All"}) {
+      LeiosVoteTrace trace = LeiosVoteTrace.forSeats(spelling);
+      assertTrue(trace.enabled(), spelling + " => enabled");
+      assertTrue(trace.traces(7), spelling + " => traces seat 7");
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  void allIsNotConfusedWithASeatListThatMentionsIt() {
+    // "all" is a whole-value keyword, never a CSV member: a stray token must not widen the filter.
+    LeiosVoteTrace trace = LeiosVoteTrace.forSeats("4,all,5");
+    assertTrue(trace.traces(4));
+    assertTrue(trace.traces(5));
+    assertFalse(trace.traces(6), "a bare \"all\" inside a CSV must not turn on every seat");
+  }
+
+  @Test
+  @Timeout(30)
   void offByDefaultSoProductionPaysNothing() {
     LeiosVoteTrace trace = LeiosVoteTrace.forSeats("");
     assertFalse(trace.enabled(), "no traced seats configured => disabled");

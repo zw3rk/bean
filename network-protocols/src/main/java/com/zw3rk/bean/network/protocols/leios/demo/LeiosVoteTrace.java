@@ -68,13 +68,26 @@ public final class LeiosVoteTrace {
   private final Set<Integer> seats;
   private final boolean followOwn;
 
+  /**
+   * Trace every seat, whatever its index. This cannot be a materialised set: the committee is
+   * redrawn at each boundary and may grow, so {@code all} has to answer for a seat index this
+   * process has never observed. It is the whole-network diffusion mode — roughly one record per
+   * vote per hop rather than per own-vote, so expect volume proportional to committee size.
+   */
+  private final boolean followAll;
+
   private LeiosVoteTrace(Set<Integer> seats) {
-    this(seats, false);
+    this(seats, false, false);
   }
 
   private LeiosVoteTrace(Set<Integer> seats, boolean followOwn) {
+    this(seats, followOwn, false);
+  }
+
+  private LeiosVoteTrace(Set<Integer> seats, boolean followOwn, boolean followAll) {
     this.seats = seats;
     this.followOwn = followOwn;
+    this.followAll = followAll;
   }
 
   private Set<Integer> effectiveSeats() {
@@ -82,8 +95,11 @@ public final class LeiosVoteTrace {
   }
 
   /**
-   * Parse a comma-separated seat allow-list, e.g. {@code "4,5,35,39,47,49"}. Blank, null, or a list
-   * with no usable entry yields {@link #OFF} — tracing is off unless explicitly asked for.
+   * Parse a comma-separated seat allow-list, e.g. {@code "4,5,35,39,47,49"}. The whole-value
+   * keywords {@code own} (this bean's seats, followed across boundaries) and {@code all} (every
+   * seat on the committee) are also accepted; neither is recognised as a CSV member, so a stray
+   * token cannot silently widen a numeric list. Blank, null, or a list with no usable entry yields
+   * {@link #OFF} — tracing is off unless explicitly asked for.
    */
   public static LeiosVoteTrace forSeats(String csv) {
     if (csv == null || csv.isBlank()) {
@@ -91,6 +107,9 @@ public final class LeiosVoteTrace {
     }
     if ("own".equalsIgnoreCase(csv.trim())) {
       return new LeiosVoteTrace(Set.of(), true); // follows registerOwnSeats across boundaries
+    }
+    if ("all".equalsIgnoreCase(csv.trim())) {
+      return new LeiosVoteTrace(Set.of(), false, true); // every seat, including unseen indices
     }
     Set<Integer> parsed =
         java.util.Arrays.stream(csv.split(","))
@@ -104,12 +123,12 @@ public final class LeiosVoteTrace {
 
   /** Whether any seat is traced. Callers must check this before building a record. */
   public boolean enabled() {
-    return !effectiveSeats().isEmpty();
+    return followAll || !effectiveSeats().isEmpty();
   }
 
   /** Whether this seat is traced. Always false when disabled. */
   public boolean traces(int seat) {
-    return effectiveSeats().contains(seat);
+    return followAll || effectiveSeats().contains(seat);
   }
 
   /**

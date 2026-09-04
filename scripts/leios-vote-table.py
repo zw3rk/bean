@@ -213,11 +213,25 @@ def decode(bitfield, n_seats, order):
         mask = (0x80 >> bit) if order == "msb" else (1 << bit)
         if byte & mask:
             signed.add(i)
-    for i in range(n_seats, len(raw) * 8):      # padding past the committee must be clear
+    # Padding past the committee should be clear.  A set padding bit means this ONE certificate
+    # disagrees with our seat count, which is worth surfacing -- but it is not grounds to abandon
+    # the report.  Measured on epoch 112: of 117 certificates, 116 had their highest set bit at or
+    # below seat 112 (exactly the 113-seat committee the node derived) and ONE reached bit 118.
+    # The guard used to be a SystemExit, so that single outlier killed the whole roll call -- and,
+    # because the hourly monitor reruns this script and reads its HTML, silently froze the monitor
+    # on a stale file for three hours.  One bad input must not take the instrument down with it.
+    for i in range(n_seats, len(raw) * 8):
         if raw[i // 8] & ((0x80 >> (i % 8)) if order == "msb" else (1 << (i % 8))):
-            raise SystemExit(f"padding bit {i} is set past the {n_seats}-seat committee "
-                             f"-- the bitfield is being decoded wrongly")
+            raise PaddingBitSet(i)
     return signed
+
+
+class PaddingBitSet(Exception):
+    """A certificate set a bit past the committee -- skip that block, keep the report."""
+
+    def __init__(self, bit):
+        super().__init__(f"padding bit {bit} set past the committee")
+        self.bit = bit
 
 
 PAGE = """<title>Leios Roll Call</title>
@@ -314,6 +328,20 @@ tfoot th.blk {{ z-index:5; font-size:11px; letter-spacing:.08em; text-transform:
 tfoot td.r {{ text-align:center; font-size:9.5px; color:var(--muted); padding:5px 0; }}
 tfoot td.r.ours {{ color:var(--accent); font-weight:600; }}
 tfoot td.r.zero {{ color:var(--bad); }}
+.hist {{ display:grid; grid-template-columns:auto 1fr auto; gap:3px 14px; align-items:center;
+  background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:18px 20px; }}
+.hist .hl {{ font-family:"IBM Plex Mono",monospace; font-size:11.5px; color:var(--muted);
+  font-variant-numeric:tabular-nums; text-align:right; white-space:nowrap; }}
+.hist .hb {{ position:relative; height:18px; background:var(--sunk); border-radius:4px; }}
+.hist .hb i, .hist .hb u {{ position:absolute; top:0; bottom:0; left:0; display:block; border-radius:4px; }}
+.hist .hb i {{ background:var(--yes-soft); }}
+.hist .hb u {{ background:var(--accent); }}
+.hist .hn {{ font-family:"IBM Plex Mono",monospace; font-size:12px; font-variant-numeric:tabular-nums;
+  color:var(--ink); min-width:3ch; text-align:right; white-space:nowrap; }}
+.hist .hn small {{ color:var(--accent); font-weight:600; margin-left:6px; font-size:11px; }}
+.hist .r0 .hl {{ color:var(--bad); font-weight:600; }}
+.hist .r0 .hb i {{ background:var(--bad); opacity:.30; }}
+.hist .empty .hl, .hist .empty .hn {{ color:var(--faint); }}
 footer {{ color:var(--faint); font-size:12.5px; border-top:1px solid var(--line); padding-top:18px; }}
 footer code {{ font-family:"IBM Plex Mono",monospace; color:var(--muted); font-size:12px; }}
 @media (prefers-reduced-motion:no-preference) {{ a {{ transition:color .12s ease; }} }}
@@ -340,6 +368,12 @@ footer code {{ font-family:"IBM Plex Mono",monospace; color:var(--muted); font-s
   <div class="stat"><dt>Our seats</dt><dd>{n_ours}</dd></div>
   <div class="stat"><dt>Our turnout</dt><dd>{ours_rate}<small>% of certs</small></dd></div>
 </dl>
+
+<section>
+  <h2>How often each pool signs</h2>
+  <p class="note">{hist_note}</p>
+  <div class="hist">{hist}</div>
+</section>
 
 <section>
   <h2>Attendance</h2>
@@ -421,6 +455,44 @@ def ticker_for(prefix, tickers):
     return next((t for h, t in tickers.items() if h.startswith(prefix)), None)
 
 
+HIST_LABELS = (["100"] + [f"[{d},{d + 10})" for d in range(90, 0, -10)] + ["(0,10)", "0"])
+
+
+def hist_bucket(pct):
+    """Index into HIST_LABELS. 100% and 0% get their own buckets, the rest fall by decade."""
+    if pct >= 100.0:
+        return 0
+    if pct <= 0.0:
+        return len(HIST_LABELS) - 1
+    return 10 - int(pct // 10)
+
+
+def histogram(tally, n_seats, n_certs, ours, names):
+    """Distribution of per-seat signing rates: how many pools sign what share of certificates."""
+    buckets = [[] for _ in HIST_LABELS]
+    for i in range(n_seats):
+        pct = 100 * tally.get(i, 0) / n_certs if n_certs else 0.0
+        buckets[hist_bucket(pct)].append(i)
+
+    widest = max((len(b) for b in buckets), default=0) or 1
+    out = []
+    for label, seat_ids in zip(HIST_LABELS, buckets):
+        mine = [i for i in seat_ids if i in ours]
+        cls = ["r0"] if label == "0" else []
+        if not seat_ids:
+            cls.append("empty")
+        tip = ", ".join(names[i] for i in seat_ids[:24]) + ("..." if len(seat_ids) > 24 else "")
+        out.append(
+            f'<div class="hl {" ".join(cls)}">{html.escape(label)}</div>'
+            f'<div class="hb {" ".join(cls)}" title="{html.escape(tip)}">'
+            f'<i style="width:{100 * len(seat_ids) / widest:.1f}%"></i>'
+            + (f'<u style="width:{100 * len(mine) / widest:.1f}%"></u>' if mine else "")
+            + f'</div><div class="hn {" ".join(cls)}">{len(seat_ids)}'
+            + (f"<small>{len(mine)} ours</small>" if mine else "")
+            + "</div>")
+    return "".join(out), buckets
+
+
 def render(epoch, seats, tickers, blocks, marks, ours, order, out, only_certs=False):
     n_seats = max(seats) + 1 if seats else 0
     certs = [b for b in blocks if b["block_no"] in marks]
@@ -470,7 +542,17 @@ def render(epoch, seats, tickers, blocks, marks, ours, order, out, only_certs=Fa
             f"Turnout along the bottom is the share of those certificates each seat signed. "
             f"Our {len(ours)} seats hold {our_share}% of committee stake; a certificate needs 75%.")
 
+    hist, hbuckets = histogram(tally, n_seats, len(certs), ours, names)
+    n_dead = len(hbuckets[-1])
+    n_perfect = len(hbuckets[0])
+    hist_note = (
+        f"Each of the {n_seats} committee seats signed some share of the {len(certs)} certificates "
+        f"in this epoch; this is how those shares distribute. The pale bar is every pool in the "
+        f"bucket, the solid overlay is ours, and hovering a bar names the pools. "
+        f"{n_perfect} pool(s) signed every certificate and {n_dead} signed none.")
+
     page = PAGE.format(
+        hist=hist, hist_note=hist_note,
         epoch=epoch, n_seats=n_seats, n_blocks=len(blocks), n_certs=len(certs),
         cert_rate=round(100 * len(certs) / len(blocks)) if blocks else 0,
         mean_sig=mean, n_ours=len(ours), ours_rate=ours_rate, note=note,
@@ -533,15 +615,27 @@ def main():
     blocks = load_blocks(epoch, tip["block_no"], a.jobs)
 
     marks = {}
+    anomalies = []
     for b in blocks:
         bf = b.get("leios_cert_bitfield")
         if b.get("has_leios_cert") and bf:
-            sg = decode(bf, len(seats), a.bit_order)
+            try:
+                sg = decode(bf, len(seats), a.bit_order)
+            except PaddingBitSet as odd:
+                anomalies.append((b["block_no"], f"bit {odd.bit} past {len(seats)} seats"))
+                continue
             st = signed_stake(sg, seats)
             if st < TAU - 0.5:  # half a point of slack for stake-snapshot rounding
-                sys.exit(f"block {b['block_no']}: decoded signers hold {st:.2f}% of committee stake, "
-                         f"below tau={TAU}% -- such a certificate cannot exist, so the decode is wrong")
+                # Also per-block rather than fatal: a certificate below tau cannot exist, so this
+                # block's decode is wrong -- but the other few hundred are still worth reporting.
+                anomalies.append((b["block_no"], f"signers hold {st:.2f}% < tau={TAU}%"))
+                continue
             marks[b["block_no"]] = sg
+    if anomalies:
+        print(f"WARNING: skipped {len(anomalies)} of {len(marks) + len(anomalies)} certificate(s) "
+              f"whose decode did not check out:", file=sys.stderr)
+        for blk, why in anomalies[:5]:
+            print(f"    block {blk}: {why}", file=sys.stderr)
 
     # "Ours" is resolved by ticker prefix rather than by scraping a log line: the seat index of a
     # given pool changes every epoch as stake moves, but its ticker does not.
