@@ -34,9 +34,27 @@ smallest example is a one-byte difference:
 | signed — `byte`, `Arrays.compare`, a `long` fast path | `7f00… > 8000…` |
 
 This one instance is the base of `Ord` for `TxId`, `ScriptHash`, `KeyHash`,
-`PolicyID`, `Credential`, `Voter` and `DRep`. So it decides the serialised order
-of every `Set` and `Map` field that is keyed by a hash — which changes the
-transaction id — and it decides every redeemer index assigned by position.
+`PolicyID`, `DataHash`, `TxAuxDataHash`, `VRFVerKeyHash`, `GenDelegPair`,
+`Credential`, `Voter` and `DRep` — every consumer confirmed to the leaf
+comparator by review. So it decides the serialised order of every `Set` and
+`Map` field keyed by a hash.
+
+What that costs is worth stating precisely, because the obvious version is too
+broad. For a transaction the node **constructs** — forging, mempool assembly,
+era translation — a different order is a different TxBody hash, so a different
+transaction id and a different block body hash. For a transaction the node
+**receives** it is not: `txIdTxBody = TxId . hashAnnotated` hashes
+`originalBytes`, the bytes as they arrived (see rule 6 below), so the id is
+whatever the sender's ordering produced.
+
+The consequences that do reach a received transaction are the sharper ones.
+Redeemer indices are assigned by position over these orderings, so a wrong
+comparator yields `MissingRedeemers` or `ExtraRedeemers` — or, worse, hands the
+wrong redeemer to the right script and flips phase-2 validity. The Shelley
+overlay schedule selects its genesis key by position in a `Set`
+(`cardano-protocol-tpraos/.../Rules/Overlay.hs:321-332`), so valid OBFT blocks
+are rejected. And the Plutus script context receives its input and withdrawal
+lists in this order.
 
 It is the most consequential entry in this file because it is silent, systemic,
 and roughly a coin flip. A test suite built from a handful of hand-made hashes
