@@ -45,6 +45,9 @@ FIELD_KEYS = {
     "severity": "severity",
     "verified": "verified",
     "threat class": "threatClass",
+    "direction": "direction",
+    "leak kind": "leakKind",
+    "mainnet exposure": "mainnetExposure",
     "reachable from": "reachableFrom",
     "already bounded by": "alreadyBoundedBy",
     "compatibility class": "compatibilityClass",
@@ -74,6 +77,12 @@ DOMAIN_TITLES = {
     "mempool": ("Mempool and block forging", "12-mempool-forging.md"),
     "network": ("Node-to-node/client mini-protocols", "13-network-mini-protocols.md"),
     "config": ("Node config, genesis, topology", "14-node-config-genesis.md"),
+    "cddl": ("CDDL specification versus code", "15-cddl-vs-code.md"),
+    "haskell": ("Haskell semantics that leak into consensus", "16-haskell-semantics-leaks.md"),
+    "historical": ("Historical replay divergence", "17-historical-replay.md"),
+    "boundaries": ("Decoder acceptance boundaries", "18-decoder-boundaries.md"),
+    "rules": ("Rule accept/reject boundaries", "19-rule-boundaries.md"),
+    "headers": ("Header and block acceptance", "20-header-block-boundaries.md"),
 }
 
 DOMAIN_BY_PREFIX = {
@@ -91,6 +100,12 @@ DOMAIN_BY_PREFIX = {
     "MEM": "mempool",
     "NET": "network",
     "CFG": "config",
+    "CDL": "cddl",
+    "HSK": "haskell",
+    "HIS": "historical",
+    "BND": "boundaries",
+    "RUL": "rules",
+    "HDR": "headers",
     "ADV-L": "adversarial-ledger",
     "ADV-N": "adversarial-network",
 }
