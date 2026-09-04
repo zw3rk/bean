@@ -348,7 +348,20 @@ public final class ScriptDataBuilder {
     return map(entries);
   }
 
-  /** Re-encode one {@code protocol_param_update} value by its parameter tag's type. */
+  /**
+   * Re-encode one {@code protocol_param_update} value by its parameter tag's type.
+   *
+   * <p>The {@code default} arm reads a scalar, so every tag whose value is <em>not</em> a plain
+   * integer must be listed: an unlisted interval or array makes {@code readBigInteger} throw, and
+   * a Plutus script inspecting that proposal then fails phase-2 — bean rejecting a transaction the
+   * network accepts. That is why the Dijkstra and Leios types below are here even though bean does
+   * not otherwise model those parameters yet.
+   *
+   * <p>Types are read from the Dijkstra CDDL at cardano-ledger {@code 9bac33a1…}: 34/35/40/41/42/
+   * 43/45/46/48 are {@code uint}, 36 is {@code positive_word32} (still a scalar), 37 is {@code
+   * positive_interval}, 38 is {@code max_pledge_leverage = nonnegative_interval / nil}, 39 and 44
+   * are {@code unit_interval}, and 47 is {@code ex_units}.
+   */
   private static byte[] paramValue(int tag, CborReader r) {
     return switch (tag) {
       case 9, 10, 11, 33 -> ratioListData(r); // a0 / rho / tau / minFeeRefScriptCostPerByte
@@ -357,6 +370,27 @@ public final class ScriptDataBuilder {
       case 20, 21 -> exUnitsData(r); // max tx / max block ex_units
       case 25 -> thresholdsData(r, 5); // pool_voting_thresholds
       case 26 -> thresholdsData(r, 10); // drep_voting_thresholds
+      // Dijkstra: refScript cost multiplier (positive_interval), min pool margin (unit_interval).
+      case 37, 39 -> ratioListData(r);
+      // Leios (cardano-ledger#6002): quorum stake threshold τ (unit_interval), max endorser block
+      // ex units (ex_units).
+      case 44 -> ratioListData(r);
+      case 47 -> exUnitsData(r);
+      // Dijkstra max_pledge_leverage = nonnegative_interval / nil. The interval half is the same
+      // ledger ratio form as every other interval; the `nil` half has NO settled Plutus form —
+      // cardano-ledger#6002's PParams.hs carries no ToPlutusData for it and the type lives
+      // elsewhere. Refuse loudly rather than invent an encoding: a guessed one would hand a
+      // guardrails script a value that is quietly wrong, which is worse than a visible failure on
+      // a proposal nobody has yet made. Settle at the release pin.
+      case 38 -> {
+        if (r.peekMajorType() == 7) {
+          throw new IllegalStateException(
+              "protocol_param_update key 38 (max_pledge_leverage) is `nil`, whose Plutus"
+                  + " ChangedParameters encoding is not pinned at cardano-ledger 9bac33a1 —"
+                  + " re-verify at the release pin before enabling this arm");
+        }
+        yield ratioListData(r);
+      }
       default -> iBig(r.readBigInteger()); // scalar coin / uint / epoch_interval
     };
   }

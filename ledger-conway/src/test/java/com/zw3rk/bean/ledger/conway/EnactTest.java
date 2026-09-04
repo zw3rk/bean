@@ -139,7 +139,13 @@ final class EnactTest {
     assertEquals(14, Enact.arrayIndexForUpdateKey(17)); // coinsPerUTxOByte
     assertEquals(30, Enact.arrayIndexForUpdateKey(33)); // minFeeRefScriptCostPerByte
     assertEquals(-1, Enact.arrayIndexForUpdateKey(12)); // no update key 12–15
-    assertEquals(-1, Enact.arrayIndexForUpdateKey(34)); // out of range
+    // The window now runs to 48, not 33: Dijkstra adds the ref-script fee tiers (34–37), max
+    // pledge leverage (38) and min pool margin (39), and cardano-ledger#6002 adds the nine Leios
+    // parameters (40–48). Key 34 is a real updatable parameter and no longer out of range; 49 is
+    // the first that is. See DijkstraLeiosPParamKeysTest for the full table.
+    assertEquals(31, Enact.arrayIndexForUpdateKey(34)); // maxRefScriptSizePerBlock
+    assertEquals(45, Enact.arrayIndexForUpdateKey(48)); // maxRefScriptSizePerEndorserBlock
+    assertEquals(-1, Enact.arrayIndexForUpdateKey(49)); // out of range
   }
 
   // --- pre-Conway (T5.4-B) protocol_param_update overlay ---------------------------------------

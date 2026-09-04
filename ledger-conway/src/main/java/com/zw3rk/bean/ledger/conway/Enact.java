@@ -66,16 +66,31 @@ public final class Enact {
   /** The positional index of {@code protocolVersion} in the Conway PParams array. */
   public static final int PROTOCOL_VERSION_INDEX = 12;
 
+  /** The highest {@code protocol_param_update} key any era bean follows can carry. */
+  public static final int MAX_UPDATE_KEY = 48;
+
   /**
    * The PParams positional-array index a {@code protocol_param_update} map key maps to, or {@code
    * -1} for keys that do not correspond to an updatable parameter (12–15, which the non-updatable
    * {@code protocolVersion} occupies in the array, and anything out of range).
+   *
+   * <p>The window runs to <b>48</b>, not 33: Dijkstra adds the ref-script fee tiers (34–37), max
+   * pledge leverage (38) and min pool margin (39), and cardano-ledger#6002 adds the nine Leios
+   * parameters (40–48). {@code applyParameterChange} treats an unmapped key as a malformed
+   * proposal and throws, so leaving them out meant that ratifying any Dijkstra-era parameter change
+   * aborted the whole epoch boundary's enactment and left bean serving stale parameters.
+   *
+   * <p><b>[inferred]</b> The index mapping simply continues past 33 ({@code key - 3}), which
+   * assumes the served Dijkstra parameters array appends 34–48 in tag order after Conway's 31
+   * entries. A shorter (Conway-length) array is tolerated either way — {@code
+   * applyParameterChange} skips an index past its end — so this only decides where the value lands
+   * once bean serves a Dijkstra-length array. Re-verify against the release's array shape.
    */
   public static int arrayIndexForUpdateKey(long key) {
     if (key >= 0 && key <= 11) {
       return (int) key;
     }
-    if (key >= 16 && key <= 33) {
+    if (key >= 16 && key <= MAX_UPDATE_KEY) {
       return (int) key - 3; // shift past the 12–15 gap (idx 12 = protocolVersion)
     }
     return -1;
@@ -93,7 +108,7 @@ public final class Enact {
       int idx = arrayIndexForUpdateKey(key);
       if (idx < 0) {
         // AR4-11b: a key that maps to NO updatable parameter (the 12–15 protocolVersion gap, or
-        // out of the 0–33 Conway range) is a malformed ParameterChange — upstream fails the
+        // out of the 0–48 range) is a malformed ParameterChange — upstream fails the
         // proposal DECODE rather than silently dropping the entry, which would quietly enact a
         // DIFFERENT change than the one on the wire. Reject it. (The enact path is gated off by
         // default, -Dcardano.bean.ratify.enact; a caller treats a throw as "do not enact this
