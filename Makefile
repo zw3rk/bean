@@ -20,7 +20,7 @@ INTEGRATION_RESULT_DIRS := \
 
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check integration-check test-report test-report-selftest test-pairing-check \
-  tech-debt-check secret-scan push-gate-check \
+  tech-debt-check secret-scan push-gate-check leios-key-cert \
   install-hooks publish release deploy materialize
 
 help:
@@ -38,6 +38,7 @@ help:
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
+	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -236,6 +237,21 @@ install-hooks:
 	@# Verify rather than assume: `core.hooksPath` set elsewhere makes every symlink above inert,
 	@# and the installer would still have printed success for each one (AR2-29).
 	@scripts/check-push-gate-installed.sh
+
+# Emit a pool's Dijkstra Leios voting-key registration certificate (on-chain tag 19,
+# cardano-ledger#6048) as CBOR hex, from that pool's key directory. Local, offline, read-only: it
+# reads cold.vkey/opcert.cert and leios-bls.skey and prints bytes. It does NOT build, sign, or
+# submit a transaction — the cold SIGNING key is not something this repository handles.
+#
+#   make leios-key-cert POOL_KEYS=~/bean/keys-leios/bean2 [OUT=bean2-tag19.hex]
+#
+# Add POP_DST=pop at the respin, once the release confirms the cardano-base#695 flip; the default
+# is today's pre-#695 domain-separation tag and the command says so in its output.
+leios-key-cert:
+	@test -n "$(POOL_KEYS)" || { printf 'set POOL_KEYS=<pool key directory>\n' >&2; exit 1; }
+	@gradle --no-daemon :node-app:leiosKeyCert \
+	  $(if $(POP_DST),-Dcardano.bean.leios.pop.dst=$(POP_DST),) \
+	  -PleiosKeyCertArgs="--pool-keys $(POOL_KEYS)$(if $(OUT), --out $(OUT),)"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2
