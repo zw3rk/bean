@@ -1453,6 +1453,7 @@ public final class LeiosEbFollower {
     int rounds = 0;
     int requested = 0;
     boolean timedOut = false;
+    int batchSeq = 0; // which request on this channel failed: the FIRST, or the Nth?
     for (int attempt = 0; attempt < MAX_CLOSURE_ATTEMPTS && missing > 0; attempt++) {
       // The still-missing indices, batched under the per-request byte budget.
       java.util.List<Integer> want = new java.util.ArrayList<>(missing);
@@ -1464,6 +1465,12 @@ public final class LeiosEbFollower {
       rounds++;
       for (java.util.List<Integer> batch : byteBudgetBatches(want, eb)) {
         requested += batch.size();
+        batchSeq++;
+        long batchBytes = 0;
+        for (int idx : batch) {
+          batchBytes += eb.references().get(idx).txSize();
+        }
+        long batchStartNanos = System.nanoTime();
         fetch.send(
             new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
                 .encode());
@@ -1475,6 +1482,9 @@ public final class LeiosEbFollower {
           replyItem = fetch.receiveItem(replyTimeoutNanos);
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
+          logCloseShape(
+              fetch, point, n, batch.size(), batchBytes, batchSeq, verified, batchStartNanos,
+              timedOutOrClosed);
           LOG.log(
               System.Logger.Level.WARNING,
               "🌿 LeiosFetch: no closure reply for "
@@ -1560,6 +1570,69 @@ public final class LeiosEbFollower {
             + ((System.nanoTime() - startNanos) / 1_000_000)
             + " outcome="
             + (timedOut ? "TIMEOUT" : (verified == refs ? "COMPLETE" : "SHORT")));
+  }
+
+  /**
+   * The request shape at the instant the peer closed the channel.
+   *
+   * <p><b>Why.</b> Measured 2026-09-05: 33% of closure pulls end in {@code mux channel 19 closed}
+   * after a median of 18 ms — far too fast to be work, so it reads as a REJECTION rather than a
+   * failure, and {@link #TARGETED_REPLY_TIMEOUT_NANOS} is never reached. Three candidates remain
+   * and this line separates them:
+   *
+   * <ul>
+   *   <li>a per-request <b>index-count or byte</b> limit we exceed → the close correlates with
+   *       {@code idx} / {@code bytes}, and succeeds below some threshold;
+   *   <li>a <b>protocol shape</b> the responder refuses outright → the close is independent of
+   *       size and hits {@code seq=1} every time;
+   *   <li>a <b>concurrency</b> cap → the close correlates with the peer, not the request, and
+   *       clusters when sibling rungs hold the same {@code peer}.
+   * </ul>
+   *
+   * <p>{@code seq} is which request on this channel failed — first or Nth — which is what tells a
+   * refused-outright case from one that dies partway through a multi-batch closure.
+   */
+  private static void logCloseShape(
+      MuxChannel fetch,
+      DemoPoint point,
+      int refs,
+      int batchIdx,
+      long batchBytes,
+      int batchSeq,
+      int verifiedSoFar,
+      long batchStartNanos,
+      RuntimeException cause) {
+    if (!PULL_PROFILE) {
+      return;
+    }
+    String peer;
+    try {
+      peer = fetch.mux().peerLabel();
+    } catch (RuntimeException unavailable) {
+      peer = "?"; // never let a diagnostic throw into the fetch path
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "🔬 close slot="
+            + point.slot()
+            + " peer="
+            + peer
+            + " refs="
+            + refs
+            + " idx="
+            + batchIdx
+            + " bytes="
+            + batchBytes
+            + " seq="
+            + batchSeq
+            + " verified="
+            + verifiedSoFar
+            + " ms="
+            + ((System.nanoTime() - batchStartNanos) / 1_000_000)
+            + " open="
+            + fetch.isOpen()
+            + " cause="
+            + cause.getMessage());
   }
 
   /** {@code -Dcardano.bean.leios.pull.profile}: one 🔬 pull line per closure fetch. */
