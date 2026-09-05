@@ -315,6 +315,46 @@ public final class ConwayTx {
    * #decodeBodies(byte[], boolean)}).
    */
   public static Transaction decodeBody(byte[] body, boolean preConway) {
+    if (BODY_DUMP_ON_FAILURE) {
+      try {
+        return decodeBody0(body, preConway);
+      } catch (RuntimeException failed) {
+        // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
+        // dead, and the exception alone names the field but not the BYTES -- which is exactly what
+        // is needed to tell "upstream changed this field" from "we misaligned three fields back".
+        // Bounded so one malformed body cannot flood a >5GB log.
+        int n = Math.min(body.length, BODY_DUMP_MAX_BYTES);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🔬 tx-body decode FAILED ("
+                + failed.getClass().getSimpleName()
+                + ": "
+                + failed.getMessage()
+                + ") preConway="
+                + preConway
+                + " len="
+                + body.length
+                + " head="
+                + HexFormat.of().formatHex(body, 0, n));
+        throw failed;
+      }
+    }
+    return decodeBody0(body, preConway);
+  }
+
+  /**
+   * Dump the raw body on a decode failure: {@code -Dcardano.bean.ledger.bodyDumpOnFailure}.
+   *
+   * <p>Off by default -- it logs transaction bytes, which is fine on a testnet and not something to
+   * leave armed elsewhere.
+   */
+  private static final boolean BODY_DUMP_ON_FAILURE =
+      Boolean.getBoolean("cardano.bean.ledger.bodyDumpOnFailure");
+
+  private static final int BODY_DUMP_MAX_BYTES =
+      Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
+
+  private static Transaction decodeBody0(byte[] body, boolean preConway) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
     List<Transaction.Input> inputs = new ArrayList<>();
     List<Transaction.Output> outputs = new ArrayList<>();
