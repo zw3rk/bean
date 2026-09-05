@@ -574,13 +574,55 @@ public final class ConwayTx {
         governance);
   }
 
-  /** Decode a {@code set<addr_keyhash>} (optional set tag 258) into 28-byte hashes. */
+  /**
+   * Decode {@code required_signers} (optional set tag 258) into 28-byte key hashes.
+   *
+   * <p>Two element shapes are accepted, because magic-164 serves both:
+   *
+   * <ul>
+   *   <li>a bare {@code addr_keyhash} bytestring — the historical form;
+   *   <li>a {@code credential} {@code [type, hash]} pair, type 0 = key, 1 = script.
+   * </ul>
+   *
+   * <p>Captured 2026-09-05: the follow stopped dead at 04:54Z on {@code expected major type 2 but
+   * found major type 4}, and the body dump showed field 14 as {@code d9 0102 81 8200 581c <28>} —
+   * tag 258, one element, and that element the 2-element credential rather than a bytestring. The
+   * same hash appears in the transaction's own output address, so it is a self-signed key
+   * credential and the parse is coherent, not a misaligned read three fields back.
+   *
+   * <p><b>Only the KEY form contributes.</b> A script credential is script-authorized, so it is no
+   * more a vkey-witness need here than a script-locked input is — the same exclusion the
+   * certificate walk applies. Returning it would manufacture a witness requirement no signature
+   * can ever satisfy and false-reject the transaction.
+   */
   private static List<byte[]> decodeKeyHashes(CborReader r) {
     List<byte[]> hashes = new ArrayList<>();
     if (r.peekMajorType() == 6) {
       requireSetTag258(r); // optional set tag — if present must be 258 (F5)
     }
-    forEachItem(r, () -> hashes.add(bytes(r.readByteString())));
+    forEachItem(
+        r,
+        () -> {
+          if (r.peekMajorType() != 4) {
+            hashes.add(bytes(r.readByteString())); // bare addr_keyhash
+            return;
+          }
+          long items = r.readArrayHeader();
+          if (items != 2) {
+            throw new IllegalStateException(
+                "required_signers credential must be [type, hash] but declares " + items
+                    + " items");
+          }
+          long kind = r.readUInt();
+          byte[] hash = bytes(r.readByteString());
+          if (kind == 0) {
+            hashes.add(hash); // key credential — a real vkey-witness need
+          } else if (kind != 1) {
+            throw new IllegalStateException(
+                "required_signers credential type must be 0 (key) or 1 (script) but is " + kind);
+          }
+          // kind == 1: script-authorized, contributes no vkey witness. Deliberately dropped.
+        });
     return hashes;
   }
 
