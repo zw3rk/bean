@@ -23,6 +23,8 @@ import html
 import json
 import re
 import statistics
+import glob
+import os
 import subprocess
 import sys
 
@@ -32,9 +34,18 @@ CAST = re.compile(
 HELD = re.compile(
     r"closure held rb=(?P<rb>[0-9a-f]+) eb=(?P<eb>[0-9a-f]+) announce=(?P<slot>\d+) "
     r"txs=(?P<txs>\d+) bytes=(?P<bytes>\d+) waitMs=(?P<wait>\d+)")
+ANNOUNCE_SLOT = re.compile(r"announce slot (?P<slot>\d+)")
 VTRACE = re.compile(
     r"VTRACE hop=(?P<hop>\w+) rb=(?P<rb>[0-9a-f]+) seat=(?P<seat>\d+) t=(?P<t>\d+) "
     r"node=(?P<node>\S+) link=(?P<link>\S+)(?: n=(?P<n>\d+))?(?: pos=(?P<pos>\d+))?")
+# A foreign pool's vote carries no cast time we can see, so its arrival is timed against the
+# announcing block's slot. That needs slot->wall-clock, which is DERIVED from the log rather than
+# hardcoded: every cast line carries both an absolute t= and the slot it was cast in, so genesis
+# falls straight out of t - slot*SLOT_MS. A hardcoded constant is exactly the kind of thing that is
+# silently wrong for a whole epoch after a network respin.
+SLOT_MS = 1000
+NOW_SLOT = re.compile(r"announce slot (?P<a>\d+), now (?P<now>\d+)")
+
 FETCH = re.compile(
     r"closure fetch attempt #(?P<n>\d+): EB (?P<eb>[0-9a-f]+) \(announce slot (?P<slot>\d+)\) "
     r"source (?P<src>\S+) . (?P<outcome>[A-Z_]+)")
@@ -43,6 +54,7 @@ FETCH = re.compile(
 def collect(lines, own_seats, join_ms):
     """One pass over the log. Returns per-stage sample lists plus the per-peer round-trip split."""
     stages = collections.defaultdict(list)
+    announce_slot, genesis_votes = {}, []
     serve, recv = {}, {}
     peer_rt = collections.defaultdict(list)
     fetch_attempts, fetch_outcome = {}, collections.Counter()
@@ -59,9 +71,14 @@ def collect(lines, own_seats, join_ms):
             stages["closure_cast"].append(max(0, s2v - s2c))
             cast_t[(m["rb"], int(m["seat"]))] = int(m["t"])
             own_seats.add(int(m["seat"]))
+            ns = NOW_SLOT.search(ln)
+            if ns:
+                announce_slot[m["rb"]] = int(ns["a"])
+                genesis_votes.append(int(m["t"]) - int(ns["now"]) * SLOT_MS)
             continue
         m = HELD.search(ln)
         if m:
+            announce_slot[m["rb"]] = int(m["slot"])
             stages["closure_wait"].append(int(m["wait"]))
             ebs.append((int(m["txs"]), int(m["bytes"]), int(m["wait"])))
             continue
@@ -86,6 +103,10 @@ def collect(lines, own_seats, join_ms):
     # round trip does not exist in this data. What does exist, and is keyed on the serve link, is
     # the egress delay to each peer and how long after that serve the vote returned -- i.e. the
     # cost of a peer's position in our fan-out, not that peer's own latency.
+    # Genesis from the log's own (t, slot) pairs; the median absorbs the sub-slot jitter in when a
+    # cast lands inside its slot. Without a single pair we cannot time foreign arrivals at all.
+    genesis_ms = statistics.median(genesis_votes) if genesis_votes else None
+
     # A vote stays in the egress buffer and is re-broadcast to peers that subscribe later, so a
     # naive join yields deltas of hours. Those are re-broadcasts, not latency: a vote is only
     # useful inside its window (announce+3..+7). Anything past join_ms is dropped and COUNTED --
@@ -99,18 +120,83 @@ def collect(lines, own_seats, join_ms):
                 peer_rt[link].append(dt)
             else:
                 dropped["cast_serve"] += 1
+    # Classify by whose SEAT it is, not by whether a serve record exists. Under all-seat tracing we
+    # also relay other pools' votes, so a foreign vote has a serve record too -- joining on that
+    # would file it as a round trip with a ~0ms delta and quietly empty the diffusion curve.
     for key, (t, _) in recv.items():
-        if key in serve:
-            dt = t - serve[key][0]
+        if key[1] in own_seats:
+            if key in serve:
+                dt = t - serve[key][0]
+                if 0 <= dt <= join_ms:
+                    stages["serve_recv"].append(dt)
+                else:
+                    dropped["serve_recv"] += 1
+            continue
+        foreign_first[key] = t
+        slot = announce_slot.get(key[0])
+        if slot is not None and genesis_ms is not None:
+            dt = t - (genesis_ms + slot * SLOT_MS)
             if 0 <= dt <= join_ms:
-                stages["serve_recv"].append(dt)
+                stages["announce_foreign"].append(dt)
             else:
-                dropped["serve_recv"] += 1
-        elif key[1] not in own_seats:
-            foreign_first[key] = t
+                dropped["announce_foreign"] += 1
 
     stages["fetch_attempts"] = sorted(fetch_attempts.values())
     return stages, peer_rt, fetch_outcome, ebs, foreign_first, dropped
+
+
+# The instant the current closure/vote configuration went live: bundle 44b7104ef, which removed
+# blind dial-all (closure.offerOnly), on top of vote.validate=enforce armed minutes earlier.
+#
+# Everything BEFORE this measures a different system and must not be mixed in. The pre-offerOnly
+# producer dialled the whole ring for every EB -- 9.1 dials per EB, EB_ABSENT 1023 against SERVED
+# 135 -- and pre-enforce it cast votes on closures it had not validated. Both distort exactly the
+# curves this page draws. The producer log is rotated often enough that this mostly bites the relay
+# CSVs, which are append-only and otherwise drag in days of the old behaviour.
+CONFIG_EPOCH = "2026-09-04T23:56"
+
+
+def relay_rows(dirpath, since=None):
+    """Per-region diffusion CSVs the relays already write, one row per announced point.
+
+    Columns are relative to that relay's first sighting, so ext_announce_ms / int_announce_ms say
+    how much LATER each source announced a point the relay had already seen. The interesting
+    quantity is which source leads: if the internal mesh is consistently first, the six-machine
+    anycast fleet is earning its keep; if external leads, we are learning from the network and the
+    mesh is only fanning out.
+    """
+    out = {}
+    for f in sorted(glob.glob(os.path.join(dirpath, "*.csv"))):
+        region = os.path.splitext(os.path.basename(f))[0]
+        rows = []
+        with open(f, errors="replace") as fh:
+            head = fh.readline().strip().split(",")
+            if "slot" not in head:      # a tail without its header line
+                fh.seek(0)
+                head = ("first_seen_iso,slot,hash,announce_ms,ext_announces,int_announces,n_pulls,"
+                        "ext_pulls,int_pulls,first_pull_ms,first_pull_class,first_pull_peer,"
+                        "ext_first_pull_ms,int_first_pull_ms,ext_announce_ms,int_announce_ms"
+                        ).split(",")
+            idx = {k: i for i, k in enumerate(head)}
+            for ln in fh:
+                c = ln.rstrip("\n").split(",")
+                if len(c) < len(head):
+                    continue
+
+                def num(k):
+                    try:
+                        return float(c[idx[k]])
+                    except (ValueError, KeyError, IndexError):
+                        return None
+
+                if since and c[0][: len(since)] < since:
+                    continue
+                rows.append({"ext_ann": num("ext_announce_ms"), "int_ann": num("int_announce_ms"),
+                             "first_pull": num("first_pull_ms"),
+                             "cls": c[idx["first_pull_class"]] if "first_pull_class" in idx else ""})
+        if rows:
+            out[region] = rows
+    return out
 
 
 def pct(xs, q):
@@ -145,6 +231,9 @@ STAGES = [
      "Signed vote reaches a peer's socket. Our egress delay."),
     ("serve_recv", "serve &rarr; recv", "#B8403C",
      "The vote comes back to us. Upper bound: our notify poll cadence is inside it."),
+    ("announce_foreign", "announce &rarr; foreign vote seen", "#1F8FA8",
+     "Another pool's vote reaches us, timed from the announcing block's slot. This is network "
+     "diffusion as we observe it, and it is the only curve here we do not control."),
     ("closure_wait", "closure wait", "#5B6A6E",
      "waitMs as the closure assembler reports it, independent of the announce join."),
 ]
@@ -255,6 +344,8 @@ footer code {{ font-family:"IBM Plex Mono",monospace; color:var(--muted); font-s
      is the part we control.</p>
   <div class="card scroll">{peers}</div>
 </section>
+
+{relay_block}
 
 <section class="grid2">
   <div class="card">
@@ -373,8 +464,36 @@ def fmt(v):
     return f"{v/1000:.2f}s" if v >= 1000 else f"{v}ms"
 
 
+def relay_section(relay):
+    """A per-region table plus the CDF series for the fleet's own view of diffusion."""
+    if not relay:
+        return ("", [])
+    series, body = [], []
+    all_ext, all_int = [], []
+    for region, rows in sorted(relay.items()):
+        ext = [r["ext_ann"] for r in rows if r["ext_ann"] is not None]
+        itn = [r["int_ann"] for r in rows if r["int_ann"] is not None]
+        pull = [r["first_pull"] for r in rows if r["first_pull"] is not None]
+        n_int = sum(1 for r in rows if r["cls"] == "int")
+        all_ext += ext
+        all_int += itn
+        share = 100 * n_int / len(rows) if rows else 0
+        body.append(
+            f"<tr><td>{html.escape(region)}</td><td>{len(rows)}</td>"
+            f"<td>{fmt(pct(itn,50))}</td><td>{fmt(pct(ext,50))}</td>"
+            f"<td>{fmt(pct(pull,50))}</td><td>{share:.0f}%</td></tr>")
+    series.append({"key": "relay_int", "label": "relay: mesh announce", "color": "#0E8C7C",
+                   "n": len(all_int), "pts": cdf_points([x for x in all_int if x >= 0])})
+    series.append({"key": "relay_ext", "label": "relay: external announce", "color": "#B26436",
+                   "n": len(all_ext), "pts": cdf_points([x for x in all_ext if x >= 0])})
+    tbl = ("<table><thead><tr><th>Region</th><th>points</th><th>mesh announce p50</th>"
+           "<th>external announce p50</th><th>first pull p50</th><th>pulled from mesh</th>"
+           f"</tr></thead><tbody>{''.join(body)}</tbody></table>")
+    return (tbl, series)
+
+
 def render(stages, peer_rt, fetch_outcome, ebs, foreign, out, mb, window,
-           dropped, join_ms, link_cap=40):
+           dropped, join_ms, relay=None, link_cap=40):
     series, rows = [], []
     for key, label, color, blurb in STAGES:
         xs = stages.get(key, [])
@@ -425,10 +544,14 @@ def render(stages, peer_rt, fetch_outcome, ebs, foreign, out, mb, window,
     else:
         fetch = '<p class="empty">No closure fetch attempts in this window.</p>'
 
+    fx = stages.get("announce_foreign", [])
     if foreign:
         fh = ('<p class="note" style="margin:0">'
-              f"{len(foreign)} foreign vote arrivals observed. "
-              "All-seat tracing is on.</p>")
+              f"<strong>{len(foreign)}</strong> foreign vote arrivals observed across "
+              f"{len({k[1] for k in foreign})} seats; {len(fx)} of them joined to an announcing "
+              "slot and are drawn as the <em>announce &rarr; foreign vote seen</em> curve above. "
+              + (f"p50 {fmt(pct(fx,50))}, p90 {fmt(pct(fx,90))}. " if fx else "")
+              + "All-seat tracing is on.</p>")
     else:
         fh = ('<p class="empty">Empty: VTRACE is filtered to our own seats, so other pools\' '
               "votes are received but never timestamped. Restart the producer with "
@@ -440,6 +563,16 @@ def render(stages, peer_rt, fetch_outcome, ebs, foreign, out, mb, window,
                      + ", ".join(f"{v} {k.replace('_', ' &rarr; ')}" for k, v in dropped.items())
                      + f" pairs more than {join_ms // 1000}s apart &mdash; those are re-broadcasts "
                      "of an already-cast vote to a peer that subscribed later, not latency.</p>")
+
+    relay_tbl, relay_series = relay_section(relay)
+    series += relay_series
+    relay_note = (
+        "The six anycast relays keep their own diffusion log, one row per announced point, timed "
+        "from that relay&rsquo;s first sighting. Both curves are added to the chart above.")
+    relay_block = ""
+    if relay_tbl:
+        relay_block = ('<section><h2>Relay fleet</h2><p class="note">' + relay_note
+                       + '</p><div class="card scroll">' + relay_tbl + "</div></section>")
 
     n_total = sum(len(stages.get(k, [])) for k, *_ in STAGES)
     s2c, s2v = stages.get("announce_closure", []), stages.get("serve_recv", [])
@@ -459,6 +592,7 @@ def render(stages, peer_rt, fetch_outcome, ebs, foreign, out, mb, window,
     page = PAGE.format(
         window=html.escape(window), n_total=n_total, stats=stats, rows="".join(rows),
         peers=peers, fetch=fetch, foreign=fh, mb=mb, drop_note=drop_note,
+        relay_block=relay_block,
         series_json=json.dumps(series),
         now=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%MZ"))
     with open(out, "w") as f:
@@ -474,6 +608,13 @@ def main():
     ap.add_argument("--mb", type=int, default=60, help="tail size in MB (bounded read; log is >5GB)")
     ap.add_argument("--local", help="read this local file instead of ssh")
     ap.add_argument("--out", default="/tmp/leios-latency.html")
+    ap.add_argument("--relay-dir", help="directory of per-region relay-diffusion CSVs")
+    ap.add_argument(
+        "--since",
+        default=CONFIG_EPOCH,
+        help="drop producer log lines and relay rows before this ISO instant. Defaults to"
+        f" {CONFIG_EPOCH}, when the CURRENT closure/vote configuration went live; pass an"
+        " explicit value to widen or narrow. --since '' disables the cut entirely.")
     ap.add_argument("--join-window-ms", type=int, default=120000,
                     help="max cast->serve / serve->recv gap to treat as latency")
     a = ap.parse_args()
@@ -491,14 +632,23 @@ def main():
         lines = out.stdout.splitlines()
         window = f"{a.mb} MB tail"
 
+    if a.since:
+        keep = [ln for ln in lines if not (ln[:4] == "2026" and ln[: len(a.since)] < a.since)]
+        print(f"--since {a.since}: kept {len(keep)} of {len(lines)} log lines", file=sys.stderr)
+        lines = keep
+
     stamps = [ln[:20] for ln in lines if ln[:4] == "2026"]
     if stamps:
-        window = f"{stamps[0][:16]}Z &rarr; {stamps[-1][:16]}Z"
+        window = f"{stamps[0][:16]}Z \u2192 {stamps[-1][:16]}Z"
 
     stages, peer_rt, fetch_outcome, ebs, foreign, dropped = collect(
         lines, set(), a.join_window_ms)
+    relay = relay_rows(a.relay_dir, a.since) if a.relay_dir else {}
+    if relay:
+        print(f"  relay: {sum(len(v) for v in relay.values())} rows across "
+              f"{len(relay)} regions", file=sys.stderr)
     n = render(stages, peer_rt, fetch_outcome, ebs, foreign, a.out, a.mb, window,
-               dropped, a.join_window_ms)
+               dropped, a.join_window_ms, relay)
     for key, label, *_ in STAGES:
         xs = stages.get(key, [])
         print(f"  {label.replace('&rarr;','->'):24} n={len(xs):<6} "
