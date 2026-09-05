@@ -1445,6 +1445,14 @@ public final class LeiosEbFollower {
     byte[][] bodies = new byte[n][];
     int missing = n;
     int verified = 0;
+    // PULL PROFILE (measurement only). CLOSURE_INCOMPLETE lumps two causes that need opposite
+    // fixes: a peer that replied with FEWER bodies than asked, and a peer that went silent until
+    // the 10s deadline. The vote window is only 4s wide ([announce+3, +7]), so one timeout burns
+    // it outright while a short reply may still finish in time. The counters below tell them apart.
+    long pullStartNanos = System.nanoTime();
+    int rounds = 0;
+    int requested = 0;
+    boolean timedOut = false;
     for (int attempt = 0; attempt < MAX_CLOSURE_ATTEMPTS && missing > 0; attempt++) {
       // The still-missing indices, batched under the per-request byte budget.
       java.util.List<Integer> want = new java.util.ArrayList<>(missing);
@@ -1453,7 +1461,9 @@ public final class LeiosEbFollower {
           want.add(idx);
         }
       }
+      rounds++;
       for (java.util.List<Integer> batch : byteBudgetBatches(want, eb)) {
+        requested += batch.size();
         fetch.send(
             new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
                 .encode());
@@ -1464,6 +1474,7 @@ public final class LeiosEbFollower {
           // one fetch round per reconnect, then AWAIT until the peer reset — votes froze).
           replyItem = fetch.receiveItem(replyTimeoutNanos);
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
+          timedOut = true;
           LOG.log(
               System.Logger.Level.WARNING,
               "🌿 LeiosFetch: no closure reply for "
@@ -1471,6 +1482,7 @@ public final class LeiosEbFollower {
                   + " ("
                   + timedOutOrClosed.getMessage()
                   + ") — skipping this EB, follow continues");
+          logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
         if (!(DemoLeiosFetch.decode(replyItem) instanceof DemoLeiosFetch.BlockTxs reply)) {
@@ -1502,8 +1514,57 @@ public final class LeiosEbFollower {
     if (missing == 0 && !store.hasTxs(point)) {
       store.putTxs(point, java.util.List.of(bodies));
     }
+    logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
   }
+
+  /**
+   * One line per closure pull: {@code 🔬 pull} with refs / requested / verified / rounds / elapsed
+   * and whether the 10s reply deadline fired.
+   *
+   * <p><b>Why this exists.</b> {@code CLOSURE_INCOMPLETE} conflates a peer that answered SHORT with
+   * a peer that went SILENT, and the two want opposite fixes. The vote window is 4s wide
+   * ({@code [announce+3, +7]}) while {@link #TARGETED_REPLY_TIMEOUT_NANOS} is 10s, so a single
+   * silent peer costs more than the whole window; a short reply may still finish inside it, since
+   * the retry re-requests only what is still missing. Measured 2026-09-05: 36% of fetch outcomes
+   * were CLOSURE_INCOMPLETE, cause unknown — this is what tells them apart.
+   *
+   * <p>Off by default behind {@code -Dcardano.bean.leios.pull.profile}.
+   */
+  private static void logPullProfile(
+      DemoPoint point,
+      int refs,
+      int requested,
+      int verified,
+      int rounds,
+      long startNanos,
+      boolean timedOut) {
+    if (!PULL_PROFILE) {
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "🔬 pull slot="
+            + point.slot()
+            + " refs="
+            + refs
+            + " requested="
+            + requested
+            + " verified="
+            + verified
+            + " missing="
+            + (refs - verified)
+            + " rounds="
+            + rounds
+            + " ms="
+            + ((System.nanoTime() - startNanos) / 1_000_000)
+            + " outcome="
+            + (timedOut ? "TIMEOUT" : (verified == refs ? "COMPLETE" : "SHORT")));
+  }
+
+  /** {@code -Dcardano.bean.leios.pull.profile}: one 🔬 pull line per closure fetch. */
+  private static final boolean PULL_PROFILE =
+      Boolean.getBoolean("cardano.bean.leios.pull.profile");
 
   /**
    * Split {@code indices} (ascending) into request batches whose referenced tx bytes stay under
