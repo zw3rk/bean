@@ -180,6 +180,14 @@ public final class LeiosBlsStakeLoader {
   /**
    * Join and select in one step, at the pinned {@code committeeStakeCoverage} of 99/100 — the whole
    * w32 committee construction from the two things bean already has.
+   *
+   * <p><b>{@code prototype-2026w35} only.</b> The coverage cutoff is that generation's rule;
+   * {@code prototype-2026w36} seats {@code min(leiosCommitteeSize, n)} by count instead, and a
+   * different membership means different seat indices. Production goes through {@link
+   * LeiosSeatCommittee#select(java.util.List,
+   * com.zw3rk.bean.consensus.leios.LeiosParams,
+   * com.zw3rk.bean.ledger.conway.LeiosPrototype)}, which picks the rule from the generation;
+   * this helper is for callers that mean the w35 rule specifically.
    */
   public static LeiosSeatCommittee committeeFor(
       PoolDistribution distribution,

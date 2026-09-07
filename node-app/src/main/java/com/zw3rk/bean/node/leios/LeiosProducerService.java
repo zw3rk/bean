@@ -78,7 +78,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * are verified against the seat's pool-id-derived key over the 34-byte {@code 0x5820‖rbHash}
  * preimage and tallied. At τ=3/4 of committee weight the tally assembles the real {@code
  * [signers_bitfield, 48B aggregate]} {@code LeiosCert}, which {@link #certifyFor} hands the forge
- * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#MIN_CERTIFICATION_GAP} ∧
+ * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#minCertificationGap()} ∧
  * closure held ∧ cert assembled).
  *
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
@@ -101,7 +101,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * after {@link #onForgeTick} returns; {@link #certifyFor} then sees no certificate yet and forges a
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
  * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
- * certification needs {@code gap > }{@link LeiosParams#MIN_CERTIFICATION_GAP}{@code = 10}, so three
+ * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
+ * prototype-2026w35, governed from prototype-2026w36), so three
  * slots separate the last cast from the first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
@@ -380,7 +381,7 @@ public final class LeiosProducerService {
    *
    * <p>128 MiB caps the retained closure arena at a few percent of that heap while holding several
    * worst-case closures — far more than the announce→certify gap ({@link
-   * com.zw3rk.bean.consensus.leios.LeiosParams#MIN_CERTIFICATION_GAP} slots) needs to resolve
+   * com.zw3rk.bean.consensus.leios.LeiosParams#minCertificationGap()} slots) needs to resolve
    * a CertRB's own EB. Exceeding it evicts oldest-first, which degrades exactly like never having
    * fetched the closure: the fold takes the loud body-only fallback rather than the node exhausting
    * its heap.
