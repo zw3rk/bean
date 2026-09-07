@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.dijkstra;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
@@ -79,6 +80,15 @@ public record SubTransaction(
    * drops at decode.
    */
   public static List<SubTransaction> decodeOrderedSet(byte[] rawSubTransactions) {
+    return decodeOrderedSet(rawSubTransactions, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #decodeOrderedSet(byte[])} under an explicit prototype generation — the parent body's,
+   * so a sub-transaction is never read under a different grammar than the body that carries it.
+   */
+  public static List<SubTransaction> decodeOrderedSet(
+      byte[] rawSubTransactions, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawSubTransactions));
     if (r.peekMajorType() == 6) {
       long tag = r.readTag(); // optional ordered-set tag — must be 258 if present
@@ -101,7 +111,7 @@ public record SubTransaction(
             "duplicate element in sub_transactions (body key 23): it is a nonempty_oset, so every"
                 + " sub_transaction must be distinct");
       }
-      subs.add(decodeOne(rawSubTransaction));
+      subs.add(decodeOne(rawSubTransaction, prototype));
     }
     if (subs.isEmpty()) {
       throw new IllegalStateException("sub_transactions (body key 23) must be a non-empty set");
@@ -119,7 +129,7 @@ public record SubTransaction(
    * the fee (key 2), collateral (13/16/17) and nested sub_transactions (key 23) and permitting key
    * 24. The witness set is typed via Conway when it carries no Dijkstra novelty.
    */
-  private static SubTransaction decodeOne(byte[] subTxCbor) {
+  private static SubTransaction decodeOne(byte[] subTxCbor, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(subTxCbor));
     long n = r.readArrayHeader();
     if (n != 3) {
@@ -146,7 +156,7 @@ public record SubTransaction(
     // nested sub_transactions (key 23), and permits required_top_level_guards (key 24). This
     // matches
     // the upstream level-aware sparse decoder (Dijkstra/TxBody.hs @ PinnedCddl#COMMIT).
-    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, true);
+    DijkstraTransaction body = DijkstraTx.decodeBody(rawBody, true, prototype);
     return new SubTransaction(
         body, typeWitnessSet(rawWitnessSet), rawBody, rawWitnessSet, rawAuxiliaryData);
   }
