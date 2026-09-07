@@ -190,7 +190,13 @@ final class PeerHeaderValidatorTest {
   }
 
   @Test
-  void checksLeadershipOnlyInTheSnapshotEpochForAKnownIssuer() {
+  void checksLeadershipWheneverADistributionIsInForce() {
+    // A2 (2026-09-08 review): the gate is on the DISTRIBUTION being in force, not on the issuer
+    // appearing in it. This test previously asserted `false` for the middle case — an issuer
+    // absent from the in-force snapshot distribution — which is the conflation A2 identifies: an
+    // absent issuer in an available, settled distribution has a definite sigma = 0, which is a
+    // definite negative verdict rather than an absence of one. It is now checked (and rejected on
+    // sigma = 0), while the epoch-1 case still skips because no distribution is in force there.
     StubCrypto crypto = new StubCrypto();
     Map<String, PoolDistribution.PoolStake> stake =
         Map.of(
@@ -198,11 +204,11 @@ final class PeerHeaderValidatorTest {
             new PoolDistribution.PoolStake(ISSUER_A, new byte[32], 1, 100, 1));
     PeerHeaderValidator v = validator(crypto, 0L, stake); // snapshot epoch = 0
 
-    v.verify(header(5, ISSUER_A, 0, 0x20, 1)); // epoch 0, known issuer → leadership checked
-    v.verify(header(6, ISSUER_B, 0, 0x20, 2)); // epoch 0, unknown issuer → no leadership
-    v.verify(header(15, ISSUER_A, 0, 0x20, 3)); // epoch 1 (≠ snapshot) → no leadership
+    v.verify(header(5, ISSUER_A, 0, 0x20, 1)); // epoch 0, included issuer  → leadership checked
+    v.verify(header(6, ISSUER_B, 0, 0x20, 2)); // epoch 0, absent issuer    → checked, sigma = 0
+    v.verify(header(15, ISSUER_A, 0, 0x20, 3)); // epoch 1, no distribution → not checked
 
-    assertEquals(List.of(true, false, false), crypto.leadershipSeen);
+    assertEquals(List.of(true, true, false), crypto.leadershipSeen);
   }
 
   @Test

@@ -353,17 +353,23 @@ final class Regression_156_peer_leadership_gate2_monitor_mode {
   }
 
   @Test
-  void monitorSkipsAnUnknownIssuerJustLikeEnforceWould() {
-    // No stake entry for this issuer ⇒ leadership is not applicable (σ = 0 by construction) — the
-    // same gating ENFORCE itself applies. Nothing to monitor, so no log.
+  void monitorReportsAnAbsentIssuerJustLikeEnforceWouldRejectIt() {
+    // A2 (2026-09-08 review). This test previously asserted the opposite — that an issuer with no
+    // stake entry was skipped, "σ = 0 by construction" — which is exactly the conflation A2
+    // identifies. A settled distribution that does not contain the issuer is a definite σ = 0, a
+    // definite negative verdict, so ENFORCE rejects it and MONITOR must therefore report the same
+    // would-be reject. Gate 2's whole contract is that MONITOR sees precisely what ENFORCE decides.
     RecordingCrypto crypto = new RecordingCrypto();
     crypto.leadershipPasses = false;
     PeerHeaderValidator v = validator(crypto, LeadershipMode.MONITOR);
-    byte[] unknownIssuer = filled(28, 0xB2);
-    String err = captureErr(() -> assertTrue(v.verify(header(5, unknownIssuer, 0x20))));
-    assertEquals(List.of(false), crypto.leadershipSeen, "leadership never evaluated for σ=0");
-    assertEquals("", err);
-    assertEquals(0L, v.monitorWouldRejectCount());
+    byte[] absentIssuer = filled(28, 0xB2);
+    String err = captureErr(() -> assertTrue(v.verify(header(5, absentIssuer, 0x20))));
+    assertEquals(
+        List.of(false, true),
+        crypto.leadershipSeen,
+        "MONITOR admits on steps 1-3, then re-evaluates with the threshold to learn the verdict");
+    assertTrue(err.contains("[peer-leadership monitor]"), "the would-be reject is reported");
+    assertEquals(1L, v.monitorWouldRejectCount());
   }
 
   @Test

@@ -404,10 +404,19 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // G1b); fall back to the static snapshot distribution (snapshot epoch only) when unwired or
     // unanswered for this epoch. An issuer absent from the in-force distribution has σ = 0 → the
     // σ-independent crypto chain is verified with the evolved nonce.
+    //
+    // A2: availability and membership are tracked SEPARATELY. `stake == null` alone cannot decide
+    // whether leadership is judgeable, because it means two different things: "there is no
+    // distribution to judge against" (skip — see #149 below) and "there IS one, in force and
+    // settled, and this issuer is not in it" (a definite sigma = 0, i.e. a definite negative
+    // verdict). Collapsing the second into the first admitted headers that in-force zero stake
+    // should exclude.
     PoolDistribution.PoolStake stake = null;
+    boolean distributionInForce = false;
     Optional<PoolDistribution> livePd =
         liveDistribution.flatMap(src -> src.poolDistributionForEpoch(currentEpoch));
     if (livePd.isPresent()) {
+      distributionInForce = !livePd.get().pools().isEmpty();
       for (PoolDistribution.PoolStake p : livePd.get().pools()) {
         if (HEX.formatHex(p.poolId()).equals(issuerHex)) {
           stake = p;
@@ -416,6 +425,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       }
     } else if (currentEpoch == snapshotEpoch) {
       stake = stakeByPoolId.get(issuerHex);
+      distributionInForce = !stakeByPoolId.isEmpty();
     }
     // #149: assert the leader-stake threshold only when this epoch's σ is SETTLED + immutable. The
     // header-first follow can reach an epoch's headers before the ledger settles that epoch's stake
@@ -428,7 +438,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // frontier has proven immutable. See PoolDistributionSource#leadershipSettledEpoch.
     long settledFrontier =
         liveDistribution.map(PoolDistributionSource::leadershipSettledEpoch).orElse(Long.MAX_VALUE);
-    boolean leadershipApplicable = stake != null && currentEpoch <= settledFrontier;
+    // A2: gate on the distribution being in force and settled, NOT on this issuer appearing in
+    // it. The #149 posture is preserved exactly — an unavailable or unsettled distribution still
+    // skips — while a known-absent issuer is now judged, with the sigma = 0 assigned just below.
+    boolean leadershipApplicable = distributionInForce && currentEpoch <= settledFrontier;
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
     boolean checkLeadership = leadershipMode == LeadershipMode.ENFORCE && leadershipApplicable;
