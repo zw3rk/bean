@@ -1,5 +1,7 @@
 # Full-codebase adversarial review — 2026-09-08
 
+**Review history:** the first pass below describes baseline `54d87a7f…`. The [additional depth review](#additional-depth-review--2026-09-08) adds **eight findings: four High and four Medium**, with local controls and separate verification. Sibling panes committed fixes to several first-pass findings during the follow-up. The original 25-entry register is historical evidence, not a claim that all 25 remain open at the latest HEAD. This follow-up does not audit those fixes for closure.
+
 **Reviewed baseline:** `54d87a7f79c6277f0a9a7b3906cdbe2baf9658e7`, plus the nine pre-existing modified/untracked files listed below. This is a review of the working tree, not just the commit.
 
 **Verdict:** the retained node has important validation and state-consistency defects despite a passing unit/property test closure. Most urgent is **A1: multi-peer adoption does not invoke the configured transaction/block ledger validator**. Independent defects affect leadership enforcement, local-forge adoption, protocol-version propagation, governance, script decoding, resource ownership, and test evidence. An enforcing single-peer configuration is not proof that the multi-peer configuration enforces the same rules.
@@ -427,3 +429,244 @@ The repository's static readiness strings describe the retained ownership/policy
 - `nix develop -c make secret-scan` — **FAIL**, make exit 2, completed inside the separate 900-second limit. Gitleaks scanned about 51.17 MB and reported 44 raw matches; the repository gate rejected **38 unreviewed fingerprints**: 37 under `conformance/`, plus `node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:569`. It also reported a stale allow-list fingerprint at that test's former line 524. Log: `/tmp/bean-review-secret-scan.log`.
 - These scanner matches are **not 38 established credential disclosures** and are not added to the code-finding count. The reported contexts include conformance public-key/hash fields, a fixture seed, and the synthetic UUID in `parsesTheTipSinkFlags`. Match provenance still needs explicit classification before a clean policy result can be claimed. No matched values, credentials, scanner raw JSON, or suppression changes are included in this deliverable. The smallest next policy check is to review the 38 fingerprints, correct only justified fixture/line-drift suppressions with matching digests, then rerun `nix develop -c make policy-check` with an adequate bounded deadline.
 - Final source-reference and register checks found 25 uniquely numbered finding sections with the declared severity totals, no missing fully specified production-source paths, and no trailing whitespace. The eight pre-existing source/test files retained their initial SHA-256 values; the concurrently updated signing-rate TSV was preserved. The only review-authored repository change is this report. No finding has been represented as fixed.
+
+## Additional depth review — 2026-09-08
+
+### Scope, baseline, and result
+
+This follow-up deepened the earlier sampled coverage of storage persistence, reward/epoch state, peer lifecycle, mempool eviction, and local query acquisition. It adds **eight verified findings: four High and four Medium**. Each has a synthetic local negative case and a positive control. The controls sometimes identify a working downstream guard; they are included to keep impact claims accurate.
+
+**Moving working-tree baseline:** the prior report was committed as `f18896138fe5f8c999da94f6e7f39f6f254e919d`. A specialist recorded `3ff0a49c28fee3917d95bc64fa06bffac88a9ee2` during this pass. Sibling panes concurrently committed Cdf, EB sidecar, leadership, forked-protocol-version, collateral, and plotting fixes. The final source capture for this follow-up used HEAD `f090e8cbc2d281e8270cf3eb78e8df6b37085ad7`, plus the existing uncommitted Leios edits. Twenty-five key source files were hashed into `/tmp/bean-deep-final-evidence/source-hashes.json` before the final probe rerun. This was not an isolated checkout; shared source and test outputs could change. The final drift check below states what was actually observed.
+
+The review authored only changes to this report. Existing dirty files and sibling commits were preserved. “No source edits by this review” must not be read as “no source changes anywhere during the session.” The first-pass finding register and test totals retain their original baseline. This follow-up does not claim that the sibling fixes close their findings, and does not combine historical counts into a current open-vulnerability total.
+
+| ID | Severity | Verified defect | Activation / evidence limit |
+|---|---|---|---|
+| S1 | High | Continued operation after failed manifest publication exposes a spent output as present | Storage exception caught by checkpoint caller; real handle/store continuation and reopen probe |
+| E1 | High | Checkpoint omits frozen reward fees and pending donations | TRUST resume enabled; real codec and next-boundary divergence |
+| E2 | High | Current pool parameters replace frozen reward inputs | Adopted pool re-registration/retirement; real epoch-state probe with rollback control |
+| P1 | High | One future advertised tip continues suppressing forging after the report becomes stale | Multi-peer producer with legacy OFF/MONITOR gate; helper/caller composition |
+| S2 | Medium | Pruning past a wedged reader leaves a segment-ID gap that prevents reopen | Non-archival retention; existing in-flight-reader fault seam |
+| P2 | Medium | Old async completion marks a replacement peer connection active | Retained governor public API; no current node-app caller established |
+| R1 | Medium | Eviction leaves an invalid account-dependent survivor in the mempool | Full-validation capacity path; forge guard catches the demonstrated case |
+| R2 | Medium | Acquired local query state is neither the requested point nor stable across requests | Live N2C server; real in-memory protocol session |
+
+### S1 — High: continued operation after manifest publication failure can resurrect a spent output
+
+**Primary locations:** `storage/src/main/java/com/zw3rk/bean/storage/LsmUtxoStore.java:630–637` and `:390–395`; `storage/src/main/java/com/zw3rk/bean/storage/RollbackUtxoStoreSupport.java:542–552`; `storage/src/main/java/com/zw3rk/bean/storage/LedgerHandle.java:111–129`.
+
+**Behavior.** `flush` publishes its new run into the in-memory run list and advances `highestFlushedSlot` before persisting the manifest. It removes the flushed entries from the memtable only after all manifest publication operations succeed. The manifest operation moves the temporary file to `MANIFEST`, then forces its directory. If that last operation fails, the run is already in memory and the new manifest is already published, but the memtable still contains the same created outputs. The method propagates the error without either making this state safe for continued writes or poisoning the store.
+
+`delete` assumes that a Present entry in the memtable has never been flushed, so it removes that entry without adding a tombstone. In the failed-flush state this assumption is false. A later spend therefore reveals the already-published run's old Present value. A subsequent successful flush publishes that run again. Reopening then returns the spent output as Present.
+
+**Paired local evidence.** A temporary probe uses the actual `LedgerHandle` abstraction used by the node, rather than changing disk files or directly replacing ledger state:
+
+1. Create a fresh LSM and a handle with an output-create diff at slot 1.
+2. Fold the handle through slot 1. In the negative case, use the existing `MANIFEST_DIRECTORY_FSYNC` fault seam to throw `StorageException` after the manifest move and before the directory force. Retain the original handle when folding throws, as the real caller's assignment does.
+3. Apply a spend/tombstone diff at slot 2, and successfully fold through slot 2.
+4. Inspect the live store, close it, reopen it, and inspect again.
+
+Normal case: Tombstone both live and after reopen. Failure case: Present both live and after reopen. Probe exited 0; this is an observed durable wrong UTxO answer, not merely a hypothesized crash ordering.
+
+**Production caller closure.** `MultiForkUtxo.foldThrough:149–155` replaces the selected handle only after `LedgerHandle.foldThrough` returns. `MultiForkUtxoSink.persistUpTo:342–365` calls that fold on the selected fork. Its backing is `SnapshotUtxoLsm.SnapshotSettled`, whose put/delete/flush operations directly delegate to the LSM (`consensus/src/main/java/com/zw3rk/bean/consensus/utxo/SnapshotUtxoLsm.java:320–343`). The periodic checkpoint loop calls the sink at `FullNodeMain:891–898`, catches `RuntimeException` at `:906–912`, logs the flush error, and deliberately keeps the follow loop running. The real directory-force wrapper raises `RollbackUtxoStore.CorruptStoreException` for I/O failure; the broad RuntimeException catch still continues. There is no poison/readiness transition at this boundary. Thus a later block can spend a created output before a later checkpoint folds its spend. The ordinary single-view SnapshotUtxoLsm fold paths also use the same backing.
+
+The failure requires a storage/publication exception and continued operation. No claim is made that an unauthenticated peer can directly cause a filesystem force failure, or that a full signed transaction containing a re-spend was exercised. The exact confirmed impact is a spent output exposed as present through the real UTxO storage/folding seam and retained on reopen.
+
+**Fix direction.** Make post-publication failure semantics explicit. A safe minimal policy is to poison a store after an ambiguous flush publication error and prevent subsequent reads/writes until recovery reopens a coherent generation; the node must honor that poison rather than log-and-continue. A retryable policy needs to reconcile the published generation and memtable before exposing continued operations. Independently, the delete optimization must not treat memtable Present as proof that no run contains that key after a failed publication. Do not merely remove memtable entries in a broad finally block: failure before a durable manifest commit can then lose the only recoverable copy.
+
+**Regression requirements.** Cover successful create → fold → spend → fold, plus each caught publication error followed by the same continuation. Verify both live lookup and reopen. Test actual `LedgerHandle` and periodic checkpoint exception handling. Existing `LsmUtxoStoreTest.flushCrashPublishesOnlyACompleteOldOrNewGeneration:255–296` immediately closes/reopens after each modeled crash; it does not cover a caught I/O error followed by continued operation on the same live instance.
+
+### S2 — Medium: bounded pruning with a wedged reader leaves an unreopenable segment layout
+
+**Primary locations:** `storage/src/main/java/com/zw3rk/bean/storage/ImmutableDb.java:416–430`, `:575–600`, `:655–661`, and `:870–881`.
+
+**Behavior.** `dropSegment` first removes a segment's records and removes the segment from the owning map. If its in-flight reader count does not drain within the bounded wait, it deliberately leaves the descriptor and file behind. `pruneBelow` nevertheless continues deleting later eligible segments. The normal reopen path requires consecutive segment IDs. When an older leftover file precedes a successfully removed segment, there is now a hole that reopen rejects.
+
+**Paired local evidence.** Create three segments with one record each (IDs 0, 1 and 2), using the normal append API. Prune below all three slots; active segment 2 must remain. In the negative case, call the existing `segmentForTest(0).pinInflightForTest()` seam before pruning to model a wedged reader. Close normally, then reopen.
+
+- Normal: two records pruned; reopen succeeds, tip block 2.
+- Wedged: two records reported pruned; reopen throws `discontinuous immutable segment ids: 0 then 2`.
+
+The remaining files are segment 0 and segment 2: 0 was unhooked but deliberately not unlinked, whereas 1 was deleted. A graceful close writes a sidecar listing only segment 2. Reopen sees the extra segment 0, rejects the stale sidecar, and scans the disk files. That scan reaches the explicit segment-contiguity failure. No crash or external file alteration is needed.
+
+The comment at `dropSegment:595–599` promises only a leaked file/descriptor while the store remains usable. That is true of the current process but false of subsequent reopen. The fault persists after the stalled read would eventually finish, because the retired segment has no remaining owner to schedule its deletion.
+
+**Production caller closure.** `HistoryRetention.startPruner:109–137` installs a pruner for configured non-archival retention; its callback invokes `ChainDb.pruneBelow`, which calls `ImmutableDb.pruneBelow` (`ChainDb:1579–1585`). `Pruner.tick:91–113` considers the call successful and advances its horizon. Archival mode (the default) does not run this path. Pruning requires at least two eligible old segments after an oldest reader misses the drain bound. The probe uses the repository's exact wedged-reader seam; it does not claim to reproduce a physical sick disk or remote-triggered permanently blocked read.
+
+**Fix direction.** Preserve a recoverable contiguous on-disk prefix during partial prune. For example, stop the prune batch before deleting newer segments if an older one cannot be retired/deleted, and keep explicit ownership of deferred retirements. Another design is a durable prune frontier/manifest that lets reopen identify old leftover files unambiguously. Do not merely weaken the scanner's general contiguity check; that would hide genuinely missing retained chain data.
+
+**Regression requirements.** Extend `Regression_lowlvl12_dropsegment_bounded_spin` with a clean close/reopen after the timeout case, plus the normal prune control. Cover a reader that later drains and ensure deferred cleanup has an owner. The existing test checks bounded return, correct current-process indices and subsequent append, but not reopen.
+
+### E1 — High when TRUST checkpoint resume is enabled: the accounting checkpoint omits two inputs that change the next epoch transition
+
+**Locations.** `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerState.java:164-183,1310-1333,1800-1816,1869-1879,2347-2367,2443-2450`; `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerStateCheckpointCodec.java:107-134`; `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/checkpoint/SettledLedgerCheckpointer.java:204`; `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/checkpoint/LedgerCheckpointResume.java:196-201`; `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/checkpoint/CheckpointVerifyingBlockSink.java:173-177`; `node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java:702-713,2330-2349`.
+
+The snapshot is advertised as a self-contained capture of non-UTxO-derived accounting state. It omits both `rewardFeeSnapshot` and `pendingTreasuryDonation`. The serializer cannot carry either because neither is a `Snapshot` field.
+
+1. `restore()` replaces the frozen reward fee snapshot with the current live fee pot. A checkpoint cut after fees accrue therefore consumes some current-epoch fees in the next reward calculation, before the uninterrupted node would consume them. The following snapshot timing can become correct again, but that does not undo the earlier redistribution among treasury, reserves and reward accounts. The comment that the imprecision self-corrects refers to the snapshot scalar, not exact restoration of the monetary state.
+2. A fresh restored instance has zero pending donations. Those donations have already been charged to transaction value and removed from UTxO. Rebuilding incremental stake from UTxO cannot recover this missing pot. The next boundary therefore omits a real treasury credit.
+
+**Production closure and scope.** The settled writer encodes precisely this `snapshot()`. The resume helper creates a fresh `LedgerState` and restores precisely that decoded snapshot, then re-derives only incremental UTxO stake. `FullNodeMain` permits TRUST restoration only when `cardano.bean.ledger.checkpoint=true` and `cardano.bean.ledger.checkpoint.trust=true`, plus checkpoint consistency checks. The feature is default OFF; VERIFY keeps the fresh fold. This is not a default-mode assertion. The equal-point/digest checks cannot detect a field the payload never contains. VERIFY likewise compares the same lossy serialization and can report MATCH while these hidden values differ; testing only round-trip serialized equality cannot close this issue.
+
+**Local reproduction.** `/tmp/BeanEpochProbe.java` uses the real public LedgerState methods and real CBOR checkpoint codec, against existing compiled project classes. Seed fee pot/frozen fee 10,000, accrue 700 fees, then codec-round-trip:
+
+```
+FEE before=10000 restored=10700 rewardFees=10000/10700
+FEE boundary pots original=Optional[Pots[treasury=9643, reserves=1001357, fees=700]] restored=Optional[Pots[treasury=10213, reserves=1001487, fees=0]]
+DONATION boundary treasury original=1700 restored=1000
+BOUNDARY checkpoint control fee=true rewards=true
+```
+
+The donation branch seeds treasury 1,000, accrues a transaction's 700 donation, round-trips, then calls `tickEpoch()` on both instances. The no-new-fees/no-donations control preserves both reward fee input and the computed reward result. This is a synthetic accounting-state probe, not a signed transaction/block integration test; the fee example intentionally leaves reward accounts unregistered so their rewards route to treasury. The disputed behavior requires only legitimate nonzero fees/donations, not these particular reward constants.
+
+**Primary rule.** [Shelley SNAP](https://github.com/IntersectMBO/cardano-ledger/blob/9edd1c664054803348e5f9edfa13529e4e844284/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Snap.hs#L87) stores `ssFee` at the boundary. [PulsingReward](https://github.com/IntersectMBO/cardano-ledger/blob/9edd1c664054803348e5f9edfa13529e4e844284/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs#L134) uses that stored fee input. [Conway EPOCH](https://github.com/IntersectMBO/cardano-ledger/blob/9edd1c664054803348e5f9edfa13529e4e844284/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs#L330) moves pending donations into treasury and clears them. These sources establish separate state inputs, not a requirement to reproduce Haskell's internal serialization.
+
+**Remedy and regression requirements.** Persist both scalars in a new format version. Old snapshots lacking them must trigger an exact reconstruction or decline TRUST, rather than guess. Add forward-transition parity tests across a checkpoint made mid-epoch: with and without fees, with and without donations, with registered and unregistered reward recipients, and across a rollback/reapply boundary. Compare future reward maps and all pots, not just serialized `Snapshot` equality. Extend the verification projection to include every transition-relevant field.
+
+### E2 — High: mutable current pool parameters replace the frozen pool parameters required by go-snapshot rewards
+
+**Locations.** `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerState.java:332-337,503-537,602-605,1223-1237,1800-1816,2049-2056`; `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/RewardsCalculator.java:99-106,134-159,172-183`; `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/StakeSnapshot.java` and `StakeSnapshots.java:71-75`; `consensus/src/main/java/com/zw3rk/bean/consensus/runtime/LedgerStateTracker.java:481-483,649-661`; `node-app/src/main/java/com/zw3rk/bean/node/localclient/StakingQueryCodec.java:325-333`.
+
+`computeRewardUpdate()` combines frozen `snapshots.go()` stake with one `poolParams` map. The map is seeded from the snapshot reward state, but every pool registration/re-registration immediately overwrites it. It also immediately overwrites `currentPoolParams`, while the system has no future-parameter state. `recordedRotate()` rotates stake snapshots only; it does not rotate pool reward parameters. Reaping a retiring pool deletes its reward parameters altogether even when the rewarded go snapshot still contains it.
+
+This produces two direct discrepancies. A pool can change its reward account/pledge/cost/margin after the rewarded stake snapshot was frozen and Bean computes the historical reward using the new declaration. A pool that retired after the go snapshot was frozen loses its remaining reward row before that frozen snapshot stops governing rewards. The latter is explicitly acknowledged at `RewardsCalculator.java:104-106`; the former follows from the same lifetime mismatch. This concerns an otherwise valid pool certificate: it does not depend on bypassing phase-1 validation.
+
+**Production closure.** The tracker applies decoded certificates through `applyStakeCerts()` and, at each epoch boundary, invokes `computeRewardUpdate()` followed by `tickEpoch(update)`. The returned reward amounts change account balances and pots. The normal journal restores overwritten parameters on rollback, but does not supply the missing historical versions while following the adopted chain. The N2C future-parameter map is always emitted empty, consistent with the missing model.
+
+**Local reproduction and controls.** Seed epoch 10 with the same mark/set/go snapshot and one pool whose old reward account would receive 6,523. Compute the result, apply only a re-registration that changes its reward account, and recompute before any boundary:
+
+```
+REREG old/new reward before=6523/0 after=0/6523 epoch=10
+ROLLBACK restores reward=true
+RETIRED frozen go reward actual=0 retained-params-control=6523
+```
+
+The rollback control opens/commits a real ledger journal frame and rolls back to its parent: the entire reward `Result` again equals the original. The retirement case records 10 current-epoch blocks, schedules retirement for epoch 11, ticks, and compares Bean's result to the same calculator supplied with the pool parameters retained from the unchanged go snapshot. The latter comparison isolates the missing input; it is not an independent reimplementation of the reward formula. The probe applies certificate effects directly; it does not prove a signed full-block network delivery or quantify reward drift on a deployed network.
+
+**Primary rule.** [Shelley POOL](https://github.com/IntersectMBO/cardano-ledger/blob/9edd1c664054803348e5f9edfa13529e4e844284/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs#L264) stores re-registration parameters in `psFutureStakePoolParams` and cancels retirement; it does not overwrite the active pool row immediately. [PulsingReward](https://github.com/IntersectMBO/cardano-ledger/blob/9edd1c664054803348e5f9edfa13529e4e844284/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs#L94) obtains both stake and pool snapshots from `ssStakeGo`, then iterates those frozen pool snapshots at line 150. Thus the original go-snapshot pool row remains authoritative for that reward calculation.
+
+**Remedy and regression requirements.** Model current, pending, and mark/set/go pool parameter lifetimes; retain frozen reward rows after live retirement until their snapshot expires. Persist and journal each relevant version. Test re-registration before and after reward calculation starts, repeated updates in one epoch, different reward accounts, changed pledge/cost/margin, retirement before the old snapshot ages out, cancellation of retirement, and rollback/reapply over each boundary. Preserve the existing cancellation/ordered-certificate controls; changing their semantics to match immediate activation would mask the defect.
+
+### P1 — High — One unvalidated advertised tip can poison production gating until the retained future frontier expires or the holder resets
+
+**Locations:** `node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java:4173`; `node-app/src/main/java/com/zw3rk/bean/node/LiveEpochNonce.java:87`; `node-app/src/main/java/com/zw3rk/bean/node/ForgeSyncGate.java:302` and `:734`; live wiring `node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java:2873`, caller `node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java:1432`.
+
+**Trigger and proof:** A connected follow peer supplies a ChainSync RollForward or RollBackward with a future advertised tip. The follower publishes the advertisement before header parsing or fragment validation. The value is a retained global maximum, with no peer ownership, expiration or reset on disconnect. A subsequent honest advertisement only refreshes the timestamp; it cannot reduce the maximum. The production OFF/MONITOR gate clamps this saved maximum to the *current* wall-clock slot at every evaluation. Its first `caughtUp` branch rejects any adopted tip more than 50 slots behind that value, independently of both signal freshness and whether a validated candidate is actually ahead.
+
+This means one report, even from a peer later disconnected or banned, converts ordinary quiet gaps into missed leadership opportunities until the holder resets or the wall clock reaches the injected future frontier. If no other producer advances the chain after a >50-slot gap, the affected producer cannot itself end that gap. On an otherwise progressing network the same poison recurs at later long gaps; do not characterize it as an unconditional full network halt. It does not cause invalid block adoption. ENFORCE bypasses this legacy gate and is outside this exact finding. OFF is the unset-option default (`NodeConfig.java:172`).
+
+The existing class comment acknowledges a *continuously* lying peer during a quiet interval. The verified defect is stronger: one far-future report persists without further attacker participation, and even an explicitly stale signal is still trusted by the first branch. A value well below Long.MAX_VALUE but years ahead has the same practical effect; MAX in the probe makes the retained maximum obvious.
+
+**Offline paired reproduction:** Real LiveEpochNonce plus the production ten-argument ForgeSyncGate.legacyForgeSkip, synthetic valid SelectView at block 10/slot 100, no validated higher candidate. An honest advertised tip100 with wall151 produces NONE. A single future report followed by honest100 leaves maximum9223372036854775807; walls151,1000,1000000 all produce BEHIND_NETWORK with either freshness flag. ENFORCE returns NONE from the legacy gate. This is an executable helper/caller-composition proof, not a full socket session or real signed-block forge.
+
+**Remedy:** Do not use an unvalidated global maximum as authoritative production evidence. Gate on a coherent snapshot of validated candidate chains; if advertisements remain a conservative secondary signal, track them per connection with freshness and removal, reject implausible future values on admission, and ensure honest expiry/reorg/disconnect can lower the effective frontier. Merely clamping on each read is insufficient. Preserve the intended protection against a validated ahead fork.
+
+**Regression requirements:** Negative: one future advertised tip followed by disconnect/ban, honest lower tips and a >50-slot quiet gap must not indefinitely suppress the current canonical producer. Exercise fresh and stale timestamps, RollBackward and rejected-header delivery, repeated later quiet gaps. Positive: a real validated higher chain still suppresses stale-parent forging; healthy quiet-tip and unknown-tip cases can forge; ENFORCE behavior stays governed by its own documented gate.
+
+### P2 — Medium — Stale governor job completion can mark a replacement connection active without activating it
+
+**Locations:** `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/peerselection/PeerSelectionLoop.java:329`, `:413`, `:455`. Related address-only completion sites `:421` and `:427`. Retained facade wiring: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/PeerSelectionRuntime.java:96`, `:395` (tick-driven runner). Concrete activation-dependent transport: `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/api/OutboundN2nCaptureTransport.java:884`.
+
+**Trigger and proof:** `submitActivate` captures connection C1 but posts a completion containing only its peer address. Before that job completes, `reapDeadConnections` can remove C1 and clear all in-progress sets, permitting a new connection C2 at the same address. Local roots are immediately retryable, so no rediscovery or backoff circumvention is required. If the new connect completion reaches the actor before C1's delayed activation completion, `completeActivate(peer)` sees that address established and marks C2 active, although only C1's activation job ever ran. Normal governor ticks now see the active target satisfied and never activate C2.
+
+**Observed paired reproduction:** A deterministic queued Executor reproduces the real dispatch/completion ordering without races, sleeps, reflection or networking. With one local root and targets known1/established1/active1: C1 is established with activation queued; C1 dies; actor reaps it and queues reconnect; execute reconnect first, then old activation; drain actor. Output is two connections, old activations0, new activations0, active1, pending jobs0. Another tick remains active1 with zero new activations. Control sequence with no intervening disconnect gives one activation and active1.
+
+**Impact and scope:** Connection bookkeeping falsely reports the active target reached while the replacement has not started its heavy protocols. This matters for the retained PeerSelectionRuntime/OutboundN2nCaptureTransport API: concrete transport activation starts capture/protocol tasks. The runtime's lifecycle wrapper protects owned resources but does not attach a connection generation to the actor's completions. A current node-app or node-diagnostics caller of PeerSelectionRuntime was not found, so do not claim this is the ordinary MultiPeerFollower's live connection governor or a demonstrated node-wide outage. It is a confirmed bug in the retained public transport/governor API and a hardening requirement before using that path. The direct MuxConnectionManager activation hook is presently a no-op and does not prove a production capture incident.
+
+**Remedy:** Associate each async operation and its completion with the captured connection identity or a monotonic per-address generation. Apply only if the current registry entry and in-progress operation still match. Do not let a stale completion clear the new generation's in-progress flag. Apply the same rule to activation, deactivation and close. Treat failed activation explicitly rather than making any completed Runnable a successful transition.
+
+**Regression requirements:** Negative: exact deterministic C1-drop/C2-connect/late-C1-activate interleaving must leave C2 requiring a real activation; cover late deactivate and close completions too. Positive: ordinary activation occurs once, duplicate current-generation completion is harmless, a current-generation close still removes/terminates its own connection, shutdown still cleans all owned jobs and links.
+
+### R1 — Medium: capacity eviction retains transactions whose account-state predecessor was removed
+
+**Locations:** `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java:2088-2106`, `:2135-2139`, `:2176-2207`; `ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/RewardAccountView.java:226-244`; `node-app/src/main/java/com/zw3rk/bean/node/relay/MempoolTxProvider.java:198-246`.
+
+The full-validation capacity path selects survivors and checks only whether their UTxO inputs resolve. It replays their UTxO effects without repeating the account-state rules. `beginAccountsPass(kept, candidate)` then replays the survivors' account effects as already valid; it validates the new candidate, not the survivors. This is insufficient when eviction removes an account-state predecessor without removing a UTxO ancestor.
+
+A concrete example uses one registered reward account holding 100,000,000 lovelace. Held transaction A drains it; later B withdraws zero from the same account. They spend independent base inputs. Both are valid in order. Admit independent transaction C under byte pressure so A is evicted but B fits. B's input still resolves, so B remains held even though its zero withdrawal no longer drains the account. This is the eviction counterpart of the predecessor-loss case already handled by incremental revalidation.
+
+**Paired local result:** the probe borrows the repository's existing `Regression_204_pass_local_account_overlay` fixture builders. A and B enter through public `Mempool.add`; C uses encoded standalone CBOR and public `Mempool.admit`.
+
+| Case | C admission | A held | B held immediately | Held before / after revalidation | Forge retention |
+|---|---|---|---|---|---|
+| Capacity 1000, no eviction | Accepted | yes | yes | 3 / 3 | all three retained |
+| Capacity 400, A evicted | Accepted | no | yes | 2 / 1 | invalid B dropped |
+
+The negative case demonstrates an invalid held set while live chain account state is unchanged. **The existing forge-retention gate successfully drops B**, so this result does not establish invalid block production. A and B are validation-only model transactions without raw CBOR; the fixture does not exercise their wire diffusion. The real provider serves raw held transactions without repeating account validation, so diffusion of an equivalent raw survivor is a source-established risk, not an observed network result. Mempool/N2C availability and admission consistency justify Medium rather than claiming a block-validation bypass.
+
+**Remedy:** revalidate every state-dependent survivor against the actual retained prefix before committing eviction, or decline eviction when the affected dependency closure cannot be established safely. Include withdrawal, registration, certificate and governance dependencies, not only UTxO readers. Replay must follow an accepted survivor verdict; it cannot manufacture the condition that makes that verdict valid.
+
+**Regression requirements:** add a raw-transaction variant of A/B/C through admission and the provider, with and without capacity pressure. Assert B is removed or C is rejected before publication when A is evicted; preserve a valid zero-withdrawal when A remains. Cover registration-dependent withdrawals, governance/certificate predecessor loss, candidate rejection restoring the original set, and rollback re-admission. Retain the working forge control and the existing incremental-revalidation controls.
+
+### R2 — Medium: LocalStateQuery acknowledges a point it did not acquire and serves changing state within one acquisition
+
+**Locations:** `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQueryServer.java:96-103`, `:109-120`; `network-protocols/src/main/java/com/zw3rk/bean/network/protocols/localstatequery/LocalStateQueryHandler.java:28-40`; `node-app/src/main/java/com/zw3rk/bean/node/localclient/LocalStateQueryDispatcher.java:684-701`; production server construction `node-app/src/main/java/com/zw3rk/bean/node/localclient/NodeToClientServer.java:263-266`.
+
+Acquire and ReAcquire discard the supplied point and always send Acquired. The handler interface has no acquisition callback, point, or retained state handle. The dispatcher reads the live `NodeQueryState` for each query. As a result, acknowledging acquisition of a point does not bind the subsequent answers to that point, and advancing the node changes answers inside the same acquired session.
+
+The [primary protocol contract](https://ouroboros-network.cardano.intersectmbo.org/ouroboros-network/protocols/src/Ouroboros.Network.Protocol.LocalStateQuery.Type.html) requires acquisition of the requested state or an acquisition failure. The [consensus query guide](https://ouroboros-consensus.cardano.intersectmbo.org/docs/howtos/inspecting_the_selection_of_a_node/) identifies the point query as reporting the acquired point. Supporting only a limited historical window is compatible with rejecting unavailable points; silently substituting the live tip is not equivalent.
+
+**Paired local result:** two real Mux instances over in-memory pipes run the production LocalStateQuery server and dispatcher. A small `NodeQueryState` fixture has a tip at slot 100. The client asks to acquire an unavailable slot-999 point and receives Acquired. Two unchanged-state GetChainPoint queries agree at slot 100. The fixture advances to slot 101 without Release or ReAcquire; the next GetChainPoint returns slot 101. This is a protocol-session reproduction, not just two calls to the dispatcher. It uses no external socket or live node.
+
+**Impact:** a local client can receive data for the wrong requested point, or combine answers from different states while relying on the acquisition contract. The individual ledger read lock prevents a torn read within its protected projection; it does not supply a snapshot across multiple requests. This affects local API correctness and transaction-building/diagnostic inputs, not direct chain consensus acceptance. The source openly documents current-tip-only support; the finding is the false acquisition guarantee, not the lack of unlimited historical queries.
+
+**Remedy:** acquire a per-session coherent state handle and answer all queries from it until Release/ReAcquire/disconnect. Return the protocol's appropriate acquisition failure for unavailable points. Capture the ledger, chain point and era from one consistent position. Do not retain a global writer lock for an idle client's entire session. Release resources on every terminal/error path.
+
+**Regression requirements:** acquired-tip queries remain stable as the live tip advances or rolls back; supported specific points return their actual data; unavailable/off-chain/too-old points fail acquisition; ReAcquire changes the snapshot only on success and drops the previous acquisition on failure. Cover two concurrent clients acquiring different points, epoch/era boundaries between queries, disconnect cleanup, and the unchanged-tip positive control. The separate documented Conway/Dijkstra compatibility policy is not needed to establish this finding.
+
+### Additional coverage and rejected leads
+
+The peer pass read the executable bodies of `PeerSelectionGovernor`, `PeerSelectionDriver`, `PeerSelectionLoop`, `PeerSelectionState`, `PeerConnection`, `CachingDnsResolver`, `SystemDnsResolver`, `ChainSyncClient`, `ChainSyncServer`, `BlockFetchClient`, `BlockFetchServer`, and `ChainSyncPipeline`. It followed targeted DNS transport/parser and address-filter paths, the governor facade's lifecycle wrapper, and MultiPeerFollower session ownership, reconnect/cleanup, warm/hot transitions, header rejection, and advertised-tip publication. MultiPeerFollower still did not receive an every-line attestation.
+
+The storage pass traced publication, lookup/delete, recovery scans, descriptor ownership, pruning and durable-frontier contracts through `LsmUtxoStore`, `Manifest`, `UtxoRun`, `MemTable`, `LedgerHandle`, `MultiForkUtxo`, `Segment`, `ImmutableDb`, and `ChainDb`, then the actual settled-store, checkpoint and retention callers. It distinguished crash/reopen tests from caught errors followed by continued operation.
+
+The epoch pass read the complete `RewardUpdate`, `RewardsCalculator`, `RewardParams`, `StakeSnapshot`, `StakeSnapshots`, and checkpoint codec implementations. It followed LedgerState's relevant certificate, reward, retirement, snapshot and journal methods; the tracker epoch caller; and checkpoint seed/write/resume/verify paths. The lead also examined mempool state-pass construction, capacity eviction, incremental/bounded reconciliation, forge retention and transaction serving, plus N2C query acquisition and read-state ownership. This is deeper targeted coverage, not proof of every reward formula, mini-protocol transition, or crash schedule.
+
+Controls and leads that did **not** become findings:
+
+- The checkpoint durable bound is correct: `ImmutableDb.tipSlot()` returns the durable tip. A deferred slot-20 append left the bound at slot 10 until `sync()`. The contrary initial suspicion was retracted after source inspection and a paired probe.
+- Startup identity cursors already release their opened file channels. Active-segment torn tails are truncated and forced before reuse. Ordinary UTxO run files and their directory are forced before manifest publication. These existing protections do not fix S1, but should not be reported as absent.
+- An LSM injection before the manifest rename leaves `MANIFEST.tmp`; the next flush refuses that residue. S1 instead injects after the rename, when continuation is possible. The different fault points cannot be conflated.
+- Quorum `failOpenOrBan` does not adopt rejected headers; it changes holding/ban behavior. No new validation bypass was established there. Ordinary BlockFetch has per-batch count/byte caps and a shared budget; W3's separate Leios fetch omission must not be copied onto it.
+- PeerSelectionLoop's legacy blocking `run()` may wait after a synchronous ForgetCold without a queued job, but the retained facade drives `tick()` on its own schedule. No live caller of that legacy loop was established. This is an unregistered compatibility lead.
+- DNS response validation, cache churn, warm demotion with outstanding pipelined replies, and enacted reward-parameter refresh deserve further investigation. No new consequential failure was demonstrated for them in this pass, so they are not counted.
+- The account-state eviction case is stopped by forge retention and by subsequent incremental revalidation. The checkpoint's VERIFY mode keeps the fresh fold, despite its incomplete comparison projection. Pool-parameter rollback restores the tested reward result exactly. These limit the respective findings; they do not negate the reproduced defects.
+
+### Follow-up verification, provenance, and limits
+
+**Existing targeted tests:** the following exact command completed with exit 0 under a 900-second process-group deadline:
+
+```sh
+nix develop -c gradle \
+  :storage:test --tests '*LsmUtxoStore*' --tests '*VolatileDbTest' \
+  :ledger-conway:test --tests '*LedgerStateCheckpointCodecTest' \
+    --tests '*StakeSnapshotsTest' --tests '*Regression_204*' --tests '*MempoolPool01ModelTest' \
+  :network-protocols:test --tests '*LocalStateQuery*' \
+  :node-app:test --tests '*ForgeSyncGateTest' --tests '*LiveEpochNonceTest' \
+    --tests '*LocalStateQueryDispatcherTest'
+```
+
+Gradle reported **BUILD SUCCESSFUL in 2m 12s; 57 actionable tasks, 8 executed and 49 up-to-date**. The review's own command and complete log were copied to `/tmp/bean-deep-final-evidence/targeted-command.json` and `targeted-tests.log`. The selected test tasks ran; these are pre-existing tests, not newly added permanent regressions. Other panes were also building and overwrote shared XML directories before the final count capture. Consequently **no per-test or suite total is attributed to this run**. The first pass's independently captured 8,310/37 totals remain evidence for that earlier run only.
+
+**New characterization probes:** four temporary programs were independently recompiled and rerun by the lead after the source capture. All eight compile/run invocations returned **exit 0**, with 60-second limits per invocation. The final outputs reproduced the negative cases and controls reported above. They are synthetic local fixtures: no signed-network-block admission, deployed-node traffic, real database, physical disk failure, or production performance measurement was exercised. The root protocol probe uses in-memory pipes; the storage probe uses fresh temporary stores and repository fault seams. No production classes were replaced.
+
+Exact final invocations are summarized below. `review_jdk` is `/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin`; `review_cp` is the existing local classpath read from `/tmp/bean-review-cp`. Direct use of that JDK matches the Nix development environment used for the tests.
+
+```sh
+review_jdk=/nix/store/p0fy6lv6h3f4sbax86n6mh08fpzw34hf-temurin-bin-25.0.3/bin
+review_cp="$(cat /tmp/bean-review-cp)"
+"$review_jdk/javac" -cp "$review_cp" -d /tmp/bean-deep-final-evidence/root /tmp/bean-deep-root/DeepRootProbe.java
+"$review_jdk/java" -cp "$review_cp:/tmp/bean-deep-final-evidence/root" DeepRootProbe
+"$review_jdk/javac" -cp "$review_cp" -d /tmp/bean-deep-final-evidence/peer /tmp/BeanDeepPeerProbe.java
+"$review_jdk/java" -cp "$review_cp:/tmp/bean-deep-final-evidence/peer" BeanDeepPeerProbe
+"$review_jdk/javac" -cp ledger-conway/build/classes/java/main:cbor/build/classes/java/main -d /tmp/bean-deep-final-evidence/epoch /tmp/BeanEpochProbe.java
+"$review_jdk/java" -cp ledger-conway/build/classes/java/main:cbor/build/classes/java/main:/tmp/bean-deep-final-evidence/epoch BeanEpochProbe
+"$review_jdk/javac" -cp storage/build/classes/java/main -d /tmp/bean-deep-final-evidence/storage /tmp/bean-deep-storage-probes/StorageProbe.java
+"$review_jdk/java" -cp storage/build/classes/java/main:/tmp/bean-deep-final-evidence/storage com.zw3rk.bean.storage.StorageProbe
+```
+
+The temporary programs, logs, classes and raw evidence are workspace-local, not committed artifacts. Their essential observations, prerequisites, controls and required regression cases are retained in this report. Epoch oracle files use immutable ledger revision `9edd1c664054803348e5f9edfa13529e4e844284`, with URLs and SHA-256 values in `/tmp/bean-deep-epoch-upstream/SHA256.json`. Those sources establish transition semantics; they do not imply that every deployed network has adopted every rule in that revision. The local-state-query contract uses the cited official protocol documentation.
+
+**Checks not repeated:** no second full `make check`, live/external integration suite, cold artifact proof, or full policy scan was run in this follow-up. No application code was changed by this review, the relevant existing tests and local characterizations ran, and the first-pass policy scan already had an unresolved failure. That failure is not converted to a pass by a report-only commit. The smallest useful next work is to add the specified paired permanent regressions with fixes, run their owning module tests, then resolve the existing policy fingerprints and run the full local check/policy closure against a stable checkout. There is no outstanding service blocker to this bounded review deliverable.
+
+Final review checks: all 25 captured source hashes still matched at HEAD `f090e8cbc2d281e8270cf3eb78e8df6b37085ad7` after the probe rerun. The eight additional finding IDs are unique; all fully specified production-source paths resolve. `git diff --check -- lode/reports/2026-09-08-full-codebase-adversarial-review.md` passed. Only this report is included in the review commit; no finding in this addendum is represented as fixed.
