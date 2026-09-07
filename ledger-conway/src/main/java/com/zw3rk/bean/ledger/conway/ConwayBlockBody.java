@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -194,30 +195,94 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
   private static final byte CBOR_NULL = (byte) 0xF6;
 
   /**
+   * The {@code block_body} arity of {@code prototype-2026w35} — the generation deployed on
+   * magic-164 today: {@code [invalid_transactions/nil, [* transaction], leios_certificate/nil,
+   * peras_certificate/nil]}.
+   */
+  static final int W35_BODY_FIELDS = 4;
+
+  /**
+   * The {@code block_body} arity of {@code prototype-2026w36}: {@code [[* block_transaction],
+   * leios_certificate/nil, peras_certificate/nil]} — {@code invalid_transactions} is gone, its
+   * information having moved onto each transaction.
+   */
+  static final int W36_BODY_FIELDS = 3;
+
+  /** w35 {@code transaction = [transaction_body, transaction_witness_set, auxiliary_data/nil]}. */
+  static final int W35_TRANSACTION_FIELDS = 3;
+
+  /**
+   * w36 {@code block_transaction = [transaction_body, transaction_witness_set, auxiliary_data/nil,
+   * bool]} — the trailing {@code bool} is the producer-set {@code is_valid}.
+   */
+  static final int W36_TRANSACTION_FIELDS = 4;
+
+  /** CBOR tag 258, the ledger's set tag — optional around a {@code nonempty_set}. */
+  private static final int SET_TAG = 258;
+
+  /**
    * Decode a Dijkstra-era <b>non-segregated</b> {@code block_body} (CIP-176) into the same
    * validity-tagged transactions this record models. Unlike the Alonzo→Conway segregated form (four
-   * parallel witness arrays), a non-segregated body keeps each transaction's parts together:
+   * parallel witness arrays), a non-segregated body keeps each transaction's parts together — and
+   * the two Leios prototype generations spell that differently:
    *
    * <pre>
-   *   block_body  = [ invalid_transactions/nil, [*transaction], leios_certificate/nil,
-   *                   peras_certificate/nil ]
-   *   transaction = [ transaction_body, transaction_witness_set, auxiliary_data/nil ]
+   *   w35  block_body  = [ invalid_transactions/nil, [* transaction], leios_certificate/nil,
+   *                        peras_certificate/nil ]
+   *        transaction = [ transaction_body, transaction_witness_set, auxiliary_data/nil ]
+   *
+   *   w36  block_body        = [ [* block_transaction], leios_certificate/nil,
+   *                              peras_certificate/nil ]
+   *        block_transaction = [ transaction_body, transaction_witness_set, auxiliary_data/nil,
+   *                              bool ]
    * </pre>
    *
-   * The two trailing certificate slots carry no transactions and are ignored here (they are bound
-   * by the header's {@code block_body_hash}, not by the ledger tx application). This is the
-   * tx-decode counterpart to the non-segregated body-hash in {@code BlockView#computedBodyHash()}
-   * (task #184): once the fork-boundary block verifies, the follow sinks must decode its (currently
-   * empty, but potentially populated) transactions rather than crash on the missing segregated
-   * segments.
+   * <p>(cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:3-9,109-113} for w36.)
+   *
+   * <p><b>The generation is read off the wire, not off a flag.</b> Body arity 4 is unambiguously
+   * w35 and arity 3 unambiguously w36, so this decoder branches on the arity it actually reads and
+   * on nothing else — which makes it correct on either network without configuration, and correct
+   * across a respin even if the node's configured generation were wrong.
+   *
+   * <p><b>Every arity is asserted.</b> The two grammars overlap enough to be read into each other
+   * by accident: an earlier revision consumed a w36 transaction's trailing {@code is_valid} as one
+   * more anonymous item and threw it away, so with no {@code invalid_transactions} set left to
+   * consult every transaction came out valid — and a phase-2-invalid transaction would have spent
+   * its inputs where the network spent its collateral. That is a fork nothing announces. So a body
+   * whose arity is neither 3 nor 4, a w35 body carrying 4-element transactions, and a w36 body
+   * carrying 3-element ones are all refusals naming what was expected and what arrived.
+   *
+   * <p>The two trailing certificate slots carry no transactions and are ignored here (they are
+   * bound by the header's {@code block_body_hash}, not by the ledger tx application).
    */
   public static ConwayBlockBody decodeNonSegregated(byte[] blockBody) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
-    r.readArrayHeader(); // [invalid_transactions/nil, transactions, leios_cert/nil, peras_cert/nil]
+    long fields = r.readArrayHeader();
+    // An indefinite outer array carries no arity, and the two grammars differ ONLY in their arity:
+    // guessing between them is precisely the silent misparse this decoder exists to prevent. No
+    // encoder emits one (upstream's BlockBody/Internal.hs and bean's own forge both use a definite
+    // encodeListLen), and the header's block_body_hash has already pinned these exact bytes, so a
+    // refusal here can only ever mean a genuinely new shape.
+    if (fields != W35_BODY_FIELDS && fields != W36_BODY_FIELDS) {
+      throw new IllegalStateException(
+          "Dijkstra block_body must be a definite "
+              + W36_BODY_FIELDS
+              + "-element (prototype-2026w36) or "
+              + W35_BODY_FIELDS
+              + "-element (prototype-2026w35) array, got "
+              + (fields < 0 ? "an indefinite-length array" : fields + " elements"));
+    }
+    boolean w36 = fields == W36_BODY_FIELDS;
+    int transactionFields = w36 ? W36_TRANSACTION_FIELDS : W35_TRANSACTION_FIELDS;
 
-    byte[] invalidRaw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    Set<Integer> invalid =
-        isNull(invalidRaw) ? Set.of() : ConwayTx.decodeInvalidTransactions(invalidRaw);
+    // w35 carries validity out of band, in a leading set of block-relative transaction indices;
+    // w36 carries it per transaction and has no such field.
+    Set<Integer> invalid = Set.of();
+    if (!w36) {
+      byte[] invalidRaw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      invalid = isNull(invalidRaw) ? Set.of() : decodeInvalidTransactionIndices(invalidRaw);
+    }
 
     // The transactions element — and each transaction — may be a CBOR indefinite-length array
     // (0x9F … 0xFF), in which case readArrayHeader returns -1. The empty HF-boundary block (#184)
@@ -245,34 +310,89 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
               + " exceeds the encoded block-body limit "
               + (blockBody.length / 3L));
     }
-    List<BlockTransaction> transactions =
-        new ArrayList<>(txIndefinite ? 8 : (int) txCount);
+    List<BlockTransaction> transactions = new ArrayList<>(txIndefinite ? 8 : (int) txCount);
     for (int i = 0; txIndefinite ? !r.tryReadBreak() : i < txCount; i++) {
       if (i >= MAX_NON_SEGREGATED_TRANSACTIONS) {
         throw new IllegalStateException(
             "Dijkstra transaction count exceeds the decoded-item limit "
                 + MAX_NON_SEGREGATED_TRANSACTIONS);
       }
-      long parts =
-          r.readArrayHeader(); // [transaction_body, transaction_witness_set, aux/nil]; -1 ⇒
-      // indefinite
+      long parts = r.readArrayHeader(); // -1 ⇒ indefinite
       boolean partsIndefinite = parts < 0;
+      if (!partsIndefinite && parts != transactionFields) {
+        throw new IllegalStateException(
+            "Dijkstra "
+                + (w36 ? "block_transaction" : "transaction")
+                + " at index "
+                + i
+                + " must have "
+                + transactionFields
+                + " elements under prototype-2026"
+                + (w36 ? "w36" : "w35")
+                + " (the "
+                + fields
+                + "-element block_body's grammar), got "
+                + parts);
+      }
       byte[] bodyBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       byte[] witnessBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      byte[] auxBytes = null;
-      for (long p = 2; partsIndefinite ? !r.tryReadBreak() : p < parts; p++) {
-        byte[] item = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-        if (p == 2 && !isNull(item)) {
-          auxBytes = item; // auxiliary_data (present); a nil aux slot stays null
-        }
+      byte[] auxItem = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      byte[] auxBytes = isNull(auxItem) ? null : auxItem;
+      boolean valid;
+      if (w36) {
+        // block_transaction's fourth element IS the validity. Never read it as an anonymous
+        // trailing item: discarding it is the silent UTxO fork described in the method doc.
+        valid = r.readBool();
+      } else {
+        valid = !invalid.contains(i);
+      }
+      if (partsIndefinite && !r.tryReadBreak()) {
+        throw new IllegalStateException(
+            "Dijkstra "
+                + (w36 ? "block_transaction" : "transaction")
+                + " at index "
+                + i
+                + " carries more than the "
+                + transactionFields
+                + " elements prototype-2026"
+                + (w36 ? "w36" : "w35")
+                + " defines");
       }
       Transaction tx = ConwayTx.decodeBody(bodyBytes);
       WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
       transactions.add(
-          new BlockTransaction(
-              tx, bodyBytes, witnessSet, witnessBytes, auxBytes, !invalid.contains(i)));
+          new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid));
     }
     return new ConwayBlockBody(transactions);
+  }
+
+  /**
+   * The w35 {@code invalid_transactions = nonempty_set<transaction_index>} — the ledger's set
+   * encoding, so the CBOR tag 258 is optional around the array (unlike the Conway segwit segment of
+   * the same name, which is a bare array; {@link ConwayTx#decodeInvalidTransactions} reads that
+   * one). Strip the tag if present and read the block-relative indices.
+   */
+  private static Set<Integer> decodeInvalidTransactionIndices(byte[] rawSet) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawSet));
+    if (r.peekMajorType() == 6) {
+      long tag = r.readTag();
+      if (tag != SET_TAG) {
+        throw new IllegalStateException(
+            "invalid_transactions may only carry the set tag " + SET_TAG + ", got " + tag);
+      }
+    }
+    Set<Integer> invalid = new HashSet<>();
+    long n = r.readArrayHeader();
+    if (n < 0) {
+      while (!r.tryReadBreak()) {
+        invalid.add((int) r.readUInt());
+      }
+    } else {
+      for (long i = 0; i < n; i++) {
+        invalid.add((int) r.readUInt());
+      }
+    }
+    return invalid;
   }
 
   private static boolean isNull(byte[] rawItem) {

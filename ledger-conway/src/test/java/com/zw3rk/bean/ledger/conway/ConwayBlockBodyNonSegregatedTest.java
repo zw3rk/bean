@@ -181,7 +181,10 @@ final class ConwayBlockBodyNonSegregatedTest {
     }
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     for (int i = 0; i < count; i++) {
-      w.writeArrayHeader(2).writeEncoded(emptyMap).writeEncoded(emptyMap);
+      // The smallest LEGAL w35 transaction: [transaction_body, transaction_witness_set, nil].
+      // (This fixture used to emit a 2-element array, which the CDDL has never permitted; the
+      // decoder now asserts the arity, so the budget is exercised with a well-formed shape.)
+      w.writeArrayHeader(3).writeEncoded(emptyMap).writeEncoded(emptyMap).writeNull();
     }
     if (indefinite) {
       w.writeBreak();
