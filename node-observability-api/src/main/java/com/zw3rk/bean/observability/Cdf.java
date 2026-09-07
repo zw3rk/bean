@@ -53,13 +53,20 @@ public final class Cdf {
       this.min = this.max = this.mean = this.p50 = this.p90 = this.p99 = this.mad = 0.0;
       return;
     }
-    long sum = 0;
+    // OVERFLOW: a `long` accumulator wraps on legal samples — two Long.MAX_VALUE entries summed
+    // to -2 and reported a negative mean. Accumulate the mean incrementally instead (Welford's
+    // running form): every partial result stays inside the sample range, so nothing can wrap,
+    // and the division is done once per sample rather than on a magnitude that has to hold the
+    // whole sum.
+    double runningMean = 0.0;
+    long seen = 0;
     for (long v : sortedCopy) {
-      sum += v;
+      seen++;
+      runningMean += ((double) v - runningMean) / seen;
     }
     this.min = sortedCopy[0];
     this.max = sortedCopy[sortedCopy.length - 1];
-    this.mean = (double) sum / sortedCopy.length;
+    this.mean = runningMean;
     this.p50 = quantile(sortedCopy, 0.50);
     this.p90 = quantile(sortedCopy, 0.90);
     this.p99 = quantile(sortedCopy, 0.99);
@@ -138,7 +145,14 @@ public final class Cdf {
       return s[n - 1];
     }
     double frac = h - lo;
-    return s[lo] + frac * (s[lo + 1] - s[lo]);
+    // OVERFLOW: `s[lo + 1] - s[lo]` as a long subtraction wraps whenever the two samples span
+    // more than the signed range (Long.MIN_VALUE to Long.MAX_VALUE), which made the median of a
+    // full-range pair report approximately Long.MIN_VALUE — outside the sample set entirely.
+    // Widen first, then interpolate; the lerp is written so the result is exactly s[lo] at
+    // frac == 0 and stays within [s[lo], s[lo + 1]] throughout.
+    double loValue = (double) s[lo];
+    double hiValue = (double) s[lo + 1];
+    return loValue + frac * (hiValue - loValue);
   }
 
   public long count() {

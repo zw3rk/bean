@@ -18,7 +18,9 @@ package com.zw3rk.bean.observability;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -88,5 +90,42 @@ final class CdfTest {
     Cdf c = Cdf.of(new long[] {1, 2, 3});
     assertThrows(IllegalArgumentException.class, () -> c.percentile(-0.1));
     assertThrows(IllegalArgumentException.class, () -> c.percentile(1.1));
+  }
+
+  // ---- O4 (adversarial review 2026-09-08): long arithmetic must not overflow -----------------
+  // The mean accumulated its samples into a `long`, and the R-7 interpolation evaluated
+  // `s[hi] - s[lo]` as a long subtraction. Both wrap for legal samples at the extremes of the
+  // domain, turning a valid summary into a sign-flipped nonsense value. These are the two
+  // documented reproductions, each paired with an ordinary-magnitude control.
+
+  @Test
+  void meanOfTwoMaximumSamplesDoesNotOverflow() {
+    Cdf c = Cdf.of(new long[] {Long.MAX_VALUE, Long.MAX_VALUE});
+    assertEquals((double) Long.MAX_VALUE, c.mean(), Math.ulp((double) Long.MAX_VALUE));
+  }
+
+  @Test
+  void medianAcrossTheSignedRangeDoesNotOverflow() {
+    Cdf c = Cdf.of(new long[] {Long.MIN_VALUE, Long.MAX_VALUE});
+    // R-7 with n=2, q=0.5 interpolates exactly halfway: (MIN + MAX) / 2 == -0.5.
+    assertEquals(-0.5, c.p50(), 1.0);
+    // The defect returned approximately Long.MIN_VALUE; anything of that magnitude is wrong.
+    assertTrue(c.p50() > (double) Long.MIN_VALUE / 2, "median must lie inside the sample range");
+    assertTrue(c.p50() < (double) Long.MAX_VALUE / 2, "median must lie inside the sample range");
+  }
+
+  @Test
+  void meanOfManyLargeSamplesStaysInsideTheSampleRange() {
+    long[] s = new long[64];
+    Arrays.fill(s, Long.MAX_VALUE / 2);
+    Cdf c = Cdf.of(s);
+    assertEquals((double) (Long.MAX_VALUE / 2), c.mean(), 1024.0);
+  }
+
+  @Test
+  void ordinaryMagnitudesAreUnchanged() {
+    Cdf c = Cdf.of(new long[] {2, 4});
+    assertEquals(3.0, c.mean(), EPS);
+    assertEquals(3.0, c.p50(), EPS);
   }
 }
