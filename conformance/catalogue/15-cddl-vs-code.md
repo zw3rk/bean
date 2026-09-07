@@ -59,7 +59,7 @@ Consequences an implementer must internalise:
 
 ### CDL-01: The block header's protocol version is bounded by `Version` (0..13), not by the era's `major_protocol_version`
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the header must parse whatever major it claims; narrowing it at the codec drops a header the network accepts
 - **Direction**: CODE-LAXER
 - **Applies to**: every era; TPraos headers (Shelley..Alonzo, PV 2..6) and Praos headers
@@ -112,7 +112,7 @@ Consequences an implementer must internalise:
 
 ### CDL-02: Shelley's `script_n_of_k` threshold is `int32` in the CDDL and 64-bit `Int` in the decoder
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the `MultiSigMOf` constructor citation moved from `:257-263` to `:94-105`/`:103`
 - **Deviation**: MUST-INHERIT — a 64-bit threshold is the acceptance boundary on every Shelley native script
 - **Direction**: CODE-LAXER
 - **Applies to**: Shelley only (PV 2). Allegra onwards the CDDL says `int64`, which matches.
@@ -141,7 +141,8 @@ Consequences an implementer must internalise:
             multiSigs <- sequence <$> decCBOR
             pure (3, MultiSigMOf m <$> multiSigs)
     ```
-    with `MultiSigMOf !Int` (`Scripts.hs:257-263` via the `RequireMOf` pattern, `:247-251`)
+    with `MultiSigMOf !Int` (`Scripts.hs:94-105`, the constructor at `:103`) surfaced by the
+    `RequireMOf` pattern (`:247-251`)
   - the Allegra/Dijkstra counterpart is genuinely `Int` too —
     `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:270,303-306`
     (`DijkstraRequireMOf !Int`), matching `dijkstra.cddl:417`.
@@ -157,7 +158,7 @@ Consequences an implementer must internalise:
 
 ### CDL-03: Allegra's transaction body accepts key 9 (a CBOR `null`), which `allegra.cddl` does not list
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — an Allegra body carrying key 9 must decode, so the field table cannot come from the grammar
 - **Direction**: CODE-LAXER
 - **Applies to**: Allegra (PV 3)
@@ -191,7 +192,7 @@ Consequences an implementer must internalise:
 
 ### CDL-04: `unit_interval` / `nonnegative_interval` components are `uint` in the CDDL but arbitrary-precision *signed* integers in the decoder, until PV 12
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — negative and bignum interval components decode before PV 12 and fail from it
 - **Direction**: CODE-LAXER
 - **Applies to**: Shelley..Conway, PV 2..11, every `UnitInterval` / `NonNegativeInterval` /
@@ -251,7 +252,7 @@ Consequences an implementer must internalise:
 
 ### CDL-05: Mary/Alonzo/Babbage accept an empty inner asset map, which every `multiasset` rule forbids
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — an empty inner asset map must decode through Babbage, and the empty policy must then be dropped
 - **Direction**: CODE-LAXER
 - **Applies to**: Mary, Alonzo, Babbage (PV 4..8), both the output `value` and the `mint` field
@@ -296,7 +297,7 @@ Consequences an implementer must internalise:
 
 ### CDL-06: Dijkstra's transaction-body key 14 (`guards`) accepts an empty collection, which the CDDL forbids
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — an empty `guards` set must decode although the CDDL forbids it
 - **Direction**: CODE-LAXER
 - **Applies to**: Dijkstra (PV 12), both `TxBody TopTx` and `TxBody SubTx`
@@ -343,7 +344,7 @@ Consequences an implementer must internalise:
 
 ### CDL-07: `delta_coin` is `int` in the CDDL, `Integer` in the decoder — CBOR bignums are accepted
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — a bignum MIR delta must decode, and its value reaches the ledger state
 - **Direction**: CODE-LAXER
 - **Applies to**: Shelley..Babbage (PV 2..8), the `move_instantaneous_rewards_cert` payload. Conway and
@@ -378,7 +379,7 @@ Consequences an implementer must internalise:
 
 ### CDL-08: `unit_interval` permits denominator `0`, which the decoder rejects at every version
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — a zero denominator must be rejected at every version, on both codecs
 - **Direction**: CODE-STRICTER
 - **Applies to**: every era, every `UnitInterval` field
@@ -418,7 +419,7 @@ Consequences an implementer must internalise:
 
 ### CDL-09: `multiasset` has no size bound in the CDDL; the decoder enforces a hard 65535-unit compact-representation limit
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the 65535-unit compact bound is an acceptance boundary the grammar cannot express
 - **Direction**: CODE-STRICTER
 - **Applies to**: Mary..Dijkstra, every protocol version, both `value` and `mint`
@@ -453,7 +454,7 @@ Consequences an implementer must internalise:
 
 ### CDL-10: `nonempty_oset`, `nonempty_set` and `nonempty_list` are byte-for-byte identical CDDL rules with three different decoder semantics
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — which of the three a field is decides certificate application order and the re-encoded bytes
 - **Direction**: CDDL-SILENT
 - **Applies to**: Conway (PV 9..11) and Dijkstra (PV 12)
@@ -512,7 +513,7 @@ Consequences an implementer must internalise:
 
 ### CDL-11: The block's cross-segment consistency constraints live in a CDDL *comment* and are enforced at DECODE time
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MECHANISM-FREE — the verdict matches either way; only the error class and the pipeline stage differ, so Bean may check the cross-segment invariants where it likes
 - **Direction**: CDDL-SILENT
 - **Applies to**: Shelley..Conway (PV 2..11). Dijkstra abandons segwit, so the constraint disappears.
@@ -557,7 +558,7 @@ Consequences an implementer must internalise:
 
 ### CDL-12: `Datum` has no wire form for "absent"; its `EncCBOR` instance emits zero bytes
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — `NoDatum` must contribute no bytes at all, or every no-datum output is malformed
 - **Direction**: CDDL-SILENT
 - **Applies to**: Babbage..Dijkstra (PV 7..12)
@@ -601,7 +602,7 @@ Consequences an implementer must internalise:
 
 ### CDL-13: Dijkstra's optional `bls_key` slot accepts an explicit `nil` the encoder never writes, changing the `pool_params` arity
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the decoder citation widened to `:694-720`, which is where the quoted `nil` branch actually lives
 - **Deviation**: MUST-INHERIT — an explicit `nil` occupies a slot on decode and must never be emitted, so it decides the certificate's arity
 - **Direction**: CDDL-SILENT
 - **Applies to**: Dijkstra (PV 12)
@@ -625,7 +626,8 @@ Consequences an implementer must internalise:
       ,   vrf_keyhash    : vrf_keyhash
       , ? bls_key        : bls_key/ nil
     ```
-  - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:694-716`
+  - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:694-720`
+    (`decodeStakePoolParamsFlat`; the peek itself is at `:712-720`)
     ```haskell
         decodeBlsKeyBackwardsCompatible = do
           peekTokenType >>= \case
@@ -656,7 +658,7 @@ Consequences an implementer must internalise:
 
 ### CDL-14: Alonzo's `cost_models` accepts a PlutusV2 entry although `alonzo.cddl` allows only language 0
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — an Alonzo cost-model update carrying key 1 must decode
 - **Direction**: CODE-LAXER
 - **Applies to**: Alonzo (PV 5..6), `protocol_param_update` key 18
@@ -701,7 +703,7 @@ Consequences an implementer must internalise:
 
 ### CDL-15: `cost_model` list length is exact and mandatory before PV 9, and completely unconstrained from PV 9 — and the CDDL's stated V3 length is wrong
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the claim that both directions of the exact-length check are exercised in-tree is withdrawn
 - **Deviation**: MUST-INHERIT — the exact-length rule before PV 9 and its complete absence after are accept/reject flips
 - **Direction**: CODE-STRICTER + CDDL-SILENT
 - **Applies to**: Alonzo..Dijkstra, `protocol_param_update` key 18
@@ -709,13 +711,24 @@ Consequences an implementer must internalise:
   1. **Before PV 9** (`decodeCostModelLegacy`) the list length must equal `costModelInitParamCount`
      **exactly** — 166 for V1, 175 for V2 — and a shorter *or longer* list is a hard
      `DeserialiseFailure`. `alonzo.cddl`'s `[166*166 int64]` and `babbage.cddl`'s
-     `{? 0 : [166*166 int64], ? 1 : [175*175 int64]}` describe this correctly, and both directions of
-     the check are exercised at
-     `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs:76-80`.
+     `{? 0 : [166*166 int64], ? 1 : [175*175 int64]}` describe this correctly. The `/=` check itself
+     is two-sided
+     (`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:327`),
+     but only the **short** side is exercised in-tree: `underspecifiedCostModelProp` draws
+     `count <- choose (0, validCount - 1)`
+     (`/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/testlib/Test/Cardano/Ledger/Alonzo/Binary/CostModelsSpec.hs:86-89`)
+     and asserts the pre-Conway failure at `:76-80`. **No in-tree property submits a cost-model list
+     longer than the expected count for a known language** — build that vector yourself.
   2. **From PV 9** (`decodeCostModelsLenient`) there is **no length check at all**. Not "extra
      entries ignored" — a list of length **zero** for a known language decodes and lands in
      `costModelsValid`. The in-tree spec asserts exactly this (`count <- choose (0, validCount - 1)`
      then `cmRes \`shouldSatisfy\` not . null . costModelsValid`).
+     **UNVERIFIED**: that a zero-length list for a *known* language really builds a usable
+     `CostModel` rests on `plutus`'s `mkEvaluationContext` accepting a short parameter list
+     (reached from `CostModels.hs:270-292`), and `plutus-core` is a cabal dependency that is not
+     vendored in the pinned tree — see the note under CDL-35. The in-tree property is strong
+     indirect evidence, not proof. Settled by evaluating `mkEvaluationContext` against the
+     `plutus-ledger-api` revision the build actually resolves.
   3. The Conway/Dijkstra CDDL comment states the V3 parameter count as **223**. The code says
      **251**, for both V3 and V4. Nothing in the grammar carries the real number.
 - **Naive-implementation trap**: a single cost-model parser with one length rule. Before PV 9 a
@@ -770,7 +783,7 @@ Consequences an implementer must internalise:
 
 ### CDL-16: Conway's CDDL puts cost-model key 3 in the unknown-language catch-all; the decoder treats it as PlutusV4
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: REPORT-UPSTREAM — adding PlutusV4 to the `Language` enum retroactively moved Conway cost-model key 3 from `costModelsUnknown` to `costModelsValid`, with no protocol-version gate
 - **Direction**: CODE-LAXER
 - **Applies to**: Conway (PV 9..11)
@@ -781,8 +794,13 @@ Consequences an implementer must internalise:
   `costModelsValid` — building a real Plutus evaluation context for it (via `PV3.mkEvaluationContext`)
   — instead of into `costModelsUnknown`. Both readings accept the same bytes, but they build different
   `CostModels` values, and the difference is observable: `updateCostModels` deletes an unknown entry
-  once a valid model for the same language arrives, and `queryCurrentPParams` reports the two buckets
-  separately. The first genuinely unknown key is 4
+  once a valid model for the same language arrives (the two buckets `costModelsValid` /
+  `costModelsUnknown` and `updateCostModels` itself are at `CostModels.hs:386-396`), and
+  `queryCurrentPParams` reports the two buckets separately. **UNVERIFIED**: the
+  `queryCurrentPParams` half — the ledger-side buckets are confirmed, but the query wiring that
+  surfaces them lies outside this file's remit and was not re-derived. Settled by reading the
+  `cardano-ledger-api` / consensus query path that serialises `CostModels` to a client.
+  The first genuinely unknown key is 4
   (`firstUnknownLang = fromEnum (maxBound @Language) + 1`).
 - **Naive-implementation trap**: bucketing by the CDDL's `0 .. 2` / `3 .. 255` split. A Conway node
   built that way holds a different protocol-parameter value than the network for identical bytes, and
@@ -815,7 +833,7 @@ Consequences an implementer must internalise:
 
 ### CDL-17: Dijkstra's `positive_interval` has a decoder-only lower bound of 10⁻¹⁹
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the 10^-19 lower bound is an acceptance boundary the grammar does not carry
 - **Direction**: CODE-STRICTER
 - **Applies to**: Dijkstra (PV 12), `protocol_param_update` key 37 (refScript cost multiplier)
@@ -855,14 +873,18 @@ Consequences an implementer must internalise:
 
 ### CDL-18: `alonzo.cddl` key 17 is labelled "ada per utxo byte" but Alonzo's key 17 is ada per 8-byte *word*
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the per-word versus per-byte reading changes every Alonzo min-UTxO verdict
 - **Direction**: CDDL-SILENT
 - **Applies to**: Alonzo (PV 5..6) versus Babbage+ (PV 7..)
 - **Behaviour**: key 17 is `coin` in both `alonzo.cddl` and `babbage.cddl`, with the identical trailing
   comment `; ada per utxo byte`. In Alonzo the parameter is `coinsPerUTxOWord`, applied per **8-byte
   word** of the serialised output; from Babbage it is `coinsPerUTxOByte`, applied per byte. The two
-  differ by a factor of 8 in the min-UTxO computation. The confusion is not confined to the CDDL: the
+  differ by a factor of 8 in the min-UTxO computation. **UNVERIFIED**: the factor-of-8 arithmetic
+  itself was not re-derived here — the two decoders and the two `PParam` records are confirmed, but
+  the consequence belongs to `02-fees-value-arithmetic.md`. Settled by checking Alonzo's
+  `utxoEntrySize` word accounting against Babbage's `babbageMinUTxOValue` byte accounting in that
+  file. The confusion is not confined to the CDDL: the
   `PParam` record's own JSON name for the Alonzo parameter is also `"utxoCostPerByte"`. Nothing on the
   wire distinguishes them — only the era does.
 - **Naive-implementation trap**: sharing one protocol-parameter record and one min-UTxO formula across
@@ -895,7 +917,7 @@ Consequences an implementer must internalise:
 
 ### CDL-19: An empty `protocol_param_update` map decodes in every era; only Conway+ rejects it, and only outside the codec
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — an empty parameter update is legal end to end in Shelley..Babbage
 - **Direction**: CDDL-SILENT
 - **Applies to**: every era from Shelley on
@@ -940,7 +962,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-20: `byron.cddl` is not a machine-usable specification — two undefined rules, four dead rules, one missing wire format
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the Byron wire formats the grammar fails to describe are all on chain and must be taken from the decoders
 - **Direction**: CDDL-SILENT
 - **Applies to**: Byron (PV 0..1)
@@ -987,7 +1009,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-21: Byron `twit` lists four alternatives; the decoder implements two
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — implementing the two unimplemented `twit` branches accepts a Byron block the network rejects
 - **Direction**: CODE-STRICTER
 - **Applies to**: Byron (PV 0..1)
@@ -1028,7 +1050,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-22: Byron `addrtype` allows `1` (Script) and any value above `2`; the decoder accepts only `0` and `2`
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the test vector is an `Address` body, not an `Address'`, and the `AddrType` citation gained its final line
 - **Deviation**: MUST-INHERIT — only `0` and `2`, minimally encoded, may decode, and Byron addresses are still spendable today
 - **Direction**: CODE-STRICTER
 - **Applies to**: Byron (PV 0..1), and every later era that must parse a Byron bootstrap address
@@ -1043,7 +1065,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 - **Evidence**:
   - `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:52`
     — `addrtype = &("PubKey" : 0, "Script" : 1, "Redeem" : 2) / (u64 .gt 2)`
-  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrSpendingData.hs:108-112`
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrSpendingData.hs:108-113`
     ```haskell
     instance DecCBOR AddrType where
       decCBOR =
@@ -1055,17 +1077,21 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
   - the spending-data side, with canonical list length too:
     `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/AddrSpendingData.hs:74-80`
 - **Consequence if wrong**: accepts what the network rejects.
-- **Test vector**: an `Address'` payload `83 <addressid> a0 01` — `[addressid, {}, 1]`. CDDL: **valid**.
-  Haskell: **reject**. Required verdict: **reject**. Also `83 <addressid> a0 1800` (`0` written
-  non-minimally as `18 00`) must be **rejected** by `decodeWord8Canonical`.
+- **Test vector**: the tag-24 body of an `Address` — `83 <addressid> a0 01` = `[addressid, {}, 1]`,
+  i.e. `(addrRoot, attributes, addrType)`. CDDL: **valid**. Haskell: **reject**. Required verdict:
+  **reject**. Also `83 <addressid> a0 1800` (`0` written non-minimally as `18 00`) must be
+  **rejected** by `decodeWord8Canonical`. To exercise either end to end, wrap the body in `#6.24`
+  and append the CRC32 of those payload bytes (CDL-30). Note this is **not** an `Address'`, whose
+  triple is `(addrtype, spendingdata, attributes)`
+  (`.../Chain/Common/Address.hs:119-120`) and which is only ever hashed, never transmitted.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/`
-  (5 `Address` variants)
+  (6 `Address` variants: `Address`, `Address0`..`Address4`)
 
 ---
 
 ### CDL-23: Byron `txin`'s output index is `u32` in the CDDL and `Word16` in the decoder, and the unknown-tag escape hatch is rejected
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the test vector's tag-24 length header declared 11 bytes for a 40-byte payload
 - **Deviation**: MUST-INHERIT — the `Word16` bound and the rejected unknown-tag branch are acceptance boundaries on every Byron input
 - **Direction**: CODE-STRICTER
 - **Applies to**: Byron (PV 0..1)
@@ -1092,8 +1118,10 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
           _ -> cborError $ DecoderErrorUnknownTag "TxIn" $ fromIntegral @Word8 @Word tag
     ```
 - **Consequence if wrong**: accepts what the network rejects.
-- **Test vector**: `8200d8184b8258200000…0000 1a00010000` — a `txin` whose inner index is `65536`.
-  CDDL: **valid**. Haskell: **reject** (`Word16` overflow). Required verdict: **reject**.
+- **Test vector**: `8200d8185828825820<32 zero bytes>1a00010000` — a `txin` whose inner index is
+  `65536`. (The tag-24 header must declare the full 40-byte nested payload — `82` + `5820` + 32
+  bytes + `1a00010000` — or the vector fails at the byte-string length instead of at the `Word16`
+  bound.) CDDL: **valid**. Haskell: **reject** (`Word16` overflow). Required verdict: **reject**.
   `8201 4100` — `[1, h'00']` — CDDL: **valid**; Haskell: **reject**.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/`
 
@@ -1101,7 +1129,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-24: Byron `u64` money and threshold fields carry decoder-only upper bounds (45 × 10¹⁵ and 10¹⁵)
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — both `Lovelace` test-vector constants were ~467 trillion above the values their prose named
 - **Deviation**: MUST-INHERIT — the 45x10^15 and 10^15 caps reject values the grammar admits
 - **Direction**: CODE-STRICTER
 - **Applies to**: Byron (PV 0..1)
@@ -1132,16 +1160,16 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
     ```
     with `:103-104` — `lovelacePortionDenominator = 1e15`
 - **Consequence if wrong**: accepts what the network rejects.
-- **Test vector**: a `txout` of `82 <address> 1b 00a1887c9e6cd200` (45 000 000 000 000 001). CDDL:
+- **Test vector**: a `txout` of `82 <address> 1b 009fdf42f6e48001` (45 000 000 000 000 001). CDDL:
   **valid**. Haskell: **reject** (`DecoderErrorCustom "Lovelace"`). Required verdict: **reject**;
-  `1b 00a1887c9e6cd000` (exactly 45e15) must be **accepted**.
+  `1b 009fdf42f6e48000` (exactly 45e15) must be **accepted**.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/`
 
 ---
 
 ### CDL-25: Byron `blocksig` lists three alternatives; the decoder accepts only tag 2
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — accepting tag 0 or 1 accepts a Byron block the network rejects
 - **Direction**: CODE-STRICTER
 - **Applies to**: Byron main blocks (PV 0..1)
@@ -1173,7 +1201,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-26: `attributes = {* any => any}` is three different things depending on where it appears — and in three of them it must be empty
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — three of the six sites must be empty, and the address sites must keep unknown fields verbatim for hashing
 - **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Byron (PV 0..1)
@@ -1230,16 +1258,18 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-27: Byron's `#6.258(…)` set tag is not enforced — any tag number is accepted, and duplicates and unsortedness are not checked
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the direction gains its CODE-STRICTER half, the definite-length requirement
 - **Deviation**: MUST-INHERIT — any tag must be accepted and a definite list required, or Byron SSC blocks fail to sync
-- **Direction**: CODE-LAXER
+- **Direction**: CODE-LAXER + CODE-STRICTER
 - **Applies to**: Byron SSC payloads (PV 0..1) — `ssccomms` and `ssccerts`
 - **Behaviour**: the grammar pins the tag to 258. The decoders for those two fields are *droppers*,
   and `dropSet` does `void decodeTag` — it consumes **whatever tag is there** and discards the number.
   It then reads a **definite** list length and drops that many elements, with no duplicate or ordering
   check. This is a different code path from the real `decodeSetSkel`, which does verify 258. So a
   Byron block whose `ssccerts` field is tagged `#6.1234` parses, and one whose element list is
-  indefinite does not.
+  indefinite does not. The definite-length requirement is the mirror half: CDDL `[* ssccert]` is
+  framing-agnostic, `dropSet`'s `decodeListLen` is not. The tag half is CODE-LAXER; the framing half
+  is CODE-STRICTER.
 - **Naive-implementation trap**: enforcing tag 258 when reading. Accept any tag, require a definite
   list.
 - **Evidence**:
@@ -1266,11 +1296,16 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-28: Byron `ssccert` field order and `sscshares` shape in the CDDL do not match the decoder
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the direction is a two-way mismatch, not CDDL-SILENT — CDDL can express both rules and the grammar is simply wrong
 - **Deviation**: MUST-INHERIT — the real field order and the nested-map shape decide whether a Byron SSC payload parses
-- **Direction**: CDDL-SILENT
+- **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Byron SSC payloads (PV 0..1)
-- **Behaviour**: two independent grammar errors.
+- **Behaviour**: two independent grammar errors. Nothing here is beyond CDDL's reach — field order
+  and map-versus-array shape are both trivially expressible — so this is not a CDDL-SILENT case:
+  the grammar states these rules and states them **wrongly**, in both directions at once. A
+  CDDL-valid `ssccert` (`[bstr, bstr, uint, bstr]`) is **rejected** by the decoder, which wants a
+  `uint` in position 2; a decoder-accepted `ssccert` (`[bstr, uint, bstr, bstr]`) is **CDDL-invalid**.
+  Same for `sscshares`: the grammar demands an array header where the decoder demands a map header.
   1. `ssccert = [vsspubkey, pubkey, epochid, signature]` — four elements, with the epoch third. The
      decoder drops them in the order **bytes, word64, bytes, bytes**, i.e. the wire order is
      `[vsspubkey, epochid, signature, pubkey]`. An implementer following the grammar reads a byte
@@ -1312,7 +1347,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-29: Inside one Byron block, `[* x]` means indefinite-length in most positions and definite-length in one
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the framing differs per position inside one block and decides whether it parses
 - **Direction**: CDDL-SILENT
 - **Applies to**: Byron (PV 0..1)
@@ -1359,15 +1394,20 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-30: Byron `address`'s trailing `u64` is a CRC32 of the tag-24 payload, and is a `Word32`
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the `decodeListLenCanonical` sub-claim is false; a wire `Address`'s list headers are permissive
 - **Deviation**: MUST-INHERIT — the CRC is over the received payload bytes and a mismatch is a decode failure
 - **Direction**: CDDL-SILENT
 - **Applies to**: Byron (PV 0..1) and every later era that parses a bootstrap address
 - **Behaviour**: `address = [ #6.24(bytes .cbor ([addressid, addrattr, addrtype])), u64 ]` says nothing
   about the second element beyond its type. It is a **CRC32 over the exact bytes of the tag-24
-  payload**, and it is a `Word32`, not a `u64`; a mismatch is a decode failure. The inner payload is
-  additionally read with `decodeListLenCanonical`, and it must be *fully* consumed
-  (`decodeFull' byronProtVer body`).
+  payload**, and it is a `Word32`, not a `u64`; a mismatch is a decode failure. The inner payload
+  must be *fully* consumed (`decodeFull' byronProtVer body`), but its list headers are **not**
+  canonicity-checked: the body 3-tuple goes through `decodeTuple 3` → `decodeListLenOf 3`
+  (`DecCBOR.hs:289-295,307-312`) and the outer 2-element array through `enforceSize` →
+  `decodeListLen`, so a non-minimal `9803`/`9802` header is accepted. Canonicity inside a wire
+  `Address` is confined to `AddrType` (`decodeWord8Canonical`) and the attribute values
+  (`decodeWord32Canonical` / `decodeBytesCanonical`) — see **BND-02**. (`decodeListLenCanonical` at
+  `Address.hs:136` governs `Address'`, the hash pre-image, which is never transmitted.)
 - **Naive-implementation trap**: treating the trailing integer as an opaque checksum to skip, or
   computing the CRC over the re-encoded inner tuple rather than over the received payload bytes. Byron
   address bytes are not canonical — the CRC must be taken over what arrived.
@@ -1386,17 +1426,30 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
       when (actualCrc /= expectedCrc) $ cborError (sformat crcErrorFmt expectedCrc actualCrc)
       toCborError $ decodeFull' byronProtVer body
     ```
+  - the permissive body headers:
+    `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:289-295,307-312`
+    ```haskell
+    decodeTuple n body =
+      ifDecoderVersionAtLeast
+        (natVersion @12)
+        (decodeRecordNamed "Tuple" (const n) body)
+        (decodeListLenOf n *> body)          -- byronProtVer = 1 takes this branch
+    ```
+  - the canonical reading that does **not** apply on the wire:
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/Common/Address.hs:119-120,134-138`
+    (`Address'`, the hash pre-image)
 - **Consequence if wrong**: accepts what the network rejects.
 - **Test vector**: any golden Byron address with its final integer incremented by one. Required
-  verdict: **reject**. CDDL: **valid**.
+  verdict: **reject**. CDDL: **valid**. Conversely, the same address with its body 3-tuple header
+  written non-minimally as `9803` must be **accepted** — see **BND-02**.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/`
-  (5 `Address` variants)
+  (6 `Address` variants: `Address`, `Address0`..`Address4`)
 
 ---
 
 ### CDL-31: Byron `pubkey` and `signature` are `bytes` in the CDDL and exactly-64-byte canonically-encoded values in the decoder — while several *hashes* are not length-checked at all
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the exact-64-byte canonical key rule and the unchecked hash fields are both acceptance boundaries
 - **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Byron (PV 0..1)
@@ -1443,7 +1496,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-32: The Conway/Dijkstra non-emptiness rules are decoder-only — the encoders will happily produce transactions no node can decode
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — `voting_procedures` is at `conway.cddl:627`, not `:539`
 - **Deviation**: MECHANISM-FREE — the decoders' non-emptiness rules are fixed, but Bean may enforce them at construction rather than copy an encoder that emits undecodable bytes
 - **Direction**: CDDL-SILENT
 - **Applies to**: Conway (PV 9..11) and Dijkstra (PV 12)
@@ -1467,7 +1520,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
   own transaction id will refer to something unparseable. The invariants must be enforced at
   **construction**, not at encode time.
 - **Evidence**:
-  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/cddl/data/conway.cddl:539` —
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/cddl/data/conway.cddl:627` —
     `voting_procedures = {+ voter => {+ gov_action_id => voting_procedure}}`
   - `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:431-435`
     ```haskell
@@ -1491,7 +1544,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
     `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/test/Test/Cardano/Ledger/Dijkstra/Binary/CddlSpec.hs:94,102`
 - **Consequence if wrong**: produces what the network rejects.
 - **Test vector**: a Conway transaction body `{…, 19: {<voter>: {}}}`. Haskell decoder: **reject**
-  (`"VotingProcedures require votes, but Voter: … didn't have any"`). `conway.cddl:539`: **invalid**.
+  (`"VotingProcedures require votes, but Voter: … didn't have any"`). `conway.cddl:627`: **invalid**.
   Required verdict: **reject on decode, and refuse to construct**.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/golden/tx.cbor`
 
@@ -1499,7 +1552,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-33: `address = bytes` plus a comment table — and the table lists header patterns the decoder rejects, while the network id is one bit, not four
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the header mask and the one-bit network id decide which addresses decode in an output
 - **Direction**: CODE-STRICTER
 - **Applies to**: every era; the comment block is byte-identical in all seven `.cddl` files
@@ -1558,7 +1611,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-34: `reward_account = bytes` is stricter than `address` at every version, and its leniency never existed
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the test vector's byte-string header declared 29 bytes for the 30-byte value its prose named
 - **Deviation**: MUST-INHERIT — a reward account must be exactly consumed at every version, with none of `Addr`'s leniency
 - **Direction**: CODE-STRICTER
 - **Applies to**: every era
@@ -1591,17 +1644,18 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
     `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:461-469`
     and `:672-673` — `unless isLenient $ ensureBufIsConsumed "Addr" buf`
 - **Consequence if wrong**: accepts what the network rejects.
-- **Test vector**: a `withdrawals` key of `581de0<28 bytes>00` — a 30-byte reward account with one
-  trailing zero. CDDL: **valid** (`bytes`). Haskell, every version: **reject**. Required verdict:
-  **reject**. The same trailing byte on a Shelley (PV 2) output address must be **accepted** and
-  cropped.
+- **Test vector**: a `withdrawals` key of `581ee0<28 bytes>00` — a 30-byte reward account with one
+  trailing zero. (`58 1e` declares 30 bytes; `58 1d` would declare 29, which is a *valid* account
+  address with the `00` left outside the CBOR item entirely.) CDDL: **valid** (`bytes`). Haskell,
+  every version: **reject** (`"Left over bytes"`, cf. **BND-20**). Required verdict: **reject**. The
+  same trailing byte on a Shelley (PV 2) output address must be **accepted** and cropped.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/golden/tx.cbor`
 
 ---
 
 ### CDL-35: `bytes .size (0 .. 64)` means "total" in `metadatum` and "per chunk" in `plutus_data` — in the same file
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — total versus per-chunk decides whether a metadatum or a datum decodes
 - **Direction**: CODE-STRICTER + CODE-LAXER
 - **Applies to**: Allegra..Dijkstra for the metadatum bound (PV 3+); every Plutus-capable era for the
@@ -1638,11 +1692,15 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
     (`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/cardano-ledger-core.cabal:142-143`
     — `plutus-core,` / `plutus-ledger-api >=1.67`). Cite it by symbol, never by line: the relevant
     decoders are `decodeBoundedBytes` and `decodeBoundedBytesIndefLen`, whose per-chunk check reads
-    `unless (BS.length b <= 64) $ fail "ByteString exceeds 64 bytes"`. That text is byte-identical
-    across plutus-core 1.0.0.0 and 1.19.0.0, but the line numbers drift by +11 between just those
-    two, and neither is the >=1.67 the build actually resolves. The ledger side is reached through
+    `unless (BS.length b <= 64) $ fail "ByteString exceeds 64 bytes"`. **UNVERIFIED**: that exact
+    text at the version the build resolves. It is byte-identical across plutus-core 1.0.0.0 and
+    1.19.0.0, but the line numbers drift by +11 between just those two, and neither is the `>=1.67`
+    the build actually resolves — which is why no `plutus-core` line is cited here, only the symbol.
+    Settled by reading `decodeBoundedBytes` / `decodeBoundedBytesIndefLen` in `PlutusCore.Data` in
+    the resolved tarball. The ledger side is reached through
     `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs`.
-    The behaviour itself is already pinned independently by **CBOR-92** and **CBOR-93**
+    The behaviour itself is already pinned independently by **CBOR-92** and **CBOR-93**, so the
+    finding does not rest on the unverified text
 - **Consequence if wrong**: both directions.
 - **Test vector**: `5f 5828<40 bytes> 5828<40 bytes> ff` — an indefinite bytestring totalling 80
   bytes in two 40-byte chunks. As a `metadatum` at PV 3+: **reject**. As plutus `bounded_bytes`:
@@ -1653,7 +1711,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-36: `{* metadatum => metadatum}` is an association list; `{* metadatum_label => metadatum}` is a real map — identical CDDL, opposite duplicate semantics
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the inner association list keeps duplicates and order, which the auxiliary-data hash depends on
 - **Direction**: CDDL-SILENT
 - **Applies to**: every era from Shelley on
@@ -1698,7 +1756,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-37: Dijkstra's auxiliary-data key 5 (PlutusV4) decodes and is then invisible to the ledger
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — key 5 must decode and the scripts must then be invisible to the ledger
 - **Direction**: CDDL-SILENT
 - **Applies to**: Dijkstra (PV 12)
@@ -1749,7 +1807,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-38: The two `transaction_output` forms are not interchangeable — the CDDL comment saying so is wrong
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CONFIRMED by review 2026-09-07
 - **Deviation**: MUST-INHERIT — the shape is lossy on re-encode, and the received span sets the min-UTxO cost
 - **Direction**: CDDL-SILENT
 - **Applies to**: Babbage..Dijkstra (PV 7..12)
@@ -1806,7 +1864,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-39: The `DecShareCBOR` path accepts a `MemPack` bytestring form that appears in no CDDL rule, and silently downgrades the address decoder
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the lenient-address downgrade is Babbage-only; Alonzo mirrors the MemPack peek alone
 - **Deviation**: MAY-HARDEN — nothing on the block or transaction path decodes through it; the MemPack form appears only when reading a Haskell-written snapshot, and Bean's state layout is its own
 - **Direction**: CODE-LAXER
 - **Applies to**: Alonzo..Dijkstra for `TxOut`; every era for `TxIn`. Ledger-state and
@@ -1815,10 +1873,13 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
   respectively, all CBOR. Their `DecShareCBOR` instances — the ones used when reading a UTxO set back
   from a ledger-state snapshot or a node-to-client query — peek at the token type and, on a
   **bytestring**, switch to `decodeMemPack`, an entirely different, non-CBOR packed encoding that no
-  `.cddl` file mentions. The `TxOut` variant additionally passes `fromCborBackwardsBothAddr`
-  unconditionally, i.e. the *lenient* address decoder, so an address with trailing garbage that
-  CDL-34/**CBOR-38** rejects inside a Babbage transaction is accepted when the same output is read
-  back from state.
+  `.cddl` file mentions. The **Babbage** `TxOut` variant additionally passes
+  `fromCborBackwardsBothAddr` unconditionally, i.e. the *lenient* address decoder, so an address with
+  trailing garbage that CDL-34/**CBOR-38** rejects inside a Babbage transaction is accepted when the
+  same output is read back from state. The **Alonzo** variant mirrors only the MemPack peek: its
+  non-bytestring branch is plain `decCBOR`, which uses the version-gated `fromCborBothAddr`
+  (`.../Alonzo/TxOut.hs:390,404,408,415-422`), identical to the wire path. Conway and Dijkstra reuse
+  `BabbageTxOut`, so the address downgrade applies from Babbage on, not from Alonzo.
 - **Naive-implementation trap**: reusing one `TxOut` parser for the wire and for state. It widens the
   accepted address language on the state path and, in the other direction, an implementation that only
   handles the CBOR shapes cannot read a snapshot the node wrote.
@@ -1844,7 +1905,10 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
             TypeBytesIndef -> decodeMemPack
             _ -> decodeBabbageTxOut fromCborBackwardsBothAddr
     ```
-    (mirrored at `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:415-422`)
+  - the Alonzo variant, which mirrors the peek but **not** the leniency:
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:390-422`
+    — its fallback is plain `decCBOR`, whose `DecCBOR (AlonzoTxOut era)` instance uses
+    `fromCborBothAddr` (`:390,404,408`)
 - **Consequence if wrong**: cannot read what the node wrote, and accepts on the state path what it
   must reject on the wire path.
 - **Test vector**: a `TxIn` encoded as a MemPack bytestring (32-byte txid ++ little-endian `Word16`
@@ -1857,7 +1921,7 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 ### CDL-40: `plutus_data` has no total-size and no nesting-depth bound anywhere — a decoder written from the grammar is a stack-overflow surface
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the CDDL-versus-code pass
+- **Verified**: CORRECTED by review 2026-09-07 — the nesting arithmetic and the test vector were inconsistent with `maxTxSize`
 - **Deviation**: MUST-INHERIT — every depth a legal transaction can encode must decode, so any guard Bean adds has to sit above the size-derived ceiling
 - **Direction**: CDDL-SILENT
 - **Applies to**: Alonzo..Dijkstra, every `plutus_data` occurrence — witness-set datums, inline
@@ -1889,21 +1953,265 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
     — `bs <- decodeNestedCborBytes; either fail pure $! makeBinaryData (toShort bs)`. The ledger
     imposes no depth or total-size bound of its own anywhere on this path; the recursion itself is in
     `PlutusCore.Data` (`decodeList`, `decodeMap`, `decodeConstr`), which the pinned tree does not
-    vendor. ⚠ *Whether `plutus-core` carries a depth counter of its own was NOT verified against the
-    version the build resolves (`plutus-ledger-api >=1.67`,
-    `.../cardano-ledger-core.cabal:143`); the two checkouts on this machine are 1.0.0.0 and 1.19.0.0,
-    both older, and neither has one. Confirm against the resolved tarball before relying on the
-    absence of an upstream guard — the finding's substance (the CDDL states no bound, and the ledger
-    adds none) does not depend on it.*
+    vendor. ⚠ **UNVERIFIED**: *whether `plutus-core` carries a depth counter of its own. The package
+    is a cabal dependency (`plutus-ledger-api >=1.67`, `.../cardano-ledger-core.cabal:143`) and is
+    not present in the pinned tree, so no line of it is cited here; the two checkouts on this machine
+    are 1.0.0.0 and 1.19.0.0, both older than the resolved version, and neither has one. Settled by
+    reading `PlutusCore.Data` in the tarball the build actually resolves. Note that **BND-25**
+    establishes the absence for cborg and for the ledger, not for `plutus-core`'s `Data` decoder, so
+    it does not close this gap. The finding's substance — the CDDL states no bound and the ledger
+    adds none — does not depend on it.*
   - the only structural bound in the ledger is the enclosing `Data` memoization —
     `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Data.hs:111`
     — `newtype Data era = MkData (MemoBytes (PlutusData era))`
 - **Consequence if wrong**: a denial-of-service on a legal input, or — if the guard is set too low —
   rejecting what the network accepts.
-- **Test vector**: `9f 9f 9f … ff ff ff` nested 100 000 deep, wrapped in a `#6.24` datum. Required
-  verdict: **accept** (it is legal), without exhausting the stack. The realistic ceiling is
-  `maxTxSize`, currently 16 384 bytes, which still permits ~16 000 levels of nesting.
+- **Test vector**: two forms, both wrapped in a `#6.24` datum. **Indefinite**: `9f` × N ++ `00` ++
+  `ff` × N costs 2 bytes per level, so `maxTxSize` = 16 384 admits N ≈ 8 190 (cf. **BND-25**).
+  **Definite** one-element arrays: `81` × N ++ `00` costs 1 byte per level, so N ≈ 16 380. Required
+  verdict for both: **accept**, without exhausting the stack. Use N = 1 000 and N at the size ceiling
+  as a regression pair — an implementation that accepts the first and throws `StackOverflowError` on
+  the second is non-conformant.
 - **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/golden/translations.cbor`
+
+---
+
+### CDL-41: Dijkstra's `guards` in key-hash form is normalised to credentials on decode and re-encodes as a different byte string
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-07, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the two wire shapes collapse to one in-memory type, and only the
+  credential shape survives a re-encode
+- **Direction**: CDDL-SILENT
+- **Applies to**: Dijkstra (PV 12), transaction-body key 14, both `TxBody TopTx` and `TxBody SubTx`
+- **Behaviour**: `dijkstra.cddl:643` offers key 14 two shapes — `nonempty_set<addr_keyhash>`, whose
+  elements are bare 28-byte strings, and `nonempty_oset<credential>`, whose elements are 2-element
+  arrays. The decoder collapses **both** into one in-memory type, `OSet (Credential Guard)`,
+  wrapping the key-hash form in `KeyHashObj`. The encoder has only that one type to work from: it is
+  `Omit null (Key 14 (To dtbrGuards))` over `EncCBOR (OSet a)`, which emits **tag 258 followed by a
+  credential array per element**. So `14: [h'<28 bytes>']` decodes without complaint and re-encodes
+  as `14: d9 0102 81 82 00 h'<28 bytes>'` — different bytes, a different `TxBody` hash, a different
+  transaction id. A received transaction keeps its original bytes (the body is a `MemoBytes`), so
+  the node itself never notices; the divergence appears the moment anything re-serialises the
+  decoded value. This is the same class of trap as **CDL-13** (the `nil` `bls_key` slot) and
+  **CDL-38** (the two `transaction_output` shapes). **CDL-06** covers the *emptiness* of key 14 and
+  **CDL-10** notes "the credential form of `guards`", but neither states the normalisation;
+  **BND-33** records that the first element fixes the element type without recording the re-encode
+  asymmetry.
+- **Naive-implementation trap**: keeping the received shape — a `Set<KeyHash>` for the key-hash form
+  and a `Set<Credential>` for the credential form — and re-emitting whichever arrived. That
+  round-trips, which is precisely why it looks right, and then produces a different transaction id
+  from the Haskell node for any transaction built with key-hash guards. The faithful model is: one
+  `OSet<Credential>`, key hashes lifted to `KeyHashObj` on decode, and **always** the credential
+  shape with tag 258 on encode.
+- **Evidence**:
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:641,643`
+    ```cddl
+    nonempty_set<a0> = #6.258([+ a0])/ [+ a0]
+    guards = nonempty_set<addr_keyhash>/ nonempty_oset<credential>
+    ```
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:1422-1438`
+    ```haskell
+    decodeGuards :: Decoder s (OSet (Credential Guard))
+    …
+            Just True -> decCBOR
+            Just False -> KeyHashObj <$> decCBOR
+      decodeOSet decodeElement
+    ```
+  - the encoder, which has only the credential shape:
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:497`
+    — `!> Omit null (Key 14 (To dtbrGuards))`
+  - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-data/src/Data/OSet/Strict.hs:112-113`
+    — `encCBOR (OSet seq _set) = encodeTag setTag <> encodeStrictSeq encCBOR seq` (`setTag` = 258;
+    `encodeStrictSeq` → `variableListLenEncoding`, definite below 24 elements)
+  - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Credential.hs:322-325`
+    ```haskell
+    instance EncCBOR (Credential kr) where
+      encCBOR = \case
+        KeyHashObj kh -> encodeListLen 2 <> encCBOR (0 :: Word8) <> encCBOR kh
+    ```
+  - the body is memoized over the received bytes, which is why the node does not observe this:
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:979`
+    — `newtype TxBody l DijkstraEra = MkDijkstraTxBody (MemoBytes (DijkstraTxBodyRaw l DijkstraEra))`
+- **Consequence if wrong**: a different transaction id on the construction path — the transaction is
+  signed over one byte string and submitted as another.
+- **Test vector**: a Dijkstra transaction body with
+  `14: 81 581c00000000000000000000000000000000000000000000000000000000` (a one-element list holding a
+  bare 28-byte key hash). Required verdict: **accept**, `guards = [KeyHashObj <28 zero bytes>]`, and
+  re-encoding the decoded body must produce
+  `14: d90102 81 82 00 581c0000…0000` — tag 258, a one-element list, a 2-element credential array.
+  The key-hash shape must **never** be emitted.
+- **Existing golden data**: NONE
+
+---
+
+### CDL-42: `bootstrap_witness`'s `chain_code` is length-checked by protocol version, and only Dijkstra's grammar carries the bound
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-07, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the 32-byte rule fires at PV 12 and at no earlier version, so
+  historical bootstrap witnesses with a differently sized chain code must still decode
+- **Direction**: CDDL-SILENT
+- **Applies to**: Shelley..Dijkstra (PV 2..12), every `bootstrap_witness` (witness-set key 2)
+- **Behaviour**: there is **one** `DecCBOR ChainCode` instance for every era, and it is gated on the
+  *decoder version*: below PV 12 the chain code is an unbounded byte string, and from PV 12 it must
+  be exactly 32 bytes. The grammars are indexed by era instead. Six of the seven write
+  `chain_code : bytes` with no `.size` — `shelley.cddl:291`, `allegra:312`, `mary:322`,
+  `alonzo:423`, `babbage:606`, `conway:778` — and only `dijkstra.cddl:863` writes
+  `chain_code : bytes .size 32`. Because no era spans the PV-12 pivot, the two indexings happen to
+  give the same answer in every era, and the grammar looks right. That coincidence is load-bearing
+  and undocumented: the rule the decoder actually applies is a version rule, and CDDL has no way to
+  say so. Note this is *not* a CODE-STRICTER case — grammar and decoder agree era by era — which is
+  exactly what makes it easy to mis-generalise. Covered from the decoder side by **BND-45**.
+- **Naive-implementation trap**: writing one `BootstrapWitness` parser and picking one grammar to
+  build it from. Take `dijkstra.cddl` and you enforce 32 bytes everywhere, rejecting historical
+  Shelley..Conway bootstrap witnesses the network accepted; take `conway.cddl` and you enforce
+  nothing anywhere, accepting a Dijkstra witness the node rejects. The rule must be keyed on the
+  protocol version, not on the era's grammar file.
+- **Evidence**:
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/cddl/data/shelley.cddl:288-293`
+    ```cddl
+    bootstrap_witness =
+      [ public_key : vkey
+      , signature  : signature
+      , chain_code : bytes
+      , attributes : bytes
+      ]
+    ```
+    identically at `conway.cddl:775-780`
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:863`
+    — `, chain_code : bytes .size 32` — the only grammar that carries the bound
+  - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Keys/Bootstrap.hs:79-85`
+    ```haskell
+    instance DecCBOR ChainCode where
+      decCBOR = do
+        chainCode <- decCBOR
+        whenDecoderVersionAtLeast (natVersion @12) $ do
+          unless (BA.sizeofByteArray chainCode == 32) $
+            fail "ChainCode is expected to be 32 bytes in size"
+    ```
+- **Consequence if wrong**: rejects what the network accepts (if the bound is applied before PV 12),
+  or accepts what it rejects (if it is never applied).
+- **Test vector**: a `bootstrap_witness` whose `chain_code` is `41 00` (a 1-byte string). Required
+  verdict: **accept at PV 2..11, reject at PV 12** (`"ChainCode is expected to be 32 bytes in
+  size"`). A 32-byte chain code must be accepted at every version. `conway.cddl:778`: **valid** in
+  both cases; `dijkstra.cddl:863`: **invalid** for the 1-byte form.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/golden/tx.cbor`
+
+---
+
+### CDL-43: Dijkstra's `guards` fixes its element type from the first element and forces every later element through it
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-07, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a mixed `guards` list must be rejected, and which element fails
+  depends on the first element's token type
+- **Direction**: CDDL-SILENT
+- **Applies to**: Dijkstra (PV 12), transaction-body key 14
+- **Behaviour**: `decodeGuards` does not decide per element. It peeks at the **first** element's
+  token type, stores the verdict in an `STRef`, and every subsequent element is decoded through that
+  one branch: a list token means "these are credentials", anything else means "these are bare key
+  hashes". So a mixed list fails, but *where* it fails and *what* the error says depend entirely on
+  which shape came first. `[h'<28>', [0, h'<28>']]` fails on element 2 trying to read an array as a
+  key hash; `[[0, h'<28>'], h'<28>']` fails on element 2 trying to read a byte string as a
+  credential. The CDDL's `nonempty_set<addr_keyhash> / nonempty_oset<credential>` alternation is
+  between two *whole-list* types, so it also rejects mixed lists — the accept/reject verdict happens
+  to agree. What does not agree is any implementation that treats the alternation as a per-element
+  union. **BND-33** has this behaviour; **CDL-06** (emptiness) and **CDL-41** (normalisation) cover
+  the same field on other axes.
+- **Naive-implementation trap**: implementing the element decoder as "try credential, else try key
+  hash" per element. That accepts mixed lists the node rejects — and it is the natural reading of
+  `A / B` if you apply the alternation inside the list rather than to the list as a whole.
+- **Evidence**:
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:643`
+    — `guards = nonempty_set<addr_keyhash>/ nonempty_oset<credential>` (alternation between two
+    complete list types, not between element types)
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:1418-1438`
+    ```haskell
+    -- | Decoder for decoding guards in a backwards-compatible manner. It peeks at
+    -- the first element and if it's a credential, it decodes the rest of the
+    -- elements as credentials. If the first element is a plain keyhash, it will
+    -- decode rest of the elements as keyhashes.
+    decodeGuards = do
+      elementsAreCredentials <- liftST $ newSTRef Nothing
+      let
+        decodeElement =
+          liftST (readSTRef elementsAreCredentials) >>= \case
+            Nothing -> do
+              tokenType <- peekTokenType
+              liftST . writeSTRef elementsAreCredentials . Just $ case tokenType of
+                TypeListLen -> True
+                TypeListLen64 -> True
+                TypeListLenIndef -> True
+                _ -> False
+              decodeElement
+            Just True -> decCBOR
+            Just False -> KeyHashObj <$> decCBOR
+      decodeOSet decodeElement
+    ```
+- **Consequence if wrong**: accepts what the network rejects — a `guards` list mixing bare key hashes
+  and credential arrays.
+- **Test vector**: key 14 as
+  `82 581c00…00 82 00 581c11…11` — a two-element list whose first element is a bare key hash and
+  whose second is a credential array. Required verdict: **reject**. The mirror,
+  `82 82 00 581c00…00 581c11…11`, must also be **rejected**. Both are CDDL-invalid too, so an
+  implementation that gets this right for the wrong reason is still conformant; one that retries per
+  element is not.
+- **Existing golden data**: NONE
+
+---
+
+### CDL-44: Inside one Byron block, the `TxAux` pair is definite-length while the list holding it is indefinite-length
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-07, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the framing alternates by nesting level and the indefinite markers
+  are inside the hashed bytes
+- **Direction**: CDDL-SILENT
+- **Applies to**: Byron (PV 0..1), the block body's `txPayload`
+- **Behaviour**: `byron.cddl:197` renders the transaction payload as `[* [tx, [* twit]]]` — three
+  nested `[…]` with nothing to distinguish them. All three are framed differently. The **outer**
+  list is `[ATxAux ByteSpan]`, decoded by `decodeList`, which at `byronProtVer = 1` takes the
+  `decodeListWith` branch and starts with `decodeListLenIndef` — **indefinite only**. The **pair**
+  is a `TxAux`, decoded with `enforceSize "TxAux" 2` → `decodeListLen` — **definite only**, at every
+  version. The **inner** witness list is `Vector TxInWitness` → `decodeVector` → `decodeListLen` —
+  **definite only** as well (**CDL-29**). So one CDDL production nests indefinite inside definite
+  inside indefinite, and none of that is expressible. The indefinite markers are not merely framing
+  either: `recoverHashedBytes` hard-codes the `\159` and `\255` bytes into the witness hash
+  pre-image, calling them "an implementation artifact". **CDL-29** gives the per-container map for
+  `[+ txin]`, `[+ txout]`, `txPayload`, `dlgPayload`, `votes` and the witness vector; the `TxAux`
+  pair sitting between two of them is the level it does not cover.
+- **Naive-implementation trap**: choosing a framing per *rule* rather than per *container*. Reading
+  `[* [tx, [* twit]]]` and applying one convention throughout fails on the first block, whichever
+  convention you pick — and the failure is at a list header, so the error points at the wrong
+  nesting level.
+- **Evidence**:
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/cddl-spec/byron.cddl:197`
+    — `blockbody = [ "txPayload" : [* [tx, [* twit]]]`
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/TxPayload.hs:70-71`
+    — `instance DecCBOR (ATxPayload ByteSpan) where decCBOR = ATxPayload <$> decCBOR` over
+    `[ATxAux ByteSpan]`, i.e. `decodeList` — indefinite-only at `byronProtVer`
+  - `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/TxAux.hs:108-115`
+    ```haskell
+    instance DecCBOR (ATxAux ByteSpan) where
+      decCBOR = do
+        Annotated (tx, witness) byteSpan <- annotatedDecoder $ do
+          enforceSize "TxAux" 2
+    ```
+  - `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:1353-1354`
+    — `enforceSize lbl requestedSize = decodeListLen >>= matchSize lbl requestedSize` (definite only)
+  - the indefinite markers are inside the hash pre-image:
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/src/Cardano/Chain/UTxO/TxPayload.hs:82-90`
+    ```haskell
+    recoverHashedBytes (ATxPayload auxs) =
+      let aWitnesses = aTaWitness <$> auxs
+          prefix = "\159" :: ByteString
+          suffix = "\255" :: ByteString
+    ```
+- **Consequence if wrong**: rejects what the network accepts, for every Byron block that carries a
+  transaction — and, if the framing bytes are dropped from the pre-image, a wrong witness hash.
+- **Test vector**: a `txPayload` written as `9f 82 <tx> <witnesses> ff` must be **accepted**. The
+  same payload with the outer list definite (`81 82 <tx> <witnesses>`) must be **rejected**, and so
+  must the same payload with the `TxAux` pair indefinite (`9f 9f <tx> <witnesses> ff ff`).
+  `byron.cddl:197`: **valid** in all three cases.
+- **Existing golden data**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/golden/cbor/block/`
+  and `/Users/angerman/Projects/iohk/cardano-ledger/eras/byron/ledger/impl/golden/cbor/utxo/`
 
 ---
 
@@ -1913,24 +2221,29 @@ against the Byron `FromCBOR`/`DecCBOR` instances.
 
 | Direction | Count | Ids |
 |---|---|---|
-| **CODE-LAXER** — the decoder accepts what the CDDL forbids | 11 | CDL-01, CDL-02, CDL-03, CDL-04, CDL-05, CDL-06, CDL-07, CDL-14, CDL-16, CDL-27, CDL-39 |
+| **CODE-LAXER** — the decoder accepts what the CDDL forbids | 10 | CDL-01, CDL-02, CDL-03, CDL-04, CDL-05, CDL-06, CDL-07, CDL-14, CDL-16, CDL-39 |
 | **CODE-STRICTER** — the decoder rejects what the CDDL allows | 10 | CDL-08, CDL-09, CDL-17, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-33, CDL-34 |
-| **CDDL-SILENT** — a decoder rule the grammar cannot express | 15 | CDL-10, CDL-11, CDL-12, CDL-13, CDL-18, CDL-19, CDL-20, CDL-28, CDL-29, CDL-30, CDL-32, CDL-36, CDL-37, CDL-38, CDL-40 |
-| **Both directions in one rule** | 4 | CDL-15, CDL-26, CDL-31, CDL-35 |
-| **Total** | **40** | |
+| **CDDL-SILENT** — a decoder rule the grammar cannot express | 18 | CDL-10, CDL-11, CDL-12, CDL-13, CDL-18, CDL-19, CDL-20, CDL-29, CDL-30, CDL-32, CDL-36, CDL-37, CDL-38, CDL-40, CDL-41, CDL-42, CDL-43, CDL-44 |
+| **Both directions in one rule** | 6 | CDL-15, CDL-26, CDL-27, CDL-28, CDL-31, CDL-35 |
+| **Total** | **44** | |
+
+`CDL-27` and `CDL-28` moved into the two-directional row on review: `CDL-27`'s definite-length
+requirement is a CODE-STRICTER mirror of its any-tag leniency, and `CDL-28`'s two grammar errors are
+each wrong in both directions at once — CDDL can express those rules perfectly well, so
+`CDDL-SILENT` never fitted.
 
 ### By era
 
 | Era | PV | Ids |
 |---|---|---|
-| Byron | 0–1 | CDL-20, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-26, CDL-27, CDL-28, CDL-29, CDL-30, CDL-31 |
-| Shelley | 2 | CDL-01, CDL-02, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-36 |
-| Allegra | 3 | CDL-01, **CDL-03**, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36 |
-| Mary | 4 | CDL-01, CDL-04, **CDL-05**, CDL-07, CDL-08, CDL-09, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36 |
-| Alonzo | 5–6 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, **CDL-14**, CDL-15, **CDL-18**, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-39, CDL-40 |
-| Babbage | 7–8 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, **CDL-12**, CDL-15, CDL-18, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, **CDL-38**, CDL-39, CDL-40 |
-| Conway | 9–11 | CDL-01, CDL-04, CDL-08, CDL-09, **CDL-10**, CDL-11, CDL-12, CDL-15, **CDL-16**, CDL-19, **CDL-32**, CDL-33, CDL-34, CDL-35, CDL-36, CDL-38, CDL-39, CDL-40 |
-| Dijkstra | 12 | **CDL-06**, CDL-08, CDL-09, CDL-10, CDL-12, **CDL-13**, CDL-15, **CDL-17**, CDL-19, CDL-32, CDL-33, CDL-34, CDL-35, CDL-36, **CDL-37**, CDL-38, CDL-39, CDL-40 |
+| Byron | 0–1 | CDL-20, CDL-21, CDL-22, CDL-23, CDL-24, CDL-25, CDL-26, CDL-27, CDL-28, CDL-29, CDL-30, CDL-31, **CDL-44** |
+| Shelley | 2 | CDL-01, CDL-02, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-36, **CDL-42** |
+| Allegra | 3 | CDL-01, **CDL-03**, CDL-04, CDL-07, CDL-08, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-42 |
+| Mary | 4 | CDL-01, CDL-04, **CDL-05**, CDL-07, CDL-08, CDL-09, CDL-11, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-42 |
+| Alonzo | 5–6 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, **CDL-14**, CDL-15, **CDL-18**, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, CDL-39, CDL-40, CDL-42 |
+| Babbage | 7–8 | CDL-01, CDL-04, CDL-05, CDL-07, CDL-08, CDL-09, CDL-11, **CDL-12**, CDL-15, CDL-18, CDL-19, CDL-33, CDL-34, CDL-35, CDL-36, **CDL-38**, CDL-39, CDL-40, CDL-42 |
+| Conway | 9–11 | CDL-01, CDL-04, CDL-08, CDL-09, **CDL-10**, CDL-11, CDL-12, CDL-15, **CDL-16**, CDL-19, **CDL-32**, CDL-33, CDL-34, CDL-35, CDL-36, CDL-38, CDL-39, CDL-40, CDL-42 |
+| Dijkstra | 12 | **CDL-06**, CDL-08, CDL-09, CDL-10, CDL-12, **CDL-13**, CDL-15, **CDL-17**, CDL-19, CDL-32, CDL-33, CDL-34, CDL-35, CDL-36, **CDL-37**, CDL-38, CDL-39, CDL-40, **CDL-41**, CDL-42, **CDL-43** |
 
 Bold marks a finding that first appears (or only exists) in that era.
 
@@ -1938,8 +2251,8 @@ Bold marks a finding that first appears (or only exists) in that era.
 
 | Severity | Count | Ids |
 |---|---|---|
-| CONSENSUS-CRITICAL | 11 | CDL-02, CDL-04, CDL-05, CDL-10, CDL-18, CDL-21, CDL-22, CDL-25, CDL-29, CDL-33, CDL-38 |
-| VALIDITY | 21 | CDL-01, CDL-03, CDL-06, CDL-07, CDL-09, CDL-11, CDL-14, CDL-15, CDL-16, CDL-23, CDL-24, CDL-26, CDL-27, CDL-30, CDL-31, CDL-32, CDL-34, CDL-35, CDL-36, CDL-37, CDL-40 |
+| CONSENSUS-CRITICAL | 13 | CDL-02, CDL-04, CDL-05, CDL-10, CDL-18, CDL-21, CDL-22, CDL-25, CDL-29, CDL-33, CDL-38, CDL-41, CDL-44 |
+| VALIDITY | 23 | CDL-01, CDL-03, CDL-06, CDL-07, CDL-09, CDL-11, CDL-14, CDL-15, CDL-16, CDL-23, CDL-24, CDL-26, CDL-27, CDL-30, CDL-31, CDL-32, CDL-34, CDL-35, CDL-36, CDL-37, CDL-40, CDL-42, CDL-43 |
 | INTEROP | 8 | CDL-08, CDL-12, CDL-13, CDL-17, CDL-19, CDL-20, CDL-28, CDL-39 |
 
 ### How much of the CDDL can a reimplementer trust?
@@ -1965,10 +2278,18 @@ duplicate handling in four different flavours. Every one of those is written int
 were an era property. Change a single `ProtVerHigh` and half of the seven files become wrong.
 
 The **numeric ranges are the weakest part.** `uint` and `int` are used as "an integer" throughout, and
-in seven places the decoder is narrower (Byron's `Lovelace`, `LovelacePortion`, `TxIn` index; Dijkstra's
-`positive_interval` epsilon; `ex_units`; `MultiAsset`'s compact bound; `AssetName`) and in four places
-wider (Shelley's `int32`, the rational components, `delta_coin`, the header's protocol version). None
-of these is discoverable from the grammar.
+in five places the decoder is narrower (Byron's `Lovelace`, `LovelacePortion` and `TxIn` index;
+Dijkstra's `positive_interval` epsilon; `MultiAsset`'s compact bound) and in four places wider
+(Shelley's `int32`, the rational components, `delta_coin`, the header's protocol version). None of
+these is discoverable from the grammar. Two ranges that look like narrowings are **exact matches**
+and were removed from this list on review: `asset_name = bytes .size (0 .. 32)` (`conway.cddl:52`,
+and identically `mary:133`, `alonzo:143`, `babbage:150`, `dijkstra:208`) against
+`instance DecCBOR AssetName` (`.../Mary/Value.hs:126-135`), which accepts 0..32 and rejects above;
+and `ex_units = [mem : 0 .. max_int64, steps : 0 .. max_int64]` (`alonzo:311`, `babbage:518`,
+`conway:714`, `dijkstra:755`) against `decNat` (`.../Plutus/ExUnits.hs:217-226`), which is
+`decCBOR :: Word64` followed by `when (x > maxBound :: Int64)` — the same language, and **BND-28**'s
+reading too. The narrowings that are *not* numeric are the full-consumption rules: `reward_account`
+(CDL-34) and the `Datum` / `AccountAddress` paths reject trailing bytes the `bytes` rule admits.
 
 **Ordering, duplicates, byte preservation and canonical form are entirely absent, by construction** —
 and the ledger depends on all four. The single most dangerous instance is CDL-10: `nonempty_oset`,
