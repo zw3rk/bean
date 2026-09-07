@@ -29,6 +29,13 @@ package com.zw3rk.bean.consensus.leios;
  *       and max total size of EB-referenced transactions, in bytes.
  *   <li>{@code sigmaC} (= {@code sigmaCNum/sigmaCDen}) — committee stake coverage; {@code tau} (=
  *       {@code tauNum/tauDen}) — quorum threshold. Both fractions in {@code (0, 1]}.
+ *   <li>{@code committeeSize} — {@code N_c}, the governed committee bound of {@code
+ *       prototype-2026w36} ({@code leiosCommitteeSize}). {@code 0} means "not governed": {@code
+ *       prototype-2026w35} bounds the committee by stake COVERAGE ({@code sigmaC}) instead, and a
+ *       size of zero is also the legal w36 value that yields the empty committee.
+ *   <li>{@code minCertificationGap} — slots from an EB's announcement to the earliest block that
+ *       may certify it. A compiled upstream constant under w35; derived from the governed period
+ *       lengths under w36 (see {@link #fromDijkstraGenesis}).
  * </ul>
  *
  * <p>Timing is measured in slots from the RB that announced an EB: voting may not begin until the
@@ -45,7 +52,9 @@ public record LeiosParams(
     long sigmaCNum,
     long sigmaCDen,
     long tauNum,
-    long tauDen) {
+    long tauDen,
+    long committeeSize,
+    long minCertificationGap) {
 
   public LeiosParams {
     requirePositive(lHdr, "lHdr");
@@ -56,14 +65,141 @@ public record LeiosParams(
     requirePositive(sizeEbTx, "sizeEbTx");
     requireFraction(sigmaCNum, sigmaCDen, "σ_c");
     requireFraction(tauNum, tauDen, "τ");
+    if (committeeSize < 0) {
+      throw new IllegalArgumentException("committeeSize must not be negative: " + committeeSize);
+    }
+    requirePositive(minCertificationGap, "minCertificationGap");
   }
 
   /**
-   * The forge-side minimum announcement→certification slot gap of the Leios-testnet respin
-   * (prototype-2026w27): a block may certify its parent's EB announcement only when {@code
-   * currentSlot − parentSlot > 10} ({@code LeiosDemoTypes.hs minCertificationGap} — an upstream
-   * constant, not a governance parameter, hence a constant here too). See {@code
+   * The {@code prototype-2026w35} shape: no governed committee size (the committee is bounded by
+   * stake coverage) and the upstream compiled {@link #MIN_CERTIFICATION_GAP}.
+   */
+  public LeiosParams(
+      long lHdr,
+      long lVote,
+      long lDiff,
+      long sizeRb,
+      long sizeEb,
+      long sizeEbTx,
+      long sigmaCNum,
+      long sigmaCDen,
+      long tauNum,
+      long tauDen) {
+    this(
+        lHdr,
+        lVote,
+        lDiff,
+        sizeRb,
+        sizeEb,
+        sizeEbTx,
+        sigmaCNum,
+        sigmaCDen,
+        tauNum,
+        tauDen,
+        0,
+        MIN_CERTIFICATION_GAP);
+  }
+
+  /**
+   * Build the {@code prototype-2026w36} parameters from the network's {@code dijkstra-genesis.json}
+   * and its {@code slotLength}.
+   *
+   * <p><b>THE UNIT TRAP.</b> The three period lengths are {@code Milliseconds32} upstream
+   * (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:345-347}) while every field of this
+   * record is a SLOT COUNT. Reading a millisecond figure as a slot count would open the vote window
+   * thousands of slots late and certify nothing, so the conversion happens exactly here, once,
+   * against the network's own slot length.
+   *
+   * <p>Each period rounds UP: a partially elapsed slot has not elapsed. The certification gap is a
+   * single ceiling over the TOTAL, not the sum of the rounded parts — upstream is
+   *
+   * <pre>{@code
+   * minCertificationGap slotLength pp = SlotNo . fromIntegral $ (totalMs + slotMs - 1) `div` slotMs
+   *   where totalMs = 3 * ms (pp ^. ppLeiosAnnouncementPeriodLengthL)
+   *                 +     ms (pp ^. ppLeiosVotePeriodLengthL)
+   *                 +     ms (pp ^. ppLeiosDiffusionPeriodLengthL)
+   * }</pre>
+   *
+   * (ouroboros-consensus {@code 5ed44e5f25b3abb42425d0a6e44947d9fb6f6295}, {@code
+   * ouroboros-consensus/src/ouroboros-consensus/LeiosDemoTypes.hs:2145-2159}). The two differ
+   * whenever a period is not a whole number of slots, and the gap is the one that decides whether a
+   * certifying block is accepted, so it is derived the upstream way rather than from {@link
+   * #certInclusionWindow()}.
+   *
+   * <p>{@code sizeRb} has no Leios-genesis key: the maximum ranking-block body is the Shelley
+   * genesis {@code maxBlockBodySize}, which the caller supplies. {@code sigmaC} is left at
+   * {@code 1/1} — w36 bounds the committee by {@code committeeSize}, not by coverage.
+   *
+   * @param announcementPeriodMs {@code leiosAnnouncementPeriodLength} (L_hdr), milliseconds
+   * @param votePeriodMs {@code leiosVotePeriodLength} (L_vote), milliseconds
+   * @param diffusionPeriodMs {@code leiosDiffusionPeriodLength} (L_diff), milliseconds
+   * @param committeeSize {@code leiosCommitteeSize} (N_c); {@code 0} is legal and empties the
+   *     committee
+   * @param quorumNum {@code leiosQuorumStakeThreshold} (τ) numerator
+   * @param quorumDen {@code leiosQuorumStakeThreshold} (τ) denominator
+   * @param maxEndorserBlockReferencesSize {@code maxEndorserBlockReferencesSize} (S_EB), bytes
+   * @param maxEndorserBlockTxsSize {@code maxEndorserBlockTxsSize} (S_EB-tx), bytes
+   * @param sizeRb the Shelley genesis {@code maxBlockBodySize} (S_RB), bytes
+   * @param slotLengthMs the Shelley genesis {@code slotLength} in milliseconds
+   */
+  public static LeiosParams fromDijkstraGenesis(
+      long announcementPeriodMs,
+      long votePeriodMs,
+      long diffusionPeriodMs,
+      long committeeSize,
+      long quorumNum,
+      long quorumDen,
+      long maxEndorserBlockReferencesSize,
+      long maxEndorserBlockTxsSize,
+      long sizeRb,
+      long slotLengthMs) {
+    if (slotLengthMs <= 0) {
+      // Upstream refuses rather than dividing by it ("minCertificationGap: zero slot length").
+      throw new IllegalArgumentException(
+          "the genesis slot length must be positive to convert the Leios periods to slots, got "
+              + slotLengthMs
+              + " ms");
+    }
+    long totalMs =
+        Math.addExact(
+            Math.addExact(Math.multiplyExact(3L, announcementPeriodMs), votePeriodMs),
+            diffusionPeriodMs);
+    return new LeiosParams(
+        ceilDiv(announcementPeriodMs, slotLengthMs),
+        ceilDiv(votePeriodMs, slotLengthMs),
+        ceilDiv(diffusionPeriodMs, slotLengthMs),
+        sizeRb,
+        maxEndorserBlockReferencesSize,
+        maxEndorserBlockTxsSize,
+        1,
+        1,
+        quorumNum,
+        quorumDen,
+        committeeSize,
+        ceilDiv(totalMs, slotLengthMs));
+  }
+
+  /** {@code (a + b - 1) / b} for non-negative {@code a} and positive {@code b}. */
+  private static long ceilDiv(long milliseconds, long slotLengthMs) {
+    if (milliseconds < 0) {
+      throw new IllegalArgumentException("a Leios period must not be negative: " + milliseconds);
+    }
+    return Math.addExact(milliseconds, slotLengthMs - 1) / slotLengthMs;
+  }
+
+  /**
+   * The forge-side minimum announcement→certification slot gap of {@code prototype-2026w35}: a
+   * block may certify its parent's EB announcement only when {@code currentSlot − parentSlot > 10}
+   * ({@code LeiosDemoTypes.hs minCertificationGap} — a compiled upstream constant there, not a
+   * governance parameter, hence a constant here too). See {@code
    * lode/research/leios/respin-wire-2026-07.md} §"The certify rule".
+   *
+   * <p><b>Not a constant any more from {@code prototype-2026w36}</b>, where the same function
+   * derives the gap from the three governed period lengths and the era's slot length — read {@link
+   * #minCertificationGap()} on the params, not this field, on any path that can run under w36. This
+   * field remains the w35 value and the default the ten-argument constructor fills in.
    */
   public static final long MIN_CERTIFICATION_GAP = 10;
 
