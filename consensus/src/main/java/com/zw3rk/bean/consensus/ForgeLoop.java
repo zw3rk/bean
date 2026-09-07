@@ -23,6 +23,7 @@ import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
@@ -836,6 +837,19 @@ public final class ForgeLoop {
     };
   }
 
+  /**
+   * Which Leios prototype generation this forge writes its non-segregated body in. Defaults to
+   * {@link LeiosPrototype#active()} — read per forge, not captured at construction, so the boot
+   * sequence's arming is picked up whenever it happens. Overridable for tests the way {@code
+   * setLeiosHeaderMode} is.
+   */
+  private java.util.function.Supplier<LeiosPrototype> leiosPrototype = LeiosPrototype::active;
+
+  /** Force the prototype generation this forge writes. {@code null} restores the armed default. */
+  public void setLeiosPrototype(LeiosPrototype prototype) {
+    this.leiosPrototype = prototype == null ? LeiosPrototype::active : () -> prototype;
+  }
+
   /** Install the live block-body size limit used as a final fail-closed forge guard. */
   public void setMaxBlockBodySizeSupplier(java.util.function.LongSupplier source) {
     this.maxBlockBodySize = source == null ? () -> 0 : source;
@@ -1157,22 +1171,34 @@ public final class ForgeLoop {
       // (step 7) splices the SAME bytes the body hash committed to.
       byte[] legacyLeiosCertSegment = null;
       if (forgeLeiosHeader) {
+        // Which generation's body to WRITE has no wire to read it off — this side IS the wire — so
+        // it comes from LeiosPrototype, whose value came from the network's dijkstra-genesis.json.
+        // Getting it wrong does not misparse anything: it commits a block_body_hash over the wrong
+        // array, and every peer rejects the block.
+        boolean w36 = leiosPrototype.get() == LeiosPrototype.W36;
         List<byte[]> wholeTxs = new java.util.ArrayList<>(bodyTxs.size());
         List<Integer> invalidIndices = new java.util.ArrayList<>();
         for (int i = 0; i < bodyTxs.size(); i++) {
           RawTx tx = bodyTxs.get(i);
           wholeTxs.add(
-              NonSegregatedBlockBody.transaction(tx.body(), tx.witnessSet(), tx.auxiliaryData()));
+              w36
+                  ? NonSegregatedBlockBody.blockTransaction(
+                      tx.body(), tx.witnessSet(), tx.auxiliaryData(), tx.valid())
+                  : NonSegregatedBlockBody.transaction(
+                      tx.body(), tx.witnessSet(), tx.auxiliaryData()));
           if (!tx.valid()) {
             invalidIndices.add(i);
           }
         }
         nonSegBody =
-            NonSegregatedBlockBody.assemble(
-                NonSegregatedBlockBody.invalidTransactionsSet(invalidIndices),
-                wholeTxs,
-                respinCert,
-                Optional.empty()); // peras_certificate stays nil
+            w36
+                ? NonSegregatedBlockBody.assembleW36(
+                    wholeTxs, respinCert, Optional.empty()) // peras_certificate stays nil
+                : NonSegregatedBlockBody.assemble(
+                    NonSegregatedBlockBody.invalidTransactionsSet(invalidIndices),
+                    wholeTxs,
+                    respinCert,
+                    Optional.empty());
         bodyHash = Blake2b.hash256(nonSegBody);
         bodySize = nonSegBody.length;
       } else if (forgeDijkstra) {
