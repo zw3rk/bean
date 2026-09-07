@@ -11,6 +11,18 @@ pass over:
 
 - `/Users/angerman/Projects/iohk/cardano-ledger` at `a8202cd7f3`
 - `/Users/angerman/Projects/iohk/ouroboros-consensus` at `0ce94ef21`
+- `/Users/angerman/Projects/iohk/cardano-node` at `a38eac60b` — added by the review of
+  2026-09-07, which found that four questions this file had called unanswerable offline are
+  settled from a mainnet db-sync dump checked in there:
+  `bench/cardano-profile/data/db-sync/epoch_param.json` (338 rows, epochs 208–545, produced by
+  `SELECT * FROM epoch_param ORDER BY epoch_no`; the generating SQL is checked in beside it as
+  `db-sync.sql`) and `bench/cardano-profile/data/db-sync/cost_model.json` (8 rows, the full
+  mainnet `cost_model` table). Three bounds travel with every conclusion drawn from them:
+  they are a **checked-in fixture, not the chain**, whose fidelity cannot be verified from
+  these repositories; they stop at **epoch 545** (~2025-03), so they say nothing about PV11 or
+  later epochs; and they hold **enacted** parameters only, so they cannot settle any question
+  about a proposal that was recorded on chain and never reached quorum — which is what
+  HIS-21, HIS-26 and HIS-27 turn on.
 
 Method: `git log -S` on removed predicates, deleted `HardForks.*`/`SoftForks.*` switches
 and vanished `pvMajor`/`natVersion @N`/`ifDecoderVersionAtLeast` comparisons;
@@ -18,7 +30,12 @@ and vanished `pvMajor`/`natVersion @N`/`ifDecoderVersionAtLeast` comparisons;
 says *fix, bug, correct, refactor, cleanup, simplify, unify, remove, dead code, rewrite*
 while touching a rule, a predicate, an encoder/decoder or an arithmetic function. Every
 hash below was checked with `git merge-base --is-ancestor <c> HEAD`; only commits that
-are ancestors of `master` are reported.
+are ancestors of `master` are reported. The review of 2026-09-07 re-checked all 49 hashes
+for existence and ancestry: every one exists, and every one is an ancestor of `HEAD`
+**except** `79c45797f4`, a pre-rebase duplicate of `e9a8eab79e` (same author, date and
+subject) that HIS-28 cited and that has now been removed. The review also found the
+two-repository search boundary to be this file's main source of false negatives — see
+HIS-39.
 
 ## Mainnet era ⇄ protocol-major map used throughout
 
@@ -29,13 +46,21 @@ are ancestors of `master` are reported.
 | 3 | Allegra | epoch 236, 2020-12-16 |
 | 4 | Mary | epoch 251, 2021-03-01 |
 | 5 | Alonzo | epoch 290, 2021-09-12 |
-| 6 | Alonzo (intra-era) | ~epoch 298, 2021-10 — **exact boundary unverified offline** |
+| 6 | Alonzo (intra-era) | epoch 298, 2021-10 |
 | 7 | Babbage | epoch 365, 2022-09-22 |
 | 8 | Babbage ("Valentine") | epoch 394, 2023-02-14 |
 | 9 | Conway | epoch 507, 2024-09-01 |
 | 10 | Conway | 2025-01-29 |
 | 11 | Conway | later |
 | 12 | Dijkstra | not on mainnet |
+
+Source for the mainnet column, added by the review of 2026-09-07 (the first pass asserted it
+with no citation — see HIS-39): the distinct `(protocol_major, protocol_minor)` runs in
+`bench/cardano-profile/data/db-sync/epoch_param.json` of `cardano-node`, which give
+PV2 = epochs 208–235, PV3 = 236–250, PV4 = 251–289, **PV5 = 290–297**, PV6 = 298–364,
+PV7 = 365–393, PV8 = 394–506, PV9 = 507–536, PV10 = 537–545. The PV5→PV6 boundary that the
+first pass could not fix is therefore epoch 298 exactly. Every one of the 338 rows has
+`protocol_minor = 0`: mainnet has never run a non-zero minor version in epochs 208–545.
 
 Two structural facts that make this hunt necessary:
 
@@ -60,10 +85,24 @@ They are not repeated here.
 
 ## A. Divergences that stop or corrupt a from-genesis sync
 
+**Two entries in this section are not divergences.** The review of 2026-09-07 found that the
+gates HIS-05 and HIS-09 report as deleted are still in the tree — moved into a decoder
+(`libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:155-157`) and still live in
+`filterRewards` (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:176-181`)
+respectively — so current source reproduces mainnet exactly for both. Both are demoted to
+reimplementation traps and their severity corrected; they stay here, in place, so their ids
+are not renumbered. HIS-05 also belongs with `15-cddl-vs-code.md`, which owns the CDDL half
+of it.
+
 ### HIS-01: Alonzo PV5 handed every Plutus script the **constant** POSIXTime 1 000 000 000 000 — the switch that encoded this was deleted
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
-- **Applies to**: Alonzo era, **protocol major 5 only** (mainnet epoch 290, 2021-09-12, until the intra-era fork to PV6). Any transaction in that window carrying a Plutus redeemer **and** at least one validity-interval bound.
+- **Verified**: CONFIRMED by review 2026-09-07 — the removed switch reads verbatim as quoted,
+  both commits are ancestors of `HEAD`, and no replacement gate exists. Two citation
+  corrections applied (the historical module path, and the PV5 window now pinned exactly).
+- **Deviation**: REPORT-UPSTREAM — `translateTimeForPlutusScripts` was deleted with no replacement gate, so current source cannot reproduce a PV5 script context; Bean implements the constant-time branch for PV5 and the gate belongs upstream.
+- **Applies to**: Alonzo era, **protocol major 5 only** — mainnet epochs 290–297 inclusive
+  (2021-09-12 until the intra-era fork to PV6 at epoch 298; boundary now confirmed from
+  `bench/cardano-profile/data/db-sync/epoch_param.json`). Any transaction in that window carrying a Plutus redeemer **and** at least one validity-interval bound.
 - **Behaviour**: current source computes
   `POSIXTime (truncate (1000 * nominalDiffTimeToSeconds (utcTimeToPOSIXSeconds t)))`
   for every protocol version. At PV5 the code that validated those blocks used
@@ -93,9 +132,15 @@ They are not repeated here.
             then truncate . (* fromInteger 1000)   -- Convert to milliseconds
             else resolution
     ```
-    and `shelley/.../HardForks.hs`: `translateTimeForPlutusScripts pp = pvMajor (...) > natVersion @5`.
+    and `shelley/chain-and-ledger/executable-spec/src/Shelley/Spec/Ledger/HardForks.hs` (the
+    module was `Shelley.Spec.Ledger.HardForks` at that commit, not the later
+    `Cardano.Ledger.Shelley.HardForks`):
+    `translateTimeForPlutusScripts pp = pvMajor (...) > natVersion @5`.
     The pre-existing (i.e. shipped-at-the-Alonzo-fork) body was
     `P.POSIXTime . resolution . nominalDiffTimeToSeconds . utcTimeToPOSIXSeconds`.
+    The conclusion is robust to whether `53d2d44f76` shipped in the node released for the
+    Alonzo fork: the `else` branch it introduced *is* the pre-existing behaviour, so PV5
+    evaluates `resolution` either way.
   - Deleted: `7b125cebdb` (2022-11-21, "Remove `translateTimeForPlutusScripts` hardfork switch",
     commit body: *"since it was verified that removing it creates the same ledger state, proving
     the switch unnecessary"*). No gate replaced it.
@@ -109,8 +154,9 @@ They are not repeated here.
   Settling query (db-sync): `SELECT count(*) FROM tx JOIN block b ON tx.block_id = b.id WHERE
   b.epoch_no BETWEEN 290 AND 297 AND EXISTS (SELECT 1 FROM redeemer r WHERE r.tx_id = tx.id) AND
   (tx.invalid_before IS NOT NULL OR tx.invalid_hereafter IS NOT NULL);` — a non-zero count means
-  every such transaction must be replayed with the constant. First confirm the PV5→PV6 epoch
-  boundary with `SELECT epoch_no, min(protocol_major) FROM epoch_param GROUP BY 1 ORDER BY 1;`.
+  every such transaction must be replayed with the constant. The epoch range no longer needs
+  confirming: PV5 ran epochs 290–297 inclusive, verified against
+  `bench/cardano-profile/data/db-sync/epoch_param.json`.
 - **Test vector**: Alonzo tx, PV `(5,0)`, `vldt = ValidityInterval (SJust 40000000) (SJust 40000100)`,
   one PlutusV1 spending redeemer, mainnet `SystemStart`. Historical
   `txInfoValidRange = Interval (LowerBound (Finite 1000000000000) True) (UpperBound (Finite 1000000000000) False)`.
@@ -122,12 +168,30 @@ They are not repeated here.
 
 ### HIS-02: Slot→time translation for Plutus and for `OutsideForecast` is **linearly extrapolated from the current slot**, because mainnet Alonzo contains transactions whose TTL is past the forecast horizon
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
-- **Applies to**: Alonzo PV5/PV6 for the on-chain data that forced it; the mechanism is now
-  unconditional and applies to every Alonzo-and-later block a replaying node processes.
+- **Verified**: CORRECTED by review 2026-09-07 — the mechanism and the commit body hold, but
+  two claims did not. The extension is **not** applied to the Plutus script context in Babbage
+  or Conway: since 2026-05-22 (`275df11290`, `e78cb80643`) only Alonzo extends it there, while
+  the `OutsideForecast` check still extends it in every era from Alonzo on — see HIS-36. And
+  the exposure is confirmed by **developer testimony** in the body of `04e535fa1e`, not by any
+  named block: no block, transaction or epoch is identified in either repository.
+- **Deviation**: MUST-INHERIT — replaying Alonzo requires the same linear extension the reference applies, and the review found the script-context extension now narrowed to Alonzo while `OutsideForecast`'s stayed universal (review-17 C-1) — a split worth reporting upstream but not one Bean may resolve on its own.
+- **Applies to**: Alonzo PV5/PV6 for the on-chain data that forced it. The `OutsideForecast` half
+  of the mechanism is unconditional and applies to every Alonzo-and-later block a replaying node
+  processes; the Plutus-script-context half applies to Alonzo only, and has done since
+  2026-05-22 (HIS-36).
 - **Behaviour**: current source wraps the `EpochInfo` from `Globals` in
-  `unsafeLinearExtendEpochInfo currentSlot` before *both* the `OutsideForecast` check and the
-  construction of the Plutus script context. `unsafeLinearExtendEpochInfo` (cardano-base,
+  `unsafeLinearExtendEpochInfo currentSlot` before the `OutsideForecast` check in **every** era
+  from Alonzo on (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:395`, called from
+  Alonzo, Babbage — hence Conway — and Dijkstra), but before the construction of the **Plutus
+  script context only in Alonzo**
+  (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Ledgers.hs:129` and
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:88`). Babbage's `ledgersTransition`, which
+  Conway reuses, passes the un-extended `ei`
+  (`eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Ledgers.hs:133`). Until 2026-05-22 the
+  script-context extension *was* universal, inside the shared Alonzo UTXOS helper
+  `scriptsTransition` (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:207` at
+  `973493bade^`); `275df11290` and `e78cb80643` narrowed it to Alonzo. See HIS-36.
+  `unsafeLinearExtendEpochInfo` (cardano-base,
   `cardano-slotting/src/Cardano/Slotting/EpochInfo/Extend.hs`) answers **any** slot strictly
   greater than the basis slot as
   `relativeTime(basisSlot) + slotLength(basisSlot) * (targetSlot - basisSlot)`
@@ -138,14 +202,23 @@ They are not repeated here.
   linear extension is the compatibility shim that keeps them valid.
 - **Naive-implementation trap**: deriving slot→time from the hard-fork era summary with a proper
   forecast horizon, and returning "past horizon" beyond it — the natural and *correct-looking*
-  implementation. It rejects historical Alonzo blocks outright. Second trap: extending only the
-  `OutsideForecast` check and not the Plutus context, or vice versa; both use the extended
-  `EpochInfo` today.
+  implementation. It rejects historical Alonzo blocks outright. Second trap: the two paths no
+  longer agree in the reference itself. Reproducing today's Haskell literally means extending
+  the `OutsideForecast` check in all eras but the script context only in Alonzo — which is
+  almost certainly a bug, not a rule (HIS-36). For replaying **Alonzo** blocks both must be
+  extended.
 - **Evidence**:
   - `04e535fa1e` (2022-05-10, "Extend the EpochInfo window in the Alonzo era."). Commit body:
     *"Unfortunately, since some transactions with TTLs outside of the usual window have been
     allowed on-chain, we have to disable this check in the Alonzo era… Note that in
-    `collectTwoPhaseScriptInputs`, we perform this extension universally."*
+    `collectTwoPhaseScriptInputs`, we perform this extension universally, **since its use is
+    guarded by the earlier check**."* That last clause is the design rationale, and it is why
+    the two paths must agree: the script-context extension is safe precisely because
+    `validateOutsideForecast` already ran with the same extension. It no longer holds for
+    Babbage or Conway (HIS-36).
+  - Body of `04e535fa1e` on the cause, independently confirming the mechanism: *"when consensus
+    doesn't know about any future epochs, it considers its predictable interval to be
+    unbounded."*
   - Current call sites:
     `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:390-397`
     (`let ei' = unsafeLinearExtendEpochInfo slotNo ei`),
@@ -159,8 +232,11 @@ They are not repeated here.
   `TimeTranslationPastHorizon` (a `CollectError`, hence `CollectErrors` in UTXOS) or
   `OutsideForecast` on a historical Alonzo block, rejects it, and stops syncing at that block.
   This is a hard stop, not a state drift.
-- **Mainnet exposure**: **CONFIRMED** by the commit body of `04e535fa1e` — the extension was
-  added *because* such transactions are on chain. Which blocks is still worth pinning:
+- **Mainnet exposure**: **CONFIRMED** by developer testimony in the body of `04e535fa1e` — a
+  first-hand statement by the engineer who shipped the compensation, in the commit that shipped
+  it, so evidence rather than argument, and the strongest exposure claim in this file. But **no
+  block, transaction or epoch is named**, and nothing in either ledger repository names one; the
+  pinning query below is therefore not optional:
   `SELECT b.block_no, tx.hash, tx.invalid_hereafter FROM tx JOIN block b ON tx.block_id=b.id
    WHERE b.epoch_no BETWEEN 290 AND 364 AND tx.invalid_hereafter > b.slot_no + 129600;`
   (129600 = 3k/f = the Shelley stability window in slots).
@@ -172,7 +248,13 @@ They are not repeated here.
 
 ### HIS-03: `Coin` decoding lost its pre-Conway leniency — Shelley–Babbage `Coin` fields used `decodeInteger`, current source uses `decodeWord64` at every version
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — `libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:111-113`
+  is `decCBOR = fromPlainDecoder fromCBOR` with no predicate of any kind, and reachability from
+  the transaction-body fee is confirmed at
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/TxBody.hs:160`
+  (`boxBody 2 = field (\x tx -> tx {stbrFee = x}) From`). Ranked first of the three findings
+  that would stop a from-genesis sync earliest.
+- **Deviation**: REPORT-UPSTREAM — `Coin` lost its pre-Conway `decodeInteger` leniency at every version with no gate, so Bean must decode Shelley–Babbage `Coin` fields leniently and the missing gate belongs upstream.
 - **Applies to**: decoder versions 2–8 (Shelley, Allegra, Mary, Alonzo, Babbage), i.e. every
   block from 2020-07-29 to 2024-09-01.
 - **Behaviour**: current `instance DecCBOR Coin` is
@@ -216,7 +298,14 @@ They are not repeated here.
 
 ### HIS-04: IPv4/IPv6 relay addresses no longer tolerate trailing bytes — the pre-Conway leniency was deleted outright
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the commit and its body are verbatim, the
+  decoder now carries no predicate at all, and the consequence chain was traced end to end:
+  `instance DecCBOR IPv4` (`libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:255-257`)
+  feeds `decodeNullStrictMaybe decCBOR` in the `StakePoolRelay` decoder
+  (`libs/cardano-ledger-core/src/Cardano/Ledger/State/StakePool.hs:436-443`), which has no
+  fallback, so one padded relay address aborts the certificate, the transaction body and the
+  block. Two citation corrections applied.
+- **Deviation**: REPORT-UPSTREAM — the pre-Conway trailing-byte tolerance in the IP decoders was deleted outright, so Bean must keep it for pre-Conway blocks or stop at the first over-long relay address.
 - **Applies to**: decoder versions 2–8 (Shelley through Babbage) — every `single_host_addr`
   relay in every pool registration certificate from 2020-07-29 to 2024-09-01.
 - **Behaviour**: current `decodeIPv4 = toIPv4w <$> binaryGetDecoder "decodeIPv4" getWord32le`
@@ -228,9 +317,12 @@ They are not repeated here.
       (binaryGetDecoder True  "decodeIPv4" getWord32le)   -- Shelley..Babbage: leftover ignored
   ```
   The `allowLeftOver` parameter of `binaryGetDecoder` was removed in the same commit, so the
-  leniency cannot be re-enabled. The CDDL was changed at the same time from
-  `ipv4 = bytes .size (4 .. 1024)` (with the comment *"In reality there is no such upper bound
-  on the bytestring"*) to `ipv4 = bytes .size 4`.
+  leniency cannot be re-enabled. The CDDL was changed at the same time, for **both** address
+  families — `ipv4 = bytes .size (4 .. 1024)` → `ipv4 = bytes .size 4` and
+  `ipv6 = bytes .size (16 .. 1024)` → `ipv6 = bytes .size 16` — and the deleted comment, which
+  is itself the best documentary evidence that the leniency was believed load-bearing, read in
+  full: *"It is not possible to express a bytestring with no upper bound in CDDL, that's why the
+  upper bound is set to 1024. In reality there is no such upper bound on the bytestring."*
 - **Naive-implementation trap**: requiring exactly 4/16 bytes, as both the current code and the
   current CDDL now say. A single historical pool registration with a padded relay address then
   makes the block undecodable. Second trap in the same function: `getWord32le` — the IPv4 word
@@ -239,7 +331,9 @@ They are not repeated here.
   flag from `binaryGetDecoder` and simplify IP address decoders"; body: *"No longer allow leftover
   bytes when decoding IPv4/IPv6 addresses regardless of decoder version"*).
   Before: `libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:1183-1225`
-  at `613a76a2e6^`. After: `libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:236-253`.
+  at `613a76a2e6^`. **Current** (not "after": `613a76a2e6` itself touches no other source file
+  and left the code in `Decoder.hs`; the move came later):
+  `libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/DecCBOR.hs:236-253`.
 - **Consequence if wrong**: the transaction, hence the block, hence the sync, fails at the first
   over-long relay address. A hard stop.
 - **Mainnet exposure**: **UNKNOWN**. The pre-Conway leniency was deliberate and was kept for
@@ -254,9 +348,21 @@ They are not repeated here.
 - **Existing golden data**: NONE for the lenient path; `613a76a2e6` deleted the test that
   distinguished the two decoder versions.
 
-### HIS-05: Shelley-era transaction metadata has **no** 64-byte size limit — the CDDL said otherwise for six years and the rule-level gate is gone
-- **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+### HIS-05: Shelley-era transaction metadata has **no** 64-byte size limit — the CDDL said otherwise for six years, and the gate that enforces this moved from a rule into a decoder
+- **Severity**: COSMETIC (REIMPLEMENTATION TRAP — **not** a source-vs-chain divergence: current
+  source is correct for Shelley. Downgraded from CONSENSUS-CRITICAL by the review of
+  2026-09-07. The *consequence* of getting it wrong is still consensus-critical, because an
+  implementation that enforces the CDDL rejects historical Shelley blocks; what is wrong is
+  only the claim that the reference lost the gate.)
+- **Verified**: CORRECTED by review 2026-09-07 — **the gate is not gone**. It moved from the
+  rule into the decoder and is still keyed on version 2:
+  `libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:155-157` is
+  `decodeMetadatum = do { dv <- getDecoderVersion; let checkSizes = dv > natVersion @2 … }`, and
+  a Shelley block is decoded at `eraProtVerLow @ShelleyEra = 2`, so `checkSizes = False` —
+  exactly reproducing `SoftForks.validMetadata (2,0) = False`. This is the `eraProtVerLow`
+  effect: an `ifDecoderVersionAtLeast`-style predicate on a decoder *is* an era gate with no
+  explicit era predicate. The residual minor-version asymmetry is settled NONE.
+- **Deviation**: MUST-INHERIT — **not a divergence**: the gate moved from the rule into the decoder version (`checkSizes = dv > natVersion @2`, `Metadata.hs:155-157`), which for Shelley blocks is exactly the old switch (review-17 C-3), so Bean reproduces the code as it stands.
 - **Applies to**: Shelley era only — decoder version 2, protocol version `(2,0)`; mainnet epochs
   208–235, 2020-07-29 to 2020-12-16.
 - **Behaviour**: the CDDL rule `metadatum = ... / bytes .size (0..64) / text .size (0..64)` was
@@ -284,24 +390,26 @@ They are not repeated here.
     current `libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:155-185`.
   - CDDL corrected: `c5ccd45ab1` (2026-04-07, "Remove sizes from Shelley metadatum CDDL"),
     adding `allegraMetadatumRule` with `sized (0,64)` and leaving Shelley's unsized.
-  - Residual asymmetry: the historical gate was on the **full `ProtVer` including the minor
-    version**; the replacement is on the **era**. They agree only if mainnet never ran a
-    protocol version `(2, n>0)`. The sibling switch
+  - Residual asymmetry, **settled**: the historical gate was on the full `ProtVer` including the
+    minor version; the replacement is on the decoder version, i.e. the era. They agree unless
+    mainnet ran `(2, n>0)`. It did not: mainnet `epoch_param` for epochs 208–545 has
+    `protocol_minor = 0` in every row
+    (`bench/cardano-profile/data/db-sync/epoch_param.json`). The sibling switch
     `SoftForks.restrictPoolMetadataHash pv = pv > ProtVer (natVersion @4) 0`
     (`eras/shelley/impl/src/Cardano/Ledger/Shelley/SoftForks.hs:11-14`, still live, called at
-    `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:245`) shows the minor-version
-    dimension is still considered real. See ADR-30 in `07-address-crypto-encodings.md`.
+    `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:245`) is still
+    minor-version-sensitive, so the dimension remains real for a reimplementer even though no
+    mainnet value exercises it. See ADR-30 in `07-address-crypto-encodings.md`.
 - **Consequence if wrong**: an over-long metadatum in a Shelley block is rejected — at the
   decoder if the check is in the decoder, or as `InvalidMetadata` if it is in the rule. Either
-  way the block is refused and the sync stops. If mainnet *did* run `(2,1)`, the mirror-image
-  risk appears: current source accepts what `(2,1)` rejected (harmless for replay, wrong for a
-  mempool).
-- **Mainnet exposure**: **UNKNOWN**. Settling query (db-sync):
+  way the block is refused and the sync stops. The mirror-image mempool risk (current source
+  accepting what a `(2,n>0)` node rejected) does **not** arise: mainnet never ran a non-zero
+  minor version.
+- **Mainnet exposure**: **UNKNOWN** — for the metadatum question only; the minor-version
+  sub-question is settled NONE above. Settling query (db-sync):
   `SELECT count(*) FROM tx_metadata m JOIN tx ON m.tx_id = tx.id JOIN block b ON tx.block_id = b.id
    WHERE b.epoch_no BETWEEN 208 AND 235 AND length(m.bytes) > 70;`
   — then inspect the raw CBOR of any hit for a single `bytes`/`text` chunk over 64 bytes.
-  And to settle the minor-version question:
-  `SELECT DISTINCT protocol_major, protocol_minor FROM epoch_param ORDER BY 1,2;`
 - **Test vector**: Shelley tx with auxiliary data `{0: h'<65 bytes>'}` and a matching
   `auxiliaryDataHash`. Historical: accepted. An implementation enforcing the CDDL: rejected.
 - **Existing golden data**: `7b968c91dd` added exactly this property to
@@ -310,14 +418,31 @@ They are not repeated here.
 
 ### HIS-06: The Praos operational-certificate tiebreaker now requires equal **slots**; for the whole pre-2024 chain it required only an equal **issuer**
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
-- **Applies to**: every Shelley-based era — TPraos (PV2–PV6) and Praos (PV7 onward) — for all
-  blocks validated by a node older than `ouroboros-consensus-protocol-0.9.0.0` (2024-05-13).
+- **Verified**: CORRECTED by review 2026-09-07 — the ungated change is real, but three claims
+  did not hold. The clause the new rule falls through to is **itself era-gated**
+  (`RestrictedVRFTiebreaker 5` from Conway), which bounds the applicability; the "unchanged
+  since `a094d0b9a`" span starts at `6ea23ff84` (2020-06-30), because the clause's rank moved
+  twice in the first six weeks; and the golden-data claim is refuted outright — see below.
+- **Deviation**: REPORT-UPSTREAM — the new equal-slot requirement in the issue-number clause is ungated, so replaying a pre-Conway equal-length fork can select a different tip than the network did; the review found the clause it falls through to *is* era-gated from Conway (`RestrictedVRFTiebreaker 5`), which bounds the exposure to TPraos PV2–PV6 and Praos PV7–PV8.
+- **Applies to**: **TPraos PV2–PV6 and Praos PV7–PV8** (Shelley through Babbage), for chain
+  selection performed by a node predating `ouroboros-consensus-protocol-0.9.0.0` /
+  cardano-node 8.11 (2024-05-13; the version claim is verbatim from
+  `ouroboros-consensus-protocol/CHANGELOG.md:89-102`). Not Conway: the Conway hard fork was
+  2024-09-01, after the fix shipped, so no Conway block was ever selected under the old rule —
+  and from Conway the fall-through clause is gated anyway (see Behaviour).
 - **Behaviour**: current source arms the ocert-issue-number comparison only when the two
-  candidate tips share **both** issuer and slot; otherwise it falls straight through to the VRF
-  tiebreaker. The original rule (unchanged from `a094d0b9a`, 2020-05-18, until 2024-05-03) armed
-  it on issuer alone, so a longer-lived ocert beat a competing chain tip from the same pool in a
-  *different* slot regardless of VRF.
+  candidate tips share **both** issuer and slot; otherwise it falls through to the VRF
+  tiebreaker. The original rule (unchanged from `6ea23ff84`, 2020-06-30 — i.e. before the
+  mainnet Shelley launch of 2020-07-29 — until 2024-05-03) armed it on issuer alone, so a
+  longer-lived ocert beat a competing chain tip from the same pool in a *different* slot
+  regardless of VRF. The clause it now falls through to is **era-gated**:
+  `ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Config.hs:87-93`
+  sets `UnrestrictedVRFTiebreaker` when `isBeforeConway` and `RestrictedVRFTiebreaker 5`
+  otherwise (`Eras.hs:153-155`:
+  `isBeforeConway _ = L.eraProtVerLow @era < L.eraProtVerLow @L.ConwayEra`), wired at
+  `Shelley/Ledger/Protocol.hs:43`. So from Conway two same-issuer tips more than 5 slots apart
+  get *no* preference at all, where this finding's pre-Conway description has them falling
+  through to VRF.
 - **Naive-implementation trap**: implementing the chain order from current source and replaying a
   historical fork. Where two equal-length candidates were both issued by the same pool in
   different slots, the old rule preferred the higher `ocertN` and the new rule may prefer the
@@ -332,13 +457,20 @@ They are not repeated here.
       <> when' ((==) `on` csvIssuer) (compare `on` csvIssueNo)
       <> when' vrfArmed (compare `on` Down . csvTieBreakVRF)
   ```
-  After, same file `:151-157`:
+  After, same file `:152-156`:
   ```haskell
   -- Only compare the issue numbers when the issuers and slots are identical.
+  -- Note that this case implies the VRFs also coincide.
   issueNoArmed v1 v2 =
     ptvSlotNo v1 == ptvSlotNo v2
       && ptvIssuer v1 == ptvIssuer v2
   ```
+  The two snippets are from structurally different functions: the `csv*`→`ptv*` rename and the
+  `PraosChainSelectView`→`PraosTiebreakerView` split came later (`5cdc43916` / `cda0271d3`,
+  2025-07), and that work also removed ``compare `on` csvChainLength`` from `comparePraos`.
+  Rank history of the clause: `a094d0b9a` (2020-05-18) introduced it; `ff9b016bc` (same day)
+  put VRF above it; `6ea23ff84` (2020-06-30) restored issue-number-above-VRF and inserted the
+  `csvSelfIssued` clause (HIS-25). Only the state after `6ea23ff84` is mainnet-relevant.
 - **Consequence if wrong**: a different chain is selected among equal-length candidates, so the
   node can settle on a different tip than the historical network did. During a from-genesis sync
   the honest chain wins on *length*, so this only bites where a node holds two equal-length
@@ -351,12 +483,24 @@ They are not repeated here.
   `ptvSlotNo` 100 vs 101, `ptvIssueNo` 7 vs 8, with the slot-101 tip holding the *better* (lower)
   VRF. Old rule: prefer the slot-101 chain (higher issue number). New rule: `issueNoArmed = False`,
   so prefer the slot-101 chain on VRF — same answer here; invert the VRF to make them disagree.
-- **Existing golden data**: `ouroboros-consensus-protocol/test/.../Test/Consensus/Protocol/Praos/SelectView.hs`
-  — `8c956b8c1a` **deleted** 16 lines of it, including the case that pinned the old rule.
+- **Existing golden data**: NONE. `8c956b8c1a` changed
+  `ouroboros-consensus-protocol/test/.../Test/Consensus/Protocol/Praos/SelectView.hs` by
+  +1/−15, but what it deleted was the `genIssueNo = pure 1` workaround (and its TODO) that had
+  *suppressed* issue-number randomisation **because** the old rule was non-transitive; it was
+  replaced by `csvIssueNo <- choose (1, 10)`, i.e. the commit **enabled** randomisation.
+  `tests_chainOrder`
+  (`ouroboros-consensus/src/unstable-consensus-testlib/Test/Ouroboros/Consensus/Protocol.hs:27-33`)
+  checks only `prop_lawfulEqAndTotalOrd` and `preferCandidate`/`Ord` consistency — never a
+  concrete ordering — so nothing pins either rule. (The first pass reported "16 deleted lines
+  including the case that pinned the old rule"; that is false on both counts.)
 
 ### HIS-07: `allowOutsideForecastTTL` was removed, so Babbage and Conway now accept validity intervals the deployed nodes of 2022–2024 rejected
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the removed switch is verbatim
+  ``mv == natVersion @5 || mv == natVersion @6``, and the "NONE for replay" argument is
+  airtight because the change is a pure relaxation. One consequence added: a Babbage or Conway
+  transaction *admitted* by this relaxation now fails in the script context (HIS-36).
+- **Deviation**: REPORT-UPSTREAM — the PV5/PV6 switch was deleted with no gate, so current source admits candidate transactions the deployed nodes of 2022–2024 rejected; blocks already on the chain are untouched, because the rule only ever rejected candidates.
 - **Applies to**: protocol majors 7 and above (Babbage from 2022-09-22, Conway from 2024-09-01).
   The leniency was originally PV5/PV6 only.
 - **Behaviour**: `validateOutsideForecast` now always evaluates the check against
@@ -384,14 +528,25 @@ They are not repeated here.
   validating a *candidate* transaction, and a `OutsideForecast` predicate failure that current
   source can no longer produce at any version.
 - **Mainnet exposure**: **NONE for replay** — a transaction the historical rule rejected cannot
-  be in a historical block. Relevant only to mempool conformance.
+  be in a historical block. Relevant only to mempool conformance. But note the interaction the
+  review found: under current source a Babbage or Conway transaction admitted here then has its
+  Plutus script context built with the **un-extended** `EpochInfo`, so it is rejected a step
+  later with `TimeTranslationPastHorizon`. The reference is internally inconsistent for those
+  eras — see HIS-36.
 - **Test vector**: Babbage tx at PV `(7,0)`, one redeemer, `invalidHereafter` = current slot +
   200000 (past `3k/f = 129600`). Historical: `OutsideForecast 200000+slot`. Current: accepted.
 - **Existing golden data**: NONE.
 
 ### HIS-08: For pointer addresses the stored `CompactAddr` is now **re-serialised**, so pre-Conway UTxO entries hold different bytes than the chain delivered
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — commit, body and the
+  `libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:459-476` citation are all exact. One
+  disagreement recorded rather than resolved: the commit body says *"pre-Alonzo eras"* while
+  this finding scopes the change to decoder versions 2–8. The finding's scoping is the more
+  accurate of the two — the normalisation sits outside both `ifDecoderVersionAtLeast` wrappers,
+  so it applies at every version and is only *observable* where a garbage pointer can survive
+  decoding, i.e. below version 9.
+- **Deviation**: REPORT-UPSTREAM — pointer-address normalisation is ungated, so a pre-Conway UTxO entry holds different bytes than the chain delivered, and where Babbage+ min-ada is computed from that size the verdict can differ.
 - **Applies to**: decoder versions 2–8 (Shelley through Babbage), pointer (`StakeRefPtr`)
   addresses only. Pointer addresses were live for stake resolution through Babbage; see RWD-24.
 - **Behaviour**: `fromCborBothAddr` returns the pair `(Addr, CompactAddr)`, and the `CompactAddr`
@@ -433,8 +588,18 @@ They are not repeated here.
   (`propDecompactAddrWithJunk`) — the property, not a fixed vector.
 
 ### HIS-09: At protocol version 2 a credential earning both a leader and a member reward keeps the **leader** reward — and the only surviving comment says the opposite
-- **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Severity**: COSMETIC (REIMPLEMENTATION TRAP — **not** a source-vs-chain divergence: current
+  source computes PV2 rewards correctly. Downgraded from CONSENSUS-CRITICAL by the review of
+  2026-09-07. The risk is that a reimplementer follows the stale comment instead of the code,
+  and *that* consequence is consensus-critical and permanent.)
+- **Verified**: CORRECTED by review 2026-09-07 — **the gate is not gone**: `filterRewards` is
+  still gated at `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:176-181` by
+  `hardforkAllegraAggregatedRewards pv = pvMajor pv > natVersion @2`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-232`). The code claims all hold and
+  the `Ord` flip, the `findMin` switch and the `notZeroMember` filter are verbatim in
+  `5d1ed3ec00`; what is wrong is the severity, the section and the exposure verdict, which was
+  CONFIRMED on an argument that names the one case the code excludes.
+- **Deviation**: MUST-INHERIT — **not a divergence**: the PV2 branch is still gated by `hardforkAllegraAggregatedRewards` (`Shelley/Rewards.hs:176-181`, review-17 C-4), so Bean implements the code's leader-wins behaviour and ignores the comment that says the opposite.
 - **Applies to**: Shelley, protocol major 2 only (mainnet epochs 208–235, reward payouts through
   the Allegra boundary).
 - **Behaviour**: `filterRewards` at PV2 does `Map.map Set.deleteFindMin rewards` and keeps the
@@ -450,9 +615,10 @@ They are not repeated here.
 - **Naive-implementation trap**: reading the comment and implementing `findMax`, or implementing
   the ordering "member before leader" from the constructor order of `RewardType`
   (`MemberReward = 0`, `LeaderReward = 1` in its CBOR encoding — the reverse of `Ord Reward`).
-  Either pays the member reward at PV2 where mainnet paid the leader reward, for every pool owner
-  who also delegated to their own pool. Second trap: dropping zero-valued rewards before
-  aggregating, which loses the override evidence.
+  Either pays the member reward at PV2 where mainnet paid the leader reward. Note which
+  credentials that is: **not** the ordinary pool operator delegating to their own pool, who
+  receives no member reward from it at all (see Mainnet exposure). Second trap: dropping
+  zero-valued rewards before aggregating, which loses the override evidence.
 - **Evidence**: `5d1ed3ec00` (2021-03-02, Jared Corduan, "fix pre-aggregated reward ordering") —
   landed 2.5 months *after* mainnet had already left PV2, so any source snapshot between
   `31083fc5ce` (2021-01-27, "aggregate rewards at the last moment") and this commit mis-replays
@@ -464,19 +630,43 @@ They are not repeated here.
     lastByOrd s = if Set.null s then mempty else (rewardAmount . Set.findMax) s
     let withoutZeros = Set.filter (\rwd -> rewardAmount rwd /= Coin 0) rwds
   ```
-  After (and today):
-  `libs/cardano-ledger-core/src/Cardano/Ledger/Rewards.hs:76-83` (the flipped `Ord`, under the
-  stale `findMax` comment at `:75-78`) and
-  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:176-181` (`Set.deleteFindMin`).
+  After (and today): `libs/cardano-ledger-core/src/Cardano/Ledger/Rewards.hs:80` is
+  `instance Ord Reward`, its three clauses `:81-83`, under the stale `findMax` comment at
+  `:76-79`; and `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:176-181`
+  (`Set.deleteFindMin`, still behind `hardforkAllegraAggregatedRewards`).
 - **Consequence if wrong**: wrong reward amounts for every affected credential in every PV2
   epoch, hence a wrong `rewards` map, hence a wrong stake distribution two epochs later, hence a
   different leader schedule. Divergence begins at the first PV2 reward payout (epoch ~211) and is
   permanent.
-- **Mainnet exposure**: **CONFIRMED in principle** — pool operators who delegate to their own pool
-  are the normal case, and PV2 covers 28 epochs of reward payouts. Which credentials are affected:
-  `SELECT r.addr_id, r.earned_epoch, count(*) FROM reward r WHERE r.earned_epoch BETWEEN 208 AND 235
-   GROUP BY 1,2 HAVING count(*) > 1;` — db-sync stores `reward.type` ('member'/'leader'), so any
-  address-epoch pair with both is an instance.
+- **Mainnet exposure**: **UNKNOWN** (downgraded from CONFIRMED by the review of 2026-09-07).
+  The obvious case does *not* qualify: a pool owner delegating to their own pool receives no
+  member reward from it, because member rewards are filtered by `notPoolOwner` — historically
+  ``hk `Set.notMember` _poolOwners pool`` in
+  `shelley/chain-and-ledger/executable-spec/src/Shelley/Spec/Ledger/Rewards.hs` at `5d1ed3ec00`,
+  and today `notPoolOwner (spssSelfDelegatedOwners (poolPs rewardInfo)) hk` at
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rewards.hs:311`. The leader reward goes to
+  `poolRA = getRwdCred (_poolRAcnt pool)` and is merged with `Map.insertWith Set.union`, so the
+  standard single-operator setup yields exactly one reward and never exercises the difference.
+  A credential holds both a leader and a member reward only if (a) it is a pool's reward account
+  **and** delegates to a pool of which it is not an owner, or (b) it is the reward account of
+  two block-producing pools — two `LeaderReward`s, resolved by `compare pool1 pool2`. Both are
+  plausible over 28 PV2 epochs; neither is established by anything in these repositories.
+  Settling queries:
+  ```sql
+  -- (1) a reward account that is also a non-owner delegator
+  SELECT r.addr_id, r.earned_epoch, count(*) FILTER (WHERE r.type='leader') AS ldr,
+                                    count(*) FILTER (WHERE r.type='member') AS mbr
+  FROM reward r WHERE r.earned_epoch BETWEEN 208 AND 235
+  GROUP BY 1,2 HAVING count(*) > 1;
+  -- (2) one reward address shared by two pools
+  SELECT pu.reward_addr_id, count(DISTINCT pu.hash_id) FROM pool_update pu
+  GROUP BY 1 HAVING count(DISTINCT pu.hash_id) > 1;
+  ```
+  db-sync's `reward` table records what the node *paid*, i.e. post-`filterRewards`, so query (1)
+  may show only one row per credential; the pre-aggregation set has to be reconstructed from the
+  epoch's `PoolDistr` together with each pool's `poolOwners` and `reward_addr`. The honest
+  answer is that this cannot be known offline, and probably not from db-sync's `reward` table
+  alone either.
 - **Test vector**: PV `(2,0)`, one credential with
   `{Reward LeaderReward poolA (Coin 0), Reward MemberReward poolA (Coin 12345)}`.
   Historical and correct result: the credential receives **`Coin 0`**; `Coin 12345` is discarded
@@ -486,7 +676,14 @@ They are not repeated here.
 
 ### HIS-10: Conway DRep un-registration refunds are now taken from the **certificate** instead of the ledger state — and value conservation runs even for phase-2-invalid transactions
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the crux survives explicit re-checking:
+  conservation *is* evaluated for `IsValid False`, because `babbageUtxoValidation` runs
+  `Shelley.validateValueNotConservedUTxO` with no `isPhase2Valid` guard, and the collateral-only
+  accounting lives in the *state update*
+  (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:777-798`), not in the validation.
+  Three citation corrections applied: the "before" hunk line range, the consumer chain (which
+  was wrong twice) and one rule line number.
+- **Deviation**: REPORT-UPSTREAM — the DRep refund source moved from the ledger state to the certificate with no gate, and conservation runs for phase-2-invalid transactions, so current source can accept a Conway transaction mainnet rejected.
 - **Applies to**: Conway, protocol majors 9, 10 and 11 — i.e. all of mainnet Conway from
   2024-09-01 to the release that carries `1eb20eab31`.
 - **Behaviour**: `conwayDRepRefundsTxCerts` is now
@@ -506,7 +703,7 @@ They are not repeated here.
   → block valid).
 - **Evidence**: `1eb20eab31` (2026-07-10, "Simplify DRep refund calculation"), with follow-ups
   `0932fa3cc8` (2026-07-13, "Simplify `consumed`") and `c197561382` (2026-07-14, "Remove `consume`").
-  Before, `eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:805-817` at `1eb20eab31^`:
+  Before, `eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:855-872` at `1eb20eab31^`:
   ```haskell
   conwayDRepRefundsTxCerts lookupDRepDeposit = snd . F.foldl' go (Map.empty, Coin 0)
     where go accum@(!drepRegsInTx, !totalRefund) = \case
@@ -517,9 +714,16 @@ They are not repeated here.
             _ -> accum
   ```
   After: `eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:897-903`. No `hardforkConway*` gate.
-  Consumer chain: `getTotalRefundsTxBody` → `certsTotalRefundsTxBody` → `shelleyConsumed` →
-  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:552`; the phase-2 skip is at
-  `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:378` and `:442`.
+  Consumer chain (corrected — `certsTotalRefundsTxBody` is not on the conservation path):
+  `Shelley.validateValueNotConservedUTxO`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:520-526`) → `shelleyConsumed` →
+  `getConsumedMaryValue` (`eras/mary/impl/src/Cardano/Ledger/Mary/UTxO.hs:80`) →
+  `getTotalRefundsTxBody` (`eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:358-359`) →
+  `conwayTotalRefundsTxCerts` (`eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:147`) →
+  `conwayDRepRefundsTxCerts`. The Conway call site is
+  `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:393`, not
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:552`, which serves Alonzo only. The
+  phase-2 skip is at `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:377` and `:442`.
 - **Consequence if wrong**: a from-scratch node built from current source accepts a phase-2-invalid
   Conway transaction that mainnet rejected, or (in the mirror direction, if it implements the
   historical lookup) rejects one mainnet accepted. Either way the UTxO set diverges from that
@@ -544,7 +748,14 @@ under both the old and the new code, so no historical block distinguishes them. 
 
 ### HIS-11: `missingScriptsSymmetricDifference` was deleted, so pre-PV7 extraneous scripts now report `ExtraneousScriptWitnessesUTXOW` instead of `MissingScriptWitnessesUTXOW ∅`
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the equivalence
+  `sNeeded == sProvided` ⟺ `¬(⊆) ∨ ¬(⊇)` holds (Alonzo's `shelleyScriptsNeeded` projects to the
+  same `Set ScriptHash` type as `Map.keysSet (unScriptsProvided …)`, so the "sets of different
+  things" worry does not bite), and the era range is right because Babbage+ never ran the
+  one-sided form (`babbageMissingScripts`,
+  `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:208-223`). Line references
+  corrected and the test vector sharpened.
+- **Deviation**: REPORT-UPSTREAM — `missingScriptsSymmetricDifference` was deleted with no gate; both forms reject, so what current source no longer reproduces is the failure a pre-PV7 node reported.
 - **Applies to**: Shelley PV2, Allegra PV3, Mary PV4, Alonzo PV5 and PV6 (2020-07-29 to 2022-09-22).
 - **Behaviour**: current `validateMissingScripts` always emits the two-sided form. Until
   2024-03-19 it was gated: at `pvMajor pv > natVersion @6` the two-sided form; otherwise the
@@ -557,32 +768,49 @@ under both the old and the new code, so no historical block distinguishes them. 
   body: *"Extraneous scripts now have a specific predicate failure … the predicate failures are no
   longer version-specific"*). The switch was
   `missingScriptsSymmetricDifference pv = pvMajor pv > natVersion @6`, introduced by `284e6791bd`
-  (2021-10-21). Before: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:408-420` at
-  `869117ec0b^`. After: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:405-418`.
+  (2021-10-21) in the earlier form
+  `missingScriptsSymmetricDifference pp = pvMajor (getField @"_protocolVersion" pp) > 6`
+  (taking `pp`, literal `6`); the `pv`/`natVersion @6` spelling is a later refactor. Before:
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:408-427` at `869117ec0b^` — the
+  range must reach `:423-425`, which is the load-bearing `else` branch. Current:
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:389-399`.
 - **Consequence if wrong**: a different `ApplyTxError` over node-to-client when re-validating a
   pre-Babbage transaction; no state divergence.
 - **Mainnet exposure**: **NONE** for replay, by construction.
 - **Test vector**: Mary tx needing script `s1`, witness set supplying `{s1, s2}`.
   Historical: `[MissingScriptWitnessesUTXOW (Set.fromList [])]`.
-  Current: `[ExtraneousScriptWitnessesUTXOW (Set.fromList [s2])]`.
+  Current: `[ExtraneousScriptWitnessesUTXOW (NES.singleton s2)]`. This sharpens the finding: at
+  HEAD both constructors carry `NonEmptySet ScriptHash`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:121-122`, `:135-136`), so the
+  historical payload `MissingScriptWitnessesUTXOW (Set.fromList [])` is **unrepresentable**
+  today — the empty-difference failure cannot even be constructed from current types.
 - **Existing golden data**: `eras/shelley/test-suite/test/Test/Cardano/Ledger/Shelley/RulesTests.hs`
   — edited by `869117ec0b`, so `git show 869117ec0b^:…` holds the old expectations.
 
 ### HIS-12: The pre-Conway `NoCostModel` short-circuit was removed, so Alonzo/Babbage script-collection now reports one error per script instead of one for the lowest missing language
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the removal is real and both forms are `Left`,
+  but the description of what replaced the short-circuit is wrong: `merge` short-circuits too,
+  so **at most one** `apply`-derived error is ever emitted, not one per script. The test vector
+  as first written did not distinguish old from new. Both replaced below.
+- **Deviation**: REPORT-UPSTREAM — the pre-Conway `NoCostModel` short-circuit was removed with no gate; both forms reject, so only the `CollectErrors` payload of a re-validated PV5–PV8 transaction differs.
 - **Applies to**: Alonzo PV5/PV6 and Babbage PV7/PV8 (2021-09-12 to 2024-09-01).
 - **Behaviour**: `collectPlutusScriptsWithContext` used to compute the set of languages with no
   cost model and, **only below protocol major 9**, return `Left [NoCostModel l]` for the smallest
   such language before merging anything. That short-circuit is gone; the per-script `apply` now
-  produces a `NoCostModel` for each offending script, interleaved with any `BadTranslation` /
-  `NoRedeemer` errors from the same fold.
+  produces `NoCostModel` for the *first* needed Plutus script (in `scriptsNeeded` order) that has
+  a redeemer and a missing cost model, instead of one for the numerically lowest missing
+  language. `merge`'s third clause
+  (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:178-185`) is
+  `gg (Right _) (Left cs) = Left cs` — `apply` is never run once an error is held — so at most
+  **one** `apply`-derived error is ever emitted; only `NoRedeemer` errors accumulate alongside
+  it.
 - **Naive-implementation trap**: producing the per-script list for a pre-Conway transaction. Both
   forms are `Left`, so the transaction is invalid either way and no historical block is affected;
   the `CollectErrors` payload differs in length and ordering.
 - **Evidence**: `e17a17c64e` (2025-01-21, Alexey Kuleshevich, "Remove a CostModel check that is no
-  longer necessary"). Before, `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:155-177`
-  at `e17a17c64e^`:
+  longer necessary"). Before, `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/Evaluate.hs:155-180`
+  at `e17a17c64e^` (the range must reach `:180`, where `usedLanguages` is bound):
   ```haskell
   -- TODO: remove this whole complicated check when we get into Conway. ...
   let missingCostModels = Set.filter (`Map.notMember` costModels) usedLanguages
@@ -596,14 +824,24 @@ under both the old and the new code, so no historical block distinguishes them. 
   the forward direction.
 - **Consequence if wrong**: `ApplyTxError` shape for a re-submitted PV5–PV8 transaction.
 - **Mainnet exposure**: **NONE** for replay, by construction.
-- **Test vector**: Alonzo tx at PV5 with two PlutusV1 scripts and `costModels` empty.
-  Historical: `CollectErrors [NoCostModel PlutusV1]` (one element).
-  Current: one `NoCostModel PlutusV1` per script.
+- **Test vector**: Alonzo tx at PV5 with a **PlutusV2** script first and a **PlutusV1** script
+  second, both with redeemers, `costModels` empty. Historical:
+  `CollectErrors [NoCostModel PlutusV1]` — `Set.lookupMin` picks the lowest language. Current:
+  `CollectErrors [NoCostModel PlutusV2]` — first in `scriptsNeeded` order. (Two PlutusV1 scripts
+  do **not** distinguish the versions: both give `[NoCostModel PlutusV1]`.) A second
+  distinguishing shape: a needed script with no redeemer ordered *before* a script with a missing
+  cost model — historical `[NoCostModel …]`, current `[NoRedeemer …]`.
 - **Existing golden data**: NONE.
 
 ### HIS-13: Pre-Conway `StakeKeyNotRegisteredDELEG` no longer comes with a companion `StakeKeyNonZeroAccountBalanceDELEG Nothing`
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the STS framework does accumulate rather than
+  short-circuit (`libs/small-steps/src/Control/State/Transition/Extended.hs:703-708`,
+  `Failure errs -> modify (…) >> pure val`), so both failures were emitted historically, and
+  `Deleg.hs:279-291` at `8f206fa422^` is exact. The residual hedge about a `UMElem` with an
+  `SNothing` reward-deposit is load-bearing and could not be discharged offline — keep it. The
+  description of the *current* code was stale and is replaced below.
+- **Deviation**: REPORT-UPSTREAM — the companion `StakeKeyNonZeroAccountBalanceDELEG Nothing` was dropped with no gate, changing the failure set a pre-Conway transaction produces and not the state.
 - **Applies to**: Shelley PV2 through Babbage PV8.
 - **Behaviour**: the pre-Conway DELEG rule used to run two independent predicates for
   `UnRegTxCert`:
@@ -613,14 +851,21 @@ under both the old and the new code, so no historical block distinguishes them. 
   rewardCoin == Just mempty ?! StakeKeyNonZeroAccountBalanceDELEG (fromCompact <$> rewardCoin)
   ```
   For an unregistered credential `rewardCoin` is `Nothing`, which is `/= Just mempty`, so **both**
-  failures were emitted. The current rule short-circuits on the single `Map.lookup` and emits only
-  `StakeKeyNotRegisteredDELEG`.
+  failures were emitted. The current rule
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:309-321`) derives both checks
+  from one account lookup; it does **not** short-circuit — `failOnJust` still runs and simply
+  yields `Nothing` — so only `StakeKeyNotRegisteredDELEG` is emitted. (It is neither the
+  `Map.lookup` nor the `UM.extractStakingCredential` the first pass described; `UMap.hs` no
+  longer exists.) `StakeKeyNonZeroAccountBalanceDELEG` now takes `Coin`, not `Maybe Coin`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:130-131`), so the historical
+  `… Nothing` payload is unrepresentable: the CBOR shape changed, not only the failure count.
 - **Naive-implementation trap**: emitting one failure. STS rules never short-circuit (see UTX-01),
   so a faithful pre-Conway implementation must emit the pair.
 - **Evidence**: `8f206fa422` (2024-09-20, Alexey Kuleshevich, "Apply the same unregistration
   optimization to pre-Conway eras"). Before: `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:279-291`
-  at `8f206fa422^`. The state update is equivalent — `UM.extractStakingCredential` removes the
-  `UMElem` and the pointer entries, matching the old `u1/u2/u3` triple. One residual: the guard
+  at `8f206fa422^` (exact). The state update is equivalent — the historical
+  `UM.extractStakingCredential` removed the `UMElem` and the pointer entries, matching the old
+  `u1/u2/u3` triple. One residual: the guard
   changed from "has an `RDPair`" to "the `UMElem` exists at all", which differ for a `UMElem`
   with `SNothing` reward-deposit; no pre-Conway rule appears able to produce one.
 - **Consequence if wrong**: failure-set mismatch; no state divergence.
@@ -628,12 +873,18 @@ under both the old and the new code, so no historical block distinguishes them. 
 - **Test vector**: Mary tx containing `UnRegTxCert cred` for a credential absent from the reward
   map. Historical: `[StakeKeyNotRegisteredDELEG cred, StakeKeyNonZeroAccountBalanceDELEG Nothing]`
   (accumulated newest-first, so reversed in the reported list — see UTX-02).
-  Current: `[StakeKeyNotRegisteredDELEG cred]`.
+  Current: `[StakeKeyNotRegisteredDELEG cred]`, and the historical second element cannot be
+  built from current types at all (`StakeKeyNonZeroAccountBalanceDELEG :: Coin -> …`).
 - **Existing golden data**: NONE.
 
 ### HIS-14: Two epoch-boundary ada-conservation invariants became `assert`s or vanished, and `assert` is compiled out under `-O`
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — both removals are real and ungated. The
+  evidence chain was incomplete: `224b3c8205` was already a no-op for the node, and the commit
+  that actually removed the tripwire is `3c97d156f5` (2025-02-12) — added below, and reported
+  separately as HIS-37 because it is broader than `CorruptRewardUpdate`. The exposure claim is
+  upgraded from assertion to proof by the same finding.
+- **Deviation**: MAY-HARDEN — the two invariants never fired on mainnet, so restoring them as real checks changes no verdict and catches exactly the reward-arithmetic errors current source now applies silently.
 - **Applies to**: `CorruptRewardUpdate` — every era, PV2 onward. `UnexpectedDepositPot` —
   Shelley PV2 through Babbage PV8 (the NEWPP rule does not exist in Conway).
 - **Behaviour**: `updateRewards` used to assert ada conservation of the reward update as a real
@@ -648,9 +899,16 @@ under both the old and the new code, so no historical block distinguishes them. 
   computed wrongly *later* rather than silently drifting, which is the behaviour you want. Do not
   drop them because current source did.
 - **Evidence**:
+  - `3c97d156f5` (2025-02-12, Alexey Kuleshevich, "Change `ApplyBlock` validatioon interface")
+    switched `applyTick` to `asoValidation = ValidateNone` and deleted `applyTickOpts`'s
+    `err msg = error $ "Panic! applyTick failed: " <> show msg`. Under `ValidateNone` the STS
+    interpreter returns `val` without evaluating any `Predicate` clause. **This, not
+    `224b3c8205`, is where `CorruptRewardUpdate` stopped being a tripwire**; the later
+    `?!`→`assert` change was already a no-op for the node. See HIS-37.
   - `224b3c8205` (2025-05-02, Aniket Deshpande, "Remove CorruptRewardUpdate from
-    ShelleyNewEpochPredFailure."); before `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/NewEpoch.hs:264-268`
-    at that commit's parent, after `:235`.
+    ShelleyNewEpochPredFailure."); before `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/NewEpoch.hs:260-268`
+    at that commit's parent (the range must start at `:260`, or it begins mid-signature),
+    after `:235`.
   - `c6942ff6be` (2024-05-02, Alexey Kuleshevich, "Improve safety of `PParams` prediction with the
     use of new specialized type `FuturePParams`"), deleting the `UnexpectedDepositPot` block from
     `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Newpp.hs` (the deleted code carried its own
@@ -663,7 +921,13 @@ under both the old and the new code, so no historical block distinguishes them. 
 - **Consequence if wrong**: if a reimplementation's reward arithmetic is wrong, current source
   applies the inconsistent update silently and the ada supply drifts; the historical code raised a
   TICK-level error. This is a *loss of a tripwire*, not a divergence.
-- **Mainnet exposure**: **NONE** — neither predicate ever fired on mainnet. Relevant because the
+- **Mainnet exposure**: **NONE**, and now with an argument rather than an assertion. While
+  `UnexpectedDepositPot` was live (to 2024-05-02) `applyTick` ran `ValidateAll`, and any TICK
+  predicate failure went through `err msg = error "Panic! applyTick failed: …"`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Validation.hs:77-90` and `:161-167` at
+  `c6942ff6be^`). A firing would have crashed every node on the network; mainnet did not halt,
+  so neither predicate ever fired. The same argument covers `CorruptRewardUpdate` up to
+  2025-02-12, when `3c97d156f5` switched `applyTick` to `ValidateNone`. Relevant because the
   deposit pot *was* historically out of step in the eras touched by `546b83dd5f` ("Redo how we
   manage deposits", the same commit as UTX-17).
 - **Test vector**: not constructible from valid chain data.
@@ -671,7 +935,13 @@ under both the old and the new code, so no historical block distinguishes them. 
 
 ### HIS-15: `DelegateeNotRegisteredDELEG` moved from DELEGS to DELEG and withdrawal draining moved from DELEGS to LEDGER — both change the CBOR shape of pre-Conway `ApplyTxError`
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — both moves and the new tag 16 are confirmed,
+  but a second and much larger CBOR renumbering was omitted: `b39fca8334` also moved
+  `DelplFailure` from DELEGS **tag 2 to tag 1** (see Behaviour, and HIS-38). The Conway twin of
+  this restructuring *was* gated, at PV11, so "Neither is gated" is right for this finding's
+  stated pre-Conway scope but incomplete. One line reference is correct only at `d77aaa244b`,
+  not at HEAD.
+- **Deviation**: REPORT-UPSTREAM — the DELEGS→DELEG and DELEGS→LEDGER moves are ungated on the pre-Conway path, so historical `ApplyTxError` blobs no longer decode; the review notes the Conway twin *was* gated at PV11, which shows the maintainers knew this shape needed one.
 - **Applies to**: Shelley PV2 through Babbage PV8.
 - **Behaviour**: `ShelleyDelegsPredFailure` lost its **CBOR tag 0** constructor and became a
   newtype holding only `DelplFailure` (tag 1); the check reappeared inside the DELEG rule as
@@ -680,15 +950,35 @@ under both the old and the new code, so no historical block distinguishes them. 
   the `Empty` base case of `delegsTransition` into the LEDGER rule, and
   `WithdrawalsNotInRewardsDELEGS` was replaced by the pair
   `ShelleyWithdrawalsMissingAccounts` + `ShelleyIncompleteWithdrawals`.
+  `ShelleyDelegsPredFailure` also lost `WithdrawalsNotInRewardsDELEGS` (tag 1), and
+  `DelplFailure` was renumbered **tag 2 → tag 1** in the same commit. Historical tags
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:156-186` at `4f62c34c0d`):
+  `0 = DelegateeNotRegisteredDELEG`, `1 = WithdrawalsNotInRewardsDELEGS`, `2 = DelplFailure`.
+  HEAD has only `1 = DelplFailure`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:157-176`). So every historical
+  pre-Conway `DelegsFailure` wrapping a DELPL failure — i.e. **every POOL and every DELEG
+  failure**, not just `DelegateeNotRegisteredDELEG` — was encoded at DELEGS tag 2 and no longer
+  decodes; and a modern blob at tag 1 decodes on an old node as
+  `WithdrawalsNotInRewardsDELEGS`, a type error rather than a decode error.
+  `ShelleyLedgerPredFailure` gained tags 2 and 3
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:235-236`). This renumbering is
+  the wider-reaching half of the change and is tracked separately as HIS-38.
 - **Naive-implementation trap**: emitting the modern nesting for a pre-Conway failure. The
   *ordering* is preserved — the old rule recursed `gamma :|> txCert`, so the base case (which
   drained withdrawals) ran before any certificate, exactly where the LEDGER rule now drains — so
   the accept/reject decision and the state are unchanged.
 - **Evidence**: `d77aaa244b` (2026-01-08, Fabrizio Ferrai, "Move DelegateeNotRegisteredDELEG from
-  DELEGS to DELEG in Shelley"), current check at
-  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:291-294`;
+  DELEGS to DELEG in Shelley"), check at
+  `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:291-294` **as of `d77aaa244b`**;
+  at HEAD it is `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:329-331`.
   `b39fca8334` (2025-10-16, Aniket Deshpande, "Move withdrawals-draining from DELEGS to LEDGER").
-  Neither is gated.
+  Neither is gated on the pre-Conway path. The Conway equivalent *was* gated:
+  `hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule pv = pvMajor pv > natVersion @10`
+  (`eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:283-284`) gates exactly this restructuring
+  for Conway at PV11, with a doc comment naming "withdrawals draining" and
+  `ConwayWithdrawalsMissingAccounts`/`ConwayIncompleteWithdrawals`. The pre-Conway path
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:337-343`) has no such gate —
+  which shows the maintainers knew this shape needed one.
 - **Consequence if wrong**: historical `ApplyTxError` blobs encoded with DELEGS tag 0 no longer
   decode, and newly produced errors have a different nesting. No state divergence.
 - **Mainnet exposure**: **NONE** for replay.
@@ -706,7 +996,9 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-16: The Plutus validity-interval **upper bound is closed** for PV5–PV8 and half-open from PV9 — the switch became an era-dispatched pair of near-identical functions
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — no missed gate; the era dispatch was checked
+  and is equivalent to the deleted `hardforkConwayTranslateUpperBoundForPlutusScripts` switch.
+- **Deviation**: MUST-INHERIT — **not an ungated change**: the PV5–PV8 closed upper bound now lives in an era-dispatched pair the review verified equivalent to the deleted switch, so Bean must reproduce the era split exactly.
 - **Applies to**: Alonzo PV5/PV6 and Babbage PV7/PV8 for the closed form; Conway PV9+ for the
   half-open form. Only the `ValidityInterval SNothing (SJust i)` case — a transaction with an
   `invalidHereafter` but no `invalidBefore`.
@@ -744,7 +1036,9 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-17: Alonzo's Plutus context **silently drops** Byron-address inputs and outputs; Babbage+ raises a translation error — the switch became an era instance
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — no missed gate; the era dispatch was checked
+  and is equivalent to the deleted `failInPresenceOfByronAddress` switch.
+- **Deviation**: MUST-INHERIT — **not an ungated change**: the Byron-address switch became an era instance the review verified equivalent, so Bean drops Byron inputs in Alonzo and raises in Babbage+, era by era.
 - **Applies to**: Alonzo PV5/PV6 for the lenient form; Babbage PV7 onward for the strict form.
 - **Behaviour**: `instance EraPlutusTxInfo 'PlutusV1 AlonzoEra` builds `txInfoInputs` with
   `catMaybes txInsMaybes` and `txInfoOutputs` with `mapMaybe transTxOut`, so a `TxIn` or `TxOut`
@@ -782,17 +1076,27 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-18: The `ZeroTreasuryWithdrawals` check was un-gated, so a zero-sum treasury-withdrawal proposal that PV9 accepted is now rejected
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the commits, the gate-then-ungate sequence and
+  the replay testimony all hold; `c2c95f79bf`'s claim is verbatim: *"We then replayed the
+  preview, preprod and mainnet public chains with this change which guarentees there were no
+  empty treasury withdrawals."* Corrections: the un-gated window was **one week**, not two, and
+  one line reference and one predicate spelling were off.
+- **Deviation**: REPORT-UPSTREAM — the `ZeroTreasuryWithdrawals` check was un-gated, so current source rejects a PV9 proposal the chain would have accepted; only the removal commit's replay says none exists.
 - **Applies to**: Conway PV9 only (2024-09-01 to 2025-01-29). PV10 and PV11 already enforced it.
 - **Behaviour**: `F.fold wdrls /= mempty ?! ZeroTreasuryWithdrawals pProcGovAction` now runs
   unconditionally in the GOV rule. It was added un-gated mid-PV9 by `eaae11f900` (2024-09-17),
-  *then* wrapped in `unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL))` by
+  *then* wrapped in `unless (HF.bootstrapPhase (pp ^. ppProtocolVersionL))` by
   `9f66649899` (2024-09-24) precisely because PV9 was already live, and the gate was removed again
-  in 2026.
+  in 2026. (`HF.bootstrapPhase` was the 2024 spelling; the definition is the one now called
+  `hardforkConwayBootstrapPhase`.)
 - **Naive-implementation trap**: rejecting a zero-sum `TreasuryWithdrawals` proposal in a PV9
-  block. Note the two-week window in September 2024 where the reference itself was un-gated.
+  block. Note the **one-week** window in September 2024 — 2024-09-17 to 2024-09-24 — where the
+  reference itself was un-gated.
 - **Evidence**: `c2c95f79bf` (2026-05-05, "Make ZeroTreasuryWithdrawals a permanent check in gov
-  state transation rule"). Current: `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:550-551`.
+  state transation rule"). Current: `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:549-550`.
+  Two caveats on that commit: its phrase *"pre-Conway era"* is garbled — the check exists only in
+  Conway, so it must mean the PV9 bootstrap phase — and its replay result is a claim in a commit
+  message that cannot be independently verified offline.
 - **Consequence if wrong**: rejection of a PV9 block containing such a proposal; sync stops there.
 - **Mainnet exposure**: the removal commit states preview, preprod and mainnet were replayed and
   no such proposal was found — so **NONE**, but empirically rather than by construction. Settling
@@ -805,7 +1109,13 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-19: Three new un-gated ceilings on the proposed protocol version — one of them in a **decoder**
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — all three sub-claims hold. One line reference
+  corrected, one settling query added for sub-claim 3, and one reader-trap recorded:
+  `eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:929` *does* carry an
+  `ifDecoderVersionAtLeast (natVersion @12)`, but **both** its branches call `decodeProtVer @era`
+  (`:940`, `:957`), so the era ceiling is **not** decoder-version gated. A reader grepping for a
+  gate will find that line and mis-read it.
+- **Deviation**: REPORT-UPSTREAM — three new ceilings on the proposed protocol version, one of them in a decoder, all ungated, so a historical Conway block carrying an out-of-range `HardForkInitiation` no longer decodes.
 - **Applies to**: Conway PV9, PV10 and PV11.
 - **Behaviour**: three separate restrictions, none of them gated on protocol version:
   1. `preceedingHardFork` now forces the `pvCanFollow` comparison against the **current** protocol
@@ -826,7 +1136,7 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   version in `HardForkInitiation`" — **removed** that gate);
   `0df66f73a8` (2026-02-26, "Prevent too high major version in the block header");
   `d9fe0d44c0` (2026-04-14, "Fix DecCBOR instances to reject 'ProtVer' values exceeding the era
-  maximum"). Current: `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:680-694` and `:499-509`;
+  maximum"). Current: `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Gov.hs:680-694` and `:488-499`;
   `eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:937-940`, `:955-957`;
   `libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes.hs:254-264`;
   `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:303-321`.
@@ -837,44 +1147,75 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   (#5595, #5763) concern testnets. Settling query:
   `SELECT gap.id, gap.type, gap.description FROM gov_action_proposal gap
    WHERE gap.type = 'HardForkInitiation';` then inspect each `description->'protocolVersion'`.
+  That settles restrictions 1 and 2 only. Restriction 3 is about block *headers*, so it needs
+  `SELECT epoch_no, proto_major, count(*) FROM block GROUP BY 1,2 ORDER BY 1;` compared against
+  each epoch's on-chain major; whether any such header exists cannot be known offline.
 - **Test vector**: Conway PV10 block containing a `HardForkInitiation (SJust prevPendingId) (ProtVer 12 0)`
   where the pending proposal targets 11. Historical: accepted. Current: `ProposalCantFollow`.
 - **Existing golden data**: NONE.
 
 ### HIS-20: DRep un-registration did **not** clear its delegators' forward delegation for the first weeks of mainnet Conway
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the ungated change is real, but the stated
+  consequence does not follow. A dangling delegation and a cleared one contribute **identically**
+  to `dRepDistr`, because `computeDRepDistr`/`addToDRepDistr` drops delegations to credentials
+  absent from `vsDReps` — both at HEAD
+  (`eras/conway/impl/src/Cardano/Ledger/Conway/Governance/DRepPulser.hs:228-241`) and
+  historically at `7cb30c27fe` (`:235-242`). The divergence is latent, and the exposure is far
+  narrower than claimed. The `66b2b85165` residual was also inverted, and two citations were
+  wrong.
+- **Deviation**: REPORT-UPSTREAM — the fix that makes DRep un-registration clear its delegators' forward delegation is ungated, so current source computes a different DRep stake distribution for the first weeks of mainnet Conway, and therefore different ratification outcomes.
 - **Applies to**: Conway PV9, from 2024-09-01 (epoch 507) until the node release carrying
   `b0e6fe8c96` — roughly epochs 507–509.
 - **Behaviour**: `ConwayUnRegDRep` now runs `clearDRepDelegations (drepDelegs dRepState)`, setting
   each delegator's `dRepDelegation` to `Nothing`. At mainnet Conway launch it was simply
   `pure vState {vsDReps = Map.delete cred vsDReps}` — the delegators kept a dangling forward
   delegation to a DRep that no longer existed.
-- **Naive-implementation trap**: clearing the delegations, as current source does. The DRep stake
-  distribution feeds RATIFY, so a wrongly-cleared delegation changes ratification outcomes. The
-  PV9→PV10 `HARDFORK` rule does **not** repair this: `updateDRepDelegations`
-  (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/HardFork.hs:80-104`) only strips delegations
-  to *non-existent* DReps, so a delegation that was cleared but should have survived stays cleared.
+- **Naive-implementation trap**: clearing the delegations, as current source does — but the
+  immediate `dRepDistr` is *unchanged*, because `computeDRepDistr` drops delegations to
+  credentials absent from `vsDReps`, historically and now:
+  ```haskell
+        DRepCredential cred
+          | Map.member cred regDReps -> updatedDistr
+          | otherwise -> distr
+  ```
+  The divergence is latent in `CertState` and becomes RATIFY-visible only if the same DRep
+  credential is **re-registered** before the state is repaired: historically the dangling
+  delegators snap back to it, whereas under current source they were cleared. The PV9→PV10
+  `HARDFORK` rule `updateDRepDelegations`
+  (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/HardFork.hs:82-104`) strips delegations to
+  non-existent DReps, which **converges** the two states for every delegator whose DRep was not
+  re-registered in the interim.
   A closely related residual: `66b2b85165` (2026-02-11, "Fix preservation of bug for reverse DReps
-  delegations") restored the PV9 quirk for *predefined* DReps but not for the case where the new
-  delegatee is a `DRepCredential` absent from `vsDReps` — `Map.adjust` is a no-op there, so the old
-  reverse delegation is retained, whereas the PV9 code removed it. That path is reachable at PV9
-  because `DelegateeDRepNotRegisteredDELEG` is skipped during the bootstrap phase.
+  delegations") restored the PV9 quirk for **`DRepCredential`** delegatees, and *not* for
+  predefined DReps, which were already handled correctly during bootstrap — `Map.adjust` is a
+  no-op for a `DRepCredential` absent from `vsDReps`, so the old reverse delegation is retained,
+  whereas the PV9 code removed it. That path is reachable at PV9 because
+  `DelegateeDRepNotRegisteredDELEG` is skipped during the bootstrap phase
+  (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:228-229`).
 - **Evidence**: `b0e6fe8c96` (2024-09-28, "Implement cleanup of delegations upon DRep
   unregistration"), with `bc5f8d8866` (2024-09-28, adding `drepDelegs`) and `b121543ea2`
   (2024-10-03, adding the PV10 HARDFORK recompute). Before:
   `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:261-267` at `7cb30c27fe`
   (2024-08-31, the last commit before mainnet Conway). After:
-  `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:244-254`. Not gated.
-  Partial gate for the related quirk: `preserveIncorrectDelegation = pvMajor pv < natVersion @10`
-  at `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:350-380`.
-- **Consequence if wrong**: a different DRep stake distribution from epoch 507 onward, hence
-  different `RATIFY` outcomes, hence a different enacted-governance state. Permanent.
-- **Mainnet exposure**: **UNKNOWN**. Settling query (db-sync):
+  `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/GovCert.hs:244-254`. Not gated. The "before"
+  body is `pure certState { certVState = vState {vsDReps = Map.delete cred vsDReps} }`.
+  Partial gate for the related quirk: `preserveIncorrectDelegation` is a **parameter**, supplied
+  as `(pvMajor pv < natVersion @10)` at
+  `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:290` and `:301`; `:350-380` is
+  where it is consumed (at `:366`).
+- **Consequence if wrong**: not an immediate stake-distribution difference — a latent
+  `CertState` difference that becomes a different `RATIFY` outcome only on re-registration of the
+  same DRep credential before the PV10 hard fork repairs the state. Where it does bite it is
+  permanent.
+- **Mainnet exposure**: **UNKNOWN**, and much narrower than the first pass claimed. The settling
+  query must be narrowed to: a DRep un-registered in epochs 507–510, with ≥1 delegator, **and
+  later re-registered before the PV10 hard fork**:
   `SELECT d.tx_id FROM drep_registration d WHERE d.deposit < 0
      AND EXISTS (SELECT 1 FROM delegation_vote v WHERE v.drep_hash_id = d.drep_hash_id)
-     AND d.tx_id IN (SELECT id FROM tx WHERE block_id IN (SELECT id FROM block WHERE epoch_no BETWEEN 507 AND 510));`
-  — a DRep un-registration in epochs 507–510 that had at least one delegator.
+     AND d.tx_id IN (SELECT id FROM tx WHERE block_id IN (SELECT id FROM block WHERE epoch_no BETWEEN 507 AND 510))
+     AND EXISTS (SELECT 1 FROM drep_registration r2 WHERE r2.drep_hash_id = d.drep_hash_id
+                   AND r2.deposit > 0 AND r2.tx_id > d.tx_id);`
 - **Test vector**: Conway PV9. Register DRep `d`; delegate credential `c` to `d`; un-register `d`.
   Historical `accounts[c].dRepDelegation`: `Just (DRepCredential d)` (dangling).
   Current source: `Nothing`.
@@ -886,7 +1227,12 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-21: Numeric protocol parameters were narrowed from `Natural` to fixed-width words, so an out-of-range historical update proposal no longer decodes
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the narrowing is real and ungated, and the
+  exposure verdict stands as UNKNOWN. The enacted mainnet values are now known to be far inside
+  the new bounds (`optimal_pool_count` ∈ {150, 500}, `max_block_size` ∈ {65536, 73728, 81920,
+  90112}, `max_tx_size` = 16384, `max_bh_size` = 1100, epochs 208–545), but that settles nothing
+  here: this finding turns on a *proposal* that was never enacted.
+- **Deviation**: REPORT-UPSTREAM — the `Natural`→fixed-width narrowing is ungated, so a pre-Conway update proposal outside the new range no longer decodes; Bean decodes what the chain contains.
 - **Applies to**: every era with a `PParamsUpdate` inside a transaction body — Shelley PV2 through
   Babbage PV8 (update proposals; key 6 of the tx body), and Conway `ParameterChange` actions.
 - **Behaviour**: `sppNOpt` is now `HKD f Word16` (`eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:115`)
@@ -905,15 +1251,22 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 - **Mainnet exposure**: **UNKNOWN**, and probably NONE — update proposals on mainnet came from
   the genesis delegates via `cardano-cli`, so the values were sane. Settling query:
   `SELECT epoch_no, optimal_pool_count, max_block_size, max_tx_size, max_bh_size FROM epoch_param;`
-  only shows *enacted* values; to see rejected/never-quorate proposals you need the raw tx bodies
-  of pre-Conway blocks with a key-6 field.
+  only shows *enacted* values — and it has now been run against
+  `bench/cardano-profile/data/db-sync/epoch_param.json`, which is why the bounds above are
+  known. To see rejected/never-quorate proposals you need the raw tx bodies of pre-Conway blocks
+  with a key-6 field, which no db-sync table holds.
 - **Test vector**: Shelley `ProposedPPUpdates` with `nOpt = 100000`. Historical: decodes, proposal
   recorded, discarded at the epoch boundary for want of quorum. Current: decoder failure.
 - **Existing golden data**: NONE.
 
 ### HIS-22: POOLREAP now clears delegations through a **derived index** rather than scanning the account map
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the code claims hold, but the printed dates
+  invert the narrative. This file prints **author** dates, so `5197446d07` (authored 2025-10-24)
+  appears to fix `9b0c43596d` (authored 2025-10-30) six days before the bug existed.
+  Topologically the order is correct — `git merge-base --is-ancestor 9b0c43596d 5197446d07`
+  succeeds — and both were *committed* 2025-10-30.
+- **Deviation**: REPORT-UPSTREAM — POOLREAP's derived index replaced the account scan with no gate, so a delegation can survive pool retirement differently than it historically did, changing the next epoch's stake distribution.
 - **Applies to**: every era, PV2 onward — POOLREAP is the Shelley rule reused unchanged by all eras.
 - **Behaviour**: when a pool is reaped, the delegations pointing at it must be cleared. The
   implementation that ran for the chain's whole history mapped over the entire account map and
@@ -926,10 +1279,13 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   cleared. If you implement the index, you inherit the obligation to maintain it across pool
   re-registration, undelegation and redelegation. If you implement the scan, you are guaranteed to
   match the historical chain.
-- **Evidence**: `687d19c21e` (2025-08-12, "Rewrite `Pool` and `PoolReap` rules without set-algebra
-  operators") kept the scan; `9b0c43596d` (2025-10-30, "Use `StakePoolState` delegs to remove
-  delegations when retiring pools") introduced the index; `5197446d07` (2025-10-24, "Set delegators
-  of updated pools in `PoolReap` rule") is the bug fix:
+- **Evidence**: dates below are **author** dates unless marked; the last two commits were both
+  *committed* 2025-10-30, and `9b0c43596d` is an ancestor of `5197446d07`.
+  `687d19c21e` (2025-08-12, "Rewrite `Pool` and `PoolReap` rules without set-algebra
+  operators") kept the scan; `9b0c43596d` (authored 2025-10-30, "Use `StakePoolState` delegs to
+  remove delegations when retiring pools") introduced the index; `5197446d07` (authored
+  2025-10-24, committed 2025-10-30 — i.e. *after* `9b0c43596d`, "Set delegators of updated pools
+  in `PoolReap` rule") is the bug fix:
   ```haskell
   psStakePools = Map.unionWith (\new old -> new {spsDelegators = spsDelegators old})
                    (ps0 ^. psFutureStakePoolsL) (ps0 ^. psStakePoolsL)
@@ -960,7 +1316,14 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-23: The reward pulser's step size and the shape of `NewEpochState` changed repeatedly, ungated — the amounts are preserved, the serialised state is not
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — all five commits exist, are ancestors of `HEAD`
+  and show the claimed changes, and the "NONE for chain state" verdict holds **for amounts**.
+  The review records that one of the five is "not amount-preserving in the way stated" but its
+  Corrections section carries no entry for this finding, so *which* item is unresolved: treat
+  items 3, 4 and 5 — the three that make an equivalence claim rather than a step-size claim — as
+  the ones a vector author must re-derive. Items 4 and 5 already carry their own qualifications
+  here (an unstated invariant, and `numStakeCreds` explicitly not preserved).
+- **Deviation**: MAY-HARDEN — no reward amount, stake distribution or block verdict depends on the pulser's step size, so this reaches only ledger-state snapshot bytes that no consensus rule reads.
 - **Applies to**: every era. The individual changes landed during Alonzo PV5 (2021-10), Alonzo PV6
   (2022-03), Babbage PV8 (2022-12) and Conway PV9/PV10 (2025).
 - **Behaviour**: five ungated changes to the reward machinery, none of which alters a reward
@@ -991,7 +1354,14 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   rule: any implementation that computes the whole `RewardUpdate` at the `RUPD` deadline gets the
   same answer. The trap is assuming the intermediate `nesRu` is comparable across
   implementations, or hashing `NewEpochState`.
-- **Evidence**: the five commits above, all ancestors of `master`, none gated.
+- **Evidence**: the five commits above — `4e43452b6e`, `925ee265b6`, `2814c7a4b7`, `e98c1c7b65`,
+  `ddd3094fd2` — all ancestors of `master`, none gated. The three current call sites they land
+  on: `eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:114` (the pulse
+  size), `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/NewEpoch.hs:169` (the memoised
+  `ssStakeMarkPoolDistr` read) and
+  `libs/cardano-ledger-core/src/Cardano/Ledger/State/SnapShots.hs:288-297` together with `:184-188`
+  (the `fromMaybe mempty` and `spssNumDelegators > 0` compensations for omitted zero-stake
+  credentials).
 - **Consequence if wrong**: no divergence in rewards, stake distribution or block validity.
   Divergence in any serialised ledger-state snapshot, in db-sync's view of `nesRu`, and in
   anything that compares `NewEpochState` bytes across node versions.
@@ -1002,7 +1372,17 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-24: The hard-fork combinator no longer treats the last known era as eternal
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the commit is verbatim and the headline holds,
+  but one supporting sentence is wrong and `EraUnbounded` survives. *"For a replaying node all
+  era transitions are `TransitionKnown` from the ledger state"* is incorrect:
+  `mostRecentTransitionInfo`
+  (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/State.hs:141-144`)
+  yields `TransitionKnown` only when `singleEraTransition'` returns `Just`, and for the last era
+  the code knows about `shelleyTriggerHardFork = TriggerHardForkNotDuringThisExecution` gives
+  `Nothing`. **The Deviation bullet below repeats that refuted sentence.** The MAY-HARDEN verdict
+  itself survives on the corrected reasoning (see Consequence), but its stated justification does
+  not; it was set by a separate pass and is left as written rather than silently re-labelled.
+- **Deviation**: MAY-HARDEN — reworded 2026-09-07, because the premise this clause used to rest on ("a replaying node knows every era transition from its ledger state") is the exact sentence its own correction refutes: `mostRecentTransitionInfo` yields `TransitionKnown` only when `singleEraTransition'` returns `Just`. The verdict survives on the corrected reasoning: whether the transition is known or not, the branch decides what a *query* can answer, never whether a block or transaction is accepted.
 - **Applies to**: all eras; the change landed 2022-05-18, i.e. during Alonzo PV6.
 - **Behaviour**: `Summary` construction used to special-case the final era:
   ```haskell
@@ -1020,19 +1400,35 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   builds a correct bounded era summary *and* omits the linear extension reproduces the bug's
   removal without its compensation.
 - **Evidence**: `6cafbe0846` (2022-05-18, Nicolas Frisby, "consensus: bugfix, stop assuming the
-  last known HFC era is eternal"), `ouroboros-consensus/.../HardFork/Combinator/State/Infra.hs`
-  and `.../HardFork/Combinator/Ledger.hs`. Not gated.
+  last known HFC era is eternal"), `ouroboros-consensus/.../HardFork/Combinator/State/Infra.hs`,
+  `.../HardFork/Combinator/Ledger.hs` and — omitted by the first pass —
+  `ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/History/Summary.hs`,
+  which is where `fixEndBound` was deleted. Not gated. `EraUnbounded` itself still exists and is
+  still reachable, via `eraSafeZone = UnsafeIndefiniteSafeZone`
+  (`.../HardFork/Combinator/State/Infra.hs:293-295`,
+  `.../HardFork/History/Summary.hs:256-272`) and via the `unsafeExtendSafeZone` escape hatch
+  (`.../HardFork/History/Qry.hs:562-568`). `CardanoBlock` never uses the former — only the
+  `*EraParamsNeverHardForks` single-era variants do — so the headline holds, but it holds for
+  that reason and not because the constructor is gone.
 - **Consequence if wrong**: `PastHorizonException` where the historical node answered, or the
-  reverse. For a replaying node all era transitions are `TransitionKnown` from the ledger state,
-  so the last-known-era branch is only reachable at the chain tip — it changes how far ahead a
-  node can forecast, not whether a block is valid.
+  reverse. The removed branch was reachable only when the telescope tip sat in the last era the
+  code knows about. A modern node replaying pre-Conway history never reaches it, so the change
+  bites only at the chain tip: the last era's end is now `applySafeZone` from
+  `TransitionUnknown (ledgerTipSlot curState)` — a bound that advances with the tip — instead of
+  `EraUnbounded`. It changes how far ahead a node can forecast, not whether a block is valid.
 - **Mainnet exposure**: **NONE directly**; see HIS-02 for the consequence that is CONFIRMED.
 - **Test vector**: not applicable.
 - **Existing golden data**: NONE.
 
-### HIS-25: The `isSelfIssued` chain-selection tiebreaker existed from Shelley to Alonzo and was removed unconditionally
+### HIS-25: The `isSelfIssued` chain-selection tiebreaker existed from Shelley to Alonzo and was removed from the chain order unconditionally
 - **Severity**: COSMETIC
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the exposure verdict is confirmed from the
+  deleted code itself (`issuerVKeys = shelleyBlockIssuerVKeys cfg;
+  selfIssued = case Map.size issuerVKeys of 0 -> NotSelfIssued` at `6bfeaf6877^`), so the clause
+  really did depend on the running node's keys and degenerates to a constant for a syncing node.
+  But "deleted" is wrong: the machinery was **moved**, not removed, and one line reference is off
+  by three.
+- **Deviation**: MAY-HARDEN — the clause read the *running node's own* issuer keys, so it never defined a network-wide order; a node with no issuer keys behaves identically with or without it.
 - **Applies to**: TPraos eras, PV2 through PV6.
 - **Behaviour**: the TPraos chain order used to be
   ```haskell
@@ -1042,14 +1438,23 @@ findable*. A reimplementation organised by rule rather than by era will collapse
                     , compare `on` Down . csvLeaderVRF ]
   ```
   The `SelectView` machinery that hashed the node's own block-issuer VKeys to decide
-  `SelfIssued`/`NotSelfIssued` was deleted along with the tiebreaker.
+  `SelfIssued`/`NotSelfIssued` was **re-homed**, not deleted: the same commit made it the
+  `BlockSupportsMetrics.isSelfIssued` method, which at HEAD is
+  `ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Node.hs:80-98`, and
+  `shelleyBlockIssuerVKeys` is still a `BlockConfig` field
+  (`ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Config.hs:79-83`).
+  Only its influence on the chain order was removed.
 - **Naive-implementation trap**: none in practice. The tiebreaker depended on *which keys the
   running node held*, so a syncing, non-block-producing node saw `NotSelfIssued` for every header
   and the comparison was a constant. Recorded so the missing clause is not mistaken for an
   omission when reading the historical rule.
 - **Evidence**: `6bfeaf6877` (2022-03-23, Alexander Esgen, "Shelley: remove isSelfIssued
-  tiebreaker"), removing the clause from `TPraos.hs:308` and the machinery from
-  `.../Shelley/Ledger/TPraos.hs`. Introduced by `6ea23ff84` (2020-06-30). Not gated.
+  tiebreaker"), removing the clause from
+  `ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/TPraos.hs:311`
+  and moving the machinery out of `.../Shelley/Ledger/TPraos.hs`. Introduced by `6ea23ff84`
+  (2020-06-30). Not gated. HEAD documents the real motivation as *objectivity* for diffusion
+  pipelining, citing this commit
+  (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Block/SupportsDiffusionPipelining.hs:135-137`).
 - **Consequence if wrong**: none for archival replay.
 - **Mainnet exposure**: **NONE** for a non-forging node.
 - **Test vector**: not applicable.
@@ -1061,7 +1466,12 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-26: Adding `PlutusV4` to the `Language` enum retroactively re-interprets cost-model key 3 in every Conway PV9/PV10 block
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the retroactive re-interpretation is real and
+  the `Language.hs` spans are exact, but two claims are wrong. The abort threshold is not
+  `costModelInitParamCount`, which the lenient path never consults; and the
+  `ScriptIntegrityHash` consequence is vacuous for Conway. A third note added: the
+  `ifDecoderVersionAtLeast` at `Procedures.hs:929` is not a gate on this (same trap as HIS-19).
+- **Deviation**: REPORT-UPSTREAM — adding `PlutusV4` to the enum retroactively reinterprets cost-model key 3 in every Conway PV9/PV10 block with no gate, so Bean must treat key 3 as unknown at those versions.
 - **Applies to**: Conway PV9 (from 2024-09-01) and PV10 (from 2025-01-29) — every block decoded
   with decoder version ≥ 9, until the release carrying `bdade84949` (2025-06-05).
 - **Behaviour**: `decodeCostModels` uses the *lenient* decoder from decoder version 9 onward.
@@ -1069,10 +1479,16 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   goes into `costModelsUnknown` untouched, while a key it *does* recognise is passed to
   `mkCostModel`, which **fails the whole decoder** if the parameter list is too short. When PV9
   and PV10 were running, `Language` had three constructors, so `mkLanguageEnum 3 = Nothing` and a
-  cost-model entry at key 3 was retained as unknown. Today `mkLanguageEnum 3 = Just PlutusV4` with
-  `costModelInitParamCount PlutusV4 = 251`, so the same entry is either promoted into
-  `costModelsValid` (changing `ppCostModelsL` and `getLanguageView`) or, if it carries fewer than
-  251 parameters, aborts deserialisation.
+  cost-model entry at key 3 was retained as unknown. Today `mkLanguageEnum 3 = Just PlutusV4`, so
+  the same entry is either promoted into `costModelsValid` (changing `ppCostModelsL`) or aborts
+  deserialisation. The abort threshold is **not** `costModelInitParamCount`, which the lenient
+  path never consults: `mkCostModelsLenient` calls `mkCostModel`
+  (`libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:278-291`), which for
+  `PlutusV4` runs `PV3.mkEvaluationContext` and fails with Plutus' own `CMTooFewParamsError`. So
+  the real threshold is *fewer parameters than the pinned `plutus-ledger-api`
+  `PV3.mkEvaluationContext` requires*. (`costModelInitParamCount` is used only by
+  `guardNumberOfParameters` for JSON/genesis at `:194-203`, and by `decodeCostModelLegacy` for
+  decoder version < 9, PlutusV1/V2 only.)
 - **Naive-implementation trap**: keying the "known languages" set off the enum you happen to have
   compiled. The set of recognised cost-model keys is *protocol-version-dependent state*, and there
   is no `ifDecoderVersionAtLeast` on `mkLanguageEnum` or `mkCostModelsLenient`. Every future
@@ -1083,14 +1499,23 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   parent — `data Language = PlutusV1 | PlutusV2 | PlutusV3`.
   After: `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/Language.hs:273-278` and `:296-302`.
   Consumer: `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/CostModels.hs:426-443`; the
-  decoder-version gate that *is* present is at `:311-317`. Not gated on the new language.
+  decoder-version gate that *is* present is at `:311-317`. Not gated on the new language. Note
+  that `eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:929`'s
+  `ifDecoderVersionAtLeast (natVersion @12)` is **not** a gate on this — both branches call
+  `decodeProtVer @era`. Same reader-trap as HIS-19.
 - **Consequence if wrong**: either the block fails to deserialise (sync stops) or the enacted
   protocol parameters differ from the historical ones. `flattenCostModels` re-serialises unknown
-  and valid entries identically, so the ledger-state bytes match — but `costModelsValid` and
-  therefore `getLanguageView` do not, which changes `ScriptIntegrityHash` computation for any
-  transaction using that language.
-- **Mainnet exposure**: **UNKNOWN**, probably NONE — no mainnet governance action is known to have
-  proposed a cost model at key 3. Settling query (db-sync):
+  and valid entries identically, so the ledger-state bytes match; what differs is a
+  `costModelsValid`/`costModelsUnknown` split that is invisible on the wire. The
+  `ScriptIntegrityHash` consequence claimed by the first pass does **not** follow for Conway:
+  `eraMaxLanguage = PlutusV3` (`eras/conway/impl/src/Cardano/Ledger/Conway/Scripts.hs:98`) and
+  `toPlutusScript` returns `Nothing` for `SPlutusV4`, so no Conway transaction can carry a
+  PlutusV4 script and `getLanguageView` is never asked for it.
+- **Mainnet exposure**: **UNKNOWN**, probably NONE — and the enacted-parameter table cannot close
+  it. `bench/cardano-profile/data/db-sync/cost_model.json` holds the full mainnet `cost_model`
+  table and contains PlutusV1, PlutusV2 and PlutusV3 only, with **no key 3**; but this finding
+  turns on a *proposed* `ParameterChange` inside a block that must still decode, and an enacted
+  table cannot reach a proposal that never met quorum. Settling query (db-sync):
   `SELECT gap.id, gap.description FROM gov_action_proposal gap WHERE gap.type = 'ParameterChange'
    AND gap.description::text LIKE '%costModels%';` then inspect each for a key `3` entry. Also
   check the Conway genesis and every enacted `epoch_param.cost_model_id`.
@@ -1101,7 +1526,12 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-27: Cost-model parameters were narrowed from `Integer` to `Int64`, at every protocol version
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the narrowing is real and ungated. The
+  exposure verdict is strengthened but not settled: all 2967 parameters in the full mainnet
+  `cost_model` table (`bench/cardano-profile/data/db-sync/cost_model.json`) lie between −900 and
+  2.0e10, so no *enacted* value is outside `Int64` — but this finding turns on a *proposal*
+  inside a block that must still decode, which an enacted table cannot reach.
+- **Deviation**: REPORT-UPSTREAM — the `Integer`→`Int64` narrowing of cost-model parameters is ungated at every version, so a historical proposal outside `Int64` no longer decodes.
 - **Applies to**: Alonzo PV5/PV6 and Babbage PV7/PV8 (the legacy `decodeCostModelLegacy` path) and
   Conway PV9+ (the lenient path).
 - **Behaviour**: `cmValues :: ![Int64]` and `mkCostModel :: Language -> [Int64] -> …` where they
@@ -1117,15 +1547,25 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 - **Consequence if wrong**: an update proposal or governance action carrying an out-of-range
   cost-model parameter makes the transaction undecodable, so the block cannot be replayed.
 - **Mainnet exposure**: **UNKNOWN**, near-certainly NONE — mainnet cost models came from Plutus'
-  own parameter sets. Settling method: byte-level scan of pre-Conway `ProposedPPUpdates` key 18
-  (`costmdls`) and Conway `ParameterChange` actions for any integer outside `Int64`.
+  own parameter sets, and every enacted parameter is confirmed inside `Int64` (2967 scanned,
+  min −900, max 2.0e10, `bench/cardano-profile/data/db-sync/cost_model.json`). That is not
+  conclusive: an enacted table says nothing about a proposal that never reached quorum but was
+  recorded in a block that must still decode. Settling method: byte-level scan of pre-Conway
+  `ProposedPPUpdates` key 18 (`costmdls`) and Conway `ParameterChange` actions for any integer
+  outside `Int64`.
 - **Test vector**: Alonzo `ProposedPPUpdates` with a `costmdls` entry containing `2^70`.
   Historical: decodes; the value reaches Plutus. Current: decoder error.
 - **Existing golden data**: NONE.
 
 ### HIS-28: Babbage's pointer-address decoder was changed from hard-failing to normalising, and the `Ptr` a Plutus script sees is now clamped to 32/16/16 bits
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the code claims and the gate move hold, but one
+  of the three cited hashes is **not an ancestor of `HEAD`**: `79c45797f4` is a pre-rebase
+  duplicate of `e9a8eab79e` (same author, date and subject, different hash) and is not reachable
+  from `master`. It has been removed; cite `e9a8eab79e` alone. This is the one place where the
+  file's own method claim — that every hash was checked with `git merge-base --is-ancestor` —
+  did not hold.
+- **Deviation**: REPORT-UPSTREAM — the pointer decoder changed from hard-failing to normalising with no gate, and the clamped `Ptr` a Plutus script now sees can flip its result on a pre-Conway block.
 - **Applies to**: two overlapping windows — the script-context clamping applies to Alonzo PV5/PV6
   and Babbage PV7/PV8 (pointer stake references still reached `transStakeReference`); the decoder
   change applies to Babbage PV7/PV8 only.
@@ -1150,7 +1590,7 @@ findable*. A reimplementation organised by rule rather than by era will collapse
     Before: `libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:732-737` and
     `libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:137` at that commit's parent.
     After: `Address.hs:784-789`, `Credential.hs:280-286`, `Plutus/TxInfo.hs:135-136`. Not gated.
-  - `e9a8eab79e` / `79c45797f4` (2025-03-03, "Make TxOut decoding more lenient for eras prior to
+  - `e9a8eab79e` (2025-03-03, "Make TxOut decoding more lenient for eras prior to
     Conway"). Before: `Address.hs:429-430` — `ifDecoderVersionAtLeast (natVersion @7)
     fromCborRigorousBothAddr fromCborBackwardsBothAddr`. After: `Address.hs:459-475`, the nested
     7/9 form; and `Credential.hs`'s `DecCBORGroup Ptr` gate moved from `natVersion @7` to
@@ -1174,7 +1614,9 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-29: The redeemer-pointer index narrowed from `Word64` to `Word32`, turning a predicate failure into a decoder failure
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — commit, citations and the "both paths reject"
+  argument all hold.
+- **Deviation**: REPORT-UPSTREAM — the redeemer-pointer index narrowed with no gate, turning a historical `ExtraRedeemers` predicate failure into a decoder failure at a different layer.
 - **Applies to**: Alonzo PV5 onward.
 - **Behaviour**: `RdmrPtr` used to be `RdmrPtr !Tag !Word64`; the redeemer map key is now
   `AsIx Word32` inside `AlonzoPlutusPurpose`. A redeemer key with an index ≥ 2^32 used to decode
@@ -1196,7 +1638,18 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-30: The language set that feeds `ScriptIntegrityHash` was narrowed from *provided* scripts to *needed* scripts
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the narrowing is real and the exposure verdict
+  is contingent exactly as this finding already says. The correction is a qualification the
+  review flagged but did not spell out (its Corrections section carries no entry for this
+  finding): **the masking argument is Alonzo-only**. Babbage's `babbageMissingScripts`
+  (`eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxow.hs:208-223`) computes
+  `extra = sReceived \ (sNeeded \ sRefs)` over the *witness set*, so a Plutus script supplied
+  through a **reference input** is never an extraneous witness and cannot be caught there — which
+  is precisely what `ce6ea30bd3` ("integrity hash not needed for all ref scripts") is about.
+  Reference scripts do not exist in Alonzo, so the mask is complete there; it would not have been
+  complete in Babbage. The exposure verdict survives on timing alone — PV7+ never ran the wide
+  form — not on the mask.
+- **Deviation**: REPORT-UPSTREAM — the language set feeding `ScriptIntegrityHash` was narrowed from provided to needed scripts with no gate; the change is masked only by the extraneous-script rule, which is a contingency, not a proof.
 - **Applies to**: Alonzo PV5/PV6 (both commits landed before the Babbage fork, so PV7+ never ran
   the wide form).
 - **Behaviour**: `languages tx utxo` used to fold over **all** scripts in the witness set
@@ -1217,14 +1670,19 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 - **Consequence if wrong**: a different expected `ScriptIntegrityHash`, hence
   `PPViewHashesDontMatch`, for an Alonzo transaction carrying an unneeded Plutus witness — if such
   a transaction could exist, which HIS-11's rule says it cannot.
-- **Mainnet exposure**: **NONE**, contingent on the extraneous-script rule. Worth confirming with a
-  real Alonzo replay if you want certainty.
+- **Mainnet exposure**: **NONE**, contingent on two things, not one: the extraneous-script rule
+  in Alonzo, *and* the fact that both commits landed before the Babbage fork, so PV7+ never ran
+  the wide form. The second is what carries the verdict — the first does not extend to Babbage,
+  where a reference script is provided but never a witness. Worth confirming with a real Alonzo
+  replay if you want certainty.
 - **Test vector**: not constructible while `validateMissingScripts` stands.
 - **Existing golden data**: NONE.
 
 ### HIS-31: `collectTwoPhaseScriptInputs` dropped `NoWitness` and reversed the certificate ordering
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — commits, citations and the "both paths reject"
+  argument all hold.
+- **Deviation**: REPORT-UPSTREAM — `NoWitness` was dropped and the certificate order reversed with no gate; both paths reject, so what differs is the `CollectErrors` content and order a historical node produced.
 - **Applies to**: Alonzo PV5 onward.
 - **Behaviour**: two ungated changes to script collection.
   1. A needed-but-unprovided script used to yield `Left (NoWitness hash)`; the current
@@ -1259,7 +1717,16 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-32: Deregistration refunds changed from `count × the current keyDeposit` to `the deposit actually recorded at registration` — safe only because mainnet never changed `keyDeposit`
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: UNVERIFIABLE as at 2026-09-07 — the code claim is CONFIRMED and the contingency
+  it rests on is now settled, but only to the standard of a checked-in fixture rather than the
+  chain. `SELECT DISTINCT key_deposit, pool_deposit FROM epoch_param` over
+  `bench/cardano-profile/data/db-sync/epoch_param.json` returns exactly one row —
+  `(2000000, 500000000)` — for all 338 epochs, 208–545. What would settle it against the chain
+  itself: the same query against a live mainnet db-sync, or a byte-level pass over the enacted
+  `PParams` at every epoch boundary, extended past epoch 545 (the fixture stops there, so PV11 is
+  untouched by it). The second half of this finding — deregistration of a never-registered
+  credential — is not settled by any of that and stays open.
+- **Deviation**: REPORT-UPSTREAM — refunds now come from the deposit recorded at registration rather than the current parameter, ungated; the two coincide only because mainnet never changed `keyDeposit` (one distinct row for epochs 208–545, review-17).
 - **Applies to**: Shelley PV2 through Babbage PV7 (the change shipped mid-Babbage).
 - **Behaviour**: the historical `keyRefunds` was
   ```haskell
@@ -1288,9 +1755,13 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 - **Consequence if wrong**: `consumed` differs, so `ValueNotConservedUTxO` fires or fails to fire;
   `utxosDeposited` drifts; the deposit pot and hence the treasury/reserves accounting drift at the
   next epoch boundary. Silent and cumulative.
-- **Mainnet exposure**: **NONE**, contingent on one fact. Settling query (db-sync):
-  `SELECT DISTINCT key_deposit, pool_deposit FROM epoch_param ORDER BY 1,2;`
-  — if that returns exactly one row (2000000, 500000000), the two forms coincide for all history.
+- **Mainnet exposure**: **NONE**, contingent on one fact, **verified for epochs 208–545**.
+  Settling query (db-sync): `SELECT DISTINCT key_deposit, pool_deposit FROM epoch_param ORDER BY 1,2;`
+  — run against `bench/cardano-profile/data/db-sync/epoch_param.json` it returns exactly one row,
+  `(2000000, 500000000)`, for all 338 epochs. Since protocol parameters change only at epoch
+  boundaries, this is conclusive for that range: `length deregistrations × current keyDeposit`
+  and the per-credential recorded-deposit lookup coincide numerically for all of it. Bounds:
+  a checked-in fixture rather than the chain, and nothing after epoch 545.
   Also worth checking that no `DeRegKey` for an unregistered credential appears in an accepted
   transaction, which DELEG should have prevented:
   `SELECT count(*) FROM stake_deregistration d WHERE NOT EXISTS
@@ -1302,7 +1773,9 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-33: A key registered and then deregistered twice in one transaction used to refund **twice**
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the second `DeRegKey` fails DELEG under both
+  versions, so no accepted transaction distinguishes them; commit and citations hold.
+- **Deviation**: REPORT-UPSTREAM — the double refund was fixed with no gate; DELEG rejects the second deregistration either way, so only the `ValueNotConservedUTxO` payload differs.
 - **Applies to**: Shelley PV2 through Babbage PV8 (the change shipped 2023-03-17).
 - **Behaviour**: the refund accumulator used to be seeded with the real `RewardDeposits` UMap;
   `RegKey k` did `UM.insert` (a replace) and `DeRegKey k` paid the refund but did **not** remove
@@ -1329,7 +1802,12 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-34: Shelley-era protocol-parameter adoption moved from "compute at the epoch boundary" to "compute eagerly, then solidify" — equivalent, but it introduces a liveness precondition the old rule did not have
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CORRECTED by review 2026-09-07 — the commits, the equivalence argument and the
+  liveness precondition all hold, but the exposure verdict was stated too strongly. "Every
+  mainnet epoch has blocks in the final two stability windows" is a claim about block density
+  that neither ledger repository nor the `epoch_param` fixture can answer — it needs
+  `block.slot_no`. The reasoning is sound *if* the premise holds; the premise is unverified.
+- **Deviation**: REPORT-UPSTREAM — parameter adoption moved to compute-eagerly-then-solidify with no gate, adding a liveness precondition the old rule did not have; the review could not verify the premise that every epoch has blocks in its last two stability windows.
 - **Applies to**: Shelley PV2 through Babbage PV8 (the eras that have PPUP/UPEC/NEWPP).
 - **Behaviour**: UPEC used to call `votedValue sgsCurProposals pp quorum` **at the epoch boundary**.
   Now `votedFuturePParams` runs inside PPUP on every accepted proposal and inside `updatePpup` at
@@ -1359,8 +1837,10 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   `firstSlotNextEpoch *- Duration (2 * stabilityWindow)` with strict `slot < tooLate`.
 - **Consequence if wrong**: a dropped or duplicated protocol-parameter update at an epoch
   boundary, which changes every parameter-dependent computation from that epoch on.
-- **Mainnet exposure**: **NONE** — every mainnet epoch has blocks in the final two stability
-  windows. Settling query: `SELECT epoch_no, count(*) FROM block WHERE slot_no >=
+- **Mainnet exposure**: **NONE, contingent on a premise not checked here** — that every mainnet
+  epoch has blocks in the final two stability windows. That is a block-density claim, and
+  nothing in the two ledger repositories or in the `epoch_param` fixture can establish it; it
+  needs `block.slot_no`. Settling query: `SELECT epoch_no, count(*) FROM block WHERE slot_no >=
   (SELECT max(slot_no) FROM block WHERE epoch_no = e.epoch_no) - 259200 GROUP BY 1;` per epoch —
   or simply confirm no mainnet epoch has a 3-day gap in `block.slot_no`.
 - **Test vector**: not constructible from mainnet data.
@@ -1368,7 +1848,11 @@ findable*. A reimplementation organised by rule rather than by era will collapse
 
 ### HIS-35: `BHBody.bsize` and three size parameters were narrowed from `Natural` to fixed-width words
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the historical-replay pass
+- **Verified**: CONFIRMED by review 2026-09-07 — the narrowing is real and ungated, and the
+  exposure verdict is now verified rather than assumed: enacted mainnet `max_block_size` never
+  exceeded 90112 and `max_bh_size` was 1100 throughout epochs 208–545
+  (`bench/cardano-profile/data/db-sync/epoch_param.json`), both far inside their new types.
+- **Deviation**: REPORT-UPSTREAM — `bsize` and three size parameters were narrowed with no gate, so an out-of-range historical header is refused at the decoder instead of by `BlockSizeTooLargeCHAIN`.
 - **Applies to**: all eras. Companion to HIS-21.
 - **Behaviour**: `maxTxSize :: Natural → Word32`, `maxBBSize :: Natural → Word32`,
   `maxBHSize :: Natural → Word16`, and the block header's `bsize :: Natural → Word32`.
@@ -1384,16 +1868,182 @@ findable*. A reimplementation organised by rule rather than by era will collapse
   surviving comparison.
 - **Consequence if wrong**: an out-of-range header is refused at the decoder rather than by
   `BlockSizeTooLargeCHAIN`.
-- **Mainnet exposure**: **NONE**.
+- **Mainnet exposure**: **NONE**, verified — see Verified.
 - **Test vector**: header with `bsize = 2^33`. Historical: decodes, `BlockSizeTooLargeCHAIN`.
   Current: decoder error.
 - **Existing golden data**: NONE.
 
 ---
 
+## H. Found by the review of 2026-09-07
+
+Ungated changes of exactly the shape this file hunts, which the first pass did not report, plus
+one defect in the file's own provenance.
+
+### HIS-36: Babbage and Conway build the Plutus script context with the **un-extended** `EpochInfo` while `OutsideForecast` still uses the extended one — the reference contradicts itself
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-17-historical.md` GAP-1)
+- **Deviation**: REPORT-UPSTREAM — this looks like a refactoring regression rather than a rule
+  change: the reference tree is internally inconsistent for Babbage and Conway, and
+  `04e535fa1e`'s own rationale ("we perform this extension universally, since its use is guarded
+  by the earlier check") no longer holds there. Bean should implement the *coherent* rule — both
+  paths extended, as every era did until 2026-05-22 — and report the split upstream rather than
+  reproduce it.
+- **Applies to**: Babbage PV7/PV8, Conway PV9–PV11 and Dijkstra, for any transaction carrying a
+  redeemer. The split appeared on 2026-05-22; before that the extension was universal.
+- **Behaviour**: until `973493bade^` the script context for **every** Alonzo-and-later era was
+  built through the shared Alonzo UTXOS helper — `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:207`
+  at that commit was
+  `scriptsWithContext = collectPlutusScriptsWithContext (unsafeLinearExtendEpochInfo slot ei) sysSt pp tx utxo`.
+  `275df11290` (2026-05-22, "Introduce `LEDGERS` for Alonzo and pass `unsafeLinearExtendEpochInfo`")
+  and `e78cb80643` (same day, "Use precomputed plutus contexts in Alonzo UTXOS") moved the
+  extension into the **Alonzo** LEDGERS rule only. The three paths now diverge:
+
+  | Path | Alonzo | Babbage / Conway / Dijkstra |
+  |---|---|---|
+  | Block validation (LEDGERS → `mkStAnnTx`) | `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Ledgers.hs:129` — extended | `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Ledgers.hs:133` — raw `ei` |
+  | `ApplyTx` / mempool | `eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:88` — extended | `eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Mempool.hs:285` `defaultApplyTxWithValidation` — `epochInfo globals`, un-extended |
+  | `OutsideForecast` (UTXO) | extended | extended (shared, `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:395`) |
+
+  `type instance EraRule "LEDGERS" ConwayEra = Babbage.LEDGERS ConwayEra`
+  (`eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:244`), so Conway inherits the un-extended
+  path. The `EpochInfo` reaches the script through `mkAlonzoStAnnTx`'s `ltiEpochInfo = ei`
+  (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:145`) and is consumed at
+  `eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:142` and `:205`.
+- **Naive-implementation trap**: copying today's Haskell literally. HIS-07 establishes that from
+  `3c602e12b4` (2022-11-21) onward a Babbage or Conway transaction whose validity upper bound
+  lies past the forecast horizon **passes** `validateOutsideForecast`, because that check uses
+  the extended `EpochInfo` at every version. Under current source the same transaction then has
+  its script context built with the *un-extended* `EpochInfo`, so `transValidityInterval` returns
+  `Left`, producing `TimeTranslationPastHorizon` → `CollectErrors` → rejection. A reimplementer
+  who copies this inherits a second, newer inconsistency on top of the one HIS-02 describes.
+- **Evidence**: `275df11290` and `e78cb80643` (both 2026-05-22); the pre-split shared helper at
+  `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:207` at `973493bade^`. Not gated on
+  any protocol version. See also HIS-02 (the compensation this removes for Babbage/Conway) and
+  HIS-07 (the relaxation that admits the transaction in the first place).
+- **Consequence if wrong**: a Babbage or Conway block containing such a transaction is rejected
+  by current source at the script-context step, having passed the validity-interval check a step
+  earlier. Sync stops there.
+- **Mainnet exposure**: **UNKNOWN**. It requires a PV7+ block containing a transaction with a
+  redeemer and an `invalidHereafter` past that block's forecast horizon — HIS-07's settling
+  query, widened past Babbage:
+  ```sql
+  SELECT b.block_no, tx.hash, tx.invalid_hereafter, b.slot_no
+  FROM tx JOIN block b ON tx.block_id = b.id
+  WHERE b.epoch_no >= 365 AND tx.invalid_hereafter > b.slot_no + 129600
+    AND EXISTS (SELECT 1 FROM redeemer r WHERE r.tx_id = tx.id);
+  ```
+  Cannot be known offline.
+- **Test vector**: Babbage tx at PV `(7,0)` with one redeemer and
+  `invalidHereafter = blockSlot + 200000` (past `3k/f = 129600`). Reference before 2026-05-22 and
+  the deployed network: accepted, script context built with the linearly extended `EpochInfo`.
+  Current source: passes `validateOutsideForecast`, then fails with
+  `CollectErrors [BadTranslation (TimeTranslationPastHorizon …)]`.
+- **Existing golden data**: NONE.
+
+### HIS-37: `applyTick` runs with `ValidateNone`, so **no** TICK-subrule predicate is evaluated on the block-application path
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-17-historical.md` GAP-2)
+- **Deviation**: MAY-HARDEN — evaluating the TICK predicates changes no verdict on a correct
+  chain, and it is what turns a silently-wrong epoch-boundary computation into a loud failure.
+  Bean should keep them live; the reference's are decorative.
+- **Applies to**: every era, from 2025-02-12 onward — i.e. it governs every block a modern node
+  replays, at every protocol version.
+- **Behaviour**: `3c97d156f5` switched `applyTick` to `asoValidation = ValidateNone` and deleted
+  `applyTickOpts`'s `err msg = error $ "Panic! applyTick failed: " <> show msg`. Under
+  `ValidateNone` the STS interpreter returns `val` without evaluating any `Predicate` clause
+  (`libs/small-steps/src/Control/State/Transition/Extended.hs:703-708` is the accumulating
+  branch that no longer runs), so from that date no TICK-subrule predicate is evaluated at all.
+  Before it, a TICK predicate failure crashed the node.
+- **Naive-implementation trap**: reading the current tree and concluding that the TICK predicates
+  it still contains are checks. They are not reachable. This is broader than HIS-14's
+  `CorruptRewardUpdate`: it covers every predicate under TICK, including any a reimplementer
+  might rely on as a self-test of the epoch boundary.
+- **Evidence**: `3c97d156f5` (2025-02-12, Alexey Kuleshevich, "Change `ApplyBlock` validatioon
+  interface"). Before: `eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Validation.hs:77-90` and
+  `:161-167` at `c6942ff6be^`, which is where the `error "Panic! applyTick failed"` lived. Not
+  gated. This, and not `224b3c8205`, is where the tripwire HIS-14 describes actually went.
+- **Consequence if wrong**: none for a correct implementation — but an implementation whose
+  epoch-boundary arithmetic is wrong drifts silently instead of halting, which is how HIS-14's
+  ada-conservation invariant stopped protecting anything.
+- **Mainnet exposure**: **NONE** — no predicate can fire if none is evaluated, and the same
+  argument shows none fired before 2025-02-12 either (a firing would have crashed every node;
+  mainnet did not halt). See HIS-14.
+- **Test vector**: not constructible from valid chain data — the observable difference is a node
+  crash versus silent acceptance on *invalid* internal state.
+- **Existing golden data**: NONE.
+
+### HIS-38: `DelplFailure` was renumbered from DELEGS tag 2 to tag 1, so every historical pre-Conway POOL and DELEG failure mis-decodes
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-17-historical.md` GAP-3)
+- **Deviation**: REPORT-UPSTREAM — an ungated CBOR tag renumbering on a wire type. No state
+  diverges, but a historical `ApplyTxError` blob no longer round-trips, and a modern blob
+  mis-decodes on an old node as a *different constructor* rather than failing.
+- **Applies to**: Shelley PV2 through Babbage PV8 — every pre-Conway `ApplyTxError` that wraps a
+  DELPL failure, which is every POOL failure and every DELEG failure.
+- **Behaviour**: historical `ShelleyDelegsPredFailure` tags
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:156-186` at `4f62c34c0d`) were
+  `0 = DelegateeNotRegisteredDELEG`, `1 = WithdrawalsNotInRewardsDELEGS`, `2 = DelplFailure`.
+  HEAD has only `1 = DelplFailure`
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Delegs.hs:157-176`). HIS-15 reports the
+  *deletion* of tags 0 and 1; this is the *renumbering* of tag 2, which is the wider-reaching
+  half. `ShelleyLedgerPredFailure` gained tags 2 and 3 in the same change
+  (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:235-236`).
+- **Naive-implementation trap**: deriving the DELEGS tag numbering from current source and using
+  it to decode or reproduce a historical error blob. Old blobs at tag 2 do not decode at all;
+  new blobs at tag 1 decode on an old node as `WithdrawalsNotInRewardsDELEGS` — a **type** error
+  rather than a decode error, so nothing announces the mistake.
+- **Evidence**: `b39fca8334` (2025-10-16, Aniket Deshpande, "Move withdrawals-draining from
+  DELEGS to LEDGER"). Not gated on the pre-Conway path; the Conway equivalent *is* gated at PV11
+  by `hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule`
+  (`eras/conway/impl/src/Cardano/Ledger/Conway/Era.hs:283-284`). See HIS-15.
+- **Consequence if wrong**: a different `ApplyTxError` over node-to-client, or a silently
+  mis-typed decode of a stored one. No state divergence.
+- **Mainnet exposure**: **NONE** for replay — no block carries an `ApplyTxError`.
+- **Test vector**: Allegra tx whose pool registration fails POOL. Historical CBOR:
+  `LedgerFailure (DelegsFailure (DelplFailure (PoolFailure …)))` with DELEGS **tag 2**. Current:
+  the same nesting at DELEGS **tag 1**. Feeding the current blob to a pre-`b39fca8334` decoder
+  yields `WithdrawalsNotInRewardsDELEGS`, not a decode failure.
+- **Existing golden data**: NONE; both shapes are recoverable from `git show b39fca8334^`.
+
+### HIS-39: The era ⇄ protocol-major map was asserted with no source, and the search boundary excluded the repository that holds the answer
+- **Severity**: COSMETIC (a provenance defect in this catalogue, not in the ledger — but it is
+  the defect that produced four wrong "cannot be known offline" verdicts)
+- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-17-historical.md` GAP-4)
+- **Deviation**: NONE — this records a method failure of this file, not a behaviour Bean
+  implements. It changes how the *next* pass draws its search boundary.
+- **Applies to**: this file's own method, and by extension any conformance pass that fixes its
+  search boundary at `cardano-ledger` plus `ouroboros-consensus`.
+- **Behaviour**: the era ⇄ protocol-major table above asserted nine mainnet hard-fork epochs with
+  no citation, in a file whose entire value is provenance, and hedged the one row it could not
+  fix ("exact boundary unverified offline"). Fifteen findings were declared unanswerable offline.
+  Four of them are answerable from `bench/cardano-profile/data/db-sync/epoch_param.json` and
+  `bench/cardano-profile/data/db-sync/cost_model.json` in the `cardano-node` repository — a
+  third repository the method section never names. The table turned out to be exactly right,
+  and both of the findings it settles (HIS-05's minor versions, HIS-32's deposits) resolve in
+  the file's favour.
+- **Naive-implementation trap**: the generalisable one — a search confined to the repositories
+  that contain the *code* will conclude "cannot be known offline" about questions whose answer
+  sits in a fixture in a sibling repository. That is a false negative, and it is invisible from
+  inside the boundary that produced it.
+- **Evidence**: `bench/cardano-profile/data/db-sync/epoch_param.json` (338 rows, epochs 208–545)
+  and `bench/cardano-profile/data/db-sync/cost_model.json` (8 rows) in `cardano-node` at
+  `a38eac60b`, with the generating SQL checked in beside them as `db-sync.sql`. Consequences
+  applied above: the PV6 row's hedge removed, the source line added under the table, HIS-01's
+  window pinned to epochs 290–297, HIS-05's minor-version question settled NONE, HIS-32's
+  contingency verified, HIS-35's bound verified, and HIS-21/HIS-26/HIS-27 strengthened but
+  explicitly *not* settled (the fixture holds enacted values only).
+- **Consequence if wrong**: nothing on chain. The cost is wasted work and overstated
+  uncertainty in a document whose purpose is to tell a reimplementer where to look.
+- **Mainnet exposure**: **NONE** — not a chain property.
+- **Test vector**: not applicable.
+- **Existing golden data**: not applicable; the fixture itself is the data.
+
+---
+
 ## Summary
 
-35 divergences, by the era whose blocks they affect. "Exposure" is whether a mainnet block is
+39 findings, by the era whose blocks they affect. "Exposure" is whether a mainnet block is
 known to exercise the difference: **C** = confirmed, **U** = unknown offline, **N** = none
 (either the historical rule rejected the transaction so it cannot be on chain, or the difference
 is provably unreachable).
@@ -1401,17 +2051,29 @@ is provably unreachable).
 | Era (protocol major) | Consensus-critical | Validity | Interop | Cosmetic | Findings |
 |---|---|---|---|---|---|
 | Byron (0–1) | — | — | — | — | none found; the Byron packages have had no semantic change since 2020 |
-| Shelley (2) | 4 | 2 | 5 | — | HIS-03 U, HIS-04 U, HIS-05 U, HIS-09 **C**, HIS-08 U, HIS-21 U, HIS-11 N, HIS-13 N, HIS-15 N, HIS-33 N, HIS-34 N |
-| Allegra (3), Mary (4) | 3 | 2 | 5 | — | same set as Shelley minus HIS-05 and HIS-09, plus HIS-32 N |
+| Shelley (2) | 2 | 2 | 6 | 2 | HIS-03 U, HIS-04 U, HIS-05 U, HIS-09 U, HIS-08 U, HIS-21 U, HIS-11 N, HIS-13 N, HIS-15 N, HIS-33 N, HIS-34 N, HIS-38 N |
+| Allegra (3), Mary (4) | 3 | 2 | 6 | — | same set as Shelley minus HIS-05 and HIS-09, plus HIS-32 N |
 | Alonzo (5) | 5 | 2 | 3 | — | HIS-01 U, HIS-02 **C**, HIS-16 U, HIS-17 U, HIS-28 U, HIS-27 U, HIS-30 N, HIS-12 N, HIS-29 N, HIS-31 N |
 | Alonzo (6) | 4 | 2 | 3 | — | as Alonzo 5 without HIS-01 |
-| Babbage (7–8) | 4 | 3 | 4 | — | HIS-03 U, HIS-04 U, HIS-16 U, HIS-28 U, HIS-07 N, HIS-08 U, HIS-27 U, HIS-12 N, HIS-29 N, HIS-31 N, HIS-32 N |
-| Conway (9) | 3 | 3 | 2 | — | HIS-10 U, HIS-20 U, HIS-26 U, HIS-18 N, HIS-19 U, HIS-27 U, HIS-29 N, HIS-31 N |
-| Conway (10–11) | 2 | 2 | 2 | — | HIS-10 U, HIS-26 U (PV10 only), HIS-19 U, HIS-27 U |
-| Cross-era (chain selection, HFC, epoch boundary) | 2 | — | 4 | 1 | HIS-06 U, HIS-22 U, HIS-14 N, HIS-23 N, HIS-24 N, HIS-35 N, HIS-25 N |
+| Babbage (7–8) | 6 | 3 | 3 | — | HIS-03 U, HIS-04 U, HIS-16 U, HIS-28 U, HIS-32 N, HIS-36 U, HIS-07 N, HIS-08 U, HIS-27 U, HIS-12 N, HIS-29 N, HIS-31 N |
+| Conway (9) | 4 | 3 | 2 | — | HIS-10 U, HIS-20 U, HIS-26 U, HIS-36 U, HIS-18 N, HIS-19 U, HIS-27 U, HIS-29 N, HIS-31 N |
+| Conway (10–11) | 3 | 2 | 2 | — | HIS-10 U, HIS-26 U (PV10 only), HIS-36 U, HIS-19 U, HIS-27 U, HIS-29 N, HIS-31 N |
+| Cross-era (chain selection, HFC, epoch boundary) | 2 | — | 5 | 2 | HIS-06 U, HIS-22 U, HIS-14 N, HIS-23 N, HIS-24 N, HIS-35 N, HIS-37 N, HIS-25 N, HIS-39 N |
 
-By severity: **15 consensus-critical, 7 validity, 12 interop, 1 cosmetic.**
-By exposure: **2 confirmed** (HIS-02, HIS-09), **15 unknown**, **18 none**.
+By severity: **14 consensus-critical, 7 validity, 14 interop, 4 cosmetic.**
+By exposure: **1 confirmed** (HIS-02), **18 unknown**, **20 none**.
+
+Both tallies moved at the review of 2026-09-07, and the arithmetic is worth spelling out because
+the first pass got it wrong. The original exposure line read *"2 confirmed (HIS-02, HIS-09), 15
+unknown, 18 none"*; counting the per-finding labels as they then stood gives **2 / 16 / 17**, so
+the line was simply mis-added. Applying the review's exposure corrections then moves HIS-09 from
+CONFIRMED to UNKNOWN (its argument named the one case the code excludes) — **1 / 17 / 17** for the
+original 35 — and the four findings added from the review's Gaps (HIS-36 U, HIS-37 N, HIS-38 N,
+HIS-39 N) bring it to **1 / 18 / 20**. On the severity side, HIS-05 and HIS-09 move from
+CONSENSUS-CRITICAL to COSMETIC with the demotion, and the four new findings add one
+consensus-critical, two interop and one cosmetic. Two per-row counts in the table above were also
+wrong before this pass (Babbage omitted HIS-32 from its consensus-critical column; Conway 10–11
+counted two interop findings without listing them) and are corrected here.
 
 ### How much of the chain can a from-scratch node replay from current source alone?
 
@@ -1429,11 +2091,19 @@ costs you a wrong answer, a decoder-level over-rejection costs you the sync. `Co
 (HIS-05). All three are "unknown offline" for the same reason: db-sync stores decoded values, so
 answering them needs a byte-level pass over an ImmutableDB. None of them can be found by reading
 the current source, because in each case the current source is the *stricter* side and looks
-perfectly reasonable. The one that is confirmed to bite is HIS-09: at protocol version 2 a
-credential earning both a leader and a member reward keeps the **leader** reward, and the only
-comment left in the tree explaining the ordering describes the opposite. Pool owners delegating
-to their own pools are the normal case, so this fires in the first PV2 reward payout, around
-epoch 211.
+perfectly reasonable. Two of the three are genuine source-vs-chain divergences; HIS-05 is not —
+its gate moved into the decoder and is still keyed on version 2, so the reference is right and
+only an implementation that follows the CDDL is wrong.
+
+The fourth Shelley-era entry, HIS-09, was ranked first by the first pass and has dropped out of
+that list. At protocol version 2 a credential earning both a leader and a member reward keeps the
+**leader** reward, and the only comment left in the tree explaining the ordering describes the
+opposite — but the code is correct, the gate `hardforkAllegraAggregatedRewards` is still there,
+and the exposure argument was wrong: a pool owner delegating to their own pool receives no member
+reward from that pool, because member rewards are filtered by `notPoolOwner`. So the case the
+first pass called "the normal case" is the one case that cannot occur. What remains is a real
+trap for anyone who implements the comment instead of the code, over a narrower and unestablished
+set of credentials.
 
 **Alonzo is where current source stops describing the chain.** Protocol version 5 handed every
 Plutus script a *constant* timestamp — `resolution` applied to a `Pico`, which is the class
@@ -1445,7 +2115,12 @@ validated because the hard-fork combinator of the day treated the last known era
 they only *still* validate because the ledger wraps its `EpochInfo` in
 `unsafeLinearExtendEpochInfo`. An implementation that builds a correct, bounded era summary and
 translates slots through it — the obvious and otherwise-correct design — stops syncing at the
-first such block. Both of these are invisible from the current tree.
+first such block. Both of these are invisible from the current tree. And since 2026-05-22 the
+same mechanism is *missing from Babbage and Conway in the reference itself* (HIS-36): the
+`OutsideForecast` check still extends the `EpochInfo` in every era, but the script context is
+extended only in Alonzo, so a transaction those eras admit at the validity-interval check is
+rejected a step later at script translation. A reimplementer who copies today's Haskell inherits
+a second, newer inconsistency on top of the first.
 
 **Babbage and Conway are shorter but not clean.** The pointer-address decoder tier for PV7/PV8 was
 changed in 2025 from hard-failing to normalising (HIS-28); the `Language` enum gained `PlutusV4`
@@ -1459,15 +2134,26 @@ certificate rather than the ledger state, which is unchecked for phase-2-invalid
 longer exists; several genuine protocol-version conditions are now era-dispatched instance methods
 that a `pvMajor` grep will never find (HIS-16, HIS-17); the metadata gate migrated from a
 `ProtVer`-with-minor comparison in a rule to a decoder-version comparison in a decoder (HIS-05);
-and the pointer gate moved from version 7 to version 9 (HIS-28). Any inventory of "the conditional
-rules" built by reading the current tree is therefore incomplete by construction. The only
-reliable inventory is `git log`, which is what this file is.
+the reward gate is a `hardfork*` predicate that is easy to miss because the surrounding comment
+is stale (HIS-09); and the pointer gate moved from version 7 to version 9 (HIS-28). Any inventory
+of "the conditional rules" built by reading the current tree is therefore incomplete by
+construction. The only reliable inventory is `git log`, which is what this file is. The mirror
+lesson from the review is that a *moved* gate is as easy to over-report as to miss: two findings
+here were filed as deleted switches when the switch had only changed layers.
 
 **What this means practically.** A from-scratch node built from current source alone will sync
-Byron, will very probably sync Shelley through Mary but will produce wrong reward amounts from
-epoch 211 onward, and will stop somewhere in Alonzo. Fifteen of the thirty-five findings cannot be
-settled without either a db-sync instance or a byte-level pass over mainnet, and for eight of them
-db-sync is not enough because it stores decoded values rather than the original CBOR. The cheapest
-way to close most of that gap is not more archaeology: it is a differential replay — run the
-Java implementation and a Haskell node over the same epoch ranges and diff the ledger state at
-each epoch boundary. This file tells you where to look first when the diff is non-empty.
+Byron, will very probably sync Shelley through Mary, and will stop somewhere in Alonzo. In the
+order a syncing node would hit them, the three that break it first are: **HIS-03** (`Coin` lost
+`decodeInteger` — a decoder-level over-rejection reachable from the transaction-body `fee` at the
+very first Shelley block that carries a non-canonical `Coin`); **HIS-04** (IPv4/IPv6 relay
+addresses lost trailing-byte tolerance — same class, same era, and the strongest documentary case
+in this file); and **HIS-02 with HIS-36** (the forecast-horizon problem, the only one confirmed by
+first-hand testimony to exist on chain, now compounded by the reference's own Babbage/Conway
+inconsistency). Eighteen of the thirty-nine findings remain unknown offline, and for eight of them
+db-sync is not enough because it stores decoded values rather than the original CBOR — but note
+HIS-39: four questions the first pass called unanswerable were answered from a mainnet db-sync
+fixture in a third repository, so "cannot be known offline" should be read as "not from the two
+repositories this pass searched". The cheapest way to close most of the remaining gap is not more
+archaeology: it is a differential replay — run the Java implementation and a Haskell node over the
+same epoch ranges and diff the ledger state at each epoch boundary. This file tells you where to
+look first when the diff is non-empty.

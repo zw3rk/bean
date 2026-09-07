@@ -8,10 +8,11 @@ language rule, a `base`/`containers` instance, or a deriving strategy — not be
 anything a specification says. None of it is discoverable from the Conway/Shelley formal
 specs or from CDDL. All of it is deterministic and load-bearing.
 
-It extends `../JAVA-TRAPS.md`, whose eleven entries (unsigned `Word64`, exact rationals,
-floor division, deliberate imprecision, non-transitive chain order, wire-bytes hashing,
-list-not-set, `Ord`-not-canonical map order, strict Ed25519, `error` as a failure mode,
-`assert` compiled out) are **not** repeated. Neither are findings already catalogued
+It extends `../JAVA-TRAPS.md`, whose twelve entries (unsigned hash comparison — §0, which is
+HSK-01 promoted; unsigned `Word64`, exact rationals, floor division, deliberate imprecision,
+non-transitive chain order, wire-bytes hashing, list-not-set, `Ord`-not-canonical map order,
+strict Ed25519, `error` as a failure mode, `assert` compiled out) are **not** repeated —
+HSK-01 excepted, since §0 is its promotion. Neither are findings already catalogued
 elsewhere — `Ord Credential` (CBOR-05/06, SCR-32), `Ord Voter` and the redeemer-index order
 (SCR-59, SCR-5x), `Ord Reward`'s pre-Allegra minimum (RWD-01), `MemoBytes` byte-equality
 (CBOR-23, ADR-32), `shortLex` (SCR-*), `representationSize` (FEE-*), `reorderActions`
@@ -24,7 +25,14 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-01: Every hash ordering is UNSIGNED bytewise, because `Hash` packs big-endian `Word64`s — Java's `byte` is signed
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the reach audit confirmed every claimed
+  consumer down to the leaf comparator, but the consequence over-stated the `TxId` link: a
+  *received* transaction's id is hashed over `originalBytes`, so a wrong comparator changes the
+  id only of transactions the node *constructs*. The consequences that bite on the validation
+  path are the redeemer indices, the overlay-schedule genesis key and the Plutus `txInfo`
+  ordering. Corrected to agree with `../JAVA-TRAPS.md` §0. The overlay-schedule consumer, cited
+  with no `file:line`, now has one and a vector.
+- **Deviation**: MUST-INHERIT — the unsigned order fixes the serialisation order of every hash-keyed set and map and the redeemer indices, so it changes which script sees which redeemer, the Shelley overlay schedule's genesis key, and the ordering a Plutus script observes in its context. It changes the transaction id only for transactions Bean *constructs*: for a received transaction `txIdTxBody = TxId . hashAnnotated` hashes `originalBytes`, so the id survives any ordering mistake. Same correction as entry 0 of `JAVA-TRAPS.md`.
 - **Leak kind**: DERIVED-ORD
 - **Applies to**: all eras, all protocol versions
 - **Behaviour**: `Hash h a` is `newtype Hash h a = UnsafeHashRep (PackedBytes (SizeHash h))`
@@ -83,10 +91,27 @@ All paths are absolute. Line numbers refer to the commits above.
   (`Set PolicyID`);
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxBody.hs:550-577`
   (`Set.lookupIndex` / `Map.lookupIndex` / `Set.elemAt` / `Map.elemAt`).
-- **Consequence if wrong**: every `Set`/`Map` field re-encodes in a different order → a
-  different TxBody hash → a different `TxId` → a different block body hash. Independently,
-  redeemer indices shift → `MissingRedeemers` / `ExtraRedeemers`, or the wrong redeemer is
-  handed to the right script and phase-2 validity flips.
+  Overlay-schedule site:
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-protocol-tpraos/src/Cardano/Protocol/TPraos/Rules/Overlay.hs:321-332`
+  ```haskell
+  classifyOverlaySlot firstSlotNo gkeys dval ascValue slot =
+    if isActive
+      then let genesisIdx = (position `div` ascInv) `mod` fromIntegral (length gkeys)
+            in gkeys `getAtIndex` genesisIdx
+      else NonActiveSlot
+    where getAtIndex gs i = if i < length gs then ActiveSlot (Set.elemAt i gs) else NonActiveSlot
+  ```
+  with `gkeys = Map.keysSet genDelegs :: Set (KeyHash GenesisRole)` at `:256`, reached from
+  `:263` via `lookupInOverlaySchedule`.
+- **Consequence if wrong**: every `Set`/`Map` field re-encodes in a different order. For a
+  transaction the node *constructs* (forging, mempool assembly, era translation) that is a
+  different TxBody hash → a different `TxId` → a different block body hash. For a *received*
+  transaction it is not: `txIdTxBody = TxId . hashAnnotated` (`Core.hs:667`) hashes
+  `originalBytes` (`Hashes.hs:348-352`), the bytes as they arrived (`../JAVA-TRAPS.md` §6).
+  Independently, and on the validation path: redeemer indices shift → `MissingRedeemers` /
+  `ExtraRedeemers`, or the wrong redeemer is handed to the right script and phase-2 validity
+  flips; the overlay-schedule genesis key changes, so valid OBFT blocks are rejected; and the
+  Plutus `txInfo` input/withdrawal lists are handed to scripts in a different order.
 - **Test vector**: two `TxIn`s whose 32-byte `TxId`s differ in the first byte —
   `A = 0x7f00…00`, `B = 0x8000…00`, both with `TxIx 0`. Haskell: `A < B`, so
   `getSpendingScriptsNeeded` assigns `Spending 0` to `A` and `Spending 1` to `B`, and the
@@ -94,6 +119,10 @@ All paths are absolute. Line numbers refer to the commits above.
   Second vector, for the `long` fast path: `A = 0x7fffffffffffffff…`,
   `B = 0x8000000000000000…` — the first `long` is `+9223372036854775807` vs
   `-9223372036854775808` under signed comparison.
+  Third vector, for the overlay schedule: two genesis keys `G_a = 0x7f00…`, `G_b = 0x8000…`
+  and an active overlay slot whose `genesisIdx` is 0 — Haskell expects `G_a` to sign; a signed
+  comparator expects `G_b`, so every overlay block in that slot is rejected with
+  `WrongGenesisColdKeyOVERLAY`.
   Ground truth: `cabal repl cardano-ledger-core` then
   `compare (KeyHash (UnsafeHash "\127...")) (KeyHash (UnsafeHash "\128..."))` → `LT`.
 - **Existing golden data**: NONE dedicated. Any golden `tx.cbor` under
@@ -104,7 +133,11 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-02: `Ord` on `UnitInterval` and friends is hand-written *because* `base`'s `Ord (Ratio Word64)` overflows — comparison must promote to `Integer`
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the cited Ratify consumer does not use the
+  instance (`Ratify.hs:130/175/235` promote to `Rational` first), and the original ordering-only
+  test vector does not discriminate at the one surviving consumer, where only key *identity* is
+  read. Replaced with a collision vector; the ratification half of the consequence is withdrawn.
+- **Deviation**: MUST-INHERIT — the surviving consumer is `Map PParamsUpdate Word64` *equality* in PPUP, where a `Word64` cross-multiply collides two distinct proposals into one tally key and changes quorum; the ordering half reaches nothing observable (review-16).
 - **Leak kind**: NUMERIC-TYPE
 - **Applies to**: all eras; every `UnitInterval`, `PositiveUnitInterval`, `NonNegativeInterval`
   and `PositiveInterval` value, i.e. `d`, `a0`, `rho`, `tau`, `minPoolCost`'s margin, every
@@ -153,20 +186,33 @@ All paths are absolute. Line numbers refer to the commits above.
   `decodeRational` at
   `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:464-483`.
   A site where the order decides an outcome:
-  `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ratify.hs:259-283`
-  (accepted-ratio compared against a `UnitInterval` threshold), and
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:214-224`
-  (`Map (PParamsUpdate era) Word64`, whose key `Ord` reaches these fields).
-- **Consequence if wrong**: a governance action is ratified or not ratified against the wrong
-  side of a threshold; two genesis-key PPUP proposals that should tally as the same vote
-  tally as two different votes (or vice versa), changing whether quorum is reached.
-- **Test vector**: `a = 9223372036854775807 % 18446744073709551615` (i.e. `(2^63-1)/(2^64-1)`,
-  ~0.5) and `b = 9223372036854775806 % 18446744073709551615`. Correct: `a > b`. Under
-  `long` cross-multiplication both products wrap; the observed sign is whatever the low 64
-  bits happen to be. Simpler boundary that still overflows: `a = 1 % 3`,
-  `b = 6148914691236517204 % 18446744073709551611`. Ground truth:
+  (`Map (PParamsUpdate era) Word64`, whose key `Ord` reaches these fields). Note the
+  *non*-site: Conway's ratification thresholds are **not** compared through this instance —
+  `Ratify.hs:130`, `:175` and `:235` all read `acceptedRatio >= unboundRational r`, promoting
+  the threshold to `Rational` first, so the comparison there is `Ord (Ratio Integer)` and
+  cannot overflow. Grep over `libs/*/src` and `eras/*/impl/src` finds no `Map` or `Set` keyed
+  on any interval type, and `Ppup.hs:218` is the only use of `Ord (PParamsUpdate era)` in the
+  tree. The outermost comparator of that key is `Ord (StrictMaybe a)` — see HSK-27.
+- **Consequence if wrong**: two genesis-key PPUP proposals that should tally as two different
+  votes collide into one tally key (or vice versa), changing whether quorum is reached and
+  which parameter set is enacted. Conway ratification is **not** affected: its thresholds
+  promote to `Rational` before comparing.
+- **Test vector**: `a = 1 % 3` and `b = 9223372036854775809 % 9223372036854775811`
+  (`(2^63+1) / (2^63+3)`, coprime, in `[0,1]`, so both are decodable in-range
+  `UnitInterval`s). Cross-products: `1 × (2^63+3) = 9223372036854775811` and
+  `(2^63+1) × 3 = 27670116110564327427`. Their difference is exactly `2^64`, so a `long`
+  cross-multiplication yields **identical** bit patterns and reports `EQ`, while the ledger
+  reports `LT`. Put those two values in `ppuD` on two different genesis keys' PPUP proposals
+  with `quorum = 2`: Haskell sees two distinct `Map (PParamsUpdate era) Word64` keys, each with
+  tally 1, and enacts nothing; a `long` cross-multiplying implementation merges them into one
+  key with tally 2 and **enacts a parameter update that never reached quorum**.
+  An ordering-only vector — e.g. `a = 9223372036854775807 % 18446744073709551615` versus
+  `b = 9223372036854775806 % 18446744073709551615`, which a wrapping multiply inverts — is
+  *not* observable at this consumer, because `votedFuturePParams` reads only key identity, not
+  key order (`Ppup.hs:225`, `[ppu] <- Just $ Map.keys consensus`). Ground truth:
   `cabal repl cardano-ledger-core` then
-  `compare (unsafeBoundRational (9223372036854775807 % 18446744073709551615) :: UnitInterval) …`.
+  `compare (unsafeBoundRational (1 % 3) :: UnitInterval) …`.
 - **Existing golden data**: NONE. Existing `pparams.json` goldens under
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/*/impl/golden/` use small denominators.
 
@@ -174,7 +220,12 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-03: `Ord Reward` violates the `compare x y == EQ ⟺ x == y` law, so `Set Reward` silently drops rewards that differ only in amount
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the law violation, the inverted `Ord RewardType`
+  and the size-1 test vector are all confirmed exact, but "which of the two survives depends on
+  which side of the union it was on" left the actual site undetermined: at
+  `PulsingReward.hs:182` the combining function is applied as `Set.union new old`, so the **new**
+  reward wins. Stated below and split out as HSK-28.
+- **Deviation**: MUST-INHERIT — the law-breaking `Ord` makes `Set Reward` drop rewards, which at pv ≤ 2 changes the amounts paid and hence the ledger state.
 - **Leak kind**: DERIVED-ORD
 - **Applies to**: Shelley onward; the `Set Reward` values inside `RewardUpdate.rs` and
   `RewardEvent`, at every protocol version
@@ -183,8 +234,11 @@ All paths are absolute. Line numbers refer to the commits above.
   `rewardAmount` entirely. So for two rewards with the same type and pool but different
   amounts, `compare` says `EQ` while `==` says `False`. `Data.Set` is a `compare`-only
   structure, so `Set.insert`, `Set.member`, `Set.union` and `Set.fromList` treat those two
-  values as the same element. `Set.union` is left-biased, so which of the two survives
-  depends on which side of the union it was on; `Set.insert` replaces.
+  values as the same element. `Set.union` is left-biased, so which of the two survives depends
+  on which side of the union it was on; `Set.insert` replaces. At the site that builds these
+  sets the answer is determined: `Map.insertWith Set.union account (packageLeaderReward poolRI)
+  acc` (`PulsingReward.hs:182`) applies the combining function as `f new old`, i.e.
+  `Set.union new old`, so the **new** reward is the one that survives (HSK-28).
 
   Separately — and this is the part not visible from `RewardType`'s own instances — `Ord
   Reward` **inverts** `Ord RewardType`. `RewardType` derives `Ord` and `Enum` with
@@ -246,7 +300,8 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-04: `ExUnits` deliberately has NO `Ord`; the `OrdExUnits` newtype that PParams actually stores is *lexicographic*, not the pointwise order the rules use
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CONFIRMED by review 2026-09-07
+- **Deviation**: MUST-INHERIT — which order compares `ExUnits` decides `ExUnitsTooBigUTxO`, and lexicographic accepts what pointwise rejects.
 - **Leak kind**: NEWTYPE-DERIVING
 - **Applies to**: Alonzo onward
 - **Behaviour**: `ExUnits` has instances for `Eq`, `Show`, `Semigroup`, `Monoid` — and
@@ -264,6 +319,12 @@ All paths are absolute. Line numbers refer to the commits above.
 
   `OrdExUnits` also appears in a predicate-failure payload (`TooManyExUnits (Mismatch RelLTEQ
   OrdExUnits)`), where it is only a wrapper for CBOR and `Ord` is irrelevant.
+
+  Cross-reference: `06-utxo-witness-rules.md` UTX-23, `19-rule-boundaries.md` (the ExUnits
+  limit checks) and `05-plutus-ledger-integration.md` already state that
+  `pointWiseExUnits (<=)` is componentwise. What is new here is the *existence and shape of
+  `OrdExUnits`* and why it exists — to make `deriving instance Ord (BabbagePParams …)`
+  typecheck.
 - **Naive-implementation trap**: Java's `Comparable` invites a total order. An `ExUnits
   implements Comparable<ExUnits>` with the natural lexicographic `compareTo`, used as
   `total.compareTo(max) <= 0`, accepts `ExUnits{mem=1, steps=10_000_000_000_000}` against a
@@ -320,7 +381,12 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-05: `Eq` and `Ord` for `CostModel` deliberately skip a record field, and that equality decides PPUP vote tallying
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the skipped field, the derived
+  `Ord (PParamsUpdate era)` chain and the `Map.insertWith (+) vote 1` tally are all confirmed
+  exact, but the chain was described without its outermost link: every `PParamsUpdate` field is
+  a `StrictMaybe`, so `Ord (StrictMaybe a)` is the comparator the tally key reaches first.
+  Named below and split out as HSK-27.
+- **Deviation**: MUST-INHERIT — the skipped field is what makes two cost-model proposals equal, and that equality decides PPUP quorum.
 - **Leak kind**: DERIVED-ORD
 - **Applies to**: Alonzo onward for `CostModel` itself; Shelley through Babbage for the PPUP
   tally that consumes it
@@ -336,6 +402,13 @@ All paths are absolute. Line numbers refer to the commits above.
   `Map (PParamsUpdate era) Word64` built with `Map.insertWith (+) vote 1`. So "did two genesis
   nodes propose the same update?" is answered by `Ord PParamsUpdate`, which bottoms out in
   `compare` on the raw `[Int64]` parameter list and *not* on the derived evaluation context.
+
+  The *outermost* link of that chain is `Ord (StrictMaybe a)`, because every `PParamsUpdate`
+  field is a `StrictMaybe` and `SNothing < SJust x` for every `x`
+  (`cardano-base/cardano-strict-containers/src/Data/Maybe/Strict.hs:35-48`). A comparator that
+  is inconsistent with structural equality at that outermost level — one that ignores absent
+  fields, or that substitutes a default for them — merges proposals the ledger keeps apart.
+  See HSK-27.
 
   Note the consequence in the other direction: two cost models with the same `cmValues` but
   produced by different `mkEvaluationContext` code paths (e.g. a truncated parameter list
@@ -389,7 +462,12 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-06: `DRep`'s derived `Ord` puts the key hash FIRST — the exact inverse of `Credential`'s, which the same value is otherwise interchangeable with
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — no textual correction is on record for this id.
+  The review's reach audit confirms both declarations exact (`DRep.hs:67-72`,
+  `Credential.hs:98-101`), the `reDRepDistr` consumer and the test vector; its verdict table
+  lists the finding as CORRECTED but defers to a "cluster note" that was never written. Nothing
+  in the finding was shown to be wrong; treat it as verified as it stands.
+- **Deviation**: CLIENT-CONTRACT — the ratification totals are sums, so no verdict reads this order; it fixes the `GetDRepStakeDistr` reply and the serialised distribution, which a client compares byte-for-byte.
 - **Leak kind**: DERIVED-ORD
 - **Applies to**: Conway onward
 - **Behaviour**: `DRep` is declared `DRepKeyHash | DRepScriptHash | DRepAlwaysAbstain |
@@ -443,7 +521,11 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-07: `Data.Map.union` is LEFT-biased, and three rules depend on it to mean "the new value replaces the old"
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the left-bias, all three sites and the
+  `mapKeys` note are confirmed exact, but "`Ppup.hs:58` … unlike almost every other rule" named
+  only one of the two lazy-`Data.Map` importers: `Shelley/Rules/Pool.hs:68` is the other, and
+  they are the only two of the 40 rule modules (the review's gap G6 is folded in here).
+- **Deviation**: MUST-INHERIT — left-bias is how a new proposal, genesis delegate or cost model replaces the old one in the state that results.
 - **Leak kind**: ITERATION-ORDER
 - **Applies to**: Shelley onward (genesis delegations, PPUP); Alonzo onward (cost models)
 - **Behaviour**: `Data.Map.union a b` keeps `a`'s value on every key present in both. This
@@ -495,9 +577,12 @@ All paths are absolute. Line numbers refer to the commits above.
     CostModels newValid (Map.union modUnk oldUnk Map.\\ Map.mapKeys languageToWord8 newValid)
     where newValid = Map.union modValid oldValid
   ```
-  Note that `Ppup.hs:58` imports `qualified Data.Map as Map` — the **lazy** module — unlike
-  almost every other rule; `union` has the same bias either way, but the stored values are
-  thunks (see HSK-16).
+  Note that `Ppup.hs:58` and
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:68`
+  import `qualified Data.Map as Map` — the **lazy** module. They are the only two of the 40 rule
+  modules that do; the other 38 import `Data.Map.Strict as Map`. `union` has the same bias
+  either way, but the stored values are thunks — the PPUP proposal maps and the POOL rule's
+  `psRetiring` insertions alike (see HSK-16).
 - **Consequence if wrong**: (1) the wrong genesis delegate is active for an epoch → the wrong
   key is expected to sign an OBFT/overlay block → valid blocks rejected. (2) a genesis node's
   superseded PPUP proposal is counted → quorum reached on the wrong parameter set, or not
@@ -514,81 +599,83 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ---
 
-### HSK-08: `Foldable (Either e)` makes `mapM_` a silent no-op — in Alonzo a transaction whose Plutus context fails to translate is accepted with zero scripts run
-- **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+### HSK-08: REFUTED — Alonzo does NOT accept a transaction whose Plutus context fails to translate; both `AlonzoContextError` constructors are pre-empted by phase-1 checks. Duplicate of SCR-46
+- **Severity**: REFUTED
+- **Verified**: REFUTED by review 2026-09-07
+- **Deviation**: MAY-HARDEN — the review broke this chain: both `AlonzoContextError` constructors are pre-empted by phase-1 checks (`OutsideForecast`, `BadInputsUTxO`), so the no-op `mapM_` never decides a transaction's fate (review-16; duplicate of SCR-46).
 - **Leak kind**: LAZINESS
-- **Applies to**: Alonzo only (protocol versions 5–6). Babbage onward reports the errors.
-- **Behaviour**: `scriptsTransition` computes
-  `scriptsWithContext :: Either (NonEmpty (CollectError era)) [PlutusWithContext]`, then
-  (a) raises `CollectErrors` only for the errors that satisfy `isNotBadTranslation`, and
-  (b) runs `mapM_ (action . evalPlutusScripts) scriptsWithContext`.
+- **Applies to**: recorded here as a disproved claim, so the unreachable branch is not
+  reimplemented as a live accept path. The live statement of the mechanism is **SCR-46**
+  (`05-plutus-ledger-integration.md:1716-1717`), which the 2026-09-03 review already re-graded
+  to **COSMETIC** on exactly these unreachability grounds.
+- **Behaviour**: **The disproved claim** was that, because `Foldable (Either e)` makes
+  `mapM_ f (Left …)` a no-op, an Alonzo transaction whose whole collect-error list is
+  `BadTranslation` reaches `UTXOS`, is filtered to nothing by `isNotBadTranslation`, runs zero
+  Plutus scripts and is applied as phase-2 valid — and that this "re-grades UTX-30 from INTEROP
+  to a verdict change". Both halves are false.
 
-  In Alonzo, `ContextError AlonzoEra` has exactly two constructors,
-  `TranslationLogicMissingInput` and `TimeTranslationPastHorizon`, and *every* translation
-  failure is wrapped as `BadTranslation`. So if all collect errors are translation errors,
-  step (a) filters the list to empty and raises nothing.
+  The *mechanism* is real and is not in dispute. `plutusScriptsWithContextStAnnTx` returns
+  `Either (NonEmpty (CollectError era)) [PlutusWithContext]` (`Alonzo/Tx.hs:563`); the filter
+  and the `mapM_` are verbatim at `Alonzo/Rules/Utxos.hs:175-187` (this finding originally cited
+  `:174-186`, one line early); `Foldable (Either e)` does treat `Left _` as an empty container.
 
-  Step (b) is where the Haskell instance leaks. `mapM_` is `Foldable`-polymorphic, and
-  `Foldable (Either e)` treats `Left _` as an **empty container**: `foldr _ z (Left _) = z`.
-  So `mapM_ f (Left errs)` does nothing at all — `action` is never called, `Passes`/`Fails`
-  is never observed, `ValidationTagMismatch` is never raised. The `UTXOS` rule then succeeds,
-  PPUP runs, and the transaction is applied as phase-2 valid **without a single Plutus script
-  having been executed**. The `IsValid False` path (`alonzoEvalScriptsTxInvalid`) is the
-  mirror image: `PassedUnexpectedly` is never raised, and collateral is taken.
+  What does not exist is a transaction that reaches `UTXOS` with an all-`BadTranslation`
+  collect-error list and otherwise passes. `ContextError AlonzoEra` has exactly two
+  constructors and no third (`Alonzo/Plutus/TxInfo.hs:244-247`), and each is pre-empted inside
+  the same `UTXO` rule:
+  - `TranslationLogicMissingInput txIn` requires an input outside the UTxO, which
+    `validateBadInputsUTxO` rejects with `BadInputsUTxO`.
+  - `TimeTranslationPastHorizon` requires the validity interval's upper bound to fail
+    `epochInfoSlotToUTCTime` — which is exactly what `validateOutsideForecast` tests, run
+    unconditionally at `Alonzo/Rules/Utxo.hs:539`. The two use the **same** `EpochInfo`:
+    `ltiEpochInfo` is populated with `unsafeLinearExtendEpochInfo slot ei`
+    (`Alonzo/Rules/Ledgers.hs:129`, `Alonzo.hs:88`) and `slotToPOSIXTime` is a thin wrapper on
+    the same primitive (`libs/cardano-ledger-core/src/Cardano/Ledger/Plutus/TxInfo.hs:169-171`).
+    Any transaction whose upper bound fails to translate has an `SJust` upper bound and
+    non-empty redeemers, so `OutsideForecast` fires and the transaction is rejected.
 
-  UTX-30 already records the `isNotBadTranslation` filter and grades it INTEROP ("extra
-  failures reported in Alonzo"). That grading is too low: combined with the `Foldable (Either
-  e)` no-op, the outcome is not a different error but a different *verdict*.
-- **Naive-implementation trap**: the idiomatic Java is
-  `if (result.isError()) { return fail(new CollectErrors(result.errors())); }` — which
-  rejects the transaction. Or, having correctly implemented the `BadTranslation` filter,
-  `for (var pwc : result.getOrThrow()) { … }` — which throws. Neither reproduces "silently
-  skip". The correct Java shape is: filter the errors, raise only the survivors, and then
-  **iterate over the success list only if the result is a success, doing nothing otherwise**
-  — an explicit `result.ifRight(list -> list.forEach(…))`.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:174-186`
+  The `Foldable (Either e)` language fact survives as a **porting note only**: `mapM_` over a
+  `Left` is a no-op, so a Java port that writes `result.getOrThrow()` in that position throws
+  where the Haskell does nothing. Nothing observable turns on it in Alonzo.
+- **Naive-implementation trap**: n/a — the branch is unreachable. For the porting note, see
+  SCR-46.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxo.hs:390-397`
   ```haskell
-  scriptsTransition stAnnTx action = do
-    let scriptsWithContext = plutusScriptsWithContextStAnnTx stAnnTx
-    failOnNonEmpty
-      (either (NonEmpty.filter isNotBadTranslation) (const [])  scriptsWithContext)
-      CollectErrors
-    when2Phase $
-      whenFailureFree $
-        mapM_ (action . evalPlutusScripts) scriptsWithContext
-    where
-      -- BadTranslation was introduced in Babbage, thus we need to filter those failures out.
-      isNotBadTranslation = \case
-        BadTranslation {} -> False
-        _ -> True
+  validateOutsideForecast ei slotNo sysSt tx =
+    case tx ^. bodyTxL . vldtTxBodyL of
+      ValidityInterval _ (SJust ifj)
+        | not . null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL ->
+            let ei' = unsafeLinearExtendEpochInfo slotNo ei
+             in failureUnless (isRight (epochInfoSlotToUTCTime ei' sysSt ifj)) $ OutsideForecast ifj
+      _ -> pure ()
   ```
-  Callers: `.../Alonzo/Rules/Utxos.hs:207-220` (`alonzoEvalScriptsTxValid`, which then runs
-  `trans @(EraRule "PPUP" era)` regardless) and `:229-243` (`alonzoEvalScriptsTxInvalid`).
-  Alonzo's only context errors:
-  `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:244-247`.
-  Contrast, Babbage:
-  `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143`
-  (`(() <$ scriptsWithContextEither) ?!: (injectFailure . Alonzo.CollectErrors)`).
-- **Consequence if wrong**: a Java node rejects a transaction that Alonzo-era mainnet
-  accepted, or accepts one it rejected. This is a historical-replay divergence in the
-  protocol-version 5–6 range (mainnet epochs 290–364) — a hard fork's worth of blocks that
-  cannot be replayed.
-- **Test vector**: an Alonzo transaction with `IsValid True`, one Plutus V1 spending script,
-  and a validity interval whose upper bound is beyond the epoch forecast horizon, so that
-  `toPlutusTxInfo` fails with `TimeTranslationPastHorizon`. Expected Haskell result: the
-  `UTXOS` transition **succeeds**, no `CollectErrors`, no `ValidationTagMismatch`, no script
-  executed, `SuccessfulPlutusScriptsEvent` not emitted. Expected naive-Java result:
-  `CollectErrors [BadTranslation (TimeTranslationPastHorizon …)]`.
-  Ground truth: apply the tx through `applySTS @(AlonzoUTXOS AlonzoEra)` directly.
-- **Existing golden data**: NONE. UTX-30 documents the filter but no vector exercises the
-  all-`BadTranslation` case.
+  run at `:539`; the mechanism at
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:175-187`;
+  the two-constructor `ContextError` at
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Plutus/TxInfo.hs:244-247`;
+  Babbage's contrasting `?!:` at
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143`.
+- **Consequence if wrong**: none — there is no divergence to reproduce. The claimed
+  historical-replay divergence over "mainnet epochs 290–364" cannot occur, and UTX-30's INTEROP
+  grading stands.
+- **Test vector**: the original vector — an Alonzo transaction with `IsValid True`, one Plutus
+  V1 spending script and a validity interval whose upper bound is beyond the forecast horizon —
+  is **rejected** by the reference node with `OutsideForecast`. It never reaches `UTXOS`, so it
+  demonstrates nothing about the `mapM_`. No constructible vector exhibits the claimed
+  acceptance.
+- **Existing golden data**: n/a — see SCR-46.
 
 ---
 
 ### HSK-09: The STS interpreter never short-circuits — a failing rule still produces state, and that state is threaded into the next rule's environment
-- **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Severity**: INTEROP
+- **Verified**: CORRECTED by review 2026-09-07 — the state threading holds hop for hop, but the
+  accept/reject claim breaks at the last one: `applySTSOptsEither` (`Extended.hs:604, 608`) and
+  `applyBlockEither` (`Shelley/API/Validation.hs:157-158`) both discard the state whenever the
+  failure list is non-empty, so the half-applied state never escapes the transition and the
+  verdict is fixed. Only the failure *list* is observable — severity re-graded
+  CONSENSUS-CRITICAL → INTEROP. The Conway `RegDRepTxCert` vector is dropped as vacuous.
+- **Deviation**: CLIENT-CONTRACT — `applySTSOptsEither` discards the state whenever the failure list is non-empty (review-16), so the verdict is fixed and what remains is the `ApplyTxError` a client reads over node-to-client.
 - **Leak kind**: LAZINESS
 - **Applies to**: all eras, every STS rule
 - **Behaviour**: `runClause (Predicate cond orElse val)` on failure does
@@ -615,9 +702,16 @@ All paths are absolute. Line numbers refer to the commits above.
   sibling rule earlier in the same transition) and `labeled`/`ValidateSuchThat`.
 - **Naive-implementation trap**: `if (!check) return Result.fail(…)` at the first failing
   predicate — the default shape of every Java validator. It produces one failure where
-  Haskell produces several, and, far worse, it never constructs the intermediate mutated
-  state, so the *set* of downstream failures differs and, through the CERTS→GOV environment
-  path, so can the accept/reject verdict for rules that read that state.
+  Haskell produces several, and it never constructs the intermediate mutated state, so the
+  *set* of downstream failures differs — including, through the CERTS→GOV environment path,
+  which `GOV` failures appear. The transaction- or block-level accept/reject verdict does
+  **not** change: `applySTSOptsEither`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/libs/small-steps/src/Control/State/Transition/Extended.hs:604, 608`)
+  and `applyBlockEither`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Validation.hs:157-158`)
+  both discard the resulting state whenever the failure list is non-empty, so the half-applied
+  state never escapes the transition and a non-empty failure list is a rejection either way.
+  The observable difference is the failure list only.
 
   The correct Java shape is a rule interpreter with an explicit failure accumulator plus a
   state that keeps being threaded, and an explicit `whenFailureFree` guard at exactly the
@@ -639,18 +733,18 @@ All paths are absolute. Line numbers refer to the commits above.
   (`certStateAfterCERTS` passed as part of `GovEnv`);
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ledger.hs:338-354`.
 - **Consequence if wrong**: `ApplyTxError` carries a different failure list (CBOR-visible to
-  every mempool client), and — via CERTS→GOV — a governance action can be reported as
-  nonexistent in one implementation and as existing in the other, changing which of two
-  failing paths the node takes.
-- **Test vector**: a Conway transaction with (a) a `RegDRepTxCert` for an already-registered
-  DRep — `CERTS` fails with `ConwayDRepAlreadyRegistered` — and (b) a vote cast by that same
-  DRep. Haskell: `CERTS` fails *and* `GOV` runs against the `CertState` in which the DRep is
-  present, so the vote is accepted by `GOV` and only the `CERTS` failure appears. A
-  short-circuiting Java implementation stops after (a) and never learns whether the vote
-  would have been rejected — which matters as soon as either rule's outcome is compared.
-  Simpler, self-contained vector: a Shelley `RetirePool` for an unregistered pool with an
-  out-of-range epoch → Haskell yields **both** `StakePoolNotRegisteredOnKeyPOOL` and
+  every mempool client), and — via CERTS→GOV — which `GOV` failures appear differs, because
+  `GOV` validates votes against a `CertState` a failed `CERTS` half-applied. The verdict does
+  not differ: the state is discarded on any failure, so a non-empty failure list is a rejection
+  either way.
+- **Test vector**: a Shelley `RetirePool` for an unregistered pool with an out-of-range epoch
+  → Haskell yields **both** `StakePoolNotRegisteredOnKeyPOOL` and
   `StakePoolRetirementWrongEpochPOOL`; a short-circuiting implementation yields only the first.
+  Both reject the transaction; the lists differ.
+  (The Conway `RegDRepTxCert`-plus-vote vector this finding originally carried is **vacuous**
+  and has been removed: if the registration fails because the DRep is *already* registered,
+  the DRep is present in the unmodified state too, so `GOV` accepting the vote demonstrates
+  nothing about half-applied state.)
 - **Existing golden data**: NONE dedicated; `whenFailureFree` is covered by
   `06-utxo-witness-rules.md` but the state-threading is not.
 
@@ -658,7 +752,12 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-10: Predicate failures come out reverse-chronologically inside a rule and chronologically across a `trans` boundary
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the prepending mechanism holds, but three
+  things did not: `c₁`'s failures land in the *middle* of the CERTS-local list, not at the tail;
+  the cited Shelley vector does have a sub-rule between its two predicates
+  (`trans @(EraRule "PPUP")`, `Shelley/Rules/Utxo.hs:396-398`); and the `Validation`-applicative
+  sentence is not the mechanism for that vector. Certs citation `:246-251` → `:251-255`.
+- **Deviation**: CLIENT-CONTRACT — every ordering rejects the same transaction; what differs is the order of the failures inside the `ApplyTxError` a client sees in `MsgRejectTx`.
 - **Leak kind**: LAZINESS
 - **Applies to**: all eras, every `ApplyTxError` and every `BlockTransitionError`
 - **Behaviour**: the interpreter accumulates failures by **prepending** to a list, in two
@@ -669,8 +768,13 @@ All paths are absolute. Line numbers refer to the commits above.
   chronological. Alternative `transitionRules` are concatenated in declaration order.
 
   On top of that, `CERTS` is right-recursive: it recurses on the sequence prefix and then
-  applies `CERT` to the **last** certificate. So for certificates `[c₁ … cₙ]`, `cₙ`'s
-  failures end up near the head of the list and `c₁`'s near the tail.
+  applies `CERT` to the **last** certificate. So for certificates `[c₁ … cₙ]` the CERTS-local
+  list obeys `Aₙ = reverse(F_cₙ) ++ reverse(Aₙ₋₁)`, giving `A₂=[f₂,f₁]`, `A₃=[f₃,f₁,f₂]`,
+  `A₄=[f₄,f₂,f₁,f₃]`, `A₅=[f₅,f₃,f₁,f₂,f₄]`: `cₙ`'s failures are at the head and `c₁`'s land
+  in the *middle*, not at the tail. Each enclosing `trans` boundary reverses the whole list
+  again, so the wire order depends on the nesting depth to the top rule — Conway's is
+  MEMPOOL → LEDGER → CERTS (`Cardano/Ledger/Conway.hs:57`, `Conway/Rules/Mempool.hs:96-144`),
+  two further reversals, which restores `Aₙ`.
 
   The composite result is a list order that is neither evaluation order nor certificate
   order, and that flips parity with nesting depth. It is CBOR-encoded and sent to every
@@ -685,24 +789,30 @@ All paths are absolute. Line numbers refer to the commits above.
   (`modify (first (map orElse (reverse (NE.toList errs)) <>))`) versus `:721`
   (`traverse_ (\a -> modify (first (a :))) $ wrapFailed @sub @s <$> sfails`) and `:753`
   (`concatMap snd xs`).
-  Right-recursion: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:246-251`
+  Right-recursion: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Certs.hs:251-255`
   ```haskell
   gamma :|> txCert -> do
     certState' <- trans @(CERTS era) $ TRC (env, certState, gamma)
     trans @(EraRule "CERT" era) $ TRC (CertEnv …, certState', txCert)
   ```
-  The `Validation` applicative used by `runTest`/`sequenceA_` accumulates left-to-right and
-  is then reversed at `:708`; see
+  Where several failures come out of a **single** `runTest`, the `Validation` applicative
+  accumulates them left-to-right and `:708` then reverses them — see
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:202-212`.
+  That is not the mechanism for the Shelley vector below, whose two failures come from two
+  separate `runTest` calls (`Shelley/Rules/Utxo.hs:394` and `:401`), each a singleton, so the
+  order there comes from repeated prepending rather than from the reversal.
   Wire type: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Mempool.hs:326-328`.
 - **Consequence if wrong**: the CBOR bytes of a `MsgRejectTx` differ from the reference
   node's. No consensus effect, but every conformance test that compares failure lists, and
   every client that displays "the first error", disagrees.
 - **Test vector**: a Shelley transaction whose UTXO rule fails two predicates in a body,
   e.g. `ValueNotConservedUTxO` (evaluated first) and `OutputTooSmallUTxO` (evaluated second),
-  with no sub-rule between them. Haskell yields `[OutputTooSmallUTxO, ValueNotConservedUTxO]`.
-  A Conway transaction with three invalid certificates `[c₁, c₂, c₃]` yields the `c₃` failure
-  first.
+  with a `trans @(EraRule "PPUP")` sub-rule between them
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:396-398`)
+  that raises no failure of its own, and two `trans` hops (UTXO → UTXOW → LEDGER) to the wire.
+  Haskell yields `[OutputTooSmallUTxO, ValueNotConservedUTxO]`.
+  A Conway transaction with three invalid certificates `[c₁, c₂, c₃]` yields the CERTS-local
+  list `[f₃, f₁, f₂]` — `c₃` first and `c₁` in the *middle*.
 - **Existing golden data**: `04-conway-governance.md:2565-2581` pins the *relative* order of
   two governance checks; nothing pins the list-construction parity.
 
@@ -710,7 +820,8 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-11: `TxInfoResult` builds every Plutus language's script context eagerly-looking but lazily — forcing them all rejects valid Conway governance transactions
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CONFIRMED by review 2026-09-07
+- **Deviation**: MECHANISM-FREE — the accept verdict is fixed (a translation failure for a language no script uses must not reject the transaction); whether Bean gets there by laziness or by building only the contexts its scripts need is free.
 - **Leak kind**: LAZINESS
 - **Applies to**: Babbage onward; the failure mode is Conway-specific
 - **Behaviour**: `mkTxInfoResult` names the V1, V2 and V3 translations of the *same*
@@ -770,77 +881,68 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ---
 
-### HSK-12: `getMinFeeTxUtxo` — one shared `feesOK` line resolves to two different fee formulas in Babbage and Conway
-- **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+### HSK-12: Folded into FEE-38 / UTX-16 / RUL-03
+- **Severity**: FOLDED
+- **Verified**: FOLDED by review 2026-09-07 — merged into FEE-38 / UTX-16 / RUL-03; nothing in it was wrong
+- **Deviation**: n/a — folded into `FEE-38` / `UTX-16` / `RUL-03`, which carry the MUST-INHERIT grade and the vectors.
 - **Leak kind**: DISPATCH
-- **Applies to**: Shelley through Dijkstra; the divergence is at the Babbage/Conway boundary
-- **Behaviour**: `EraUTxO` has a method `getMinFeeTxUtxo :: PParams era -> Tx l era -> UTxO era
-  -> Coin`. Shelley, Allegra, Mary, Alonzo and Babbage all instantiate it as
-  `getMinFeeTxUtxo pp tx _ = getShelleyMinFeeTxUtxo pp tx` — the `UTxO` argument is
-  **discarded**. Conway instantiates it as `getConwayMinFeeTxUtxo`, which walks the UTxO to
-  measure the reference scripts reachable from the transaction's inputs and reference inputs,
-  and adds the tiered reference-script fee.
-
-  The call site is a single line in `feesOK`, and Conway's `UTXO` rule reuses Babbage's rule
-  body verbatim (`type instance EraRule "UTXO" ConwayEra` chains through). So the same source
-  line, in the same module, computes two different minimum fees depending only on the era
-  type parameter.
-
-  The measurement function has its own two-part semantics that a `Set`-based Java
-  implementation gets wrong: `txNonDistinctRefScriptsSize` counts a reference script **once
-  per input that carries it** (duplicates are counted repeatedly), but the input set itself is
-  `referenceInputs ∪ inputs`, so an input appearing in both is counted once.
-- **Naive-implementation trap**: a single `Coin computeMinFee(PParams pp, Tx tx, UTxO utxo)`
-  used for all eras, with the reference-script term either always on (over-charges Babbage) or
-  always off (under-charges Conway). Under-charging is the dangerous direction: the Java node
-  admits and relays transactions the network rejects with `FeeTooSmallUTxO`, and produces
-  blocks containing them.
-
-  Second trap: deduplicating the reference scripts into a `Set<Script>` before summing their
-  sizes. Two inputs carrying the same reference script must be counted twice.
-- **Evidence**: class method at
-  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/UTxO.hs:285`.
-  Instances: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:179`,
-  `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/UTxO.hs:59`,
-  and `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:134`
-  with the implementation at `:149-170`:
-  ```haskell
-  getConwayMinFeeTxUtxo pparams tx utxo =
-    getMinFeeTx pparams tx $ txNonDistinctRefScriptsSize utxo tx
-
-  txNonDistinctRefScriptsSize utxo tx = getSum $ foldMap (Sum . originalBytesSize . snd) refScripts
-    where
-      inputs = (tx ^. bodyTxL . referenceInputsTxBodyL) `Set.union` (tx ^. bodyTxL . inputsTxBodyL)
-      refScripts = getReferenceScriptsNonDistinct utxo inputs
-  ```
-  Shared call site:
-  `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:201`
-  (`minFee = getMinFeeTxUtxo pp tx u`).
-- **Consequence if wrong**: every Conway transaction that reads a reference script is
-  under-priced → `FeeTooSmallUTxO` divergence → the Java node forges invalid blocks and
-  accepts invalid ones.
-- **Test vector**: a Conway transaction with one reference input whose output carries a
-  1000-byte reference script, `minFeeRefScriptCostPerByte = 15`. Babbage's formula gives
-  `minFeeA * size + minFeeB`; Conway's adds `tierRefScriptFee` over 1000 bytes. Same
-  transaction bytes, two different `minFee` values in two adjacent eras.
-  Duplicate-counting vector: two inputs whose outputs carry the *same* 1000-byte reference
-  script → `txNonDistinctRefScriptsSize = 2000`, not 1000.
-- **Existing golden data**: NONE for the dispatch; the tiered fee formula itself is FEE-35.
+- **Applies to**: n/a — see FEE-38 (`02-fees-value-arithmetic.md:825`), UTX-16
+  (`06-utxo-witness-rules.md:607-658`) and RUL-03 (`19-rule-boundaries.md:112`)
+- **Behaviour**: this finding duplicated all three. They already state
+  `txNonDistinctRefScriptsSize`'s "count once per input that carries it, over the deduplicated
+  `referenceInputs ∪ inputs` set" semantics with the same code block, UTX-16 carries the golden
+  data this finding said did not exist
+  (`eras/conway/impl/testlib/Test/Cardano/Ledger/Conway/Imp/UtxoSpec.hs:143-192`, three cases),
+  and FEE-35 owns the tiered formula. Two details from this finding now live there: the
+  dispatch is **two-level** — `getMinFeeTxUtxo` hands the measured size to `getMinFeeTx`, itself
+  an `EraTx` method (`libs/cardano-ledger-core/src/Cardano/Ledger/Core.hs:216`) whose pre-Conway
+  instances also discard the size argument, so the reference-script term is disabled twice over
+  — and Conway reaches Babbage's `feesOK` line (`Babbage/Rules/Utxo.hs:201`) by *calling*
+  `Babbage.babbageUtxoValidation` (`Conway/Rules/Utxo.hs:253`), not by aliasing the rule:
+  `EraRule "UTXO" ConwayEra = UTXO ConwayEra` (`Conway/Era.hs:216`) with
+  `transitionRules = [conwayUtxoTransition]` (`Conway/Rules/Utxo.hs:297`).
+- **Naive-implementation trap**: see FEE-38 / UTX-16 / RUL-03.
+- **Evidence**: see FEE-38 / UTX-16 / RUL-03.
+- **Consequence if wrong**: n/a — see FEE-38 / UTX-16 / RUL-03.
+- **Test vector**: see FEE-38 / UTX-16 / RUL-03.
+- **Existing golden data**: see UTX-16.
 
 ---
 
-### HSK-13: `getWitsVKeyNeeded` — Conway ignores the `CertState` argument entirely, so genesis-delegate witnesses vanish and voter witnesses appear
+### HSK-13: `getWitsVKeyNeeded` — Conway pattern-matches the `CertState` away; the state-derived PPU genesis-delegate term is dropped (vacuously) and `voterWitnesses` is added
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the `CertState` term is **protocol-parameter
+  update** witnesses, not MIR or genesis-delegation: `witsVKeyNeededGenDelegs`
+  (`Shelley/UTxO.hs:188-201`) reads only `updateTxBodyL`. `GenesisDelegCert` witnesses come from
+  the certificate (which Conway computes too) and MIR certificates need no vkey witness there
+  at all, so the old mirror vector tested the wrong thing and the old title's "genesis-delegate
+  witnesses vanish" is vacuous (Conway has no `updateTxBodyL`). Title, behaviour and mirror
+  vector replaced; the Conway and Dijkstra call sites added.
+- **Deviation**: MUST-INHERIT — the witness set Conway actually requires decides `MissingVKeyWitnessesUTXOW` in both directions.
 - **Leak kind**: DISPATCH
 - **Applies to**: Shelley through Dijkstra; the divergence is at the Babbage/Conway boundary
 - **Behaviour**: `EraUTxO`'s `getWitsVKeyNeeded :: CertState era -> UTxO era -> TxBody l era ->
   Set (KeyHash Witness)` has three distinct implementations behind one call site in
   `validateNeededWitnesses`:
   - Shelley/Allegra/Mary → `getShelleyWitsVKeyNeeded`, which reads `dsGenDelegs` out of the
-    `CertState` to add genesis-delegate witnesses for MIR and genesis-key-delegation
-    certificates;
+    `CertState` and, **for a protocol-parameter update proposal only**, requires the genesis
+    *delegate* key hash of every genesis key appearing in the proposal's `ProposedPPUpdates`
+    map (`witsVKeyNeededGenDelegs`,
+    `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:188-201`):
+    ```haskell
+    witsVKeyNeededGenDelegs txBody (GenDelegs genDelegs) =
+      asWitness `Set.map` proposedUpdatesWitnesses (txBody ^. updateTxBodyL)
+      where
+        proposedUpdatesWitnesses = \case
+          SNothing -> Set.empty
+          SJust (Update (ProposedPPUpdates pup) _) ->
+            Set.fromList $ map (asWitness . genDelegKeyHash) $ Map.elems $ Map.intersection genDelegs pup
+    ```
+    Genesis-delegation certificates carry their own witness through `getVKeyWitnessTxCert`
+    inside `getShelleyWitsVKeyNeededNoGov` (`Shelley/TxCert.hs:597`), which Conway also runs,
+    and MIR certificates need no vkey witness there at all (`:598`,
+    `ShelleyTxCertMir {} -> Nothing`) — their genesis quorum is the separate
+    `validateMIRInsufficientGenesisSigs` (`Shelley/Rules/Utxow.hs:460-482`, called at `:335`);
   - Alonzo/Babbage → `getAlonzoWitsVKeyNeeded`, the same plus `reqSignerHashes`;
   - Conway → `getWitsVKeyNeeded _ = getConwayWitsVKeyNeeded` — the `CertState` argument is
     **pattern-matched away**. Conway uses `getShelleyWitsVKeyNeededNoGov` (no genesis
@@ -878,7 +980,11 @@ All paths are absolute. Line numbers refer to the commits above.
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxow.hs:432`
   (`let needed = getWitsVKeyNeeded certState utxo txBody`), reached from Shelley `:323`,
   Alonzo `.../Alonzo/Rules/Utxow.hs:363`, Babbage `.../Babbage/Rules/Utxow.hs:384`,
-  Dijkstra `.../Dijkstra/Rules/Utxow.hs:293`.
+  Conway (which routes through that same Babbage `:384`, because
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxow.hs:209`
+  is `transitionRules = [Babbage.babbageUtxowTransition @era]`),
+  Dijkstra `.../Dijkstra/Rules/Utxow.hs:293` and
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/SubUtxow.hs:249`.
 - **Consequence if wrong**: either spurious `MissingVKeyWitnessesUTXOW` (rejecting valid
   transactions) or a missing witness requirement (accepting a transaction whose vote nobody
   signed).
@@ -886,18 +992,28 @@ All paths are absolute. Line numbers refer to the commits above.
   no certificates. `getWitsVKeyNeeded` must contain `asWitness kh`. The same transaction
   shape in Babbage has no votes, so an implementation that never adds voter witnesses passes
   every pre-Conway test and fails the first Conway vote.
-  Mirror vector: a Shelley transaction with a `GenesisDelegCert` — the needed set must
-  contain the genesis delegate key hash read from `dsGenDelegs`, i.e. from the *state*, not
-  from the transaction.
+  Mirror vector: a Shelley transaction carrying `Update (ProposedPPUpdates {gk ↦ ppu}) e`
+  where the state's `dsGenDelegs` maps `gk ↦ GenDelegPair d vrf`. The needed set must contain
+  `asWitness d` — read from the *state*, not from the transaction. (`GenesisDelegCert` is the
+  wrong mirror: its witness comes from the certificate, which Conway computes too.)
 - **Existing golden data**: NONE for the dispatch.
 
 ---
 
 ### HSK-14: `EraRule` aliasing means Mary executes Allegra's UTXO body with Mary's `Val` instance — the same source lines, different arithmetic
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the headline observable is refuted:
+  `validateValueNotConservedUTxO` is parametric in `era` (`Shelley/Rules/Utxo.hs:513-527`), so
+  at `era ~ MaryEra` the dictionary supplies `getConsumedMaryValue`/`getProducedMaryValue` and
+  the `==` is a pointwise `MaryValue` comparison. **The value-conservation check is genuinely
+  era-parameterised**; there is no Haskell input that produces unchecked minting in Mary, and
+  that half is a porting-design warning about Java `extends`, not a language-semantics leak.
+  What *is* observable is Mary's `PredicateFailure` type being `AllegraUtxoPredFailure MaryEra`.
+  Also: Conway's `UTXO` is **not** aliased — its `UTXOW` **body** is.
+- **Deviation**: MUST-INHERIT (was CLIENT-CONTRACT; re-graded 2026-09-07 because the label covered only half the finding) — the review broke the "unchecked minting" chain (value conservation is genuinely era-parameterised), leaving Mary reporting Allegra's predicate-failure constructors: wire-visible over the mempool and local-state-query protocols, same verdict, and CLIENT-CONTRACT on its own. But this finding still carries the Conway `conwayProducedValue` treasury-donation trap, which the review did not touch and which *does* flip accept/reject — that half is MUST-INHERIT, so the finding as a whole is.
 - **Leak kind**: DISPATCH
-- **Applies to**: Mary (UTXO), Babbage (BBODY), Conway (LEDGERS, UTXO), Dijkstra (nine rules)
+- **Applies to**: Mary (UTXO, UTXOW), Babbage (BBODY), Conway (LEDGERS, UTXOW), Dijkstra (nine
+  rules)
 - **Behaviour**: `type instance EraRule "UTXO" MaryEra = Allegra.UTXO MaryEra`. Mary has no
   UTXO rule of its own: it runs Allegra's transition body, parameterised by `MaryEra`. The
   value-conservation predicate inside that body is
@@ -905,10 +1021,26 @@ All paths are absolute. Line numbers refer to the commits above.
   those are `EraUTxO` methods. Allegra instantiates them with `getConsumedCoin` /
   `shelleyProducedValue` — plain `Coin`. Mary instantiates them with the multi-asset
   versions. So one source line means "compare two `Coin`s" in Allegra and "compare two
-  `MaryValue`s pointwise" in Mary.
+  `MaryValue`s pointwise" in Mary. The dispatch is real, and in Haskell it is also *correct*:
+  `validateValueNotConservedUTxO` is parametric in `era`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:513-527`),
+  so Mary's dictionary supplies the multi-asset comparison and nothing goes unchecked.
 
-  The pattern recurs: Babbage reuses Alonzo's `BBODY`; Conway reuses Babbage's `LEDGERS` and
-  Babbage's `UTXO` body while overriding `getProducedValue` with `conwayProducedValue`, which
+  The observable consequence of the aliasing is elsewhere, and it is a *reporting* one: because
+  Mary's UTXO rule **is** Allegra's, Mary's `PredicateFailure` type is
+  `AllegraUtxoPredFailure MaryEra`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Rules/Utxo.hs:74`,
+  encoder `:352`, decoder `:372`). Mary's ledger errors therefore serialise with **Allegra's**
+  constructor tags — Mary reports `OutsideValidityIntervalUTxO` and never Shelley's
+  `ExpiredUTxO`. That is wire-visible over the mempool and local-state-query protocols.
+
+  The pattern recurs: Babbage reuses Alonzo's `BBODY`; Conway reuses Babbage's `LEDGERS` by
+  aliasing (`Conway/Era.hs:244`) and Babbage's **UTXOW body** by delegation — `Conway/Era.hs:208`
+  declares its own `UTXOW ConwayEra` but `Conway/Rules/Utxow.hs:209` is
+  `transitionRules = [Babbage.babbageUtxowTransition @era]`. Conway's `UTXO` is neither: it has
+  its own rule type and body (`Conway/Era.hs:216`; `Conway/Rules/Utxo.hs:250, 297`) that *calls*
+  `Babbage.babbageUtxoValidation` and `Babbage.updateUTxOState` (`:253`, `:256`). Conway also
+  overrides `getProducedValue` with `conwayProducedValue`, which
   adds `treasuryDonationTxBodyL` to the produced side; Dijkstra reuses Conway's NEWEPOCH,
   ENACT, UTXOS, TICKF, RATIFY, CERTS, DELEG and HARDFORK, and Babbage's LEDGERS. Conway
   additionally maps `EraRule "PPUP"`, `"UPEC"`, `"NEWPP"`, `"MIR"` and `"DELEGS"` to
@@ -916,8 +1048,13 @@ All paths are absolute. Line numbers refer to the commits above.
 - **Naive-implementation trap**: modelling era rules as a Java class hierarchy where
   `MaryUtxoRule extends AllegraUtxoRule` and inheriting the conservation check. The inherited
   method closes over `Coin` arithmetic at compile time; there is no late binding of the
-  *value type*. Every multi-asset transaction then conserves only its ADA component and the
-  token quantities are unchecked — minting is unbounded.
+  *value type*. Every multi-asset transaction would then conserve only its ADA component and
+  the token quantities would be unchecked — minting unbounded. Note the standing of this trap:
+  it is a **porting-design warning about Java `extends`**, not a divergence the Haskell can
+  exhibit. The reference implementation gets this right, because the check is
+  era-parameterised. The trap that *is* a reproduction obligation is the failure-constructor
+  one above: a Java port that gives Mary its own `UtxoPredicateFailure` enum emits tags Mary
+  never emits.
 
   Conway's `conwayProducedValue` is the same trap in the fee direction: an inherited
   `producedValue()` without the treasury-donation term makes every donation transaction fail
@@ -943,13 +1080,19 @@ All paths are absolute. Line numbers refer to the commits above.
   `VoidEraRule` mappings: `.../Conway/Era.hs:72, 78, 84, 90, 96`.
   Conway's `UTXOS` `State` is `()` where Alonzo's and Babbage's is `ShelleyGovState era`:
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:184`.
-- **Consequence if wrong**: unchecked minting in Mary (an attacker creates tokens from
-  nothing), or every Conway treasury donation rejected.
-- **Test vector**: a Mary transaction whose ADA in and out balance exactly but which mints
-  1000 units of a policy it does not hold a script for, with the minted tokens sent to an
-  output. Haskell: `ValueNotConservedUTxO` from the multi-asset comparison. A Coin-only
-  inherited check: accepted (and then `ScriptWitnessNotValidatingUTXOW` from a different
-  rule, which is a different failure and, if the policy *is* witnessed, no failure at all).
+- **Consequence if wrong**: Mary's ledger errors carry the wrong constructor tags on the wire,
+  so `MsgRejectTx` and every local-state-query reply from a Mary-era transaction differ from
+  the reference node's. In a Java port built by inheritance rather than composition, the same
+  aliasing invites unchecked minting in Mary and rejects every Conway treasury donation — the
+  first of those is a port defect with no Haskell counterpart, the second is real.
+- **Test vector**: a Mary transaction whose validity interval has already expired. Haskell
+  reports `OutsideValidityIntervalUTxO` — **Allegra's** constructor — and never Shelley's
+  `ExpiredUTxO`; assert the CBOR tag, not just the rejection.
+  Port-defect vector (no Haskell divergence, but it discriminates a Java `extends` port): a
+  Mary transaction whose ADA in and out balance exactly but which mints 1000 units of a policy
+  it does hold a witnessed script for, with the minted tokens sent to an output.
+  Haskell: `ValueNotConservedUTxO` from the multi-asset comparison. A Coin-only inherited
+  check: accepted.
   Conway: a transaction with `treasuryDonation = Coin 1_000_000` and inputs exceeding outputs
   plus fee by exactly that amount — Haskell balances, Babbage's formula reports
   `ValueNotConservedUTxO`.
@@ -959,7 +1102,8 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-15: `ExUnits` fields are `Natural` — unbounded — so the per-transaction and per-block totals cannot overflow; a Java `long` wraps
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CONFIRMED by review 2026-09-07
+- **Deviation**: MUST-INHERIT — unbounded `Natural` totals decide the per-transaction and per-block `ExUnits` limits, and a wrapping `long` accepts what the network rejects.
 - **Leak kind**: NUMERIC-TYPE
 - **Applies to**: Alonzo onward
 - **Behaviour**: `ExUnits` wraps `ExUnits' Natural`. `Natural` is arbitrary precision. Its
@@ -1021,27 +1165,44 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-16: partial functions hidden inside lenses and getters throw at force time, not at call time
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — three items. It was `coinTxOutL`'s *setter* and
+  `compactCoinTxOutL`'s *getter* that go through `toCompactPartial`, not both setters. The
+  zero-`sigma` division is **unreachable** on the ledger's reward path (both call sites are
+  dominated by `f <= cost`, which `mkApparentPerformance`'s first guard forces when
+  `sigma == 0`, and a zero-stake pool cannot appear in `BlocksMade`). And
+  `Map.map Set.deleteFindMin` does **not** throw eagerly — `Set.deleteFindMin ∅` returns a
+  lawful pair whose first component is `error`, so the throw is one line later, and the input
+  sets are never empty anyway. `unsafePerformIO`'s absence is independently confirmed.
+- **Deviation**: MECHANISM-FREE — the review broke the reachable halves (both divisions are dominated by `f <= cost`; `deleteFindMin`'s input is never empty), leaving only when an unrepresentable value throws, and Bean may reject it eagerly.
 - **Leak kind**: LAZINESS
 - **Applies to**: all eras
 - **Behaviour**: several `Lens'`/`SimpleGetter` definitions in the ledger's public API contain
   `error` in their bodies. Because a lens *setter* builds a value rather than forcing one, the
   exception surfaces when the resulting structure is next forced — which may be in a different
   rule, a different module, or never.
-  - `coinTxOutL` and `compactCoinTxOutL` set through `toCompactPartial`, which is
+  - `coinTxOutL`'s **setter** goes through `toCompactPartial` (`Core.hs:428`), and
+    `compactCoinTxOutL`'s **getter** does (`Core.hs:437`, on the non-compact `Left` branch).
+    `toCompactPartial` is
     `fromMaybe (error $ "Illegal value in TxOut: " <> show v) . toCompact`. Setting a
     `Coin` that exceeds `maxBound :: Word64` on a `TxOut` succeeds; forcing that `TxOut`
     throws.
   - `wireSizeTxF` contains `error $ "Impossible: Size of the transaction is too big: " ++ show n`.
   - `lookupTxInfoResultImpossible` is an `error` reached by a fall-through in
     `lookupTxInfoResult`.
-  - Reward arithmetic: `calcStakePoolOperatorReward` and `calcStakePoolMemberReward` divide by
-    `sigma` guarded only by `f <= cost`, not by `sigma /= 0`; a zero `sigma` throws
-    `Ratio has zero denominator` from inside a lazily-consumed reward map. `mkApparentPerformance`
-    *does* guard `sigma == 0` but only on one branch, and `beta` is a `where` binding evaluated
-    only on the other.
-  - `Set.deleteFindMin` in `filterRewards` is applied through `Data.Map.Strict.map`, which
-    **does** force to WHNF — so this one throws eagerly if a reward set is empty.
+  - Reward arithmetic: `calcStakePoolOperatorReward` (`Shelley/Rewards.hs:122-125`) and
+    `calcStakePoolMemberReward` (`:152-155`) divide by `sigma` with no `sigma /= 0` guard —
+    only `f <= cost`. In the ledger's own reward path this is *not* reachable:
+    `mkApparentPerformance` (`:92-97`) returns `0` on its **first** guard when `sigma == 0`, so
+    `poolR` is `Coin 0`, so `f <= cost` fires and the division is dead; and a zero-stake pool
+    cannot appear in `BlocksMade`. The `f <= cost` guard is what makes these functions total —
+    a Java port that reorders or drops it divides by zero where Haskell does not. (The one
+    unguarded caller is `PoolRank.hs:430`, `calcNonMyopicMemberReward`, which is query code.)
+  - `Map.map Set.deleteFindMin rewards` (`Shelley/Rewards.hs:180`) is `Data.Map.Strict.map`,
+    but `Set.deleteFindMin ∅` returns a lawful pair with `error` in its *first component*, so
+    `:180` forces only the pair constructor. The throw happens at `:181`,
+    `Map.map (Set.singleton . fst) mp`, because `Data.Set`'s element field is strict. Both are
+    unreachable on the ledger path: the input reward map is built only from non-empty sets
+    (`LedgerState/IncrementalStake.hs:169`).
 
   Assertions are a different story and are covered by `JAVA-TRAPS.md` §11: `throw $!
   AssertionException` fires only when `globalAssertionPolicy` is not `AssertionsOff`, and the
@@ -1070,9 +1231,11 @@ All paths are absolute. Line numbers refer to the commits above.
 - **Consequence if wrong**: a node that throws eagerly crashes where the reference node
   proceeds; a node that never checks silently stores a value the reference node cannot
   represent, and the divergence surfaces later as a serialisation mismatch.
-- **Test vector**: build a Mary `TxOut` with `coinTxOutL .~ Coin (2^64)`. Haskell: the
-  assignment succeeds and returns a `TxOut`; `seq` on it (or `Map.insert` into a
-  `Data.Map.Strict` UTxO) throws `Illegal value in TxOut: Coin 18446744073709551616`.
+- **Test vector**: build a Mary `TxOut` with `coinTxOutL .~ Coin (2^64)`, on the
+  already-compact (`Right`) branch of the setter — that is the branch that reaches
+  `toCompactPartial` (`Core.hs:427-428`). Haskell: the assignment succeeds and returns a
+  `TxOut`; `seq` on it (or `Map.insert` into a `Data.Map.Strict` UTxO) throws
+  `Illegal value in TxOut: Coin 18446744073709551616`.
   A Java setter that validates eagerly throws at the assignment; a Java setter that stores a
   `BigInteger` never throws.
 - **Existing golden data**: NONE.
@@ -1081,7 +1244,8 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-17: `merge` in the Plutus script collector reverses both the script list and the error list
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CONFIRMED by review 2026-09-07
+- **Deviation**: CLIENT-CONTRACT — any `Fails` makes the whole result `Fails`, so the verdict is fixed and only the order of the errors inside the client-visible failure payload differs.
 - **Leak kind**: ITERATION-ORDER
 - **Applies to**: Alonzo onward
 - **Behaviour**: `scriptsWithContextFromLedgerTxInfoWithResult` walks the
@@ -1140,7 +1304,14 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-18: `PVCannotFollowPPUP` reports whichever illegal proposal `Data.Foldable.find` reaches first — ascending genesis-key-hash order
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the iteration-order half is confirmed; the
+  `MonadFail Maybe` half is refuted. `hasLegalProtVerUpdate` (`Shelley/PParams.hs:313-318`)
+  returns `True` for every proposal whose `ppuProtocolVersion` is `SNothing`, so
+  `F.find (not . hasLegalProtVerUpdate pp)` can never select one and the failable pattern
+  cannot fail. The old test vector required constructing that function to be `False` for a
+  `SNothing` proposal, which is impossible — it is a total function, not a parameter. Citation
+  `Ppup.hs:169-174` → `:170-175`.
+- **Deviation**: CLIENT-CONTRACT — the `MonadFail Maybe` half is unreachable (`hasLegalProtVerUpdate` is total, review-16), leaving ascending-key iteration to pick which `ProtVer` a client sees named in a failure that fires either way.
 - **Leak kind**: ITERATION-ORDER
 - **Applies to**: Shelley through Babbage (the eras with a PPUP rule)
 - **Behaviour**: the illegal-protocol-version check is a `Data.Foldable.find` over
@@ -1157,7 +1328,7 @@ All paths are absolute. Line numbers refer to the commits above.
   a `LinkedHashMap` is insertion order (i.e. wire order). Either reports a different
   `ProtVer` when two genesis nodes propose two different illegal versions in the same
   transaction. A `TreeMap` with the correct unsigned-byte comparator (HSK-01) matches.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:169-174`
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:170-175`
   ```haskell
   let firstIllegalProtVerUpdate = do
         ppu <- F.find (not . hasLegalProtVerUpdate pp) pup
@@ -1166,27 +1337,37 @@ All paths are absolute. Line numbers refer to the commits above.
         Just newBadProtVer
   failOnJust firstIllegalProtVerUpdate PVCannotFollowPPUP
   ```
-  Note also that the `do` block is in `Maybe`: if `find` locates an illegal proposal whose
-  `ppuProtocolVersion` is `SNothing`, the pattern-match failure makes the whole block
-  `Nothing` and **no failure is raised at all**, even though a *later* key in the map may
-  carry an illegal `SJust`. `MonadFail Maybe` is doing load-bearing work here.
-- **Consequence if wrong**: a different `PVCannotFollowPPUP` payload, or — through the
-  `MonadFail Maybe` short-circuit — a raised failure where the reference node raises none.
-  The latter is a validity difference, not merely a reporting one.
-- **Test vector**: two genesis keys `G₁ < G₂` (unsigned byte order) both proposing in one
-  transaction, `G₁` with `protocolVersion = SNothing` but an otherwise-illegal update and
-  `G₂` with `protocolVersion = SJust (ProtVer 9 0)` when the current version is 2.
-  Construct `hasLegalProtVerUpdate` to be `False` for both. Haskell: `find` returns `G₁`'s
-  update, the `SJust` pattern fails, `firstIllegalProtVerUpdate = Nothing`, **no failure**.
-  An implementation that scans for the first proposal with an illegal `SJust` raises
-  `PVCannotFollowPPUP (ProtVer 9 0)`.
+  The `do` block is in `Maybe`, so `SJust newBadProtVer <- Just (ppu ^. ppuProtocolVersionL)`
+  is a failable pattern that would yield `Nothing` via `MonadFail Maybe`. That branch is
+  **unreachable**: `hasLegalProtVerUpdate`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:313-318`)
+  returns `True` whenever `ppuProtocolVersion` is `SNothing`, so
+  `F.find (not . hasLegalProtVerUpdate pp)` can never select such a proposal. The pattern is
+  defensive; the only real leak here is the iteration order of `find`. The `MonadFail Maybe`
+  idiom *is* load-bearing elsewhere — see HSK-29.
+- **Consequence if wrong**: a different `PVCannotFollowPPUP` payload when two genesis keys
+  propose two different illegal versions in one transaction. Reporting only; no validity
+  difference.
+- **Test vector**: two genesis keys `G₁ < G₂` (unsigned byte order) proposing in one
+  transaction, both with `SJust` protocol versions that fail `pvCanFollow` against the current
+  version — e.g. current `ProtVer 2 0`, `G₁` proposing `ProtVer 9 0` and `G₂` proposing
+  `ProtVer 7 0`. Haskell raises `PVCannotFollowPPUP (ProtVer 9 0)` — `G₁`'s, because
+  `Foldable (Map k)` visits ascending keys. A `LinkedHashMap` in wire order, or a `HashMap`,
+  can report `ProtVer 7 0` instead.
 - **Existing golden data**: NONE.
 
 ---
 
 ### HSK-19: the compact `MaryValue` layout assigns policy offsets in ASCENDING order and asset-name offsets in DESCENDING order
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the three orderings and the decoder's
+  consecutive-offset length recovery are confirmed, but the counter-example arithmetic was
+  wrong: under ascending assignment the empty name and `"\xff"` get the **same** offset (the
+  empty name contributes length 0 to the running `scanl`), so `nubOrd` collapses them and the
+  two assets *merge with their quantities summed* — a negative length arises only from the
+  other naive error, skipping the `sortOn`. A second vector added for the `sortOn` half, which
+  `Eq` cannot see. `to` starts at `:591`, not `:600`; `flattenMultiAsset` is `:935-940`.
+- **Deviation**: MUST-INHERIT — the two offset orders are what make the compact form round-trip; a wrong one corrupts token names, and every balance and conservation check that reads such an entry diverges.
 - **Leak kind**: ITERATION-ORDER
 - **Applies to**: Mary onward, wherever a `CompactValue` is built or read
 - **Behaviour**: `to :: MaryValue -> Maybe CompactValue` lays out five regions in one
@@ -1213,7 +1394,7 @@ All paths are absolute. Line numbers refer to the commits above.
   garbage bytes. Using an unstable sort for the entry table breaks ties between two entries
   with the same asset-name offset (the same asset name under two policies), which shuffles
   regions A/B/C relative to each other.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:600-712`
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:591-712`
   ```haskell
   preparedTriples <- zip [0 ..] . sortOn (\(_, x, _) -> x) <$> traverse prepare triples
   …
@@ -1230,18 +1411,32 @@ All paths are absolute. Line numbers refer to the commits above.
      in fromIntegral <$> Map.fromList (zip assetNames offsets)
   ```
   and `:741-800` (`from`, with the consecutive-offset length recovery).
-  `flattenMultiAsset`: `.../Value.hs:935-939`.
-- **Consequence if wrong**: `CompactValue` round-trips corrupt token names, so every UTxO
-  entry stored in the compact form has a different `MaryValue` when read back — every
-  balance and every `ValueNotConservedUTxO` check that touches such an entry diverges. The
-  compact form is also what `MemPack` serialises for the on-disk UTxO, so an
-  incorrectly-laid-out store is unreadable by the reference node.
+  `flattenMultiAsset`: `.../Value.hs:935-940`.
+- **Consequence if wrong**: a wrong *layout* alone is invisible to `Eq`, `Ord` and `EncCBOR`
+  on `CompactValue`, which all route through `from` (`Mary/Value.hs:416-417, 475-479`). What
+  breaks is `from . to`: a layout that violates the decoder's non-decreasing-offset assumption
+  makes the round-trip lossy, so every balance and every `ValueNotConservedUTxO` check on a
+  compacted entry diverges. Separately, `MemPack` packs the raw `rep` bytes verbatim
+  (`Mary/Value.hs:440-470`), so a differently-but-self-consistently laid-out store is
+  byte-incompatible with the reference node's on-disk UTxO even when its own round-trip is
+  lossless.
 - **Test vector**: `MaryValue (Coin 0)` with one policy `P` and two assets under it:
   `AssetName ""` (empty) with quantity 1 and `AssetName "\xff"` with quantity 2. Descending
   order is `["\xff", ""]`, so `"\xff"` gets the lower offset and `""` gets the offset
   pointing at the array end. The recovered length of `""` is `end - offset("") = 0`.
-  Ascending assignment gives `""` the lower offset and computes
-  `length("\xff") = offset("") + 0 - offset("\xff")`, which is negative.
+  Ascending assignment gives the empty name and `"\xff"` the **same** offset 52 — the empty
+  name contributes length 0 to the running `scanl` (`offsets = scanl (+) 52 [0,1] = [52,52,53]`).
+  Both prepared entries then carry offset 52, `nubOrd` collapses them to `ixs = [52]`, the only
+  pair is `(52, 53)` (53 = `SBS.length rep`), and `assetLen 52 = 1`. Both entries decode as
+  `AssetName "\xff"`, and `multiAssetFromList`'s `insertMultiAsset (+)`
+  (`Mary/Value.hs:912-916`) merges them: `from (to v) = MaryValue (Coin 0) {P ↦ {"\xff" ↦ 3}}`
+  — one asset where there were two, quantities silently summed. A *negative* length arises only
+  from the other naive error: skipping the `sortOn`, which leaves the entry offsets non-monotone,
+  so `b - a` underflows `Word16`.
+  Second vector, for the `sortOn` half, which `Eq` cannot see:
+  `{P1 ↦ {"A" ↦ 1}, P2 ↦ {"A" ↦ 2}}` with `P1 < P2` — two entries sharing one asset-name
+  offset, so an unstable sort reorders regions A/B/C. Assert the raw `rep` **bytes** match, not
+  the `MaryValue`.
   Ground truth: `to` then `from` in `cabal repl cardano-ledger-mary`, asserting
   `from (fromJust (to v)) == v`.
 - **Existing golden data**: NONE for the layout. `02-fees-value-arithmetic.md` covers
@@ -1252,7 +1447,15 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-20: `CompactForm Coin` derives its `Semigroup` from `Sum Word64` — wrapping addition, with a documented unchecked subtraction beside it
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the deriving, the codec asymmetry and the test
+  vector's arithmetic are all confirmed exact, but the "reachable wherever a refund exceeds a
+  deposit" consequence is refuted: `subtractCompactCoin` has exactly one consumer,
+  `applyWithdrawals` (`State/Account.hs:291`), and it is not a deposit-refund path. Pre-Dijkstra
+  eras never reach it, Dijkstra's ENTITIES rule pre-guards it, and the one unguarded site is a
+  future era that maps the failure to `impossible`. Treat this as a type-shape obligation, not
+  a currently reachable divergence. Line numbers: `via Sum Integer` at `:105`, the `Compactible`
+  instance at `:147-154`, `subtractCompactCoin` at `:217-218`.
+- **Deviation**: MECHANISM-FREE — every live call site is pre-guarded by `validateWithdrawals` and the one unguarded site is a future era mapped to `impossible` (review-16), so Bean may throw where the reference wraps.
 - **Leak kind**: NEWTYPE-DERIVING
 - **Applies to**: all eras; every account balance, deposit and stake quantity held in the
   `Accounts`/`UMap`/`InstantStake` structures
@@ -1284,8 +1487,9 @@ All paths are absolute. Line numbers refer to the commits above.
   positive), and it gets exception-throwing semantics for the compact-form ones if
   `Math.addExact` is used. The correct shape is two types: an exact `BigInteger`-backed
   `Coin`, and a `CompactCoin` that is explicitly documented as wrapping.
-- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:104`
-  (`deriving (Semigroup, Monoid, Group, Abelian) via Sum Integer` for `Coin`), `:145-155`
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Coin.hs:105`
+  (`deriving (Semigroup, Monoid, Group, Abelian) via Sum Integer` for `Coin`; `:104` is
+  `deriving (Show) via Quiet Coin`), `:147-154` with `via Sum Word64` at `:151`
   ```haskell
   instance Compactible Coin where
     newtype CompactForm Coin = CompactCoin {unCompactCoin :: Word64}
@@ -1295,7 +1499,7 @@ All paths are absolute. Line numbers refer to the commits above.
 
     toCompact (Coin c) = CompactCoin <$> integerToWord64 c
   ```
-  and `:202-215`
+  and `:202-218` (`subtractCompactCoin` itself is at `:217-218`)
   ```haskell
   addCompactCoin (CompactCoin x) (CompactCoin y) = CompactCoin (x + y)
   sumCompactCoin = F.foldl' addCompactCoin (CompactCoin 0)
@@ -1311,25 +1515,43 @@ All paths are absolute. Line numbers refer to the commits above.
   `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Governance/DRepPulser.hs:232`
   (`Map.insertWith (<>) dRep (stakeAndDeposits <> balance) distr`).
 - **Consequence if wrong**: total ADA is about 4.5 × 10¹⁶ and 2⁶⁴ is about 1.8 × 10¹⁹, so
-  the wrap is unreachable for real balances — but `subtractCompactCoin`'s underflow is
-  reachable wherever a refund exceeds a deposit, and a Java `Math.subtractExact` throws where
-  Haskell produces a very large `Word64` that then fails a later `<=` check. The observable
-  difference is "block rejected with a specific failure" versus "node crashed".
+  the wrap is unreachable for real balances. `subtractCompactCoin` has exactly one consumer,
+  `applyWithdrawals`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/State/Account.hs:291`),
+  and it is not a deposit-refund path at all. Pre-Dijkstra eras never reach it — they use
+  `drainAccounts` (`Account.hs:278`), which sets the balance to `mempty` without subtracting.
+  Dijkstra's ENTITIES rule reaches it but pre-guards at `Dijkstra/Rules/Entities.hs:288` with
+  `withdrawalsThatExceedAccountBalance` (`Account.hs:228`), so `amount <= source` is established
+  before the call. The one unguarded call site is Dijkstra's SUBENTITIES sub-transaction rule
+  (`Dijkstra/Rules/SubEntities.hs:263`), which checks only account existence and balance
+  intervals — and which maps `ExceededBalancesInWithdrawals _ -> impossible` (`:325`). Treat
+  this finding as a *type-shape* obligation (two distinct arithmetics, one wrapping and one
+  exact) rather than a currently reachable divergence.
 - **Test vector**: `subtractCompactCoin (CompactCoin 5) (CompactCoin 3)` = `CompactCoin
-  18446744073709551614`, not `-2` and not an exception.
+  18446744073709551614`, not `-2` and not an exception — the argument order is
+  `subtract amount source = source - amount`, so this is `3 - 5 :: Word64`.
   `sumCompactCoin [CompactCoin maxBound, CompactCoin 1]` = `CompactCoin 0`.
   `toCompact (Coin (-1))` = `Nothing`; `compactCoinOrError (Coin (-1))` throws
   `Invalid ADA value: Coin (-1)`.
   Codec: `serialize' v (Coin (-1))` succeeds and produces a negative CBOR integer;
   `decodeFull' v` of those bytes at type `Coin` fails.
-- **Existing golden data**: `02-fees-value-arithmetic.md` covers `subtractCompactCoin` and
-  `addCompactCoin`; no vector pins the `via Sum Word64` wrap.
+- **Existing golden data**: `02-fees-value-arithmetic.md:608-624` already covers
+  `subtractCompactCoin`'s wrap with its own vector, and `addCompactCoin` with it. What is new
+  here — and unpinned by any vector — is the `via Sum Word64` deriving and the
+  `EncCBOR`/`DecCBOR` asymmetry.
 
 ---
 
 ### HSK-21: `NonZero a` newtype-derives its encoder from the wrapped type but defines its decoder by hand — the invariant is enforced in only one direction
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — every citation is exact and the wire path is
+  confirmed end to end (`Dijkstra/PParams.hs:689-701` registers tag 36 with
+  `ppEraDecoder = Nothing`, so `Core/PParams.hs:283-297`'s `mkField Nothing` decodes at
+  `NonZero Word32` via the hand-written `DecCBOR`). One claim was wrong: the downstream failure
+  is not a division by zero. `tierRefScriptFee` takes the stride as a loop *decrement* and
+  guards it explicitly with `error`. The Dijkstra CDDL also states the constraint, so the trap
+  catches only implementations that do not follow it.
+- **Deviation**: MUST-INHERIT — the hand-written decoder rejects `0` where the derived encoder would emit it, so a decoder without the check accepts a transaction the reference rejects.
 - **Leak kind**: NEWTYPE-DERIVING
 - **Applies to**: Conway onward (`refScriptCostStride`), plus every internal `NonZero` in the
   reward and stake-distribution code
@@ -1353,8 +1575,16 @@ All paths are absolute. Line numbers refer to the commits above.
   `unsafeNonZero` produces) and identical in the decode direction. The consequential trap is
   the opposite one: treating `NonZero` as a documentation-only alias for the wrapped type and
   omitting the decoder check, which accepts a `refScriptCostStride = 0` protocol-parameter
-  update that the reference node rejects — and which would then divide by zero in the tiered
-  reference-script fee.
+  update that the reference node rejects. Note the downstream failure is *not* a division by
+  zero: `tierRefScriptFee`
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Tx.hs:133-141`)
+  takes the stride as a loop decrement, not a divisor, and guards it at `:134` with
+  `| multiplier <= 0 || sizeIncrement <= 0 = error "Size increment and multiplier must be
+  positive"` — so a zero stride that slipped past the decoder would crash the node via `error`,
+  not produce a wrong fee. The Dijkstra CDDL does state the constraint
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/dijkstra/impl/cddl/data/dijkstra.cddl:714`
+  `? 36 : positive_word32`, `:778` `positive_word32 = 1 .. max_word32`), so this trap catches
+  only implementations that do not follow the CDDL.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/BaseTypes/NonZero.hs:76-78`
   ```haskell
   newtype NonZero a = NonZero {unNonZero :: a}
@@ -1387,7 +1617,8 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-22: `ApplyTxError` newtype-derives `Semigroup` from `NonEmpty`, so combining two rejections concatenates the failure lists
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CONFIRMED by review 2026-09-07
+- **Deviation**: CLIENT-CONTRACT — the transaction is rejected either way; concatenating rather than merging fixes the length and order of the failure list in `MsgRejectTx`, which clients count.
 - **Leak kind**: NEWTYPE-DERIVING
 - **Applies to**: all eras
 - **Behaviour**: each era declares
@@ -1422,16 +1653,28 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ---
 
-### HSK-23: `SlotNo`, `EpochNo` and `Duration` newtype-derive `Num`, `Integral` and `Enum` from `Word64` — arithmetic wraps, and two of the three helper operators clamp instead
+### HSK-23: `Duration` newtype-derives `Num`/`Integral`/`Enum` and `SlotNo` derives `Num`/`Enum`/`Bounded` from `Word64` — arithmetic wraps, and the three helper operators each treat the boundary differently
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — the title and body over-stated the deriving
+  lists, verified directly in `cardano-base/cardano-slotting/src/Cardano/Slotting/Slot.hs`:
+  `SlotNo` has `Num`/`Enum`/`Bounded` but **not** `Integral` or `Real`, and `EpochNo` has **no
+  `Num` at all** (the only `Num EpochNo` in the three repos is a testlib orphan). All three
+  test-vector results are correct as written; the reachability of each operator is now stated,
+  and the `(*-)` MIR clamp promoted to the headline vector.
+- **Deviation**: MUST-INHERIT — wrapping slot arithmetic and the two clamping operators put the epoch, KES-period, validity-interval and DRep-expiry comparisons on a definite side of their boundaries.
 - **Leak kind**: NEWTYPE-DERIVING
 - **Applies to**: all eras
 - **Behaviour**: `Duration` is `newtype Duration = Duration Word64` with
   `deriving (Eq, Generic, Ord, NoThunks, Num, Integral, Real, Enum)` — every arithmetic
-  operation is `Word64`'s and therefore wraps. `SlotNo` and `EpochNo` (from `cardano-slotting`)
-  are the same shape. The three slot/duration operators are *not* uniform in how they treat
-  the boundary:
+  operation is `Word64`'s and therefore wraps. `SlotNo`
+  (`/Users/angerman/Projects/iohk/cardano-base/cardano-slotting/src/Cardano/Slotting/Slot.hs:36-40`)
+  derives `(Enum, Bounded, Num, …)` — but **not** `Integral` or `Real`. `EpochNo` (`:116-120`)
+  derives **no `Num` at all**; the only `Num EpochNo` is a test-only orphan at
+  `cardano-slotting/testlib/Test/Cardano/Slotting/Numeric.hs:13`. Production epoch arithmetic
+  therefore goes through explicit `Word64` helpers — `binOpEpochNo` (`Slot.hs:135-136`) and
+  `addEpochInterval` (`:139-140`) — which still wrap, but are opt-in rather than inherited.
+  Only `Duration` derives the full `Num, Integral, Real, Enum` set. The three slot/duration
+  operators are *not* uniform in how they treat the boundary:
   - `(-*) :: SlotNo -> SlotNo -> Duration` computes the **absolute** difference:
     `Duration (if s > t then s - t else t - s)`. It never wraps and it never goes negative;
     it also loses the sign, so `a -* b == b -* a`.
@@ -1470,17 +1713,32 @@ All paths are absolute. Line numbers refer to the commits above.
 - **Consequence if wrong**: a slot arithmetic result that differs by 2⁶⁴ (or by a sign) feeds
   the epoch computation, the validity-interval check, the KES period, and the DRep expiry —
   all of which then compare against the wrong side of a boundary.
-- **Test vector**: `SlotNo 3 -* SlotNo 10` = `Duration 7` (not `-7`, not `2^64 - 7`).
-  `SlotNo 3 *- Duration 10` = `SlotNo 0` (clamped).
+- **Test vector**: the headline vector is the one reachable boundary. `(*-)` is consumed at
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:442`
+  (`tooLate = firstSlot *- Duration sp`) and read at `:445`: on a short-epoch network the clamp
+  makes `tooLate = SlotNo 0`, so `slot < tooLate` is always `False` and **every MIR certificate
+  in that epoch is rejected**. A Java `long` subtraction that goes negative accepts them.
+  The three arithmetic identities are correct as written but are not by themselves observable:
+  `SlotNo 3 -* SlotNo 10` = `Duration 7` (not `-7`, not `2^64 - 7`);
+  `SlotNo 3 *- Duration 10` = `SlotNo 0` (clamped);
   `SlotNo (maxBound) +* Duration 1` = `SlotNo 0` (wrapped).
   All three from the same pair of numbers, giving three different boundary behaviours.
+  Reachability of each: `(-*)` has two use sites (`Overlay.hs:329`, `Slot.hs:127`), both with
+  `slot >= firstSlotNo`, so the absolute-value branch is not reachable; `(+*)` has six, all
+  adding a stability window to a current slot, so its wrap is not reachable on a real chain.
 - **Existing golden data**: NONE.
 
 ---
 
 ### HSK-24: the redeemer index is `Word32` widened to a 64-bit `Int` — Java's signed `int` turns the range check inside out
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CORRECTED by review 2026-09-07 — every citation is exact, but the test vector
+  under-stated the reference node's answer: an index that resolves to nothing is also absent
+  from `scriptsNeeded`, so `hasExactSetOfRedeemers` raises `ExtraRedeemers` in UTXOW first, and
+  because the STS does not short-circuit (HSK-09) `UTXO`→`UTXOS` still runs and adds
+  `CollectErrors` in Babbage onward. The reference `ApplyTxError` carries **two** failures, not
+  one.
+- **Deviation**: MUST-INHERIT — the widened index must yield `RedeemerPointerPointsToNothing`, and that failure is what rejects the transaction; a signed `int` reaches a negative lookup instead.
 - **Leak kind**: NUMERIC-TYPE
 - **Applies to**: Alonzo onward
 - **Behaviour**: `AsIx ix it` is instantiated at `ix = Word32` in every era, and its `DecCBOR`
@@ -1512,8 +1770,9 @@ All paths are absolute. Line numbers refer to the commits above.
 
   The mirror trap is bounding the decoded index to `Integer.MAX_VALUE` and rejecting above
   it: Haskell accepts the value at decode time and rejects it at *resolution* time, with a
-  specific `ContextError` that the Alonzo path then treats differently from Babbage's
-  (HSK-08). The correct Java shape is `long index` (or an `int` compared with
+  specific `ContextError` that the Alonzo path then filters where Babbage reports it
+  (SCR-46; HSK-08 records why nothing observable turns on that difference). The correct Java
+  shape is `long index` (or an `int` compared with
   `Integer.toUnsignedLong`), decoded without a range check, and an explicit unsigned
   comparison against the container size.
 - **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:283-285`
@@ -1551,9 +1810,15 @@ All paths are absolute. Line numbers refer to the commits above.
 - **Test vector**: a Babbage or Conway transaction with one PlutusV2 script and a redeemers
   map containing the single key `[0, 3000000000]` (`Spending`, index 3 × 10⁹, encoded as
   `82 00 1a b2d05e00`). Decoding succeeds. `redeemerPointerInverse` returns `SNothing`, so
-  `transTxRedeemers` returns `Left (RedeemerPointerPointsToNothing (AlonzoSpending (AsIx 3000000000)))`,
-  the context translation fails, and `CollectErrors [BadTranslation …]` rejects the
-  transaction. A Java `int` implementation reaches `elemAt(-1294967296)`.
+  `transTxRedeemers` returns
+  `Left (RedeemerPointerPointsToNothing (AlonzoSpending (AsIx 3000000000)))`. Note the
+  reference node reports **two** failures for this transaction: the same index is absent from
+  `scriptsNeeded`, so `hasExactSetOfRedeemers` raises `ExtraRedeemers` in UTXOW
+  (`/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:356`,
+  Babbage `.../Babbage/Rules/Utxow.hs:376`), and because the STS does not short-circuit
+  (HSK-09) `UTXO`→`UTXOS` still runs and adds `CollectErrors [BadTranslation …]` in Babbage
+  onward. A Java `int` implementation reaches `elemAt(-1294967296)` on the second of those,
+  and crashes instead of producing the second failure.
   Boundary: index `2147483647` (`Integer.MAX_VALUE`) behaves identically in both; index
   `2147483648` is the first divergence.
 - **Existing golden data**: NONE.
@@ -1562,7 +1827,8 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ### HSK-25: `RequireMOf`'s threshold is a 64-bit `Int`, and narrowing it to a Java `int` can turn an unsatisfiable script into an unconditionally true one
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-04, from the Haskell-semantics pass
+- **Verified**: CONFIRMED by review 2026-09-07
+- **Deviation**: MUST-INHERIT — the 64-bit threshold decides whether a native script is satisfiable, hence whether its UTxO can be spent without witnesses.
 - **Leak kind**: NUMERIC-TYPE
 - **Applies to**: Shelley (`MultiSig`) and Allegra onward (`Timelock`), all protocol versions
 - **Behaviour**: the `M` of `RequireMOf M scripts` is a Haskell `Int` — machine-word width, so
@@ -1618,21 +1884,319 @@ All paths are absolute. Line numbers refer to the commits above.
 
 ---
 
+### HSK-26: `Foldable (StrictMaybe)` makes `forM_` over `SNothing` a silent no-op — two production rules skip a check outright when the optional field is absent
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-07, added from review-16 gap analysis (G1)
+- **Deviation**: MUST-INHERIT — whether the check runs at all decides `PoolMedataHashTooBig` and the Conway registration-deposit check, so it decides whether the certificate's transaction is accepted.
+- **Leak kind**: LAZINESS
+- **Applies to**: Shelley onward (POOL metadata hash, once `restrictPoolMetadataHash` is on);
+  Conway onward (`ConwayRegCert` deposit)
+- **Behaviour**: `StrictMaybe` derives `Foldable`, so `SNothing` is an **empty container**:
+  `forM_ SNothing f` does nothing at all, exactly as `mapM_ f (Left …)` does nothing (HSK-08).
+  Unlike HSK-08's case, both rule sites are reachable and in production:
+  - `Shelley/Rules/Pool.hs:245-250`. When a pool registers with **no** metadata, the
+    `PoolMedataHashTooBig` check is skipped entirely — the `forM_` body never runs, so there
+    is nothing to compare a hash size against.
+  - `Conway/Rules/Deleg.hs:236-237`. A `ConwayRegCert` with an `SNothing` deposit skips
+    `checkDepositAgainstPParams` and takes the deposit from `PParams` instead.
+
+  This is not laziness in the thunk sense — it is a `Foldable` instance that treats the absent
+  case as zero elements rather than as a case to handle. The check is *conditional on presence*,
+  and the condition is invisible at the call site because `forM_` reads as a loop.
+- **Naive-implementation trap**: a Java `Optional` used the same way behaves identically, so
+  `metadata.ifPresent(this::checkHashSize)` is correct. The trap is modelling these as a plain
+  nullable field and writing `if (metadata.hashSize() > 32) fail(...)` — which either throws an
+  NPE on the absent case, or (with a null-safe default) applies the check unconditionally and
+  rejects a pool registration the network accepts. The same shape in Conway rejects a
+  `ConwayRegCert` that omits its deposit.
+
+  The correct shape is to make absence a first-class branch that does nothing, never a default
+  value fed into the check.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-base/cardano-strict-containers/src/Data/Maybe/Strict.hs:35-48`
+  ```haskell
+  data StrictMaybe a
+    = SNothing
+    | SJust !a
+    deriving
+      ( Eq, Ord, Show, Generic, Functor, Foldable, Traversable, NoThunks, NFData )
+  ```
+  Site 1: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Pool.hs:245-250`
+  ```haskell
+  when (SoftForks.restrictPoolMetadataHash pv) $
+    forM_ sppMetadata $ \pmd ->
+      let s = sizeofByteArray $ pmHash pmd
+       in s
+            <= fromIntegral (hashSize ([] @HASH))
+              ?! injectFailure (PoolMedataHashTooBig sppId s)
+  ```
+  Site 2: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:236-237`
+  (`ConwayRegCert stakeCred sMayDeposit -> do` / `forM_ sMayDeposit checkDepositAgainstPParams`).
+- **Consequence if wrong**: an unconditional check rejects every pool registration that carries
+  no metadata and every `ConwayRegCert` that omits its deposit — both ordinary, common
+  transactions — so the node cannot follow the chain. An NPE crashes it instead.
+- **Test vector**: (1) a Shelley/Conway `RegPoolTxCert` whose `PoolParams` has
+  `ppMetadata = SNothing`, at a protocol version where `restrictPoolMetadataHash` is on. The
+  `POOL` rule must **succeed**; no `PoolMedataHashTooBig`. (2) a `ConwayRegCert` with
+  `SNothing` deposit against a `PParams` whose `ppKeyDeposit` is non-zero. `DELEG` must succeed
+  and register the account with the `PParams` deposit; no `IncorrectDepositDELEG`.
+  Mirror vectors: the same two with `SJust` values, where the checks do run.
+- **Existing golden data**: NONE for the absent case at either site.
+
+---
+
+### HSK-27: `Ord (StrictMaybe a)` puts `SNothing` first, and that is the outermost comparator of `Ord (PParamsUpdate era)`
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-07, added from review-16 gap analysis (G2)
+- **Deviation**: MUST-INHERIT — the equality this comparator induces is what decides whether two genesis-key PPUP proposals are one tally key or two, hence whether a parameter update is enacted.
+- **Leak kind**: DERIVED-ORD
+- **Applies to**: all eras; every `StrictMaybe` field, and in particular every field of every
+  `PParamsUpdate`
+- **Behaviour**: `StrictMaybe` derives `Ord` stock over `SNothing | SJust a`, so absence sorts
+  **before** every present value: `SNothing < SJust x` for all `x`, and two `SJust`s compare on
+  their contents.
+
+  Every `PParamsUpdate` field is a `StrictMaybe`, so this is the *first* comparator a
+  `PParamsUpdate` key reaches — ahead of `Ord CostModel` (HSK-05), ahead of the hand-written
+  `Ord (BoundedRatio b Word64)` (HSK-02), ahead of everything those two findings describe.
+  Neither of them names it.
+
+  Note precisely what is and is not observable, because the two are easy to conflate. A merely
+  *inverted* absent/present order reaches nothing: at the one consumer of
+  `Ord (PParamsUpdate era)` in the tree (`Shelley/Rules/Ppup.hs:218`) the tally map's key order
+  is never read — `votedFuturePParams` pattern-matches `Map.keys consensus` to exactly one
+  element at `:225`. What *is* observable is the **equality** the comparator induces: a
+  comparator that returns `EQ` for two `PParamsUpdate`s the ledger keeps apart merges two
+  genesis votes into one tally key, and one that returns non-`EQ` for two the ledger treats as
+  one splits a quorum that was reached.
+- **Naive-implementation trap**: `Comparator.nullsLast(...)` — the default in several Java
+  idioms — inverts the absent/present order. That alone is harmless here, but it signals the
+  more dangerous habit: building the `PParamsUpdate` comparator out of a per-field helper that
+  substitutes a default for the absent case (`Objects.requireNonNullElse(field, 0)`), or that
+  skips absent fields entirely. Either makes `compare` return `EQ` for values that differ only
+  in which fields are present, and the PPUP tally then merges proposals the ledger counts
+  separately.
+
+  The correct Java shape is a field-by-field comparator in which absence is its own rank,
+  ordered before every present value, applied to *every* field in declaration order — and it
+  must agree with `equals` exactly.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-base/cardano-strict-containers/src/Data/Maybe/Strict.hs:35-48`
+  (`data StrictMaybe a = SNothing | SJust !a` with `Ord` in the stock deriving list —
+  constructor order fixes `SNothing < SJust`).
+  The consumer: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:214-225`
+  (`Map.insertWith (+) vote 1` into a `Map (PParamsUpdate era) Word64`, then
+  `[ppu] <- Just $ Map.keys consensus`).
+  `Ord (PParamsUpdate era)` for Alonzo:
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/PParams.hs:306`.
+- **Consequence if wrong**: a PPUP update reaches quorum where the reference node says it did
+  not, or fails to where it did → different protocol parameters from the next epoch onward.
+  Same outcome as HSK-05, reached through a different link of the same comparator chain.
+- **Test vector**: two `PParamsUpdate` values that are identical except that one sets
+  `ppuMinFeeA = SJust 44` and the other leaves it `SNothing`, every other field `SNothing` in
+  both. Haskell: `compare a b = LT` (the `SNothing` field sorts first) and `a /= b`, so with
+  `quorum = 2` and one genesis key submitting each, the tally is two keys of 1 and **nothing is
+  enacted**. A comparator that defaults the absent field to `0` reports `GT` and, worse, one
+  that skips absent fields reports `EQ` — one key with tally 2, and the update is enacted.
+  Ordering-only mirror: `compare SNothing (SJust minBound)` is `LT` for every field type.
+- **Existing golden data**: NONE.
+
+---
+
+### HSK-28: `Data.Map.insertWith f k new old` applies `f new old` — the new value is the FIRST argument, and the combining functions the ledger passes are order-sensitive
+- **Severity**: VALIDITY
+- **Verified**: NEW 2026-09-07, added from review-16 gap analysis (G3)
+- **Deviation**: MUST-INHERIT — combined with `Set.union`'s left bias this decides which of two `Ord`-equal rewards survives, which at pv ≤ 2 changes the amounts paid and at every pv changes the serialised `RewardUpdate`.
+- **Leak kind**: ITERATION-ORDER
+- **Applies to**: Shelley onward, wherever a reward or stake map is built by `insertWith` /
+  `unionWith`
+- **Behaviour**: two library facts compose, and each finding that touches one of them misses
+  the other.
+  1. `Data.Map.insertWith f k new old` calls the combining function as `f newValue oldValue` —
+     the *incoming* value first. `Data.Map.unionWith f left right` likewise calls
+     `f leftValue rightValue`.
+  2. `Set.union` is left-biased: on two elements that `compare` `EQ` but are not `==`, the
+     element from the **left** operand survives.
+
+  At `PulsingReward.hs:182` the two combine to `Set.union new old`, so on an
+  `Ord`-equal-but-`Eq`-different `Reward` (HSK-03 — same type and pool, different amount) the
+  **new** reward wins and the accumulated one is dropped. The same holds at `:262-263`, where
+  `Map.unionWith Set.union rs' lrewards` puts the freshly-pulsed map on the left.
+
+  HSK-03 states the law violation and HSK-07 states `union`'s bias; neither states which
+  operand the ledger actually puts on the left, which is the only thing that determines the
+  outcome.
+- **Naive-implementation trap**: Java's `Map.merge(k, value, remappingFunction)` calls the
+  function as `f(oldValue, newValue)` — the **opposite** order. So the direct transliteration
+  `map.merge(account, newRewards, (a, b) -> union(a, b))` puts the *accumulated* set on the
+  left and keeps the **stale** reward. `Map.compute` and `computeIfPresent` have the same
+  hazard: the lambda receives the existing value, and the incoming one is captured.
+
+  The correct Java shape is to write the argument order out explicitly —
+  `map.merge(k, v, (old, incoming) -> union(incoming, old))` — and to give the union helper a
+  name that says which side wins.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/LedgerState/PulsingReward.hs:182`
+  ```haskell
+  then Map.insertWith Set.union account (packageLeaderReward poolRI) acc
+  ```
+  and `:262-263`
+  ```haskell
+  let rs'' = Map.unionWith Set.union rs' lrewards
+  let !events' = Map.unionWith Set.union events lrewards
+  ```
+  The law violation that makes the bias observable:
+  `/Users/angerman/Projects/iohk/cardano-ledger/libs/cardano-ledger-core/src/Cardano/Ledger/Rewards.hs:69-83`
+  (HSK-03). Where `f` is commutative the order does not matter — e.g.
+  `Map.insertWith (+) vote 1` in `votedFuturePParams`
+  (`Shelley/Rules/Ppup.hs:216`) — which is why the hazard is easy to miss on a first reading.
+- **Consequence if wrong**: at pv ≤ 2 the wrong reward amount is delivered (RWD-01). At every
+  protocol version the `Set Reward` inside the serialised `RewardUpdate` carries a different
+  element, so a `NewEpochState` snapshot and any state hash diverge.
+- **Test vector**: start from `acc = {A ↦ {Reward LeaderReward P (Coin 10)}}` and apply
+  `Map.insertWith Set.union A {Reward LeaderReward P (Coin 20)} acc`. Haskell yields
+  `{A ↦ {Reward LeaderReward P (Coin 20)}}` — size 1, carrying **20**, because the new set is
+  the left operand of `Set.union`. A Java `merge` with the natural
+  `(a, b) -> union(a, b)` yields `Coin 10`.
+  Mirror vector, to show the argument order alone: `Map.insertWith (,) k "new" {k ↦ "old"}`
+  yields `("new", "old")`.
+- **Existing golden data**: NONE.
+
+---
+
+### HSK-29: `MonadFail Maybe` pattern-match failure is an idiom in the rules, not a one-off — a failable pattern inside a `Maybe` do-block means "raise nothing"
+- **Severity**: CONSENSUS-CRITICAL
+- **Verified**: NEW 2026-09-07, added from review-16 gap analysis (G4)
+- **Deviation**: MUST-INHERIT — the failable pattern is how "no supplied refund" becomes "no failure"; unwrapping it instead rejects an ordinary de-registration certificate.
+- **Leak kind**: LAZINESS
+- **Applies to**: Conway onward for the deposit/refund checks; the idiom itself is used
+  throughout the rules
+- **Behaviour**: a `do` block whose monad is `Maybe` turns a **failable pattern** into
+  `Nothing` via `MonadFail Maybe`, rather than into a runtime error. The rules use this
+  deliberately, as an "and there is nothing to check here" short-circuit, and then feed the
+  resulting `Maybe (PredicateFailure …)` to `failOnJust`.
+
+  The pattern is easy to read as an unwrap, because it looks like one. It is not: it is a
+  guard whose failure case is *silence*.
+
+  `checkInvalidRefund` in Conway's `DELEG` rule is the clearest instance and stacks three of
+  them — the failable `SJust` pattern, a `Maybe`-returning state lookup, and a `guard`:
+  ```haskell
+  checkInvalidRefund = do
+    SJust suppliedRefund <- Just sMayRefund   -- no supplied refund  -> no failure
+    accountState <- mAccountState             -- credential not registered -> no failure
+    let expectedRefund = fromCompact $ accountState ^. depositAccountStateL
+    guard (suppliedRefund /= expectedRefund)  -- refund matches -> no failure
+    Just $ …
+  ```
+  HSK-18 shows the mirror case: the same idiom at `Ppup.hs:173`, where the failable pattern is
+  *defensive* and provably cannot fail. Both shapes appear, and only reading the guard that
+  dominates the pattern tells them apart.
+- **Naive-implementation trap**: reading `SJust x <- Just m` as "unwrap `m`" and writing
+  `var refund = sMayRefund.orElseThrow();` or `sMayRefund.get()`. That throws where Haskell
+  returns `Nothing` and raises nothing — so an ordinary `ConwayUnRegCert` that omits its refund
+  crashes the node. The other half of the trap is supplying a default
+  (`sMayRefund.orElse(ZERO)`) and then comparing it against the expected refund, which raises
+  `IncorrectDepositDELEG` on every certificate that omits the field.
+
+  The correct Java shape is a short-circuiting `Optional` chain that yields "no failure" —
+  `sMayRefund.flatMap(r -> accountState.map(s -> …)).filter(…)` — never `get`, never a default.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:243-262`
+  (`ConwayUnRegCert stakeCred sMayRefund` and `checkInvalidRefund`, with the failable pattern
+  at `:246`); the defensive mirror at
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Ppup.hs:170-175`
+  (HSK-18), which `hasLegalProtVerUpdate`
+  (`.../Shelley/PParams.hs:313-318`) makes unreachable.
+- **Consequence if wrong**: a `ConwayUnRegCert` with no supplied refund — the ordinary shape —
+  is rejected or crashes the node, where the reference node accepts it. Every stake-key
+  de-registration written by a wallet that omits the optional refund is affected.
+- **Test vector**: a Conway `ConwayUnRegCert cred SNothing` for a registered credential whose
+  account deposit is `Coin 2_000_000`. Haskell: `checkInvalidRefund = Nothing`, `DELEG`
+  succeeds, the account is unregistered and the deposit refunded from state. An implementation
+  that unwraps throws; one that defaults to `Coin 0` raises
+  `RefundIncorrectDELEG (Mismatch {supplied = 0, expected = 2000000})`.
+  Mirror vectors, where the check *does* fire: `ConwayUnRegCert cred (SJust (Coin 1))` against
+  the same account → the mismatch failure; and `ConwayUnRegCert cred (SJust (Coin 2_000_000))`
+  → success.
+- **Existing golden data**: NONE for the `SNothing` case.
+
+---
+
+### HSK-30: `mapM` in the `Either` monad short-circuits, so only the FIRST redeemer-pointer context error is reported — and "first" is `Ord (PlutusPurpose AsIx era)`, not wire order
+- **Severity**: INTEROP
+- **Verified**: NEW 2026-09-07, added from review-16 gap analysis (G5)
+- **Deviation**: CLIENT-CONTRACT — the transaction is rejected either way; which single `ContextError` names the failure is what a client reads out of `CollectErrors`.
+- **Leak kind**: ITERATION-ORDER
+- **Applies to**: Babbage onward (`CollectErrors` carries the `ContextError`); Alonzo
+  translation errors are filtered out before they surface (HSK-08, SCR-46)
+- **Behaviour**: `transTxRedeemers` traverses the redeemers map with `mapM` in the `Either`
+  monad. `Either`'s `Monad` short-circuits on the first `Left`, so with **two** bad redeemer
+  pointers only one `ContextError` is produced and the second is never computed.
+
+  Which one that is comes from two composed orderings, neither of them the wire order:
+  `Map.toList` yields ascending key order, and the key is a `PlutusPurpose AsIx era` whose
+  `Ord` is derived — constructor rank first (spending, minting, certifying, withdrawing in
+  Alonzo; plus voting and proposing in Conway), then the `Word32` index. So the reported error
+  is the one at the smallest key under that order, which is *not* the first bad pointer in the
+  transaction's CBOR.
+- **Naive-implementation trap**: collecting every context error into a list and reporting them
+  all — the natural Java shape once `CollectErrors` is known to carry a list — puts two errors
+  on the wire where the reference node puts one. The mirror trap is short-circuiting correctly
+  but over a `LinkedHashMap` in wire order, or a `HashMap`, which reports whichever bad pointer
+  happens to come first rather than the `Ord`-smallest.
+
+  The correct Java shape is a `TreeMap` keyed by an explicit `PlutusPurpose` comparator —
+  constructor rank in *declaration* order, then the index as an unsigned 32-bit value (HSK-24)
+  — iterated in order, returning at the first failure.
+- **Evidence**: `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxInfo.hs:232-236`
+  ```haskell
+  transTxRedeemers proxy pv tx utxo =
+    PV2.unsafeFromList
+      <$> mapM
+        (toPlutusRedeemerPointer proxy pv (tx ^. bodyTxL) scriptHashes)
+        (Map.toList $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL)
+  ```
+  with the per-entry function at `:211-216` (`transRedeemerPointerV2V3`, whose `SNothing` case
+  is `Left $ inject $ RedeemerPointerPointsToNothing ptr`).
+  The key order: `/Users/angerman/Projects/iohk/cardano-ledger/eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Scripts.hs:344-349`
+  (`AlonzoSpending | AlonzoMinting | AlonzoCertifying | AlonzoWithdrawing`, each over
+  `f Word32 …`) with `deriving instance Ord (AlonzoPlutusPurpose AsIx era)` at `:353`; Conway's
+  at `/Users/angerman/Projects/iohk/cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Scripts.hs:202-208`
+  and `:213`.
+  Wire-visible consumer:
+  `/Users/angerman/Projects/iohk/cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxos.hs:143`.
+- **Consequence if wrong**: the `CollectErrors` payload inside `ApplyTxError` names a different
+  `ContextError`, or carries more than one. The transaction is rejected either way; the bytes
+  differ, so every conformance test that compares failure payloads disagrees.
+- **Test vector**: a Babbage or Conway transaction whose redeemers map has two keys that both
+  resolve to nothing — `AlonzoMinting (AsIx 0)` and `AlonzoSpending (AsIx 3000000000)` — with
+  no minting policy and one input. Haskell reports exactly one error, and it is
+  `RedeemerPointerPointsToNothing (AlonzoSpending (AsIx 3000000000))`, because `AlonzoSpending`
+  is the *first* constructor and so the smaller key — even though the minting entry has the
+  smaller index and may come first in the CBOR. An implementation that collects both reports
+  two; one that iterates in wire order reports the minting one.
+- **Existing golden data**: NONE.
+
+---
+
 ## Summary
 
 | Leak kind | Count | Ids |
 |---|---:|---|
-| DERIVED-ORD | 4 | HSK-01, HSK-03, HSK-05, HSK-06 |
-| ITERATION-ORDER | 4 | HSK-07, HSK-17, HSK-18, HSK-19 |
-| LAZINESS | 5 | HSK-08, HSK-09, HSK-10, HSK-11, HSK-16 |
+| DERIVED-ORD | 5 | HSK-01, HSK-03, HSK-05, HSK-06, HSK-27 |
+| ITERATION-ORDER | 6 | HSK-07, HSK-17, HSK-18, HSK-19, HSK-28, HSK-30 |
+| LAZINESS | 7 | HSK-08, HSK-09, HSK-10, HSK-11, HSK-16, HSK-26, HSK-29 |
 | DISPATCH | 3 | HSK-12, HSK-13, HSK-14 |
 | NUMERIC-TYPE | 4 | HSK-02, HSK-15, HSK-24, HSK-25 |
 | NEWTYPE-DERIVING | 5 | HSK-04, HSK-20, HSK-21, HSK-22, HSK-23 |
-| **Total** | **25** | |
+| **Total** | **30** | |
 
-By severity: CONSENSUS-CRITICAL — HSK-01, HSK-02, HSK-07, HSK-08, HSK-09, HSK-11, HSK-12,
-HSK-13, HSK-14, HSK-15, HSK-24, HSK-25. VALIDITY — HSK-03, HSK-04, HSK-05, HSK-16, HSK-20,
-HSK-21, HSK-23. INTEROP — HSK-06, HSK-10, HSK-17, HSK-18, HSK-19, HSK-22.
+By severity, after the 2026-09-07 review: CONSENSUS-CRITICAL — HSK-01, HSK-02, HSK-07, HSK-11,
+HSK-13, HSK-14, HSK-15, HSK-24, HSK-25, HSK-26, HSK-29. VALIDITY — HSK-03, HSK-04, HSK-05,
+HSK-16, HSK-20, HSK-21, HSK-23, HSK-27, HSK-28. INTEROP — HSK-06, HSK-09, HSK-10, HSK-17,
+HSK-18, HSK-19, HSK-22, HSK-30. REFUTED — HSK-08. FOLDED — HSK-12.
+
+The review re-graded HSK-09 from CONSENSUS-CRITICAL to INTEROP (the STS discards the state on
+any failure, so only the failure *list* differs), refuted HSK-08 (a duplicate of SCR-46, whose
+observable the 2026-09-03 review had already shown unreachable), and folded HSK-12 into
+FEE-38 / UTX-16 / RUL-03.
 
 ### What to encode explicitly rather than hope to get right
 
