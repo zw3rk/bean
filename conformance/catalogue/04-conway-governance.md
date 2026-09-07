@@ -2022,8 +2022,8 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 
 ### GOV-55: Dijkstra re-encodes `GOVCERT` deposit/refund mismatches with a different CBOR shape
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the two eras' failure encodings go out over node-to-client, and a consumer decodes by shape
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — the tag numbers 0–5 and the predicates behind them are identical in both eras, so the same certificate is rejected either way and no block byte changes; only whether the `Mismatch` is spliced as a group (`ToGroup mm`) or nested as a record (`To mm`) differs, and that shape is read solely out of `ApplyTxError` over node-to-client.
 - **Applies to**: Dijkstra
 - **Behaviour**: `ConwayGovCertPredFailure` encodes the `Mismatch` fields with `ToGroup`/`FromGroup`
   (flattened into the sum), while `DijkstraGovCertPredFailure` uses `To`/`From` (a nested record).
@@ -2610,8 +2610,8 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 
 ### GOV-69: the order of `GOV`'s predicate checks fixes which failure a conformance harness sees
 - **Severity**: INTEROP
-- **Verified**: CORRECTED 2026-09-03 — the check list omitted MalformedProposal and put the deposit check before the account-existence checks; both fixed against Rules/Gov.hs:483-566
-- **Deviation**: MUST-INHERIT — the predicate-failure list is serialised to node-to-client, so its order and identity are what a client sees for a rejected transaction
+- **Verified**: CORRECTED 2026-09-03 — the check list omitted MalformedProposal and put the deposit check before the account-existence checks; both fixed against Rules/Gov.hs:483-566; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — every one of these checks is a `Predicate` in the same `GOV` rule and the STS accumulates rather than short-circuits (UTX-01), so the *set* of transactions `GOV` rejects does not depend on the order at all and the resulting ledger state is identical; the order fixes only the sequence of failures inside the `ApplyTxError` a submitter reads and a harness compares.
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `conwayGovTransition` runs its checks in a fixed order, and the STS framework
   reports every failure that fires — but a harness comparing the *first* failure, or a

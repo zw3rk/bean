@@ -497,8 +497,8 @@ data ConwayDelegCert
 
 ### FEE-21: Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type)
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the constructor is CBOR-serialised into `ApplyTxError` and read by clients at both protocol versions
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — the predicate (`deposit == ppKeyDeposit`, `refund == expectedRefund`) is unchanged across the gate, so the transaction is rejected at both protocol versions and the resulting ledger state is identical; what the gate selects is the constructor inside `ApplyTxError`, which `ConwayApplyTxError` derives `EncCBOR` for and consensus serialises only through `SerialiseNodeToClient`, so a wallet reading the wrong shape is the whole cost.
 - **Applies to**: Conway, protocol version boundary at major version 11 (`pvMajor pv > natVersion @10`)
 - **Behaviour**: The underlying check (`deposit == ppKeyDeposit`, `refund == expectedRefund`) is unchanged across the boundary, but the predicate failure reported differs: PV <= 10 emits `IncorrectDepositDELEG deposit` (just the bad value, no mismatch structure); PV >= 11 emits `DepositIncorrectDELEG (Mismatch {mismatchSupplied, mismatchExpected})` / `RefundIncorrectDELEG (Mismatch ...)` with richer info. Gated by `hardforkConwayDELEGIncorrectDepositsAndRefunds`.
 - **Naive-implementation trap**: A reimplementer building only one error-reporting path (e.g. always the richer `Mismatch` form) will emit CBOR-serialised rejection reasons (in local mempool diagnostics / `ApplyTxError`) that don't match cardano-node's for a still-supported protocol version — mostly a client-tooling/diagnostics mismatch, not a chain-validity mismatch, since both forms reject the tx (this is why severity is INTEROP not CONSENSUS-CRITICAL — accept/reject outcome is identical, only the failure's shape differs).

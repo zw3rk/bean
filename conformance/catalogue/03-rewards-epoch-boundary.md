@@ -1682,8 +1682,8 @@ module (with two predicates that no longer exist as switches) can be recovered w
 
 ### RWD-43: `Likelihood`/`LogWeight` use 32-bit `Float`, `applyDecay` multiplies by the `Float` constant 0.9, and `<>` normalises by subtracting the minimum
 - **Severity**: INTEROP (serialised in `NewEpochState`; not consensus-relevant by itself)
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — `NonMyopic` is part of the serialised `NewEpochState`, so a `double` reimplementation produces different ledger state even though no reward amount changes
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — no rule reads `esNonMyopic`: `EPOCH` and `MIR` only carry the field through (`Rules/Epoch.hs:149`, `Rules/Mir.hs:104`) and its sole consumer is `getNonMyopicMemberRewards` in `API/Wallet.hs:217`, the field being documented in-source as absent from the formal specification (`LedgerState/Types.hs:71-73`). No reward amount, no pot and no verdict moves; a `double` port hands a wallet different pool-ranking numbers and a harness a different serialised `NewEpochState`.
 - **Applies to**: all eras
 - **Behaviour**: `LogWeight` wraps a `Float`. `likelihood` computes
   `l x = n * log x + m * log (1 - t*x)` in `Double` at the 100 sample points

@@ -20,8 +20,8 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-01: STS rules never short-circuit — every predicate in a rule is evaluated
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the accumulated failure list is returned to clients as `ApplyTxError`, so which predicates report is an observable value, not an internal route
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — a rule that stops at its first failure and one that runs every predicate reject exactly the same transactions, and `applySTSOptsEither` discards the state whenever the failure list is non-empty, so the verdict and the resulting ledger state are identical; what continuing produces is a longer `ApplyTxError` list, which reaches only a local submitter and a conformance harness. (The `whenFailureFree` gates named here are the exception and are graded separately at UTX-04 and UTX-63.)
 - **Applies to**: all eras, all rules
 - **Behaviour**: `applyRuleInternal` folds the whole free-monad rule program. A failing
   `Predicate` clause records the failure in a `StateT` and **returns the dummy value**, so
@@ -58,8 +58,8 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-02: The predicate-failure list is in **reverse** execution order, and sub-rule failures are re-reversed
 - **Severity**: INTEROP
-- **Verified**: CORRECTED by review 2026-09-03 — the ImpTest helpers compare ordered lists, so order goldens already exist
-- **Deviation**: MUST-INHERIT — the list order is part of the `ApplyTxError` value a client decodes, and every multi-failure golden compares it
+- **Verified**: CORRECTED by review 2026-09-03 — the ImpTest helpers compare ordered lists, so order goldens already exist; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — permuting a failure list cannot make a non-empty list empty, so the transaction is rejected and the state discarded whatever the order; the order is only ever read out of the `ApplyTxError` a client decodes and out of the ordered-equality goldens (`ImpTest.hs:1374-1380`), never by a rule.
 - **Applies to**: all eras
 - **Behaviour**: each failing `Predicate` **prepends** its (already reversed) batch to the
   accumulator, so a rule's own failures come out newest-first. A `SubTrans` (`trans @...`)
@@ -197,8 +197,8 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-06: Shelley UTXO check order — a tx with several defects fails for a *specific* reason set
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the check order fixes the reported failure list for any transaction with several defects
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — all eleven are `runTest` predicates in one accumulating rule, so the set of transactions Shelley `UTXO` accepts is the same under any permutation and the state update is reached only when all eleven pass; the source order fixes only the sequence of failures inside the `ApplyTxError` a client decodes for a transaction with several defects.
 - **Applies to**: Shelley (era rule reused by nothing else)
 - **Behaviour**: exact source order is
   1 `ExpiredUTxO` (ttl), 2 `InputSetEmptyUTxO`, 3 `FeeTooSmallUTxO`, 4 `BadInputsUTxO`,
@@ -1136,8 +1136,8 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-29: Alonzo runs PPUP **after** script evaluation; Babbage+ runs it **before**
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the ordering decides which failures a client receives for a transaction with both a bad proposal and a failing script
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — both orders run both steps and both return the PPUP-updated governance state as the new `UTXOS` state (`alonzoEvalScriptsTxValid` ends in `trans @PPUP`; `babbageEvalScriptsTxValid` ends in `pure updatedGovState`), so a transaction is accepted or rejected identically in either era and the state on acceptance is the same; the order decides only whether the `whenFailureFree` gate inside `expectScriptsToPass` suppresses `ValidationTagMismatch` alongside the PPUP failure, which a client reads out of `ApplyTxError`.
 - **Applies to**: Alonzo vs Babbage
 - **Behaviour**: `alonzoEvalScriptsTxValid` evaluates the Plutus scripts and *then* calls the
   PPUP sub-rule; `babbageEvalScriptsTxValid` deliberately calls PPUP first. Combined with
@@ -1424,8 +1424,8 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-38: `PPViewHashesDontMatch` becomes `ScriptIntegrityHashMismatch` at Conway pv 11
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the constructor and its CBOR tag change at pv 11, and that value is what a client decodes
+- **Verified**: CONFIRMED by review 2026-09-03; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — the entry's own reading is that "the *predicate* is unchanged", including the `SNothing == SNothing` case, so the same transactions are rejected at pv 10 and pv 11 and nothing in a block or in the ledger state differs; only the constructor and its tag (13 versus 18) change, and those exist solely inside the `ApplyTxError` a client decodes. See SCR-07 for the full per-era tag table.
 - **Applies to**: Alonzo–Conway pv ≤ 10 vs Conway pv 11 and Dijkstra
 - **Behaviour**: the *predicate* is unchanged (supplied `scriptIntegrityHash` must equal the
   recomputed one, including the `SNothing == SNothing` case), but the **failure constructor**
@@ -2373,8 +2373,8 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 
 ### UTX-63: `whenFailureFree` is also used outside UTXOS — the Conway/Dijkstra MEMPOOL rule uses it
 - **Severity**: COSMETIC
-- **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MECHANISM-FREE — the duplicate is rejected either way and MEMPOOL is not part of block application, so whether Bean also runs LEDGER is free
+- **Verified**: NEW 2026-09-03, added from review gap analysis; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — `MEMPOOL` is not part of block application, so the duplicate is refused either way and no block contains anything different; but `ApplyTxError ConwayEra` is the `MEMPOOL` rule's own failure list (`internalApplyTxWithValidation = defaultApplyTxWithValidation @"MEMPOOL"`, `Cardano/Ledger/Conway.hs:57`), so skipping or not skipping `LEDGER` is exactly the difference between the one-failure and the many-failure `SubmitFail` a submitter receives.
 - **Applies to**: Conway onwards (mempool path only)
 - **Behaviour**: `whenFailureFreeDefault ledgerState` wraps the remainder of the MEMPOOL rule
   in Conway (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Mempool.hs:126`) and Dijkstra

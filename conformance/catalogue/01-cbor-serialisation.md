@@ -2037,8 +2037,8 @@ decode call; there is no version-free codec.
 
 ### CBOR-57: `UTCTime` is a 3-element `[year, dayOfYear, picoseconds]` record
 - **Severity**: COSMETIC
-- **Verified**: CORRECTED by review 2026-09-03 — the framing regimes are inverted (PV >= 2 is definite-only) and the type reaches the wire only through SystemStart
-- **Deviation**: MUST-INHERIT — no block or transaction acceptance turns on it, but the `SystemStart` query codec is a fixed contract with every client
+- **Verified**: CORRECTED by review 2026-09-03 — the framing regimes are inverted (PV >= 2 is definite-only) and the type reaches the wire only through SystemStart; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — `UTCTime` reaches the wire only through `SystemStart` on a local-state query (`deriving instance EncCBOR SystemStart`, `EncCBOR.hs:441`), so no block or transaction byte and no acceptance decision changes; what a changed framing changes is whether `cardano-cli` and every wallet can parse the system-start reply. This is one of the two query codecs the README names as the shape of this label.
 - **Applies to**: `SystemStart` on the node-to-client queries. **Not** Byron or genesis
   structures: no ledger era type uses `UTCTime` on the wire at all — `grep 'UTCTime'` over
   `eras/*/impl/src` and `libs/cardano-ledger-core/src` finds only the instance definitions
@@ -3441,8 +3441,8 @@ decode call; there is no version-free codec.
 
 ### CBOR-94: `IndividualPoolStake` becomes a 4-element array at PV >= 12 — ledger-state format, listed here only for cross-catalogue tracking
 - **Severity**: INTEROP (out of scope for tx/block wire; belongs in the state-serialisation catalogue)
-- **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MUST-INHERIT — no chain effect, but the `PoolDistr` query codec is a fixed contract with every client
+- **Verified**: NEW 2026-09-03, added from review gap analysis; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — `IndividualPoolStake` is not a transaction or block field and is never hashed on chain, so the arity cannot move an accept/reject verdict; it fixes the `PoolDistr` reply a client decodes over local-state-query (and the bytes a harness compares in a serialised ledger state), which is why Bean is not free to pick one arity. The README names this codec as the shape of this label.
 - **Applies to**: `PoolDistr` in the ledger state and in node-to-client query results. **Not** a
   transaction or block field.
 - **Behaviour**: The record grows a fourth field, the pool's registered BLS key, exactly at the

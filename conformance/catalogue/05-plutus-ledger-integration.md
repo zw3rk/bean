@@ -299,8 +299,8 @@ turns on this behaviour must pin the Plutus version it assumes.
 
 ### SCR-07: the "hash mismatch" predicate failure changes constructor at PV11
 - **Severity**: INTEROP
-- **Verified**: CORRECTED by review 2026-09-03 — Conway uses its own UTXOW tag numbering (13 group-spliced at PV9–10, 18 nested at PV11), not Alonzo's
-- **Deviation**: MUST-INHERIT — the per-era tag numbers and shapes are what node-to-client consumers decode by
+- **Verified**: CORRECTED by review 2026-09-03 — Conway uses its own UTXOW tag numbering (13 group-spliced at PV9–10, 18 nested at PV11), not Alonzo's; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — the predicate is one `failureUnless (suppliedScriptIntegrityHash == computedScriptIntegrityHash)` at every version, so the transaction is rejected identically at PV10 and PV11 and no block byte moves; the version gate picks only which constructor, and therefore which tag and shape, a client decodes out of `ApplyTxError`.
 - **Applies to**: Alonzo onwards; behaviour switches at `pvMajor < 11`
 - **Behaviour**: below PV11 the failure is `PPViewHashesDontMatch (Mismatch supplied expected)`;
   from PV11 it is `ScriptIntegrityHashMismatch (Mismatch …) (StrictMaybe ByteString)`, where the
@@ -2439,8 +2439,8 @@ were written from the ledger source directly.
 
 ### SCR-62: Conway renumbers **every** UTXOW predicate failure, and flattens the Alonzo/Babbage nesting
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MUST-INHERIT — the per-era tag sets and wrapper shapes are what node-to-client consumers decode
+- **Verified**: NEW 2026-09-03, added from review gap analysis; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — this is purely the `EncCBOR`/`DecCBOR` instance of `ConwayUtxowPredFailure` and its Alonzo/Babbage counterparts (`Conway/Rules/Utxow.hs:236-283`); the rules that produce those failures are untouched, so every transaction is accepted or rejected exactly as before and nothing on chain is encoded with these tags. They reach a client only as `ApplyTxError` over local-tx-submission, so a shared codec breaks wallets without moving Bean off the chain.
 - **Applies to**: node-to-client / `ledger-state` consumers, Conway onwards
 - **Behaviour**: the three eras use three different tag sets, and two different *shapes*.
   Alonzo nests the Shelley failure under tag 0; Babbage nests the whole Alonzo failure under

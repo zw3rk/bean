@@ -2618,8 +2618,8 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 
 ### HFK-59: The script-integrity-hash mismatch changes its failure constructor at PV11
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MUST-INHERIT — the constructor and its CBOR encoding change at pv 11, and that value is what a client decodes
+- **Verified**: NEW 2026-09-03, added from review gap analysis; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
+- **Deviation**: CLIENT-CONTRACT — the entry states it itself: "the verdict is the same at every version — the transaction is invalid either way", and `checkScriptIntegrityHash` compares the same two hashes on both sides of the gate, so no block, no ledger state and no acceptance decision moves; the gate picks only the constructor, and that constructor exists only inside the `ApplyTxErr` a local tx-submission client decodes.
 - **Applies to**: Alonzo `UTXOW` and every later era reusing it; PV ≤ 10 versus PV ≥ 11
 - **Behaviour**: `checkScriptIntegrityHash` compares the supplied `scriptIntegrityHash` against the computed one
   and, on mismatch, emits a *different failure* depending on the live major version:
