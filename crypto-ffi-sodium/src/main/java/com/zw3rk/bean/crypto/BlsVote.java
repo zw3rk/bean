@@ -384,8 +384,15 @@ public final class BlsVote {
    */
   private static final PopDst ACTIVE_POP_DST = resolvePopDst(System.getProperty(POP_DST_PROPERTY));
 
-  /** Parse the {@link #POP_DST_PROPERTY} value; {@code null}/empty selects the current default. */
-  static PopDst resolvePopDst(String value) {
+  /**
+   * Parse the {@link #POP_DST_PROPERTY} value; {@code null}/empty selects the current default.
+   *
+   * <p>Public because the generation-driven resolution lives one module up ({@code
+   * com.zw3rk.bean.consensus.leios.LeiosPopDst} — this module cannot see the Leios prototype
+   * generation, and should not): the operator override is parsed here, the generation default is
+   * chosen there.
+   */
+  public static PopDst resolvePopDst(String value) {
     if (value == null || value.isBlank()) {
       return PopDst.SIGNING_SUITE;
     }

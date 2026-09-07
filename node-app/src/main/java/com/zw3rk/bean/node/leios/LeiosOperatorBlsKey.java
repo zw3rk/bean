@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationCert;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.io.IOException;
@@ -128,7 +129,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * never vote.
    */
   public byte[] possessionProof() {
-    return BlsVote.possessionProof(secretKey);
+    return BlsVote.possessionProof(secretKey, popDst());
   }
 
   /**
@@ -176,7 +177,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     byte[] slot = PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof);
-    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof)) {
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
       throw new IllegalArgumentException(
           "leios_possessionproof does not verify against leios_pubkey: it must be the 48-byte"
               + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
@@ -215,11 +216,11 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     LeiosKeyRegistrationCert cert =
         new LeiosKeyRegistrationCert(poolId, leiosPubKey, leiosPossessionProof);
-    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof)) {
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
       throw new IllegalArgumentException(
           "bls_possession_proof does not verify against bls_pubkey under the active PoP"
               + " domain-separation tag ("
-              + BlsVote.activePopDst()
+              + popDst()
               + "): it must be the 48-byte cardano-base createPossessionProofDSIGN proof over the"
               + " key's own compressed bytes. The ledger rejects the whole transaction for an"
               + " invalid proof (BlsKeyPossessionProofInvalidPOOL)");
@@ -380,4 +381,16 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
         + HexFormat.of().formatHex(verificationKey())
         + "]";
   }
+
+  /**
+   * The proof-of-possession domain-separation tag for the generation this node is running — the
+   * network's own {@code dijkstra-genesis.json} decides it, with {@code
+   * -Dcardano.bean.leios.pop.dst} as the operator override. Creating our registration proof under
+   * the wrong tag leaves the pool seated and permanently mute with no error anywhere; see {@link
+   * com.zw3rk.bean.consensus.leios.LeiosPopDst}.
+   */
+  private static BlsVote.PopDst popDst() {
+    return com.zw3rk.bean.consensus.leios.LeiosPopDst.forPrototype(LeiosPrototype.active());
+  }
+
 }

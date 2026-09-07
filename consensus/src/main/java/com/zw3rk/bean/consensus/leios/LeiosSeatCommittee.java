@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -215,33 +216,22 @@ public final class LeiosSeatCommittee {
     // duplicate ids by construction. Reject a duplicate rather than invent a dedup rule upstream
     // does not have: with a Map there is no "first wins", so any answer bean picked would be a
     // guess about a state the network cannot be in.
-    List<LeiosBlsStake> ordered = new ArrayList<>(distribution);
-    ordered.sort((a, b) -> Arrays.compareUnsigned(a.poolId(), b.poolId()));
-    for (int i = 1; i < ordered.size(); i++) {
-      if (Arrays.equals(ordered.get(i - 1).poolId(), ordered.get(i).poolId())) {
-        throw new IllegalArgumentException(
-            "duplicate pool id in the Leios stake distribution: "
-                + java.util.HexFormat.of().formatHex(ordered.get(i).poolId()));
-      }
-    }
-
-    // `sortOn (Down . snd)`: compare on σ ALONE, descending. Java's sort is stable, so the
-    // pool-id-ascending pre-sort above survives as the tie order — upstream's stability over
-    // Map.elems. Comparing anything else here (e.g. adding pool id as a secondary key) would agree
-    // with upstream today and diverge the moment upstream's own tie order changed.
-    ordered.sort(Comparator.comparing(LeiosSeatCommittee::sigmaKey).reversed());
+    List<LeiosBlsStake> ordered = orderedByStake(distribution);
 
     // go 0: take while the stake accumulated by the PRECEDING entries is below the target.
     BigInteger accNum = BigInteger.ZERO;
     BigInteger accDen = BigInteger.ONE;
     BigInteger targetNum = BigInteger.valueOf(targetNumerator);
     BigInteger targetDen = BigInteger.valueOf(targetDenominator);
+    // The PoP tag travels with the selection rule: this coverage cutoff IS the w35 rule, and a w35
+    // network's registrations are w35 proofs. Resolved once, not per seat.
+    BlsVote.PopDst popDst = LeiosPopDst.forPrototype(LeiosPrototype.W35);
     List<Seat> selected = new ArrayList<>();
     for (LeiosBlsStake entry : ordered) {
       if (compareFractions(accNum, accDen, targetNum, targetDen) >= 0) {
         break; // acc >= target
       }
-      selected.add(seatFor(entry));
+      selected.add(seatFor(entry, popDst));
       BigInteger[] sigma = entry.sigma();
       BigInteger[] sum = addFractions(accNum, accDen, sigma[0], sigma[1]);
       accNum = sum[0];
@@ -257,10 +247,113 @@ public final class LeiosSeatCommittee {
     return new LeiosSeatCommittee(List.copyOf(selected));
   }
 
-  /** {@code mkLeiosCommittee}'s per-seat rule: key the seat iff its PoP verifies. */
-  private static Seat seatFor(LeiosBlsStake entry) {
+  /**
+   * The seat ORDER both generations share: descending σ, equal σ broken by ascending pool id. Only
+   * the cutoff differs between them.
+   *
+   * <p>Under w35 this is upstream's {@code sortOn (Down . snd)} over {@code Map.elems}: compare on
+   * σ ALONE, descending, and let Java's stable sort preserve the pool-id-ascending pre-sort as the
+   * tie order — upstream's stability over an already-key-ordered map. Under w36 upstream states the
+   * same order explicitly, {@code compare (Down (lcStake a), lcPoolId a) (Down (lcStake b),
+   * lcPoolId b)} ({@code seatedLeiosCandidates}), which is the same total order: σ is
+   * stake/totalStake over one common total, so ordering by σ and by absolute stake agree.
+   *
+   * <p>Rejects a duplicate pool id rather than inventing a dedup rule upstream does not have:
+   * upstream's input is a {@code Map}, so there is no "first wins" and any answer bean picked would
+   * be a guess about a state the network cannot be in.
+   */
+  private static List<LeiosBlsStake> orderedByStake(List<LeiosBlsStake> distribution) {
+    List<LeiosBlsStake> ordered = new ArrayList<>(distribution);
+    ordered.sort((a, b) -> Arrays.compareUnsigned(a.poolId(), b.poolId()));
+    for (int i = 1; i < ordered.size(); i++) {
+      if (Arrays.equals(ordered.get(i - 1).poolId(), ordered.get(i).poolId())) {
+        throw new IllegalArgumentException(
+            "duplicate pool id in the Leios stake distribution: "
+                + java.util.HexFormat.of().formatHex(ordered.get(i).poolId()));
+      }
+    }
+    ordered.sort(Comparator.comparing(LeiosSeatCommittee::sigmaKey).reversed());
+    return ordered;
+  }
+
+  /**
+   * The committee the network's generation says to build. No wire signal distinguishes the two
+   * cutoff rules, and picking the wrong one shifts every seat INDEX — a vote carries only a {@code
+   * word16} index, so bean would resolve incoming votes to the wrong keys and neither verify nor
+   * contribute to a certificate.
+   */
+  public static LeiosSeatCommittee select(
+      List<LeiosBlsStake> distribution,
+      LeiosParams params,
+      LeiosPrototype prototype) {
+    Objects.requireNonNull(params, "params");
+    Objects.requireNonNull(prototype, "prototype");
+    return switch (prototype) {
+      case W35 -> select(distribution, COVERAGE_NUMERATOR, COVERAGE_DENOMINATOR);
+      case W36 -> selectTopByCount(distribution, params.committeeSize());
+    };
+  }
+
+  /**
+   * {@code prototype-2026w36}'s cutoff: seat the {@code min(committeeSize, n)} highest-stake pools,
+   * largest first, ties by ascending pool id — cardano-ledger {@code
+   * 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/LeiosCommittee.hs}:
+   *
+   * <pre>{@code
+   * seatedLeiosCandidates committeeSize candidates =
+   *   candidates & sortByStake & V.take size
+   *  where
+   *   sortByStake = V.modify (\mv -> Intro.partialSortBy higherStake mv size)
+   *   size        = min (fromIntegral committeeSize) (V.length candidates)
+   *   higherStake a b = compare (Down (lcStake a), lcPoolId a) (Down (lcStake b), lcPoolId b)
+   * }</pre>
+   *
+   * <p>Two differences from the w35 coverage rule matter. It is a COUNT, so a distribution's total
+   * stake is irrelevant and a long tail of small pools is simply not seated. And {@code
+   * committeeSize == 0} yields the EMPTY committee ({@code selectLeiosCommittee _ _ 0 _ =
+   * emptyLeiosCommittee}) — not an unbounded one.
+   *
+   * <p>Each seat is keyed exactly as under w35: {@code mkLeiosCommittee} keys it only if its
+   * registered proof of possession verifies, and a bad proof drops the seat to keyless rather than
+   * removing it, so one bad registration cannot shift every seat above it.
+   *
+   * @throws IllegalArgumentException if {@code committeeSize} is negative, if a pool id repeats, or
+   *     if the selected committee would exceed the {@code word16} seat space
+   */
+  public static LeiosSeatCommittee selectTopByCount(
+      List<LeiosBlsStake> distribution, long committeeSize) {
+    Objects.requireNonNull(distribution, "distribution");
+    if (committeeSize < 0) {
+      throw new IllegalArgumentException(
+          "leiosCommitteeSize must not be negative, got " + committeeSize);
+    }
+    List<LeiosBlsStake> ordered = orderedByStake(distribution);
+    int size = (int) Math.min(committeeSize, ordered.size());
+    if (size > MAX_SEATS) {
+      throw new IllegalArgumentException(
+          "Leios committee of " + size + " seats exceeds the word16 seat space");
+    }
+    // As in the w35 rule, the PoP tag travels with the selection rule (see LeiosPopDst).
+    BlsVote.PopDst popDst = LeiosPopDst.forPrototype(LeiosPrototype.W36);
+    List<Seat> selected = new ArrayList<>(size);
+    for (int i = 0; i < size; i++) {
+      selected.add(seatFor(ordered.get(i), popDst));
+    }
+    return new LeiosSeatCommittee(List.copyOf(selected));
+  }
+
+  /**
+   * {@code mkLeiosCommittee}'s per-seat rule: key the seat iff its PoP verifies — under {@code
+   * popDst}, the domain-separation tag the network's generation uses. A proof made under the other
+   * generation's tag never verifies (see {@link LeiosPopDst}), so a tag mismatch does not throw: it
+   * quietly leaves every seat keyless, which is why the tag travels with the selection rule rather
+   * than being read from a global.
+   */
+  private static Seat seatFor(LeiosBlsStake entry, BlsVote.PopDst popDst) {
     byte[] key = entry.blsPublicKey();
-    boolean keyed = key != null && BlsVote.verifyPossessionProof(key, entry.blsPossessionProof());
+    boolean keyed =
+        key != null && BlsVote.verifyPossessionProof(key, entry.blsPossessionProof(), popDst);
     return new Seat(
         entry.sigmaNumerator(), entry.sigmaDenominator(), keyed ? key : null, entry.poolId());
   }

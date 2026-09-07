@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -1370,7 +1371,13 @@ public final class LeiosProducerService {
       return Optional.empty();
     }
     Optional<CommitteeState> initial =
-        buildCommitteeState(sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
+        buildCommitteeState(
+            sourceEpoch,
+            w32Distribution,
+            operatorSecretsByPoolIdHex,
+            localPoolIds,
+            params,
+            LeiosPrototype.active());
     if (initial.isEmpty()) {
       return Optional.empty();
     }
@@ -1402,12 +1409,50 @@ public final class LeiosProducerService {
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
+    return buildCommitteeState(
+        sourceEpoch,
+        w32Distribution,
+        operatorSecretsByPoolIdHex,
+        localPoolIds,
+        W35_COVERAGE_PARAMS,
+        LeiosPrototype.W35);
+  }
+
+  /**
+   * {@link #buildCommitteeState(long, LeiosBlsStakeDistribution, Map, List)} under an explicit
+   * prototype generation. The generation chooses the committee CUTOFF — 99 %-stake coverage under
+   * {@code prototype-2026w35}, {@code min(leiosCommitteeSize, n)} by count under {@code
+   * prototype-2026w36} — and with it the proof-of-possession tag each seat is keyed by. A different
+   * cutoff means a different membership, hence different seat INDICES, and a vote carries only an
+   * index: picking the wrong rule resolves every incoming vote to the wrong key. See {@link
+   * LeiosSeatCommittee#select(List, LeiosParams, LeiosPrototype)}.
+   */
+  static Optional<CommitteeState> buildCommitteeState(
+      long sourceEpoch,
+      LeiosBlsStakeDistribution w32Distribution,
+      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      List<byte[]> localPoolIds,
+      LeiosParams params,
+      LeiosPrototype prototype) {
     if (w32Distribution.isEmpty()) {
       return Optional.empty();
     }
     return buildW32CommitteeState(
-        sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
+        sourceEpoch,
+        w32Distribution,
+        operatorSecretsByPoolIdHex,
+        localPoolIds,
+        params,
+        prototype);
   }
+
+  /**
+   * The parameters the four-argument {@link #buildCommitteeState(long, LeiosBlsStakeDistribution,
+   * Map, List)} overload passes: {@code prototype-2026w35} bounds the committee by stake coverage
+   * and consults no governed size, so every field but the generation is inert there.
+   */
+  private static final LeiosParams W35_COVERAGE_PARAMS =
+      new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
 
   /**
    * Build one epoch's {@link CommitteeState} under {@code prototype-2026w32} semantics.
@@ -1440,8 +1485,11 @@ public final class LeiosProducerService {
       long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
-      List<byte[]> localPoolIds) {
-    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution.entries());
+      List<byte[]> localPoolIds,
+      LeiosParams params,
+      LeiosPrototype prototype) {
+    LeiosSeatCommittee seatCommittee =
+        LeiosSeatCommittee.select(w32Distribution.entries(), params, prototype);
     if (seatCommittee.size() == 0) {
       return Optional.empty();
     }
@@ -1646,7 +1694,13 @@ public final class LeiosProducerService {
   RefreshDecision applyRefresh(
       long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
-        buildCommitteeState(sourceEpoch, w32Distribution, w32Operators, localPoolIds);
+        buildCommitteeState(
+            sourceEpoch,
+            w32Distribution,
+            w32Operators,
+            localPoolIds,
+            params,
+            LeiosPrototype.active());
     CommitteeState installed = null;
     boolean suspensionImposed = false;
     boolean suspensionLifted = false;
