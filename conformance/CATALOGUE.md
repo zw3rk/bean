@@ -6,16 +6,16 @@ likely to get wrong, and the test vectors that pin them down.
 This file is generated. Edit the catalogue under `catalogue/`, then run
 `python3 conformance/tools/build_manifest.py`.
 
-**1212 findings** across 22 domains.
+**1249 findings** across 22 domains.
 
 ## By severity
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 557 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 340 | A transaction or block is wrongly accepted or rejected. |
-| INTEROP | 231 | Peers, clients or operator tooling break; the chain does not fork. |
-| COSMETIC | 59 | Observable but harmless divergence. |
+| CONSENSUS-CRITICAL | 577 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 334 | A transaction or block is wrongly accepted or rejected. |
+| INTEROP | 245 | Peers, clients or operator tooling break; the chain does not fork. |
+| COSMETIC | 68 | Observable but harmless divergence. |
 | REFUTED | 10 | Claim disproved by review. Kept so it is not rediscovered as new. |
 | FOLDED | 15 | Merged into another finding. Kept so nothing is renumbered. |
 
@@ -27,12 +27,12 @@ MAY-HARDEN. See the decision procedure in README.md.
 
 | Deviation | Count | Bean's freedom |
 |---|---:|---|
-| CLIENT-CONTRACT | 39 | No chain effect, but fixed by an external contract over node-to-client. |
-| MAY-HARDEN | 120 | Free. Cannot touch the acceptance set. |
-| MECHANISM-FREE | 53 | Verdict and client surface fixed; only the internal route differs. |
-| MUST-INHERIT | 939 | None. Reproduce exactly, defects included. |
-| REPORT-UPSTREAM | 37 | Implement what the chain contains; the fix belongs upstream. |
-| n/a | 24 |  |
+| CLIENT-CONTRACT | 51 | No chain effect, but fixed by an external contract over node-to-client. |
+| MAY-HARDEN | 127 | Free. Cannot touch the acceptance set. |
+| MECHANISM-FREE | 57 | Verdict and client surface fixed; only the internal route differs. |
+| MUST-INHERIT | 948 | None. Reproduce exactly, defects included. |
+| REPORT-UPSTREAM | 41 | Implement what the chain contains; the fix belongs upstream. |
+| n/a | 25 |  |
 
 ## By review verdict
 
@@ -41,13 +41,13 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 
 | Verdict | Count |
 |---|---:|
-| CONFIRMED | 669 |
-| CORRECTED | 224 |
-| FIRST PASS ONLY | 96 |
+| CONFIRMED | 709 |
+| CORRECTED | 295 |
+| FIRST PASS ONLY | 45 |
 | FOLDED | 14 |
-| NEW | 160 |
-| NOT REVIEWED | 32 |
-| REFUTED | 14 |
+| NEW | 161 |
+| NOT REVIEWED | 5 |
+| REFUTED | 17 |
 | UNVERIFIABLE | 3 |
 
 ## By vector status
@@ -55,7 +55,7 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 | Status | Count |
 |---|---:|
 | GROUND_TRUTH_PENDING | 193 |
-| SPEC_ONLY | 878 |
+| SPEC_ONLY | 915 |
 | VERIFIED | 141 |
 
 See `VECTORS.md` for what each status means.
@@ -69,7 +69,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 |---|---|---:|---:|---:|---:|
 | `address` | [Addresses, hashes, key encodings](catalogue/07-address-crypto-encodings.md) | 56 | 36 | 100% | 54 |
 | `adversarial-ledger` | adversarial-ledger | 39 | 14 | 100% | 0 |
-| `adversarial-network` | adversarial-network | 30 | 2 | 0% | 0 |
+| `adversarial-network` | adversarial-network | 40 | 2 | 100% | 0 |
 | `boundaries` | [Decoder acceptance boundaries](catalogue/18-decoder-boundaries.md) | 57 | 26 | 100% | 0 |
 | `cbor` | [CBOR serialisation and hashing](catalogue/01-cbor-serialisation.md) | 94 | 40 | 100% | 32 |
 | `cddl` | [CDDL specification versus code](catalogue/15-cddl-vs-code.md) | 44 | 13 | 100% | 0 |
@@ -85,7 +85,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 52 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
-| `rules` | [Rule accept/reject boundaries](catalogue/19-rule-boundaries.md) | 86 | 63 | 100% | 0 |
+| `rules` | [Rule accept/reject boundaries](catalogue/19-rule-boundaries.md) | 113 | 83 | 100% | 0 |
 | `scripts` | [Plutus/ledger script integration](catalogue/05-plutus-ledger-integration.md) | 62 | 50 | 100% | 61 |
 | `storage` | [Storage: ChainDB and on-disk formats](catalogue/11-storage-chaindb.md) | 44 | 2 | 100% | 1 |
 | `utxo` | [UTxO, witness and certificate rules](catalogue/06-utxo-witness-rules.md) | 85 | 37 | 100% | 59 |
@@ -594,46 +594,57 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
 | `RUL-01` | Shelley/Allegra/Mary/Alonzo/Babbage withdrawals must drain the account exactly, and the comparison is == against the pre-CERTS balance | LEDGER, Shelley (pv 2) through Babbage (pv 8); Conway pv ... | SPEC_ONLY |
-| `RUL-02` | Conway ConwayTreasuryValueMismatch is exact equality against the chain-account treasury, and is skipped entirely for a phase-2-invalid transaction | LEDGER, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-02` | Conway ConwayTreasuryValueMismatch is exact equality against the chain-account treasury, and is skipped entirely for a phase-2-invalid transaction | LEDGER, Conway (pv 9–11) and Dijkstra (pv 12); in Dijkstr... | SPEC_ONLY |
 | `RUL-03` | ConwayTxRefScriptsSizeTooBig compares <= against a hardcoded 204 800, and the size double-counts a script shared by two UTxO entries | LEDGER, Conway (pv 9–11); Dijkstra uses batchNonDistinctR... | SPEC_ONLY |
 | `RUL-04` | ConwayWdrlNotDelegatedToDRep fires only at pv ≥ 10, is keyed on key-hash accounts only, and reads the pre-CERTS account state | LEDGER, Conway pv 10 and 11, Dijkstra | SPEC_ONLY |
 | `RUL-05` | At pv 11 the withdrawal check, the drain and the DRep-expiry bumps move from CERTS to LEDGER — the failure constructor changes, and so does the order relative to the certificates | LEDGER/CERTS, Conway pv 10 → pv 11 transition, and Dijkstra | SPEC_ONLY |
 | `RUL-06` | Shelley ttl is ttl >= slot — inclusive, and the source comment says the opposite | UTXO, Shelley only (pv 2); the ttl field disappears at Al... | SPEC_ONLY |
 | `RUL-07` | Allegra-and-later ValidityInterval — lower bound inclusive, upper bound exclusive, SNothing on either side is ±∞ | UTXO and SUBUTXO, Allegra (pv 3) through Dijkstra (pv 12) | SPEC_ONLY |
-| `RUL-09` | OutsideForecast fires only when the transaction has at least one redeemer *and* an SJust invalidHereafter; the epoch info is linearly extended first | UTXO (Alonzo pv 5 → Dijkstra pv 12) and SUBUTXO (Dijkstra) | SPEC_ONLY |
 | `RUL-10` | InputSetEmptyUTxO tests the spending input set only, /= Set.empty, and is never relaxed | UTXO, all eras Shelley → Dijkstra; SUBUTXO in Dijkstra (p... | SPEC_ONLY |
+| `RUL-106` | computeDRepExpiry in GOVCERT sets the stored DRep expiry, and its Word64 subtraction is the RUL-51 primitive | GOVCERT and CERTS, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-107` | Stake-key deposits are counted per certificate with no deduplication, the exact opposite of the pool rule | value conservation, all eras Shelley → Dijkstra | SPEC_ONLY |
+| `RUL-109` | The RATIFY committee electorate is the running EnactState, not the epoch's committee | RATIFY, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-11` | BadInputsUTxO is a set difference against the UTxO, and a transaction cannot spend an output it creates | UTXO, all eras | SPEC_ONLY |
+| `RUL-110` | pv in the SPO ratio is ensProtVerL from the running EnactState, so a hard fork flips the non-voter default mid-recursion | RATIFY, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-12` | FeeTooSmallUTxO is minFee <= txFee — equality is accepted, and it is the only comparison in the fee block | UTXO, all eras Shelley → Dijkstra | SPEC_ONLY |
-| `RUL-13` | The size that feeds both minFee and maxTxSize is body + wits + auxData + 1, which is the wire size minus one byte from Alonzo on | UTXO, Shelley → Dijkstra; the discrepancy exists only fro... | SPEC_ONLY |
+| `RUL-13` | The size that feeds both minFee and maxTxSize is body + wits + auxData + 1, which is the wire size minus one byte from Alonzo on | UTXO, Shelley → Dijkstra; the size/wire discrepancy exist... | SPEC_ONLY |
 | `RUL-14` | The size term of minFee multiplies a Word32 by a Coin, and both era formulas add the flat term after the multiplication with no rounding | UTXO, Shelley → Dijkstra | SPEC_ONLY |
 | `RUL-15` | txscriptfee rounds with ceiling on the combined mem+steps cost, never on each term separately | UTXO fee, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
-| `RUL-16` | Conway's reference-script fee is a per-tier floor with a hardcoded 25 600-byte stride and a 1.2× multiplier — the price jumps at exactly 25 601 bytes | UTXO fee, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-16` | Conway's reference-script fee is a per-tier floor with a hardcoded 25 600-byte stride and a 1.2× multiplier — the price jumps at exactly 25 601 bytes | UTXO fee, Conway (pv 9–11) with the hardcoded stride and ... | SPEC_ONLY |
 | `RUL-17` | MaxTxSizeUTxO is txSize <= maxTxSize with both sides Word32, and the compared size is the one from RUL-13 | UTXO, all eras; Dijkstra checks it only on the top-level ... | SPEC_ONLY |
-| `RUL-18` | ValueNotConservedUTxO is equality of two Values, and the mint is split — positive quantities join consumed, negative quantities join produced as their absolute value | UTXO, all eras; Dijkstra evaluates it batch-wide (RUL-81) | SPEC_ONLY |
+| `RUL-18` | ValueNotConservedUTxO is equality of two Values, and the mint is split — positive quantities join consumed, negative quantities join produced as their absolute value | UTXO, all eras; Dijkstra evaluates it batch-wide and adds... | SPEC_ONLY |
 | `RUL-19` | A stake credential registered and deregistered in the same transaction refunds ppKeyDeposit, not the stored deposit — and the fold is order-sensitive | value conservation, all eras Shelley → Dijkstra | SPEC_ONLY |
 | `RUL-20` | The pool deposit is charged once per distinct pool id per transaction, and not at all for a pool already in psStakePools | value conservation, all eras | SPEC_ONLY |
-| `RUL-21` | Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal count is a list length, so duplicate proposals each pay | value conservation, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-21` | Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal container is an OSet, so the count is of distinct proposals and a duplicate proposal is a decoder rejection, not a double charge | value conservation, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-22` | Shelley OutputTooSmallUTxO is a strict < on the ada component only, against a flat ppMinUTxOValue | UTXO, Shelley only (pv 2) | SPEC_ONLY |
-| `RUL-23` | Allegra/Mary use Val.pointwise (<), which for any output holding a positive token is always false — the min-ada check silently does not apply to multi-asset outputs in the current source | UTXO, Allegra (pv 3) and Mary (pv 4) | SPEC_ONLY |
+| `RUL-23` | Mary uses Val.pointwise (<), which for any output holding a positive token is always false — the min-ada check silently does not apply to multi-asset outputs in the current source | UTXO, Mary (pv 4). Allegra (pv 3) runs the same predicate... | SPEC_ONLY |
 | `RUL-24` | Alonzo OutputTooSmallUTxO is not (Val.pointwise (>=) v (inject minCoin)), which is coin(v) < minCoin for any decodable value — and minCoin = utxoEntrySize × coinsPerUTxOWord | UTXO, Alonzo (pv 5–6) | SPEC_ONLY |
 | `RUL-25` | Babbage/Conway/Dijkstra min-UTxO is (160 + sizedSize txOut) × coinsPerUTxOByte, where sizedSize is the byte span of the output as it arrived on the wire | UTXO (Babbage pv 7 → Dijkstra pv 12) and SUBUTXO (Dijkstra) | SPEC_ONLY |
 | `RUL-26` | OutputTooBigUTxO is serialisedValueSize > maxValSize — strictly greater rejects; Allegra/Mary use a hardcoded 4 000 and Alonzo+ the protocol parameter | UTXO, Allegra (pv 3) → Dijkstra (pv 12); SUBUTXO in Dijkstra | SPEC_ONLY |
+| `RUL-27` | OutputBootAddrAttrsTooBig measures the derivation-path plus unknown attribute bytes and rejects at > 64 | UTXO, all eras (Shelley reports it directly; Allegra+ inj... | SPEC_ONLY |
+| `RUL-28` | The three network-id checks are separate predicates with different constructors, and an absent txNetworkId is always accepted | UTXO, Shelley → Conway (the third check from Alonzo). In ... | SPEC_ONLY |
 | `RUL-29` | The whole collateral block is gated on a non-empty redeemer map, and in Dijkstra on the redeemers of the *batch* | UTXO, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-30` | InsufficientCollateral is a cross-multiplication balance × 100 >= fee × collateralPercentage, and the number in the failure is a *ceiling division* that agrees with it | UTXO, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-31` | From Babbage the collateral balance is net of the collateral return, and the same net figure is both the sufficiency input and the fee taken on a phase-2 failure | UTXO/UTXOS, Babbage (pv 7) → Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-32` | IncorrectTotalCollateralField is exact equality between the net balance and the declared totalCollateral; an absent field skips the check | UTXO, Babbage (pv 7) → Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-33` | TooManyCollateralInputs is <= on a Word16 count of a Set TxIn, so duplicate collateral inputs cannot inflate it, and the check runs even with zero redeemers | UTXO. Runs in Babbage (pv 7–8), Conway (pv 9–11) and Dijk... | SPEC_ONLY |
+| `RUL-34` | NoCollateralInputs tests the UTxO-restricted collateral map, so a collateral input that is not in the UTxO produces *three* failures | UTXO, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-35` | CollateralContainsNonADA accepts non-ada collateral from Babbage iff the return output absorbs every token exactly, and the reported value is chosen three different ways | UTXO; Alonzo form (pv 5–6) forbids all non-ada; Babbage+ ... | SPEC_ONLY |
+| `RUL-36` | Dijkstra adds PtrPresentInCollateralReturn — a *static* check on the collateral return address's staking reference | UTXO, Dijkstra (pv 12) only | SPEC_ONLY |
 | `RUL-37` | ExUnitsTooBigUTxO is componentwise <=, not a comparison of a scalar cost | UTXO, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
-| `RUL-38` | BabbageNonDisjointRefInputs is enforced at protocol majors 9 and 10 only — not in Babbage, not from pv 11 | UTXO, Conway pv 9 and pv 10; off at pv ≤ 8 and pv ≥ 11 | SPEC_ONLY |
+| `RUL-38` | BabbageNonDisjointRefInputs is a phase-1 UTXO predicate only at protocol majors 9 and 10; from pv 11 the same disjointness requirement moves into PlutusV3-and-later script-context translation | UTXO, Conway pv 9 and pv 10; off at pv ≤ 8 and pv ≥ 11 | SPEC_ONLY |
 | `RUL-40` | MIRInsufficientGenesisSigsUTXOW requires \|genSig\| >= quorum and only when at least one MIR certificate is present | UTXOW, Shelley (pv 2) → Babbage (pv 8); MIR certificates ... | SPEC_ONLY |
 | `RUL-44` | MIRCertificateTooLateinEpochDELEG is slot < firstSlotOfNextEpoch - stabilityWindow — strictly less, so the boundary slot itself is rejected | DELEG, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
 | `RUL-45` | InsufficientForInstantaneousRewardsDELEG is <= against a pot that includes the pending delta from earlier MIR certificates in the same transaction | DELEG, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
 | `RUL-46` | SendToOppositePotMIR has a two-sided bound: coin >= 0 and coin <= availableAfterMIR | DELEG, Alonzo (pv 5) → Babbage (pv 8); at pv ≤ 4 the whol... | SPEC_ONLY |
 | `RUL-49` | StakePoolRetirementWrongEpochPOOL is a genuinely two-sided bound: cEpoch < e && e <= limitEpoch | POOL, all eras Shelley → Dijkstra | SPEC_ONLY |
+| `RUL-50` | PoolMedataHashTooBig is sizeofByteArray <= 32 and only at pv > (4,0) — a ProtVer comparison including the minor version | POOL, Mary (pv 4, minor ≥ 1) → Dijkstra | SPEC_ONLY |
 | `RUL-52` | Conway RegCert/RegDelegCert deposits are exact equality against ppKeyDeposit, and the field is optional — SNothing skips the check entirely | DELEG, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-53` | Conway UnRegCert refunds are checked against the stored deposit, not ppKeyDeposit, and the check is suppressed for an unregistered credential | DELEG, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-54` | DelegateeDRepNotRegisteredDELEG is suppressed at pv 9 exactly, and the two predefined DReps are never checked | DELEG, Conway (pv 9–11) and Dijkstra | SPEC_ONLY |
 | `RUL-55` | ConwayDRepIncorrectDeposit is exact equality against ppDRepDeposit, and ConwayDRepAlreadyRegistered is checked first so both can fire | GOVCERT, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-56` | ConwayDRepIncorrectRefund compares against the stored drepDeposit, and is suppressed when the DRep is not registered | GOVCERT, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-57` | Committee hot-key authorisation accepts a cold credential that is a current member or appears in any pending UpdateCommittee proposal; a resigned member is rejected first | GOVCERT, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-58` | ProposalDepositIncorrect is exact equality against ppGovActionDeposit, and it is checked per proposal inside a left fold, so a later proposal sees the earlier ones' state | GOV, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-62` | ProposalCantFollow uses pvCanFollow, which accepts exactly two successors: (major+1, 0) and (major, minor+1) | GOV, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-64` | UnelectedCommitteeVoters is enforced only from pv 11, and is a separate predicate from DisallowedVoters | GOV, Conway pv 11 and Dijkstra | SPEC_ONLY |
@@ -646,16 +657,25 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `RUL-72` | withdrawalCanWithdraw is sum <= treasury — inclusive, and it is the only treasury bound in RATIFY | RATIFY, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-73` | The SPO ratio's denominator is totalActiveStake − abstainStake, taken from two different sources, and non-voting SPOs default differently per action type and per version | RATIFY, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-74` | The DRep denominator excludes both abstain kinds, and DRepAlwaysNoConfidence contributes yes on a NoConfidence action and no on every other | RATIFY, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
-| `RUL-75` | legacyMode is set by the languages used, not by a protocol version: any Plutus language <= PlutusV3 anywhere in the batch turns it on | UTXO and ENTITIES, Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-75` | legacyMode is set by the languages used, not by a protocol version — but only by the languages the top-level transaction needs, not by anything anywhere in the batch | UTXO and ENTITIES, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-76` | Dijkstra checks inputs against the UTxO twice — allInputs against the original UTxO and spending inputs against the current one | UTXO and SUBUTXO, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-77` | Dijkstra value conservation is batch-wide, plus a second per-transaction check that runs only in legacy mode and uses the post-sub-transaction PState | UTXO, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-78` | Dijkstra ENTITIES chooses between exact drain and <= balance on legacyMode, and the two paths report different constructors | ENTITIES and SUBENTITIES, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-79` | validateBatchWithdrawals caps the summed withdrawals per account across the whole batch at the *original* balance, with a strict > rejection | UTXO, Dijkstra (pv 12) | SPEC_ONLY |
-| `RUL-80` | AccountBalanceInterval is the only place in the ledger with an explicitly named inclusive lower bound and exclusive upper bound | ENTITIES and SUBENTITIES, Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-80` | AccountBalanceInterval is, within a bounded search of libs/ and eras/ outside test code, the only place in the ledger with an explicitly named inclusive lower bound and exclusive upper bound | ENTITIES and SUBENTITIES, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-81` | Dijkstra's reference-script size bound is batch-wide — the top-level transaction plus every sub-transaction, each measured non-distinctly | LEDGER, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-82` | SUBUTXO repeats a subset of the top-level checks per sub-transaction, and the omissions are as load-bearing as the inclusions | SUBUTXO, Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-84` | A phase-2-invalid transaction skips certificates, withdrawals, GOV, the treasury check, the reference-script check and the donation — so a boundary violation in any of those is not reachable | LEDGER, Alonzo (pv 5) → Dijkstra (pv 12) | SPEC_ONLY |
 | `RUL-86` | UTXOW is handed the pre-CERTS CertState, so refund and witness computations see accounts that CERTS has already removed | LEDGER, all eras; the comment is explicit in Conway | SPEC_ONLY |
+| `RUL-87` | The whole MEMPOOL rule sits above LEDGER and rejects an all-spent transaction before LEDGER ever runs | MEMPOOL, Conway (pv 9–11) and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-89` | PPUP's PPUpdateWrongEpoch uses 2 × stabilityWindow, and then an *exact* epoch equality | PPUP, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
+| `RUL-90` | PPUP's other two predicates are a subset test and a first-offender report, and an SNothing protocol version is legal | PPUP, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
+| `RUL-91` | votedFuturePParams silently discards a ratified update whose sizes are inconsistent — no predicate failure | PPUP / epoch boundary, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
+| `RUL-92` | NEWPP's updatePpup is all-or-nothing — one illegal future proposal discards every future proposal, silently | NEWPP, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
+| `RUL-93` | The epoch-boundary MIR rule is a second, different check from the certificate-time one of RUL-45 | MIR, Shelley (pv 2) → Babbage (pv 8) | SPEC_ONLY |
+| `RUL-94` | VRFKeyHashAlreadyRegistered is gated on pvMajor pv > natVersion @10, and \|\| binds tighter than ?! so a pool may keep its own VRF | POOL, Conway pv 11 and Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-95` | POOLREAP retires on v == e, not v <= e, so a stale retirement entry is never reaped and its deposit never returned | POOLREAP, Shelley (pv 2) → Dijkstra (pv 12) | SPEC_ONLY |
+| `RUL-96` | Ten rules have PredicateFailure = Void, so every epoch-boundary defect is either silently absorbed or thrown as an exception — never reported | TICK, SNAP, RUPD, MIR, POOLREAP, UPEC, NEWPP, RATIFY, ENA... | SPEC_ONLY |
 
 ### Plutus/ledger script integration
 
@@ -755,7 +775,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | `UTX-64` | Conway pv 11 moves the DRep expiry updates out of CERTS along with the withdrawals | Conway pv ≤ 10 vs Conway pv 11 | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-64.json) |
 | `UTX-66` | A phase-2-invalid transaction also skips the withdrawal check, from Alonzo on | Alonzo onwards | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-66.json) |
 | `UTX-68` | Dijkstra SUBUTXO repeats the empty-input and both bad-input checks per sub-transaction | Dijkstra | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-68.json) |
-| `UTX-72` | OutsideValidityIntervalUTxO has no test — and the upper bound is exclusive | Allegra onwards | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-72.json) |
+| `UTX-72` | OutsideValidityIntervalUTxO has no *boundary* test — and the upper bound is exclusive | Allegra onwards | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-72.json) |
 | `UTX-74` | MaxTxSizeUTxO has no test — and the size it compares is not the wire size | all eras | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-74.json) |
 | `UTX-79` | OutputTooBigUTxO is covered only by the legacy Mary example — and its shape changed twice | Allegra onwards | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-79.json) |
 | `UTX-83` | ValueNotConservedUTxO with a Conway treasuryDonation is covered only in Dijkstra | Conway onwards | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-83.json) |
@@ -1143,9 +1163,12 @@ is rediscovered as new.
 | `RUL-05` | CONSENSUS-CRITICAL | At pv 11 the withdrawal check, the drain and the DRep-expiry bumps move from CERTS to LEDGER — the failure constructor changes, and so does the order relative to the certificates | SPEC_ONLY |
 | `RUL-06` | CONSENSUS-CRITICAL | Shelley ttl is ttl >= slot — inclusive, and the source comment says the opposite | SPEC_ONLY |
 | `RUL-07` | CONSENSUS-CRITICAL | Allegra-and-later ValidityInterval — lower bound inclusive, upper bound exclusive, SNothing on either side is ±∞ | SPEC_ONLY |
-| `RUL-09` | CONSENSUS-CRITICAL | OutsideForecast fires only when the transaction has at least one redeemer *and* an SJust invalidHereafter; the epoch info is linearly extended first | SPEC_ONLY |
 | `RUL-10` | CONSENSUS-CRITICAL | InputSetEmptyUTxO tests the spending input set only, /= Set.empty, and is never relaxed | SPEC_ONLY |
+| `RUL-106` | CONSENSUS-CRITICAL | computeDRepExpiry in GOVCERT sets the stored DRep expiry, and its Word64 subtraction is the RUL-51 primitive | SPEC_ONLY |
+| `RUL-107` | CONSENSUS-CRITICAL | Stake-key deposits are counted per certificate with no deduplication, the exact opposite of the pool rule | SPEC_ONLY |
+| `RUL-109` | CONSENSUS-CRITICAL | The RATIFY committee electorate is the running EnactState, not the epoch's committee | SPEC_ONLY |
 | `RUL-11` | CONSENSUS-CRITICAL | BadInputsUTxO is a set difference against the UTxO, and a transaction cannot spend an output it creates | SPEC_ONLY |
+| `RUL-110` | CONSENSUS-CRITICAL | pv in the SPO ratio is ensProtVerL from the running EnactState, so a hard fork flips the non-voter default mid-recursion | SPEC_ONLY |
 | `RUL-12` | CONSENSUS-CRITICAL | FeeTooSmallUTxO is minFee <= txFee — equality is accepted, and it is the only comparison in the fee block | SPEC_ONLY |
 | `RUL-13` | CONSENSUS-CRITICAL | The size that feeds both minFee and maxTxSize is body + wits + auxData + 1, which is the wire size minus one byte from Alonzo on | SPEC_ONLY |
 | `RUL-14` | CONSENSUS-CRITICAL | The size term of minFee multiplies a Word32 by a Coin, and both era formulas add the flat term after the multiplication with no rounding | SPEC_ONLY |
@@ -1155,28 +1178,36 @@ is rediscovered as new.
 | `RUL-18` | CONSENSUS-CRITICAL | ValueNotConservedUTxO is equality of two Values, and the mint is split — positive quantities join consumed, negative quantities join produced as their absolute value | SPEC_ONLY |
 | `RUL-19` | CONSENSUS-CRITICAL | A stake credential registered and deregistered in the same transaction refunds ppKeyDeposit, not the stored deposit — and the fold is order-sensitive | SPEC_ONLY |
 | `RUL-20` | CONSENSUS-CRITICAL | The pool deposit is charged once per distinct pool id per transaction, and not at all for a pool already in psStakePools | SPEC_ONLY |
-| `RUL-21` | CONSENSUS-CRITICAL | Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal count is a list length, so duplicate proposals each pay | SPEC_ONLY |
+| `RUL-21` | CONSENSUS-CRITICAL | Conway's deposit total adds numProposals × ppGovActionDeposit and numRegDRep × ppDRepDeposit; the proposal container is an OSet, so the count is of distinct proposals and a duplicate proposal is a decoder rejection, not a double charge | SPEC_ONLY |
 | `RUL-22` | CONSENSUS-CRITICAL | Shelley OutputTooSmallUTxO is a strict < on the ada component only, against a flat ppMinUTxOValue | SPEC_ONLY |
-| `RUL-23` | CONSENSUS-CRITICAL | Allegra/Mary use Val.pointwise (<), which for any output holding a positive token is always false — the min-ada check silently does not apply to multi-asset outputs in the current source | SPEC_ONLY |
+| `RUL-23` | CONSENSUS-CRITICAL | Mary uses Val.pointwise (<), which for any output holding a positive token is always false — the min-ada check silently does not apply to multi-asset outputs in the current source | SPEC_ONLY |
 | `RUL-24` | CONSENSUS-CRITICAL | Alonzo OutputTooSmallUTxO is not (Val.pointwise (>=) v (inject minCoin)), which is coin(v) < minCoin for any decodable value — and minCoin = utxoEntrySize × coinsPerUTxOWord | SPEC_ONLY |
 | `RUL-25` | CONSENSUS-CRITICAL | Babbage/Conway/Dijkstra min-UTxO is (160 + sizedSize txOut) × coinsPerUTxOByte, where sizedSize is the byte span of the output as it arrived on the wire | SPEC_ONLY |
 | `RUL-26` | CONSENSUS-CRITICAL | OutputTooBigUTxO is serialisedValueSize > maxValSize — strictly greater rejects; Allegra/Mary use a hardcoded 4 000 and Alonzo+ the protocol parameter | SPEC_ONLY |
+| `RUL-27` | CONSENSUS-CRITICAL | OutputBootAddrAttrsTooBig measures the derivation-path plus unknown attribute bytes and rejects at > 64 | SPEC_ONLY |
+| `RUL-28` | CONSENSUS-CRITICAL | The three network-id checks are separate predicates with different constructors, and an absent txNetworkId is always accepted | SPEC_ONLY |
 | `RUL-29` | CONSENSUS-CRITICAL | The whole collateral block is gated on a non-empty redeemer map, and in Dijkstra on the redeemers of the *batch* | SPEC_ONLY |
 | `RUL-30` | CONSENSUS-CRITICAL | InsufficientCollateral is a cross-multiplication balance × 100 >= fee × collateralPercentage, and the number in the failure is a *ceiling division* that agrees with it | SPEC_ONLY |
 | `RUL-31` | CONSENSUS-CRITICAL | From Babbage the collateral balance is net of the collateral return, and the same net figure is both the sufficiency input and the fee taken on a phase-2 failure | SPEC_ONLY |
 | `RUL-32` | CONSENSUS-CRITICAL | IncorrectTotalCollateralField is exact equality between the net balance and the declared totalCollateral; an absent field skips the check | SPEC_ONLY |
+| `RUL-33` | CONSENSUS-CRITICAL | TooManyCollateralInputs is <= on a Word16 count of a Set TxIn, so duplicate collateral inputs cannot inflate it, and the check runs even with zero redeemers | SPEC_ONLY |
+| `RUL-34` | CONSENSUS-CRITICAL | NoCollateralInputs tests the UTxO-restricted collateral map, so a collateral input that is not in the UTxO produces *three* failures | SPEC_ONLY |
+| `RUL-35` | CONSENSUS-CRITICAL | CollateralContainsNonADA accepts non-ada collateral from Babbage iff the return output absorbs every token exactly, and the reported value is chosen three different ways | SPEC_ONLY |
+| `RUL-36` | CONSENSUS-CRITICAL | Dijkstra adds PtrPresentInCollateralReturn — a *static* check on the collateral return address's staking reference | SPEC_ONLY |
 | `RUL-37` | CONSENSUS-CRITICAL | ExUnitsTooBigUTxO is componentwise <=, not a comparison of a scalar cost | SPEC_ONLY |
-| `RUL-38` | CONSENSUS-CRITICAL | BabbageNonDisjointRefInputs is enforced at protocol majors 9 and 10 only — not in Babbage, not from pv 11 | SPEC_ONLY |
+| `RUL-38` | CONSENSUS-CRITICAL | BabbageNonDisjointRefInputs is a phase-1 UTXO predicate only at protocol majors 9 and 10; from pv 11 the same disjointness requirement moves into PlutusV3-and-later script-context translation | SPEC_ONLY |
 | `RUL-40` | CONSENSUS-CRITICAL | MIRInsufficientGenesisSigsUTXOW requires \|genSig\| >= quorum and only when at least one MIR certificate is present | SPEC_ONLY |
 | `RUL-44` | CONSENSUS-CRITICAL | MIRCertificateTooLateinEpochDELEG is slot < firstSlotOfNextEpoch - stabilityWindow — strictly less, so the boundary slot itself is rejected | SPEC_ONLY |
 | `RUL-45` | CONSENSUS-CRITICAL | InsufficientForInstantaneousRewardsDELEG is <= against a pot that includes the pending delta from earlier MIR certificates in the same transaction | SPEC_ONLY |
 | `RUL-46` | CONSENSUS-CRITICAL | SendToOppositePotMIR has a two-sided bound: coin >= 0 and coin <= availableAfterMIR | SPEC_ONLY |
 | `RUL-49` | CONSENSUS-CRITICAL | StakePoolRetirementWrongEpochPOOL is a genuinely two-sided bound: cEpoch < e && e <= limitEpoch | SPEC_ONLY |
+| `RUL-50` | CONSENSUS-CRITICAL | PoolMedataHashTooBig is sizeofByteArray <= 32 and only at pv > (4,0) — a ProtVer comparison including the minor version | SPEC_ONLY |
 | `RUL-52` | CONSENSUS-CRITICAL | Conway RegCert/RegDelegCert deposits are exact equality against ppKeyDeposit, and the field is optional — SNothing skips the check entirely | SPEC_ONLY |
 | `RUL-53` | CONSENSUS-CRITICAL | Conway UnRegCert refunds are checked against the stored deposit, not ppKeyDeposit, and the check is suppressed for an unregistered credential | SPEC_ONLY |
 | `RUL-54` | CONSENSUS-CRITICAL | DelegateeDRepNotRegisteredDELEG is suppressed at pv 9 exactly, and the two predefined DReps are never checked | SPEC_ONLY |
 | `RUL-55` | CONSENSUS-CRITICAL | ConwayDRepIncorrectDeposit is exact equality against ppDRepDeposit, and ConwayDRepAlreadyRegistered is checked first so both can fire | SPEC_ONLY |
 | `RUL-56` | CONSENSUS-CRITICAL | ConwayDRepIncorrectRefund compares against the stored drepDeposit, and is suppressed when the DRep is not registered | SPEC_ONLY |
+| `RUL-57` | CONSENSUS-CRITICAL | Committee hot-key authorisation accepts a cold credential that is a current member or appears in any pending UpdateCommittee proposal; a resigned member is rejected first | SPEC_ONLY |
 | `RUL-58` | CONSENSUS-CRITICAL | ProposalDepositIncorrect is exact equality against ppGovActionDeposit, and it is checked per proposal inside a left fold, so a later proposal sees the earlier ones' state | SPEC_ONLY |
 | `RUL-62` | CONSENSUS-CRITICAL | ProposalCantFollow uses pvCanFollow, which accepts exactly two successors: (major+1, 0) and (major, minor+1) | SPEC_ONLY |
 | `RUL-64` | CONSENSUS-CRITICAL | UnelectedCommitteeVoters is enforced only from pv 11, and is a separate predicate from DisallowedVoters | SPEC_ONLY |
@@ -1189,16 +1220,25 @@ is rediscovered as new.
 | `RUL-72` | CONSENSUS-CRITICAL | withdrawalCanWithdraw is sum <= treasury — inclusive, and it is the only treasury bound in RATIFY | SPEC_ONLY |
 | `RUL-73` | CONSENSUS-CRITICAL | The SPO ratio's denominator is totalActiveStake − abstainStake, taken from two different sources, and non-voting SPOs default differently per action type and per version | SPEC_ONLY |
 | `RUL-74` | CONSENSUS-CRITICAL | The DRep denominator excludes both abstain kinds, and DRepAlwaysNoConfidence contributes yes on a NoConfidence action and no on every other | SPEC_ONLY |
-| `RUL-75` | CONSENSUS-CRITICAL | legacyMode is set by the languages used, not by a protocol version: any Plutus language <= PlutusV3 anywhere in the batch turns it on | SPEC_ONLY |
+| `RUL-75` | CONSENSUS-CRITICAL | legacyMode is set by the languages used, not by a protocol version — but only by the languages the top-level transaction needs, not by anything anywhere in the batch | SPEC_ONLY |
 | `RUL-76` | CONSENSUS-CRITICAL | Dijkstra checks inputs against the UTxO twice — allInputs against the original UTxO and spending inputs against the current one | SPEC_ONLY |
 | `RUL-77` | CONSENSUS-CRITICAL | Dijkstra value conservation is batch-wide, plus a second per-transaction check that runs only in legacy mode and uses the post-sub-transaction PState | SPEC_ONLY |
 | `RUL-78` | CONSENSUS-CRITICAL | Dijkstra ENTITIES chooses between exact drain and <= balance on legacyMode, and the two paths report different constructors | SPEC_ONLY |
 | `RUL-79` | CONSENSUS-CRITICAL | validateBatchWithdrawals caps the summed withdrawals per account across the whole batch at the *original* balance, with a strict > rejection | SPEC_ONLY |
-| `RUL-80` | CONSENSUS-CRITICAL | AccountBalanceInterval is the only place in the ledger with an explicitly named inclusive lower bound and exclusive upper bound | SPEC_ONLY |
+| `RUL-80` | CONSENSUS-CRITICAL | AccountBalanceInterval is, within a bounded search of libs/ and eras/ outside test code, the only place in the ledger with an explicitly named inclusive lower bound and exclusive upper bound | SPEC_ONLY |
 | `RUL-81` | CONSENSUS-CRITICAL | Dijkstra's reference-script size bound is batch-wide — the top-level transaction plus every sub-transaction, each measured non-distinctly | SPEC_ONLY |
 | `RUL-82` | CONSENSUS-CRITICAL | SUBUTXO repeats a subset of the top-level checks per sub-transaction, and the omissions are as load-bearing as the inclusions | SPEC_ONLY |
 | `RUL-84` | CONSENSUS-CRITICAL | A phase-2-invalid transaction skips certificates, withdrawals, GOV, the treasury check, the reference-script check and the donation — so a boundary violation in any of those is not reachable | SPEC_ONLY |
 | `RUL-86` | CONSENSUS-CRITICAL | UTXOW is handed the pre-CERTS CertState, so refund and witness computations see accounts that CERTS has already removed | SPEC_ONLY |
+| `RUL-87` | CONSENSUS-CRITICAL | The whole MEMPOOL rule sits above LEDGER and rejects an all-spent transaction before LEDGER ever runs | SPEC_ONLY |
+| `RUL-89` | CONSENSUS-CRITICAL | PPUP's PPUpdateWrongEpoch uses 2 × stabilityWindow, and then an *exact* epoch equality | SPEC_ONLY |
+| `RUL-90` | CONSENSUS-CRITICAL | PPUP's other two predicates are a subset test and a first-offender report, and an SNothing protocol version is legal | SPEC_ONLY |
+| `RUL-91` | CONSENSUS-CRITICAL | votedFuturePParams silently discards a ratified update whose sizes are inconsistent — no predicate failure | SPEC_ONLY |
+| `RUL-92` | CONSENSUS-CRITICAL | NEWPP's updatePpup is all-or-nothing — one illegal future proposal discards every future proposal, silently | SPEC_ONLY |
+| `RUL-93` | CONSENSUS-CRITICAL | The epoch-boundary MIR rule is a second, different check from the certificate-time one of RUL-45 | SPEC_ONLY |
+| `RUL-94` | CONSENSUS-CRITICAL | VRFKeyHashAlreadyRegistered is gated on pvMajor pv > natVersion @10, and \|\| binds tighter than ?! so a pool may keep its own VRF | SPEC_ONLY |
+| `RUL-95` | CONSENSUS-CRITICAL | POOLREAP retires on v == e, not v <= e, so a stale retirement entry is never reaped and its deposit never returned | SPEC_ONLY |
+| `RUL-96` | CONSENSUS-CRITICAL | Ten rules have PredicateFailure = Void, so every epoch-boundary defect is either silently absorbed or thrown as an exception — never reported | SPEC_ONLY |
 | `RWD-01` | CONSENSUS-CRITICAL | Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under Ord Reward | SPEC_ONLY |
 | `RWD-03` | CONSENSUS-CRITICAL | Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3 | SPEC_ONLY |
 | `RWD-04` | CONSENSUS-CRITICAL | The current pv<=2 rule (Set minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations | SPEC_ONLY |
@@ -1351,7 +1391,7 @@ is rediscovered as new.
 | `UTX-64` | CONSENSUS-CRITICAL | Conway pv 11 moves the DRep expiry updates out of CERTS along with the withdrawals | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-64.json) |
 | `UTX-66` | CONSENSUS-CRITICAL | A phase-2-invalid transaction also skips the withdrawal check, from Alonzo on | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-66.json) |
 | `UTX-68` | CONSENSUS-CRITICAL | Dijkstra SUBUTXO repeats the empty-input and both bad-input checks per sub-transaction | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-68.json) |
-| `UTX-72` | CONSENSUS-CRITICAL | OutsideValidityIntervalUTxO has no test — and the upper bound is exclusive | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-72.json) |
+| `UTX-72` | CONSENSUS-CRITICAL | OutsideValidityIntervalUTxO has no *boundary* test — and the upper bound is exclusive | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-72.json) |
 | `UTX-74` | CONSENSUS-CRITICAL | MaxTxSizeUTxO has no test — and the size it compares is not the wire size | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-74.json) |
 | `UTX-79` | CONSENSUS-CRITICAL | OutputTooBigUTxO is covered only by the legacy Mary example — and its shape changed twice | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-79.json) |
 | `UTX-83` | CONSENSUS-CRITICAL | ValueNotConservedUTxO with a Conway treasuryDonation is covered only in Dijkstra | [GROUND_TRUTH_PENDING](vectors/utxo/UTX-83.json) |
@@ -1394,6 +1434,9 @@ is rediscovered as new.
 | `ADV-N-18` | VALIDITY | No per-IP or per-subnet connection limiting; one source address can occupy all 512 inbound slots | SPEC_ONLY |
 | `ADV-N-23` | VALIDITY | The TxSubmission2 outbound guard unackedNo - ackNo + reqNo > maxUnacked is Word16 arithmetic and overflows | SPEC_ONLY |
 | `ADV-N-24` | VALIDITY | A rollback past the candidate anchor is a graceful MsgDone, not a disconnect — and zero-depth rollbacks are free and unlimited | SPEC_ONLY |
+| `ADV-N-34` | VALIDITY | The LedgerDB table read runs inside the mempool state lock and outside the validation timeout | SPEC_ONLY |
+| `ADV-N-35` | VALIDITY | Peras / ObjectDiffusion is excluded, and the exclusion silently narrows ADV-N-01/02/03 | SPEC_ONLY |
+| `ADV-N-36` | VALIDITY | A second peer-adjacent path from FsError to ShutdownNode, via ChainDbFailure's LgrDbFailure | SPEC_ONLY |
 | `BND-06` | VALIDITY | The set tag may be written in any of three head widths; any other tag value is fatal | SPEC_ONLY |
 | `BND-07` | VALIDITY | An array or map length of 2^63 or more is a token failure, not an allocation | SPEC_ONLY |
 | `BND-11` | VALIDITY | The BoundedRatio range check runs AFTER the fraction is reduced, so an out-of-Word64 denominator can still be accepted | SPEC_ONLY |
@@ -1587,24 +1630,15 @@ is rediscovered as new.
 | `PRA-39` | VALIDITY | Ledger-view forecast range is at+1 … at+stabilityWindow (exclusive upper bound at+1+W), and it always uses 3k/f | [GROUND_TRUTH_PENDING](vectors/praos/PRA-39.json) |
 | `PRA-45` | VALIDITY | isNewEpoch uses EpochNo 0 as the reference at Origin | [GROUND_TRUTH_PENDING](vectors/praos/PRA-45.json) |
 | `PRA-51` | VALIDITY | On an f = 1 network the PoolDistr domain becomes validity-relevant, because the leader check no longer looks at stake | [GROUND_TRUTH_PENDING](vectors/praos/PRA-51.json) |
-| `RUL-08` | VALIDITY | A validity interval whose lower bound exceeds its upper bound is not a structural error — it is simply unsatisfiable, and the degenerate empty interval [n, n) rejects at every slot | SPEC_ONLY |
-| `RUL-27` | VALIDITY | OutputBootAddrAttrsTooBig measures the derivation-path plus unknown attribute bytes and rejects at > 64 | SPEC_ONLY |
-| `RUL-28` | VALIDITY | The three network-id checks are separate predicates with different constructors, and an absent txNetworkId is always accepted | SPEC_ONLY |
-| `RUL-33` | VALIDITY | TooManyCollateralInputs is <= on a Word16 count of a Set TxIn, so duplicate collateral inputs cannot inflate it, and the check runs even with zero redeemers | SPEC_ONLY |
-| `RUL-34` | VALIDITY | NoCollateralInputs tests the UTxO-restricted collateral map, so a collateral input that is not in the UTxO produces *two* failures | SPEC_ONLY |
-| `RUL-35` | VALIDITY | CollateralContainsNonADA accepts non-ada collateral from Babbage iff the return output absorbs every token exactly, and the reported value is chosen three different ways | SPEC_ONLY |
-| `RUL-36` | VALIDITY | Dijkstra adds PtrPresentInCollateralReturn — a *static* check on the collateral return address's staking reference | SPEC_ONLY |
 | `RUL-39` | VALIDITY | The auxiliary-data check is a strict four-way case on (auxDataHash, auxData), and each arm has its own constructor | SPEC_ONLY |
 | `RUL-41` | VALIDITY | Missing vs. extraneous scripts are two separate set differences, and which scripts are validated changes at Babbage | SPEC_ONLY |
 | `RUL-43` | VALIDITY | hasExactSetOfRedeemers is a symmetric difference, so a redeemer for a native script is "extra" and a missing one is reported by pointer | SPEC_ONLY |
 | `RUL-47` | VALIDITY | StakeKeyNonZeroAccountBalanceDELEG fires before StakeKeyNotRegisteredDELEG, and an unregistered credential produces only the latter | SPEC_ONLY |
 | `RUL-48` | VALIDITY | StakePoolCostTooLowPOOL is sppCost >= minPoolCost — equality accepted; the existing ImpTest can generate the accepted value | SPEC_ONLY |
-| `RUL-50` | VALIDITY | PoolMedataHashTooBig is sizeofByteArray <= 32 and only at pv > (5,0) — a ProtVer comparison including the minor version | SPEC_ONLY |
 | `RUL-51` | VALIDITY | addEpochInterval is unchecked Word64 addition and binOpEpochNo (-) is unchecked Word64 subtraction — both wrap, and computeDRepExpiry can underflow to a huge epoch | SPEC_ONLY |
-| `RUL-57` | VALIDITY | Committee hot-key authorisation accepts a cold credential that is a current member or appears in any pending UpdateCommittee proposal; a resigned member is rejected first | SPEC_ONLY |
 | `RUL-59` | VALIDITY | ExpirationEpochTooSmall rejects a new committee member whose expiry is <= currentEpoch — the current epoch itself is rejected | SPEC_ONLY |
 | `RUL-60` | VALIDITY | ZeroTreasuryWithdrawals tests the sum, so {a ↦ 0, b ↦ 0} is rejected but {a ↦ 5, b ↦ -5} is unrepresentable | SPEC_ONLY |
-| `RUL-61` | VALIDITY | MalformedProposal is a conjunction of ten /= 0 well-formedness clauses on a PParamsUpdate, two of them version-gated, plus "the update is not empty" | SPEC_ONLY |
+| `RUL-61` | VALIDITY | MalformedProposal is a conjunction of twelve /= 0 well-formedness clauses on a PParamsUpdate, two of them version-gated, plus "the update is not empty" | SPEC_ONLY |
 | `RUL-63` | VALIDITY | VotingOnExpiredGovAction is curEpoch <= gasExpiresAfter — voting in the expiry epoch is still allowed | SPEC_ONLY |
 | `RUL-66` | VALIDITY | InvalidGuardrailsScriptHash is equality of two StrictMaybe ScriptHash, so "no constitution script and no proposal policy" is accepted and either one alone is not | SPEC_ONLY |
 | `RWD-26` | VALIDITY | A Ptr's slot component is truncated to 32 bits when the pointer is created | SPEC_ONLY |
@@ -1720,6 +1754,9 @@ is rediscovered as new.
 | `ADV-N-27` | INTEROP | Byron relaxes both the block-number and the slot-number monotonicity rules, so duplicate-looking headers must be accepted | SPEC_ONLY |
 | `ADV-N-28` | INTEROP | Diffusion pipelining deliberately forgives an invalid block at the candidate tip | SPEC_ONLY |
 | `ADV-N-30` | INTEROP | Node-to-client mini-protocols have a ~4 GiB mux ingress queue | SPEC_ONLY |
+| `ADV-N-33` | INTEROP | The mempool capacity rule is never stated, although it is what caps the storage side of ADV-N-12 | SPEC_ONLY |
+| `ADV-N-38` | INTEROP | The k bound on the ChainSync intersection, and ForkTooDeep, are never covered | SPEC_ONLY |
+| `ADV-N-40` | INTEROP | Advisory-versus-enforced limits are only half covered — a named gap, not a finding | SPEC_ONLY |
 | `BND-05` | INTEROP | Set and map ORDER is never checked from PV 2 on; the only order-enforcing decoders are Byron's | SPEC_ONLY |
 | `BND-26` | INTEROP | A sum's constructor tag is a full Word, and the arity check runs AFTER the fields are decoded | SPEC_ONLY |
 | `BND-30` | INTEROP | assertTag and allowTag disagree about a bignum-tagged value, because cborg does not classify tags 2 and 3 as tags | SPEC_ONLY |
@@ -1875,9 +1912,20 @@ is rediscovered as new.
 | `PRA-43` | INTEROP | PraosState and TPraosState CBOR layouts (needed for chain-dep-state snapshots) | [VERIFIED](vectors/praos/PRA-43.json) |
 | `PRA-49` | INTEROP | An unknown opcert issuer is an *accumulating* failure in TPraos and a *throwing* one in Praos | [GROUND_TRUTH_PENDING](vectors/praos/PRA-49.json) |
 | `PRA-50` | INTEROP | praosStatePreviousEpochNonce is a Praos-only state field that never feeds the epoch nonce | [GROUND_TRUTH_PENDING](vectors/praos/PRA-50.json) |
+| `RUL-08` | INTEROP | A validity interval whose lower bound exceeds its upper bound is not a structural error — it is simply unsatisfiable, and the degenerate empty interval [n, n) rejects at every slot | SPEC_ONLY |
+| `RUL-100` | INTEROP | UTXO predicate-failure CBOR tags shift +1 at Conway and −1 again at Dijkstra, with a hole at Dijkstra tag 8 | SPEC_ONLY |
+| `RUL-101` | INTEROP | Dijkstra flips every Mismatch from group-spliced to nested while keeping the tag | SPEC_ONLY |
+| `RUL-102` | INTEROP | DijkstraLedgerPredFailure reuses Conway tag 2 for a different rule and drops three Conway constructors | SPEC_ONLY |
+| `RUL-103` | INTEROP | Predicate-failure tag spaces have holes, and seven types have no tag 0 at all | SPEC_ONLY |
+| `RUL-104` | INTEROP | Dijkstra BBODY reuses Conway tag 5 for a different constructor with different arity | SPEC_ONLY |
+| `RUL-108` | INTEROP | ExUnits gained a version-branched decoder at Dijkstra | SPEC_ONLY |
 | `RUL-42` | INTEROP | PPViewHashesDontMatch becomes ScriptIntegrityHashMismatch at exactly pv 11 — same predicate, different constructor and payload | SPEC_ONLY |
-| `RUL-83` | INTEROP | No predicate short-circuits, so a transaction on one boundary is routinely rejected for a *second*, unexpected reason | SPEC_ONLY |
+| `RUL-83` | INTEROP | Predicates almost never short-circuit, so a transaction on one boundary is routinely rejected for a *second*, unexpected reason — with three exceptions that suppress whole blocks of checks | SPEC_ONLY |
 | `RUL-85` | INTEROP | runTestOnSignal checks are skipped on mempool re-application, so a boundary probe replayed from a block can pass a check that a freshly-submitted transaction fails | SPEC_ONLY |
+| `RUL-88` | INTEROP | Conway's mempool failure payload is Haskell show output — the only place a derived Show instance reaches the wire | SPEC_ONLY |
+| `RUL-97` | INTEROP | Alonzo runs PPUP after script evaluation; Babbage runs it before — the same transaction yields two failures in one era and one in the other | SPEC_ONLY |
+| `RUL-98` | INTEROP | Plutus evaluation is itself lblStatic, so ValidationTagMismatch and all script execution are skipped on mempool re-application | SPEC_ONLY |
+| `RUL-99` | INTEROP | Shelley, Allegra and Mary UTXO have no static predicates at all — the static set first appears in Alonzo | SPEC_ONLY |
 | `RWD-02` | INTEROP | Ord Reward ignores the amount, so a Set Reward deduplicates by (type, pool) and set-union silently drops entries | SPEC_ONLY |
 | `RWD-15` | INTEROP | Script-hash staking credentials earned no member rewards before protocol version 5 (switch since deleted) | SPEC_ONLY |
 | `RWD-29` | INTEROP | The pulse schedule does not affect the result, but neverpulsed changes the emitted events | SPEC_ONLY |
@@ -1935,6 +1983,10 @@ is rediscovered as new.
 | `ADV-N-16` | COSMETIC | The invalid-block cache is a plain Map bounded only by the GC slot horizon | SPEC_ONLY |
 | `ADV-N-19` | COSMETIC | The PeerSharing server has no rate limit and sorts its whole share set per request | SPEC_ONLY |
 | `ADV-N-29` | COSMETIC | The handshake holds an unauthenticated connection for 20 s in query mode, and the node-to-client handshake has no time limit at all | SPEC_ONLY |
+| `ADV-N-31` | COSMETIC | Header validation does the expensive signature work before the cheapest rejecting check | SPEC_ONLY |
+| `ADV-N-32` | COSMETIC | Mempool revalidation is capped at syncDeltaCap = 256 over syncMaxIters = 8, and the bulk of it runs off the state lock | SPEC_ONLY |
+| `ADV-N-37` | COSMETIC | maxInFlightReqsPerPeer is the per-peer BlockFetch bound and is never stated | SPEC_ONLY |
+| `ADV-N-39` | COSMETIC | This sweep does not distinguish inbound-reachable from hot-peer-reachable | SPEC_ONLY |
 | `BND-55` | COSMETIC | Sparse-map keys, sum tags and KESPeriod are Word — the platform word, not a fixed 64-bit type | SPEC_ONLY |
 | `CBOR-50` | COSMETIC | decodeVector chunks allocation to avoid a length-driven DoS | SPEC_ONLY |
 | `CBOR-57` | COSMETIC | UTCTime is a 3-element [year, dayOfYear, picoseconds] record | SPEC_ONLY |
@@ -1974,6 +2026,11 @@ is rediscovered as new.
 | `NET-62` | COSMETIC | An empty blocking MsgReplyTxIds fails in the codec, so it is a DecoderFailure, not a ProtocolError | SPEC_ONLY |
 | `PRA-40` | COSMETIC | praosCheckCanForge only checks the start period, never the end | [GROUND_TRUTH_PENDING](vectors/praos/PRA-40.json) |
 | `PRA-52` | COSMETIC | checkLeaderNatValue has a degenerate certNat == certNatMax branch that does not use fromRational | [VERIFIED](vectors/praos/PRA-52.json) |
+| `RUL-09` | COSMETIC | OutsideForecast fires only when the transaction has at least one redeemer *and* an SJust invalidHereafter; the epoch info is linearly extended first | SPEC_ONLY |
+| `RUL-105` | COSMETIC | error "Impossible" translations exist outside SUBUTXO — the only points where an implementation choice is enforced by a crash | SPEC_ONLY |
+| `RUL-111` | COSMETIC | Four summary-table rows attribute claims to evidence blocks that do not contain them | SPEC_ONLY |
+| `RUL-112` | COSMETIC | The Count section contradicted its own tables, and three of the counted UNVERIFIED items are now settled | SPEC_ONLY |
+| `RUL-113` | COSMETIC | Every Verified line in the first pass was a provenance note, not a verification verdict | SPEC_ONLY |
 | `RWD-18` | COSMETIC | poolRelativePledge uses raw % while its neighbours use the zero-guarded %? | SPEC_ONLY |
 | `SCR-31` | COSMETIC | TxInfo is memoised per language per transaction, but the *script purpose* is per script | SPEC_ONLY |
 | `SEL-14` | COSMETIC | compareHeadBlockNo on fragments is knowingly wrong for EBBs | SPEC_ONLY |
