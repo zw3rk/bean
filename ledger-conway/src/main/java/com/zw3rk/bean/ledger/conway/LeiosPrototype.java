@@ -1,0 +1,165 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.ledger.conway;
+
+import java.util.Locale;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Which <b>Ouroboros Leios prototype generation</b> this node speaks. ONE bean binary must serve
+ * both the currently deployed {@code prototype-2026w35} magic-164 network and the {@code
+ * prototype-2026w36} respin, so the generation is <em>data</em> — never a compiled constant and
+ * never a hand-set operator flag that can drift from the network.
+ *
+ * <h2>Where the value comes from: the network's own genesis</h2>
+ *
+ * <p>{@code dijkstra-genesis.json} is part of the pinned config set the supervisor fetches from the
+ * authoring repository, so it <em>is</em> the network's configuration and cannot disagree with it.
+ * Its content changed shape between the two generations:
+ *
+ * <ul>
+ *   <li><b>w35</b> — four ref-script parameters only ({@code maxRefScriptSizePerBlock}, {@code
+ *       maxRefScriptSizePerTx}, {@code refScriptCostMultiplier}, {@code refScriptCostStride}).
+ *   <li><b>w36</b> — the same four plus {@code minPoolMargin}, {@code plutusV4CostModel} and the
+ *       <b>nine required Leios parameters</b>, of which {@code leiosCommitteeSize} is the sentinel
+ *       this class keys on (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0},
+ *       {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:361-379} — the {@code
+ *       FromJSON (UpgradeDijkstraPParams Identity era)} instance parses it with {@code .:}, i.e.
+ *       REQUIRED, so a w36 genesis always has it and a w35 genesis never does).
+ * </ul>
+ *
+ * <h2>Where the generation is (and is NOT) consulted</h2>
+ *
+ * <p>Where the wire is self-describing the decoders discriminate on the <b>bytes they actually
+ * read</b> and treat this generation only as a cross-check — a {@code block_body} of arity 3 is
+ * unambiguously w36 and one of arity 4 unambiguously w35, so those paths branch on the arity and
+ * refuse (never guess) on a shape that matches neither. This switch is for the places the wire
+ * gives no signal at all: the committee cutoff rule, the BLS proof-of-possession domain-separation
+ * tag, the top-level admissibility of transaction-body keys 24/27, and the {@code
+ * account_balance_intervals} key/interval grammar.
+ *
+ * <h2>Lifecycle</h2>
+ *
+ * <p>The boot sequence resolves the generation once — an explicit {@code
+ * -Dcardano.bean.leios.prototype} override if the operator set one, else the genesis-derived value
+ * — and {@linkplain #arm(LeiosPrototype) arms} it before any Leios path runs. Re-arming to a
+ * DIFFERENT generation throws: a node cannot change which network it is on mid-flight, and silently
+ * accepting the second value would leave the already-built committee/decoders disagreeing with the
+ * rest of the process.
+ */
+public enum LeiosPrototype {
+
+  /**
+   * {@code prototype-2026w35} — the generation deployed on magic-164 today. 4-element {@code
+   * block_body} with a leading {@code invalid_transactions} set, 99 %-stake-coverage committee
+   * cutoff, proof-of-possession under the <em>signing</em> ciphersuite DST, no top-level {@code
+   * required_top_level_guards} / {@code starting_account_balance_intervals}, {@code
+   * account_balance_intervals} keyed by {@code credential}.
+   */
+  W35,
+
+  /**
+   * {@code prototype-2026w36} — the respin generation. 3-element {@code block_body} with the {@code
+   * is_valid} flag moved to a fourth element of each {@code block_transaction}, top-N-by-count
+   * committee cutoff, proof-of-possession under the dedicated {@code BLS_POP_…} DST, top-level
+   * transaction-body keys 24 and 27 admissible, {@code account_balance_intervals} keyed by {@code
+   * reward_account} with a third bare-{@code coin} interval arm.
+   */
+  W36;
+
+  /**
+   * The operator override. {@code w35} / {@code w36}; unset (the normal case) lets the genesis
+   * decide. Anything else is a hard error rather than a silent fallback — a typo here decides which
+   * wire bean speaks, and the failure would otherwise show up as an unexplained chain stall.
+   */
+  public static final String PROPERTY = "cardano.bean.leios.prototype";
+
+  /** The generation the boot sequence armed, or {@code null} while nothing has been armed. */
+  private static final AtomicReference<LeiosPrototype> ARMED = new AtomicReference<>();
+
+  /**
+   * The generation this process speaks: the {@linkplain #arm(LeiosPrototype) armed} value if the
+   * boot sequence has run, else the {@link #PROPERTY} override, else {@link #W35} — today's
+   * deployed network, so a tool or test that never arms behaves exactly as it does now.
+   */
+  public static LeiosPrototype active() {
+    LeiosPrototype armed = ARMED.get();
+    if (armed != null) {
+      return armed;
+    }
+    return resolveOverride(System.getProperty(PROPERTY)).orElse(W35);
+  }
+
+  /**
+   * Arm the generation for this process. Idempotent for the same value; a conflicting re-arm throws
+   * rather than silently re-pointing a running node at a different wire.
+   */
+  public static void arm(LeiosPrototype prototype) {
+    if (prototype == null) {
+      throw new IllegalArgumentException("the Leios prototype generation must not be null");
+    }
+    LeiosPrototype previous = ARMED.compareAndExchange(null, prototype);
+    if (previous != null && previous != prototype) {
+      throw new IllegalStateException(
+          "the Leios prototype generation is already armed as "
+              + previous
+              + " and cannot be re-armed as "
+              + prototype
+              + " — one process speaks one wire generation");
+    }
+  }
+
+  /**
+   * Drop the armed generation. <b>Tests only</b>: production arms exactly once, at boot. Kept
+   * public because the dual-mode tests live in ledger-dijkstra, consensus and node-app, none of
+   * which share a package with this class.
+   */
+  public static void resetForTesting() {
+    ARMED.set(null);
+  }
+
+  /**
+   * The generation a {@code dijkstra-genesis.json} declares: {@code leiosCommitteeSize} present ⇒
+   * {@link #W36}, absent ⇒ {@link #W35}. See the class doc for why that key is the sentinel.
+   */
+  public static LeiosPrototype forDijkstraGenesis(boolean hasLeiosCommitteeSize) {
+    return hasLeiosCommitteeSize ? W36 : W35;
+  }
+
+  /**
+   * Parse a {@link #PROPERTY} value: {@code null}/blank ⇒ no override; {@code w35}/{@code w36} (any
+   * case, surrounding blanks ignored) ⇒ that generation; anything else throws.
+   */
+  public static Optional<LeiosPrototype> resolveOverride(String value) {
+    if (value == null || value.isBlank()) {
+      return Optional.empty();
+    }
+    return switch (value.trim().toLowerCase(Locale.ROOT)) {
+      case "w35", "2026w35", "prototype-2026w35" -> Optional.of(W35);
+      case "w36", "2026w36", "prototype-2026w36" -> Optional.of(W36);
+      default ->
+          throw new IllegalArgumentException(
+              "-D"
+                  + PROPERTY
+                  + " must be \"w35\" (the deployed magic-164 generation) or \"w36\" (the respin),"
+                  + " but was \""
+                  + value
+                  + "\"");
+    };
+  }
+}
