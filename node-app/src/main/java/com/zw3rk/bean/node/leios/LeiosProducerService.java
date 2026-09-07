@@ -2851,7 +2851,7 @@ public final class LeiosProducerService {
    * The {@code ForgeLoop.LeiosCertifySource} — the respin <b>one-shot certify</b> decision for a v2
    * Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
-   * {@code slot − parentSlot > } {@link LeiosParams#MIN_CERTIFICATION_GAP}, (c) the announced EB's
+   * {@code slot − parentSlot > } {@link LeiosParams#minCertificationGap()}, (c) the announced EB's
    * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
    * force</b>, and (e) that committee was derived <b>for the epoch {@code slot} falls in</b>; else
    * empty (⇒ a nil cert slot, a plain RB).
@@ -2912,7 +2912,13 @@ public final class LeiosProducerService {
       epochOk = inForce.sourceEpoch() == slotToEpoch.applyAsLong(slot);
       RbContext ctx = byRbHash.get(java.util.HexFormat.of().formatHex(parentHash));
       announcer = ctx != null;
-      boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
+      // The gap is a compiled constant under prototype-2026w35 and a GOVERNED quantity from
+      // prototype-2026w36 (derived from the three period lengths and the era's slot length —
+      // LeiosParams.fromDijkstraGenesis). Reading the constant where the network reads a parameter
+      // certifies an EB the network calls too fresh: the block carries a certificate its peers
+      // reject and the leader slot is lost. So read it off the params this service was built with.
+      long minCertificationGap = params.minCertificationGap();
+      boolean gapOk = gap > minCertificationGap;
       closure = announcer && closureHeld(ctx);
       // ONE guarded read of the context, inside the monitor, returning a clone of the one reference
       // it took. The previous shape read the volatile field twice — `!= null`, then `.clone()` —
@@ -2933,7 +2939,7 @@ public final class LeiosProducerService {
         reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
         result = Optional.empty();
       } else if (!gapOk) {
-        reason = "gap<=" + LeiosParams.MIN_CERTIFICATION_GAP; // announcement too fresh
+        reason = "gap<=" + minCertificationGap; // announcement too fresh
         result = Optional.empty();
       } else if (!closure) {
         reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind

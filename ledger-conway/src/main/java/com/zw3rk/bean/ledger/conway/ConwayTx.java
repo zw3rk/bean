@@ -941,6 +941,8 @@ public final class ConwayTx {
               // upstream. Shelley..Babbage never carried it, so reject it there the way tags 5/6
               // are rejected from Conway on. From Conway on it is ACCEPTED unconditionally; see
               // decodeLeiosKeyRegistration for why there is no Conway/Dijkstra gate here.
+              // NB it did NOT ship in prototype-2026w36 either — see MAX_CERTIFICATE_TAG. No
+              // network produces this certificate, so this arm is unreachable in practice.
               if (preConway) {
                 throw new IllegalStateException(
                     "certificate tag 19 (bls_key_registration) is not valid before Conway");
@@ -955,12 +957,25 @@ public final class ConwayTx {
 
   /**
    * The largest certificate tag bean's cert decoder dispatches. 0..18 is the deployed Conway set;
-   * <b>19</b> is the Dijkstra {@code bls_key_registration_cert} of cardano-ledger#6048.
+   * <b>19</b> is the speculative Dijkstra {@code bls_key_registration_cert} of
+   * cardano-ledger#6048. Tag 20 and up still throw — the alias guard (C-CRIT-01) is unchanged.
    *
-   * <p>Raising this bound is the whole reason the follow survives the respin: at 18 the first
-   * tag-19 transaction on chain made {@link StrictCborReader#readSmallTag} throw {@code
-   * "discriminant 19 exceeds the allowed maximum 18"}, which fails the block and stops bean
-   * following. Tag 20 and up still throw — the alias guard (C-CRIT-01) is unchanged.
+   * <p><b>CORRECTION (verified at the respin pins): tag 19 did NOT ship.</b> The earlier note here
+   * said raising this bound was "the whole reason the follow survives the respin". That was written
+   * against an open pull request. At cardano-ledger {@code
+   * 1587f21a7d1306dc590c2749a5c66232ef66aad0} — the {@code prototype-2026w36} pin — the {@code
+   * certificate} union of {@code eras/dijkstra/impl/cddl/data/dijkstra.cddl:38-55} still stops at
+   * the fourteen Conway arms, and {@code pool_params:466-482} still carries {@code ? bls_key :
+   * bls_key/ nil}. So a BLS voting key still rides in the pool registration on BOTH the deployed
+   * network and the respin, and no node on either produces a tag-19 certificate.
+   *
+   * <p>The support below is therefore <b>inert, not load-bearing</b>: it can only ever fire on a
+   * transaction no network produces, and the {@code pool_params} slot remains the real key source
+   * (see {@code LeiosBlsStakeLoader.join}, which prefers the dedicated map only when it holds an
+   * active key). Its one residual cost is that bean's mempool would ADMIT a tag-19 transaction the
+   * network rejects. Removing it is a real change — five test classes, a ledger-state map and a
+   * checkpoint-format field — so it is left standing and recorded here rather than half-removed;
+   * re-verify against the merged era before anything is built on it.
    */
   private static final int MAX_CERTIFICATE_TAG = 19;
 
