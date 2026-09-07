@@ -317,6 +317,19 @@ public final class BlockValidator {
     fork.govStateRequired = govStateRequired;
     fork.validationCertStateSource = certState == null ? null : CertStateSource.fixed(certState);
     fork.validationCertStateRequired = validationCertStateRequired;
+    // A4: carry the ENACTED protocol major into the fork. Without it the isolated validator fell
+    // back to the compiled-in default, and that value gates builtin/language availability in
+    // ledger and script validation — so a candidate was judged under different rules than the
+    // live tip, silently.
+    //
+    // Snapshot the VALUE, not the supplier: the live source is deliberately read per block because
+    // a hard fork enacts at an epoch boundary, and a fork is an isolated view of a COMPETING
+    // branch. Retaining the live supplier would let an enactment on the live tip retroactively
+    // change the rules this candidate is being judged under. A candidate that enacts a new major
+    // within itself re-arms its fork with setEnactedProtocolMajor, exactly as it re-supplies the
+    // candidate protocol parameters.
+    int forkMajor = enactedProtocolMajorOrDefault();
+    fork.enactedProtocolMajor = () -> forkMajor;
     return fork;
   }
 
