@@ -238,7 +238,19 @@ public final class EbTxStore implements AutoCloseable {
           pos += n;
         }
         buf.flip();
-        return Optional.of(decode(buf, slot));
+        // A6: verify the record CRC on every fresh read. scan() checks it at open and
+        // pruneBelow() checks it when copying survivors, but neither covers corruption that
+        // arrives BETWEEN open and use — bit rot, a stray write — and a changed transaction body
+        // stays structurally parseable, so decode() will not necessarily notice. Returning an
+        // unverified closure to the fold is the failure this closes.
+        //
+        // Empty, not an exception: the resolver contract (LeiosSidecarClosures.live) reads empty
+        // as "not held", which makes the fold re-acquire authenticated bytes from the network.
+        // That is the recovery this caller wants; a throw would take the node down instead.
+        if (!crcMatches(buf)) {
+          return Optional.empty();
+        }
+        return Optional.of(decode(buf, key.ebHashHex(), slot));
       } catch (java.nio.channels.ClosedChannelException replaced) {
         // A concurrent pruneBelow published a rewritten file and closed this one; retry against the
         // fresh snapshot, which carries the surviving records at their new offsets. An unchanged
@@ -426,7 +438,23 @@ public final class EbTxStore implements AutoCloseable {
    * Parse a complete record (already validated during scan) into its tx bodies — v2 ({@code EBT2},
    * with the EB hash) or a legacy v1 ({@code EBTX}) record.
    */
-  private static List<byte[]> decode(ByteBuffer buf, long expectedSlot) {
+  /**
+   * Whether the record in {@code buf} (positioned at its magic, limited at its last CRC byte)
+   * still matches its stored CRC-32 — computed, as {@link #encode} does, over {@code slot} through
+   * the last transaction byte. A6: the read path must not trust bytes it has not checked.
+   */
+  private static boolean crcMatches(ByteBuffer buf) {
+    int base = buf.position();
+    int len = buf.remaining();
+    if (len < 4 + CRC_LEN) {
+      return false; // too short to carry a header and a checksum at all
+    }
+    CRC32 crc = new CRC32();
+    crc.update(buf.array(), buf.arrayOffset() + base + 4, len - 4 - CRC_LEN);
+    return (int) crc.getValue() == buf.getInt(base + len - CRC_LEN);
+  }
+
+  private static List<byte[]> decode(ByteBuffer buf, String expectedHashHex, long expectedSlot) {
     int magic = buf.getInt();
     long slot = buf.getLong();
     if ((magic != MAGIC && magic != MAGIC_V1) || slot != expectedSlot) {
@@ -434,7 +462,20 @@ public final class EbTxStore implements AutoCloseable {
           "corrupt EB record: magic/slot mismatch (expected slot " + expectedSlot + ")");
     }
     if (magic == MAGIC) {
-      buf.get(new byte[buf.getInt()]); // the EB hash — already the index key
+      // A6: bind the record to the key it was fetched under. The index maps (slot, EB hash) to an
+      // offset; if that mapping is ever wrong, a CRC-clean record for a DIFFERENT EB would
+      // otherwise be returned as this EB's closure, which the CRC alone cannot detect.
+      byte[] storedHash = new byte[buf.getInt()];
+      buf.get(storedHash);
+      String storedHex = HexFormat.of().formatHex(storedHash);
+      if (!storedHex.equals(expectedHashHex)) {
+        throw new StorageException(
+            "corrupt EB record at slot "
+                + expectedSlot
+                + ": stored EB hash "
+                + storedHex
+                + " does not match the requested key");
+      }
     }
     int txCount = buf.getInt();
     List<byte[]> txs = new ArrayList<>(txCount);

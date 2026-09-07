@@ -418,4 +418,52 @@ final class EbTxStoreTest {
       assertTrue(e.getMessage().contains("CRC mismatch"), e.getMessage());
     }
   }
+
+  // ---- A6 (adversarial review 2026-09-08): fresh reads must verify the stored CRC -------------
+  // Startup scan() and pruneBelow() both check the record CRC, but get() read fresh disk bytes
+  // and handed them to decode() unchecked. Corruption arriving AFTER the open scan — bit rot,
+  // a stray write — was therefore returned to the fold as a valid closure. A changed transaction
+  // body stays structurally parseable, so nothing downstream necessarily notices.
+
+  @Test
+  void corruptedPayloadIsNotReturnedThroughAnOpenStore(@TempDir Path dir) throws Exception {
+    Path store = dir.resolve("eb-txs");
+    byte[] tx = new byte[] {1, 2, 3};
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(7L, EB_A, List.of(tx));
+      assertArrayEquals(tx, w.get(7L, EB_A).orElseThrow().get(0), "control: the clean read");
+
+      // Flip one payload byte and leave its CRC untouched, exactly as bit rot would. The store
+      // stays OPEN, so the open-time scan cannot be what catches this.
+      Path data = store.resolve(EbTxStore.DATA_FILE);
+      long len;
+      try (FileChannel ch = FileChannel.open(data, StandardOpenOption.READ)) {
+        len = ch.size();
+      }
+      long payloadByte = len - 4 /* CRC */ - 1; // the last byte of the last tx body
+      try (FileChannel ch =
+          FileChannel.open(data, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
+        ch.write(ByteBuffer.wrap(new byte[] {99}), payloadByte);
+        ch.force(true);
+      }
+
+      // The recovery contract is the resolver's: empty means "not held, go re-acquire authentic
+      // bytes". Returning [1, 2, 99] as a good closure is the defect.
+      Optional<List<byte[]>> got = w.get(7L, EB_A);
+      assertTrue(got.isEmpty(), "a CRC-mismatched record must read as absent, not as its bytes");
+    }
+  }
+
+  @Test
+  void aValidRecordStillReadsBackAfterTheCrcCheck(@TempDir Path dir) {
+    // POSITIVE control for the check added above: an untouched record is unaffected.
+    Path store = dir.resolve("eb-txs");
+    try (EbTxStore w = new EbTxStore(store)) {
+      w.put(11L, EB_A, List.of(filled(64, 0x5A), filled(3, 0x7F)));
+      List<byte[]> got = w.get(11L, EB_A).orElseThrow();
+      assertEquals(2, got.size());
+      assertArrayEquals(filled(64, 0x5A), got.get(0));
+      assertArrayEquals(filled(3, 0x7F), got.get(1));
+    }
+  }
 }
