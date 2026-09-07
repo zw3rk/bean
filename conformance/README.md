@@ -153,7 +153,7 @@ Severity says how bad a divergence would be. It does not say whether Bean is
 *allowed* to behave differently, and that is the question an implementer actually
 has in front of them when they find something the Haskell does badly.
 
-Every finding carries a `- **Deviation**:` bullet with one of four values.
+Every finding carries a `- **Deviation**:` bullet with one of five values.
 
 | value | meaning | Bean's freedom |
 |---|---|---|
@@ -172,16 +172,48 @@ Ask, in order:
    behaviour looks. The acceptance set is the specification: a node that rejects
    what the network accepts stops following the chain, and one that accepts what
    the network rejects follows a chain nobody else has. Both isolate Bean.
-2. **If the verdict is fixed but the route is not** — the Haskell raises where a
+2. **If the verdict is identical but something outside Bean still sees the
+   difference** — which predicate-failure constructor comes back, its CBOR tag,
+   the order of an accumulated failure list, which of several simultaneous
+   defects gets reported — it is `CLIENT-CONTRACT`. The test is who observes it:
+   a *local* client over local-state-query, local-tx-submission or
+   local-tx-monitor, or a conformance harness comparing outputs. If a **peer**
+   would reject the bytes, or the node could not read its own storage back, that
+   is `MUST-INHERIT` and not this. Node-to-node wire formats, on-disk layouts,
+   and anything hashed into a block never land here.
+3. **If the verdict is fixed but the route is not** — the Haskell raises where a
    clean rejection would do, or leaves a bound off something that gets rejected
    anyway — it is `MECHANISM-FREE`. Bean must agree on the answer, not on how it
    got there.
-3. **If it cannot touch the acceptance set** — a queue bound, a timeout, an
+4. **If it cannot touch the acceptance set** — a queue bound, a timeout, an
    on-disk layout, a trace name — it is `MAY-HARDEN`.
-4. **If the reference has changed behaviour without a protocol-version gate**, so
+5. **If the reference has changed behaviour without a protocol-version gate**, so
    that current source no longer describes the chain that exists, it is
    `REPORT-UPSTREAM`. Bean implements what the chain contains; the fix belongs
    upstream, as a gate.
+
+### The `Compatibility class` bullet in catalogues 11 and 12
+
+Those two files carry a second bullet, `- **Compatibility class**:`, with its own
+vocabulary (`BYTE-FORMAT`, `INTERNAL`, `OBSERVABLE-BEHAVIOUR`, `POLICY`,
+`CONSENSUS`, `INTEROP`). A 2026-09-07 sweep reported this as the same label
+written twice — "two places to drift" — and proposed removing it.
+
+It was checked before acting, and the report was wrong. The two axes
+cross-tabulate non-trivially: in catalogue 11 `BYTE-FORMAT` maps to
+`MUST-INHERIT` 18 times and `MAY-HARDEN` once; in catalogue 12 `POLICY` maps to
+`MAY-HARDEN` 25 times, `MECHANISM-FREE` twice and `MUST-INHERIT` once. Neither
+determines the other, so `Compatibility class` carries information the deviation
+axis does not, and it stays.
+
+The one row that looked like an error is not one. `STO-23` is `BYTE-FORMAT`
+*and* `MAY-HARDEN`: its full class is "BYTE-FORMAT / interop with older on-disk
+data", and the clause explains that snapshot-load and cleanup policy is local —
+the direction that is *not* free is becoming **more** destructive, because
+deleting a flat legacy snapshot is operator data loss. Both labels are right.
+
+Recorded here because an earlier commit message listed the duplication as an
+open item, and it is not one.
 
 ### Why there are five values and not three
 
