@@ -2363,7 +2363,21 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
   helper under `runTest` (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:380`).
 - **Naive-implementation trap**: carrying the Conway staticness table into Dijkstra, or
   assuming the two new guard failures share a policy — they do not.
-- **Evidence**: the call sites above; the mechanism is UTX-05.
+- **Evidence**: `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:261,383,434,439,442,448`
+  and `eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:290,297,301,314,317`; the
+  mechanism is UTX-05. All seven of the following re-verified 2026-09-07 — the contrast at
+  `Utxow.hs:314` vs `:317` is the whole finding, and it is one word:
+  ```haskell
+  Utxo.hs:261    failOnJustStatic hasCollateralTxOut (injectFailure . PtrPresentInCollateralReturn)
+  Utxo.hs:383    runTestOnSignal $ Shelley.validateInputSetEmptyUTxO txBody
+  Utxo.hs:434    runTestOnSignal $ Shelley.validateOutputBootAddrAttrsTooBig allOutputs
+  Utxo.hs:448    runTestOnSignal $ Shelley.validateMaxTxSizeUTxO pp tx
+  Utxow.hs:290   runTestOnSignal $ Shelley.validateVerifiedWits tx
+  Utxow.hs:314   runTestOnSignal $ failureOnNonEmptySet missingGuards MissingRequiredGuards
+  Utxow.hs:317   runTest $ validateGuardDatums scriptsProvided txBody
+  ```
+  and `eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:380` for the Shelley
+  `runTest` that `InputSetEmptyUTxO` was promoted away from.
 - **Consequence if wrong**: mempool divergence only, but across a set of checks large enough
   to be visible in any re-application test.
 - **Test vector**: build a batch that fails only `MissingRequiredGuards`, validate it against

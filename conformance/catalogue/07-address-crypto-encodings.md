@@ -529,7 +529,14 @@ IDs are stable — nothing was renumbered or reordered.
 - **Applies to**: Byron era
 - **Behaviour**: `cardano-ledger/eras/byron/ledger/impl/golden/cbor/common/Address0` corresponds to `exampleAddress` in `testlib/Test/Cardano/Chain/Common/Example.hs:41-46` (mainnet, HD payload absent — wait: per ADR-15, mainnet omits attribute key 2 but the derivation-path key 1 IS present for this vector; see hex breakdown below).
 - **Naive-implementation trap**: N/A — this is a concrete byte-exact test vector to validate a from-scratch decoder/encoder against, listed here so it isn't re-derived by hand incorrectly.
-- **Evidence**: reconstructed full hex from `Address0` golden file:
+- **Evidence**: `eras/byron/ledger/impl/golden/cbor/common/Address0` and
+  `eras/byron/ledger/impl/testlib/Test/Cardano/Chain/Common/Example.hs:41-46`.
+  **The golden file is not raw CBOR.** It is a text hex-dump, five lines of
+  `<offset>: <32 hex digits>`; a reader that loads it as bytes gets 185 bytes of ASCII, not the
+  80-byte address. Strip the `NN: ` prefixes and concatenate. Reconstruction re-verified
+  2026-09-07 against the file and confirmed byte-identical (80 bytes), and the structure
+  re-checked with `tools/cbor_inspect.py`: `array(2)[tag(24)(bytes[70]), uint 66291521]`,
+  where 66291521 = `0x03F38741`, the trailing CRC. Full hex:
   ```
   82 d818 5846 83 581c abeaaa8f95c4529bb494e648c2e8e3522713f466a9dec1f1decea1b7
      a1 01 5822 5820 7447346a61306b466a4f38717a616932365a4d5055454a66457931356f78356b
