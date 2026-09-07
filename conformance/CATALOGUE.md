@@ -27,12 +27,12 @@ MAY-HARDEN. See the decision procedure in README.md.
 
 | Deviation | Count | Bean's freedom |
 |---|---:|---|
-| MAY-HARDEN | 50 | Free. Cannot touch the acceptance set. |
-| MECHANISM-FREE | 19 | Verdict and client surface fixed; only the internal route differs. |
-| MUST-INHERIT | 505 | None. Reproduce exactly, defects included. |
-| REPORT-UPSTREAM | 7 | Implement what the chain contains; the fix belongs upstream. |
-| UNCLASSIFIED | 586 | Not yet classified. |
-| n/a | 12 |  |
+| MAY-HARDEN | 107 | Free. Cannot touch the acceptance set. |
+| MECHANISM-FREE | 51 | Verdict and client surface fixed; only the internal route differs. |
+| MUST-INHERIT | 719 | None. Reproduce exactly, defects included. |
+| REPORT-UPSTREAM | 33 | Implement what the chain contains; the fix belongs upstream. |
+| UNCLASSIFIED | 256 | Not yet classified. |
+| n/a | 13 |  |
 
 ## By review verdict
 

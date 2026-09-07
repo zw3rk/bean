@@ -28,6 +28,9 @@ gets the whole class wrong:
 
 ### ADV-L-01: CBOR nesting depth is unbounded everywhere; the only limit is the byte budget
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — a deeply nested inline datum is a *valid* transaction that
+  the Haskell accepts, so any depth cap rejects a block the network takes; only the
+  decoder's shape is free (an explicit work stack instead of recursion).
 - **Threat class**: CRASH
 - **Reachable from**: three independent peer-controlled fields, all decoded eagerly when the
   block or the mempool transaction is decoded:
@@ -88,6 +91,9 @@ gets the whole class wrong:
 
 ### ADV-L-02: a nested native script is copied once per level — quadratic memory at decode time
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — memory strategy is not consensus-observable: byte-array slices
+  decode to the same value and the same `MemoBytes` hash preimage as the reference's
+  per-node copies, at O(n) instead of O(n²).
 - **Threat class**: EXHAUSTION
 - **Reachable from**: a native script (`Timelock`, Allegra+; `MultiSig`, Shelley) anywhere it
   appears — witness set key 1, auxiliary-data key 1, or a Babbage+ reference script — through
@@ -141,6 +147,9 @@ gets the whole class wrong:
 
 ### ADV-L-03: every `UnitInterval`-family field accepts negative denominators and arbitrary bignums before PV 12, and stops accepting them at PV 12
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — `30([-1,-2])` is a valid `1/2` margin below PV 12 and a
+  decode failure from PV 12; rejecting it early rejects ordinary pool-registration
+  certificates and forks Bean off the chain on one cheap transaction.
 - **Threat class**: DIVERGENCE
 - **Reachable from**: any `UnitInterval` / `NonNegativeInterval` / `PositiveUnitInterval` /
   `PositiveInterval` on the wire. The cheapest hostile one needs no governance at all:
@@ -220,6 +229,9 @@ gets the whole class wrong:
 
 ### ADV-L-04: every supplied vkey and bootstrap witness is verified, needed or not — and there is no cap on how many
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — verifying only the *needed* witnesses accepts transactions
+  the Haskell rejects with `InvalidWitnessesUTXOW`; the whole supplied set is part of the
+  acceptance predicate, and the shortcut is the accepting direction.
 - **Threat class**: DIVERGENCE (with an ASYMMETRY tail)
 - **Reachable from**: witness-set key 0 (`vkeywitness`) and key 2 (`bootstrap_witness`), in
   every era from Shelley through Dijkstra, via `validateVerifiedWits` in the UTXOW rule.
@@ -264,6 +276,9 @@ gets the whole class wrong:
 
 ### ADV-L-05: every script witness and every reference script is fully deserialised, even in a transaction that is already doomed
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the eager well-formedness pass over *all* witness and
+  reference scripts is acceptance, not cost: a lazy decoder silently accepts a transaction
+  carrying an unneeded malformed Plutus blob that the Haskell rejects.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: witness-set key 3/6/7 (Plutus scripts) and the `script_ref` field of any
   output, Babbage onwards, via `validateScriptsWellFormed` in UTXOW.
@@ -309,6 +324,9 @@ gets the whole class wrong:
 
 ### ADV-L-06: length-prefixed collections never pre-allocate — and the source says why
 - **Severity**: VALIDITY
+- **Deviation**: MECHANISM-FREE — the oversized header is rejected either way, so Bean may
+  refuse to size any allocation from a peer-supplied count; the bound belongs on the
+  allocation, never on the element count, which must stay unbounded.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: any CBOR array or map header in any peer-supplied structure — a
   `Metadatum` list, a `TxDats` map, a witness list, a `MultiAsset` map.
@@ -359,6 +377,9 @@ gets the whole class wrong:
 
 ### ADV-L-07: indefinite-length text chunks are each decoded as UTF-8 independently, and malformed UTF-8 is a hard failure
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — per-chunk UTF-8 decoding and a hard failure on malformed
+  input decide whether a certificate is accepted; U+FFFD substitution changes both the
+  decoded content and the `textSizeN` length verdict.
 - **Threat class**: DIVERGENCE
 - **Reachable from**: `Url` and `DnsName` in a stake-pool registration certificate's relays and
   metadata, and the `Anchor` URL of a Conway governance proposal / DRep registration — all
@@ -409,6 +430,9 @@ gets the whole class wrong:
 
 ### ADV-L-08: the only thing keeping a compact `MaryValue`'s `Word16` offsets from wrapping is a decode-time check, and the `assert` that looks like the guard is compiled out
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — `44n + 28p <= 65535` on the pruned map is a *decode-time*
+  accept/reject boundary rather than a UTXO rule, so its placement is fixed; only the
+  internal representation behind it is Bean's to choose.
 - **Threat class**: INTEGER
 - **Reachable from**: the `Value` of any `TxOut` (all eras from Mary), through
   `DecCBOR (CompactForm (Value era))` → `decodeMaryValue` → `to`.
@@ -461,6 +485,9 @@ gets the whole class wrong:
 
 ### ADV-L-09: `ppuWellFormed` does not forbid `nOpt = 0` below protocol version 11, and a zero `nOpt` makes the reward calculation `error` out
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — the version gate *is* the acceptance predicate: adding the
+  sensible unconditional `nOpt /= 0` guard rejects a PV 9/10 proposal the Haskell accepts,
+  and splits the chain at submission, long before enactment.
 - **Threat class**: CRASH
 - **Reachable from**: a Conway `ParameterChange` governance action in a peer-submitted
   transaction, through GOV's `actionWellFormed` → `ppuWellFormed`, and then — only if the
@@ -502,6 +529,9 @@ gets the whole class wrong:
 
 ### ADV-L-10: one `UnRegDRep` certificate walks that DRep's entire delegator set, and nothing bounds it
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — clearing every delegator's DRep field is ledger state, so no
+  cap on `drepDelegs` is available; only the index used to find them (a reverse edge versus
+  a scan of all accounts) is free.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: a single `UnRegDRepTxCert` (Conway certificate) in an ordinary
   transaction, through the GOVCERT rule.
@@ -542,6 +572,9 @@ gets the whole class wrong:
 
 ### ADV-L-11: `computeDRepExpiry` subtracts two `Word64` epoch numbers with no underflow guard
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the wrapped `Word64` expiry is ledger state deciding which
+  DReps count as active; Java's `long` wraps negative and gets the opposite answer, so use
+  unsigned 64-bit arithmetic and do not add the underflow guard.
 - **Threat class**: INTEGER
 - **Reachable from**: a `ConwayUpdateDRep` or `RegDRep` certificate, through GOVCERT.
 - **Behaviour**: `computeDRepExpiry` is
@@ -579,6 +612,9 @@ gets the whole class wrong:
 
 ### ADV-L-12: CERTS and RATIFY recurse once per element, and do work *after* the recursive call
 - **Severity**: VALIDITY
+- **Deviation**: MECHANISM-FREE — the verdict and the accumulated failure list are fixed,
+  the recursion shape is not: fold left-to-right in bounded stack, preserving the order each
+  certificate sees, and do not cap the certificate count.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: the `certificates` field of a Conway transaction (CERTS), and — at the
   epoch boundary — the set of live governance proposals (RATIFY).
@@ -615,6 +651,9 @@ gets the whole class wrong:
 
 ### ADV-L-13: `compactCoinOrError` is a live `error`, and the only thing preventing it is that `Coin`'s CBOR decoder is `decodeWord64`
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — `DecCBOR Coin = decodeWord64` *is* the defence: accepting a
+  negative or bignum `Coin` anywhere widens the acceptance set and reopens the
+  epoch-boundary crash the Haskell has closed by construction.
 - **Threat class**: CRASH
 - **Reachable from**: the `withdrawals` map of a Conway `TreasuryWithdrawals` governance
   action, reaching `compactCoinOrError` at the epoch boundary in EPOCH.
@@ -650,6 +689,9 @@ gets the whole class wrong:
 
 ### ADV-L-14: certificates, votes and proposals per transaction are uncapped, and `indexedGovProps` uses `succ` on a `Word16`
 - **Severity**: COSMETIC
+- **Deviation**: MECHANISM-FREE — 65 536 proposals need a 3.9 MB transaction that is
+  rejected anyway, so a checked index that fails cleanly agrees with the Haskell's `succ`
+  error on the only verdict either can reach.
 - **Threat class**: INTEGER
 - **Reachable from**: the `proposal_procedures` field of a Conway transaction, through GOV.
 - **Behaviour**: `indexedGovProps` numbers proposals with `succ` on a `Word16` `GovActionIx`
@@ -679,6 +721,9 @@ gets the whole class wrong:
 
 ### ADV-L-15: a proposal-bearing or `UnRegDRep`-bearing transaction forces a full rewrite of every DRep or every live proposal
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the `Set.null` guard and the `numDormantEpochs` reset decide
+  the resulting DRep expiries and proposal vote maps; adding a guard the Haskell lacks, or
+  dropping one it has, changes ledger state rather than only cost.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: any transaction containing at least one proposal (`updateDormantDRepExpiries`,
   CERTS) or at least one `UnRegDRepTxCert` (`cleanupProposalVotes`, GOV).
@@ -713,6 +758,9 @@ gets the whole class wrong:
 
 ### ADV-L-16: the `Proposals` forest carries five `assert False` recovery paths that silently corrupt in a release build
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — in a release build the `assert False` branches return `id` /
+  `mempty` / `Set.empty` and that becomes governance state; throwing on the "impossible"
+  branch, the natural Java move, diverges the moment the invariant breaks.
 - **Threat class**: CRASH
 - **Reachable from**: governance state maintenance in EPOCH and GOV — not directly from a
   single transaction's bytes.
@@ -764,6 +812,9 @@ gets the whole class wrong:
 
 ### ADV-L-17: the exact `invalid_transactions` predicate is "strictly increasing", the only check is a range check, and the failure is an `ErrorCall` — not a `DecoderError`
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MECHANISM-FREE — "strictly increasing" is the fixed predicate and no such
+  block is ever accepted, so Bean may reject `[1,1]` and `[1,0]` cleanly instead of raising
+  an `ErrorCall`; only accepting them is a divergence.
 - **Threat class**: CRASH
 - **Reachable from**: the fifth segment of an Alonzo/Babbage/Conway block body
   (`invalid_transactions`), through `DecCBOR (Annotator (AlonzoBlockBodyInternal era))`.
@@ -821,6 +872,9 @@ gets the whole class wrong:
 
 ### ADV-L-18: three block-validation rules call `epochInfoPure` on the attacker's header slot, and it `throw`s rather than failing
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MECHANISM-FREE — the header is not accepted either way, so a total
+  slot→epoch conversion that rejects cleanly beats a throw; the conversion must stay total
+  for every slot the header decoder admits, or the upstream gate must be reproduced.
 - **Threat class**: CRASH
 - **Reachable from**: the `slot` field of a block header, through BBODY
   (`slotToEpochBoundary`), UPDN, and OVERLAY.
@@ -859,6 +913,9 @@ gets the whole class wrong:
 
 ### ADV-L-19: `zip [minBound ..]` silently drops everything past index 65535 — in the block's transaction list and in a transaction's outputs
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — truncation at 65 536 decides which outputs become UTxO
+  entries while `produced` has already counted their value; wrapping and throwing are two
+  further, different wrong answers.
 - **Threat class**: INTEGER
 - **Reachable from**: the transaction list of a block body (LEDGERS), and the `outputs` field
   of any transaction body (`txouts`).
@@ -910,6 +967,9 @@ gets the whole class wrong:
 
 ### ADV-L-20: the operational-certificate KES-window check overflows a `Word`, and two independent predicates are load-bearing for one bound
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — reproduce the unsigned wrap and keep *both* predicates:
+  `Math.addExact` or `BigInteger` computes a third verdict, and the predicate-failure list,
+  not only accept/reject, is what must match.
 - **Threat class**: INTEGER
 - **Reachable from**: `c0` (the operational certificate's start KES period) in a block header,
   through the OCERT rule.
@@ -953,6 +1013,9 @@ gets the whole class wrong:
 
 ### ADV-L-21: the nonce-update rule wraps a `Word64` slot addition, and it has no predicate failures at all
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the wrapped comparison decides whether the candidate nonce
+  is frozen, and the epoch nonce is the input to leader election; compare with
+  `Long.compareUnsigned` and do not repair the overflow.
 - **Threat class**: INTEGER
 - **Reachable from**: the `slot` field of a block header, through the UPDN rule.
 - **Behaviour**: `UpdnState`'s candidate-nonce branch is
@@ -994,6 +1057,9 @@ gets the whole class wrong:
 
 ### ADV-L-22: a header's `pvMinor` is an unbounded `Natural` bignum, its VRF output is length-unchecked, and its own `pvMajor` selects the serialisation used for the KES-signed preimage
 - **Severity**: INTEROP
+- **Deviation**: MUST-INHERIT — the KES-signed preimage is serialised at the header's *own*
+  `pvMajor`, and a bignum `pvMinor` or an odd-length VRF output must still decode; all three
+  are acceptance boundaries, not untidiness.
 - **Threat class**: INTEGER
 - **Reachable from**: `bprotver` and `bheaderEta` / `bheaderL` in a TPraos block header (and
   `hbVrfRes` in the Praos and Leios headers).
@@ -1036,6 +1102,9 @@ gets the whole class wrong:
 
 ### ADV-L-23: the ledger does no validation of the header's VRF *output* field at all — its safety rests entirely on the crypto layer deriving the output from the proof, an invariant that changed in `cardano-base` 2.2.1.0
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — deriving β from the proof and comparing it bytewise is the
+  reference's effective acceptance rule (`cardano-base` ≥ 2.2.1.0); a verifier that checks
+  only the proof accepts attacker-chosen nonce contributions and leader values.
 - **Threat class**: CRASH (with an integrity tail)
 - **Reachable from**: `bheaderEta` and `bheaderL` (the nonce and leader VRF outputs) in a
   TPraos block header, and `hbVrfRes` in the Praos/Leios headers, through OVERLAY.
@@ -1100,6 +1169,9 @@ gets the whole class wrong:
 
 ### ADV-L-24: STS predicates do not short-circuit, so a one-byte corruption of the block-body hash buys a full block of validation work
 - **Severity**: VALIDITY
+- **Deviation**: MECHANISM-FREE — the block is rejected either way, so short-circuiting is
+  free work-saving; it does change the predicate-failure list, and the one place this
+  ordering *is* acceptance is ADV-L-27's `whenFailureFree` gate.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: the `bhash` field of a block header, through BBODY.
 - **Behaviour**: `runClause (Predicate …)` records a failure and returns the supplied value,
@@ -1141,6 +1213,9 @@ gets the whole class wrong:
 
 ### ADV-L-25: `maxBlockBodySize` and `maxBlockHeaderSize` are not enforced by any STS rule — they live in `chainChecks`, which the ledger only exports
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — `chainChecks` is the only place `maxBlockBodySize` and
+  `maxBlockHeaderSize` are enforced, so a faithful port of "the ledger rules" alone accepts
+  oversized blocks; a pre-decode byte bound at the same limit is free on top.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: the size of any block or header a peer serves.
 - **Behaviour**: two checks are needed and they are in two different places.
@@ -1186,6 +1261,9 @@ gets the whole class wrong:
 
 ### ADV-L-26: the block body's size is obtained by re-serialising the whole body, before the hash check
 - **Severity**: COSMETIC
+- **Deviation**: MECHANISM-FREE — the number fed to `WrongBlockBodySizeBBODY` is fixed, the
+  way of obtaining it is not: measuring the received segment spans reaches it without the
+  two copies, whereas re-encoding the *decoded* body would not.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: any block, through BBODY's `validateBlockBodySize`.
 - **Behaviour**: `blockBodySize (ProtVer v _) = BS.length . serialize' v . encCBORGroup`, and
@@ -1216,6 +1294,9 @@ gets the whole class wrong:
 
 ### ADV-L-27: `totExUnits` sums into an arbitrary-precision `Natural`, and `txscriptfee` multiplies that sum before the cap is checked
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — arbitrary-precision `ExUnits` and fee arithmetic, and the
+  cap-before-`whenFailureFree` ordering, decide acceptance; a 64-bit accumulator wraps to a
+  small value and accepts a transaction the reference rejects.
 - **Threat class**: INTEGER
 - **Reachable from**: the `ex_units` pair of every entry in the redeemers map (witness-set key
   5), through `alonzoMinFeeTx` and `validateExUnitsTooBigUTxO`.
@@ -1276,6 +1357,9 @@ gets the whole class wrong:
 
 ### ADV-L-28: a redeemer pointer index above 2^31 is a clean `SNothing` in Haskell and an out-of-bounds access in Java
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — an out-of-range pointer must resolve to `SNothing` and
+  become `ExtraRedeemers`; a signed 32-bit index either throws or binds the redeemer to the
+  wrong script purpose, which changes the script's arguments and its verdict.
 - **Threat class**: INTEGER
 - **Reachable from**: the index component of a redeemer map key (witness-set key 5) — three
   bytes on the wire — through `fromIndex` / `alonzoRedeemerPointerInverse` /
@@ -1317,6 +1401,9 @@ gets the whole class wrong:
 
 ### ADV-L-29: attacker bytes drive Plutus `mkEvaluationContext` *inside the CBOR decoder*, before any authorisation, deposit or signature check
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the evaluation context is built eagerly *inside* the decoder
+  and a Plutus rejection is a decoder failure; the cheaper lazy construction accepts a
+  `CostModels` the Haskell refuses to decode at all.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: the `cost_models` field of a `PParamsUpdate` inside a Conway
   `ParameterChange` governance action — i.e. ordinary transaction bytes — through
@@ -1366,6 +1453,9 @@ gets the whole class wrong:
 
 ### ADV-L-30: every failing Plutus script materialises and base64-encodes the whole script context — once per script
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — diagnostics only: the verdict is `ValidationTagMismatch`
+  either way, so a short message avoids the quadratic base64 blob; reproducing the failure
+  *bytes* reproduces the cost, so decide that deliberately.
 - **Threat class**: ASYMMETRY
 - **Reachable from**: any transaction with `is_valid = True` whose scripts fail, through
   UTXOS's `alonzoEvalScriptsTxValid`.
@@ -1405,6 +1495,9 @@ gets the whole class wrong:
 
 ### ADV-L-31: the certificate → Plutus-context translation has a fall-through `error`, inside the UTXOS rule, on attacker-supplied certificates
 - **Severity**: VALIDITY
+- **Deviation**: MECHANISM-FREE — a certificate the translator cannot handle never appears
+  in an accepted transaction, so a clean `TranslationError` agrees on the verdict where the
+  reference raises; a `default:` returning a benign value does not.
 - **Threat class**: CRASH
 - **Reachable from**: any certificate in a transaction whose script context is built for a
   Plutus script, through `transTxCert` in the TxInfo translation.

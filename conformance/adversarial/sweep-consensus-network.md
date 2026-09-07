@@ -66,6 +66,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-01: Chain selection is a fold over *arrival order* of a non-transitive relation; an attacker who controls delivery order picks which of two honest nodes lands on which chain
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — selection is the acceptance set at this altitude: fold
+  `preferCandidate` over arrival events rather than taking a maximum over a set, and
+  reproduce the non-transitive `RestrictedVRFTiebreaker 5` exactly.
 - **Threat class**: DIVERGENCE
 - **Reachable from**: ChainSync + BlockFetch. The attacker needs one elected slot triple (three
   valid blocks at the same block number, pairwise different issuers, slots spread so that the
@@ -121,6 +124,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-02: Restart is not a fixed point of chain selection — a node can silently switch chains on restart with no new blocks
 - **Severity**: CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — startup runs a *different* comparison (`Ord`, unrestricted)
+  from steady state, and the chain a node holds after a restart is chain data; neither
+  re-running normal selection nor restoring a persisted tip reproduces it.
 - **Threat class**: DIVERGENCE
 - **Reachable from**: the same construction as ADV-N-01, plus any node restart (operator
   action, crash, OOM kill — several of which an attacker can also provoke, see ADV-N-06).
@@ -152,6 +158,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-03: Within one `chainSelection` call the *sort key* and the *admission filter* are different relations
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the admission filter (restricted) and the sort key
+  (unrestricted) are two different relations and both decide which candidate is adopted; one
+  comparator for both jobs selects a different chain.
 - **Threat class**: DIVERGENCE
 - **Reachable from**: any arrival that makes several candidates preferable at once — in
   particular the attacker delivering a fork's shared parent *after* its children.
@@ -180,6 +189,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-04: Equivocated blocks are stored, never punished, and there is no equivocation detection at all
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the sibling is a *valid* block the Haskell stores and can
+  select, so the "obviously correct" anti-equivocation rule rejects blocks the network
+  accepts; that is a self-inflicted eclipse, not a hardening.
 - **Threat class**: DIVERGENCE / EXHAUSTION
 - **Reachable from**: ChainSync `MsgRollForward` / `MsgRollBackward` from one peer, repeated:
   offer sibling header `B_1`, roll back one, offer `B_2`, … Every sibling is fetched by
@@ -225,6 +237,11 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-05: `MsgFindIntersect` has no bound on the number of points, and each miss can force a full ImmutableDB chunk-index load
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — a point-count cap changes no verdict, so bound it; but the
+  honest client sends only ~18 fibonacci-spaced points while the reference serves up to
+  ~1 670, so set the cap far above honest use (≥ 64) and refuse the over-long *message*
+  rather than answering over a prefix — a truncated search returns a false
+  `MsgIntersectNotFound` and eclipses an honest peer.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: any peer that has completed the node-to-node handshake and opened the
   ChainSync *responder*. It sends `MsgFindIntersect` with a maximal point list of
@@ -278,6 +295,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-06: An `FsError` raised in any peer-driven thread is classified `ShutdownNode` — file-descriptor exhaustion is therefore a node-kill primitive
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — error classification touches no verdict, so map a peer-thread
+  `FsError` / `IOException` onto close-the-connection instead of the reference's node-fatal
+  path; diverge here deliberately and trace it.
 - **Threat class**: EXHAUSTION / CRASH
 - **Reachable from**: opening inbound connections up to `acceptedConnectionsHardLimit = 512`
   and driving each into a state that holds ImmutableDB file handles (a ChainSync follower in
@@ -316,6 +336,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-07: The BlockFetch client never enforces the expected block size, and the byte accounting uses a header field the peer chooses
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — refusing at `MsgBlock` receipt reaches the same outcome as the
+  later exact-size envelope check, so bound the read by the header's declared size; do not
+  invent a bound tighter than the one that check already enforces.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: BlockFetch `MsgBlock`. The peer announces a header whose
   `hbBodySize` is small, and delivers a body up to the codec limit.
@@ -360,6 +383,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-08: BlockFetch byte and time limits are per *message*, so a batch can be drip-fed indefinitely while holding the only fetch slot
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — a batch-level deadline that rotates to another peer changes no
+  verdict; applying the per-message 60 s / 2.5 MB limits to the *whole batch* is the wrong
+  tightening, since it drops honest peers on slow links.
 - **Threat class**: EXHAUSTION / ECLIPSE
 - **Reachable from**: BlockFetch. Answer `MsgRequestRange` with `MsgStartBatch`, then send one
   `MsgBlock` every 59 s forever.
@@ -394,6 +420,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-09: `MsgNoBlocks` is explicitly not policed — a peer can announce a chain and never deliver it, forever
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — bounding the retries against a peer that never delivers is
+  free peer handling; treating `MsgNoBlocks` itself as a protocol violation is not, because
+  an honest peer sends it whenever its chain forked after the announcement.
 - **Threat class**: ECLIPSE
 - **Reachable from**: ChainSync announces headers; every `MsgRequestRange` is answered
   `MsgNoBlocks`.
@@ -430,6 +459,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-10: The per-peer ChainSync candidate fragment is bounded by the *forecast horizon*, not by `k`
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the forecast horizon is the bound, not `k`: a `k`-cap on the
+  candidate fragment stalls bulk sync against every honest peer, so the ~8 640 header and
+  `HeaderState` pairs per peer are a memory budget to size, not a limit to impose.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: ChainSync `MsgRollForward`, repeatedly, from a peer serving headers our
   ledger cannot yet validate against — the code's own list of causes includes "when an attacker
@@ -464,6 +496,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-11: `MsgAwaitReply` pauses the Limit on Patience and buys 601–911 s; for a `IsTrustable` peer it buys unbounded time
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — timeouts are peer handling, but 601–911 s is the honest-peer
+  floor (ChainSync legitimately goes quiet) and the per-connection uniform draw is
+  deliberate; a fixed or shorter timeout drops honest peers, predictably.
 - **Threat class**: EXHAUSTION / ECLIPSE
 - **Reachable from**: ChainSync. Send one cheap header, then `MsgAwaitReply`, then stall.
   Repeat forever.
@@ -504,6 +539,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-12: A remote peer can make the node spend up to `mempoolTimeoutHard` of exclusive mempool-lock time per transaction, at zero cost to itself, and is never disconnected for it
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — mempool admission and peer scoring are local policy, so a
+  per-peer validation-*rate* limit and validation outside the state lock are free; keep the
+  capacity budget charged to accepted transactions only, as the reference does.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: TxSubmission2. Advertise txids for transactions that pass phase 1
   (correct fees, witnesses, collateral) and whose Plutus scripts *succeed* but take ~1.2 s to
@@ -561,6 +599,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-13: The ChainDB `addBlock` queue is 10 entries node-wide and the fetch client blocks on it while holding in-flight budget
 - **Severity**: COSMETIC
+- **Deviation**: MAY-HARDEN — the depth of 10 is a sizing constant Bean may change; the
+  *global serialisation* it enforces is not, because selection is a fold over arrival order
+  (ADV-N-01), so do not split the queue per peer.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: BlockFetch. Any peer whose blocks are slow to chain-select (large fork
   graph, expensive ledger validation) fills the queue and stalls every other peer's fetch
@@ -590,6 +631,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-14: The mux accepts a declared SDU payload length of up to 65 535 regardless of the negotiated SDU size of 12 288
 - **Severity**: INTEROP
+- **Deviation**: MAY-HARDEN — bounding the per-SDU allocation is free; enforcing the
+  negotiated 12 288 on ingress is not, because the reference accepts any 16-bit length and
+  honest peers batch up to 65 535, with `maximumIngressQueue` as the real limit.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: any post-handshake SDU. Set the 16-bit length field to 0xffff.
 - **Behaviour**: `mhLength :: Word16`; the socket bearer reads exactly that many bytes with
@@ -625,6 +669,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-15: The mux SDU read timeout does not cover the first byte, and a batched write can hang for 3 000 s
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — tighten the 3 000 s batched-write timeout freely; do not add a
+  read timeout on the first byte, which disconnects idle-but-healthy peers that ChainSync
+  legitimately leaves quiet for up to 911 s.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: connect, complete the handshake, then send nothing at all (first case); or
   complete the handshake, request a large BlockFetch range, and advertise a zero TCP window
@@ -662,6 +709,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-16: The invalid-block cache is a plain `Map` bounded only by the GC slot horizon
 - **Severity**: COSMETIC
+- **Deviation**: MAY-HARDEN — the invalid-block cache is local storage: an LRU costs only a
+  re-fetch and a re-validation rather than a different verdict, while an unbounded map
+  without the slot-based prune grows forever.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: delivering blocks that pass `blockMatchesHeader` at the network layer and
   then fail ledger validation. Each insertion stores the full `ExtValidationError`.
@@ -690,6 +740,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-17: `maximalCandidates` has no size limit on the block-arrival path, although the startup path was explicitly limited for adversarial reasons
 - **Severity**: VALIDITY
+- **Deviation**: MUST-INHERIT — the candidate set decides which chain is selected, so the
+  arrival path must pass no limit and the startup path `Just k` under LoE; enumerating
+  lazily and stopping at the first valid candidate is the part that is free.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: any block arrival whose VolatileDB subtree is large. The enumeration
   produces one list per root-to-leaf path in the subtree below the newly added block, each of
@@ -727,6 +780,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-18: No per-IP or per-subnet connection limiting; one source address can occupy all 512 inbound slots
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — per-IP or per-subnet admission is pure peer handling and the
+  reference's flat 512 is a known weakness; size it so a legitimate multi-homed relay behind
+  NAT is not the peer it refuses.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: opening connections from varying source ports on one IP.
 - **Behaviour**: the connection manager is keyed on `ConnectionId { localAddress, remoteAddress
@@ -761,6 +817,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-19: The PeerSharing server has no rate limit and sorts its whole share set per request
 - **Severity**: COSMETIC
+- **Deviation**: MAY-HARDEN — rate-limiting `MsgShareRequest` is free; caching the sorted
+  share set across requests is not, because it defeats the deliberate 823 s salt rotation
+  that decides which peers are shared.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: `MsgShareRequest` repeated back to back; `StIdle` is `waitForever`.
 - **Behaviour**: each request runs an `O(n log n)` `sortBy` over `availableToShare`, computing
@@ -789,6 +848,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-20: `MsgRequestRange` with `Origin` as an endpoint, or with start after end, throws from the BlockFetch server
 - **Severity**: INTEROP
+- **Deviation**: MECHANISM-FREE — the reference throws and kills exactly this connection, so
+  a clean protocol rejection reaches the same outcome; what must be reproduced is the
+  *confinement* to one connection, not the exception.
 - **Threat class**: CRASH
 - **Reachable from**: BlockFetch `MsgRequestRange [[],[slot,hash]]` (origin as the start point),
   or a range whose start is newer than its end.
@@ -829,6 +891,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-21: ChainSync Jumping calls `succ` on a peer-supplied `SlotNo` before any validation
 - **Severity**: INTEROP
+- **Deviation**: MECHANISM-FREE — the peer is dropped before the header is validated either
+  way, so detect the `SlotNo` overflow and drop cleanly; Java's silent `long` wrap is the
+  one answer that differs, because it mis-schedules the jump instead of failing.
 - **Threat class**: CRASH
 - **Reachable from**: Genesis mode only (`CSJEnabled`). A peer that is the CSJ dynamo sends
   `MsgRollForward` with a header at slot `2^64 - 1`.
@@ -859,6 +924,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-22: Unsigned arithmetic in in-flight accounting is guarded by `assert`, which is compiled out
 - **Severity**: INTEROP
+- **Deviation**: MAY-HARDEN — in-flight and txid accounting is local state: make every one
+  of these subtractions a checked operation rather than an assertion the shipped build
+  compiles out.
 - **Threat class**: CRASH / EXHAUSTION
 - **Reachable from**: not directly by a message — it requires an internal accounting
   inconsistency. Listed because the *guard* is not a check.
@@ -899,6 +967,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-23: The TxSubmission2 outbound guard `unackedNo - ackNo + reqNo > maxUnacked` is `Word16` arithmetic and overflows
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — evaluating the guard in a width that cannot wrap is free,
+  since the txid window is not consensus; keep the boundary at `maxUnacked = 10` exactly, or
+  honest peers are disconnected at the wrong point.
 - **Threat class**: PROTOCOL-ABUSE / EXHAUSTION
 - **Reachable from**: TxSubmission2, our *outbound* (client) side. `NumTxIdsToReq` is decoded
   with a bare `CBOR.decodeWord16` and is not range-checked
@@ -951,6 +1022,10 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-24: A rollback past the candidate anchor is a graceful `MsgDone`, not a disconnect — and zero-depth rollbacks are free and unlimited
 - **Severity**: VALIDITY
+- **Deviation**: MAY-HARDEN — no verdict changes, but both available tightenings are wrong:
+  tearing down the whole connection costs the peer's BlockFetch and TxSubmission too, and
+  rate-limiting zero-depth rollbacks drops peers the reference tolerates. Bound the storage
+  they feed (ADV-N-04) instead.
 - **Threat class**: PROTOCOL-ABUSE / ECLIPSE
 - **Reachable from**: ChainSync `MsgRollBackward`.
 - **Behaviour**: two distinct leniencies. (a) A rollback to a point not on the candidate
@@ -996,6 +1071,10 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-25: `MsgIntersectFound` need only name a point on our fragment, not one of the points we offered
 - **Severity**: INTEROP
+- **Deviation**: MAY-HARDEN — checking the reply against the offered point set is a low-risk
+  tightening an honest server never trips, but it is still a divergence from
+  `attemptRollback`'s fragment-membership test; make it deliberate and record which side
+  Bean took.
 - **Threat class**: PROTOCOL-ABUSE
 - **Reachable from**: ChainSync. Reply to `MsgFindIntersect` with any point on our current chain
   fragment other than the ~18 fibonacci-spaced offsets we sent.
@@ -1028,6 +1107,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-26: `CandidateTooSparse` disconnects an honest peer whose chain has a slot gap larger than a forecast window
 - **Severity**: INTEROP
+- **Deviation**: MAY-HARDEN — a ChainSync disconnect decision, not a verdict; but the
+  reference check is already over-tight and upstream-marked for removal, so reproduce it as
+  pinned and invent no sparseness rule of Bean's own.
 - **Threat class**: PROTOCOL-ABUSE (self-inflicted eclipse)
 - **Reachable from**: any peer whose chain legitimately contains a long empty-slot run — and,
   adversarially, a peer that positions itself so that we block at the horizon.
@@ -1053,6 +1135,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-27: Byron relaxes both the block-number and the slot-number monotonicity rules, so duplicate-looking headers must be accepted
 - **Severity**: INTEROP
+- **Deviation**: MUST-INHERIT — this is header validation: an EBB shares its predecessor's
+  block number and its successor shares the EBB's slot, so strict monotonicity rejects real
+  mainnet blocks and Bean cannot sync from genesis at all.
 - **Threat class**: PROTOCOL-ABUSE (self-inflicted eclipse)
 - **Reachable from**: replaying the Byron portion of the chain during bulk sync.
 - **Behaviour**: the default `expectedNextBlockNo = succ` and `minimumNextSlotNo = succ`
@@ -1073,6 +1158,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-28: Diffusion pipelining deliberately forgives an invalid block at the candidate tip
 - **Severity**: INTEROP
+- **Deviation**: MAY-HARDEN — peer punishment, not block validity: the invalid block is
+  rejected either way, but disconnecting on an invalid *tip* drops honest peers on every
+  contested slot, which is exactly what pipelining forgiveness exists to prevent.
 - **Threat class**: PROTOCOL-ABUSE
 - **Reachable from**: BlockFetch delivering one ledger-invalid block whose *parent* is valid,
   with `DiffusionPipeliningOn` (the Cardano default).
@@ -1106,6 +1194,9 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-29: The handshake holds an unauthenticated connection for 20 s in query mode, and the node-to-client handshake has no time limit at all
 - **Severity**: COSMETIC
+- **Deviation**: MAY-HARDEN — handshake timeouts are peer handling: shorten the 20 s query
+  hold freely, but do not put the node-to-node limit on the node-to-client handshake, which
+  breaks slow local clients.
 - **Threat class**: PROTOCOL-ABUSE
 - **Reachable from**: `MsgProposeVersions` with `query = true`, then silence.
 - **Behaviour**: after answering `MsgQueryReply` the server holds the connection for
@@ -1128,6 +1219,8 @@ timeouts). This colours ADV-N-10, ADV-N-11, ADV-N-12 and ADV-N-18 below.
 
 ### ADV-N-30: Node-to-client mini-protocols have a ~4 GiB mux ingress queue
 - **Severity**: INTEROP
+- **Deviation**: MAY-HARDEN — a sizing constant on a trusted local socket: choose a bound a
+  JVM can survive rather than copying `0xffffffff` into a 4 GiB per-protocol buffer.
 - **Threat class**: EXHAUSTION
 - **Reachable from**: anything that can open the local node socket. Out of the "hostile remote
   peer" threat model, but in scope for a reimplementation's sizing decisions.
