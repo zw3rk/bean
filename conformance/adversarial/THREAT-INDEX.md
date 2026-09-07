@@ -204,7 +204,7 @@ not have.
 | `SEL-10` | chainsel | CC | Byron-vs-Shelley tiebreaks are always `EQ` via `NoTiebreakerAcrossEras`. Inventing a rule, or crashing on the mixed case, breaks the most-replayed boundary on mainnet. | no |
 | `SEL-36` | chainsel | V | `countSlots` is `assert (to >= fr) $ to - fr` and the assert is compiled out. Without the upstream `AbsToRel` guard you get a slot near 2^64 and the era search picks a wrong era — a crash far from the cause. | no |
 | `PRA-15` | praos | CC | `(+*)` is plain `Word64` addition, so `slot + W` overflows for a header with an absurd slot. Reject the header before you do the arithmetic. | yes |
-| `FEE-09` | fees | CC | `isMultiAssetSmallEnough` is kept live in release builds by `-fno-ignore-asserts` and throws `AssertionFailed`, which is a crash and not a decoder error. Partially reachable: the decode-time check normally fires first. | no |
+| `FEE-09` | fees | — | **WITHDRAWN 2026-09-07.** This row read `cardano-ledger-mary.cabal:104` (`ghc-options: -fno-ignore-asserts`) without the `if flag(asserts)` guard on `:103`. That flag defaults off, so the `assert` is **not** live in a release build and there is no `AssertionFailed` crash to reach. The decode-time bound is the whole enforcement. Not attacker-reachable; do not count it. | no |
 
 **Rule.** Two directions, and they are not symmetric. Where the Haskell raises,
 reject — do not improve on it (`JAVA-TRAPS` rule 10). Where Java's libraries

@@ -24,8 +24,18 @@ VECTORS = ROOT / "vectors"
 MANIFEST = ROOT / "MANIFEST.json"
 INDEX = ROOT / "CATALOGUE.md"
 
+# A finding heading may carry a parenthetical qualifier between the id and the
+# separator — "### BND-56 (UNVERIFIED): …". Two independent writers reached for that
+# shape before the regex allowed it, and because an unparseable finding heading is a
+# hard error, it failed the whole build rather than dropping one entry silently. The
+# qualifier is folded back into the title so the "UNVERIFIED" test below still sees it.
+# An explicitly declared hole: "none yet — …", "none — …", "unknown until …", "n/a".
+# Anchored, so a field that merely *mentions* the word "none" does not qualify.
+DECLARED_HOLE = re.compile(r"^\s*(none|unknown|n/a|not analysed|not yet)\b", re.I)
+
 HEADING = re.compile(
-    r"^###\s+(?P<id>[A-Z]{3,4}(?:-[A-Z])?-\d+[A-Za-z]?)\s*[:—-]\s*(?P<title>.+?)\s*$"
+    r"^###\s+(?P<id>[A-Z]{3,4}(?:-[A-Z])?-\d+[A-Za-z]?)"
+    r"\s*(?P<qualifier>\([^)]*\))?\s*[:—-]\s*(?P<title>.+?)\s*$"
 )
 # A field bullet may carry a parenthetical qualifier between the bold key and the
 # colon — "- **Test vector** (mainnet parameters): …". Without allowing for it the
@@ -131,6 +141,9 @@ def parse_file(path: Path) -> list[dict]:
             return
         for key, lines in raw.items():
             current[key] = strip_md(" ".join(lines).strip())
+        # extract_evidence keeps only the citations, so stash the prose first: an entry
+        # that declares a hole says so there and nowhere else.
+        current["_rawEvidence"] = strip_md(" ".join(raw.get("evidence", [])).strip())
         current["evidence"] = extract_evidence(raw.get("evidence", []))
         findings.append(current)
         current, raw, current_key = None, {}, None
@@ -141,6 +154,8 @@ def parse_file(path: Path) -> list[dict]:
             flush()
             fid = heading.group("id")
             title = heading.group("title")
+            if heading.group("qualifier"):
+                title = f"{heading.group('qualifier')[1:-1]} — {title}"
             current = {
                 "id": fid,
                 "domain": DOMAIN_BY_PREFIX.get("-".join(fid.split("-")[:2]))
@@ -272,6 +287,7 @@ def build() -> dict:
 
     seen: dict[str, str] = {}
     incomplete: list[str] = []
+    declared_holes: list[str] = []
     for finding in findings:
         normalise_severity(finding)
         fid = finding["id"]
@@ -280,7 +296,22 @@ def build() -> dict:
         seen[fid] = finding["catalogue"]
         missing = [f for f in ("behaviour", "evidence", "testVector") if not finding.get(f)]
         if missing and finding["severity"] not in ("REFUTED", "FOLDED"):
-            incomplete.append(f"{fid} ({finding['catalogue']}): missing {', '.join(missing)}")
+            # A finding may *declare* a hole rather than forget a field: an entry added
+            # from a review's gap analysis says "none yet — this entry records a hole,
+            # not a result" and states what would settle it. That is a different thing
+            # from an author omitting evidence, and conflating the two either buries the
+            # real omissions in noise or pressures someone into inventing a citation.
+            texts = {
+                "behaviour": finding.get("behaviour") or "",
+                "testVector": finding.get("testVector") or "",
+                "evidence": finding.get("_rawEvidence") or "",
+            }
+            if all(DECLARED_HOLE.match(texts[f]) for f in missing):
+                declared_holes.append(
+                    f"{fid} ({finding['catalogue']}): declares no {', '.join(missing)} — unswept by design"
+                )
+            else:
+                incomplete.append(f"{fid} ({finding['catalogue']}): missing {', '.join(missing)}")
         status, vector = vector_status(fid, finding["domain"])
         finding["status"] = status
         if vector:
@@ -323,6 +354,15 @@ def build() -> dict:
     if incomplete:
         print("findings missing a field a vector author needs:", file=sys.stderr)
         for row in incomplete:
+            print(f"  {row}", file=sys.stderr)
+        print(file=sys.stderr)
+
+    for finding in findings:
+        finding.pop("_rawEvidence", None)  # working field, not part of the manifest schema
+
+    if declared_holes:
+        print(f"findings that declare an unswept hole ({len(declared_holes)}, expected):", file=sys.stderr)
+        for row in declared_holes:
             print(f"  {row}", file=sys.stderr)
         print(file=sys.stderr)
 

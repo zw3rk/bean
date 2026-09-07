@@ -1161,11 +1161,23 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 
 ### UTX-30: Alonzo filters `BadTranslation` out of `CollectErrors`; Babbage+ does not
 - **Severity**: INTEROP
-- **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — filtering `BadTranslation` lets the Alonzo rule proceed to script evaluation, so it can change acceptance and not only reporting
+- **Verified**: CORRECTED 2026-09-07 — the filter and the era split are confirmed; the *test vector* was wrong (there is no "successfully collected subset"). A 2026-09-07 attempt to re-grade this to CONSENSUS-CRITICAL on the strength of the no-op `mapM_` was itself wrong and is recorded as such: **`HSK-08` refutes that re-grade by name.** The branch is unreachable.
+- **Deviation**: MECHANISM-FREE — the mechanism is real but no transaction can reach it (`HSK-08`), so an implementation that raises `CollectErrors` here agrees with the reference on every input either can actually be given. Match the filter for reporting fidelity, not for a verdict.
 - **Applies to**: Alonzo only
 - **Behaviour**: `scriptsTransition` keeps only collect errors for which `isNotBadTranslation`
-  holds, because the `BadTranslation` constructor was introduced in Babbage.
+  holds, because the `BadTranslation` constructor was introduced in Babbage. Note what the
+  filtered path would do *if* it were reachable, because it is not what the old test vector said:
+  `scriptsWithContext` is `Either (NonEmpty CollectError) [PlutusWithContext]`, so on a translation
+  failure it is `Left`; the filter empties the error list so `failOnNonEmpty` does not fail; and the
+  following `mapM_ (action . evalPlutusScripts) scriptsWithContext` folds over `Either`, whose
+  `Foldable` instance treats `Left` as empty. **Zero** scripts run — there is no "successfully
+  collected subset", both because nothing is evaluated and because `merge`'s `Left e -> Left [e]`
+  (`Alonzo/Plutus/Evaluate.hs:182`) discards every success already accumulated.
+  **But the path is unreachable.** `ContextError AlonzoEra` has exactly two constructors and each is
+  pre-empted inside the same `UTXO` rule — `TranslationLogicMissingInput` by `validateBadInputsUTxO`,
+  `TimeTranslationPastHorizon` by `validateOutsideForecast` on the same `EpochInfo`. See `HSK-08`,
+  which carries the full disproof, and `SCR-46`, re-graded COSMETIC on the same grounds.
+  Babbage onward has no filter at all.
 - **Naive-implementation trap**: reporting the same `CollectError` set across eras.
 - **Evidence**: `eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:177-187`
   ```haskell
@@ -1178,10 +1190,14 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
         BadTranslation {} -> False
         _ -> True
   ```
-- **Consequence if wrong**: extra failures reported in Alonzo.
-- **Test vector**: an Alonzo tx whose context translation fails (e.g. a Byron output that
-  cannot be translated) → the collect-error list is **empty**, so the rule proceeds and the
-  scripts are evaluated with the successfully collected subset.
+- **Consequence if wrong**: none on any reachable input. Reporting fidelity only: a client that
+  compares predicate-failure sets across eras would see `CollectErrors` where Alonzo emits nothing.
+- **Test vector**: **negative** — assert the path cannot be built. Construct an Alonzo tx whose
+  script context fails to translate and show it is rejected *earlier*: a missing input yields
+  `BadInputsUTxO`, an out-of-forecast upper bound yields `OutsideForecast`, in both cases before
+  `UTXOS` is entered. A vector asserting the tx is accepted with scripts unrun would encode the
+  refuted claim and must not be written. The era difference itself is exercised by the Babbage
+  golden below.
 - **Existing golden data**: `eras/babbage/impl/testlib/Test/Cardano/Ledger/Babbage/Imp/UtxosSpec.hs:76-113`
   (Babbage side).
 

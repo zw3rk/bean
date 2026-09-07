@@ -13,12 +13,22 @@ way.
 
 `Ord (PackedBytes n)` — the ordering underneath *every* hash in Cardano —
 compares the bytes as unsigned `Word64` words
-(`cardano-base/cardano-crypto-class/src/Cardano/Crypto/PackedBytes.hs:85-92`):
+(`cardano-base/cardano-crypto-class/src/Cardano/Crypto/PackedBytes.hs:84-91`, read from the
+local `cardano-base` checkout at **2.2.2.0**; the instance head is line 84 and the `INLINE`
+pragma line 91. Note the same version caveat `ADV-L-23` carries: this tree *builds* against
+`cardano-crypto-class-2.5.1.0`, so confirm the range there before citing it as the reference's
+line numbers. The clause below is **abridged** — the real instance matches `PackedBytes8`
+first, then `PackedBytes28`, then `PackedBytes32`, then falls back to `unpackBytes`):
 
 ```haskell
 instance Ord (PackedBytes n) where
+  compare (PackedBytes8 x) (PackedBytes8 y) = compare x y
+  compare (PackedBytes28 x0 x1 x2 x3) (PackedBytes28 y0 y1 y2 y3) =
+    compare x0 y0 <> compare x1 y1 <> compare x2 y2 <> compare x3 y3
   compare (PackedBytes32 x0 x1 x2 x3) (PackedBytes32 y0 y1 y2 y3) =
     compare x0 y0 <> compare x1 y1 <> compare x2 y2 <> compare x3 y3
+  compare x1 x2 = compare (unpackBytes x1) (unpackBytes x2)
+  {-# INLINE compare #-}
 ```
 
 Java's `byte` is signed. `Arrays.compare(byte[], byte[])` is signed. Reading
