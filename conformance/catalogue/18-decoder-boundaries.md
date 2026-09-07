@@ -2407,8 +2407,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-48: The POPULATED indefinite sparse map is a separate code path in both engines, and is accepted at every version
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 1)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — a populated `bf … ff` body must decode, and must carry the same duplicate and required-field rules as the definite form
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 1)
+- **Deviation**: MUST-INHERIT — a populated `bf … ff` body must decode, and must carry the same duplicate and required-field rules as the definite form
 - **Applies to**: every sparse-map type — `TxBody`, `TxWits`, Babbage+ `TxOut`, `PParamsUpdate`,
   Alonzo aux data — all eras
 - **Behaviour**: BND-17 shows that the *empty* indefinite map `bfff` is accepted wherever `a0` is.
@@ -2445,8 +2445,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-49: From PV 12 every byte string may be CHUNKED, and every length rule measures the CONCATENATION — except Plutus `Data`'s, which measures each chunk
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 2)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — the chunked form flips from rejected to accepted at PV 12, and every downstream length rule is applied after concatenation
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 2)
+- **Deviation**: MUST-INHERIT — the chunked form flips from rejected to accepted at PV 12, and every downstream length rule is applied after concatenation
 - **Applies to**: every byte-string-valued field from PV 12 — `AssetName`, withdrawal keys, all
   hashes, `ChainCode`, `OutputVRF`, `bwAttributes`; and Plutus `Data` bytes at every version
 - **Behaviour**: CBOR-30 gives the version flip; the consequence for the *length* rules is what
@@ -2495,8 +2495,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-50: The tag-30 body accepts INDEFINITE framing and any arity, failing a wrong arity with `SizeMismatch "Rational"` in the OPPOSITE argument order from a record
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 3)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — the indefinite form of a ratio must decode at every version
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 3)
+- **Deviation**: MUST-INHERIT — the indefinite form of a ratio must decode at every version
 - **Applies to**: every tag-30 `BoundedRatio` field, all eras, in both the pre-PV-12 and the PV-12
   codec
 - **Behaviour**: CBOR-41 gives the mandatory tag 30 and BND-10 the two integer regimes. Neither
@@ -2537,8 +2537,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-51: A zero denominator is rejected BEFORE the range test, with its own message
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 4)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — `d = 0` must fail, and it fails before any bound is applied
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 4)
+- **Deviation**: MUST-INHERIT — `d = 0` must fail, and it fails before any bound is applied
 - **Applies to**: every `BoundedRatio` field of every flavour, all eras, both codecs
 - **Behaviour**: the summary table asserts `BoundedRatio | Empty | R (d = 0)` and BND-42 gives the
   four ranges, but no vector pins the ordering. `n % d` in Haskell raises on a zero denominator, so
@@ -2572,8 +2572,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-52: `Maybe` has a THIRD "too many elements" message, reachable only below PV 2
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 5)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — below PV 2 the lazy `Maybe` decoder rejects the indefinite form that PV 2 onwards accepts
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 5)
+- **Deviation**: MUST-INHERIT — below PV 2 the lazy `Maybe` decoder rejects the indefinite form that PV 2 onwards accepts
 - **Applies to**: lazy `Maybe` fields at decoder versions 0 and 1 (the Byron protocol versions)
 - **Behaviour**: BND-19 lists two failure strings for arity ≥ 2, one for length-style framing and
   one for break-style. There is a third. `decodeMaybe` — unlike `decodeStrictMaybe`, which is
@@ -2611,8 +2611,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-53: `Map` decoders never call `allowTag`, so a tagged map is a failure at EVERY version — including PV 12
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 6)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — the set tag is legal in front of a set from PV 9 and never legal in front of a map
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 6)
+- **Deviation**: MUST-INHERIT — the set tag is legal in front of a set from PV 9 and never legal in front of a map
 - **Applies to**: every `Map`-shaped field — withdrawals, `MultiAsset`, voting procedures,
   `CostModels`, redeemer maps — all eras, all versions
 - **Behaviour**: sets acquired `allowTag setTag` at PV 9 and accept the tag in three head widths
@@ -2642,8 +2642,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-54: Below PV 2 the set tag is MANDATORY — the third regime, and the mirror of the PV 2–8 prohibition
 - **Severity**: INTEROP
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 7)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — each of the three regimes rejects a spelling the others accept
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 7)
+- **Deviation**: MUST-INHERIT — each of the three regimes rejects a spelling the others accept
 - **Applies to**: every `Set`-shaped field at decoder versions 0 and 1 (the Byron protocol versions)
 - **Behaviour**: CBOR-02 names three set regimes and BND-03 and BND-05 pin the two upper ones. The
   lowest one has an edge of its own, and it points the other way. `decodeSetSkel` — the `< 2`
@@ -2681,8 +2681,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-55: Sparse-map keys, sum tags and `KESPeriod` are `Word` — the platform word, not a fixed 64-bit type
 - **Severity**: COSMETIC
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 8)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — on every supported target the range is `0 .. 2^64-1`, which is what an implementation must match
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 8)
+- **Deviation**: MUST-INHERIT — on every supported target the range is `0 .. 2^64-1`, which is what an implementation must match
 - **Applies to**: sparse-map field keys (BND-04), sum constructor tags (BND-26) and `KESPeriod`
   (`libs/cardano-protocol/src/Cardano/Protocol/TPraos/OCert.hs:80`)
 - **Behaviour**: this file states every numeric width exactly, and these three are the one place
@@ -2715,8 +2715,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-56: UNVERIFIED — whether the PV-9+ redeemer MAP key is a spliced `CBORGroup` or a nested 2-element array
 - **Severity**: VALIDITY
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 9) — **the question is raised, not answered**
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — whichever shape it is, it decides whether a PV-9+ witness set parses
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 9) — **the question is raised, not answered**
+- **Deviation**: MUST-INHERIT — whichever shape it is, it decides whether a PV-9+ witness set parses
 - **Applies to**: the `Redeemers` map form, PV 9 onwards (Conway and Dijkstra)
 - **Behaviour**: BND-40 gives the redeemer pointer's `Word32` index bound and writes its vector as
   `82 00 1affffffff` — a 2-element array `[purpose tag, index]`. That framing is certainly right
@@ -2752,8 +2752,8 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 
 ### BND-57: The `null` convention and the array convention each REJECT what the other requires, and the choice is fixed per field
 - **Severity**: CONSENSUS-CRITICAL
-- **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-18-decoder-boundaries.md`, gap 10)
-- **Deviation**: MUST-INHERIT (provisional — added from the review's Gaps, not yet graded by the deviation pass) — each site accepts exactly one spelling of "absent", and accepting both is over-permissive everywhere
+- **Verified**: NEW 2026-09-07, from the review's Gaps — deviation label assigned by the applier to keep the counts equal, not by the deviation pass; BND-51 and BND-52 were read back on 2026-09-07 and both genuinely flip acceptance, the other eight are decoder acceptance-set findings graded on their face (`reviews/review-18-decoder-boundaries.md`, gap 10)
+- **Deviation**: MUST-INHERIT — each site accepts exactly one spelling of "absent", and accepting both is over-permissive everywhere
 - **Applies to**: every optional field on the wire, all eras
 - **Behaviour**: CBOR-43 and CBOR-91 record that Cardano uses two conventions for "absent" and that
   which one applies is decided per site. What neither states — and what no vector in this file

@@ -3440,7 +3440,8 @@ decode call; there is no version-free codec.
 ---
 
 ### CBOR-94: `IndividualPoolStake` becomes a 4-element array at PV >= 12 — ledger-state format, listed here only for cross-catalogue tracking
-- **Severity**: INTEROP (out of scope for tx/block wire; belongs in the state-serialisation catalogue)
+- **Severity**: INTEROP
+- **Placement**: out of scope for tx/block wire; belongs in the state-serialisation catalogue
 - **Verified**: NEW 2026-09-03, added from review gap analysis; deviation re-graded to CLIENT-CONTRACT 2026-09-07 by the consistency sweep
 - **Deviation**: CLIENT-CONTRACT — `IndividualPoolStake` is not a transaction or block field and is never hashed on chain, so the arity cannot move an accept/reject verdict; it fixes the `PoolDistr` reply a client decodes over local-state-query (and the bytes a harness compares in a serialised ledger state), which is why Bean is not free to pick one arity. The README names this codec as the shape of this label.
 - **Applies to**: `PoolDistr` in the ledger state and in node-to-client query results. **Not** a

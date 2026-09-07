@@ -2010,7 +2010,7 @@ one defect in the file's own provenance.
 - **Severity**: COSMETIC (a provenance defect in this catalogue, not in the ledger — but it is
   the defect that produced four wrong "cannot be known offline" verdicts)
 - **Verified**: NEW 2026-09-07, from the review's Gaps (`reviews/review-17-historical.md` GAP-4)
-- **Deviation**: NONE — this records a method failure of this file, not a behaviour Bean
+- **Deviation**: n/a — this records a method failure of this file, not a behaviour Bean
   implements. It changes how the *next* pass draws its search boundary.
 - **Applies to**: this file's own method, and by extension any conformance pass that fixes its
   search boundary at `cardano-ledger` plus `ouroboros-consensus`.

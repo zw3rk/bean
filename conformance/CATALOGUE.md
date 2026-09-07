@@ -27,13 +27,12 @@ MAY-HARDEN. See the decision procedure in README.md.
 
 | Deviation | Count | Bean's freedom |
 |---|---:|---|
-| CLIENT-CONTRACT | 24 | No chain effect, but fixed by an external contract over node-to-client. |
+| CLIENT-CONTRACT | 39 | No chain effect, but fixed by an external contract over node-to-client. |
 | MAY-HARDEN | 120 | Free. Cannot touch the acceptance set. |
-| MECHANISM-FREE | 54 | Verdict and client surface fixed; only the internal route differs. |
-| MUST-INHERIT | 953 | None. Reproduce exactly, defects included. |
-| NONE | 1 |  |
+| MECHANISM-FREE | 53 | Verdict and client surface fixed; only the internal route differs. |
+| MUST-INHERIT | 939 | None. Reproduce exactly, defects included. |
 | REPORT-UPSTREAM | 37 | Implement what the chain contains; the fix belongs upstream. |
-| n/a | 23 |  |
+| n/a | 24 |  |
 
 ## By review verdict
 
@@ -44,9 +43,9 @@ its vector is trusted. `NOT REVIEWED` means the claim still rests on a single pa
 |---|---:|
 | CONFIRMED | 669 |
 | CORRECTED | 224 |
-| FIRST PASS ONLY | 86 |
+| FIRST PASS ONLY | 96 |
 | FOLDED | 14 |
-| NEW | 170 |
+| NEW | 160 |
 | NOT REVIEWED | 32 |
 | REFUTED | 14 |
 | UNVERIFIABLE | 3 |
