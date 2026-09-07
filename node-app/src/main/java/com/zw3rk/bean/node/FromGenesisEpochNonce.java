@@ -85,6 +85,22 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
   private long foldedBlocks = 0L;
 
   /**
+   * #198b: refold η from the local canonical chain at every epoch rollover, and forge with THAT.
+   * Default on; {@code -Dcardano.bean.eta.boundaryReconcile=false} opts out.
+   */
+  public static final String BOUNDARY_RECONCILE_PROPERTY = "cardano.bean.eta.boundaryReconcile";
+
+  /** The last epoch whose rollover ran a reconciliation ({@code MIN_VALUE} = none yet). */
+  private long lastReconciledEpoch = Long.MIN_VALUE;
+
+  /**
+   * True while {@link #rebuild} / {@link #refoldFromStore} drive {@link #applyBlock} in bulk. The
+   * boundary reconciliation must not fire from inside a refold — it would recurse once per epoch
+   * boundary in the chain (O(epochs x chain) at boot, and unbounded recursion during a refold).
+   */
+  private boolean bulkFolding = false;
+
+  /**
    * One undo step per applied block (#198): the fold state <em>before</em> the block, so {@link
    * #rollbackTo} can restore exactly the state at a reorg's common ancestor. Bounded by {@link
    * #maxHistory} — reorgs are ≤ k <b>blocks</b> deep (the {@code ChainDb.switchToFork} bound), so
@@ -195,6 +211,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       }
       lastFoldedSlot = point.slot();
       foldedBlocks++;
+      maybeReconcileAtEpochRollover();
     } catch (RuntimeException e) {
       // A trusted, already-followed block should always decode/fold; a failure here would silently
       // skew the nonce, so make it loud. Do not advance lastFoldedSlot (the follow may re-deliver).
@@ -254,12 +271,88 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     lastFoldedSlot = Long.MIN_VALUE;
     foldedBlocks = 0L;
     steps.clear();
-    Optional<StoredBlock> cursor = chainDbForRefold.next(null);
-    while (cursor.isPresent()) {
-      StoredBlock b = cursor.get();
-      applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
-      cursor = chainDbForRefold.atNumber(b.blockNo() + 1);
+    boolean outer = bulkFolding;
+    bulkFolding = true;
+    try {
+      Optional<StoredBlock> cursor = chainDbForRefold.next(null);
+      while (cursor.isPresent()) {
+        StoredBlock b = cursor.get();
+        applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+        cursor = chainDbForRefold.atNumber(b.blockNo() + 1);
+      }
+    } finally {
+      bulkFolding = outer;
     }
+  }
+
+  /**
+   * #198b — the epoch-rollover reconciliation.
+   *
+   * <p>η is the one consensus input where a single silent arithmetic slip costs <b>every</b> block
+   * for a whole epoch: the producer's VRF proofs are computed against it, no bean layer validates
+   * an incoming header's VRF (the follow-path posture is monitor-only), so a drifted η is invisible
+   * locally while the network rejects 100% of our forges. That is not hypothetical — it is the #198
+   * epoch-17 wipeout, and it recurred on magic-164 at the 118→119 boundary (0 of 41 forges adopted
+   * across epochs 119-121, while the same node followed the canonical chain perfectly and its votes
+   * were accepted).
+   *
+   * <p>The incremental fold is an optimisation; the straight-line fold of the chain bean has
+   * actually adopted is the definition. So at each rollover we recompute from the store and forge
+   * with that, which makes the whole class of incremental drift self-healing regardless of its
+   * mechanism. A divergence is logged loudly with both nonces — that log line is the evidence
+   * needed to isolate the remaining incremental bug, which this does NOT pretend to fix.
+   *
+   * <p>Cost, measured on the live magic-164 producer: 4.0s for 115 424 blocks, once per 6h epoch.
+   */
+  private void maybeReconcileAtEpochRollover() {
+    if (bulkFolding || chainDbForRefold == null) {
+      return;
+    }
+    long cur = replay.currentEpoch();
+    if (lastReconciledEpoch == Long.MIN_VALUE) {
+      lastReconciledEpoch = cur; // first fold after a rebuild — already store-exact
+      return;
+    }
+    if (cur <= lastReconciledEpoch) {
+      return;
+    }
+    lastReconciledEpoch = cur;
+    if (!Boolean.parseBoolean(System.getProperty(BOUNDARY_RECONCILE_PROPERTY, "true"))) {
+      return;
+    }
+    byte[] beforeEta = valueOf(replay.epochNonce());
+    byte[] beforeNext = valueOf(replay.nextEpochNonce());
+    long beforeFolded = foldedBlocks;
+    long startNanos = System.nanoTime();
+    refoldFromStore();
+    long millis = (System.nanoTime() - startNanos) / 1_000_000L;
+    byte[] afterEta = valueOf(replay.epochNonce());
+    byte[] afterNext = valueOf(replay.nextEpochNonce());
+    if (!java.util.Arrays.equals(beforeEta, afterEta)
+        || !java.util.Arrays.equals(beforeNext, afterNext)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ from-genesis η DIVERGED at the epoch %d rollover — the live fold drifted from the"
+                  + " canonical chain and every forge this epoch would have been rejected."
+                  + " Corrected from the store in %dms (%d → %d block(s)). live η=%s store η=%s |"
+                  + " live next-η=%s store next-η=%s (#198b)",
+              cur, millis, beforeFolded, foldedBlocks,
+              describe(beforeEta), describe(afterEta),
+              describe(beforeNext), describe(afterNext)));
+    } else {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "✓ from-genesis η reconciled at the epoch %d rollover — live fold matches the store"
+                  + " (%d block(s), %dms) η=%s",
+              cur, foldedBlocks, millis, describe(afterEta)));
+    }
+  }
+
+  private static byte[] valueOf(com.zw3rk.bean.ledger.conway.Nonce nonce) {
+    byte[] v = nonce == null ? null : nonce.value();
+    return v == null ? null : v.clone();
   }
 
   /** A passive observer imposes no resume constraint — the UTxO overlay owns the follow point. */
@@ -291,12 +384,19 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
             "↻ from-genesis: rebuilding the Praos epoch nonce η from the local chain (%d"
                 + " block(s))…",
             total));
-    Optional<StoredBlock> cursor = chainDb.next(null);
-    while (cursor.isPresent()) {
-      StoredBlock b = cursor.get();
-      applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
-      cursor = chainDb.atNumber(b.blockNo() + 1);
+    boolean outer = bulkFolding;
+    bulkFolding = true; // #198b: a boot rebuild is store-exact by construction — never reconcile
+    try {
+      Optional<StoredBlock> cursor = chainDb.next(null);
+      while (cursor.isPresent()) {
+        StoredBlock b = cursor.get();
+        applyBlock(new LedgerPoint(b.slotNo(), b.hash()), b.body());
+        cursor = chainDb.atNumber(b.blockNo() + 1);
+      }
+    } finally {
+      bulkFolding = outer;
     }
+    lastReconciledEpoch = replay.currentEpoch();
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
