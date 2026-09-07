@@ -325,6 +325,10 @@ public final class ConwayTx {
     List<Transaction.Input> collateralInputs = new ArrayList<>();
     Transaction.Output[] collateralReturn = {null};
     long[] totalCollateral = {0};
+    // L2: presence of key 17 is tracked separately. `total == 0` cannot stand in for "absent" —
+    // an explicit SJust 0 is a value the pinned Babbage rule still compares against the collected
+    // balance, and conflating the two skipped that comparison entirely.
+    boolean[] totalCollateralPresent = {false};
     List<byte[]> requiredSigners = new ArrayList<>();
     // The "absent" sentinel for these three optional fields is a NEGATIVE long. `readUInt` returns
     // the raw 64 bits, so a declared CBOR uint in [2^63, 2^64-1] also lands negative and used to
@@ -440,6 +444,7 @@ public final class ConwayTx {
                     "total_collateral coin declares >= 2^63: " + Long.toUnsignedString(v));
               }
               totalCollateral[0] = v;
+              totalCollateralPresent[0] = true;
             }
             case 18 ->
                 referenceInputs.addAll(
@@ -494,9 +499,16 @@ public final class ConwayTx {
       throw new IllegalStateException("trailing bytes after transaction_body");
     }
     Transaction.Collateral collateral =
-        collateralInputs.isEmpty() && collateralReturn[0] == null && totalCollateral[0] == 0
+        collateralInputs.isEmpty()
+                && collateralReturn[0] == null
+                && totalCollateral[0] == 0
+                && !totalCollateralPresent[0]
             ? Transaction.Collateral.NONE
-            : new Transaction.Collateral(collateralInputs, collateralReturn[0], totalCollateral[0]);
+            : new Transaction.Collateral(
+                collateralInputs,
+                collateralReturn[0],
+                totalCollateral[0],
+                totalCollateralPresent[0]);
     Transaction.ValidityInterval validity =
         validityStart[0] < 0 && validityEnd[0] < 0
             ? Transaction.ValidityInterval.ALWAYS

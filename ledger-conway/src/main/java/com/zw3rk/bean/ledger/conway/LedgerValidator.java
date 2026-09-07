@@ -791,7 +791,11 @@ public final class LedgerValidator {
         ExactCoinArithmetic.add(returned, collateral.total(), "declared total collateral");
     BigInteger collected =
         ExactCoinArithmetic.subtract(collateralIn, returned, "collected collateral");
-    if (collateral.total() != 0 && !collateralIn.equals(returnedAndTotal)) {
+    // L2: gate on PRESENCE, not on the value being nonzero. Babbage Rules/Utxo.hs skips this
+    // equality only for SNothing; an explicit SJust 0 must still equal the collected balance, and
+    // a positive collected balance can satisfy the minimum-collateral percentage while the
+    // declared total is zero — so the percentage check below does not cover this case.
+    if (collateral.totalPresent() && !collateralIn.equals(returnedAndTotal)) {
       // ConwayUtxoPredFailure.IncorrectTotalCollateralField (UTXO Sum 20): the computed collateral
       // balance (Σ inputs − return) does not match the body's declared total-collateral (#102).
       throw new ValidationException(

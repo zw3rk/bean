@@ -460,11 +460,28 @@ public record Transaction(
    * consumed instead of the regular inputs/outputs only when the tx is marked invalid
    * (phase-2-failed).
    */
-  public record Collateral(List<Input> inputs, Output returnOutput, long total) {
-    public static final Collateral NONE = new Collateral(List.of(), null, 0);
+  /**
+   * The collateral a phase-2 transaction pledges. {@code totalPresent} records whether {@code
+   * total_collateral} (body key 17) was actually on the wire, which is <b>not</b> recoverable from
+   * {@code total} alone: Babbage {@code Rules/Utxo.hs} skips the balance equality only for {@code
+   * SNothing}, so an explicit {@code SJust 0} must still be compared (L2). Collapsing the two into
+   * "total == 0" let a transaction declare zero while collecting a positive balance.
+   */
+  public record Collateral(
+      List<Input> inputs, Output returnOutput, long total, boolean totalPresent) {
+    public static final Collateral NONE = new Collateral(List.of(), null, 0, false);
+
+    /**
+     * As the canonical constructor, inferring presence from {@code total != 0} — today's meaning,
+     * kept for every caller that does not decode from the wire and so cannot know any better.
+     * Only the decoder, which sees whether key 17 appeared, supplies presence explicitly.
+     */
+    public Collateral(List<Input> inputs, Output returnOutput, long total) {
+      this(inputs, returnOutput, total, total != 0);
+    }
 
     public boolean isEmpty() {
-      return inputs.isEmpty() && returnOutput == null && total == 0;
+      return inputs.isEmpty() && returnOutput == null && total == 0 && !totalPresent;
     }
   }
 
