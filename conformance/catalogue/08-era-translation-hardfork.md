@@ -23,6 +23,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-01: Byron address bytes are wrapped verbatim into a Shelley bootstrap address, never re-derived
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the Byron address bytes are the UTxO key, so any re-serialisation changes it
 - **Applies to**: Byron → Shelley (protocol version 1 → 2)
 - **Behaviour**: `translateCompactTxOutByronToShelley` builds a Shelley `TxOutCompact` whose address field is
   `fromBoostrapCompactAddress compactAddr = UnsafeCompactAddr . Byron.unsafeGetCompactAddress`. This is a raw
@@ -57,6 +58,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-02: TxId hashes are byte-reinterpreted across the Byron/Shelley hash-algorithm boundary
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the Byron `TxId` hash is plain Blake2b-256, not a SHA3-then-Blake2b composition
+- **Deviation**: MUST-INHERIT — the same 32 bytes are reused as the Shelley `TxId`, so re-hashing breaks every Byron-origin input
 - **Applies to**: Byron → Shelley
 - **Behaviour**: `translateTxIdByronToShelley` takes the raw 32 hash bytes of a Byron `TxId` and reinterprets
   them directly as a Shelley `Hash Blake2b_256` via `hashFromBytesShort`, with a comment explicitly stating the
@@ -96,6 +98,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-03: Zero-value Byron outputs are silently dropped, not carried into the Shelley UTxO
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: REPORT-UPSTREAM — the zero-value filter moved boundaries in an ungated 2023 commit, so a from-genesis replay today drops entries the Shelley-through-Babbage chain actually held on any network with a zero-value Byron output (mainnet has none)
 - **Applies to**: Byron → Shelley
 - **Behaviour**: `translateUTxOByronToShelley` filters the translated map with `txOutShelley ^. coinTxOutL /= zero`
   — any Byron TxOut worth exactly 0 ADA (these exist on some testnets from AVVM initialization quirks) is dropped
@@ -139,6 +142,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-04: Byron genesis/delegation verification keys are never translated — GenDelegs comes 100% from the Shelley genesis file
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `GenDelegs` comes verbatim from the Shelley genesis file; deriving it from Byron state gives a wrong or empty map
 - **Applies to**: Byron → Shelley
 - **Behaviour**: The translated `NewEpochState`'s `dsGenDelegs` is *not* derived from Byron's on-chain delegation
   map at all. It is `GenDelegs $ fbtcGenDelegs transCtxt`, i.e. taken wholesale from `FromByronTranslationContext`,
@@ -177,6 +181,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-05: Shelley PParams right after the hard fork come 100% from the Shelley genesis file — there is no Byron→Shelley protocol-parameter mapping function anywhere in the codebase
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the post-boundary `PParams` are the genesis file's values, and every fee and size check reads them
 - **Applies to**: Byron → Shelley
 - **Behaviour**: `translateToShelleyLedgerStateFromUtxo` sets both `curPParamsEpochStateL` and
   `prevPParamsEpochStateL` to `fbtcProtocolParams transCtxt`, which is `sgProtocolParams` from the Shelley genesis
@@ -205,6 +210,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-06: `nesBprev`/`nesBcur` (blocks-made history) reset to empty at the Byron→Shelley boundary
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the whole constructed record is post-boundary ledger state
 - **Applies to**: Byron → Shelley
 - **Behaviour**: The translated `NewEpochState` sets both `nesBprev = BlocksMade Map.empty` and
   `nesBcur = BlocksMade Map.empty`. No Byron-era block-production data (which pools/BFT issuers produced which
@@ -237,6 +243,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-07: The Shelley reserves pot at the boundary is `maxLovelaceSupply − sum(translated UTxO)`, and the treasury starts at exactly 0
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the reserves pot drives monetary expansion from the first Shelley epoch
 - **Applies to**: Byron → Shelley
 - **Behaviour**: `reserves = word64ToCoin (fbtcMaxLovelaceSupply transCtxt) <-> sumCoinUTxO utxoShelley`; treasury
   is hardcoded `Coin 0`. `fbtcMaxLovelaceSupply` is `sgMaxLovelaceSupply` from the Shelley genesis
@@ -266,6 +273,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-08: AVVM/bootstrap-redeemer addresses are stashed at the Byron→Shelley boundary, then deleted and refunded to reserves at the *next* hard fork, Shelley→Allegra
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the stash-then-refund dance decides the Allegra UTxO set and the reserves pot
 - **Applies to**: Byron → Shelley (stash) and Shelley → Allegra (delete + refund)
 - **Behaviour**: At the Byron→Shelley boundary, every already-translated UTxO entry whose address is a Byron
   bootstrap *redeemer* address (`isBootstrapRedeemer`, i.e. AVVM addresses) is additionally copied into a
@@ -330,6 +338,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-09: On mainnet, `ShelleyGenesis`'s `initialFunds` is empty — the `genesisUTxO`/`initialFundsPseudoTxIn` machinery is never exercised by the real Byron→Shelley hard fork
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the genesis hash was truncated to 63 hex digits and the cross-reference named the wrong finding
+- **Deviation**: MUST-INHERIT — which of the two seeding paths runs decides the initial UTxO set
 - **Applies to**: Byron → Shelley (mainnet specifically); relevant to any from-scratch Shelley-only testnet
 - **Behaviour**: `Cardano.Ledger.Shelley.Genesis` defines `genesisUTxO`/`initialFundsPseudoTxIn`, which builds a
   pseudo-UTxO by hashing `sgInitialFunds` addresses into `TxIn`s — one pseudo-transaction per address, output index
@@ -358,6 +367,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-10: `sgSystemStart` on mainnet is the *Byron* genesis launch time (2017-09-23), not the Shelley hard-fork date — slot 0 is continuous across the boundary
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `systemStart` is Byron's launch time, so changing it offsets every slot/time conversion after the boundary
 - **Applies to**: Byron → Shelley; every subsequent era's `EraParams`/wall-clock translation
 - **Behaviour**: `mainnet-shelley-genesis.json`'s `systemStart` field is `2017-09-23T21:44:51Z`, which is exactly
   `mainnet-byron-genesis.json`'s `startTime` (Unix `1506203091`) converted to ISO-8601 — i.e. Byron's original
@@ -387,6 +397,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-11: The "submit before end of epoch" boundary is `firstSlotNextEpoch − 2 × stabilityWindow`, and `stabilityWindow = ⌈3k/f⌉` — i.e. effectively `⌈6k/f⌉` slots before the epoch end, not "2k"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the vector named `VoteForThisEpoch`, which is the *before*-deadline failure
+- **Deviation**: MUST-INHERIT — the deadline decides which `Update` proposals are accepted and therefore which `PParams` enact
 - **Applies to**: Shelley through Babbage (PPUP/`Update` mechanism; removed in Conway, see HFK-14)
 - **Behaviour**: `getTheSlotOfNoReturn` computes `pointOfNoReturn = firstSlotNextEpoch - Duration (2 *
   stabilityWindow)`, where `stabilityWindow` is a `Globals` field computed once from genesis as
@@ -455,6 +466,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-12: The candidate-nonce freeze point is `3k/f` through Babbage and `4k/f` only from Conway — the ledger's 4k/f `randomnessStabilisationWindow` drives `RUPD`, not the nonce
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the nonce-freeze window is 3k/f through Babbage and 4k/f only from Conway; re-graded CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — the freeze point decides the next epoch's `eta0` and with it the whole leader schedule
 - **Applies to**: The **candidate-nonce freeze**, era-gated: Shelley, Allegra, Mary, Alonzo (TPraos `UPDN`) *and
   Babbage* (Praos, explicitly overridden) freeze at `3k/f`; Conway and Dijkstra freeze at `4k/f`. The freeze point
   therefore **moved at the Chang hard fork**. Separately, the ledger's `Globals.randomnessStabilisationWindow`
@@ -540,6 +552,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-13: `pvCanFollow` — the only two legal protocol-version bumps
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the legality rule decides which protocol-version bumps are accepted
 - **Applies to**: Shelley through Babbage `Update`/PPUP proposals; reused by Conway's `HardForkInitiation` action
   (HFK-15)
 - **Behaviour**: A new `ProtVer (major', minor')` may legally follow `ProtVer (major, minor)` iff EITHER
@@ -565,6 +578,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-14: The `PPUP`/`Update` mechanism is *completely removed* from Conway onward — it is a `VoidEraRule`, enforced at the type level
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a Conway body carrying the old `update` field must not decode, and parameter changes must come through `GOV`
 - **Applies to**: Conway (protocol version 9+) onward
 - **Behaviour**: `EraRule "PPUP" ConwayEra = VoidEraRule "PPUP" ConwayEra` (likewise for `EraRuleFailure` and
   `EraRuleEvent`) — there is no genesis-delegate voting for protocol parameters in Conway at all. It is replaced by
@@ -606,6 +620,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-15: Conway's `HardForkInitiation` governance action reuses the exact same `pvCanFollow` bump rule as the old PPUP mechanism
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the same bump rule decides which `HardForkInitiation` proposals are accepted
 - **Applies to**: Conway (protocol version 9+)
 - **Behaviour**: `conwayGovTransition` checks, for any proposal that is (transitively) a `HardForkInitiation`
   following a previous one, `guard (not (pvCanFollow prevProtVer newProtVer))` — reusing HFK-13's exact function,
@@ -637,6 +652,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-16: Conway's "bootstrap phase" is `pvMajor == 9` *exactly*, not `pvMajor >= 9`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — equality rather than `>=` decides which proposals are accepted once the chain passes pv 9
 - **Applies to**: Conway protocol version 9 only (not 10 or 11)
 - **Behaviour**: `hardforkConwayBootstrapPhase pv = pvMajor pv == natVersion @9`. During bootstrap phase, proposals
   are restricted (HFK-17) and refund-account-existence checks are skipped
@@ -663,6 +679,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-17: During bootstrap phase (Conway PV9 only), only `ParameterChange`, `HardForkInitiation`, and `InfoAction` proposals are allowed
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — `NewCommittee` and `TreasuryDonation` are not `GovAction` constructors
+- **Deviation**: MUST-INHERIT — the three-constructor whitelist decides which proposals are accepted at pv 9
 - **Applies to**: Conway protocol version 9 only
 - **Behaviour**: `isBootstrapAction` whitelists exactly three `GovAction` constructors; every other proposal is
   rejected with `DisallowedProposalDuringBootstrap` while `hardforkConwayBootstrapPhase` holds (HFK-16). `GovAction`
@@ -705,6 +722,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-18: `nOpt = 0` is only legal as a `ParameterChange` value *before* protocol version 11
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `nOpt = 0` is well-formed before pv 11 and malformed from pv 11
 - **Applies to**: Conway protocol versions 9–10 vs. 11+
 - **Behaviour**: `ppuWellFormed` includes `pvMajor pv < natVersion @11 || isValid (/= 0) ppuNOptL` — i.e. a proposed
   `nOpt` (desired pool count) of 0 is well-formed at PV9/10 but becomes malformed (rejected) starting at PV11.
@@ -735,6 +753,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-19: Byron's protocol-version bump requires a candidate confirmed at least `4k` slots before the new epoch — and takes effect only at the epoch boundary, not immediately
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `4k` confirmation delay decides when Byron adopts a protocol version, hence when the fork becomes possible
 - **Applies to**: Byron (protocol version 0/1) update mechanism — this is what actually triggers "readiness" for the
   Byron→Shelley hard fork on mainnet
 - **Behaviour**: `tryBumpVersion` (the `PVBUMP` rule) filters `candidateProtocolVersions` down to those whose
@@ -783,6 +802,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-20: Byron's endorsement threshold is `floor(stakeRatio × numGenesisKeys)` — mainnet's exact worked value is 4-of-7, not a simple majority
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `floor(ratio × n)` threshold decides when a candidate is confirmed
 - **Applies to**: Byron update mechanism
 - **Behaviour**: `upAdptThd numGenKeys pps = floor $ stakeRatio * toRational numGenKeys`, where `stakeRatio` comes
   from the genesis-configured softfork rule's minimum threshold (`srMinThd . ppSoftforkRule`). The in-source
@@ -831,6 +851,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-21: Shelley→Allegra and Allegra→Mary make *zero* changes to `PParams` — proven by the generic `coerce` default translation instance, which only type-checks when the underlying HKD record layout is identical
 - **Severity**: COSMETIC (informative — confirms absence of change)
 - **Verified**: CORRECTED by review 2026-09-03 — the cited Allegra golden file and its `gen-golden` target do not exist
+- **Deviation**: MUST-INHERIT — the identity translation *is* the behaviour; inventing a field change at these boundaries diverges
 - **Applies to**: Shelley → Allegra → Mary (protocol versions 2 → 3 → 4)
 - **Behaviour**: `instance TranslateEra AllegraEra PParams` (and identically for `MaryEra`) has *no method body* —
   it uses the class's `default translateEra`, which requires
@@ -869,6 +890,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-22: Alonzo's genesis `costModels` JSON must contain `PlutusV1`; any other language key is silently ignored, not rejected
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — an unknown cost-model language key is ignored, not a parse failure
+- **Deviation**: MUST-INHERIT — the parsed cost models become the era's protocol parameters, so both extra strictness and extra leniency are wrong here
 - **Applies to**: Mary → Alonzo (protocol version 5)
 - **Behaviour**: `FromJSON AlonzoGenesis` parses `costModels` with the language list restricted to `[PlutusV1]`:
   `parseCostModels False [PlutusV1] =<< o .: "costModels"` (`Genesis.hs:225`). The restricted parser is a
@@ -912,6 +934,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-23: A `ProposedPPUpdates` proposal that is "in flight" across the Mary→Alonzo boundary loses all new Alonzo-only field values — they become `SNothing`, not genesis-sourced
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an in-flight proposal's Alonzo-only fields become `SNothing`, which decides what enacts at the next epoch
 - **Applies to**: Mary → Alonzo (protocol version 4 → 5)
 - **Behaviour**: `TranslateEra AlonzoEra PParams` uses `upgradePParams upgradeArgs` (sourced from the Alonzo genesis
   file, via `AlonzoGenesisWrapper upgradeArgs _`), giving the *current* `PParams` real values for the eight new
@@ -958,6 +981,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-24: The `d` (decentralization) and `extraEntropy` protocol parameters are dropped entirely at the **Alonzo→Babbage** boundary (PV7), not later
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `d` and `extraEntropy` do not exist in the Babbage `PParams` record or its CBOR shape
 - **Applies to**: Alonzo → Babbage (protocol version 6 → 7)
 - **Behaviour**: `AlonzoPParams` still has `appD`/`appExtraEntropy` fields with lenses (`hkdDL`, `hkdExtraEntropyL`).
   `BabbagePParams` has **no** such fields at all — they are gone from the record. Downgrading (Babbage→Alonzo, used
@@ -987,6 +1011,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-25: `coinsPerUTxOWord` → `coinsPerUTxOByte` is a genuine unit conversion (divide by 8, round down) for the real `PParams` translation — mainnet's exact value is `34482 → 4310`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `34482 div 8 = 4310` is the min-UTxO constant every Babbage output is measured against
 - **Applies to**: Alonzo → Babbage (protocol version 6 → 7)
 - **Behaviour**: `upgradeBabbagePParams True AlonzoPParams{..}` converts `appCoinsPerUTxOWord` via
   `coinsPerUTxOWordToCoinsPerUTxOByte (CoinPerWord (Coin c)) = CoinPerByte . CompactCoin $ fromIntegral (c `div` 8)`
@@ -1013,6 +1038,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-26: A *second*, non-dividing `coinsPerUTxOWord`→`coinsPerUTxOByte` conversion function exists for upgrading an already-signed transaction body — using it instead of the dividing conversion (or vice versa) is wrong
 - **Severity**: VALIDITY — call site confirmed (corrects an earlier "no call site found" pass over `cardano-ledger`/`ouroboros-consensus` alone; the real call site lives in `cardano-ledger-api`, a third package not originally searched)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — transaction-building tooling only; the node never runs this path, though the wrong conversion produces a transaction the network rejects
 - **Applies to**: Alonzo → Babbage, specifically upgrading an Alonzo-built `TxBody`/`Update` (e.g. a tx-building-tool draft) into Babbage tx-body shape when that update proposes a `coinsPerUTxOWord` change
 - **Behaviour**: `coinsPerUTxOWordToCoinsPerUTxOByteInTx (CoinPerWord (Coin c)) = CoinPerByte . toCompactPartial $
   Coin c` — this does **not** divide by 8; it reinterprets the same raw integer under the new unit tag. The doc
@@ -1085,6 +1111,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-27: `upgradeAlonzoTxOut`/`upgradeTxOut` always set the new `referenceScript` field to `SNothing` when translating Alonzo→Babbage TxOuts — no data is invented
 - **Severity**: COSMETIC (confirms straightforward behaviour, but easy to get subtly wrong via a wrong default)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the new field is `SNothing`, and any other default changes the translated `TxOut`
 - **Applies to**: Alonzo → Babbage
 - **Behaviour**: `upgradeAlonzoTxOut` maps each of the 4 Alonzo `TxOut` compact-representation constructors 1:1 to
   the corresponding Babbage constructor, and `mkBasicTxOut` for Babbage sets `NoDatum SNothing` for the new
@@ -1112,6 +1139,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-28: `ConwayGenesis`'s `delegs`/`initialDReps` fields are IGNORED by the real Babbage→Conway hard-fork translation — they are only consumed by a *separate* genesis-network bootstrap code path
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — seeding `delegs`/`initialDReps` on the hard-fork path invents DRep state the network does not have
 - **Applies to**: Babbage → Conway (protocol version 8 → 9); specifically the *real mainnet hard fork*, as opposed
   to spinning up a pure-Conway devnet from scratch
 - **Behaviour**: `ConwayGenesis` has `cgDelegs :: ListMap (Credential Staking) Delegatee` and
@@ -1165,6 +1193,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-29: Every account's DRep delegation is forced to `Nothing` at the Babbage→Conway boundary
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — every account's DRep delegation is a hard reset to `Nothing`, not a per-account derivation
 - **Applies to**: Babbage → Conway
 - **Behaviour**: `TranslateEra ConwayEra DState` maps each pre-existing `ShelleyAccountState` to a
   `ConwayAccountState` with `casDRepDelegation = Nothing` unconditionally (only `casStakePoolDelegation` is
@@ -1197,6 +1226,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-30: The interim constitutional committee and constitution at the Babbage→Conway hard fork come **wholly** from the Conway genesis file — mainnet's exact values are 7 members, 2/3 threshold, epoch-580 expiry each
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the committee and constitution come verbatim from genesis and seed every ratification threshold
 - **Applies to**: Babbage → Conway (the "Chang #1" hard fork)
 - **Behaviour**: `translateGovState` sets `cgsCommitteeL .~ SJust cgCommittee` and `cgsConstitutionL .~
   cgConstitution` directly from the `ConwayGenesis` translation-context value — there is no derivation from prior
@@ -1233,6 +1263,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-31: A landmine, documented in-source: the DRep-pulser's `EnactState` must be seeded from the *same* translated `EnactState` used for the current `GovState`, or the first `EPOCH` rule call resets the pulser
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a default `EnactState` in the pulser is reset on the first `EPOCH`, changing what ratifies
 - **Applies to**: Babbage → Conway
 - **Behaviour**: `TranslateEra ConwayEra NewEpochState` explicitly constructs a fresh `RatifyState` whose
   `EnactState` is derived via `mkEnactState (es ^. epochStateGovStateL)` — i.e. computed from the *already
@@ -1273,6 +1304,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-32: The Conway genesis's PlutusV3 cost model is *merged* into the carried-forward (Babbage) cost-models map, not used to replace it
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — replacing rather than merging the cost-model map drops PlutusV1/V2 pricing
 - **Applies to**: Babbage → Conway
 - **Behaviour**: `cppCostModels = THKD $ hkdLiftA2 (\old new -> updateCostModels old (CostModelsUpdate new))
   bppCostModels (hkdMap (Proxy @f) (mkCostModels . Map.singleton PlutusV3) ucppPlutusV3CostModel)` — the
@@ -1305,6 +1337,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-33: `ProtVer` becomes non-updatable via `ParameterChange` starting in Conway (`toNoUpdate`)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `ProtVer` has no settable slot in a Conway `ParameterChange`
 - **Applies to**: Conway onward
 - **Behaviour**: `upgradeConwayPParams` sets `cppProtocolVersion = toNoUpdate @f @ProtVer bppProtocolVersion` — the
   `ProtVer` field is wrapped so that it can never appear as a settable field in a Conway `ParameterChange`
@@ -1327,6 +1360,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-34: Folded into HFK-03
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into HFK-03; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see HFK-03 (Byron → Shelley).
 - **Behaviour**: This recorded a discrepancy between `cardano-ledger/CHANGELOG.md:272` ("Clear out TxOuts with zero
   value from the UTxO upon translation into Conway", under the `## 8.2` heading at `:262`) and the current
@@ -1345,6 +1379,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-35: Conway→Dijkstra: any in-progress DRep-pulsing computation is forcibly completed at the boundary, not translated incrementally
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the pulser is force-completed at the boundary, which fixes the DRep stake distribution carried into Dijkstra
 - **Applies to**: Conway → Dijkstra (protocol version 11 → 12)
 - **Behaviour**: `TranslateEra DijkstraEra DRepPulsingState` is `pure $ DRComplete (translateEra' ctxt x)
   (translateEra' ctxt y) where (x, y) = finishDRepPulser dps` — regardless of whether the source `dps` was already
@@ -1395,6 +1430,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-36: Byron's genesis hash is computed over **re-rendered canonical JSON**, not the raw file bytes — the opposite of every later era
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the hash is over re-rendered canonical JSON, so any other input yields a value no other node computes
 - **Applies to**: Byron genesis specifically; contrast with HFK-37 for every later era
 - **Behaviour**: `readGenesisData` reads the file's raw bytes, but the hash is computed as `GenesisHash $ hashRaw
   (renderCanonicalJSON genesisDataJSON)` — i.e. the bytes are first **parsed** as canonical JSON
@@ -1441,6 +1477,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-37: Shelley/Alonzo/Conway genesis hashes are computed as `blake2b-256` of the **raw file bytes**, exactly as read from disk (whitespace-sensitive)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — all three genesis hashes were truncated to 63 hex digits; the Dijkstra path is confirmed, not unverified
+- **Deviation**: MUST-INHERIT — the raw-bytes hash is checked against the config and, for Shelley, becomes the initial nonce
 - **Applies to**: Shelley, Alonzo, Conway and Dijkstra — all four `readGenesis` functions are literally
   `readGenesis = readGenesisAny` (`Alonzo.hs:22-26`, `Conway.hs:105-109`, `Dijkstra.hs:49-53`), reusing
   `Cardano.Node.Protocol.Shelley`'s `readGenesisAny`/`checkExpectedGenesisHash`
@@ -1495,6 +1532,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-38: The TPraos initial epoch nonce is *literally* `Nonce(blake2b-256(shelley-genesis-file-bytes))` — computed in `cardano-node`'s config layer, not in consensus or the ledger
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — `PrtclState`'s field order is counters/evolving/candidate and the state has six leaf fields, not five
+- **Deviation**: MUST-INHERIT — the initial nonce seeds epoch-0 leader election, and the six `ChainDepState` leaf fields are seeded three different ways
 - **Applies to**: Byron → Shelley (and any pure-Shelley-genesis network)
 - **Behaviour**: `genesisHashToPraosNonce (GenesisHash h) = Nonce (Crypto.castHash h)` — the initial TPraos epoch
   nonce is a direct reinterpretation of the Shelley genesis file's hash (HFK-37) as a `Nonce` value (a hash-sized
@@ -1571,6 +1609,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-39: The node's default maximum supported protocol version is hardcoded to 11 (Conway) unless an experimental-hardforks configuration flag is set, in which case 12 (Dijkstra) is announced
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `maxMajorProtVer` bounds which headers the node accepts, so announcing pv 12 unconditionally accepts blocks a reference node refuses
 - **Applies to**: Conway → Dijkstra (protocol version 11 → 12)
 - **Behaviour**: `cardanoProtocolVersion = if npcExperimentalHardForksEnabled then ProtVer (natVersion @12) 0 else
   ProtVer (natVersion @11) 0` — this value becomes `maxMajorProtVer` for the whole node (used to construct
@@ -1606,6 +1645,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-40: REFUTED — `readGenesisMaybe` is dead code, and nothing pins the node's maximum protocol version to 8 when a Conway genesis file is absent
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — refuted
 - **Applies to**: Babbage → Conway node configuration — recorded here as a disproved claim so it is not
   reimplemented as a genesis-less Conway fallback
 - **Behaviour**: **The disproved claim** was: "when no `conway-genesis-file` is configured, the node fabricates a
@@ -1665,6 +1705,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-41: `EraParams`/`SafeZone` — the consensus-side horizon that bounds when wall-clock↔slot translation is safe, and why it must be a *double* safe zone
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the safe zone decides how far past the tip slot/time translation is defined, which header validation and the Plutus time context both read
 - **Applies to**: All eras; the mechanism that governs whether a future hard-fork boundary's exact epoch is "known"
   or must be predicted
 - **Behaviour**: `EraParams { eraEpochSize, eraSlotLength, eraSafeZone, eraGenesisWin, eraPerasRoundLength }` is the
@@ -1740,6 +1781,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-42: `TriggerHardForkAtVersion` on mainnet always equals the next era's `eraProtVerLow` — and the Shelley-side HFC additionally waits for `k` *blocks* (not slots) past the PPUP voting deadline before it will report the transition epoch to the Hard Fork Combinator as certain
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the trigger version and the `k`-blocks wait decide the epoch at which Bean changes era, hence which rules it applies
 - **Applies to**: Every Shelley-based era boundary (Shelley→Allegra→Mary→Alonzo→Babbage→Conway→Dijkstra)
 - **Behaviour**: Two distinct facts, both consensus-side (not ledger-side):
   1. `toTriggerHardFork` maps `CardanoTriggerHardForkAtDefaultVersion` (the default, always used for real networks)
@@ -1813,6 +1855,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-43: Byron's consensus-side hard-fork trigger accepts a candidate by *either* of two independent stability paths — 2k *slots* (the ledger's own verdict) or k *blocks* — a third and fourth threshold distinct from the ledger's `4k`-slot/4-of-7-key confirmation rule (HFK-19/20)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — consensus also accepts a candidate the Byron ledger already calls stable at 2k slots
+- **Deviation**: MUST-INHERIT — the two acceptance paths decide when the Byron→Shelley transition epoch is reported, hence when the era changes
 - **Applies to**: Byron → Shelley specifically
 - **Behaviour**: The Byron *ledger* (`cardano-ledger`) only adopts a new protocol version once a candidate is
   confirmed `4k` slots deep (HFK-19) by a genesis-key endorsement threshold (HFK-20) — but that adoption is itself
@@ -1912,6 +1955,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-44: `NonZero`'s non-zero invariant is enforced only at decode time, not at construction time, and the wrapper is wire-transparent (no CBOR/JSON envelope)
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `securityParam: 0` must be a genesis-parse failure, and the field must encode as a bare integer
 - **Applies to**: Every genesis field typed `NonZero a` — notably `ShelleyGenesis.sgSecurityParam :: !(NonZero Word64)` (HFK-05's `k`) and `UpgradeDijkstraPParams.udppRefScriptCostStride :: HKD f (NonZero Word32)`
 - **Behaviour**: `newtype NonZero a = NonZero {unNonZero :: a}` derives its `EncCBOR`/`ToCBOR`/`ToJSON` instances
   `newtype`-transparently, so a `NonZero Word64` is encoded on the wire as a bare integer — no tag, no wrapper
@@ -1965,6 +2009,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-45: Babbage→Conway ledger-state translation silently discards any still-pending genesis-key `ProposedPPUpdates` from the old PPUP mechanism
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the Chang #1 proposal *was* pending and *was* dropped; correctness rested on `sgsFuturePParams`
+- **Deviation**: MUST-INHERIT — the dropped proposals and the carried `futurePParams` decide what the first Conway epoch enacts
 - **Applies to**: Babbage → Conway boundary (the "Chang #1" hard fork)
 - **Behaviour**: `translateGovState` builds the new `ConwayGovState` starting from `emptyGovState`, copying over
   only `curPParams`/`prevPParams`/`futurePParams` (already-decided parameter state, HFK-25-style translation) —
@@ -2017,6 +2062,7 @@ Real mainnet genesis files used for concrete test vectors live at
 ### HFK-46: Legacy pointer-address (`Ptr`) instant-stake balances have no representation in Conway and are silently dropped at the Babbage/Conway boundary
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the 2026-09-03 review: instant stake feeds `computeDRepDistr`, hence ratification)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — pointer stake feeds `computeDRepDistr` and therefore ratification
 - **Applies to**: Babbage → Conway boundary, `UTxOState` translation
 - **Behaviour**: `ShelleyInstantStake` (used through Babbage) carries two maps: `sisCredentialStake`
   (stake-credential-keyed) and `sisPtrStake` (legacy `Ptr`/pointer-address-keyed). `ConwayInstantStake` is a
@@ -2073,6 +2119,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-47: Conway has an intra-era `HARDFORK` rule that rewrites ledger state at protocol versions 10 and 11 — a hard fork inside an era, with no `TranslateEra` instance anywhere
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the `HARDFORK` rule rewrites ledger state once, at the exact pv 10 and pv 11 boundaries
 - **Applies to**: Conway, at the epoch boundary on which the protocol version changes — on mainnet 9 → 10 (Plomin)
   and 10 → 11. Not an era boundary: Conway spans protocol versions 9–11, so no era translation runs at either.
 - **Behaviour**: The Conway `EPOCH` rule compares the just-enacted `PParams`' protocol version against the previous
@@ -2133,6 +2180,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-48: The input/reference-input disjointness check moves out of the `UTXO` rule at PV11 and becomes a PlutusV3-context-only check
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the check's scope changes at pv 11 in both directions, and so does the failure it raises
 - **Applies to**: Conway. Enforced for every transaction at PV9–10; enforced only while building a PlutusV3 script
   context from PV11 on.
 - **Behaviour**: `disjointRefInputs` fails a transaction whose `inputs` and `referenceInputs` intersect, but it is
@@ -2180,6 +2228,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-49: The hard-fork combinator translates the **un-ticked** old-era state and only then ticks it in the new era — every era-translation vector depends on this ordering
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — translating the un-ticked state fixes the input to every `TranslateEra` instance
 - **Applies to**: Every era boundary; the precondition under which every finding in Group D is stated.
 - **Behaviour**: `applyChainTickLedgerResult` for `HardForkBlock` does two things in a fixed order. First it
   *extends* the telescope — `extended = State.extendToSlot cfg slot st` — which is where translation happens; then
@@ -2230,6 +2279,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-50: Block-level reference-script size is measured against the block-start UTxO up to PV10 and against a UTxO that grows with each transaction from PV11
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the block-start versus accumulating UTxO decides whether a block near the reference-script limit is accepted
 - **Applies to**: Conway (`BBODY`), PV ≤ 10 vs PV ≥ 11
 - **Behaviour**: `validateBodyRefScriptsSizeTooBig` rejects a block whose total reference-script size exceeds
   `ppMaxRefScriptSizePerBlockG`. How the total is computed switches on the live major version:
@@ -2272,6 +2322,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-51: The `HeaderProtVerTooHigh` check is switched off on every non-mainnet network until protocol version 12
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the gate reads the network id, so enforcing it everywhere rejects testnet blocks every reference node accepts
 - **Applies to**: Conway `BBODY`, all networks; the gate reads the *network id* as well as the protocol version.
 - **Behaviour**: A block whose header announces a major protocol version more than one above the current one is
   rejected with `HeaderProtVerTooHigh` — but only if `netId == Mainnet || curProtVerMajor >= natVersion @12`:
@@ -2301,6 +2352,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-52: Before PV10, Conway's delegation rule deliberately preserves a known reverse-delegation bug — the flag is `pvMajor pv < 10`, passed in from the rule, and it is `False` everywhere else
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the preserved reverse-delegation bug is what pv 9 mainnet state contains, and it is the input to the pv 10 repair
 - **Applies to**: Conway `DELEG`, protocol version 9 versus 10+
 - **Behaviour**: `ConwayDelegCert` and `ConwayRegDelegCert` both call
   `processDelegationInternal (pvMajor pv < natVersion @10) ...`
@@ -2345,6 +2397,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-53: Plutus script semantics are keyed on the live **major protocol version**, not on the era — builtin availability changes at 9, 10 and 11 inside Conway
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — builtin availability follows the live major version, so phase-2 validity depends on reading that and not the era
 - **Applies to**: Alonzo onward, every major protocol version bump, including the ones inside an era.
 - **Behaviour**: The ledger threads `pvMajor` — not the era — into every Plutus decision it delegates to
   `plutus-ledger-api`:
@@ -2388,6 +2441,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-54: Ten CBOR decoders change shape at "PV9" and twenty at "PV12" — and none of them is named by a `hardfork*` predicate
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a decoder gate decides whether a transaction or block deserialises at all
 - **Applies to**: Conway (the `@9` gates) and Dijkstra (the `@12` gates). Because the decoder version at every
   network entry point is `eraProtVerLow @era` (`CBOR-79` in `01-cbor-serialisation.md`), these fire from the first
   block of the respective era, not part-way through it — but they are written as version tests, so a search for
@@ -2429,6 +2483,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-55: On the genesis-bootstrap path, a non-empty `delegs`/`initialDReps` with `networkId == Mainnet` is a hard `error`, not an ignore
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MECHANISM-FREE — Bean must refuse the same mainnet configurations; the reference's partial-function `error` on read is a route, and a clean configuration failure will do
 - **Applies to**: The `TransitionConfig` bootstrap path (`Cardano.Ledger.Conway.Transition`), mainnet only.
   Complements HFK-28, which covers the hard-fork path.
 - **Behaviour**: Both Conway-genesis injection lenses are wrapped in a guard:
@@ -2462,6 +2517,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-56: A transaction that was already validated is fully re-validated after a **major** protocol-version bump, and only then
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — mempool re-application only; re-validating more often than the major-version test requires is safe, while caching across a major bump is not
 - **Applies to**: Mempool re-application, every Shelley-based era
 - **Behaviour**: `reapplyValidatedTx` compares the protocol version recorded in the cached `ValidatedTx` against the
   live one and branches:
@@ -2495,6 +2551,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-57: `OutputTooBigUTxO` measures the serialised value at the **live** major protocol version, so the 4000-byte limit tracks the encoding, not the era
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the 4000-byte limit is measured against an encoding chosen by the live major protocol version
 - **Applies to**: Allegra `UTXO` and every later era that reuses it (the rule module is shared)
 - **Behaviour**: `validateOutputTooBigUTxO` rejects any output whose value serialises to more than `maxValSize =
   4000 :: Int64` bytes, and it serialises with `version = pvMajor (pp ^. ppProtocolVersionL)`:
@@ -2528,6 +2585,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-58: Byron's `kUpdateStabilityParam` haddock says "double the security param"; the code multiplies by four
 - **Severity**: COSMETIC (documentation hazard; the code is the one used in HFK-19)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the multiplier is 4, not the 2 the haddock claims, and it gates when Byron may fork
 - **Applies to**: Byron protocol constants; reading `Cardano/Chain/ProtocolConstants.hs`
 - **Behaviour**: The module defines two constants a slot apart:
   `kSlotSecurityParam = SlotCount . (*) 2 . unBlockCount` (`:18-19`, genuinely `2k`, used by the Byron ledger
@@ -2561,6 +2619,7 @@ in any `Translation.hs`, and none of them is a `hardfork*` predicate. A reimplem
 ### HFK-59: The script-integrity-hash mismatch changes its failure constructor at PV11
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the constructor and its CBOR encoding change at pv 11, and that value is what a client decodes
 - **Applies to**: Alonzo `UTXOW` and every later era reusing it; PV ≤ 10 versus PV ≥ 11
 - **Behaviour**: `checkScriptIntegrityHash` compares the supplied `scriptIntegrityHash` against the computed one
   and, on mismatch, emits a *different failure* depending on the live major version:

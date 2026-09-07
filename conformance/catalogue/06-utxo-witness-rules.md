@@ -21,6 +21,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-01: STS rules never short-circuit — every predicate in a rule is evaluated
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the accumulated failure list is returned to clients as `ApplyTxError`, so which predicates report is an observable value, not an internal route
 - **Applies to**: all eras, all rules
 - **Behaviour**: `applyRuleInternal` folds the whole free-monad rule program. A failing
   `Predicate` clause records the failure in a `StateT` and **returns the dummy value**, so
@@ -58,6 +59,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-02: The predicate-failure list is in **reverse** execution order, and sub-rule failures are re-reversed
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the ImpTest helpers compare ordered lists, so order goldens already exist
+- **Deviation**: MUST-INHERIT — the list order is part of the `ApplyTxError` value a client decodes, and every multi-failure golden compares it
 - **Applies to**: all eras
 - **Behaviour**: each failing `Predicate` **prepends** its (already reversed) batch to the
   accumulator, so a rule's own failures come out newest-first. A `SubTrans` (`trans @...`)
@@ -97,6 +99,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-03: Multiple `transitionRules` are a disjunction; a success discards all other rules' failures
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — no production rule declares alternative transitions, so Bean may implement each rule as a single deterministic path provided the verdict matches
 - **Applies to**: all eras (matters wherever `transitionRules` has more than one entry —
   **no production STS does**, see below)
 - **Behaviour**: `applySTSInternal` runs **every** transition rule, then picks the first one
@@ -132,6 +135,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-04: `whenFailureFree` gating means Plutus scripts are not run when an earlier UTXOS predicate failed
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the gating decides both whether the scripts run and whether `ValidationTagMismatch` is additionally reported
 - **Applies to**: Alonzo onwards
 - **Behaviour**: in UTXOS, script evaluation is wrapped in `when2Phase $ whenFailureFree $ …`.
   If `CollectErrors` already fired (e.g. a missing cost model), the scripts are **not**
@@ -160,6 +164,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-05: Mempool re-application skips every `runTestOnSignal` ("static") check
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — mempool re-application only; block application always runs the full policy, so re-checking the skipped predicates can at worst drop a transaction Bean would have kept
 - **Applies to**: all eras
 - **Behaviour**: `defaultReapplyValidatedTx` runs the LEDGER/MEMPOOL rule with
   `ValidateSuchThat (notElem lblStatic)`. Every check written with `runTestOnSignal` /
@@ -193,6 +198,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-06: Shelley UTXO check order — a tx with several defects fails for a *specific* reason set
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the check order fixes the reported failure list for any transaction with several defects
 - **Applies to**: Shelley (era rule reused by nothing else)
 - **Behaviour**: exact source order is
   1 `ExpiredUTxO` (ttl), 2 `InputSetEmptyUTxO`, 3 `FeeTooSmallUTxO`, 4 `BadInputsUTxO`,
@@ -228,6 +234,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-07: Shelley `ttl` is **inclusive** — `ttl == currentSlot` is valid (and the source comment is misleading)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an exclusive `ttl` rejects, one slot early, Shelley transactions that are on chain
 - **Applies to**: Shelley (pv 2) only; replaced by `ValidityInterval` from Allegra
 - **Behaviour**: the check succeeds iff `ttl >= slot`. So a tx with `ttl = s` is still valid
   in slot `s` and only becomes invalid at slot `s+1`. The haddock immediately above says
@@ -253,6 +260,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-08: Allegra+ `ValidityInterval` — inclusive lower bound, **exclusive** upper bound; `SNothing` is ±∞
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the inclusive/exclusive asymmetry decides acceptance at the interval boundary in every era from Allegra
 - **Applies to**: Allegra onwards
 - **Behaviour**: `inInterval slot (ValidityInterval lo hi)` is `lo <= slot` (when `lo` is
   `SJust`) and `slot < hi` (when `hi` is `SJust`). `SNothing` on either side removes that
@@ -283,6 +291,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-09: `InputSetEmptyUTxO` is never relaxed — Conway and Dijkstra both keep it
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — relaxing it would accept a transaction whose only inputs are reference inputs
 - **Applies to**: Shelley through Dijkstra
 - **Behaviour**: the spend-input set must be non-empty in every era. Conway and Dijkstra call
   the same Shelley helper. Dijkstra applies it to the **top-level** tx's own `inputs`
@@ -305,6 +314,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-10: `ValueNotConservedUTxO` — the exact consumed/produced split, including the mint-sign convention
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — Conway `produced` includes the treasury donation
+- **Deviation**: MUST-INHERIT — the consumed/produced split is the ada-preservation equation and every term decides acceptance
 - **Applies to**: all eras (details differ per era)
 - **Behaviour**: the predicate is a plain `consumed == produced` on the era's `Value`.
   * Shelley/Allegra (`getConsumedCoin`): `consumed = Σ coin(inputs ◁ utxo) + refunds + Σ withdrawals`;
@@ -358,6 +368,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-11: Key-deregistration refunds use the **stored** deposit, not the current `keyDeposit` pparam
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the refund enters value conservation, so any account registered under a different `keyDeposit` flips the verdict
 - **Applies to**: Shelley through Conway
 - **Behaviour**: `shelleyTotalRefundsTxCerts` folds over the certs keeping a running set of
   credentials registered *within this tx*. For an unregistration:
@@ -399,6 +410,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-12: Pool deposits — none for a re-registration, and none for a duplicate within one tx
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the deposit count enters value conservation
 - **Applies to**: all eras
 - **Behaviour**: `shelleyTotalDepositsTxCerts` counts *distinct* pool ids that are neither
   already registered in `PState` nor already seen earlier in the same certificate list.
@@ -434,6 +446,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-13: **Mary/Allegra `OutputTooSmallUTxO` uses `pointwise (<)` in the current source, so any multi-asset output escapes the min-UTxO check — but mainnet's Mary ran the strict form**
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the lenient Allegra/Mary form is a 2022 regression, mainnet Mary ran the strict form, severity re-graded to INTEROP
+- **Deviation**: REPORT-UPSTREAM — the lenient `pointwise (<)` form is an ungated February 2022 refactor regression; mainnet's Mary era ran the strict form, so implement that and tell the ledger team
 - **Applies to**: Allegra (pv 3), Mary (pv 4) — the Allegra UTXO rule is also the Mary UTXO rule
   (`eras/mary/impl/src/Cardano/Ledger/Mary/Era.hs:71`)
 - **Behaviour**: the predicate flags an output when
@@ -505,6 +518,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-14: `OutputBootAddrAttrsTooBig` measures only the derivation path + *unknown* attributes, the bound is `> 64`, and **only Shelley reports that constructor**
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the failure is reported as `OutputTooBigUTxO` in every era after Shelley, and UTX-58 is folded in here
+- **Deviation**: MUST-INHERIT — the `> 64` bound decides whether a Byron output is accepted, and the per-era constructor and CBOR tag are what a client decodes
 - **Applies to**: all eras (Shelley through Dijkstra); the reported failure differs per era
 - **Behaviour**: `bootstrapAddressAttrsSize` = `length (HDAddressPayload of aaVKDerivationPath)`
   (0 if absent) **+** `Byron.unknownAttributesLength attrs`. The network-magic attribute
@@ -569,6 +583,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-15: `MaxTxSizeUTxO` compares against a size that **omits the `IsValid` flag** (Alonzo+)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the size difference is exactly one byte
+- **Deviation**: MUST-INHERIT — the size that omits the `IsValid` byte sets both the min fee and the max-size boundary
 - **Applies to**: Alonzo onwards (fee and max-size both use this size)
 - **Behaviour**: `sizeAlonzoTxF` serialises with `toCBORForSizeComputation`, a **3-element**
   list `[body, wits, auxData]`, deliberately dropping the `IsValid` field "to keep the size
@@ -607,6 +622,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-16: Min-fee formulas differ per era; Conway adds a **tiered, exponentially growing** reference-script fee
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — stride and multiplier are era constants, not protocol parameters
+- **Deviation**: MUST-INHERIT — the computed min fee is what `FeeTooSmallUTxO` compares against
 - **Applies to**: Shelley (linear), Alonzo/Babbage (+ ExUnits price), Conway/Dijkstra (+ ref scripts)
 - **Behaviour**:
   * Shelley: `size × txFeePerByte + txFeeFixed`.
@@ -659,6 +675,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-17: **`TooManyCollateralInputs` is absent from the *current* Alonzo rule — but it was enforced for the whole of mainnet's Alonzo era**
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the check was enforced for mainnet's entire Alonzo era, severity re-graded to INTEROP
+- **Deviation**: REPORT-UPSTREAM — the Alonzo call site was deleted in December 2022 with no version gate, after mainnet had already left Alonzo, so enforce the bound mainnet's Alonzo ran and tell the ledger team
 - **Applies to**: Alonzo (pv 5–6) — omitted in the current source, enforced historically;
   Babbage onwards — enforced
 - **Behaviour**: `validateTooManyCollateralInputs` exists in `Alonzo/Rules/Utxo.hs:484-495`
@@ -708,6 +725,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-18: The whole collateral block is skipped when the redeemer map is empty
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the cited golden asserts only `InsufficientCollateral`
+- **Deviation**: MUST-INHERIT — the redeemer-map trigger decides whether a redeemer-free transaction with unpayable collateral is accepted
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `feesOK` = part 1 (`minFee <= txFee`) **plus**, *only when*
   `tx ^. witsTxL . rdmrsTxWitsL` is non-empty, the collateral validations
@@ -749,6 +767,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-19: `InsufficientCollateral` uses `balance × 100 >= fee × collateralPercentage` (no division)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the trap is floor/round, not ceiling
+- **Deviation**: MUST-INHERIT — the scaled-integer comparison decides acceptance at the collateral boundary
 - **Applies to**: Alonzo onwards
 - **Behaviour**: the comparison is done in scaled integers, so no rounding occurs in the
   *predicate*. Rounding (`ceiling`) is used only to build the *reported* value in the
@@ -781,6 +800,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-20: Babbage collateral may hold multi-assets **iff** the collateral return absorbs them
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — `CollateralContainsNonADA` has no golden; the cited test is the ada-only total-collateral case
+- **Deviation**: MUST-INHERIT — carrying the Alonzo ada-only rule into Babbage rejects valid transactions
 - **Applies to**: Babbage onwards (Alonzo forbids any non-ada in collateral)
 - **Behaviour**: `CollateralContainsNonADA` fires unless either (a) the collateral UTxOs and
   the collateral return are all ada-only, or (b)
@@ -812,6 +832,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-21: `IncorrectTotalCollateralField` compares against the **net** balance including the return
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — comparing `totalCollateral` against the gross rather than the net balance flips the verdict
 - **Applies to**: Babbage onwards
 - **Behaviour**: when `totalCollateral` is `SJust tc`, the check is
   `collAdaBalance txBody utxoCollateral == toDeltaCoin tc`, where `collAdaBalance` is
@@ -836,6 +857,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-22: `BabbageNonDisjointRefInputs` is enforced **only** at protocol versions 9 and 10
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the pv 9–10 window decides acceptance at both the 8→9 and the 10→11 boundary
 - **Applies to**: Conway pv 9 and pv 10 only — **not** Babbage (pv 7–8), **not** Conway pv 11,
   **not** Dijkstra
 - **Behaviour**: the guard is `pvMajor > eraProtVerHigh @BabbageEra (= 8) && pvMajor < 11`.
@@ -871,6 +893,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-23: `ExUnitsTooBigUTxO` is componentwise (`pointWiseExUnits (<=)`), not a scalar comparison
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the componentwise comparison decides acceptance at the ExUnits boundary
 - **Applies to**: Alonzo onwards
 - **Behaviour**: both `exUnitsMem` and `exUnitsSteps` must be `<=` their limits.
   `totExUnits` sums the ExUnits of **all** redeemers (`foldMap snd` over the redeemer map) —
@@ -895,6 +918,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-24: `OutsideForecast` only fires when the tx has **redeemers** and a `SJust invalidHereafter`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the trigger conditions and the linearly extended epoch info decide which transactions are rejected as unforecastable
 - **Applies to**: Alonzo onwards
 - **Behaviour**: the check translates `invalidHereafter` to a UTC time using an epoch-info
   *linearly extended* from the current slot (`unsafeLinearExtendEpochInfo`). It is skipped
@@ -919,6 +943,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-25: Network-ID checks are three **separate** predicates, and an absent `txNetworkId` is always fine
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the LEDGER-side withdrawal failure has three names by era and protocol version
+- **Deviation**: MUST-INHERIT — an absent `txNetworkId` must never fail, and both withdrawal failures are part of the reported value
 - **Applies to**: Shelley+ for outputs/withdrawals; Alonzo+ for the body field
 - **Behaviour**:
   * `WrongNetwork netId addrs` — every output address whose `getNetwork` differs. `AddrBootstrap`
@@ -979,6 +1004,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-26: On `IsValid False` in **Alonzo**, the fee taken is the **entire ada content of the collateral inputs**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the fee taken from a phase-2-invalid transaction is ledger state
 - **Applies to**: Alonzo (pv 5–6)
 - **Behaviour**: `updateUTxOState` for `Phase2Invalid` removes the collateral inputs from the
   UTxO, adds their **full** `sumAllCoin` to `utxosFees`, and updates the instant stake. The
@@ -1012,6 +1038,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-27: On `IsValid False` in **Babbage+**, the collateral return becomes a new UTxO entry at index `|outputs|`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the collateral return's `TxIx` is a UTxO key a later transaction may spend
 - **Applies to**: Babbage onwards
 - **Behaviour**: fee taken = `Σ coin(collateral ◁ utxo) − coin(collateralReturn)`. The
   collateral return output is inserted into the UTxO under
@@ -1052,6 +1079,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-28: `IsValid False` skips the certificate rule and the withdrawal check in **every** era from Alonzo on; Conway additionally skips GOV, the treasury-value check, the ref-script-size check and the donation
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — running the certificate rule for a phase-2-invalid transaction applies that transaction's certificate effects to the chain state
 - **Applies to**: Alonzo onwards. Alonzo/Babbage gate `DELEGS` and the withdrawal check;
   Conway/Dijkstra gate the same and more.
 - **Behaviour**: in Conway's LEDGER rule the whole `if tx ^. isPhase2ValidTxL == Phase2Valid`
@@ -1109,6 +1137,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-29: Alonzo runs PPUP **after** script evaluation; Babbage+ runs it **before**
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the ordering decides which failures a client receives for a transaction with both a bad proposal and a failing script
 - **Applies to**: Alonzo vs Babbage
 - **Behaviour**: `alonzoEvalScriptsTxValid` evaluates the Plutus scripts and *then* calls the
   PPUP sub-rule; `babbageEvalScriptsTxValid` deliberately calls PPUP first. Combined with
@@ -1133,6 +1162,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-30: Alonzo filters `BadTranslation` out of `CollectErrors`; Babbage+ does not
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — filtering `BadTranslation` lets the Alonzo rule proceed to script evaluation, so it can change acceptance and not only reporting
 - **Applies to**: Alonzo only
 - **Behaviour**: `scriptsTransition` keeps only collect errors for which `isNotBadTranslation`
   holds, because the `BadTranslation` constructor was introduced in Babbage.
@@ -1162,6 +1192,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-31: `witsVKeyNeeded` **silently ignores** inputs that are not in the UTxO
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — treating a missing input as witness-requiring adds a failure the reference never reports
 - **Applies to**: all eras
 - **Behaviour**: `getShelleyWitsVKeyNeededNoGov` walks `spendableInputsTxBodyF` and, for each
   input, `case txinLookup txin utxo' of … Nothing -> ans`. A tx spending a non-existent input
@@ -1194,6 +1225,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-32: Collateral inputs **do** need vkey witnesses (via `spendableInputsTxBodyF`)
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — otherwise unwitnessed collateral is accepted
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `babbageSpendableInputsTxBodyF` (used by Babbage/Conway) is
   `inputs ∪ collateralInputs`, so collateral inputs require their payment-key witness — this
@@ -1213,6 +1245,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-33: A bootstrap witness's key hash is `blake2b-224(SHA3-256(prefix ‖ vkey ‖ chainCode ‖ **raw attribute bytes**))`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the preimage uses the witness's raw attribute bytes, so re-serialising them canonically rejects Byron-funded transactions that are on chain
 - **Applies to**: all eras
 - **Behaviour**: `bootstrapWitKeyHash` rebuilds the Byron address root from the witness's own
   `bwAttributes` field, which holds the **original CBOR bytes** of the address attributes.
@@ -1248,6 +1281,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-34: Extraneous **script** witnesses are a failure; extraneous **vkey** witnesses are not
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an extraneous script witness is a rejection and an extraneous vkey witness is not
 - **Applies to**: all eras
 - **Behaviour**: `validateMissingScripts` fires **both** directions:
   `MissingScriptWitnessesUTXOW (needed \ provided)` and
@@ -1276,6 +1310,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-35: Shelley/Alonzo validate **all** provided native scripts; Babbage+ validates only the **needed** ones
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — before Babbage an extraneous failing native script rejects the transaction; from Babbage it does not
 - **Applies to**: Shelley–Alonzo vs Babbage onwards
 - **Behaviour**: `Shelley.validateFailedNativeScripts` filters over *every* provided script;
   `Babbage.validateFailedBabbageScripts` additionally requires
@@ -1306,6 +1341,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-36: Babbage+ — supplying a script in the witness set that is *also* available as a reference script is `ExtraneousScriptWitnessesUTXOW`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `sNeeded \ sRefs` subtraction rejects a transaction the naive difference accepts
 - **Applies to**: Babbage onwards
 - **Behaviour**: `babbageMissingScripts` computes `neededNonRefs = sNeeded \ sRefs` and then
   `extra = sReceived \ neededNonRefs`. `sRefs` is the set of reference scripts reachable from
@@ -1333,6 +1369,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-37: The auxiliary-data check is a strict four-way case; `InvalidMetadata` is unreachable before Alonzo
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `validateTxAuxData` is a constant `True` before Alonzo, so a metadata shape check there rejects Shelley transactions that are on chain
 - **Applies to**: all eras
 - **Behaviour**:
   * `(SNothing, SNothing)` → OK.
@@ -1372,6 +1409,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-38: `PPViewHashesDontMatch` becomes `ScriptIntegrityHashMismatch` at Conway pv 11
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the constructor and its CBOR tag change at pv 11, and that value is what a client decodes
 - **Applies to**: Alonzo–Conway pv ≤ 10 vs Conway pv 11 and Dijkstra
 - **Behaviour**: the *predicate* is unchanged (supplied `scriptIntegrityHash` must equal the
   recomputed one, including the `SNothing == SNothing` case), but the **failure constructor**
@@ -1396,6 +1434,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-39: Redeemer indices for **duplicate** certificates use the index of the *first* occurrence
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the first-occurrence index fixes the redeemer pointer set and therefore the script integrity hash
 - **Applies to**: Alonzo through Conway (from Conway on a duplicate certificate makes the
   body **undecodable** — `ctbrCerts` is an `OSet`, see UTX-69 — so this only matters
   pre-Conway; but the code is shared)
@@ -1436,6 +1475,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-40: Genesis-key witnesses are only required for update proposals whose key is **already** a known genesis delegate
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — `MIRInsufficientGenesisSigsUTXOW` does have a golden, and Babbage still runs the MIR quorum check
+- **Deviation**: MUST-INHERIT — the `Map.intersection` with `genDelegs` and the MIR quorum both decide acceptance
 - **Applies to**: Shelley through Babbage (PPUP eras)
 - **Behaviour**: `witsVKeyNeededGenDelegs` takes `Map.intersection genDelegs pup` — a proposal
   keyed by a genesis key that is *not* in `dsGenDelegs` requires no witness from UTXOW, and
@@ -1481,6 +1521,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-41: A withdrawal must be **exactly** the full account balance; `0` from a zero-balance registered account is valid
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — Conway constructor names are version-dependent
+- **Deviation**: MUST-INHERIT — "exactly the balance" rather than "at most the balance" decides acceptance of every withdrawal
 - **Applies to**: Shelley through Conway (Dijkstra changes this — UTX-48)
 - **Behaviour**: `withdrawalsThatDoNotDrainAccounts` classifies each withdrawal as
   (a) *missing* — the account address's network id differs from the current network, or the
@@ -1518,6 +1559,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-42: Withdrawals are validated and drained **before** the certificates, against the pre-CERTS account state
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — draining before the certificates is what makes withdraw-and-deregister in one transaction valid
 - **Applies to**: Shelley through Conway
 - **Behaviour**: in Shelley's LEDGER, `testIncompleteAndMissingWithdrawals` runs first, then
   DELEGS receives `certState & certDStateL . accountsL %~ drainAccounts withdrawals`.
@@ -1557,6 +1599,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-43: Conway ≥ pv 10 additionally requires every key-hash withdrawal account to be delegated to *some* DRep
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the pv 10 gate decides acceptance of every key-credential withdrawal
 - **Applies to**: Conway pv 10 and 11 (skipped during the pv 9 "bootstrap phase")
 - **Behaviour**: `validateWithdrawalsDelegated` collects the key-hash credentials among the
   withdrawal accounts, and fails with `ConwayWdrlNotDelegatedToDRep` for each one whose
@@ -1592,6 +1635,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-44: Certificates are applied in list order via a right-fold, and each one sees the state after all earlier ones
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the effective left-to-right order decides which certificates succeed and what state results
 - **Applies to**: all eras
 - **Behaviour**: both `delegsTransition` (Shelley) and `conwayCertsTransition` recurse on
   `gamma :|> txCert`: the sub-rule for the prefix runs **first**, so the effective order is
@@ -1622,6 +1666,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-45: Conway DELEG — the *deposit* is checked against `ppKeyDeposit` but the *refund* against the **stored** deposit, and both checks have version-gated constructors
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the refund comparison decides acceptance, and the constructor changes at pv 11
 - **Applies to**: Conway (constructor change at pv 11)
 - **Behaviour**:
   * `ConwayRegCert cred sMayDeposit`: `forM_ sMayDeposit checkDepositAgainstPParams` — the
@@ -1666,6 +1711,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-46: The Conway DRep-delegation bug is deliberately preserved below pv 10
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the stale reverse delegation feeds the DRep stake distribution and hence ratification; the bug is load-bearing below pv 10
 - **Applies to**: Conway pv 9 (buggy) vs pv 10+ (fixed)
 - **Behaviour**: `processDelegationInternal` takes a `preserveIncorrectDelegation` flag set to
   `pvMajor pv < natVersion @10`. When true, re-delegating an existing account to a new DRep
@@ -1698,6 +1744,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-47: Shelley genesis delegation checks the delegate and VRF hashes against **current and future** delegations, excluding the same genesis key
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the duplicate sets and the future-delegation placement decide acceptance and the genesis-delegate map
 - **Applies to**: Shelley through Babbage
 - **Behaviour**: `GenesisDelegTxCert gkh vkh vrf` fails with `GenesisKeyNotInMappingDELEG` if
   `gkh ∉ dsGenDelegs`; with `DuplicateGenesisDelegateDELEG` if `vkh` is used by *another*
@@ -1741,6 +1788,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-48: Pointer addresses stop contributing stake in **Conway**, but remain spendable
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — pointer stake feeds the stake distribution, so dropping it in Conway is a ledger-state change
 - **Applies to**: Shelley–Babbage (pointer stake tracked) vs Conway onwards (dropped)
 - **Behaviour**: `ShelleyInstantStake` has two maps, `sisCredentialStake` and `sisPtrStake`;
   a `StakeRefPtr` output's coin goes into `sisPtrStake` and is resolved at snapshot time via
@@ -1775,6 +1823,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-49: `Ptr` construction truncates the slot to `Word32`, and the *lenient* decoder clamps out-of-range pointers to `(0,0,0)`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a stricter parser cannot decode pointer addresses that are already on chain, so Bean cannot sync
 - **Applies to**: Shelley–Babbage
 - **Behaviour**: DELEGS builds `Ptr (SlotNo32 (fromIntegral @Word64 @Word32 slot64)) txIx certIx`
   with a silent truncation. Address **decoding** has three regimes:
@@ -1826,6 +1875,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-50: Byron outputs and Byron inputs are silently **dropped** from the PlutusV1 script context in Alonzo
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — dropping Byron entries from the PlutusV1 context is what mainnet's Alonzo scripts actually saw
 - **Applies to**: Alonzo (PlutusV1); a hard error in Babbage+ (`ByronTxOutInContext`)
 - **Behaviour**: `toPlutusTxInfo` for Alonzo/PlutusV1 uses `catMaybes txInsMaybes` and
   `mapMaybe transTxOut`, so a Byron input or output simply disappears from `txInfoInputs` /
@@ -1852,6 +1902,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-51: Conway pv 9 omits the deposit from `RegDepositTxCert`/`UnRegDepositTxCert` in the script context
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the cited ImpTests are PlutusV1/V2 translation tests, not the pv-9 omission
+- **Deviation**: MUST-INHERIT — the pv 9 omission was exercised on mainnet and decides PlutusV3 script results there
 - **Applies to**: Conway pv 9 only
 - **Behaviour**: a pattern-synonym overlap bug in pv 9 caused the deposit to be dropped when
   translating the deposit-carrying registration/deregistration certificates to
@@ -1887,6 +1938,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-52: Dijkstra introduces **sub-transactions**; LEDGER runs SUBLEDGERS first, then ENTITIES, GOV, UTXOW
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — ENTITIES wraps Conway's CERTS; only DELEGS is `VoidEraRule` in Dijkstra
+- **Deviation**: MUST-INHERIT — the rule order and the five-field `UtxoEnv` decide every Dijkstra verdict
 - **Applies to**: Dijkstra
 - **Behaviour**: the top-level tx body has a `subTransactions` field (an `OMap` of
   `Tx SubTx era`). `dijkstraLedgerTransition` (a) captures `originalUtxo` and
@@ -1929,6 +1981,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-53: Dijkstra checks inputs against the UTxO **twice** — original and current
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a single input-existence check permits a double spend inside a batch
 - **Applies to**: Dijkstra
 - **Behaviour**: `validateBadInputsUTxO originalUtxo allInputs` (spend ∪ collateral ∪
   reference must exist in the *pre-batch* UTxO) **and**
@@ -1958,6 +2011,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-54: Dijkstra value conservation is **batch-wide**, plus a second "legacy mode" top-level check
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — legacy mode keys on the scripts needed by the top-level transaction
+- **Deviation**: MUST-INHERIT — both conservation equations, and what switches legacy mode on, decide acceptance
 - **Applies to**: Dijkstra
 - **Behaviour**: `consumed`/`produced` aggregate the top-level body **and every
   sub-transaction body**; fee and certificate deposits are counted **once per batch** (over
@@ -2011,6 +2065,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-55: Dijkstra relaxes withdrawals from "drain exactly" to "≤ balance" (except in legacy mode), and adds a batch-wide cap
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the relaxed bound, the per-account batch cap and the moved network check each decide acceptance
 - **Applies to**: Dijkstra
 - **Behaviour**:
   * ENTITIES: in **normal** mode uses `withdrawalsThatExceedAccountBalance` (`amount <= balance`),
@@ -2051,6 +2106,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-56: Dijkstra certificate refunds come from the **certificate**, not the ledger state
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the refund the certificate states enters the batch's conservation equation
 - **Applies to**: Dijkstra
 - **Behaviour**: `dijkstraTotalRefundsTxCerts` is a plain fold summing the `Coin` written in
   `UnRegDepositTxCert _ deposit` and `UnRegDRepTxCert _ deposit`. There is no
@@ -2081,6 +2137,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-57: Dijkstra — other confirmed rule changes relative to Conway
 - **Severity**: VALIDITY (each), CONSENSUS-CRITICAL collectively
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — each numbered item is an acceptance or ledger-state change in Dijkstra
 - **Applies to**: Dijkstra
 - **Behaviour**: each item below verified in the source —
   1. `PtrPresentInCollateralReturn` — a collateral return output at a pointer address is a
@@ -2140,6 +2197,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-58: Folded into UTX-14
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into UTX-14; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see UTX-14
 - **Behaviour**: this finding described the `OutputBootAddrAttrsTooBig → OutputTooBigUTxO`
   remap as an Allegra/Mary translation quirk; it is in fact the live reporting path for
@@ -2154,6 +2212,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-59: The UTXO rule's assertions are compiled out by default and must **not** be treated as validation
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the assertions never run in a production node, so Bean may keep them as internal invariants provided one never becomes a rejection
 - **Applies to**: all eras
 - **Behaviour**: `globalAssertionPolicy` is `AssertionsOff` unless the `STS_ASSERT` CPP flag is
   set. The UTXO rule declares four assertions ("Deposit pot must not be negative",
@@ -2181,6 +2240,7 @@ files are `eras/shelley/impl/src/Cardano/Ledger/Shelley/Era.hs:231-262` and
 ### UTX-60: `LEDGERS`/`LEDGER` order — UTXOW receives the certificate state from **before** the certificates were applied
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — passing the post-certificate state to UTXO makes every deregistration refund evaluate to zero
 - **Applies to**: Shelley through Dijkstra
 - **Behaviour**: in every era the certificate rule runs **first** and UTXOW is then given the
   **original** `certState` in its `UtxoEnv`, deliberately, so that
@@ -2245,6 +2305,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-61: Native-script validation is **static** in Alonzo and **non-static** from Babbage
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — staticness decides only what is re-checked on mempool re-application; block application runs the full policy either way
 - **Applies to**: Alonzo (pv 5–6) vs Babbage onwards
 - **Behaviour**: Alonzo's UTXOW runs `Shelley.validateFailedNativeScripts` under
   `runTestOnSignal` (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:338`), whereas
@@ -2272,6 +2333,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-62: Dijkstra's own checks are split between static and non-static
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — Dijkstra's static/non-static split governs mempool re-application only, never a block's verdict
 - **Applies to**: Dijkstra
 - **Behaviour**: in Dijkstra's UTXO the static (`runTestOnSignal` / `failOnJustStatic`, hence
   skipped on mempool re-application) checks are `PtrPresentInCollateralReturn`
@@ -2296,6 +2358,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-63: `whenFailureFree` is also used outside UTXOS — the Conway/Dijkstra MEMPOOL rule uses it
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MECHANISM-FREE — the duplicate is rejected either way and MEMPOOL is not part of block application, so whether Bean also runs LEDGER is free
 - **Applies to**: Conway onwards (mempool path only)
 - **Behaviour**: `whenFailureFreeDefault ledgerState` wraps the remainder of the MEMPOOL rule
   in Conway (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Mempool.hs:126`) and Dijkstra
@@ -2325,6 +2388,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-64: Conway pv 11 moves the **DRep expiry updates** out of CERTS along with the withdrawals
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — DRep expiries decide ratification, and running them after the certificates shifts them by one transaction
 - **Applies to**: Conway pv ≤ 10 vs Conway pv 11
 - **Behaviour**: `updateDormantDRepExpiries` and `updateVotingDRepExpiries` are applied to the
   `certState` **before** the certificates run. At pv ≤ 10 that happens in the CERTS base case,
@@ -2362,6 +2426,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-65: The three address-decoding regimes key on the **CBOR decoder version**, not the live protocol version
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — keying the decoder regime on the live protocol version instead of the era constant flips strictness mid-era
 - **Applies to**: all eras (address decoding)
 - **Behaviour**: `fromCborBothAddr` selects its regime with
   `ifDecoderVersionAtLeast (natVersion @7)` and `@9`
@@ -2398,6 +2463,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-66: A phase-2-invalid transaction also skips the **withdrawal** check, from Alonzo on
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a drained account is ledger state, and the skipped check is a failure the reference never reports
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `Alonzo.ledgerTransition` puts `Shelley.testIncompleteAndMissingWithdrawals`
   **inside** the `Phase2Valid` branch, immediately before DELEGS
@@ -2422,6 +2488,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-67: Dijkstra's `eraMaxLanguage` is `PlutusV3` even though `DijkstraPlutusV4` exists
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `eraMaxLanguage` decides which script languages a transaction may use and feeds Dijkstra's legacy-mode predicate
 - **Applies to**: Dijkstra, at this revision only
 - **Behaviour**: `PlutusScript DijkstraEra` has four constructors, including
   `DijkstraPlutusV4` (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:464`), but
@@ -2451,6 +2518,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-68: Dijkstra SUBUTXO repeats the empty-input and both bad-input checks **per sub-transaction**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — without the per-sub-transaction checks a batch can double-spend or carry an empty-input sub-transaction
 - **Applies to**: Dijkstra
 - **Behaviour**: the sub-transaction rule performs the same input checks as the top-level UTXO
   rule, against the same two UTxOs: `Shelley.validateInputSetEmptyUTxO`
@@ -2484,6 +2552,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-69: From Conway on, a duplicate certificate makes the transaction **undecodable** — it is not a rule failure
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MECHANISM-FREE — the duplicate certificate must be rejected in Conway either way; whether Bean rejects at the decoder or in a rule changes no block's verdict
 - **Applies to**: Conway onwards
 - **Behaviour**: `ctbrCerts` is an `OSet (TxCert era)`
   (`eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:130`) and `OSet`'s decoder is
@@ -2514,6 +2583,7 @@ Ground-truth sources that *do* exist and are worth wiring into a differential ha
 ### UTX-70: `InvalidMetadata` checks only the **Plutus** scripts in the auxiliary data — native scripts pass unconditionally
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — rejecting an aux-data timelock that the ledger accepts rejects valid transactions
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `validateAlonzoTxAuxData` folds `isValidScript` over every script in the aux
   data (`eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:363-373`). `isValidScript`
@@ -2552,6 +2622,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-71: `OutputBootAddrAttrsTooBig` has no test in the entire repository
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — same bound and same per-era constructor as UTX-14; only the Haskell coverage is missing
 - **Applies to**: all eras
 - **Behaviour**: the predicate (`bootstrapAddressAttrsSize addr > 64`, over the derivation
   path plus *unknown* attributes only) and the whole per-era reporting table of UTX-14 are
@@ -2570,6 +2641,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-72: `OutsideValidityIntervalUTxO` has no test — and the upper bound is exclusive
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the exclusive upper bound decides acceptance at `slot == invalidHereafter`
 - **Applies to**: Allegra onwards
 - **Behaviour**: `inInterval` is `bottom <= slot && slot < top`, with `SNothing` removing the
   respective bound (`eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:504-509`). No test
@@ -2593,6 +2665,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-73: `TooManyCollateralInputs` has no test
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the `Set.size` bound decides acceptance in Babbage and Dijkstra
 - **Applies to**: Babbage and Dijkstra (enforced); Alonzo historically (UTX-17)
 - **Behaviour**: `numColl <= maxColl` where `numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL`
   and `maxColl = pp ^. ppMaxCollateralInputsL`, both `Word16`
@@ -2619,6 +2692,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-74: `MaxTxSizeUTxO` has no test — and the size it compares is not the wire size
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the size compared is not the wire size, so the boundary sits one byte away from the obvious one
 - **Applies to**: all eras
 - **Behaviour**: `validateMaxTxSizeUTxO` compares `tx ^. sizeTxF` with `pp ^. ppMaxTxSizeL`
   (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Utxo.hs:575-584`). From Alonzo on that
@@ -2645,6 +2719,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-75: `CollateralContainsNonADA` has no test, and its reported value is chosen three ways
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the two-way predicate decides acceptance and the three-way reported value is what a client decodes
 - **Applies to**: Alonzo onwards (Babbage relaxes the rule — UTX-20)
 - **Behaviour**: Babbage's `validateCollateralContainsNonADA` succeeds when either the
   collateral UTxOs **and** the collateral return are ada-only, or the net balance
@@ -2667,6 +2742,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-76: `OutsideForecast` has no test, and depends on a *linearly extended* epoch info
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the un-extended epoch info rejects transactions the ledger accepts
 - **Applies to**: Alonzo onwards
 - **Behaviour**: the check fires only when the redeemer map is non-empty **and**
   `invalidHereafter` is `SJust`; it then converts that slot to UTC with
@@ -2685,6 +2761,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-77: `ScriptsNotPaidUTxO` and `NoCollateralInputs` have no test
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — both predicates decide acceptance, and `NoCollateralInputs` keys on the resolved UTxO restriction rather than the body's set
 - **Applies to**: Alonzo onwards
 - **Behaviour**: both are parts of `validateCollateral`, which only runs when the redeemer map
   is non-empty (UTX-18). `ScriptsNotPaidUTxO` fails on
@@ -2717,6 +2794,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-78: `WrongNetworkWithdrawal` and `WrongNetwork` (outputs) have no test before Dijkstra
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a wrong-network output or withdrawal must be rejected, with both the UTXO and the version-correct LEDGER failure
 - **Applies to**: Shelley onwards
 - **Behaviour**: `validateWrongNetwork` filters the output addresses on `getNetwork a /= netId`
   and `validateWrongNetworkWithdrawal` filters the withdrawal accounts on
@@ -2748,6 +2826,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-79: `OutputTooBigUTxO` is covered only by the legacy Mary example — and its shape changed twice
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the bound, the encoding it is measured in and the reported shape all decide acceptance or the client-visible value
 - **Applies to**: Allegra onwards
 - **Behaviour**: in Allegra/Mary the bound is a **hard-coded** `maxValSize = 4000` bytes on the
   serialised value, and the failure carries the offending `TxOut`s
@@ -2785,6 +2864,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-80: The Shelley genesis-delegation and MIR-timing failures have only a trace property
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the duplicate sets and the MIR deadline decide acceptance and the genesis-delegate map
 - **Applies to**: Shelley through Babbage
 - **Behaviour**: `GenesisKeyNotInMappingDELEG`, `DuplicateGenesisDelegateDELEG`,
   `DuplicateGenesisVRFDELEG` (`eras/shelley/impl/src/Cardano/Ledger/Shelley/Rules/Deleg.hs:343-370`)
@@ -2819,6 +2899,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-81: `StakeKeyHasNonZeroAccountBalanceDELEG` has no test, and its position in the check order is untested
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the check decides acceptance, and its position fixes the reported failure order
 - **Applies to**: Conway onwards
 - **Behaviour**: inside `ConwayUnRegCert` the checks run in a fixed order: the refund
   comparison first, then the non-zero-balance check, then "not registered"
@@ -2857,6 +2938,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-82: `ShelleyWithdrawalsMissingAccounts` has no test
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the predicate decides acceptance, and the split into two failures and their order is part of the reported value
 - **Applies to**: Shelley through Babbage
 - **Behaviour**: `testIncompleteAndMissingWithdrawals` splits
   `withdrawalsThatDoNotDrainAccounts` into the *missing* map (unregistered credential, or an
@@ -2885,6 +2967,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-83: `ValueNotConservedUTxO` with a Conway `treasuryDonation` is covered only in Dijkstra
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the donation sits on the produced side of the conservation equation
 - **Applies to**: Conway onwards
 - **Behaviour**: the donation is part of `produced` from Conway on
   (`eras/conway/impl/src/Cardano/Ledger/Conway/UTxO.hs:115-117`, UTX-10), but the only test
@@ -2917,6 +3000,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-84: Dijkstra `RefundIncorrectDELEG` across sub-transactions is pending (`xit`)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the refund a sub-transaction states enters the batch's conservation equation and can otherwise refund one deposit twice
 - **Applies to**: Dijkstra
 - **Behaviour**: Dijkstra refunds come from the certificate rather than the ledger state
   (UTX-56), so a stale refund in a sub-transaction's `UnRegDepositTxCert` must be caught by the
@@ -2941,6 +3025,7 @@ and they are where a Java implementation must generate its own ground truth.
 ### UTX-85: `ConwayTreasuryValueMismatch` is not asserted by any test
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `SNothing` must never fail and a stale value must, both decisions about acceptance
 - **Applies to**: Conway onwards
 - **Behaviour**: `validateTreasuryValue` compares the body's optional `currentTreasuryValue`
   against the actual treasury and fails with
