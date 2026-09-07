@@ -970,6 +970,19 @@ noted here so the mapping is unambiguous.
   draft read `14 06` as a pair, which it is not.) `AnnTip_Conway` = `82 06 83 …` (era 6);
   `AnnTip_Byron` = `82 00 84 18 25 5820 … ` (era 0, 4-element with `IsEBB`).
 - **Consequence if wrong**: on-disk `HeaderState` unreadable → full replay or crash.
+- **Test vector**: three cases, all checked with `tools/cbor_inspect.py`.
+  1. *Shelley `AnnTip`, correct wire order.* `8201830e58200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2006`
+     → `[1, [14, h'0102…20', 6]]`: era 1, slot 14, **hash second**, blockNo 6.
+  2. *Discriminator against record order.* An implementation that writes `[slot, blockNo, hash]`
+     emits `8201830e0658 2001020304…` — same length, different shape, and reading case 1
+     as record order yields a 32-byte string where `blockNo` is expected, so it fails loudly
+     rather than silently. Assert the exact bytes of case 1, not just a successful decode.
+  3. *Discriminator against the SEL-31 disk-tag numbering.* A Conway `AnnTip` is
+     `8206830e58200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2006` — era index **6**, the plain NS index. The block tag
+     numbering of SEL-44 would put Conway at **7** (0 = Byron EBB, 1 = Byron regular,
+     2 = Shelley, … 7 = Conway). An implementation that reuses one numbering for both emits
+     `8207…` here and is caught by a single byte. This is the case worth having: cases 1 and 2
+     differ in shape, but 6 vs 7 is the mistake that decodes cleanly and means something else.
 - **Existing golden data**: `ouroboros-consensus-cardano/golden/cardano/disk/AnnTip_*`.
 
 ### SEL-26: The "obsolete node" protocol-version check reads a *different* version in TPraos and Praos
@@ -1856,6 +1869,19 @@ noted here so the mapping is unambiguous.
   Golden confirmation: `Header_Shelley` begins `82 01 d8 18 59 03 e4` (`d818` = tag 24,
   `5903e4` = byte string of length 996).
 - **Consequence if wrong**: peers cannot parse our headers/blocks.
+- **Test vector**: a Shelley header on the wire wraps its payload in tag 24; a Byron one, at
+  the same nesting level, does not.
+  1. *Shelley header.* `8201d81843010203` → `[1, tag24(h'010203')]`. The golden
+     `Header_Shelley` has exactly this prefix shape (`82 01 d8 18 59 03 e4`, tag 24 over a
+     996-byte string); this is the same structure at a size a test can assert whole.
+  2. *Discriminator — envelope omitted.* `820143010203` → `[1, h'010203']`. This is what an
+     implementation that forgets `wrapCBORinCBOR` emits, and it is the failure the finding
+     exists to catch. It must be **rejected**.
+  3. *Discriminator — envelope applied twice.* `8201d818d81843010203` must also be rejected;
+     double-wrapping is the other half of the trap.
+  Note the asymmetry that makes this worth a vector at all: whole *blocks* over node-to-node
+  get the outer `wrapCBORinCBOR` and headers do not, so an implementation that applies one
+  rule to both is wrong in one direction or the other whichever rule it picks.
 - **Existing golden data**: as SEL-44.
 
 ### SEL-46: `HardForkNodeToNodeDisabled` removes the era envelope entirely — and *throws* for non-first-era values
@@ -1936,6 +1962,18 @@ noted here so the mapping is unambiguous.
         …
   ```
 - **Consequence if wrong**: header extraction from the ImmutableDB returns garbage.
+- **Test vector**: take the first `PrefixLen 2` bytes of a stored block and assert the era is
+  read from **byte 1**, under the **block** numbering.
+  1. *Stored Conway block prefix.* `8207` → `Short.index prefix 1 == 7` → Conway.
+  2. *Discriminator against byte 0.* Byte 0 is `0x82`, the CBOR array header, and is the same
+     for every era; an implementation reading it gets 130 and must fail rather than default.
+  3. *Discriminator against the `AnnTip` numbering.* Conway's plain NS index is **6**
+     (see SEL-25 case 3). A prefix of `8206` must reconstruct **Babbage**, not Conway. Assert
+     the era each prefix maps to across `8200`…`8208`, since this is the numbering collision
+     the finding warns about and a single-era test cannot see it.
+  4. *Discriminator against the generic HFC prefix length.* Cardano fixes `PrefixLen 2`; the
+     generic implementation is `2 + max(per-era prefix len)`. Assert the length is exactly 2,
+     or a reader consuming more bytes still passes cases 1–3 and corrupts the block body.
 - **Existing golden data**: `ouroboros-consensus-cardano/golden/cardano/disk/Block_*`
   (first two bytes are exactly this prefix).
 
