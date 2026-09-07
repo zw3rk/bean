@@ -262,8 +262,19 @@ when it read the claim back against the Haskell source.
 | `CORRECTED` | The claim was wrong in substance and has been rewritten. |
 | `REFUTED` | The claim is false. The finding keeps its ID with severity `REFUTED` so it is not rediscovered as new. |
 | `UNVERIFIABLE` | Could not be settled from the sources at hand. The finding says what evidence would settle it. |
-| `NEW` | Added during review, from a gap the first pass missed. |
-| *(absent)* | Not yet reviewed. Do not build a vector on it. |
+| `OVERSTATED` | The mechanism is real but the finding claimed more than it supports — an unreachable path counted as attack surface, or a magnitude off by orders of magnitude. The scope is corrected in place and the finding says what it no longer claims. |
+| `FOLDED` | Duplicates another finding. Kept as an ID pointing at the survivor, so it is not rediscovered as new. |
+| `NEW` | Added during review. **Read the rest of the clause**: `NEW … from review gap analysis` was found *by* a second agent and is evidence; `NEW … from the <n> pass` is a first-pass claim that no second agent has read back. The manifest separates them, and there are currently 161 of the former and 45 of the latter. |
+
+As of 2026-09-07 every one of the 1249 findings carries a verdict — all
+twenty-two catalogue files and both adversarial sweeps have been read back. The
+tally is 709 `CONFIRMED`, 293 `CORRECTED`, 206 `NEW`, 17 `REFUTED`, 14 `FOLDED`,
+5 `OVERSTATED`, 3 `UNVERIFIABLE`.
+
+The correction rate is the point of the exercise, not a blemish on it: roughly a
+quarter of all first-pass claims were wrong in substance, and `19-rule-boundaries`
+ran at 70%. One of its findings (`RUL-50`) would have made an implementation
+built from this catalogue **accept** a transaction the Haskell node rejects.
 
 A review is evidence, not authority. Where applying one has turned up a bad
 citation, an unreproducible value, or a grade that does not match the code, the
