@@ -131,6 +131,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — framing and the direction bit decide how every SDU is routed; the constraint is interoperability rather than consensus, but a wrong bit means Bean cannot talk to any peer.
 - **Applies to**: all NtN and NtC versions (framing is unversioned)
 - **Behaviour**: every SDU is `[u32be transmission-time][u16be numAndMode][u16be payloadLen][payload]`.
   `numAndMode = miniProtocolNum | (0x8000 if sender is the responder)`. The receiver
@@ -189,6 +190,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: a conforming sender never emits a zero-length SDU, and a peer that receives one drops the connection with no protocol-level reason.
 - **Applies to**: all versions (framing), as of this revision of `network-mux`
 - **Behaviour**: `decodeSDU` rejects any SDU whose 16-bit length field is `0`. This is a
   `SDUDecodeError`, which propagates out of the bearer read loop and kills the connection.
@@ -216,6 +218,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the 12288-byte fragment size is local egress policy the receiver does not check, so Bean may fragment smaller; exceeding it starves the other mini-protocols and outruns the timeout the SDU size was chosen for.
 - **Applies to**: all versions
 - **Behaviour**: the egress side fragments each mini-protocol message into SDUs of at most
   `sduSize` bytes; for `makeSocketBearer` that is `SDUSize 12_288`. Node-to-client over a
@@ -249,6 +252,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — read timeouts are local resource policy and Bean may bound the first-header-byte wait the reference leaves unbounded; the direction that costs is treating a peer legitimately quiet on `MsgAwaitReply` as dead.
 - **Applies to**: all versions
 - **Behaviour**: `readSocket` blocks with **no timeout** waiting for the first bytes of the
   next SDU header; once any byte of the header has arrived, the remainder of the header
@@ -279,6 +283,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the negotiated set is the dispatch table on both sides, so Bean must not send on a protocol that negotiated off; how Bean reacts to a peer that does is its own peer handling.
 - **Applies to**: all NtN/NtC versions
 - **Behaviour**: the demuxer's dispatch table is built from the *negotiated* mini-protocol
   set. An SDU with an unknown number throws `UnknownMiniProtocol`; an SDU for a known
@@ -305,6 +310,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — Bean's own ingress caps are local resource policy and may be tighter, but the reference's values are the budget Bean's *pipelining* must stay inside, since the peer enforces its own and an overrun kills the whole mux.
 - **Applies to**: all NtN versions
 - **Behaviour**: the demuxer accumulates undelivered payload per (protocol, direction). If
   the accumulated length would exceed `maximumIngressQueue`, it throws
@@ -344,6 +350,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the codec accepts exactly 14, 15 and 16, and a stock mainnet node offers only {14, 15}, so requiring 16 means never connecting.
 - **Applies to**: NtN
 - **Behaviour**: `nodeToNodeVersionCodec` encodes/decodes only `TInt 14`, `TInt 15`,
   `TInt 16`. 14 = Plomin HF (mandatory on mainnet since 2025-01-29), 15 = SRV support,
@@ -374,6 +381,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: CLIENT-CONTRACT — the NtC version codec is what every wallet and `cardano-cli` speaks: bit 15 is what keeps an NtN client off the socket, and an integer without it is silently skipped, leaving a misleading refusal.
 - **Applies to**: NtC
 - **Behaviour**: `nodeToClientVersionCodec` encodes version *n* as `TInt (n .|. 0x8000)`
   and refuses any integer without bit 15 set. Supported: 16..23 → 32784..32791.
@@ -404,6 +412,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the version data is itself versioned and the decoder rejects both a missing and an extra trailing field, so there is no forward-compatible encoder to write.
 - **Applies to**: NtN v14–v16
 - **Behaviour**: `nodeToNodeCodecCBORTerm` is *versioned*. For v14/v15 the term is
   `[networkMagic:uint, initiatorOnly:bool, peerSharing:0..1, query:bool]`; for v16 it is
@@ -435,6 +444,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the polarity of the bool and the `min`/`<>`/`||` combinators decide which protocols each side opens, and disagreeing opens a responder against an initiator-only peer.
 - **Applies to**: NtN all
 - **Behaviour**: the field encodes `InitiatorOnlyDiffusionMode -> True`,
   `InitiatorAndResponderDiffusionMode -> False`. Negotiation takes
@@ -470,6 +480,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: greatest-common-key, and the client's own re-validation of the server's choice, must match or the two sides run mini-protocols at different versions.
 - **Applies to**: NtN + NtC
 - **Behaviour**: `acceptOrRefuse` intersects the proposed map with the local map and takes
   `Map.lookupMax` — the numerically **highest** common version. If the intersection is
@@ -503,6 +514,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the decoder dispatches on `(state, key, len)`, so a correct tag with a wrong list length is still a hard failure.
 - **Applies to**: NtN + NtC
 - **Behaviour**: exact encodings —
   `MsgProposeVersions`: `encodeListLen 2, encodeWord 0, <map>`;
@@ -533,6 +545,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability in both directions: Bean must emit a definite, strictly ascending map, and must skip unknown keys rather than fail, or it refuses peers the reference accepts.
 - **Applies to**: NtN + NtC
 - **Behaviour**: `decodeVersions` calls `CBOR.decodeMapLen` (definite only) and then, for
   each entry, requires `next > prev` where `prev` is the previous **recognised** key.
@@ -568,6 +581,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the 10 s handshake time limit is NtN-only; NtC uses `noTimeLimitsHandshake`
+- **Deviation**: MUST-INHERIT — the 5760-byte cap is applied by the peer to Bean's proposal with no way to opt out; only whether Bean itself times an NtC handshake out is local, and a 10 s cutoff there rejects conforming clients (NET-53).
 - **Applies to**: byte limit — NtN + NtC; time limit — **NtN only**
 - **Behaviour**: `byteLimitsHandshake` = `4 * 1440 = 5760` for both `StPropose` and
   `StConfirm` **on NtN and NtC**; it is applied unconditionally inside
@@ -617,6 +631,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: `query` is OR-combined, so a peer can put Bean into query mode, and Bean must answer `MsgQueryReply` rather than wait for an acceptance that never comes.
 - **Applies to**: NtN v14+ (`query` field), NtC v16+
 - **Behaviour**: if either side's version data has `query = True`, the responder replies
   with `MsgQueryReply <its own full version table>` instead of `MsgAcceptVersion`, and the
@@ -653,6 +668,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the refusal is the only diagnostic Bean gets, and a mis-shaped `VersionMismatch` leaves it retrying forever against a peer that will never accept it.
 - **Applies to**: NtN + NtC
 - **Behaviour**: `RefuseReason` is a nested 2- or 3-element array *inside* the
   `MsgRefuse` payload:
@@ -688,6 +704,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the protocol numbers are the demultiplexing key, shared deliberately between NtN and NtC, and a wrong one is `UnknownMiniProtocol` and a dropped connection.
 - **Applies to**: all
 - **Behaviour**: the number space is shared between NtN and NtC deliberately so a single
   dissector works for both. There is no protocol 1 in Cardano.
@@ -706,6 +723,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: responders start on demand, so the initiator must speak first on every mini-protocol or both sides wait for each other forever.
 - **Applies to**: NtN, NtC
 - **Behaviour**: the responder side of every mini-protocol is started lazily, when the
   *first SDU for that protocol* arrives. KeepAlive is `StartOnDemandAny`: it starts when
@@ -735,6 +753,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the tag/length table and the agency it encodes are exactly what the peer's decoder matches on.
 - **Applies to**: all NtN/NtC versions
 - **Behaviour**:
   `MsgRequestNext = [0]` (StIdle→StNext CanAwait, client),
@@ -774,6 +793,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: Bean's decoder must accept the indefinite form every real node sends for a non-empty intersect list, whatever the stale CDDL comment says; only the encoder has latitude, since the reference decoder takes either form.
 - **Applies to**: all
 - **Behaviour**: `encodeList` special-cases the empty list to `encodeListLen 0`; anything
   else uses `encodeListLenIndef` + `encodeBreak`. `decodeList` accepts either form
@@ -804,6 +824,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — this is chain data rather than framing: origin as `[]`, and a tip whose block number is forced to 0 at genesis, are how Bean and its peer agree where the chain is.
 - **Applies to**: all
 - **Behaviour**: `encodePoint Origin = encodeListLen 0`; `encodePoint (At b) =
   encodeListLen 2 <> slot <> hash`. `decodePoint` accepts list length 0 or 2 only.
@@ -836,6 +857,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — consensus, not merely interoperability: an off-by-one era index makes Bean read a Conway header as Babbage, which is chain data understood wrongly rather than a failure to communicate.
 - **Applies to**: NtN v14+ with `CardanoNodeToNodeVersion2` (all current versions)
 - **Behaviour**: `Header (HardForkBlock xs)` on NtN is `encodeNS`, i.e.
   `[ Word8 eraIndex, <era-specific encoding> ]`, with `eraIndex` = position in the era
@@ -938,6 +960,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: tag 24 over a definite byte string is enforced by the decoder for blocks, headers and transactions alike.
 - **Applies to**: all
 - **Behaviour**: `wrapCBORinCBOR enc = encodeTag 24 <> encodeBytes (serialise x)`.
   Decoding fails with "expected tag 24 (CBOR-in-CBOR)" for any other tag, and uses
@@ -963,6 +986,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — these are the deadlines Bean applies to a peer, so the values are local policy; the randomised `MustReply` window exists to desynchronise mass disconnects, and tightening it churns honest peers sitting at the tip.
 - **Applies to**: NtN (consensus wiring)
 - **Behaviour**: `byteLimitsChainSync` is `smallByteLimit = 0xffff` for *all* active states,
   including `StNext MustReply` (which carries a header + tip). Time limits:
@@ -1014,6 +1038,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the BlockFetch state machine, including the `BFStreaming` self-loop and `MsgNoBlocks` for an empty answer, is what the peer decodes against.
 - **Applies to**: all
 - **Behaviour**: `MsgRequestRange = [0, point, point]` (BFIdle, client),
   `MsgClientDone = [1]` (BFIdle, client), `MsgStartBatch = [2]` (BFBusy, server),
@@ -1047,6 +1072,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — these are the ceilings Bean applies to inbound messages and Bean may lower them; the 2.5 MB streaming limit is sized for real mainnet blocks, so a smaller one disconnects on ordinary traffic.
 - **Applies to**: all
 - **Behaviour**: `BFIdle` and `BFBusy` are `smallByteLimit = 0xffff`; `BFStreaming` is
   `largeByteLimit = 2_500_000`. Time limits: `BFIdle` = **no timeout**
@@ -1076,6 +1102,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP (re-graded CONSENSUS-CRITICAL -> INTEROP on 2026-09-03: the worst outcome is that the node cannot communicate — it fails to connect, stalls, or is disconnected — not that the chain diverges. See the severity rule in conformance/README.md.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: agency is inverted here, and a spontaneous `MsgReplyTxIds` is a state-machine violation the peer cannot decode.
 - **Applies to**: all NtN
 - **Behaviour**: agency is `StInit = ClientAgency`, `StIdle = ServerAgency`,
   `StTxIds b = ClientAgency`, `StTxs = ClientAgency`, `StDone = NobodyAgency`. The
@@ -1110,6 +1137,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: `MsgInit` is tag 6, and the ObjectDiffusion table that looks interchangeable is shifted by one.
 - **Applies to**: all NtN
 - **Behaviour**: `MsgInit = [6]`, while `MsgRequestTxIds = 0`, `MsgReplyTxIds = 1`,
   `MsgRequestTxs = 2`, `MsgReplyTxs = 3`, `MsgDone = 4`. Tag 5 is unused. `MsgInit` is
@@ -1131,6 +1159,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the decoder calls `decodeListLenIndef`, so a definite list — the natural CBOR choice for an empty reply — is a hard failure.
 - **Applies to**: all NtN
 - **Behaviour**: `MsgReplyTxIds`, `MsgRequestTxs` and `MsgReplyTxs` all encode their list
   with `encodeListLenIndef` … `encodeBreak`, **including when empty** (`9f ff`). The
@@ -1159,6 +1188,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the size check is fuzzy (±32 bytes), the size formula omits the HFC envelope, the txid vector was wrong, and the severity was VALIDITY
+- **Deviation**: MUST-INHERIT — interoperability: the receiving peer checks the announced size (±32) and the txid is the HFC `[eraIdx, bstr32]`, so both the shape and the size formula are fixed by the other end.
 - **Applies to**: all NtN
 - **Behaviour**: each element of `MsgReplyTxIds` is `encodeListLen 2 <> txid <>
   encodeWord32 size`; the decoder uses `decodeListLenOf 2` and `decodeWord32`. For Cardano
@@ -1241,6 +1271,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the sending side throws on each of these invariants, so Bean's request pattern must satisfy them exactly, blocking-ness computed after applying the ack included.
 - **Applies to**: all NtN
 - **Behaviour**: the outbound (client) side enforces, and throws on violation:
   - `ProtocolErrorAckedTooManyTxids` — `ackNo > length unackedSeq`.
@@ -1281,6 +1312,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the pulling side rejects extra or unannounced transactions, so Bean may reply with fewer than requested but never with more.
 - **Applies to**: all NtN
 - **Behaviour**: symmetric checks on the *inbound* (server/pulling) side:
   `ProtocolErrorTxIdsNotRequested` if a `MsgReplyTxIds` is longer than the number
@@ -1310,6 +1342,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the per-state limits Bean enforces are local policy, and timing out `StTxIds Blocking` disconnects quiet honest peers; what is not free is the other direction, the peer's 10 s on a non-blocking reply.
 - **Applies to**: all NtN
 - **Behaviour**: byte limits — `StInit` 65535, `StIdle` 65535,
   `StTxIds Blocking` / `StTxIds NonBlocking` / `StTxs` = `largeByteLimit = 2_500_000`.
@@ -1343,6 +1376,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: `MsgDone` is legal only from `StTxIds StBlocking`, and an empty blocking reply is rejected inside the codec.
 - **Applies to**: all NtN
 - **Behaviour**: `MsgDone = [4]` and the decoder only accepts it in
   `(SingTxIds SingBlocking, 1, 4)`. There is no way for the pulling side to end the
@@ -1366,6 +1400,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: the cookie must be echoed exactly or the peer treats the mismatch as fatal, and the 97 s / 60 s deadlines are the peer's clock, not Bean's.
 - **Applies to**: NtN (protocol 8)
 - **Behaviour**: `MsgKeepAlive = [0, word16]` (client), `MsgKeepAliveResponse = [1, word16]`
   (server), `MsgDone = [2]` (client). The response **must echo the request's cookie
@@ -1397,6 +1432,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: returning more addresses than requested is a violation the requester enforces; how many Bean chooses to share, and its re-salting cadence, are local policy.
 - **Applies to**: NtN v14+ with `peerSharing = 1` on both sides (protocol 10)
 - **Behaviour**: `MsgShareRequest = [0, word8]`, `MsgSharePeers = [1, peerAddresses]`,
   `MsgDone = [2]`. Returning more than `amount` addresses raises
@@ -1437,6 +1473,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — resolved from UNVERIFIED — the IPv4 host-order claim holds, the IPv6 claim is withdrawn
+- **Deviation**: MUST-INHERIT — interoperability: real nodes put the `network` package's host-order `HostAddress` on the wire, so Bean must reproduce the IPv4 endianness leak and must not "fix" the IPv6 words that are already correct.
 - **Applies to**: NtN v14+ peer sharing
 - **Behaviour**: **IPv4.** `encodeRemoteAddress` writes `SockAddrInet pn w -> …
   encodeWord32 w` and `decodeRemoteAddress` reads it back verbatim, where
@@ -1496,6 +1533,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: CLIENT-CONTRACT — the three acquire encodings are distinct tags rather than a point at origin, and `ImmutableTip` is gated on the negotiated NtC version; getting it wrong breaks clients while Bean stays on the chain.
 - **Applies to**: NtC v16+
 - **Behaviour**:
   `MsgAcquire (SpecificPoint p) = [0, point]`, `MsgAcquire VolatileTip = [8]`,
@@ -1533,6 +1571,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: CLIENT-CONTRACT — the client holds agency in `StAcquired`, so the acquisition persists across queries and nothing is pushed after `MsgResult`.
 - **Applies to**: NtC
 - **Behaviour**: `StIdle = ClientAgency`, `StAcquiring = ServerAgency`,
   `StAcquired = ClientAgency`, `StQuerying result = ServerAgency`,
@@ -1558,6 +1597,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the either-mismatch wrapper is discriminated by CBOR list length, not by an integer tag
+- **Deviation**: CLIENT-CONTRACT — the doubly-versioned envelope and the length-discriminated either-mismatch wrapper are the query codec itself, and a decoder built for the non-existent integer tag breaks every result.
 - **Applies to**: NtC v16–v23
 - **Behaviour**: `MsgQuery`'s `query` field for `CardanoBlock` is:
   1. top-level `Query blk`, dispatched on `(listLen, word8 tag)`:
@@ -1650,6 +1690,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the reject reason is the same length-discriminated wrapper, not `[1, …]` / `[2, …]`
+- **Deviation**: CLIENT-CONTRACT — the rejection reason is that same length-discriminated wrapper rather than the `int` the CDDL claims, and without it a client cannot report why a transaction was refused.
 - **Applies to**: NtC
 - **Behaviour**: `MsgSubmitTx = [0, tx]`, `MsgAcceptTx = [1]`, `MsgRejectTx = [2, reason]`,
   `MsgDone = [3]`. Agency `StIdle` client, `StBusy` server. The CDDL says
@@ -1698,6 +1739,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: CLIENT-CONTRACT — tag 1 is state-dependent, `MsgReplyNextTx` has a variable list length, and the three `word32`s have a fixed order in which a swap is silent.
 - **Applies to**: NtC v16+, `MsgGetMeasures`/`MsgReplyGetMeasures` require NtC ≥ 20
 - **Behaviour**: `MsgDone = [0]`, `MsgAcquire = [1]` (from `StIdle`),
   `MsgAwaitAcquire = [1]` (from `StAcquired` — **same tag, different state**),
@@ -1749,6 +1791,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — how Bean accounts bytes toward its own limits is local enforcement, provided it does not abort a message the reference would have finished decoding: letting the last chunk complete is what separates "too big" from "malformed".
 - **Applies to**: all
 - **Behaviour**: `runDecoderWithLimit` accumulates the size of every chunk handed to the
   decoder, deliberately allows the **last** chunk to push the total over the limit, and
@@ -1784,6 +1827,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — where Bean starts its own timers and what they cover is local policy; starting on first byte rather than on entering the state is the variant that never times a dribbling peer out.
 - **Applies to**: all
 - **Behaviour**: the driver wraps the whole `runDecodeStep` (channel reads plus CBOR
   decoding) in `timeoutFn timeLimit`. `Nothing` (`waitForever`) is passed to the timeout
@@ -1811,6 +1855,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: COSMETIC
 - **Verified**: CORRECTED by review 2026-09-03 — LocalStateQuery *is* strict; the lenient decoders are PeerSharing, `refuseReason` and `MsgReplyGetSizes`
+- **Deviation**: MAY-HARDEN — the leniency is invisible against any conforming peer, so Bean's decoders may be strict; what the finding forbids is a conformance assertion that these four reject a wrong list length, because the reference does not.
 - **Applies to**: all
 - **Behaviour**: exactly **four** places in the tree read a list length and throw it away:
 
@@ -1860,6 +1905,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: both roll messages are legal from either `StNext` sub-state and `MsgAwaitReply` from only one, which is the transition a from-scratch client breaks on after hours of apparently working sync.
 - **Applies to**: all
 - **Behaviour**: *(this is the full statement of the `StNext` sub-state rule; NET-19's
   trap bullet restates it in short form — the two overlap deliberately.)*
@@ -1892,6 +1938,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the connection-manager timers are local resource policy; the half Bean cannot choose is that the *peer* holds its own TIME-WAIT, so an immediate reconnect from the same local port is refused.
 - **Applies to**: all
 - **Behaviour**: after a connection is demoted to cold the outbound side waits
   `defaultProtocolIdleTimeout = 5` s (local/NtC: `local_PROTOCOL_IDLE_TIMEOUT = 2` s)
@@ -1933,6 +1980,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — interoperability: simultaneous open is the normal path on duplex NtN, and only a symmetric selection rule makes both sides reach the same version.
 - **Applies to**: NtN (duplex connections only)
 - **Behaviour**: when both sides connect to each other at once, both send
   `MsgProposeVersions`; each decodes the peer's as `MsgReplyVersions` in `StConfirm`, and
@@ -1963,6 +2011,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: the peer's keep-alive responder starts on Bean's first ChainSync SDU and then holds a 97 s deadline, so Bean must send `MsgKeepAlive` on the peer's clock rather than its own.
 - **Applies to**: NtN (keep-alive is protocol 8)
 - **Behaviour**: keep-alive's responder is registered with `StartOnDemandAny`, which the
   mux documents as *"Like `StartOnDemand`, but start a mini-protocol if data is received
@@ -2035,6 +2084,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability, and it is what makes syncing from genesis possible at all: era index 0 carries a nested-context envelope no other era has.
 - **Applies to**: NtN v14+ with `CardanoNodeToNodeVersion2`, Byron-era headers only
 - **Behaviour**: at era index 0 the HFC payload is **not** a bare `#6.24(bytes)` the way
   every Shelley-based era's is. Byron's header serialisation goes through a *nested
@@ -2090,6 +2140,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: transactions and their ids travel in the `ns8` era envelope, which is a different table from the block era tag space.
 - **Applies to**: NtN v14+ with `CardanoNodeToNodeVersion2`
 - **Behaviour**: both `GenTx` and `GenTxId` for `HardForkBlock` are encoded through
   `dispatchEncoder`, i.e. the same `ns8` envelope as headers (NET-22):
@@ -2136,6 +2187,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: both ends call consensus' `txWireSize`, so Bean must announce and check the same quantity; the ±32 tolerance hides small errors, not the tag-24 and era envelopes.
 - **Applies to**: all NtN
 - **Behaviour**: NET-30 gives the wire shape and the ±32 tolerance; this finding records
   the accounting rule that makes it work. The size in `MsgReplyTxIds` is not a
@@ -2184,6 +2236,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: CLIENT-CONTRACT — the reference leaves the NtC handshake untimed, and a 10 s cutoff added "to be safe" trips real `cardano-cli` on a loaded machine; no conformance assertion may require the NtN timeout here either.
 - **Applies to**: NtC (all versions)
 - **Behaviour**: on NtC, both the client and the server pass `noTimeLimitsHandshake` to
   the handshake driver. Nothing at the mini-protocol layer bounds how long either side may
@@ -2230,6 +2283,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: `query` does not short-circuit negotiation, so a stale proposal or a wrong network magic is refused before the query branch is reached, and that refusal carries the version list a prober wanted.
 - **Applies to**: NtN v14+, NtC v16+
 - **Behaviour**: the `query` flag does not short-circuit negotiation. The server runs
   `acceptOrRefuse` **first**, and only reaches the `MsgQueryReply` branch on the
@@ -2270,6 +2324,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: the accepted version must be one of the proposed keys echoed byte-exact, because the client's failure here is a bare close with nothing on the wire to diagnose.
 - **Applies to**: NtN + NtC
 - **Behaviour**: when the client decodes `MsgAcceptVersion` in `StConfirm`, it runs the
   version-number codec on the term the server sent. Unlike the *proposal* path — where an
@@ -2311,6 +2366,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — the server-side idle timeout is an operator knob Bean may set as it likes; what is not free is Bean's *client* keeping a request outstanding at the tip, since a real peer drops an idle client after ≈56 minutes.
 - **Applies to**: NtN (consensus wiring)
 - **Behaviour**: NET-24 lists the `StIdle` limit; this finding records **which side
   enforces it and against whom**. `StIdle` is the state in which the *client* holds
@@ -2364,6 +2420,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: CLIENT-CONTRACT — the pair order is reversed relative to `MsgReplyGetSizes` and both members are integers, so a swap silently hands operators and submission tooling wrong mempool numbers.
 - **Applies to**: NtC ≥ 20 (`MsgGetMeasures` / `MsgReplyGetMeasures`)
 - **Behaviour**: LocalTxMonitor reports mempool occupancy through two messages that use
   **opposite field orders**, with no type-level difference to catch a swap:
@@ -2410,6 +2467,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the direction bit is framing every peer depends on, and the defect is in the haddock rather than the code: follow the specification and the implementation, and report the comment upstream.
 - **Applies to**: all NtN and NtC versions (framing is unversioned)
 - **Behaviour**: this is a documentation defect with a protocol-breaking consequence, so
   it is recorded as a finding rather than left as a note on NET-01.
@@ -2456,6 +2514,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — no conforming peer sends an out-of-order key, so a stricter decoder is invisible on the wire; the finding only rules out a conformance assertion that the reference rejects one.
 - **Applies to**: NtN + NtC
 - **Behaviour**: NET-13 states that `decodeVersions` requires strictly ascending
   *recognised* keys and that `prev` is not advanced across a skipped key. The consequence
@@ -2496,6 +2555,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: the decoder must accept both the `80` empty form and the indefinite non-empty form, which is the opposite convention from TxSubmission2.
 - **Applies to**: NtN v14+ peer sharing (protocol 10)
 - **Behaviour**: PeerSharing uses the **same** list convention as ChainSync's
   `MsgFindIntersect` (NET-20) and the **opposite** of TxSubmission2 (NET-29):
@@ -2538,6 +2598,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — interoperability: the peer computes the bound on the pre-ack outstanding count and throws, so Bean's request arithmetic must match it exactly.
 - **Applies to**: all NtN
 - **Behaviour**: NET-31 gives the formula; this finding pins the boundary, because the
   arithmetic mixes a pre-ack quantity with a post-ack intent and is easy to implement one
@@ -2587,6 +2648,7 @@ Cardano version tables) and `$CN` (version gating).
 
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — which exception class Bean raises internally is its own taxonomy; the trap is a peer-scoring policy keyed only on the `ProtocolError*` family, which then ignores this violation entirely.
 - **Applies to**: all NtN
 - **Behaviour**: NET-34 records that an empty list is rejected in `StTxIds StBlocking`.
   The class of the resulting error matters for anyone writing tests or error handling:

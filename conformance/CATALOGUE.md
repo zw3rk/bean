@@ -12,8 +12,8 @@ This file is generated. Edit the catalogue under `catalogue/`, then run
 
 | Severity | Count | Meaning |
 |---|---:|---|
-| CONSENSUS-CRITICAL | 550 | Getting this wrong forks the chain or rejects valid blocks. |
-| VALIDITY | 328 | A transaction or block is wrongly accepted or rejected. |
+| CONSENSUS-CRITICAL | 551 | Getting this wrong forks the chain or rejects valid blocks. |
+| VALIDITY | 327 | A transaction or block is wrongly accepted or rejected. |
 | INTEROP | 225 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 54 | Observable but harmless divergence. |
 | REFUTED | 8 | Claim disproved by review. Kept so it is not rediscovered as new. |
@@ -27,12 +27,12 @@ MAY-HARDEN. See the decision procedure in README.md.
 
 | Deviation | Count | Bean's freedom |
 |---|---:|---|
-| MAY-HARDEN | 116 | Free. Cannot touch the acceptance set. |
-| MECHANISM-FREE | 58 | Verdict and client surface fixed; only the internal route differs. |
-| MUST-INHERIT | 895 | None. Reproduce exactly, defects included. |
-| REPORT-UPSTREAM | 36 | Implement what the chain contains; the fix belongs upstream. |
-| UNCLASSIFIED | 56 | Not yet classified. |
-| n/a | 18 |  |
+| CLIENT-CONTRACT | 24 | No chain effect, but fixed by an external contract over node-to-client. |
+| MAY-HARDEN | 119 | Free. Cannot touch the acceptance set. |
+| MECHANISM-FREE | 52 | Verdict and client surface fixed; only the internal route differs. |
+| MUST-INHERIT | 927 | None. Reproduce exactly, defects included. |
+| REPORT-UPSTREAM | 35 | Implement what the chain contains; the fix belongs upstream. |
+| n/a | 22 |  |
 
 ## By review verdict
 
@@ -81,7 +81,7 @@ against the Haskell source. An unreviewed domain still rests on a single pass.
 | `haskell` | [Haskell semantics that leak into consensus](catalogue/16-haskell-semantics-leaks.md) | 25 | 12 | 100% | 0 |
 | `headers` | [Header and block acceptance](catalogue/20-header-block-boundaries.md) | 28 | 16 | 100% | 0 |
 | `historical` | [Historical replay divergence](catalogue/17-historical-replay.md) | 35 | 15 | 100% | 0 |
-| `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 44 | 1 | 100% | 1 |
+| `mempool` | [Mempool and block forging](catalogue/12-mempool-forging.md) | 44 | 2 | 100% | 1 |
 | `network` | [Node-to-node/client mini-protocols](catalogue/13-network-mini-protocols.md) | 62 | 6 | 100% | 1 |
 | `praos` | [Praos/TPraos, VRF, nonces, opcerts](catalogue/09-praos-vrf-nonces-opcert.md) | 52 | 33 | 100% | 52 |
 | `rewards` | [Rewards, staking, epoch boundary](catalogue/03-rewards-epoch-boundary.md) | 52 | 37 | 100% | 1 |
@@ -490,6 +490,7 @@ Every finding whose failure mode is a chain fork or a wrongly rejected block.
 | ID | Finding | Applies to | Vector |
 |---|---|---|---|
 | `MEM-28` | KES period arithmetic is floor(slot / slotsPerKESPeriod); the valid-key check is a half-open interval [start, end) | TPraos and Praos | [GROUND_TRUTH_PENDING](vectors/mempool/MEM-28.json) |
+| `MEM-41` | Per-block reference-script accounting changes at protocol major 11 — block-start UTxO below, threaded UTxO at and above | Conway and Dijkstra, split at pvMajor 10 versus 11 | SPEC_ONLY |
 
 ### Node-to-node/client mini-protocols
 
@@ -1080,6 +1081,7 @@ is rediscovered as new.
 | `HSK-24` | CONSENSUS-CRITICAL | the redeemer index is Word32 widened to a 64-bit Int — Java's signed int turns the range check inside out | SPEC_ONLY |
 | `HSK-25` | CONSENSUS-CRITICAL | RequireMOf's threshold is a 64-bit Int, and narrowing it to a Java int can turn an unsatisfiable script into an unconditionally true one | SPEC_ONLY |
 | `MEM-28` | CONSENSUS-CRITICAL | KES period arithmetic is floor(slot / slotsPerKESPeriod); the valid-key check is a half-open interval [start, end) | [GROUND_TRUTH_PENDING](vectors/mempool/MEM-28.json) |
+| `MEM-41` | CONSENSUS-CRITICAL | Per-block reference-script accounting changes at protocol major 11 — block-start UTxO below, threaded UTxO at and above | SPEC_ONLY |
 | `NET-21` | CONSENSUS-CRITICAL | Point is [] for origin and [slot, hash] for a block; Tip is [point, blockNo] and origin's blockNo is forced to 0 | SPEC_ONLY |
 | `NET-22` | CONSENSUS-CRITICAL | ChainSync headers on the wire are [eraIndex, CBOR-in-CBOR(header)] — and the era index is not the block era tag | [VERIFIED](vectors/network/NET-22.json) |
 | `NET-23` | CONSENSUS-CRITICAL | CBOR-in-CBOR is exactly tag 24 + a definite byte string, and the decoder enforces tag 24 | SPEC_ONLY |
@@ -1545,7 +1547,6 @@ is rediscovered as new.
 | `MEM-35` | VALIDITY | Transactions from remote peers have their isValid flag forced to True, and a phase-2 failure is then *re-admitted* with isValid = False so the block can take the collateral | SPEC_ONLY |
 | `MEM-36` | VALIDITY | The forging side never checks the operational-certificate counter — a stale or over-incremented counter is discovered only when validators reject the block | SPEC_ONLY |
 | `MEM-38` | VALIDITY | Conway and Dijkstra have mempool-only ledger checks that never apply to blocks | SPEC_ONLY |
-| `MEM-41` | VALIDITY | Per-block reference-script accounting changes at protocol major 11 — block-start UTxO below, threaded UTxO at and above | SPEC_ONLY |
 | `PRA-04` | VALIDITY | taylorExpCmp 3 early-exit error band; MaxReached fails closed | [VERIFIED](vectors/praos/PRA-04.json) |
 | `PRA-05` | VALIDITY | f == 1 short-circuits to "always leader", even with zero stake | [VERIFIED](vectors/praos/PRA-05.json) |
 | `PRA-06` | VALIDITY | sigma == 0 yields ABOVE because recip_q >= 1 == acc' (>=, not >) | [VERIFIED](vectors/praos/PRA-06.json) |

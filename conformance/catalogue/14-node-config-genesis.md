@@ -42,6 +42,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-01: `Protocol` defaults to `Cardano` when omitted, and any other value is a hard parse failure before any genesis key is read
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the old test vector claimed `Protocol: Byron` still built the Cardano block type; it is in fact a parse failure, and the severity rises from COSMETIC to VALIDITY
+- **Deviation**: MUST-INHERIT — config acceptance in both directions: `"Cardano"` is the only accepted value and everything else fails before any genesis key is read, so a lenient parser starts on a file the real node refuses.
 - **Applies to**: all current node versions
 - **Behaviour**: `protocol <- v .:? "Protocol" .!= CardanoProtocol`. `FromJSON Protocol` has exactly
   one accepting case: the string `"Cardano"` → `CardanoProtocol`. Every other value — including
@@ -87,6 +88,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-02: `ByronGenesisFile`/`ShelleyGenesisFile` alias to legacy `GenesisFile`, mutually exclusive — and the "both present" error text is missing a space
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the quoted "both present" error text was wrong; the real string has no space between the key name and `or` (`ByronGenesisFileor`), a `++` concatenation bug in the source
+- **Deviation**: MUST-INHERIT — which key name aliases to which era's genesis decides which file Bean reads, and reading the wrong one puts it on the wrong network.
 - **Applies to**: all current node versions. This entry also covers what would have been
   CFG-03 (the Shelley half of the same rule); there is no separate CFG-03 finding, and the id
   is deliberately unused.
@@ -129,6 +131,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-04: `AlonzoGenesisFile`/`ConwayGenesisFile`/`DijkstraGenesisFile` are strictly required — no `GenesisFile` fallback
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — these three keys are mandatory with no legacy fallback, so config acceptance depends on not generalising the Byron/Shelley pattern to them.
 - **Applies to**: all current node versions
 - **Behaviour**: unlike Byron/Shelley, these three use `v .: "AlonzoGenesisFile"` /
   `v .: "ConwayGenesisFile"` (mandatory `.:`, not `.:?`). There is no legacy-name fallback for
@@ -155,6 +158,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-05: `RequiresNetworkMagic` defaults to `RequiresNoMagic` when omitted
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the permissive default decides whether Byron magic checks run at all, so Bean must default to `RequiresNoMagic` even though failing closed looks safer.
 - **Applies to**: all current node versions
 - **Behaviour**: `npcByronReqNetworkMagic <- v .:? "RequiresNetworkMagic" .!= RequiresNoMagic`.
   Every shipped mainnet/testnet config sets this explicitly, but an operator- or
@@ -180,6 +184,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-06: `LastKnownBlockVersion-Major`, `-Minor` **and `-Alt`** must all be present (`-Alt` does not default), and none of the three gates the post-Byron protocol version
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — `-Alt` does not default to `0` when omitted; `.:` fails on an absent key, so the key is required and only an explicit `null` yields `0`. Severity rises from INTEROP to VALIDITY because config acceptance differs
+- **Deviation**: MUST-INHERIT — `-Alt` is required despite looking optional, so defaulting it accepts configs the real node rejects; and no `LastKnownBlockVersion` key gates the post-Byron protocol version.
 - **Applies to**: all current node versions
 - **Behaviour**: all three `LastKnownBlockVersion-*` keys are hard requirements. `-Major` and
   `-Minor` use a bare `v .: …`, which fails on an absent key. `-Alt` reads
@@ -237,6 +242,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-07: the legacy `TestEnableDevelopmentNetworkProtocols` key, present without the new `ExperimentalProtocolsEnabled`, is a parse failure — it never supplies a value
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the old key alone is a parse failure (`Just True /= Nothing`), not a silently-discarded value followed by a `"Missing ExperimentalProtocolsEnabled"` error; that error is unreachable from the config file
+- **Deviation**: MUST-INHERIT — the old key alone is a parse failure and its value is never adopted, so a parser that tolerates it, or that picks a winner on disagreement, accepts configs the real node refuses.
 - **Applies to**: all current node versions
 - **Behaviour**: both keys are read into `mValue` (new) and `mOldValue` (old). If the old key is
   present at all, the parser requires `mOldValue == mValue`; otherwise it `fail`s. Because
@@ -290,6 +296,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-08: `ExperimentalHardForksEnabled` gates whether Dijkstra genesis/hard-fork keys are parsed at all
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the flag decides whether Dijkstra genesis is read at all, and an empty versus a real Dijkstra genesis feeds a different transition config into the ledger.
 - **Applies to**: all current node versions with a Dijkstra era defined
 - **Behaviour**: `npcTestDijkstraHardForkAtEpoch`/`-AtVersion` are only read from the config when
   `npcExperimentalHardForksEnabled` is `True`; otherwise they are hard-coded to `(Nothing,
@@ -331,6 +338,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-09: `ConwayGenesisFile` is *actually* required — the "optional Conway genesis" code path is dead
 - **Severity**: VALIDITY / **UNVERIFIED-scope** (dead-code claim, not an active behaviour)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the file is mandatory and the documented optional-genesis fallback is dead code, so implementing the doc comment accepts configs the real node rejects.
 - **Applies to**: all current node versions
 - **Behaviour**: `Cardano.Node.Types.NodeConwayProtocolConfiguration`'s doc comment and
   `Cardano.Node.Protocol.Conway.readGenesisMaybe` both describe/implement a fallback for "no
@@ -361,6 +369,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-10: `LedgerDB.Snapshots` block vs flat `SnapshotInterval`/`NumOfDiskSnapshots` — now a hard config error if both present (changed in 11.1.0)
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — since 11.1.0 both locations present is a hard error, so the older silent-ignore behaviour is a config-acceptance divergence against any current node.
 - **Applies to**: node ≥ 11.1.0 (August 2026); **behaviour changed** from earlier versions
 - **Behaviour**: keys `SnapshotInterval`, `NumOfDiskSnapshots`, `SlotOffset`, `RateLimit`,
   `MinDelay`, `MaxDelay` set directly under `LedgerDB` *and* a `LedgerDB.Snapshots` block both
@@ -395,6 +404,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-11: Default ledger-snapshot interval is `40 × securityParam` slots, resolved dynamically — not a fixed slot count
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03 — severity re-graded down from VALIDITY: snapshot cadence affects neither config acceptance nor chain validity, it is operational tuning
+- **Deviation**: MUST-INHERIT — the default resolves to `40·k` from the genesis in use, and that grid is what Mithril compares across nodes (STO-27), so hard-coding 86400 desynchronises snapshots on any network whose `k` differs.
 - **Applies to**: all current node versions
 - **Behaviour**: when `LedgerDB` (and its `Snapshots`/flat keys) are entirely absent from the
   config, `pncLedgerDbConfig` falls back to `defaultSnapshotPolicyArgs`, i.e.
@@ -432,6 +442,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-12: `LedgerDB.Backend` defaults to `"V2InMemory"`; unrecognized backend is a hard parse error
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — exactly two backend strings parse and anything else is a hard error, so the accepted set is config acceptance.
 - **Applies to**: all current node versions
 - **Behaviour**: `backend <- o .:? "Backend" .!= "V2InMemory"`; only `"V2InMemory"` and
   `"V2LSM"` are accepted (the latter takes optional `LSMDatabasePath`/`LSMExportPath`); anything
@@ -458,6 +469,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-13: `MempoolCapacityBytesOverride` is a tagged union: byte count *or* the literal string `"NoOverride"`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the field is a tagged union, and a plain `Maybe Int` parser mishandles the explicit `"NoOverride"` a real config uses.
 - **Applies to**: all current node versions
 - **Behaviour**: the field accepts either a JSON number (bytes) or the exact string
   `"NoOverride"`; any other string is a parse failure with an explicit message.
@@ -489,6 +501,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-14: Mempool timeouts (`MempoolTimeoutSoft`/`Hard`/`Capacity`) must be all-set or all-unset; defaults are 1 / 1.5 / 5 seconds
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the all-or-nothing rule is enforced at `makeNodeConfiguration`, so per-field defaults accept configs the real node refuses to start on.
 - **Applies to**: all current node versions
 - **Behaviour**: any one of the three set without the other two is a hard configuration error at
   `makeNodeConfiguration` time (not at parse time — `PartialNodeConfiguration` parsing itself
@@ -515,6 +528,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-15: `PeerSharing` default depends on whether the node is a block producer, and the field is a bare JSON boolean, not an enum string
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the default is derived from whether any protocol-file flag was supplied, and getting it wrong negotiates peer sharing the operator never asked for.
 - **Applies to**: node ≥ 8.0.0 (feature introduced), default logic as of node ≥ 10.6
 - **Behaviour**: when `PeerSharing` is omitted from the config, the node inspects
   `ncProtocolFiles` (`--shelley-kes-key`/`--shelley-vrf-key`/`--shelley-operational-certificate`/
@@ -556,6 +570,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-16: REFUTED — `ConsensusMode` does NOT accept `"Genesis"`/`"Praos"`, and `LowLevelGenesisOptions` is NOT required in `GenesisMode`
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — refuted
 - **Applies to**: node ≥ 10.2 (`ConsensusMode`/Genesis config introduced) — recorded here as a
   disproved claim, so the wrong string set is not reimplemented as an accepted alias
 - **Behaviour**: **The disproved claims** were: (1) that `ConsensusMode` accepts the strings
@@ -639,6 +654,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-17: Peer-selection deadline targets default differently for a block producer vs a relay
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — peer-count targets are Bean's own connection budget rather than a rule, so the role-dependent defaults are a starting point; whatever Bean chooses must still satisfy CFG-22's bounds.
 - **Applies to**: all current node versions
 - **Behaviour**: `targetNumberOfRootPeers`/`targetNumberOfKnownPeers` default to `100`/`100` if
   `hasProtocolFile protocolFiles` (block producer), or `60`/`150` otherwise (relay); the other
@@ -679,6 +695,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-18: `MaxKnownMajorProtocolVersion` and `MinNodeVersion` are present in every shipped config file but are completely unparsed and have zero effect
 - **Severity**: COSMETIC (but a strong reimplementation trap)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — inverted: both keys are entirely unparsed, so the behaviour to reproduce is *ignoring* them, and any version gating built on them rejects configs the real node accepts unchanged.
 - **Applies to**: all current node versions
 - **Behaviour**: `MaxKnownMajorProtocolVersion: 2` and `MinNodeVersion: "11.1.0"` are documented,
   human-facing keys present in `mainnet-config.json`/`.yaml` and
@@ -716,6 +733,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-19: Folded into CFG-35
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into CFG-35; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see CFG-35
 - **Behaviour**: this finding duplicated CFG-35 — both say "P2P is the only topology format, a
   legacy `Producers` file fails to parse, and `EnableP2P` is dead". CFG-35 is kept because it is
@@ -732,6 +750,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-20: `ForkPolicy` is a deprecated alias for `ResponderCoreAffinityPolicy`, and the deprecated key wins when both are present
 - **Severity**: COSMETIC
 - **Verified**: CORRECTED by review 2026-09-03 — the "which key wins" prose contradicted itself; the resolved answer is that `ForkPolicy`, the deprecated key, wins
+- **Deviation**: MAY-HARDEN — responder core affinity is local scheduling with no external effect; all that is at stake is honouring the operator's intent, and `Last` makes the deprecated `ForkPolicy` win.
 - **Applies to**: node ≥ 10.3.1
 - **Behaviour**: both `ResponderCoreAffinityPolicy` and the older `ForkPolicy` key are read and
   combined as `Last a <> Last b`, with `a` = `ResponderCoreAffinityPolicy` and `b` = `ForkPolicy`.
@@ -764,6 +783,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-21: `TxSubmissionLogicVersion` defaults to `TxSubmissionLogicV1`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the default decides which tx-submission logic version Bean negotiates, which is visible to every peer.
 - **Applies to**: all current node versions
 - **Behaviour**: when omitted, `pncTxSubmissionLogicVersion = Last $ Just TxSubmissionLogicV1`,
   not the newer V2. This governs which tx-submission mini-protocol logic version the node
@@ -785,6 +805,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-22: Peer-selection target sanity check — the node's own error message names only three of the inequalities it actually enforces
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — `sanePeerSelectionTargets` also enforces `0 ≤ root ≤ known` and hard upper bounds (active ≤ 100, established ≤ 1000, known ≤ 10000) for both peer groups; the catalogue repeated only the three inequalities the error message names
+- **Deviation**: MUST-INHERIT — the predicate enforces more than its own error message names, so checking only the three named inequalities starts on targets the real node refuses.
 - **Applies to**: all current node versions
 - **Behaviour**: `makeNodeConfiguration` rejects the whole config if
   `PeerSelection.sanePeerSelectionTargets` fails for either the deadline (`TargetNumberOf...`) or
@@ -855,6 +876,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-23: `ShelleyGenesis.systemStart` is ISO-8601 UTC text; Byron's `startTime` is a raw Unix-epoch-seconds integer
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a mis-parsed system start puts Bean on a different slot-to-wallclock mapping, which is chain divergence rather than a startup inconvenience.
 - **Applies to**: all current node versions
 - **Behaviour**: `sgSystemStart :: !UTCTime`, parsed with `obj .: "systemStart"` via Aeson's
   standard ISO-8601 `UTCTime` instance (e.g. `"2017-09-23T21:44:51Z"`). Byron's `gdStartTime ::
@@ -880,6 +902,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-24: Bounded-rational genesis fields (`activeSlotsCoeff`, protocol-param ratios) accept either a decimal number or a `{"numerator":…,"denominator":…}` object, with a hard-coded max-decimals cap on the decimal form
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — both the object and the capped-decimal forms are legal input, and `activeSlotsCoeff` feeds slot-leader election directly.
 - **Applies to**: all current node versions
 - **Behaviour**: `PositiveUnitInterval`/`UnitInterval`/`NonNegativeInterval`-family fields
   (`BoundedRatio b Word64`) accept: (a) a JSON `Object` → parsed as `{numerator, denominator}`
@@ -926,6 +949,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-25: REFUTED — the Shelley genesis `epochLength ≥ 3k/f` check is NOT executed by a release node; the node-level validator is dead code and the consensus-side call is a stripped assertion
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — inverted, and worth stating plainly: the `3k/f` check sits behind an `assert` no release build runs, so the behaviour Bean must reproduce is *not enforcing it*; implementing it as a startup gate refuses genesis files every real node accepts.
 - **Applies to**: all current node versions — recorded here as a disproved trap, so the check is
   not reimplemented as a validation the network does not perform
 - **Behaviour**: **The disproved claim** was that `Shelley.validateGenesis` is "invoked by the node
@@ -1034,6 +1058,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-26: `securityParam` is a `NonZero Word64` — a genesis with `securityParam: 0` fails to parse, not just fails validation
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the verdict is fixed, since `securityParam: 0` is refused either way, and only the failure point and message differ, so Bean may reject it in its own validation pass instead of at field decode.
 - **Applies to**: all current node versions
 - **Behaviour**: `sgSecurityParam :: !(NonZero Word64)`; if the JSON value is `0`, the `NonZero`
   wrapper's own `FromJSON` fails during decoding of the field itself. This is the *only* rejection
@@ -1058,6 +1083,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-27: Alonzo `costModels` accepts either a parameter-name-keyed JSON object or a plain JSON array of integers, per language
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — both the name-keyed object and the ordered array are legal and the parameter-count check is exact; a wrong cost model diverges on every Plutus transaction.
 - **Applies to**: all current node versions
 - **Behaviour**: `costModels.<Language>` (e.g. `"PlutusV1"`) may be either a JSON `Object`
   (mapped by exact cost-model parameter name → int64) or a JSON `Array` (ints in the fixed
@@ -1104,6 +1130,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-28: The Alonzo (PlutusV1) cost-model parameter *names* used in genesis JSON differ from Plutus's own `ParamName` names for 6 parameters — this fixes the canonical array ordering
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the six legacy key names fix the canonical array order, so using Plutus's own `ParamName` strings silently mis-assigns six of 166 PlutusV1 parameters.
 - **Applies to**: all current node versions
 - **Behaviour**: when a PlutusV1 cost model is given as a name-keyed object, six keys use an
   older naming convention than what `Plutus.ParamName`'s own `showParamName` would produce:
@@ -1149,6 +1176,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-29: Conway's `plutusV3CostModel` must be a plain JSON array — the object/map form legal for Alonzo's `costModels` is *not* accepted here
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — Conway's `plutusV3CostModel` takes only the array form, and the asymmetry with Alonzo's object-or-array field is the whole point.
 - **Applies to**: all current node versions
 - **Behaviour**: unlike Alonzo's `costModels.PlutusVn` (CFG-27, object-or-array), Conway
   genesis's top-level `plutusV3CostModel` field is parsed with `parseCostModelAsArray` directly —
@@ -1184,6 +1212,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-30: The Alonzo genesis JSON field `"lovelacePerUTxOWord"` does not match its Haskell record name (`agCoinsPerUTxOWord`)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `lovelacePerUTxOWord` is the on-disk key whatever the Haskell record is called, and guessing it from the field name silently loses the value.
 - **Applies to**: all current node versions
 - **Behaviour**: the JSON key is `lovelacePerUTxOWord`; the corresponding field in
   `AlonzoGenesis` is `agCoinsPerUTxOWord`. This is a case where the on-disk/wire name diverges
@@ -1210,6 +1239,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-31: Genesis hash algorithm differs by era: Byron hashes *re-serialized canonical JSON*; Shelley/Alonzo/Conway/Dijkstra hash the *raw file bytes* — neither is "hash the parsed value"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the quoted mainnet Byron hash was 63 hex characters, one digit short; and `mainnet-config.yaml:6-15` holds four `*GenesisHash` values plus `CheckpointsFileHash`, not "all five". The vectors now live in `HFK-36`/`HFK-37`; this entry keeps the node-side loader citations
+- **Deviation**: MUST-INHERIT — Byron hashes the canonical re-rendering while the later eras hash the literal file bytes, and either substitution produces a hash that disagrees with every published network identity.
 - **Applies to**: all current node versions
 - **Behaviour**: for Byron, `readGenesisData` parses the file with `parseCanonicalJSON` (from the
   `canonical-json` package), then computes the genesis hash as `hashRaw (renderCanonicalJSON
@@ -1287,6 +1317,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-32: Byron genesis numeric values are encoded as JSON *strings*, not numbers — the rule is per Haskell type in cardano-prelude's canonical-JSON instances, not per magnitude
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the mechanism was mis-attributed to `Lovelace.hs` and to canonical-json's Int54 bound; the actual rule lives in cardano-prelude's per-type `ToJSON`/`FromJSON` instances, and the list of bare-number fields was incomplete
+- **Deviation**: MUST-INHERIT — the string-versus-number split is fixed per Haskell type, and getting it wrong both fails the parse and changes the Byron genesis hash (CFG-31).
 - **Applies to**: all current node versions
 - **Behaviour**: whether a Byron genesis field is written as a JSON string or a JSON number is
   decided **by its Haskell type**, in cardano-prelude's canonical-JSON instances — not by how
@@ -1391,6 +1422,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-33: Genesis hash checking is opt-in per file — a `*GenesisHash` key omitted entirely means **no verification at all**, not "compute and trust"
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03 — severity re-graded down from CONSENSUS-CRITICAL: opt-in verification is an operator-safety property of startup, and the hash *value* (which is also the Praos initial nonce seed) is covered by CFG-31 / `HFK-37`
+- **Deviation**: MUST-INHERIT — inverted: an absent `*GenesisHash` key means no verification at all, so requiring one, or checking against a built-in value, rejects configs the real node starts on.
 - **Applies to**: all current node versions
 - **Behaviour**: `npc{Byron,Shelley,Alonzo,Conway,Dijkstra}GenesisFileHash :: Maybe GenesisHash`.
   When `Nothing` (key absent from the config), `checkExpectedGenesisHash`/`readGenesis`'s
@@ -1419,6 +1451,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-34: No cardano-node-level cross-check ties Byron's `protocolMagic` to Shelley's `networkMagic` — they are read, hashed, and validated completely independently
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — inverted: cardano-node performs no config-load cross-check between Byron's `protocolMagic` and Shelley's `networkMagic`, so adding a clean one rejects configs a release build starts on.
 - **Applies to**: all current node versions
 - **Behaviour**: `mkSomeConsensusProtocolCardano` reads and validates the Byron and Shelley
   genesis files as fully separate steps with no correlation check between
@@ -1460,6 +1493,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-35: Legacy topology format (`Producers: [{addr, port, valency}]`) vs current P2P format (`localRoots`/`publicRoots`/`bootstrapPeers`) — only the latter is read by any current node
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — there is no legacy-topology fallback and `EnableP2P` is inert, so adding a fallback branch accepts topology files the real node refuses.
 - **Applies to**: all current node versions (legacy format fixtures still ship, but are dead)
 - **Behaviour**: the P2P topology reader (`readTopologyFile`) expects the object shape
   `{"localRoots": [...], "publicRoots": [...], "bootstrapPeers": [...], "useLedgerAfterSlot": N,
@@ -1510,6 +1544,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-36: Local-root group `valency`/`hotValency` are aliases (either key name accepted, `valency` tried first); `warmValency` defaults to the resolved hot-valency value
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — both key names are accepted with `valency` winning silently when both appear, and `warmValency` defaults to the resolved hot valency.
 - **Applies to**: all current node versions
 - **Behaviour**: `hv@(HotValency v) <- o .: "valency" <|> o .: "hotValency"` — either key name is
   accepted for the same field, tried in that order (so if *both* are present, `"valency"` wins
@@ -1546,6 +1581,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-37: `trustable` defaults to `false`; `bootstrapPeers` absent (or explicit JSON `null`) means "don't use bootstrap peers" — an empty array `[]` is a *different*, still-"enabled" state
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an absent key, an explicit `null` and an empty array are three distinct states, and CFG-40's fatal trustable-peer check is evaluated against whichever one Bean produces.
 - **Applies to**: node ≥ 1.35.x (bootstrap-peers feature)
 - **Behaviour**: `o .:? "trustable" .!= IsNotTrustable` (bare JSON boolean, same encoding as
   `PeerSharing`, CFG-15). `o .:? "bootstrapPeers" .!= DontUseBootstrapPeers`, but the
@@ -1583,6 +1619,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-38: `useLedgerAfterSlot` is a single JSON number whose *sign/value* selects a three-way enum: negative → never use ledger peers, `0` → always, positive → use after that slot
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — both shipped-fixture line citations were stale (`mainnet-topology.json:15` → `:27`, `testnet-template-topology-empty-p2p.json:11` → `:15`); added the `floor` behaviour on a fractional slot and the type-mismatch message; severity re-graded down from VALIDITY to INTEROP because nothing here changes config acceptance
+- **Deviation**: MUST-INHERIT — the sign of a single number selects a three-way enum, with `0` meaning "always" rather than slot zero.
 - **Applies to**: all current node versions
 - **Behaviour**: `UseLedgerPeers`'s `FromJSON` maps a bare JSON `Number`: `slot > 0` →
   `UseLedgerPeers (After (SlotNo slot))`, `slot == 0` → `UseLedgerPeers Always`, `slot < 0` →
@@ -1627,6 +1664,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-39: A relay/root access point with an `address` but a missing or malformed `port` is silently reinterpreted as a DNS SRV domain, not rejected
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a missing or malformed `port` is silently reinterpreted as an SRV domain, so rejecting it is a stricter parser that refuses topology files the real node accepts.
 - **Applies to**: all current node versions
 - **Behaviour**: `RelayAccessPoint`'s `FromJSON` first tries to also read `"port"`
   (`parseMaybe`, discarding any failure); if that sub-parse fails for *any* reason (key absent,
@@ -1670,6 +1708,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-40: Genesis-mode syncing is incompatible with a non-empty `bootstrapPeers` list — the node *downgrades* to `DontUseBootstrapPeers` with a warning, it does not refuse to start
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — Genesis mode downgrades `bootstrapPeers` with a warning rather than failing, while the earlier trustable-peer check is fatal; both directions are config acceptance.
 - **Applies to**: node ≥ 10.2 (`ConsensusMode`/Genesis introduced)
 - **Behaviour**: when `ncConsensusMode == GenesisMode` and the topology's `bootstrapPeers`
   resolves to `UseBootstrapPeers _` (non-`DontUseBootstrapPeers`, including the empty-list case
@@ -1718,6 +1757,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-41: `TextEnvelope` `type` strings — exact catalogue, cross-checked against real cardano-cli-produced files
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the exact `type` strings, KES depth suffix included, are what cardano-cli writes and cardano-node reads.
 - **Applies to**: all current node/cardano-cli versions
 - **Behaviour**: every key/cert file cardano-node reads at startup is a JSON object
   `{"type": "...", "description": "...", "cborHex": "<hex>"}`; `cborHex` decodes to a CBOR item —
@@ -1764,6 +1804,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-42: The operational certificate's CBOR payload is a nested 2-array: `[[hot_kes_vkey, counter, kes_period, cold_signature], cold_vkey]`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the nested `[[hot_kes_vkey, counter, kes_period, cold_signature], cold_vkey]` shape is the file format, and flattening it validates against the wrong bytes.
 - **Applies to**: all current node versions
 - **Behaviour**: `opcert.cert`'s `cborHex` decodes as CBOR `array(2)`, whose first element is
   itself `array(4)` = `[hot_kes_vkey :: bytes(32), counter :: uint, kes_period :: uint,
@@ -1826,6 +1867,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-43: The `opcert.counter` file's human-readable `description` text is *not* authoritative — the real counter value lives only in the CBOR payload
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the counter every real tool reads is the CBOR payload, not the description text, and nothing keeps the two in sync.
 - **Applies to**: all current node/cardano-cli versions
 - **Behaviour**: `opcert.counter`'s TextEnvelope has `"description": "Next certificate issue
   number: <N>"` — a free-text string a naive parser might regex out — but the actual value the
@@ -1870,6 +1912,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-44: VRF private-key file permission check — "other" permissions are a hard startup error, "group" permissions are only a warning
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the asymmetry is the rule: "other" bits are fatal and "group" bits are only a warning, so treating group-readable as fatal refuses a VRF key the real node starts with.
 - **Applies to**: all current node versions (Unix)
 - **Behaviour**: on startup, if the configured `--shelley-vrf-key` file has any "other" (world)
   permission bit set (read/write/execute), `checkVRFFilePermissions` fails with
@@ -1902,6 +1945,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-45: Covered by catalogue 09
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into PRA-21 in `conformance/catalogue/09-praos-vrf-nonces-opcert.md`; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see `PRA-21`
 - **Behaviour**: this finding duplicated `PRA-21`
   (`conformance/catalogue/09-praos-vrf-nonces-opcert.md:730-760`), which states the same
@@ -1918,6 +1962,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-46: Covered by catalogue 07
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into ADR-38 in `conformance/catalogue/07-address-crypto-encodings.md`; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see `ADR-38`
 - **Behaviour**: this finding duplicated `ADR-38`
   (`conformance/catalogue/07-address-crypto-encodings.md:924-956`), which states the same
@@ -1933,6 +1978,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-47: KES signing key supplied via `--shelley-kes-key` must hash-match the hot key hash embedded in the operational certificate — checked by cardano-node itself, before consensus ever sees it
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the cross-check applies only to the file-based KES source, so extending it to the agent path rejects a setup the real node runs.
 - **Applies to**: all current node versions
 - **Behaviour**: the KES key source is chosen by which of two mutually exclusive CLI flags is
   given: `--shelley-kes-key <FILEPATH>` → `KESKeyFilePath`, or `--shelley-kes-agent-socket
@@ -1982,6 +2028,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-55: Byron block-producer credentials are NOT TextEnvelopes — a raw-CBOR `XPrv` file plus a canonical-JSON delegation certificate
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the Byron signing key is raw CBOR `XPrv` and the delegation certificate is canonical JSON, so a single TextEnvelope loader cannot configure a Byron block producer at all.
 - **Applies to**: all current node versions, whenever Byron-era block production is configured
 - **Behaviour**: every Shelley-onward key file the node reads is a `{"type","description","cborHex"}`
   TextEnvelope (CFG-41). The two Byron ones are not, and they are not even the same format as each
@@ -2069,6 +2116,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-56: `--bulk-credentials-file` is a JSON array of `[opcert, vrf, kes]` envelope triples, performs no KES/opcert cross-check, and is capped at one entry on mainnet
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the triple order is `[opcert, vrf, kes]` and the single-entry cap applies only on `Mainnet`; the reference performs no KES/opcert cross-check on this path, and adding one rejects multi-pool testnet setups it runs.
 - **Applies to**: all current node versions
 - **Behaviour**: `--bulk-credentials-file <FILEPATH>` is an alternative to the three single-key
   flags, and its contents are a JSON **array of 3-element arrays**, each element itself a full
@@ -2146,6 +2194,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-57: The node reads exactly three envelope files — `opcert.cert`, `kes.skey`, `vrf.skey`; it never reads a `.vkey`, and the envelope `type` string is `<Prefix>_<algorithm name>`
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the node opens exactly three files and takes the cold key from the operational certificate, so demanding a `.vkey` refuses a directory the reference starts from.
 - **Applies to**: all current node/cardano-cli versions
 - **Behaviour**: for Shelley-onward block production the node opens the operational certificate,
   the KES signing key and the VRF signing key — and nothing else. The cold verification key it
@@ -2230,6 +2279,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-48: EKG/Forwarder metric names are exposed under the fixed prefix `"cardano.node.metrics."`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — metric names are diagnostics: the `cardano.node.metrics.` prefix costs drop-in dashboard compatibility and nothing else.
 - **Applies to**: all current node versions (new tracing system)
 - **Behaviour**: `tcMetricsPrefix = Just "cardano.node.metrics."` in the built-in default trace
   config; every bare metric name registered by a tracer (e.g. `"txsInMempool"`,
@@ -2268,6 +2318,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-49: KES-expiry metric names and severity thresholds — Info above 7 periods remaining, Warning at 2–7, Alert at ≤1
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the metric names and the two-tier severity split are diagnostics; matching them buys operator alerting parity, not correctness.
 - **Applies to**: all current node versions
 - **Behaviour**: four EKG integer metrics are published every time `HotKey.KESInfo` is traced:
   `operationalCertificateStartKESPeriod`, `operationalCertificateExpiryKESPeriod`,
@@ -2324,6 +2375,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-50: `cardano-node` can expose Prometheus metrics *directly* on its own port (`PrometheusSimple`) without any external `cardano-tracer` process
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — whether Bean serves Prometheus itself or only forwards to a collector is local operational plumbing, though the shipped default listens on 12798 out of the box.
 - **Applies to**: node ≥ 11.x (new tracing system, `TraceOptions` backend list)
 - **Behaviour**: the shipped mainnet config's `TraceOptions.''.backends` list includes
   `- PrometheusSimple suffix 127.0.0.1 12798` alongside `EKGBackend`/`Forwarder` — the node
@@ -2363,6 +2415,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-51: Every uncaught startup/runtime failure maps to exit code 1 with a message on stderr; only SIGTERM and the `--shutdown-on-*` flags map to exit code 0
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — exit codes are an operator-facing contract rather than an acceptance rule; differentiated codes break supervisor policy, not the chain.
 - **Applies to**: all current node versions (SIGTERM→0 behaviour since node 10.5.0)
 - **Behaviour**: `toplevelExceptionHandler` wraps the entire `main`. A caught `SigTermException`
   (from the installed `SIGTERM` handler, both during startup and at runtime) is rethrown as
@@ -2417,6 +2470,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-52: `ChainSyncIdleTimeout: 0` disables the chain-sync idle timeout entirely — it does not mean "time out immediately"
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `0` disables the timeout rather than setting it to zero, so honouring the number literally disconnects every chain-sync peer the moment it goes idle.
 - **Applies to**: all current node versions
 - **Behaviour**: `ChainSyncIdleTimeout` is parsed as an optional `DiffTime` and turned into a
   three-way value at startup:
@@ -2464,6 +2518,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-53: `Test*HardForkAtVersion` keys are parsed but never reach a hard-fork trigger — only `Test*HardForkAtEpoch` does
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — inverted: the `…AtVersion` keys are parsed and then ignored, so wiring them to a trigger forks a testnet chain the reference never forks.
 - **Applies to**: all current node versions
 - **Behaviour**: for each of Shelley, Allegra, Mary, Alonzo, Babbage, Conway and Dijkstra the
   config parser reads a pair of keys, `Test<Era>HardForkAtEpoch` and `Test<Era>HardForkAtVersion`.
@@ -2523,6 +2578,7 @@ against `ouroboros-network-1.1.0.0` and `cardano-diffusion-1.0.0.0` as a second 
 ### CFG-54: `MempoolCapacityBytesOverride` is rounded **up to a whole number of max-block-size units**, minimum one — the mempool never holds exactly the byte count configured
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — mempool capacity is a local admission bound (MEM-05); rounding the override up to whole block units changes only how much Bean is willing to hold, never what a block contains.
 - **Applies to**: all current node versions
 - **Behaviour**: the config value (CFG-13) is not used as a byte capacity. Consensus converts it
   to a **block count**: `ceiling(override / maxBlockBodySize)`, clamped to at least `1`, and then

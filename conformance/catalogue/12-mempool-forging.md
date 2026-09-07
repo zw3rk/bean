@@ -431,7 +431,7 @@ data MempoolTimeoutConfig = MempoolTimeoutConfig
 ### MEM-13: Only Conway *consensus* builds the soft-timeout error, so outside Conway a slow transaction is admitted rather than rejected — a live upstream TODO, not a rule to pin
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — Dijkstra's ledger can encode the error and consensus has not wired it, so a slow Dijkstra tx is admitted, not escalated
-- **Deviation**: REPORT-UPSTREAM — the Conway-only era gate on `mkEraMkMempoolApplyTxError` is an acknowledged upstream TODO rather than a rule, so implement Conway's error shape, do not pin Dijkstra's `Nothing`, and tell the consensus team.
+- **Deviation**: CLIENT-CONTRACT — the Conway error shape is what a wallet decodes, and the Conway-only era gate is an acknowledged upstream TODO rather than a rule: implement Conway's shape, do not pin Dijkstra's `Nothing`, and report the gap.
 - **Compatibility class**: CLIENT-CONTRACT **for the Conway error shape only.** The behaviour outside Conway is an upstream gap; see the warning below.
 - **Applies to**: Shelley, Allegra, Mary, Alonzo, Babbage, Dijkstra (consensus returns `Nothing`); Conway (supported)
 - **Behaviour**: `mkMempoolApplyTxError` — which constructs the `ApplyTxErr` meaning "this tx was too slow to validate" — delegates to `mkEraMkMempoolApplyTxError`, which returns `Nothing` for every era except Conway. Conway constructs `ConwayApplyTxError (NE.singleton (Conway.ConwayMempoolFailure txt))`.
@@ -461,7 +461,7 @@ instance ShelleyBasedEra DijkstraEra where
 ### MEM-14: Hard-timeout with no representable soft-error kills the local client's connection via an exception, not a clean `SubmitFail`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MECHANISM-FREE — the verdict is fixed (the slow transaction is not admitted) but the route is not: Bean may return a clean `SubmitFail` where the Haskell throws and tears down the local client's socket.
+- **Deviation**: CLIENT-CONTRACT — a failure's identity is CBOR-serialised to node-to-client, so "same verdict, cleaner route" is not free here: the wallet sees a torn-down socket where a `SubmitFail` would do, and that is the contract even though it is a defect.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: all pre-Conway eras and Dijkstra for the *local-client* case (per MEM-13); **remote peers in every era including Conway** — `DoNotIntervene` never downgrades
 - **Behaviour**: When hard-timeout fires (`mbX == Nothing`), the code only downgrades to a graceful rejection if `(wti, mbTimeoutSoftTxErr) = (Intervene, Just txerr)` — i.e. only for a local client (`Intervene`) *and* only in an era that can construct the error (Conway). In every other combination (`DoNotIntervene`/remote peer, or an era where `mbTimeoutSoftTxErr == Nothing`), it unconditionally `throwIO $ MkExnMempoolTimeout dur tx` — even for a local wallet connection, in a non-Conway era. The exception propagates out of `withTMVarAnd` and the fairness-FIFO `withMVar`s, all of which are bracketed, so **the mempool state is left untouched**: no partial add, no lock held.
@@ -751,7 +751,7 @@ instance ShelleyBasedEra era => HasTxId (GenTx (ShelleyBlock proto era)) where
 ### MEM-26: `SubmitFail` carries the raw, era-specific `ApplyTxErr` verbatim — its CBOR encoding *is* the client contract
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — the CBOR encoding of the era's `ApplyTxErr` is the node-to-client contract every wallet and `cardano-cli` decodes, so a summarised error enum breaks them even when the verdict is right.
+- **Deviation**: CLIENT-CONTRACT — the CBOR encoding of the era's `ApplyTxErr` is what every wallet and `cardano-cli` decodes, so a summarised error enum breaks them while Bean stays on the chain.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: all eras
 - **Behaviour**: `localTxSubmissionServer`'s handler for `recvMsgSubmitTx` does nothing more than call `addLocalTxs` and forward the result: `MempoolTxAdded _ _ -> SubmitSuccess`, `MempoolTxRejected _ addTxErr -> SubmitFail addTxErr`. There is no error-message summarisation, translation, or stable "error code" layer — `addTxErr :: ApplyTxErr blk` is the era's own ledger predicate-failure type (e.g. `SL.ApplyTxError ConwayEra`, a `NonEmpty` list of Conway UTXOW/UTXO/LEDGER rule failures), sent CBOR-encoded exactly as-is over node-to-client. Any client (cardano-cli, a wallet backend) that wants to present a human-readable rejection reason must decode this exact structure.
@@ -910,7 +910,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-32: A tx from the wrong era is rejected at the mempool/HFC layer (`HardForkApplyTxErrWrongEra`), before any era-specific ledger rule runs
 - **Severity**: INTEROP (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the transaction can never enter a block in *any* implementation, because the block-body decoder is era-specific. Only the error a client receives can differ.)
 - **Verified**: CONFIRMED by review 2026-09-03
-- **Deviation**: MUST-INHERIT — `HardForkApplyTxErrWrongEra` is the error a client decodes for an era-mismatched submission, and where in the pipeline the rejection happens is part of that contract.
+- **Deviation**: CLIENT-CONTRACT — `HardForkApplyTxErrWrongEra` is the error a client decodes for an era-mismatched submission, and where in the pipeline the rejection happens is part of that identity.
 - **Compatibility class**: CLIENT-CONTRACT (re-classed from CONSENSUS by review 2026-09-03, for the same reason: what varies is `HardForkApplyTxErrWrongEra` versus a decode error or an era ledger failure — a client-visible difference, not a chain-data one)
 - **Applies to**: all eras, specifically the composed `CardanoBlock`/HardForkBlock instance
 - **Behaviour**: `applyHelper` (shared by `applyTx`/`reapplyTx` for the `HardForkBlock`) first calls `matchTx (unwrapTx tx) hardForkState`; if the tx's era tag doesn't match the ledger state's currently-active era, it fails immediately with `HardForkApplyTxErrWrongEra mismatch` — a mempool/HFC-level error distinct from any era's own `SL.ApplyTxError`. Only on a match does it proceed to run the era-specific `applyTx`/ledger rules.
@@ -981,7 +981,7 @@ consequential thing in this file after the ticking slot, and the first pass did 
 ### MEM-35: Transactions from remote peers have their `isValid` flag forced to `True`, and a phase-2 failure is then *re-admitted* with `isValid = False` so the block can take the collateral
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MUST-INHERIT — the remote/local `isValid` rewrite decides which transactions are admitted and whether a local client is warned before its collateral burns, and rejecting instead of rectifying propagates a strictly smaller set than the network.
+- **Deviation**: CLIENT-CONTRACT — the remote/local `isValid` rewrite decides which transactions Bean admits and forges, and whether a local client is warned before its collateral burns; no block is invalid either way, but rejecting instead of rectifying propagates a strictly smaller set than the network.
 - **Compatibility class**: CLIENT-CONTRACT — this asymmetry is the entire reason `WhetherToIntervene` exists, and it is what separates a wallet's experience from a peer's. MEM-14 presents `WhetherToIntervene` as a timeout detail; that is the small half of it.
 - **Applies to**: Alonzo through Dijkstra (every era with a phase-2 validity flag)
 - **Behaviour**: `applyAlonzoBasedTx` does not validate the transaction it was given. It first rewrites the flag according to who sent it:
@@ -1052,7 +1052,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-38: Conway and Dijkstra have mempool-only ledger checks that never apply to blocks
 - **Severity**: VALIDITY (a transaction upstream refuses is accepted, or the reverse)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MUST-INHERIT — the Conway/Dijkstra `MEMPOOL` rule's own checks decide whether a submitted transaction is accepted, and the unelected-committee half is gated on `pvMajor < 11`, so the gate must be implemented with it.
+- **Deviation**: CLIENT-CONTRACT — the `MEMPOOL` rule's own checks decide what a submitter is told rather than what any block contains, and the unelected-committee half is gated on `pvMajor < 11`, so the gate must be implemented with it.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: Conway and Dijkstra, at protocol major versions below 11
 - **Behaviour**: The `"MEMPOOL"` rule Conway and Dijkstra route `applyTx` and `reapplyTx` through (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway.hs:57,59`) is not merely a wrapper around `"LEDGER"`. It carries checks of its own that **no block is ever subject to**. Two exist today: the fully-spent-inputs check (MEM-23), and a rejection of votes cast by unelected committee members, gated on `hardforkConwayDisallowUnelectedCommitteeFromVoting protVer` and therefore live only while `pvMajor < 11` (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Mempool.hs:127-140`). The in-source comment says the check "can completely be removed once mainnet switches to protocol version 11, since the same check has been implemented in the GOV rule".
@@ -1074,7 +1074,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-39: Three rejections are built by *consensus*, not the ledger, and arrive as one-element failure lists
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
-- **Deviation**: MUST-INHERIT — these three failures are the one place MEM-26's rule does not hold: consensus builds them itself as one-element lists, and a client matching on the list shape sees a different message otherwise.
+- **Deviation**: CLIENT-CONTRACT — these three failures are the one place MEM-26's rule does not hold: consensus builds them itself as one-element lists, and a client matching on the list shape sees a different message otherwise.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: all Shelley-based eras (per check, as noted)
 - **Behaviour**: MEM-26 says `SubmitFail` carries the ledger's own `ApplyTxErr` verbatim. For three checks that is not true, because the ledger never runs: `txMeasurePhase1`/`txMeasurePhase2` reject an over-limit transaction *before* validation and construct the failure themselves, per era —
@@ -1109,7 +1109,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 - **Existing golden data**: NONE.
 
 ### MEM-41: Per-block reference-script accounting changes at protocol major 11 — block-start UTxO below, threaded UTxO at and above
-- **Severity**: VALIDITY
+- **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY on 2026-09-07. The earlier grade rested on this being a forging concern — an invalid block of Bean's own, costing a slot. It is not: `validateBodyRefScriptsSizeTooBig` is a `Rule (EraRule "BBODY") 'Transition`, called at `eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:323`, so it validates *every* block Bean receives. An implementation that keeps the block-start-UTxO branch at `pvMajor >= 11` under-counts and accepts a block the network rejects. Same behaviour as SCR-56, which was re-graded for the same reason; the two are one finding seen from the forging and validating sides.)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
 - **Deviation**: MUST-INHERIT — `totalRefScriptSizeInBlock` is the BBODY rule applied to *every* block, not only the one Bean forges, so keeping the block-start-UTxO branch at `pvMajor >= 11` under-counts and accepts a block the network rejects.
 - **Compatibility class**: CONSENSUS (block assembly: this is a BBODY rule, and getting it wrong forges an invalid block)

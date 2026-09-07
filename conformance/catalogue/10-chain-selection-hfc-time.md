@@ -32,6 +32,7 @@ noted here so the mapping is unambiguous.
 ### SEL-01: The chain order is `blockNo` first, and only *then* the protocol tiebreaker
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — `blockNo` before the tiebreaker decides which of two *valid* chains Bean follows, so a different order leaves it on a fork of its own.
 - **Applies to**: all protocols, all eras
 - **Behaviour**: `SelectView` is a pair of the tip's `BlockNo` and the protocol's
   `TiebreakerView`. `preferCandidate` compares `svBlockNo` first; only on `EQ` does it
@@ -60,6 +61,7 @@ noted here so the mapping is unambiguous.
 ### SEL-02: "Strictly better" — equal-preference chains never cause a switch
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the strictly-better rule decides whether Bean switches at all; switching on `EQ` makes it oscillate between tips its peers hold still on.
 - **Applies to**: all protocols
 - **Behaviour**: `preferCandidate` returns `ShouldSwitch` only when the candidate is
   *strictly* preferable. Any `ShouldNotSwitch _` (including `ShouldNotSwitch EQ`) means we
@@ -93,6 +95,7 @@ noted here so the mapping is unambiguous.
 ### SEL-03: `Ord SelectView` is **not** the same relation as `preferCandidate`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — two deliberately different relations decide switching and ranking; collapsing them changes the chain selected, not the blocks accepted.
 - **Applies to**: Praos/TPraos with `RestrictedVRFTiebreaker` (Conway onwards)
 - **Behaviour**: the class only requires `ours ⊏ cand ⇒ ours < cand`, not the converse.
   `Ord (PraosTiebreakerView c)` is defined by running `comparePraos` with
@@ -125,6 +128,7 @@ noted here so the mapping is unambiguous.
 ### SEL-04: The opcert-issue-number tiebreaker is armed **only** when *both* the slot and the issuer are identical
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the arming condition decides which of two valid equal-length tips wins the tie.
 - **Applies to**: Praos and TPraos, all Shelley-based eras; behaviour changed in
   `ouroboros-consensus-protocol-0.9.0.0`
 - **Behaviour**: `issueNoArmed v1 v2 = ptvSlotNo v1 == ptvSlotNo v2 && ptvIssuer v1 ==
@@ -167,6 +171,7 @@ noted here so the mapping is unambiguous.
 ### SEL-05: The VRF tiebreaker prefers the **lower** VRF output
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — preferring the higher VRF output partitions Bean from the network on every multi-leader slot, with both blocks valid on both sides.
 - **Applies to**: Praos and TPraos, all Shelley-based eras
 - **Behaviour**: the comparison is `compare `on` Down . ptvTieBreakVRF`, i.e. the candidate
   wins when its VRF output is numerically **smaller**. `OutputVRF` compares as an unsigned
@@ -205,6 +210,7 @@ noted here so the mapping is unambiguous.
 ### SEL-06: `RestrictedVRFTiebreaker 5` — the exact bound, and that it is symmetric and inclusive
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the inclusive, symmetric five-slot bound decides whether the VRF tiebreak applies at all.
 - **Applies to**: Conway and later Shelley-based eras (the flavour is chosen per-era by
   `isBeforeConway`); Babbage and earlier use `UnrestrictedVRFTiebreaker`
 - **Behaviour**: the VRF comparison happens only when
@@ -257,6 +263,7 @@ noted here so the mapping is unambiguous.
 ### SEL-07: The restricted tiebreaker makes the chain order **non-transitive** — deliberately
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) for the relation — Bean must reproduce the non-transitive order pairwise against its current chain — and MECHANISM-FREE for the implementation, with one prohibition: `preferCandidate` must never be handed to a `Comparator`, `TreeSet` or sort, all of which require transitivity.
 - **Applies to**: Conway+
 - **Behaviour**: with `maxDist = 5`, three views `a(slot 0, vrf 3)`, `b(slot 3, vrf 2)`,
   `c(slot 6, vrf 1)` (pairwise different issuers) satisfy `preferCandidate a b` and
@@ -303,6 +310,7 @@ noted here so the mapping is unambiguous.
 ### SEL-08: There is **no** self-issued tiebreaker any more — but there used to be
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the self-issued tiebreaker was introduced 2020-07-01 (PR #2348) and removed 2022-04-20 (PR #3688, authored 2022-03-23)
+- **Deviation**: MUST-INHERIT (selection) — self-issuance no longer breaks ties, so reinstating it selects a different chain from every peer at equal length.
 - **Applies to**: all Shelley-based eras from `ouroboros-network` PR #3688 (merged
   **2022-04-20**) onwards; the rule was present from PR #2348 (merged **2020-07-01**) until
   then
@@ -355,6 +363,7 @@ noted here so the mapping is unambiguous.
 ### SEL-09: TPraos and Praos tiebreak on **different** VRF values
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — TPraos's `bheaderL` is a separate VRF evaluation, not a range-extended value; range extension exists only in Praos
+- **Deviation**: MUST-INHERIT (selection) — each protocol family tiebreaks on a different VRF field, so using one field for both puts Bean on the other fork at every Shelley–Alonzo or Babbage+ tie.
 - **Applies to**: TPraos (Shelley, Allegra, Mary, Alonzo) vs Praos (Babbage, Conway,
   Dijkstra)
 - **Behaviour**: the tiebreaker VRF is `pTieBreakVRFValue`, and it is a *different field of
@@ -430,6 +439,7 @@ noted here so the mapping is unambiguous.
 ### SEL-10: Cross-era ties between **Byron and any Shelley-based era** are always `EQ`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — a Byron-versus-Shelley tie must resolve `EQ`, i.e. no switch, at the most-replayed boundary on the chain.
 - **Applies to**: the Byron/Shelley boundary of `CardanoBlock`
 - **Behaviour**: `hardForkChainSel` for Cardano pairs Byron with every Shelley-based era
   using `NoTiebreakerAcrossEras`, which short-circuits to `EQ` / `ShouldNotSwitch EQ`
@@ -469,6 +479,7 @@ noted here so the mapping is unambiguous.
 ### SEL-11: Cross-era Shelley ties use the **newer** era's `ChainOrderConfig`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the newer era's config decides whether the restricted tiebreaker is armed for a tie that straddles the boundary.
 - **Applies to**: the Babbage/Conway boundary (the only place where the flavour differs
   between two Shelley-based eras)
 - **Behaviour**: when the two tips are in different eras, `acrossEras` uses the
@@ -501,6 +512,7 @@ noted here so the mapping is unambiguous.
 ### SEL-12: The `FlipArgs` path must preserve `ours`/`cand` orientation
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — flipping the arguments inverts the preference, so the SOP plumbing decides the tip at an era boundary.
 - **Applies to**: HFC cross-era selection
 - **Behaviour**: when `ours` is in a later era than `cand`, the SOP walk reaches the pair
   with the arguments swapped, and `maybeFlip` restores the orientation before calling
@@ -529,6 +541,7 @@ noted here so the mapping is unambiguous.
 ### SEL-13: Byron's tiebreaker is "EBB beats non-EBB at equal block number"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the EBB preference decides which tip a Byron replay settles on.
 - **Applies to**: Byron (PBFT)
 - **Behaviour**: `PBftTiebreakerView` carries only `IsEBB`. Because an EBB shares its block
   number with its predecessor, a chain ending in an EBB with block number `n` is *longer*
@@ -557,6 +570,7 @@ noted here so the mapping is unambiguous.
 ### SEL-14: `compareHeadBlockNo` on fragments is knowingly wrong for EBBs
 - **Severity**: COSMETIC (the review graded this "INFO"; it is a warning, not a conformance requirement)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — this helper never decides selection; the finding is a prohibition on reusing it as the selection predicate, and Bean's own fragment-priority helper may be exact.
 - **Applies to**: Byron
 - **Behaviour**: `compareHeadBlockNo = compare `on` AF.headBlockNo` compares only the head
   block numbers and therefore reports `EQ` for an EBB-tipped fragment versus a
@@ -582,6 +596,7 @@ noted here so the mapping is unambiguous.
 ### SEL-15: Empty-fragment cases in `preferAnchoredCandidate` are not "length 0 vs length n"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the empty-fragment cases decide switch-or-stall against an anchor, and a length comparison gets them backwards.
 - **Applies to**: ChainDB chain selection, all eras
 - **Behaviour**: fragments are *anchored*; comparing them requires the precondition that
   they intersect. The four cases are:
@@ -618,6 +633,7 @@ noted here so the mapping is unambiguous.
 ### SEL-16: `k` counts **blocks**, never slots, and the immutable tip is the anchor of a fragment of length ≤ `k`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the `k`-block fragment is anchored at block #0, and the ImmutableDB copy is asynchronous
+- **Deviation**: MUST-INHERIT (selection) — `k` counted in blocks bounds which rollbacks Bean will follow, so counting slots either refuses a chain the network took or follows one past the immutable tip.
 - **Applies to**: all eras
 - **Behaviour**: `SecurityParam { maxRollbacks :: NonZero Word64 }`; `k = 1` means "we can
   roll back at most one block". The ChainDB's *current chain* is the suffix of the selection
@@ -658,6 +674,7 @@ noted here so the mapping is unambiguous.
 ### SEL-17: A block whose block number is **weakly** ≤ the immutable tip's is ignored — except for an EBB at equality
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the weak `<=` with its EBB exception decides which blocks can still enter the candidate set at all.
 - **Applies to**: all eras (the EBB carve-out matters for Byron)
 - **Behaviour**: `olderThanImmTip hdr immBlockNo` returns `True` (ignore) when
   `NotOrigin bNo <= immBlockNo`, i.e. equality also counts as too old — *unless* the header
@@ -685,6 +702,7 @@ noted here so the mapping is unambiguous.
 ### SEL-18: A candidate is discarded when the rollback is heavier than the new suffix — the check is `>`, not `>=`
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the review of 2026-09-03)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the strict `>` decides whether the VRF tiebreaker ever applies to a real fork, so `>=` diverges chronically at equal length.
 - **Applies to**: all eras
 - **Behaviour**: `rollbackExceedsSuffix weights curChain (ChainDiff nbRollback suffix)` is
   `weightOf (AF.anchorNewest nbRollback curChain) > weightOf suffix`. With Peras disabled,
@@ -711,6 +729,7 @@ noted here so the mapping is unambiguous.
 ### SEL-19: `switchTo` is allowed to roll back only within the current fragment; deeper is a hard error
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the review of 2026-09-03)
 - **Verified**: CORRECTED by review 2026-09-03 — the cited `error` is an unreachable-case guard; an unreachable block yields no candidate and is traced `StoreButDontChange`
+- **Deviation**: MUST-INHERIT (selection) — the rollback bound is what makes the immutable prefix immutable; exceeding it rewrites history no peer will follow.
 - **Applies to**: all eras
 - **Behaviour**: a rollback past the immutable tip is prevented **by construction**, not by a
   rejection. Candidates are only ever built from
@@ -767,6 +786,7 @@ noted here so the mapping is unambiguous.
 ### SEL-20: `validateEnvelope` check order is blockNo, then slotNo, then prevHash, then checkpoints, then era-specific
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — every order rejects the same headers; only which envelope error is reported, and hence how the peer is punished, depends on it.
 - **Applies to**: all eras
 - **Behaviour**: exactly this order, short-circuiting on the first failure:
   1. `actualBlockNo == expectedBlockNo` else `UnexpectedBlockNo expected actual`
@@ -808,6 +828,7 @@ noted here so the mapping is unambiguous.
 ### SEL-21: Slot monotonicity is **not strict** in general — it is `>= minimumNextSlotNo`, and Byron EBBs make it non-strict in practice
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — slot monotonicity is a header acceptance predicate, and making it strict rejects every Byron EBB.
 - **Applies to**: all eras; the EBB carve-out is Byron-only
 - **Behaviour**: the check is `actualSlotNo >= expectedSlotNo`, where `expectedSlotNo` is
   `minimumNextSlotNo p oldTipInfo newTipInfo (annTipSlotNo tip)`. The **default**
@@ -845,6 +866,7 @@ noted here so the mapping is unambiguous.
 ### SEL-22: Byron additionally rejects an EBB in a non-epoch-boundary slot
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an EBB outside an epoch-boundary slot is invalid, so this decides acceptance rather than preference.
 - **Applies to**: Byron
 - **Behaviour**: `additionalEnvelopeChecks` throws `UnexpectedEBBInSlot slot` when the
   header is an EBB and `slot mod epochSlots /= 0`, where `epochSlots` comes from the Byron
@@ -866,6 +888,7 @@ noted here so the mapping is unambiguous.
 ### SEL-23: HFC envelope: a header from an era other than the ledger view's era is `HardForkEnvelopeErrWrongEra`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the era check decides whether a header is validated under the right era's rules, which is acceptance, not selection.
 - **Applies to**: `CardanoBlock`
 - **Behaviour**: the HFC's `additionalEnvelopeChecks` matches the header's era index against
   the era of the *ticked* `HardForkLedgerView`'s tip. A mismatch is
@@ -892,6 +915,7 @@ noted here so the mapping is unambiguous.
 ### SEL-24: Cross-era block/slot continuity falls back to `succ` — a documented gap
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `succ` fallback decides whether the first block of a new era is accepted.
 - **Applies to**: HFC era boundaries
 - **Behaviour**: when the old tip and the new header are in *different* eras, the HFC cannot
   match the two `TipInfo`s and simply uses `succ b` / `succ s`. This is correct today
@@ -922,6 +946,7 @@ noted here so the mapping is unambiguous.
 ### SEL-25: `AnnTip` is `(slotNo, blockNo, tipInfo)` in memory but `[slotNo, hash, blockNo]` on the wire
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — `AnnTip` framing is on-disk `HeaderState` layout that no peer reads; getting it wrong costs a replay, never a verdict.
 - **Applies to**: on-disk `HeaderState`, `AnnTip` serialisation
 - **Behaviour**: `defaultEncodeAnnTip` writes a 3-element list `[slotNo, hash, blockNo]` —
   slot, **hash**, block, not the record order. Byron uses `encodeAnnTipIsEBB`, a 4-element
@@ -950,6 +975,7 @@ noted here so the mapping is unambiguous.
 ### SEL-26: The "obsolete node" protocol-version check reads a *different* version in TPraos and Praos
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which protocol version the obsolete check reads decides whether headers are still accepted after a fork the node does not support.
 - **Applies to**: TPraos (Shelley..Alonzo) vs Praos (Babbage+)
 - **Behaviour**: `envelopeCheck maxpv ccd EnvelopeHeaderView{ehvProtVer, …}` runs three
   checks in order — `ObsoleteNode`, then `HeaderSizeTooLarge`, then `BlockSizeTooLarge` —
@@ -985,6 +1011,7 @@ noted here so the mapping is unambiguous.
 ### SEL-27: Era bounds — lower inclusive, upper exclusive — but the *query* guards treat the upper bound as inclusive for the four "pure" translations
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the inclusive upper bound decides whether an ordinary conversion answers or the ledger throws mid-rule, and the answer feeds every epoch-dependent check.
 - **Applies to**: all eras
 - **Behaviour**: `EraSummary { eraStart :: Bound (inclusive), eraEnd :: EraEnd (exclusive) }`.
   Yet `evalExprInEra`'s guards for the relative→absolute conversions deliberately admit the
@@ -1035,6 +1062,7 @@ noted here so the mapping is unambiguous.
 ### SEL-28: A `Qry` must be answered **entirely within one era**, and the first era that can answer it wins
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which era answers a query fixes the slot length and epoch size every ledger rule then uses.
 - **Applies to**: all queries
 - **Behaviour**: `runQueryEraIndexed` walks the `Summary` **oldest first** and returns the
   result from the *first* `EraSummary` in which **every** `Expr` of the query evaluates.
@@ -1072,6 +1100,7 @@ noted here so the mapping is unambiguous.
 ### SEL-29: The complete list of `PastHorizon` conditions
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the five Peras expressions do not share one guard; item 9 replaced
+- **Deviation**: MUST-INHERIT — the horizon conditions decide when a conversion may be answered at all, and a wrong answer is the wrong era's parameters applied to real blocks.
 - **Applies to**: all eras
 - **Behaviour**: an `Expr` fails in an `EraSummary` iff any of:
   1. `EAbsToRelTime`: `t < boundTime eraStart`
@@ -1148,6 +1177,7 @@ noted here so the mapping is unambiguous.
 ### SEL-30: `slotToEpoch` / `epochToSlot` arithmetic "lines up all slots" across eras with different epoch sizes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — slot/epoch arithmetic places every epoch-dependent rule, so an off-by-one epoch diverges rewards, nonces and governance deadlines together.
 - **Applies to**: Byron (21600 slots/epoch) → Shelley (432000 slots/epoch)
 - **Behaviour**: given `EraSummary { eraStart = Bound{boundTime=t, boundSlot=s, boundEpoch=e}, eraParams = { eraEpochSize = sz, eraSlotLength = len } }`:
   - `slotToEpoch' S` = `(e + (S - s) / sz, (S - s) mod sz)`
@@ -1200,6 +1230,7 @@ noted here so the mapping is unambiguous.
 ### SEL-31: `mkUpperBound` and `slotToEpochBound` — the exact safe-zone arithmetic
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the `max (next ledgerTip) (boundSlot lo)` formula belongs to `summarize`, which the node never calls; the node uses `applySafeZone`
+- **Deviation**: MUST-INHERIT — the safe-zone arithmetic fixes the horizon, and so decides both which headers can be validated and which slot the node believes it may forge in.
 - **Applies to**: all eras with `StandardSafeZone`
 - **Behaviour**: the end bound the node computes is `applySafeZone`:
   ```
@@ -1289,6 +1320,7 @@ noted here so the mapping is unambiguous.
 ### SEL-32: `safeFromTip` values, and `safeBeforeEpoch` no longer exists (but its CBOR does)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `safeFromTip` (`2k` for Byron, `ceil(3k/f)` after) is the horizon every forecast is bounded by, so truncating instead of ceiling moves which headers can be validated; the vestigial `safeBeforeEpoch` list carries no meaning but must still be emitted for the `Interpreter` reply to round-trip.
 - **Applies to**: all eras
 - **Behaviour**: `SafeZone` has exactly two constructors today:
   `StandardSafeZone !Word64` (the number of slots from the tip) and
@@ -1335,6 +1367,7 @@ noted here so the mapping is unambiguous.
 ### SEL-33: `UnsafeIndefiniteSafeZone` is only legal for the **final** era, and `EraUnbounded` disables *all* horizon checks
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — treating a non-final era as unbounded answers conversions past a horizon nobody can know, which then dates blocks wrongly.
 - **Applies to**: single-era configurations (`ProtocolShelley`, Byron-only) and
   `unsafeExtendSafeZone`
 - **Behaviour**: `invariantSummary` rejects "Unbounded non-final era". `neverForksSummary`
@@ -1366,6 +1399,7 @@ noted here so the mapping is unambiguous.
 ### SEL-34: `Summary` decoding **truncates** to the number of eras the client knows about
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: CLIENT-CONTRACT — no chain state depends on the interpreter reply, but this is a node-to-client query codec: "hardening" it into a refusal of a longer summary breaks exactly the forward compatibility the truncation exists for.
 - **Applies to**: `QueryHardForkInterpreter` over node-to-client
 - **Behaviour**: `decode` for `Summary xs` reads a plain CBOR list and does
   `take |xs|`, silently discarding era summaries for eras the client does not know. It then
@@ -1392,6 +1426,7 @@ noted here so the mapping is unambiguous.
 ### SEL-35: `Bound` gained a fourth field (`boundNextPerasRound`); its decoder accepts 3 **or** 4 elements
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: CLIENT-CONTRACT — the 3-or-4 leniency is what lets a client (and an older on-disk summary) still be read after the Peras field was added; enforcing size 4 breaks the decode with no chain effect either way.
 - **Applies to**: this tree onwards (Peras scaffolding)
 - **Behaviour**: `Bound` encodes as a 4-element list
   `[boundTime, boundSlot, boundEpoch, boundNextPerasRound]`; the decoder accepts a legacy
@@ -1426,6 +1461,7 @@ noted here so the mapping is unambiguous.
 ### SEL-36: `countSlots`/`countEpochs`/`subSlots` are *asserted* non-negative, not clamped
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the guards establish the precondition on every well-formed summary, so Bean may check where the reference asserts; what it must not do is clamp, which answers with a value the reference never produces.
 - **Applies to**: all history arithmetic
 - **Behaviour**: `countSlots to fr = assert (to >= fr) $ to - fr` on `Word64`. In a release
   build the assertion is compiled out and the subtraction **wraps**. The reference relies on
@@ -1449,6 +1485,7 @@ noted here so the mapping is unambiguous.
 ### SEL-37: `reconstructSummary` — three transition states, and the "known transition, unknown next era" corner
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which of the three transition states holds decides whether the node can forecast into the new era, and with which parameters.
 - **Applies to**: HFC
 - **Behaviour**: the summary the node actually uses is not `summarize` but
   `reconstructSummary shape transitionInfo hardForkState`. For the *current* (tip) era:
@@ -1501,6 +1538,7 @@ noted here so the mapping is unambiguous.
 ### SEL-38: A hard fork transition only becomes *known* once the update is `k` blocks deep
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a transition becomes known only `k` deep, so a node that acts on an unstable transition date judges blocks "from the future" that the network accepts.
 - **Applies to**: Shelley-based eras with `TriggerHardForkAtVersion`
 - **Behaviour**: `shelleyTransition` returns `Just epoch` only when the scheduled
   `pparams` bump matches the next era's major version **and**
@@ -1541,6 +1579,7 @@ noted here so the mapping is unambiguous.
 ### SEL-39: The forecast range is `[tipSlot+1, tipSlot+1+stabilityWindow)` — with the tip slot itself always answerable
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — Byron's `Origin` branch is unreachable, and SEL-40 is folded in here
+- **Deviation**: MUST-INHERIT — the forecast range decides which headers can be validated and against which ledger view; over-reaching accepts headers on an unstable view.
 - **Applies to**: all Shelley-based eras (TPraos and Praos are identical here)
 - **Behaviour**:
   ```
@@ -1620,6 +1659,7 @@ noted here so the mapping is unambiguous.
 ### SEL-40: Folded into SEL-39
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into SEL-39; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see SEL-39.
 - **Behaviour**: The `succWithOrigin at + range` bound, the `>=`-on-an-exclusive-bound test and
   the documented-but-unenforced `At s >= forecastAt` precondition are the same forecast-range
@@ -1635,6 +1675,7 @@ noted here so the mapping is unambiguous.
 ### SEL-41: Cross-era forecast bound is `min` of two independent constraints — and drops the current era's when the tip is at the boundary
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `min` of the two constraints is the horizon across a hard fork, and dropping the wrong one either stalls at the boundary or validates against a view a later block can still change.
 - **Applies to**: Shelley→Shelley era transitions
 - **Behaviour**:
   ```
@@ -1673,6 +1714,7 @@ noted here so the mapping is unambiguous.
 ### SEL-42: Byron→Shelley forecasting throws away the Byron view and starts the window at the Shelley era's **first slot**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — starting the window at the new era's first slot is what makes the Byron→Shelley boundary crossable at all.
 - **Applies to**: the Byron→Shelley boundary only
 - **Behaviour**: `crossEraForecastByronToShelleyWrapper` ignores the Byron ledger view
   entirely, returns `mkInitialShelleyForecast` from the Shelley genesis, and uses
@@ -1703,6 +1745,7 @@ noted here so the mapping is unambiguous.
 ### SEL-43: The HFC picks the era for a forecast by comparing against the era's **known end**, and `PNil` means "past the last era we know"
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the era chosen for a forecast fixes the rules the next headers are validated under.
 - **Applies to**: HFC
 - **Behaviour**: `oneForecast` decides:
   - `annForecastEnd = Nothing` (transition not yet known) → delegate to the current era,
@@ -1739,6 +1782,7 @@ noted here so the mapping is unambiguous.
 ### SEL-44: There are **two** era-index numberings on the wire, and they differ
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an era index is how a block's era is read, so the wrong numbering makes Bean interpret Conway data as Babbage and emit blocks peers read as another era.
 - **Applies to**: `CardanoBlock`, all node-to-node/node-to-client versions with the HFC
   enabled, and the on-disk databases
 - **Behaviour**:
@@ -1795,6 +1839,7 @@ noted here so the mapping is unambiguous.
 ### SEL-45: Shelley-era payloads are CBOR-in-CBOR (`tag 24` byte string); Byron is not
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the CBOR-in-CBOR envelope decides whether a peer's block decodes, and a block that does not decode is a block rejected.
 - **Applies to**: `CardanoBlock` headers over node-to-node
 - **Behaviour**: a Shelley+ header on the wire is `[eraIndex, tag24(bytes(realHeader))]`;
   a Byron header is `[0, byronHeaderEncoding]` where the Byron encoding itself is
@@ -1816,6 +1861,7 @@ noted here so the mapping is unambiguous.
 ### SEL-46: `HardForkNodeToNodeDisabled` removes the era envelope entirely — and *throws* for non-first-era values
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — a Byron-only negotiated version can carry nothing else, so the outcome is fixed; whether Bean throws as the reference does or declines to negotiate that version is free.
 - **Applies to**: legacy node-to-node/client versions (Byron-only `CardanoNodeToNodeVersion1`)
 - **Behaviour**: when the negotiated version disables the HFC, the payload is the **bare
   first-era encoding** with no `[index, …]` wrapper. Encoding a value from any later era
@@ -1841,6 +1887,7 @@ noted here so the mapping is unambiguous.
 ### SEL-47: `HardForkState` (telescope) is encoded as a CBOR list whose **length encodes the current era index**
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the telescope length is on-disk ledger-snapshot layout; a mismatch costs a full replay, never a verdict.
 - **Applies to**: on-disk `LedgerState`/`ChainDepState` for `HardForkBlock`
 - **Behaviour**: `encodeTelescope` writes `encodeListLen (1 + nsToIndex tip)` followed by
   one `Past` encoding per completed era and finally one `Current`. So a ledger state in
@@ -1865,6 +1912,7 @@ noted here so the mapping is unambiguous.
 ### SEL-48: `NestedCtxt` framing: `reconstructPrefixLen = 2` for Cardano, and byte 1 is the tag
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the nested-context prefix is the ImmutableDB's own framing for extracting a header from a stored block, so it constrains storage and not acceptance.
 - **Applies to**: ImmutableDB/VolatileDB header extraction
 - **Behaviour**: to slice a header out of a stored block without decoding it, the storage
   layer reads the first `PrefixLen` bytes and reconstructs a `NestedCtxt`. Cardano fixes
@@ -1894,6 +1942,7 @@ noted here so the mapping is unambiguous.
 ### SEL-49: `OneEraHash` erases the era — hashes are compared as raw bytes across eras
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — cross-era hashes compare as raw bytes, and that comparison is what links the last Byron block to the first Shelley header.
 - **Applies to**: `HardForkBlock` points, prev-hashes, `HeaderHash`
 - **Behaviour**: `HeaderHash (HardForkBlock xs) = OneEraHash xs`, a bare `ShortByteString`
   with newtype-derived `Eq`/`Ord`/`Serialise`. `getHeaderFields` and `headerPrevHash` both
@@ -1925,6 +1974,7 @@ noted here so the mapping is unambiguous.
 ### SEL-50: Ticking to a slot at or past the next era's first slot performs the era transition — and can cross several eras at once
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — ticking across the boundary decides which era's rules validate the first block of the new era.
 - **Applies to**: HFC
 - **Behaviour**: `applyChainTick` on `HardForkBlock` first calls
   `State.extendToSlot cfg slot st`, whose per-era predicate is
@@ -1964,6 +2014,7 @@ noted here so the mapping is unambiguous.
 ### SEL-51: `tickChainDepState` rotates the Praos nonces **exactly once**, no matter how many epochs are skipped
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — rotating once per tick, however many epochs are skipped, fixes the epoch nonce every leader check uses.
 - **Applies to**: Praos (Babbage+); TPraos has the analogous single `TICKN`
 - **Behaviour**: `isNewEpoch ei lastSlot slot` is a *boolean*; if true, exactly one rotation
   is performed:
@@ -2004,6 +2055,7 @@ noted here so the mapping is unambiguous.
 ### SEL-52: `isNewEpoch` deliberately avoids `epochInfoEpoch newSlot` — the target slot may be past the horizon
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the `True`/`False` answer is fixed; avoiding `epochInfoEpoch` is how the reference reaches it without throwing past the horizon, and Bean must reach the same answer without throwing either.
 - **Applies to**: Praos/TPraos ticking near an era boundary
 - **Behaviour**: instead of asking the `EpochInfo` for the *target* slot's epoch (which
   could throw `PastHorizon`), it computes
@@ -2026,6 +2078,7 @@ noted here so the mapping is unambiguous.
 ### SEL-53: Ticking preserves the ledger tip; the `LedgerView` may only be projected from a *ticked* state
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a `LedgerView` projected from an unticked state makes header validation and block application disagree about the same slot.
 - **Applies to**: all eras
 - **Behaviour**: `Ticked` is a data family enforcing the alternation tick → apply-block.
   `ledgerTipPoint (applyChainTick cfg slot st) == ledgerTipPoint st`. Ticking is total (it
@@ -2060,6 +2113,7 @@ noted here so the mapping is unambiguous.
 ### SEL-54: The LoE caps the selection at `k` blocks past the LoE tip — and the trim is a *prefix* operation
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the trim is applied to the candidate before it becomes the selection, so a different trim puts Bean on a different tip while it syncs; the k-cap on start-up is what stops a restart circumventing it.
 - **Applies to**: nodes running Ouroboros Genesis (syncing); disabled when caught up
 - **Behaviour**: the LoE fragment is the youngest header present on *all* candidate
   fragments. `trimToLoE` intersects the candidate with the (immutable-tip-anchored) LoE
@@ -2101,6 +2155,7 @@ noted here so the mapping is unambiguous.
 ### SEL-55: The genesis density rule: window is `succWithOrigin(loeTip) + sgen`, ties lose, and `>= k` blocks are required to compete
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — an idling peer's `ub` is 2, not 0, and header-less peers are skipped by the density rule entirely
+- **Deviation**: MAY-HARDEN — the density rule decides which peers to disconnect, never which chain is valid; it is a defence, so a stricter rule drops honest peers and a looser one keeps an eclipsing peer.
 - **Applies to**: Genesis-enabled syncing
 - **Behaviour**: `firstSlotAfterGenesisWindow = succWithOrigin (AF.headSlot loeFrag) + SlotNo sgen`.
   Each peer's candidate suffix is clipped at that slot. Then:
@@ -2172,6 +2227,7 @@ noted here so the mapping is unambiguous.
 ### SEL-56: A candidate that has no intersection with the current selection is treated as *empty*, not skipped
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — the fallback fragment feeds the LoE, which caps the selection, so filtering such peers out lets Bean select past a point a peer disagrees with.
 - **Applies to**: GDD with ChainSync Jumping
 - **Behaviour**: `sharedCandidatePrefix`'s `splitAfterImmutableTip` returns
   `AF.takeOldest 0 curChain` (the empty fragment anchored at the immutable tip) when a
@@ -2203,6 +2259,7 @@ noted here so the mapping is unambiguous.
 ### SEL-57: `k` must be identical in every era
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by the review of 2026-09-03: a start-up configuration check, not a runtime chain rule)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the runtime rollback bound is the single `hardForkConsensusConfigK` in every era, so reading `k` per era diverges; only whether a mismatched genesis pair is refused at start-up is Bean's choice.
 - **Applies to**: `CardanoBlock`
 - **Behaviour**: the HFC's `protocolSecurityParam` is a single `hardForkConsensusConfigK`,
   not a per-era projection. Byron's `protocolConsts.k` and Shelley's `securityParam` must
@@ -2236,6 +2293,7 @@ noted here so the mapping is unambiguous.
 ### SEL-58: When several candidates are preferable, the ChainDB validates them in **`Ord` order** — not `preferCandidate` order
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT (selection) — the `Ord` sort decides which of several preferable candidates is validated and adopted first, so a different ranking selects a different fork with no invalid block anywhere in it.
 - **Applies to**: ChainDB chain selection, all eras
 - **Behaviour**: `chainSelection` receives *all* the candidate `ChainDiff`s that
   `preferAnchoredCandidate` already judged preferable to the current chain, and then decides
@@ -2299,6 +2357,7 @@ noted here so the mapping is unambiguous.
 ### SEL-59: `compareAnchoredFragments`' empty cases mirror `preferAnchoredCandidate`'s but return an `Ordering`
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT (selection) — these empty cases produce the `Ordering` that ranks candidates in SEL-58, so they decide which chain is adopted.
 - **Applies to**: candidate sorting (SEL-58) and BlockFetch priority, all eras
 - **Behaviour**: the `Ord`-side twin of SEL-15, with the same intersect precondition and the
   same four cases, but yielding `LT`/`EQ`/`GT` instead of `ShouldSwitch`/`ShouldNotSwitch`:
@@ -2334,6 +2393,7 @@ noted here so the mapping is unambiguous.
 ### SEL-60: The ChainSync client only ever offers intersection points **within its current fragment**, and terminates with `ForkTooDeep` when none matches
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — the offered intersection points and the `ForkTooDeep` termination are peer handling; no block's validity turns on them, though offering points past `k` keeps peers the ChainDB can never follow.
 - **Applies to**: the ChainSync client, all eras
 - **Behaviour**: SEL-19 is the ChainDB side of "no rollback past the immutable tip"; this is the
   peer-facing side. When the client looks for an intersection it sends
@@ -2381,6 +2441,7 @@ noted here so the mapping is unambiguous.
 ### SEL-61: A header from the wrong era fails **twice**, with two different error types in two different layers
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MECHANISM-FREE — the wrong-era header is rejected either way; the two error types only record which layer caught it, and the envelope always wins the race.
 - **Applies to**: `CardanoBlock`
 - **Behaviour**: SEL-23 covers the ledger/envelope side (`HardForkEnvelopeErrWrongEra`, raised
   by matching the header against the ticked `HardForkLedgerView`). The **protocol** side is
@@ -2416,6 +2477,7 @@ noted here so the mapping is unambiguous.
 ### SEL-62: Crossing Alonzo→Babbage **translates the `ChainDepState`**, and the two nonce fields do not map one-to-one
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the Alonzo→Babbage `ChainDepState` translation fixes the nonces every later leader check is computed against.
 - **Applies to**: the Alonzo→Babbage boundary (mainnet epoch 365) — the TPraos→Praos protocol
   change
 - **Behaviour**: this is the only era boundary in Cardano's history at which the *protocol*
@@ -2477,6 +2539,7 @@ noted here so the mapping is unambiguous.
 ### SEL-63: When the interpreter cannot answer, the wall clock reports `CurrentSlotUnknown` and backs off — it never guesses
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — refusing to guess a slot costs at most a forging opportunity and never changes what Bean accepts; the reference's back-off already *is* the hardened behaviour, and extrapolating is the unsafe direction.
 - **Applies to**: `BlockchainTime` on a `HardForkBlock`
 - **Behaviour**: the catalogue's time section stops at the query layer; this is what the node
   does with a `PastHorizon` at the *top* of that layer. `getCurrentSlot'` runs
@@ -2517,6 +2580,7 @@ noted here so the mapping is unambiguous.
 ### SEL-64: The checkpoint check fires **only** for block numbers present in the checkpoint map
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a header at a checkpointed block number whose hash differs is rejected, and treating a missing entry as a failure rejects every header instead.
 - **Applies to**: all eras; mainnet ships a non-empty checkpoint map
 - **Behaviour**: step 4 of SEL-20 is conditional. `validateIfCheckpoint` looks the header's
   **`blockNo`** up in the `CheckpointsMap`; if there is no entry it does nothing at all, and if
@@ -2549,6 +2613,7 @@ noted here so the mapping is unambiguous.
 ### SEL-65: With Peras enabled, selection compares **weights of the suffixes after the intersection**, not fragments
 - **Severity**: VALIDITY (becomes CONSENSUS-CRITICAL if Peras is ever activated)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT (selection), prospectively — the weighted and unweighted paths agree while every block weighs 1 and select different chains the day Peras arms, so the weight type has to exist before then.
 - **Applies to**: `PerasWeightSnapshot` non-empty; **not live on mainnet today**
 - **Behaviour**: every comparison in SEL-15, SEL-18, SEL-58 and SEL-59 has a second branch that
   the catalogue's "with Peras disabled, weight is just length" shorthand hides. When the weight
@@ -2594,6 +2659,7 @@ noted here so the mapping is unambiguous.
 ### SEL-66: Byron's forecast `at` is `NotOrigin 0` at genesis while its `ledgerTipSlot` is `Origin` — they must not be assumed equal
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the forecast anchor at Byron genesis fixes the range headers may be validated in, one slot of which is the whole Byron era's first slot.
 - **Applies to**: Byron, at genesis (and any Byron state before the first block)
 - **Behaviour**: two things that look like "the tip" disagree for Byron.
   `ledgerViewForecastAt` builds `Forecast at` with `at = NotOrigin (fromByronSlotNo
@@ -2626,6 +2692,7 @@ noted here so the mapping is unambiguous.
 ### SEL-67: The "strict upper bound" comment in `Qry.hs` is stale — implement the code, not the comment
 - **Severity**: COSMETIC (a source-comment hazard: implementing the comment reproduces a CONSENSUS-CRITICAL bug — see SEL-27)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the behaviour to reproduce is the code's inclusive bound (SEL-27); the stale comment describes a strict bound the reference does not implement and the ledger throws on.
 - **Applies to**: anyone porting `evalExprInEra`
 - **Behaviour**: the comment introducing the relative→relative conversions justifies their
   absence of guards by asserting that "All the `RelToAbs___` conversions implement a **strict**

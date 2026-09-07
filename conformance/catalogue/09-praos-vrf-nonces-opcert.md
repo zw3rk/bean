@@ -27,6 +27,7 @@ cross-validates the hash/serialisation model.
 ### PRA-01: The leader check is a fixed-point Taylor comparison, not `1 - (1-f)^sigma`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the fixed-point Taylor comparison *is* the leader verdict, so any other arithmetic accepts or rejects blocks the network does not.
 - **Applies to**: TPraos and Praos, all eras, all protocol versions
 - **Behaviour**: `checkLeaderNatValue bn sigma f` never evaluates `1-(1-f)^sigma`. It computes, in
   `FixedPoint = Data.Fixed.Fixed E34` (34 decimal digits, resolution `10^34`):
@@ -71,6 +72,7 @@ cross-validates the hash/serialisation model.
 ### PRA-02: `activeSlotLog` is `floor(10^34 * ln'(1-f))` where `ln'` is the ledger's own continued fraction
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the error magnitude is 9.4e8 ulps, not 9.4e26; both stored constants hold
+- **Deviation**: MUST-INHERIT — the stored `ln'` constant is an input to every leader check, and a more accurate logarithm elects a different schedule.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: `mkActiveSlotCoeff` stores an `Integer` = `floor (fpPrecision * ln' (1 - f))`, where
   `ln'` is the `Cardano.Ledger.NonIntegral` continued-fraction logarithm evaluated *in `Fixed E34`*,
@@ -126,6 +128,7 @@ cross-validates the hash/serialisation model.
 ### PRA-03: Every `FixedPoint` operation rounds toward **negative infinity**, not toward zero
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the floor-versus-truncate disagreement window is ~1.16e43 VRF values, not ~1.16e19
+- **Deviation**: MUST-INHERIT — the rounding direction moves the leader threshold, so every header straddling it changes acceptance.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: `FixedPoint = Data.Fixed.Fixed E34`. GHC's instances are
   `(MkFixed a) * (MkFixed b) = MkFixed (div (a*b) res)` and
@@ -163,6 +166,7 @@ cross-validates the hash/serialisation model.
 ### PRA-04: `taylorExpCmp 3` early-exit error band; `MaxReached` fails closed
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the early-exit band and the fail-closed `MaxReached` are the leader answer itself, not an optimisation of it.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: The loop keeps `err` (the next Taylor term), `acc` (partial sum), `divisor`. Per
   iteration: `divisor' = divisor+1`, `nextX = err`, `err' = (err*x)/divisor'`, `acc' = acc + nextX`,
@@ -195,6 +199,7 @@ cross-validates the hash/serialisation model.
 ### PRA-05: `f == 1` short-circuits to "always leader", even with zero stake
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — on an `f = 1` network this short-circuit is the whole acceptance rule for a header.
 - **Applies to**: TPraos and Praos; only reachable on test networks (mainnet `f = 0.05`)
 - **Behaviour**: `checkLeaderNatValue` returns `True` unconditionally when
   `activeSlotVal f == maxBound` (i.e. `f == 1/1`), because `ln(1-f)` is undefined. It does **not**
@@ -220,6 +225,7 @@ cross-validates the hash/serialisation model.
 ### PRA-06: `sigma == 0` yields `ABOVE` because `recip_q >= 1 == acc'` (`>=`, not `>`)
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `>=` is what makes a zero-stake issuer never lead; loosening it accepts blocks the network rejects.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: With `sigma = 0`, `x = 0`, so on the first iteration `err' = 0`, `errorTerm = 0`,
   `acc' = 1`. `recip_q = certNatMax/(certNatMax-certNat) >= 1` always, so `cmp >= acc' + 0` holds and
@@ -242,6 +248,7 @@ cross-validates the hash/serialisation model.
 ### PRA-07: `certNatMax` is 2^512 in TPraos but 2^256 in Praos
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `certNatMax` scales every leader value, so the wrong bound elects a different set of blocks in one protocol family.
 - **Applies to**: TPraos (Shelley–Alonzo) vs Praos (Babbage+)
 - **Behaviour**:
   - TPraos: `checkLeaderValue certVRF σ f` uses `certNat = getOutputVRFNatural certVRF` (big-endian
@@ -275,6 +282,7 @@ cross-validates the hash/serialisation model.
 ### PRA-08: TPraos evaluates the VRF **twice** with two different seeds; Praos evaluates it once
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — evaluating the VRF once where TPraos evaluates it twice rejects every Shelley–Alonzo header.
 - **Applies to**: TPraos (Shelley–Alonzo) vs Praos (Babbage+)
 - **Behaviour**:
   - TPraos header carries two `CertifiedVRF`s: `bheaderEta` (seed `mkSeed seedEta slot eta0`) and
@@ -303,6 +311,7 @@ cross-validates the hash/serialisation model.
 ### PRA-09: `mkSeed` / `mkInputVRF` byte preimage — and `NeutralNonce` contributes **nothing**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the seed preimage is the byte string the VRF proof is verified against; any other framing rejects every block.
 - **Applies to**: TPraos (`mkSeed`) and Praos (`mkInputVRF`), all eras
 - **Behaviour**: Both build the same inner preimage:
   `preimage = be64(slotNo) || (nonce == NeutralNonce ? "" : 32-byte nonce hash)`
@@ -342,6 +351,7 @@ cross-validates the hash/serialisation model.
 ### PRA-10: Praos domain separation is a **single ASCII byte** prefix, `"L"` (0x4C) / `"N"` (0x4E)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the one-byte domain tag feeds both the leader value and the nonce, so it decides acceptance now and the epoch nonce later.
 - **Applies to**: Praos only (Babbage+)
 - **Behaviour**: `hashVRF use certVRF = blake2b256 (tag <> getOutputVRFBytes (certifiedOutput certVRF))`
   where `tag = "L"` for the leader value and `"N"` for the nonce value. The VRF output is the raw
@@ -377,6 +387,7 @@ cross-validates the hash/serialisation model.
 ### PRA-11: TPraos nonce contribution is `blake2b256(rawVRFOutput)` with no tag
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the nonce contribution becomes the epoch nonce every later leader check is computed against.
 - **Applies to**: TPraos (Shelley–Alonzo)
 - **Behaviour**: `bnonce bhb = mkNonceFromOutputVRF (certifiedOutput (bheaderEta bhb))` and
   `mkNonceFromOutputVRF = Nonce . castHash . hashWith VRF.getOutputVRFBytes`, i.e. exactly
@@ -400,6 +411,7 @@ cross-validates the hash/serialisation model.
 ### PRA-12: `⭒` is `blake2b256(a || b)` with `NeutralNonce` as a two-sided identity; the operator is left-associative
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — nonce combination is a hash preimage; a different associativity or identity gives a different epoch nonce and a total fork.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**:
   ```
@@ -432,6 +444,7 @@ cross-validates the hash/serialisation model.
 - **Severity**: CONSENSUS-CRITICAL (re-graded from INTEROP by review 2026-09-03: a wrong constant
   makes every TPraos VRF proof fail, which is chain-level, not interop)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the seed constants are preimage bytes of every TPraos VRF input.
 - **Applies to**: TPraos only (Praos has no universal constants)
 - **Behaviour**: `seedEta = mkNonceFromNumber 0`, `seedL = mkNonceFromNumber 1`, where
   `mkNonceFromNumber = Nonce . castHash . hashWith (BSL.toStrict . runPut . putWord64be)` —
@@ -462,6 +475,7 @@ cross-validates the hash/serialisation model.
 ### PRA-14: The **candidate-nonce freeze** window is 3k/f up to and including Babbage and 4k/f from Conway — three different fields share the name "(randomness) stabilisation window"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the freeze window picks which headers enter the epoch nonce, and every subsequent leader check depends on it.
 - **Applies to**: era-gated, and *only* the candidate-nonce freeze. Shelley–Alonzo (TPraos `UPDN`) and
   Babbage (Praos) freeze at **3k/f**; Conway and Dijkstra freeze at **4k/f**. The reward-update start
   (`RUPD`) is **4k/f in every era including Babbage** — see RWD-28, which this finding supersedes on
@@ -525,6 +539,7 @@ cross-validates the hash/serialisation model.
 ### PRA-15: Candidate-nonce freeze predicate is `slot + W < firstSlotNextEpoch` (strict `<`)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the strict `<` decides whether one more header is folded into the epoch nonce.
 - **Applies to**: TPraos (`UPDN`) and Praos (`reupdateChainDepState`)
 - **Behaviour**: The evolving nonce is updated on *every* header: `etaV' = etaV ⭒ eta`.
   The candidate nonce is set to the *new* evolving nonce iff `slot +* Duration W < firstSlotNextEpoch`,
@@ -557,6 +572,7 @@ cross-validates the hash/serialisation model.
 ### PRA-16: The epoch nonce mixes in a "previous epoch block hash" nonce that lags a **full epoch**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the test vector's epoch is 209, not 208
+- **Deviation**: MUST-INHERIT — the lagged block-hash nonce is a term of the epoch nonce.
 - **Applies to**: TPraos (`TICKN`) and Praos (`tickChainDepState`), all eras
 - **Behaviour**: `TICKN`'s state is `TicknState { epochNonce, prevHashNonce }`. On a new epoch:
   ```
@@ -600,6 +616,7 @@ cross-validates the hash/serialisation model.
 ### PRA-17: `labNonce` is the nonce of the **prev-hash field** of the last applied header, not the header's own hash
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `labNonce` is a term of the epoch nonce, so hashing the header itself instead diverges at the next boundary.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: On every header application, `csLabNonce` / `praosStateLabNonce` is set to
   `prevHashToNonce (bheaderPrev bhb)` — the hash of the header's **predecessor**, taken straight out of
@@ -628,6 +645,7 @@ cross-validates the hash/serialisation model.
 ### PRA-18: `prevHashToNonce GenesisHash = NeutralNonce` (not a hash of anything)
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the genesis case fixes the first epoch nonce of a fresh chain.
 - **Applies to**: TPraos and Praos; only reachable for the very first Shelley block
 - **Behaviour**: `PrevHash` is `GenesisHash | BlockHash HashHeader`; `GenesisHash` is CBOR `null`
   (`encodeNull`). `prevHashToNonce GenesisHash = NeutralNonce`, whose `⭒` behaviour is the identity.
@@ -652,6 +670,7 @@ cross-validates the hash/serialisation model.
 ### PRA-19: `extraEntropy` is folded into the epoch nonce in TPraos but is **gone** in Praos
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — whether extra entropy is folded in changes the epoch nonce for every epoch that set it.
 - **Applies to**: era-gated. Shelley–Alonzo: `epochNonce = ηc ⭒ ηh ⭒ extraEntropy`. Babbage+: `epochNonce = candidate ⭒ lastEpochBlockNonce` (no third term).
 - **Behaviour**: `extraEntropy` (protocol parameter `d`-era `ppExtraEntropyL`) is a `Nonce` that is
   combined last (left-associated, PRA-12). From Babbage the parameter no longer exists
@@ -685,6 +704,7 @@ cross-validates the hash/serialisation model.
 ### PRA-20: `OCertSignable` is a raw 48-byte concatenation — no CBOR, no length prefixes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 48-byte concatenation is what the opcert signature is verified over; any framing rejects every header.
 - **Applies to**: TPraos and Praos, all eras (identical)
 - **Behaviour**: The DSIGN (Ed25519) signature `ocertSigma` is over exactly
   ```
@@ -730,6 +750,7 @@ cross-validates the hash/serialisation model.
 ### PRA-21: The "counter may only increase by one" rule exists in **Praos only**; TPraos enforces only `m <= n`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the counter rule is a header acceptance predicate that genuinely differs by protocol family, and must differ in Bean too.
 - **Applies to**: era-gated. Shelley–Alonzo: only `m <= n`. Babbage+: `m <= n` **and** `n <= m + 1`.
 - **Behaviour**:
   - TPraos `OCERT` rule: `m <= n ?! CounterTooSmallOCERT m n`. A block whose opcert counter jumps from
@@ -766,6 +787,7 @@ cross-validates the hash/serialisation model.
 ### PRA-22: `currentIssueNo` defaults to `0` for a known issuer; TPraos also consults genesis delegates, Praos does not
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the default and the genesis-delegate lookup decide whether a first block from an issuer is accepted.
 - **Applies to**: era-gated
 - **Behaviour**: If the issuer key hash has no entry in the opcert-counter map, it is treated as `0`
   when the issuer is a **registered stake pool** (TPraos additionally: or a **genesis delegate**);
@@ -803,6 +825,7 @@ cross-validates the hash/serialisation model.
 ### PRA-23: Opcert KES window is `c0 <= kp` and `kp < c0 + MaxKESEvolutions` (strict), evolution `t = kp - c0`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — slot 12831999 is KES period 99, not 98
+- **Deviation**: MUST-INHERIT — the window bounds and the evolution index decide whether the KES signature verifies at all.
 - **Applies to**: TPraos and Praos (identical arithmetic)
 - **Behaviour**: With `kp = slot div slotsPerKESPeriod` and `c0 = ocertKESPeriod`:
   1. `c0 <= kp` else `KESBeforeStartOCERT c0 kp`
@@ -838,6 +861,7 @@ cross-validates the hash/serialisation model.
 ### PRA-24: KES period derivation is integer `div` of the slot, and `slotsPerKESPeriod == 0` is a hard error
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the KES period selects the evolution a header is verified at; only the reaction to a zero `slotsPerKESPeriod`, a config error reached before any block, is free.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `kesPeriod (SlotNo s) = KESPeriod (fromIntegral (s div slotsPerKESPeriod))`, with an
   explicit `error "kesPeriod: slots per KES period was set to zero"` guard. The same formula appears
@@ -863,6 +887,7 @@ cross-validates the hash/serialisation model.
 ### PRA-25: `SumKES` binary-tree layout, sizes and verification recursion
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the Praos-era `Header_*` goldens' KES signatures verify at no evolution index
+- **Deviation**: MUST-INHERIT — the binary-tree layout is the signature verification, so a different shape rejects every block.
 - **Applies to**: both protocols; `KES StandardCrypto = Sum6KES Ed25519DSIGN Blake2b_256`
 - **Behaviour**:
   - `SizeVerKeyKES (SumKES h d) = SizeHash h = 32`; `SizeSigKES (SumKES h d) = SizeSigKES d + 2*32`.
@@ -913,6 +938,7 @@ cross-validates the hash/serialisation model.
 ### PRA-26: A `SumKES` verification key is `blake2b256(vk_0 || vk_1)`; `hashVerKeyKES` hashes it **again**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the double hash is the preimage of the key hash the opcert binds.
 - **Applies to**: both protocols
 - **Behaviour**: `VerKeyKES (SumKES h d) = Hash h (VerKeyKES d, VerKeyKES d)` with
   `hashPairOfVKeys = hashWith (\(a,b) -> rawSerialiseVerKeyKES a <> rawSerialiseVerKeyKES b)` —
@@ -946,6 +972,7 @@ cross-validates the hash/serialisation model.
 ### PRA-27: The KES-signed bytes are the header body's CBOR **at the protocol major version declared inside that same header**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the signed bytes are chosen by a field inside the same header, so encoding at any other version fails every signature.
 - **Applies to**: TPraos (`BHBody`) and Praos (`HeaderBody`)
 - **Behaviour**: `getSignableRepresentation hb = serialize' (pvMajor (hbProtVer hb)) hb`. The encoder
   version is taken from the header's own `protocol_version` field, so the signed bytes are
@@ -979,6 +1006,7 @@ cross-validates the hash/serialisation model.
 ### PRA-28: TPraos header body is a **flat 15-element** array; Praos header body is a **10-element** array with nested opcert/protver
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the array shapes decide whether a header decodes, and a header that does not decode is a header rejected.
 - **Applies to**: era-gated (Shelley–Alonzo vs Babbage+)
 - **Behaviour**:
   - TPraos `BHBody`: `encodeListLen (9 + listLen ocert + listLen protver)` = **15**, then the 9 scalar
@@ -1013,6 +1041,7 @@ cross-validates the hash/serialisation model.
 ### PRA-29: The header hash is `blake2b256` of the **original received** header CBOR, not of the body and not of a re-encoding
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the header hash is the chain's linkage and a nonce input, so re-encoding produces a different chain.
 - **Applies to**: TPraos (`bhHash`) and Praos (`headerHash`)
 - **Behaviour**: Both header types are `MemoBytes`-backed; `hashAnnotated = getMemoSafeHash` and
   `mkMemoBytesStrict` computes `makeHashWithExplicitProxys _ bs = SafeHash (castHash (hashWith originalBytes bs))`
@@ -1043,6 +1072,7 @@ cross-validates the hash/serialisation model.
 ### PRA-30: `hashHeaderToNonce` is a **pure type cast**, not a hash
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the cast is a nonce preimage; hashing instead diverges the epoch nonce.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `hashHeaderToNonce (HashHeader h) = Nonce (castHash h)` — the 32 header-hash bytes
   become the nonce bytes verbatim. There is no re-hashing and no domain separation.
@@ -1064,6 +1094,7 @@ cross-validates the hash/serialisation model.
 ### PRA-31: The "obsolete node" check reads the **header's** protocol version in TPraos but the **ledger view's** in Praos
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which protocol version the obsolete check reads decides whether a header is accepted, and the two families read different ones.
 - **Applies to**: era-gated (Shelley–Alonzo vs Babbage+)
 - **Behaviour**: `envelopeCheck maxpv ccd ehv` fails with `ObsoleteNode ehvProtVer maxpv` when
   `not (ehvProtVer <= maxpv)`. The two adapters supply different `ehvProtVer`:
@@ -1097,6 +1128,7 @@ cross-validates the hash/serialisation model.
 ### PRA-32: Envelope-check order and the exact size predicates
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the three inclusive predicates are header acceptance; only the order they are reported in is free (PRA-35).
 - **Applies to**: TPraos and Praos
 - **Behaviour**: In order: (1) `ObsoleteNode` if `not (protVer <= maxpv)`;
   (2) `HeaderSizeTooLarge` if `not (headerSize <= ccMaxBHSize)` where `headerSize` is
@@ -1126,6 +1158,7 @@ cross-validates the hash/serialisation model.
 ### PRA-33: The declared `block_body_size` must match the actual size **exactly** (`==`, not `<=`)
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the `Block_*` goldens declare a fixture `block_body_size` that does not match their bodies
+- **Deviation**: MUST-INHERIT — an equality against the declared body size accepts or rejects the block.
 - **Applies to**: all Shelley-based eras (BBODY rule)
 - **Behaviour**: `validateBlockBodySize` compares `blockBodySize protVer (blockBody block)` with the
   header's `block_body_size` for **equality**. `blockBodySize` is
@@ -1161,6 +1194,7 @@ cross-validates the hash/serialisation model.
 ### PRA-34: The block body hash is a hash **of three (or four) concatenated hashes**, not of the body
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the body hash preimage is a concatenation of segment hashes, so hashing the body instead rejects every block.
 - **Applies to**: all Shelley-based eras; Alonzo+ adds a fourth part
 - **Behaviour**: `hashShelleySegWits bodies wits md = blake2b256( h(bodies) || h(wits) || h(md) )`
   where each `h` is `blake2b256` of the CBOR bytes of that sub-sequence:
@@ -1200,6 +1234,7 @@ cross-validates the hash/serialisation model.
 ### PRA-35: Validation **order** differs between TPraos and Praos — the error a peer sees is not the same
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — both orders reject exactly the same headers; only which failure surfaces first differs, so Bean must match the verdict, not the route.
 - **Applies to**: era-gated
 - **Behaviour**:
   - TPraos: `PRTCL` runs `UPDN` (nonce evolution, cannot fail) and then `OVERLAY`. `OVERLAY` runs the
@@ -1235,6 +1270,7 @@ cross-validates the hash/serialisation model.
 ### PRA-36: `isOverlaySlot` is `ceiling(s*d) < ceiling((s+1)*d)` over **exact rationals**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — overlay-slot classification decides whether a Praos block is legal in that slot at all.
 - **Applies to**: TPraos only (Shelley–Alonzo), while `d > 0`
 - **Behaviour**: With `s = |slot - firstSlotOfEpoch|` (note: `(-*)` returns the **absolute**
   difference) and `d = unboundRational dval`:
@@ -1275,6 +1311,7 @@ cross-validates the hash/serialisation model.
 ### PRA-37: `classifyOverlaySlot` — `ascInv = floor(1/f)`, index by `Set` element order
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the schedule assigns the slot to a genesis key, so it decides who may sign a historical Shelley block.
 - **Applies to**: TPraos only, while `d > 0`
 - **Behaviour**:
   ```
@@ -1314,6 +1351,7 @@ cross-validates the hash/serialisation model.
 ### PRA-38: Praos has **no overlay schedule at all**, and `d` is hard-wired to 0 from Babbage
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — Praos having no overlay is why a Babbage+ block in a would-be overlay slot is valid.
 - **Applies to**: era-gated
 - **Behaviour**: `Praos`'s `checkIsLeader` goes straight to `meetsLeaderThreshold` with no
   `lookupInOverlaySchedule`; `PraosLedgerView` carries no `d` and no `GenDelegs`. On the ledger side
@@ -1335,6 +1373,7 @@ cross-validates the hash/serialisation model.
 ### PRA-39: Ledger-view forecast range is `at+1 … at+stabilityWindow` (exclusive upper bound `at+1+W`), and it always uses **3k/f**
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the forecast bound decides which ledger view a header is validated against, and widening it validates against a view no block has determined yet.
 - **Applies to**: TPraos and Praos (identical)
 - **Behaviour**:
   ```
@@ -1370,6 +1409,7 @@ cross-validates the hash/serialisation model.
 ### PRA-40: `praosCheckCanForge` only checks the **start** period, never the end
 - **Severity**: COSMETIC (forging only)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the missing end-period check costs Bean a forging opportunity or produces a block others reject; it never changes what Bean accepts, so adding the check is right.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: The only failure is `PraosCannotForgeKeyNotUsableYet` when
   `kesStartPeriod kesInfo > wallclockPeriod`. The "key expired" case is deliberately not handled here;
@@ -1396,6 +1436,7 @@ cross-validates the hash/serialisation model.
 ### PRA-41: `verifyHeaderIntegrity` is a **weaker** check than header validation — it must not be used as validation
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the integrity check only separates "corrupt, refetch" from "invalid, punish"; full header validation still decides acceptance, so Bean may check more here as long as it checks everything there.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `verifyHeaderIntegrity slotsPerKESPeriod header` verifies only the KES signature over
   the header body using the **header's own** `ocertVkHot` and `t = max 0 (kp - c0)`. It does not check
@@ -1420,6 +1461,7 @@ cross-validates the hash/serialisation model.
 ### PRA-42: The initial nonce is `blake2b256` of the **Shelley genesis file bytes**, not of its parsed content
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the initial nonce is a hash of genesis *file bytes* and seeds every epoch nonce from 208 onwards.
 - **Applies to**: TPraos (used only in the Byron→Shelley chain-dep-state translation)
 - **Behaviour**: `genesisHashToPraosNonce (GenesisHash h) = Nonce (castHash h)` where `h` is the hash
   the node computed over the raw genesis JSON file. That nonce becomes both the evolving and candidate
@@ -1460,6 +1502,7 @@ cross-validates the hash/serialisation model.
 ### PRA-43: `PraosState` and `TPraosState` CBOR layouts (needed for chain-dep-state snapshots)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — a chain-dep-state snapshot is local storage no peer reads; the nonces inside it are MUST-INHERIT, the container is not.
 - **Applies to**: era-gated (TPraosState for Shelley–Alonzo, PraosState for Babbage+)
 - **Behaviour**:
   - `PraosState`: `encodeVersion 0 (encodeListLen 8 <> lastSlot <> ocertCounters <> evolving <>
@@ -1498,6 +1541,7 @@ cross-validates the hash/serialisation model.
 ### PRA-44: `sigma` is an exact `Rational` from the pool distribution, floored to 34 digits by `fromRational`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — `x` for `sigma = 1/3` ends `…282`, not `…283`
+- **Deviation**: MUST-INHERIT — the floor taken when `sigma` enters fixed point moves the leader threshold.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `IndividualPoolStake`'s `individualPoolStake` is a `Rational` (pool stake / total
   active stake) with a very large denominator. `checkLeaderNatValue` converts it with
@@ -1531,6 +1575,7 @@ cross-validates the hash/serialisation model.
 ### PRA-45: `isNewEpoch` uses `EpochNo 0` as the reference at `Origin`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `EpochNo 0` reference decides when the first nonce rotation fires on a fresh chain.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `isNewEpoch ei Origin newSlot` treats the reference epoch as `EpochNo 0` and computes
   `newEpoch = addEpochs (countSlots newSlot firstSlot0 `div` epochSize0) 0`, returning
@@ -1559,6 +1604,7 @@ cross-validates the hash/serialisation model.
 ### PRA-46: VRF verification re-derives the output and compares it — the header's output field is authenticated
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — re-deriving the output is what authenticates the leader value, so skipping it accepts forged headers.
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `verifyCertified ctxt vk a (CertifiedVRF {certifiedOutput, certifiedProof})` calls
   `verifyVRF` (which recomputes the output from the proof) and then requires
@@ -1588,6 +1634,7 @@ cross-validates the hash/serialisation model.
 ### PRA-47: The chain-selection VRF tiebreaker uses **different** values in TPraos and Praos
 - **Severity**: CONSENSUS-CRITICAL (chain selection, not header validity)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT (selection) — a different tiebreak value puts Bean on a different fork at equal length; every block on both forks stays valid, which is why this shows up as lost blocks rather than a rejection.
 - **Applies to**: era-gated
 - **Behaviour**: `pTieBreakVRFValue` is
   - TPraos: `certifiedOutput . bheaderL` — the **leader** VRF output (64 bytes). The source notes this
@@ -1620,6 +1667,7 @@ cross-validates the hash/serialisation model.
 ### PRA-48: There are three "stabilisation window" constants and each has exactly one relevant reader — wiring one to the wrong consumer moves a deadline by 43 200 slots
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — each of the three windows is a deadline inside a rule that decides a nonce, a reward or a transaction's validity.
 - **Applies to**: all eras, both protocols; the values differ per era only for the candidate-nonce
   freeze (PRA-14)
 - **Behaviour**: PRA-14 gives the per-era *values*. This finding gives the complete **consumer map**,
@@ -1680,6 +1728,7 @@ cross-validates the hash/serialisation model.
 ### PRA-49: An unknown opcert issuer is an *accumulating* failure in TPraos and a *throwing* one in Praos
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — both protocols reject the header; only whether the failure accumulates with others differs.
 - **Applies to**: era-gated (Shelley–Alonzo vs Babbage+)
 - **Behaviour**: Both protocols reject a header whose issuer has no opcert counter and is not a
   registered pool (nor, in TPraos, a genesis delegate — PRA-22). They differ in how the failure is
@@ -1722,6 +1771,7 @@ cross-validates the hash/serialisation model.
 ### PRA-50: `praosStatePreviousEpochNonce` is a Praos-only state field that never feeds the epoch nonce
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the field is written and serialised but never read by any nonce or leader computation, so it reaches only the snapshot bytes.
 - **Applies to**: Praos only (Babbage+); TPraos has no counterpart
 - **Behaviour**: `PraosState` carries a ninth conceptual nonce, `praosStatePreviousEpochNonce`, that
   `TPraosState` does not have. On a new-epoch tick it is set to the *outgoing* epoch nonce
@@ -1759,6 +1809,7 @@ cross-validates the hash/serialisation model.
 ### PRA-51: On an `f = 1` network the `PoolDistr` **domain** becomes validity-relevant, because the leader check no longer looks at stake
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — on an `f = 1` network the pool-distribution domain is the only acceptance test a header still faces.
 - **Applies to**: test networks with `activeSlotsCoeff = 1`; unreachable on mainnet (`f = 0.05`)
 - **Behaviour**: Two separately harmless behaviours combine. PRA-05: with `f = 1` the leader check
   short-circuits to `True` without reading `sigma` or the VRF value, so *any* issuer that gets past
@@ -1798,6 +1849,7 @@ cross-validates the hash/serialisation model.
 ### PRA-52: `checkLeaderNatValue` has a degenerate `certNat == certNatMax` branch that does not use `fromRational`
 - **Severity**: COSMETIC (unreachable by construction)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the branch is unreachable while `certNat < certNatMax` holds, so Bean may assert or reject there instead of reproducing the fallback.
 - **Applies to**: TPraos and Praos, all eras
 - **Behaviour**: `recip_q` is *not* unconditionally
   `fromRational (certNatMax % (certNatMax - certNat))` as PRA-01's paraphrase suggests. The code first
