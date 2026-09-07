@@ -238,6 +238,49 @@ final class NativeScriptTest {
   }
 
   @Test
+  void maxBoundInvalidHereafterMustSatisfyANormalTtl() {
+    // The MOf threshold three lines above this in NativeScriptDecoder is read with readInt(), which
+    // rejects a magnitude >= 2^63 (see thresholdBeyondSignedRangeIsRejectedAtDecode). The timelock
+    // slots are read with readUInt(), which has NO such guard — so 0xFFFF_FFFF_FFFF_FFFF decodes to
+    // -1L and every comparison against it inverts.
+    //
+    // cardano-ledger: SlotNo is Word64 and `RequireTimeExpire lockExp -> txExp `ltePosInfty` lockExp`
+    // is `txExp <= lockExp`, i.e. 1000 <= 18446744073709551615 => SATISFIED. The network mines the
+    // spending transaction. bean computes 1000 <= -1 => not satisfied => FailingNativeScripts, and
+    // rejects a block every other node accepted.
+    //
+    // The slot is a SCRIPT-AUTHORED CONSTANT, not a chain-derived value: nothing has to reach slot
+    // 2^63: an attacker writes the number into a script for the cost of two transactions.
+    byte[] cbor =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(5) // invalid_hereafter
+            .writeUInt(0xFFFF_FFFF_FFFF_FFFFL) // Word64 maxBound — legal on the wire
+            .toByteArray();
+    NativeScript script = NativeScript.decode(cbor);
+    assertTrue(
+        script.satisfied(Set.of(), NONE, OptionalLong.of(1000)),
+        "a ttl of 1000 is before a maxBound invalid_hereafter — cardano-ledger satisfies this");
+  }
+
+  @Test
+  void maxBoundInvalidBeforeMustNotBeTriviallySatisfied() {
+    // The mirror image, in the accept-invalid direction. `RequireTimeStart lockStart ->
+    // lockStart `lteNegInfty` txStart` is `lockStart <= txStart`: 2^63 <= 1000 is FALSE in Word64,
+    // so cardano-ledger refuses. bean sign-flips lockStart to Long.MIN_VALUE and satisfies it.
+    byte[] cbor =
+        new CborWriter()
+            .writeArrayHeader(2)
+            .writeUInt(4) // invalid_before
+            .writeUInt(0x8000_0000_0000_0000L) // 2^63
+            .toByteArray();
+    NativeScript script = NativeScript.decode(cbor);
+    assertFalse(
+        script.satisfied(Set.of(), OptionalLong.of(1000), NONE),
+        "a start of 1000 is before a 2^63 invalid_before — cardano-ledger refuses this");
+  }
+
+  @Test
   void thresholdBeyondSignedRangeIsRejectedAtDecode() {
     // A threshold ≥ 2^63 does not fit cardano-ledger's `Int` (decodeInt overflows), so cardano
     // fails the decode — bean must too (matching that rejection), not silently narrow it. Under the

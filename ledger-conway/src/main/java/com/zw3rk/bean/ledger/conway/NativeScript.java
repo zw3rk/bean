@@ -111,11 +111,20 @@ public sealed interface NativeScript {
             // longs — a huge threshold is unsatisfiable, a negative one trivially satisfied.
             case MOf m -> m.scripts().stream().filter(sat::get).count() >= m.required();
             // invalid_before slot: tx is invalid before `slot`, so its start must be >= slot.
+            // UNSIGNED: SlotNo is Word64 and the decoder reads these with readUInt(), which — unlike
+            // the readInt() guarding the MOf threshold above — admits the full unsigned range, so a
+            // script-authored slot >= 2^63 arrives as a negative long. cardano-ledger's
+            // `lockStart `lteNegInfty` txStart` compares Word64s, so a signed `<=` here inverts the
+            // verdict on exactly those values: the maxBound case makes bean reject a block the
+            // network accepted, and the 2^63 case makes bean satisfy a script the network refuses.
+            // The value is wire-legal upstream, so it must decode — only the comparison is wrong.
             case InvalidBefore b ->
-                validityStart.isPresent() && b.slot() <= validityStart.getAsLong();
+                validityStart.isPresent()
+                    && Long.compareUnsigned(b.slot(), validityStart.getAsLong()) <= 0;
             // invalid_hereafter slot: tx is invalid at/after `slot`, so its end must be <= slot.
             case InvalidHereafter h ->
-                validityEnd.isPresent() && validityEnd.getAsLong() <= h.slot();
+                validityEnd.isPresent()
+                    && Long.compareUnsigned(validityEnd.getAsLong(), h.slot()) <= 0;
           };
       sat.put(n, ok);
     }
