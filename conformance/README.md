@@ -23,6 +23,9 @@ one into a test vector.
 | `generators/` | Scripts that regenerate ground truth from the Haskell sources. |
 | `tools/` | The generator and the checking scripts. |
 | `JAVA-TRAPS.md` | Where a faithful port is hard for reasons of language, not specification. |
+| `testing.goal` | What behavioural equivalence means here, and how it would be falsified. |
+| `testing.prd` | What the test suite must contain, and how each part is judged done. |
+| `testing.plan` | The order to build it in, with dependencies and stopping conditions. |
 | `adversarial/` | The same code read as an attacker would: what a hostile peer can send. |
 
 ## What counts as a finding

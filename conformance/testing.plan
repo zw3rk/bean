@@ -1,0 +1,225 @@
+# Plan — sequencing the conformance test suite
+
+Companion to `testing.goal` (why) and `testing.prd` (what). This file is the
+order, the dependencies, and what would make each step stop being worth doing.
+
+The ordering principle: **value per unit of effort, and cheapest oracle first.**
+Two of the sharpest findings in the whole catalogue need no oracle at all, so
+they come before the several weeks of work that an oracle costs.
+
+---
+
+## Phase 0 — the four-line test that should exist today
+
+*No oracle. No generator work. Hours, not days.*
+
+Bean's hash comparator either agrees with `Arrays.compareUnsigned` or it does
+not, and roughly half of all pairs distinguish the two. Write that property
+first, run it, and find out.
+
+1. `grep` Bean for every site that orders hashes, credentials or policy ids. If
+   there is more than one comparator, that is already the bug.
+2. Property: for random 32-byte and 28-byte pairs, Bean's comparator agrees with
+   `Arrays.compareUnsigned` in sign.
+3. Same shape for `Long.compareUnsigned` on epoch, slot and counter comparisons,
+   and for `EpochInterval` being `Word32` where its neighbours are `Word64`.
+
+**Exit:** a pass, or a named defect with a failing test. Either outcome is worth
+having before anything larger is built.
+
+**Why first:** it is the highest-consequence finding in the catalogue, it is
+silent, and it costs an afternoon. If it passes, that is real evidence. If it
+fails, everything downstream would have been built on sand.
+
+---
+
+## Phase 1 — vector runner (R1)
+
+*No oracle. Turns 335 existing files into a test suite.*
+
+One executor per `kind`, per the contract in `VECTORS.md`. Start with `hash`,
+`arithmetic` and `encode`/`decode`, which are self-contained; `predicate` and
+`transition` need ledger surface and come last.
+
+Ship with the pending count visible: 193 of 335 vectors are
+`GROUND_TRUTH_PENDING` and the run must say so every time, so that "green" is
+never mistaken for "conformant".
+
+**Entry:** none.
+**Exit:** `make conformance-test` runs every vector and reports pass / fail /
+pending per domain; a new vector file needs no new code.
+**Risk:** the `predicate` and `transition` kinds may not have a clean Bean entry
+point. If so, stop at the byte-level kinds and record which cannot yet run —
+that gap is itself a finding about Bean's testability.
+
+---
+
+## Phase 2 — reference-free properties (R3)
+
+*No oracle. Runs on every push.*
+
+In dependency order:
+
+1. **Ordering** — R3.1, extending Phase 0 to every `Ord` that reaches the wire.
+   Includes the deliberate exception: chain selection must be asserted
+   *non-transitive*, and asserted never to be handed to a sorting routine.
+2. **Unsigned arithmetic** — R3.2, per-type widths, read not inferred.
+3. **Decoder robustness** — R3.3, arbitrary bytes in, bounded outcome out,
+   including the ~8000-deep nesting case that must succeed rather than overflow.
+4. **Byte preservation** — R3.4, the round-trip over *distinct encodings of one
+   value*, which needs the multi-encoding generator from Phase 3.
+5. **Determinism** — R3.5.
+
+**Entry:** Phase 1's harness exists.
+**Exit:** all five suites in CI under the 5-minute budget.
+**Note:** 3 and 4 depend on Phase 3's generators; 1, 2 and 5 do not. Do those
+three first and let the generator work overlap.
+
+---
+
+## Phase 3 — generators (R4)
+
+*The real deliverable. Everything downstream is thin over this.*
+
+Build in this order, because each unlocks a property that is otherwise untestable:
+
+1. **Boundary-biased numerics** — weight the catalogued boundaries. Without this,
+   `slot == invalidHereafter` is unreachable at ~2^-64.
+2. **Multi-encoding** — several encodings per logical value. Unlocks R3.4 and the
+   whole non-canonical-acceptance class.
+3. **Adversarial collections** — duplicates, descending, empty. Unlocks the
+   "duplicate detection runs on decoded values" behaviour.
+4. **Era × decoder-version axes** — gating is on `eraProtVerLow @era`.
+5. **Structural shrinkers** — drop a field, halve a collection, minimise an
+   integer. Not optional: without it, later phases produce counterexamples nobody
+   diagnoses.
+
+**Entry:** Phase 1.
+**Exit:** for one logical transaction, the generator emits four distinct
+encodings the Haskell accepts and one it rejects; a seeded defect shrinks to
+something small enough to paste into a catalogue entry.
+**Risk:** shrinking is the part most likely to be under-budgeted. Treat a
+counterexample larger than ~40 lines as a failure of this phase, not of the test
+that produced it.
+
+---
+
+## Phase 4 — oracle (R2)
+
+*The expensive one, and the one everything after depends on.*
+
+1. Scaffold the executable and the line protocol; one operation (`decode`) end
+   to end through `nix develop`.
+2. Add `txid`, `min-fee`, `min-utxo`, `language-view-hash`,
+   `script-integrity-hash` — the pure, self-contained ones.
+3. Add `validate-tx`, `validate-block`, `apply-block`, which need state plumbing.
+4. Era and protocol-version parameterisation across all of them.
+
+**Entry:** none technically, but do not start before Phase 0 has answered.
+**Exit:** all nine operations answer for every era; a stored corpus regenerates
+end to end.
+**Risk:** build weight and rot. Pin the revision, regenerate corpora on a
+schedule rather than per test run, and keep every dependent suite skip-clean when
+the binary is absent — the UPLC differential's `SkipExecutionHook` is the working
+precedent.
+
+---
+
+## Phase 5 — settle the pending vectors
+
+*First payoff from the oracle, and it pays down existing debt.*
+
+Run all 193 `GROUND_TRUTH_PENDING` vectors through the oracle. Each is promoted
+to `VERIFIED` with the oracle revision recorded, or corrected, or — where the
+oracle disagrees with the catalogue — becomes a finding in its own right.
+
+Expect corrections. These values were derived by reading source, and the review
+passes corrected 144 findings and refuted 11 that were produced the same way.
+
+**Entry:** Phase 4.
+**Exit:** zero vectors in `GROUND_TRUTH_PENDING`, or each remaining one carries a
+reason the oracle cannot settle it.
+
+---
+
+## Phase 6 — differential fuzzing (R5)
+
+Jazzer, same bytes to both, compare verdict **and** error identity. Seed from the
+vectors, the 68 golden CBOR blobs, the 1734 extensionless goldens, the per-era
+`translations.cbor`, and real mainnet blocks.
+
+**Entry:** Phases 3 and 4.
+**Exit:** nightly run; findings land as vectors through the Phase 8 loop; corpus
+in version control.
+
+---
+
+## Phase 7 — stateful testing (R6)
+
+Command sequences compared by ledger-state hash. Mirrors `ouroboros-consensus`'s
+own approach.
+
+**Entry:** Phase 4, specifically `apply-block`.
+**Exit:** a 100-command sequence over three eras agrees; a seeded mutation is
+caught.
+
+---
+
+## Phase 8 — coverage and the loop (R8, R9)
+
+Can start at Phase 1 and should, because it makes every later phase legible.
+
+- Tests declare the finding ids they exercise; a tool joins against
+  `MANIFEST.json`.
+- `make conformance-coverage` reports covered / total, weighted by severity and
+  split by domain.
+- CI fails on regression.
+- One documented command turns a fuzz finding into a committed vector.
+
+**Exit:** the covered fraction of the 550 consensus-critical findings is a number
+on every PR.
+
+---
+
+## Phase 9 — mainnet replay (R7)
+
+*Ongoing, not a milestone.*
+
+Sync from genesis; compare epoch-boundary state hashes. The only thing that
+catches the historical-replay class, where current source no longer describes
+what the chain contains — the relay-address decoder that stopped tolerating
+trailing bytes "regardless of decoder version" is the worked example.
+
+**Entry:** Bean can sync at all.
+**Exit:** current tip reached, or the first divergent epoch reported with the
+block that caused it.
+
+---
+
+## Dependency summary
+
+```
+Phase 0  ─────────────────────────────────────────────► (answers a question)
+Phase 1  ──┬── Phase 2 (1,2,5) ────────────────────────► CI on every push
+           └── Phase 3 ──┬── Phase 2 (3,4)
+                         └── Phase 6 ──┐
+Phase 4  ──┬── Phase 5                 │
+           ├── Phase 6 ────────────────┘
+           └── Phase 7
+Phase 8  ── runs alongside from Phase 1
+Phase 9  ── independent, needs a syncing node
+```
+
+## What would make this not worth continuing
+
+Recorded so the decision is deliberate rather than drifted into:
+
+- **Phase 0 passes and Phases 1–2 find nothing over a month.** That is real
+  evidence Bean is closer to conformant than assumed, and the effort should move
+  to Phase 9, where the remaining risk actually lives.
+- **The oracle cannot be built or kept building.** Then Phase 5 is impossible and
+  the pending vectors stay pending; say so plainly rather than promoting them by
+  re-reading source, which is exactly how they became unreliable.
+- **Counterexamples cannot be shrunk to a usable size.** A suite producing
+  findings nobody can act on is worse than no suite, because it consumes
+  attention and produces a false sense of coverage.

@@ -1,0 +1,84 @@
+# Goal — behavioural equivalence with the Haskell node
+
+## The objective, stated so it can be falsified
+
+Bean accepts exactly the blocks and transactions `cardano-node` accepts, rejects
+exactly the ones it rejects, and computes the same ledger state from the same
+chain.
+
+Not "conforms to the specification". The specification and the implementation
+disagree in at least 21 known places, and where they disagree the implementation
+is what the network runs. Not "is correct". A node that is *more* correct than
+the Haskell — one that rejects a malformed relay address the ledger tolerates,
+or computes an exponential more accurately than the shipped fixed-point library
+— is a node on a different chain.
+
+## Why this needs testing rather than reading
+
+`conformance/` records 1179 behaviours read out of the Haskell sources, 550 of
+them consensus-critical, each citing `file:line`. 918 have been read back by a
+second agent, which corrected 144 and refuted 11 — including several that a
+careful first reading had got confidently wrong.
+
+That is a specification of what to test. It is not evidence about Bean. As of
+this document, **no vector has ever been executed against Bean**: the `IMPLEMENTED`
+status is zero, and `make conformance-check` verifies the documents, not the node.
+It runs no Java and no Haskell.
+
+The catalogue's own history is the argument for automation. A finding was
+promoted to the top of `JAVA-TRAPS.md` — hash ordering is unsigned, every Java
+default is signed, roughly half of all pairs order differently — and it took an
+agent pass to notice. A four-line property with no oracle at all would have found
+it in a second, and would find the next one the same way.
+
+## What success looks like
+
+1. **Every consensus-critical finding is exercised by an executable test**, and
+   the suite reports which findings it covers. Catalogue coverage, not line
+   coverage, is the scoreboard: a green suite that touches 300 of 550
+   consensus-critical behaviours is 300, and should say so.
+
+2. **A differential oracle exists and is routinely run.** Given the same bytes,
+   Bean and `cardano-ledger` agree on accept/reject *and* on the identity of the
+   failure. Several catalogued findings are precisely about failing for the right
+   reason at the wrong altitude; a test asserting only "rejected" passes for both.
+
+3. **The pending vectors are settled.** 193 of 335 carry expected values derived
+   by reading source rather than confirmed against a run. The oracle promotes them
+   or corrects them.
+
+4. **Mainnet replays.** Bean syncs from genesis and agrees with a Haskell node on
+   the ledger state hash at every epoch boundary. Nothing short of this catches
+   the historical-replay class, where today's source no longer describes what the
+   chain contains.
+
+5. **A divergence found once cannot recur.** Every finding becomes a vector, and
+   every vector is a regression test.
+
+## Non-goals
+
+- **Proving Bean correct.** The target is agreement with a reference, which is a
+  weaker and more useful property.
+- **Testing the specification.** Where CDDL and code disagree, the code wins.
+  The CDDL is a source of generators and of divergence findings, not an oracle.
+- **Performance.** Out of scope here; see the performance loop in the global
+  agent rules, which requires instrumenting before optimising.
+- **Fuzzing for memory-safety bugs.** The JVM removes that class. Fuzzing here is
+  for divergence, crashes-instead-of-rejections, and unbounded resource use.
+
+## The honest limits, recorded up front
+
+- **Fuzzing without an oracle finds crashes, not divergence.** For a decoder,
+  "threw an exception" is usually the correct behaviour, so a crash-only fuzzer
+  reports almost nothing useful about conformance.
+- **Random generation essentially never lands on a boundary.** A transaction
+  whose slot equals its `invalidHereafter` has probability about 2^-64 under
+  uniform generation. Boundaries must be seeded, which is what the 335 vectors
+  are for.
+- **The oracle can be wrong.** The ledger's own source comment states an
+  arithmetically impossible min-UTxO figure, and a genesis consistency check is
+  guarded by an `assert` that no release build executes. Agreement with the
+  oracle is the target; agreement with its documentation is not.
+- **Shrinking CBOR is hard.** Without structural shrinkers a counterexample
+  arrives as kilobytes of hex and is not diagnosed. This is a real risk to the
+  whole effort, not a detail.

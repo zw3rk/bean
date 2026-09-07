@@ -1,0 +1,224 @@
+# PRD — property-based and differential testing for behavioural conformance
+
+Companion to `testing.goal` (why) and `testing.plan` (when). This file is what
+must exist, and how each part is judged done.
+
+## 1. Context
+
+### 1.1 What already works, and is the template
+
+`plutus-uplc` has the architecture this document generalises:
+
+| piece | file | property |
+|---|---|---|
+| differential suite | `UplcDifferentialProperties.java` | opt-in, gated on the reference binary, skips cleanly when absent, compares result **and** execution budget |
+| reference-free suite | `UplcFuzzProperties.java` | always-on, no oracle: no host crash, decode safety, determinism, charge-before-allocate, round-trip |
+| real-world seeding | on-chain scripts fed into the differential | generated terms alone do not reach interesting states |
+
+jqwik 1.8.5 is already a dependency; there are 24 `@Property` methods across 10
+files and a dedicated `propertyTest` source set. Nothing here needs a new
+framework — it needs the same pattern applied to the ledger, the codecs and
+consensus, which have none of it.
+
+### 1.2 What the catalogue supplies
+
+`conformance/` holds 1179 findings across 22 domains, 335 vectors, 19 adversarial
+reviews and three threat documents. For this work it supplies three things that
+would otherwise have to be invented:
+
+- **the assertions** — what to check, with `file:line` provenance;
+- **the boundaries** — the two straddling values for ~130 predicates and 47
+  decoder edges, which random generation would never find;
+- **the seed corpus** — 335 vectors plus the goldens they cite.
+
+## 2. Users
+
+| user | needs |
+|---|---|
+| Bean implementer | a failing test that names the wrong behaviour and the right one, not a hex dump |
+| reviewer of a Bean PR | a gate that says whether conformance coverage went up or down |
+| operator deciding to run Bean | a coverage number against consensus-critical behaviours, and a replay result |
+| this catalogue | vectors promoted from `GROUND_TRUTH_PENDING` to `VERIFIED`, and new findings fed back |
+
+## 3. Functional requirements
+
+### R1 — Vector runner
+
+One executor per vector `kind` (`hash`, `encode`, `decode`, `roundtrip`,
+`arithmetic`, `predicate`, `transition`, `select`, `wire`), loading every file
+under `conformance/vectors/**` and asserting over its `cases`.
+
+Per the contract already written in `VECTORS.md`:
+
+- assert the **named failure**, not merely that something failed — map the
+  Haskell constructor once, centrally, and assert through that mapping;
+- treat `expect` fields as exhaustive where present;
+- honour `appliesTo`, running version-gated cases at each named version;
+- report `GROUND_TRUTH_PENDING` vectors as **pending, loudly** — never skip
+  silently; the pending count is a headline number;
+- **fail** on an unknown `kind` or an unparseable file.
+
+*Done when:* all 335 vectors execute, the run prints pass / fail / pending per
+domain, and adding a vector file adds coverage without adding code.
+
+### R2 — Oracle binary
+
+A Haskell executable, `conformance-oracle`, linked against `cardano-ledger` and
+`ouroboros-consensus`, speaking a line protocol on stdin/stdout:
+
+```
+{"op":"decode","era":"conway","protocolVersion":10,"type":"TxBody","hex":"a400…"}
+→ {"ok":true,"originalBytesHex":"a400…","txId":"b538…"}
+→ {"ok":false,"error":"DecoderErrorDeserialiseFailure","detail":"…"}
+```
+
+Minimum operations: `decode`, `txid`, `min-fee`, `min-utxo`, `language-view-hash`,
+`script-integrity-hash`, `validate-tx`, `validate-block`, `apply-block`. Every
+operation parameterised by era **and** protocol version, because rules change
+inside Conway across majors 9, 10 and 11.
+
+Requirements:
+
+- **deterministic and stateless per request**, except `apply-block`, which takes
+  an explicit prior state;
+- **error identity in the response**, not a rendered message — the constructor
+  name is the contract;
+- **built through nix** (`nix develop -c cabal build`), since neither `ghc` nor
+  `cabal` is on `PATH` in this checkout;
+- **absent is not a failure** — every suite depending on it skips cleanly, as the
+  UPLC differential already does.
+
+*Done when:* the oracle answers all nine operations for every era, and a stored
+corpus can be regenerated from it end to end.
+
+### R3 — Reference-free property suites
+
+Always-on, no oracle. Mirrors `UplcFuzzProperties` for the rest of the node.
+
+**R3.1 Ordering.** For every hash type, the comparator agrees with
+`Arrays.compareUnsigned`. For every `Ord` that reaches the wire, it agrees with
+the Haskell derivation order — `Credential` orders script before key, opposite to
+its serialised header byte. Chain selection is the deliberate exception: it must
+be asserted **non-transitive**, and asserted never to be used as a
+`java.util.Comparator`.
+
+**R3.2 Unsigned arithmetic.** Epoch, slot, coin and counter arithmetic wraps and
+compares as unsigned. Widths are per-type and must not be inferred from a
+neighbour: `SlotNo` and `EpochNo` are `Word64`, `EpochInterval` is `Word32`.
+
+**R3.3 Decoder robustness.** For arbitrary bytes: a value, or a bounded
+deterministic exception — never a `StackOverflowError`, an `OutOfMemoryError`, or
+a hang. There is no nesting-depth limit anywhere in the Haskell, so a legal
+~8000-deep metadata value must decode.
+
+**R3.4 Byte preservation.** For every memoised type, the hash is over the bytes
+as received. Given two distinct valid encodings of one logical value, decoding
+yields equal values and unequal hashes.
+
+**R3.5 Determinism.** Identical input, identical result and identical error,
+across runs and across JIT warm-up.
+
+*Done when:* each suite runs in CI on every push and covers its named findings.
+
+### R4 — Generators
+
+The generators are the deliverable; the properties are thin over them.
+
+- **Multi-encoding**: emit several encodings of one logical value — minimal and
+  non-minimal heads, definite and indefinite lengths, tag 258 present and absent.
+- **Adversarial collections**: duplicates, descending order, empty.
+- **Boundary-biased numerics**: weight `{0, 1, 23, 24, 2^31, 2^32-1, 2^32,
+  2^63, 2^64-1}` and every boundary named in `19-rule-boundaries.md` and
+  `18-decoder-boundaries.md`, rather than sampling uniformly.
+- **Era × decoder-version parameterised**: decoding is gated on
+  `eraProtVerLow @era`, not the live protocol version.
+- **Haskell-sourced**: a mode that replays `(input, expected)` pairs generated
+  from `cardano-ledger`'s own `Arbitrary` instances, for distribution matching
+  without a live oracle.
+
+*Done when:* a generator can produce, for one logical transaction, at least four
+distinct encodings that the Haskell accepts, and at least one it rejects.
+
+### R5 — Differential fuzzing
+
+Coverage-guided (Jazzer `@FuzzTest`), same input to Bean and the oracle, compare
+verdict and error identity.
+
+Seed corpus: the 335 vectors, 68 golden CBOR blobs, 1734 extensionless goldens,
+the per-era `translations.cbor` corpora, and real mainnet blocks.
+
+*Done when:* it runs nightly, findings land as vectors automatically, and the
+corpus is version-controlled.
+
+### R6 — Stateful / model-based testing
+
+Generate command sequences — `applyTx`, `tick`, `applyBlock`, `rollback` — and
+compare against the oracle by ledger-state hash. Mirrors what
+`ouroboros-consensus` does to itself.
+
+*Done when:* a 100-command sequence over a 3-era span agrees, and a seeded
+mutation is detected.
+
+### R7 — Mainnet replay
+
+Sync from genesis; compare the ledger state hash at each epoch boundary against a
+Haskell node or `db-sync`.
+
+*Done when:* it reaches the current tip, or reports the first divergent epoch with
+the block that caused it.
+
+### R8 — Catalogue coverage reporting
+
+Each test declares the finding ids it exercises. A tool joins that against
+`MANIFEST.json` and reports coverage by domain and severity.
+
+*Done when:* `make conformance-coverage` prints covered / total for
+consensus-critical findings, and CI fails if it regresses.
+
+### R9 — Feedback loop
+
+Every divergence found becomes a vector under `conformance/vectors/`, with a
+catalogue entry if the behaviour is new. Satisfies the global rule requiring a
+failing-case and a correct-case test per bug.
+
+*Done when:* the path from fuzz finding to committed vector is one documented
+command.
+
+## 4. Non-functional requirements
+
+| | requirement |
+|---|---|
+| **CI budget** | R1 and R3 complete in under 5 minutes; anything slower is nightly |
+| **Determinism** | a failure reproduces from its seed; jqwik's database is already git-ignored, so seeds must be printed and pinned into a vector |
+| **Oracle optional** | absence skips, never fails — the UPLC differential's `SkipExecutionHook` is the working precedent, since `assumeTrue` inside a `@Property` reports as exhausted rather than skipped |
+| **Shrinking** | structural, not bytewise: drop a field, halve a collection, minimise an integer. A counterexample must be small enough to paste into a catalogue entry |
+| **Provenance** | a promoted vector records the oracle version and commit that settled it |
+| **Isolation** | no test mutates `cardano-ledger`, `ouroboros-consensus` or `cardano-node`; those are read-only |
+
+## 5. Constraints
+
+- No `ghc` or `cabal` on `PATH`; `nix` is available. The oracle must build via
+  `nix develop`.
+- `ouroboros-network` is not checked out — only in the nix store. Network-layer
+  constants are unconfirmed against the version `cardano-node` pins.
+- Conway spans protocol majors 9, 10 and 11 with rules changing between them, so
+  era alone is not a sufficient test axis.
+- 193 vectors are `GROUND_TRUTH_PENDING`; until the oracle exists they must not
+  be treated as authoritative, and the runner must say so on every run.
+
+## 6. Explicitly out of scope
+
+- Changing Bean's production code. This PRD delivers tests and infrastructure.
+- Re-deriving the catalogue. It is an input.
+- Testing the UPLC evaluator, which already has this treatment.
+- Performance measurement or optimisation.
+
+## 7. Risks
+
+| risk | mitigation |
+|---|---|
+| Oracle is a large build and rots | pin its revision; regenerate stored corpora on a schedule, not per run |
+| Fuzzer finds only crashes, not divergence | differential from the start; crash-only suites are R3, scoped and named as such |
+| Counterexamples too large to act on | structural shrinkers are a requirement, not a nicety (R4 / NFR) |
+| Coverage number becomes a target | report severity-weighted and per-domain; a rising number with static consensus-critical coverage is visible |
+| The 193 pending vectors are wrong | promote via oracle only; never by re-reading source, which is how they got their status |
