@@ -26,6 +26,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-01: RATIFY runs against an epoch-boundary snapshot, not live state
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the snapshot decides which votes count in which pass, hence the epoch an action is enacted
 - **Applies to**: Conway, Dijkstra; all protocol versions
 - **Behaviour**: `RatifyEnv` is built entirely from the pulser fields snapshotted at the previous
   epoch boundary: proposals + their votes (`dpProposals`), DRep set/expiries (`dpDRepState`),
@@ -63,6 +64,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-02: SPO acceptance denominator is `pdTotalActiveStake − abstainStake`, not the sum of votes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the denominator decides whether an SPO-gated action is ratified
 - **Applies to**: Conway, Dijkstra; all PVs
 - **Behaviour**: `spoAcceptedRatio = yesStake %? (unCoin (unNonZero totalActiveStake) − abstainStake)`.
   `totalActiveStake` is `PoolDistr`'s `pdTotalActiveStake` field — the total stake delegated to
@@ -116,6 +118,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-03: SPO *default* (non-)vote is action-type- **and** protocol-version-dependent
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the default non-vote decides hard-fork ratification on mainnet
 - **Applies to**: Conway, Dijkstra; behaviour differs at PV9 vs PV≥10
 - **Behaviour**: for a pool with no explicit vote on the action:
   * `HardForkInitiation` → counted as **No** (neither numerator nor abstain), at *every* PV. This
@@ -167,6 +170,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-04: Folded into GOV-02
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into GOV-02; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: — see GOV-02
 - **Behaviour**: this finding duplicated GOV-02 — both reduce to "fold over `individualPoolStake`,
   look the vote up per pool" (`Rules/Ratify.hs:210-226`). Its content is now in GOV-02.
@@ -181,6 +185,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-05: DRep denominator excludes unregistered *and* expired DReps entirely
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which DReps enter the denominator decides the ratification outcome
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: iterating the DRep distribution, a `DRepCredential` that is not in `reDRepState`
   or whose `reCurrentEpoch > drepExpiry` contributes to **neither** numerator nor denominator —
@@ -215,6 +220,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-06: `DRepAlwaysNoConfidence` is always in the DRep denominator; `DRepAlwaysAbstain` never is
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the asymmetric treatment of the two predefined DReps decides the outcome for every action while large stake sits on them
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: the predefined DReps are keys of the DRep distribution and are **not** subject to
   registration/expiry checks. `DRepAlwaysNoConfidence` stake always enters the denominator and
@@ -251,6 +257,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-07: committee acceptance counts *members*, not stake, and a non-voting member is a No
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the committee tally decides ratification for four action types
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: iterate the **elected committee** (`ensCommittee` from the evolving `EnactState`,
   not the `CommitteeState`), and for each cold credential:
@@ -291,6 +298,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-08: many cold credentials sharing one hot credential produce many votes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — counting a shared hot credential once instead of N times changes the committee ratio
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: the committee fold is keyed by *cold* credential and looks up
   `Map.lookup hotKey votes`. If N cold credentials authorise the **same** hot credential, one
@@ -310,6 +318,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-09: `committeeMinSize` is compared against the count of **active** members, and is skipped during bootstrap
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — below `committeeMinSize` the committee rejects everything, so the count decides whether anything ratifies at all
 - **Applies to**: Conway, Dijkstra; the bootstrap escape only at PV9
 - **Behaviour**: `votingCommitteeThresholdInternal` computes `activeCommitteeSize` = number of
   committee members that (a) have a `CommitteeHotCredential` entry (not `CommitteeMemberResigned`,
@@ -350,6 +359,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-10: `SNothing` threshold rejects; a `0` threshold auto-accepts (even for bodies forbidden to vote)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `SNothing` rejects and a zero threshold auto-accepts; confusing them makes either nothing or everything ratifiable
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `VotingThreshold` maps to `SJust t`; `NoVotingThreshold` maps to `SNothing`
   (→ that body *rejects*, ratification impossible); `NoVotingAllowed` maps to `SJust minBound`
@@ -379,6 +389,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-11: Folded into GOV-12
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into GOV-12; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: — see GOV-12
 - **Behaviour**: this finding was the `InfoAction` row of GOV-12's table plus the `ENACT` no-op
   (`Rules/Enact.hs:116`). Its content is now in GOV-12.
@@ -393,6 +404,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-12: which bodies may vote on which action — the full table, incl. the "forbidden ⇒ accepts" cases
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the table decides which body gates which action, and whether `InfoAction` can ever be enacted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: from `votingStakePoolThresholdInternal` / `votingCommitteeThresholdInternal` /
   `votingDRepThresholdInternal`:
@@ -453,6 +465,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-13: `UpdateCommittee` uses the *no-confidence* thresholds only when there is literally no committee — an emptied committee is still `SJust`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — golden data no longer claims an `SJust` assertion that no ImpTest makes
+- **Deviation**: MUST-INHERIT — `isElectedCommittee` selects between the normal and no-confidence thresholds, hence the ratification outcome
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `isElectedCommittee = isSJust $ ratifyState ^. rsEnactStateL . ensCommitteeL`.
   `ENACT`'s `updatedCommittee` always produces `SJust (Committee members threshold)`, even when
@@ -494,6 +507,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-14: SPOs vote on a `ParameterChange` **only** if it touches the SecurityGroup — and the exact membership matters
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — cross-reference retargeted from GOV-42 to GOV-54
+- **Deviation**: MUST-INHERIT — SecurityGroup membership decides whether an SPO vote is required for a parameter change
 - **Applies to**: Conway (PV9-11); Dijkstra adds members — see GOV-54
 - **Behaviour**: `paramChangeThreshold ppu` yields `VotingThreshold pvtPPSecurityGroup` iff
   **any** modified field carries `StakePoolGroup = SecurityGroup`, otherwise `NoVotingAllowed`
@@ -529,6 +543,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-15: DRep threshold for `ParameterChange` is the **maximum** over the touched groups, and `minBound` for an empty update
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `max` over the touched groups is the DRep threshold that decides ratification
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `pparamsUpdateThreshold = Set.foldr' max minBound (Set.map lookupGroupThreshold (modifiedPPGroups ppu))`
   over the four DRep groups (`NetworkGroup`, `EconomicGroup`, `TechnicalGroup`, `GovGroup`).
@@ -562,6 +577,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-16: bootstrap phase is `pvMajor == 9` **exactly**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — bootstrap-gate inventory completed and the PV11 gate count fixed
+- **Deviation**: MUST-INHERIT — the bootstrap predicate gates a dozen accept/reject rules across the PV9/PV10 boundary
 - **Applies to**: Conway PV9 only
 - **Behaviour**: `hardforkConwayBootstrapPhase pv = pvMajor pv == natVersion @9`. It is an equality,
   not `<= 9`. Every bootstrap special case listed in GOV-03/09/17/18/30/40/50 keys off this
@@ -596,6 +612,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-17: bootstrap proposal whitelist and DRep vote ban
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a disallowed bootstrap proposal or vote invalidates the whole transaction, not just the vote
 - **Applies to**: Conway PV9
 - **Behaviour**: during bootstrap only `ParameterChange`, `HardForkInitiation` and `InfoAction`
   may be **proposed** (`DisallowedProposalDuringBootstrap`). For **votes**: a `DRepVoter` may vote
@@ -627,6 +644,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-18: during bootstrap all DRep thresholds are forced to `0`, so the DRep body auto-accepts
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — zeroed DRep thresholds decide every bootstrap-era ratification
 - **Applies to**: Conway PV9
 - **Behaviour**: `votingDRepThresholdInternal` replaces the `DRepVotingThresholds` record with
   `def` (all fields `minBound = 0`, `instance Default UnitInterval where def = minBound`) when
@@ -655,6 +673,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-19: `GovActionId` index is the position in the **`OSet` ordering** of `proposalProcedures`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — duplicate proposal procedures are a decode failure, not de-duplicated
+- **Deviation**: MUST-INHERIT — the index is the proposal's identity, and a duplicate procedure makes the transaction undecodable
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `newGaid = GovActionId txid idx` where `idx` comes from
   `indexedGovProps (SSeq.fromStrict (OSet.toStrictSeq gsProposalProcedures))`, enumerating from
@@ -698,6 +717,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-20: proposal deposit must equal the **current** `govActionDeposit` exactly
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides transaction validity and the amount refunded when the proposal is removed
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `pProcDeposit == pp ^. ppGovActionDepositL` or `ProposalDepositIncorrect`.
   Equality, not `>=`. The deposit is stored in the `GovActionState` and refunded at the removal
@@ -729,6 +749,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-21: proposal expiry — `gasExpiresAfter = proposedIn + govActionLifetime`, removed only when `gasExpiresAfter < reCurrentEpoch`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — expiry applies only to actions not ratified in that pass; golden citation corrected
+- **Deviation**: MUST-INHERIT — the expiry boundary decides when a deposit is refunded and whether a last-epoch vote can still enact
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: with `L = govActionLifetime` at *proposal* time and submission in epoch `p`:
   * `gasExpiresAfter = p + L`;
@@ -776,6 +797,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-22: DISPROVED — "a vote cast in the final legal epoch can never be counted"
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — refuted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: the claim that a vote cast in epoch `p+L` is legal but useless — because the pass
   it lands in has `reCurrentEpoch = p+L+1 > gasExpiresAfter`, so the action "is expired in that
@@ -818,6 +840,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-23: `delayingAction` set, and `rsDelayed` is reset at every pulser start — the delay is *within one pass*
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `rsDelayed` decides which actions are skipped in a pass, hence the enactment epoch of everything behind a delaying action
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `delayingAction` is `True` for `NoConfidence`, `HardForkInitiation`,
   `UpdateCommittee`, `NewConstitution`; `False` for `TreasuryWithdrawals`, `ParameterChange`,
@@ -853,6 +876,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-24: **STALE COMMENT** — a delayed proposal does *not* get its expiry extended
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the Haddock promises an expiry extension the code does not implement; implementing the comment keeps proposals the chain discards and refunds
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: the Haddock on `rsDelayed` claims "each active proposal that has not become
   invalid will have its expiry date extended by one epoch". There is **no such code**: a
@@ -887,6 +911,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-25: competing proposals are considered in a global priority order, then submission order, in one sequential fold
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — priority plus a stable submission order decides which of two competing proposals is enacted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `runConwayRatify` applies `reorderActions` to the signal before running RATIFY.
   `reorderActions = SS.fromList . sortOn (actionPriority . gasAction) . toList` — a **stable**
@@ -929,6 +954,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-26: `prevActionAsExpected` — only *parented* actions are chained; `TreasuryWithdrawals` and `InfoAction` are always "as expected"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — test vector rebuilt (the old one was pruned as a sibling) and golden data reattributed
+- **Deviation**: MUST-INHERIT — the parent check decides whether an action is ratifiable in a given pass
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `withGovActionParent` maps the action to one of four purpose lenses:
   `ParameterChange → grPParamUpdate`, `HardForkInitiation → grHardFork`,
@@ -975,6 +1001,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-27: proposal submission is rejected unless the parent is the current root or an existing node of the same tree
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a proposal-carrying transaction is accepted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `proposalsAddAction` returns `Nothing` (→ `InvalidPrevGovActionId`) unless either
   `parent == pRoots ^. govRelationL . prRootL` (attach as a root child) or
@@ -1010,6 +1037,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-28: enactment prunes siblings + their descendants; expiry prunes descendants
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — pruning decides the surviving proposal set and which deposits are refunded
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `proposalsApplyEnactment` first removes all expired ids **with their whole
   descendant subtrees**, then folds the enacted sequence: for each enacted action it deletes every
@@ -1040,6 +1068,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-29: refund destination is the proposal's return-account **credential**; if the account is gone the deposit goes to the treasury
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a deposit reaches an account or the treasury, and the preservation-of-value check depends on it
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: at the epoch boundary, `returnProposalDeposits` adds `gasDeposit` to the *balance*
   of the account identified by `gasReturnAddr ^. accountAddressCredentialL`. If that account no
@@ -1073,6 +1102,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-30: post-bootstrap, the return account and all withdrawal accounts must exist **at proposal time**
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a proposal-carrying transaction is accepted from PV10
 - **Applies to**: Conway/Dijkstra PV≥10 only
 - **Behaviour**: `unless bootstrapPhase`, GOV requires `isAccountRegistered` for
   `pProcReturnAddr` (`ProposalReturnAccountDoesNotExist`) and, for `TreasuryWithdrawals`, for every
@@ -1102,6 +1132,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-31: treasury-withdrawal sum check is **cumulative within a RATIFY pass**, against a snapshot treasury
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the cumulative check against the evolving `ensTreasury` decides which withdrawals are enacted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `withdrawalCanWithdraw (TreasuryWithdrawals m _) treasury = Map.foldr' (<+>) zero m <= treasury`
   is evaluated against `ensTreasury` of the *evolving* `EnactState`. `ENACT` subtracts each
@@ -1136,6 +1167,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-32: at the boundary, withdrawals to accounts that vanished are silently dropped and the funds stay in the treasury
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether the treasury moves and which accounts are credited
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `applyEnactedWithdrawals` keeps only entries whose credential
   `isAccountRegistered`, subtracts **only those** from the treasury, credits them to accounts, and
@@ -1168,6 +1200,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-33: `ZeroTreasuryWithdrawals` checks the **total**, not each entry
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: REPORT-UPSTREAM — the `hardforkConwayBootstrapPhase` exemption on this check was deleted in 2026 (`c2c95f79b`) with no replacement gate, so current source rejects a PV9 proposal a PV9 node accepted; the removal was justified by chain replay, not by a version gate
 - **Applies to**: Conway, Dijkstra (all PVs — the changelog notes it was made permanent)
 - **Behaviour**: `F.fold wdrls /= mempty` — a withdrawal map whose entries sum to a non-zero Coin
   is fine even if individual entries are `Coin 0`; an empty map, or a map of all zeroes, fails.
@@ -1187,6 +1220,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-34: `UpdateCommittee` semantics — remove first, then union with additions, threshold always replaced
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the remove-then-union order and the unconditional threshold replacement set the committee that gates everything afterwards
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `updatedCommittee membersToRemove membersToAdd newThreshold` computes
   `Map.union membersToAdd (currentMembers `Map.withoutKeys` membersToRemove)` — additions win over
@@ -1224,6 +1258,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-35: `validCommitteeTerm` is re-evaluated at **ratification** time against the current epoch
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — re-evaluating the term at ratification time decides the epoch a committee update is enacted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: RATIFY requires every *added* member's expiry to satisfy
   `<= addEpochInterval reCurrentEpoch ppCommitteeMaxTermLength`, using `ensCurPParams` of the
@@ -1257,6 +1292,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-36: elected committee members may serve through their expiry epoch inclusive — the `maxTermLength = 0` case
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the inclusive expiry decides whether a member's vote counts
 - **Applies to**: Conway, Dijkstra PV≥10
 - **Behaviour**: a member with `expiry == currentEpoch` is still active (`currentEpoch > expiry` is
   false; `currentEpoch <= validUntil` is true). With `committeeMaxTermLength = 0` a newly elected
@@ -1289,6 +1325,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-37: `CommitteeState` entries survive re-election — a resigned member must be *removed* before re-adding
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a surviving `CommitteeMemberResigned` marker changes the committee quorum denominator
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: at each epoch boundary `updateCommitteeState` keeps only those `csCommitteeCreds`
   entries whose cold credential is in the (new) committee: `Map.intersection creds members`. A
@@ -1316,6 +1353,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-38: hot-key authorisation is allowed for members of *pending* `UpdateCommittee` proposals; at PV≥11 such members still cannot vote
 - **Severity**: VALIDITY (PV boundary is CONSENSUS-CRITICAL)
 - **Verified**: CORRECTED by review 2026-09-03 — four tests under "Potential future committee members", not three
+- **Deviation**: MUST-INHERIT — decides whether the certificate and the subsequent vote are accepted across the PV10/PV11 boundary
 - **Applies to**: Conway, Dijkstra; behaviour changes at PV11
 - **Behaviour**: `GOVCERT` accepts `AuthCommitteeHotKey`/`ResignCommitteeColdKey` for a cold
   credential that is either in the current committee **or** appears in the `membersToAdd` of any
@@ -1355,6 +1393,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-39: DRep registration deposit must match the current param; unregistration refund must match the **stored** deposit
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides transaction validity and the deposits pot balance
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ConwayRegDRep cred deposit _` requires `deposit == ppDRepDeposit` (current
   parameter) and stores `drepDeposit = ppDRepDepositCompact`. `ConwayUnRegDRep cred refund`
@@ -1388,6 +1427,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-40: DRep expiry is `currentEpoch + drepActivity − numDormantEpochs`, except at PV9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — golden line range corrected and the #926 conformance flag noted
+- **Deviation**: MUST-INHERIT — the stored expiry is what RATIFY compares against, so it decides the DRep denominator
 - **Applies to**: Conway, Dijkstra; PV9 differs
 - **Behaviour**: `computeDRepExpiry ppDRepActivity currentEpoch = binOpEpochNo (-) (addEpochInterval currentEpoch ppDRepActivity)`
   applied to `numDormantEpochs`. Registration uses `computeDRepExpiryVersioned`, which at PV9
@@ -1426,6 +1466,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-41: the dormant-epoch mechanism — increment condition, reset trigger, and the "already too far gone" exclusion
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — golden line ranges corrected
+- **Deviation**: MUST-INHERIT — the dormancy counter shifts every DRep's expiry, hence the DRep denominator
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**:
   * At every epoch boundary, if no remaining proposal satisfies `currentEpoch <= gasExpiresAfter`,
@@ -1477,6 +1518,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-42: voting refreshes the DRep's expiry for every DRep that voted in the transaction
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the vote refresh sets a DRep's expiry, hence whether its stake counts in later passes
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `updateVotingDRepExpiries` walks the transaction's `VotingProcedures` and, for
   every `DRepVoter cred`, sets `drepExpiry = computeDRepExpiry drepActivity currentEpoch numDormantEpochs`.
@@ -1512,6 +1554,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-43: dormancy/voting-expiry updates and withdrawal draining always run **before** certificates; at PV≥11 they move rule and split the failure
 - **Severity**: CONSENSUS-CRITICAL (failure identity is INTEROP)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the pre-certificate drain decides whether "withdraw everything and deregister" is valid, and the PV11 failure split is what node-to-client consumers decode
 - **Applies to**: Conway PV9-10 vs PV11+, Dijkstra
 - **Behaviour**: at PV≤10 the `CERTS` rule's recursion is `gamma :|> txCert -> recurse gamma; then CERT txCert`,
   so the `Empty` base case executes **first**, i.e. the withdrawal validation,
@@ -1557,6 +1600,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-44: vote replacement, same-transaction voting, and vote removal for DReps unregistered in the same tx
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — vote replacement and post-unregistration stripping decide the tally
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**:
   * `curGovActionIds` is computed **after** the transaction's own proposals were added, so a vote
@@ -1596,6 +1640,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-45: the DRep voting stake includes account balance + instant stake + proposal deposits, and drops delegations to unregistered credential DReps
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — flags the `disableInConformanceIt` test inside the cited range
+- **Deviation**: MUST-INHERIT — the DRep distribution is the numerator and the denominator of every DRep ratio
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `computeDRepDistr` adds, per staking credential that has a DRep delegation,
   `instantStake + proposalDeposits + accountBalance` to that DRep's entry. For
@@ -1632,6 +1677,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-46: SPO voting stake comes from the **mark** snapshot, not the leader-schedule snapshot
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — adds the Dijkstra `EPOCH` SNAP reorder
+- **Deviation**: MUST-INHERIT — which snapshot supplies the SPO voting stake decides the SPO ratio
 - **Applies to**: Conway, Dijkstra; the *point* in `EPOCH` at which the mark is taken differs — see
   the Dijkstra divergence below and GOV-59
 - **Behaviour**: `EPOCH` passes `ssStakeMarkPoolDistr snapshots1` — the distribution *just
@@ -1673,6 +1719,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-47: enacted PParams reach the ledger via `FuturePParams`, and only when a `ParameterChange` or `HardForkInitiation` was enacted
 - **Severity**: INTEROP (ledger-state conformance)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `cgsFuturePParams` is part of the serialised governance state and is what the HFC reads to forecast the protocol version
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ENACT` mutates `ensCurPParams` inside the pulser's `EnactState`, but the `EPOCH`
   rule sets `cgsCurPParams` from `nextEpochPParams govState0`, i.e. from the `FuturePParams` thunk
@@ -1724,6 +1771,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-48: `HardForkInitiation` — `pvCanFollow` and the "too high major" special case
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — a proposed major above `succ current` is rejected however it is chained
+- **Deviation**: MUST-INHERIT — `pvCanFollow` and the "major too high" override decide whether a hard-fork proposal is accepted, and which expected version the failure reports
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `pvCanFollow prev new` accepts exactly `new == (succ (pvMajor prev), 0)` or
   `new == (pvMajor prev, pvMinor prev + 1)`. `preceedingHardFork` chooses `prev` as follows:
@@ -1773,6 +1821,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-49: guardrails-script hash must match the constitution's, exactly, for `TreasuryWithdrawals` and `ParameterChange` only
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the two-directional equality decides whether a proposal is accepted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `checkGuardrailsScriptHash expected actual` requires `actual == expected` where
   `expected` is `constitution ^. constitutionGuardrailsScriptHashL` (a `StrictMaybe ScriptHash`)
@@ -1799,6 +1848,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-50: `ppuWellFormed` — the "no zero" list, and its two protocol-version-gated clauses
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — adds the Dijkstra `ppuWellFormed` divergence
+- **Deviation**: MUST-INHERIT — decides whether a `ParameterChange` transaction is valid, per protocol version and per era
 - **Applies to**: Conway (PV-gated clauses at PV9 and PV11); Dijkstra applies all clauses
   unconditionally and additionally rejects `eMax ↦ EpochInterval 0`
   (`eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/PParams.hs:895-912` — the instance ignores the
@@ -1836,6 +1886,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-51: Conway certificate set — Genesis-delegation and MIR certificates are hard decode failures
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the tag choice is inside the transaction-body preimage, so a wrong tag changes the transaction id
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: the `ConwayTxCert` decoder accepts tags `0..2` (Shelley reg/unreg/deleg),
   `3..4` (pool reg/retire) and `7..18` (Conway certs). Tag `5` fails with "Genesis delegation
@@ -1868,6 +1919,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-52: the deposit field on reg/unreg stake certs is optional; the *unregistration* refund must match the recorded deposit, not the parameter
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides transaction validity and the deposits pot, and the PV11 failure split reaches clients
 - **Applies to**: Conway, Dijkstra; the failure *shape* changes at PV11
 - **Behaviour**: `ConwayRegCert cred (SJust d)` requires `d == ppKeyDeposit`; with `SNothing` there
   is **no** check — but the account is still registered with `ppKeyDepositCompact` as its recorded
@@ -1901,6 +1953,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-53: Dijkstra reuses Conway `RATIFY`/`ENACT` verbatim, but sub-transactions get their own `GovActionId` namespace
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — `EPOCH` is Dijkstra's own rule, not reused verbatim; golden data is NONE
+- **Deviation**: MUST-INHERIT — the sub-transaction id *is* the proposal's identity, which every later reference resolves against
 - **Applies to**: Dijkstra
 - **Behaviour**: `RATIFY`, `ENACT`, `HARDFORK`, `CERTS` and `DELEG` are the Conway rules verbatim
   (`Dijkstra/Era.hs:234,216,288,236,246`); `GOV`, `SUBGOV` and `GOVCERT` are Dijkstra wrappers that
@@ -1940,6 +1993,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-54: Dijkstra promotes the ref-script parameters and adds Leios parameters — all `NetworkGroup` + `SecurityGroup`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the Dijkstra group tags decide whether an SPO vote gates a parameter change
 - **Applies to**: Dijkstra
 - **Behaviour**: what were fixed getters in Conway (`ppMaxRefScriptSizePerTxG`,
   `ppMaxRefScriptSizePerBlockG`, `ppRefScriptCostMultiplierG`, `ppRefScriptCostStrideG`) become
@@ -1969,6 +2023,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-55: Dijkstra re-encodes `GOVCERT` deposit/refund mismatches with a different CBOR shape
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the two eras' failure encodings go out over node-to-client, and a consumer decodes by shape
 - **Applies to**: Dijkstra
 - **Behaviour**: `ConwayGovCertPredFailure` encodes the `Mismatch` fields with `ToGroup`/`FromGroup`
   (flattened into the sum), while `DijkstraGovCertPredFailure` uses `To`/`From` (a nested record).
@@ -1992,6 +2047,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-56: `%?` returns 0 on a zero denominator — "nobody can vote" is a rejection, not an acceptance
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `0 %? 0 = 0` makes a fully abstaining electorate a rejection rather than an acceptance
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: all three accepted-ratio functions use `x %? y`, defined as `0` when `y == 0`.
   So an electorate that is entirely abstaining (or empty) yields ratio 0, which fails any
@@ -2017,6 +2073,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-57: `ensPrevGovActionIds` is derived from the proposal-forest roots, not stored independently
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the prev-ids must equal the forest roots and the `EnactState` copy must not persist, but whether Bean derives them or caches them is its own choice as long as the two cannot drift
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `govStatePrevGovActionIds = proposalsGovStateL . pRootsL . to toPrevGovActionIds`,
   and `mkEnactState` seeds `ensPrevGovActionIds` from it at every pulser start. The `EnactState`
@@ -2044,6 +2101,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-58: all epoch arithmetic is unchecked `Word64` — `addEpochInterval` overflows and `binOpEpochNo (-)` underflows by wrapping
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — wrapping `Word64` deadlines decide whether a proposal or DRep counts as expired; clamping or throwing changes the denominators
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `EpochNo` wraps a `Word64` and both helpers are plain, unchecked arithmetic:
   `addEpochInterval (EpochNo n) (EpochInterval m) = EpochNo (n + fromIntegral m)` (no saturation,
@@ -2084,6 +2142,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-59: Dijkstra's `EPOCH` takes the mark snapshot **last** — after POOLREAP, enactment, refunds and HARDFORK
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the Dijkstra ordering sets the SPO voting stake for every ratification pass
 - **Applies to**: Dijkstra (Conway orders the same steps differently — see GOV-46)
 - **Behaviour**: Conway's `EPOCH` runs `SNAP` **first**
   (`eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Epoch.hs:290`), then `POOLREAP` (`:293`), and
@@ -2146,6 +2205,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-60: `HARDFORK` runs only when the protocol version changes, and rebuilds every DRep delegation at major 10
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the 9-to-10 delegation rebuild sets the DRep distribution from that boundary onward
 - **Applies to**: Conway, Dijkstra (`EraRule "HARDFORK" DijkstraEra = Conway.HARDFORK DijkstraEra`,
   `Dijkstra/Era.hs:288`)
 - **Behaviour**: `EPOCH` invokes `HARDFORK` **only** when the current `PParams` protocol version
@@ -2201,6 +2261,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-61: at PV9 a delegation to an unregistered DRep is legal, and re-delegation leaves the old reverse edge behind
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — decides PV9 transaction validity, and leaves the `drepDelegs` state the chain actually contains
 - **Applies to**: Conway PV9 vs PV≥10; Dijkstra reuses Conway `DELEG` (`Dijkstra/Era.hs:246`)
 - **Behaviour**: two independent PV gates in `DELEG`, with **different predicates**:
   * `checkStakeDelegateeRegistered` → `checkDRepRegistered` requires the target
@@ -2254,6 +2315,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-62: post-bootstrap, a withdrawal to a key-hash account not delegated to any DRep is rejected — and only in Conway
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — decides whether a withdrawal transaction is accepted at PV10-11
 - **Applies to**: Conway PV10-11 only. It is skipped during bootstrap, and Dijkstra **removes** it
   (CIP-181): `Dijkstra/Rules/Ledger.hs:534` maps the constructor to
   `error "Impossible: WdrlNotDelegatedToDRep has been removed in Dijkstra"`, and no Dijkstra rule
@@ -2298,6 +2360,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-63: a vote by a body that is not allowed to vote on that action is a **transaction** failure, not an ignored vote
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a disallowed voter invalidates the whole transaction, so it is block validity, not a tally difference
 - **Applies to**: Conway, Dijkstra; all protocol versions
 - **Behaviour**: `checkVotersAreValid` (`Rules/Gov.hs:364-376`, run at `:608`) rejects the whole
   transaction with `DisallowedVoters [(voter, gaid)]` whenever a voter's body maps to
@@ -2340,6 +2403,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-64: proposal return addresses and every treasury-withdrawal address must carry the ledger's network id
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — decides whether a proposal-carrying transaction is accepted
 - **Applies to**: Conway, Dijkstra; all protocol versions (no bootstrap exemption)
 - **Behaviour**: `GOV` reads `expectedNetworkId <- liftSTS $ asks networkId` (`Rules/Gov.hs:476`)
   and, per proposal, requires `aaNetworkId pProcReturnAddr == expectedNetworkId`, failing with
@@ -2378,6 +2442,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-65: empty `voting_procedures` and `proposal_procedures` fields are decode errors
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — an empty field makes the transaction undecodable, so accepting it accepts a block the chain rejects
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: the Conway transaction-body decoder declares keys 19 and 20 with `fieldGuarded`:
   key 19 (`voting_procedures`) fails with `emptyFailure "VotingProcedures" "non-empty"` when
@@ -2415,6 +2480,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-66: a `ParameterChange` enacted earlier in a pass changes the thresholds for later actions in the **same** pass
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a threshold changed earlier in a pass decides whether later actions of the same pass are accepted
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: every threshold and every PParams-derived quantity consulted during RATIFY is read
   from the **evolving** `EnactState`, not from the epoch's starting `PParams`:
@@ -2461,6 +2527,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-67: `currentTreasuryValue` in the tx body, when present, must equal the live treasury exactly
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — decides whether a transaction carrying the field is accepted
 - **Applies to**: Conway, Dijkstra; all protocol versions
 - **Behaviour**: `LEDGER` runs `validateTreasuryValue` on every phase-2-valid transaction, before
   the withdrawal and certificate work (`Rules/Ledger.hs:380`). The field
@@ -2497,6 +2564,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-68: `pdTotalActiveStake` can never be zero — the SPO denominator only collapses through abstention
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the 1-lovelace floor is the SPO denominator, so it decides the ratio on a chain with little delegated stake
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ssTotalActiveStake = sumAllActiveStake ssActiveStake`
   (`libs/cardano-ledger-core/src/Cardano/Ledger/State/SnapShots.hs:424`), and `sumAllActiveStake`
@@ -2543,6 +2611,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-69: the order of `GOV`'s predicate checks fixes which failure a conformance harness sees
 - **Severity**: INTEROP
 - **Verified**: CORRECTED 2026-09-03 — the check list omitted MalformedProposal and put the deposit check before the account-existence checks; both fixed against Rules/Gov.hs:483-566
+- **Deviation**: MUST-INHERIT — the predicate-failure list is serialised to node-to-client, so its order and identity are what a client sees for a rejected transaction
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `conwayGovTransition` runs its checks in a fixed order, and the STS framework
   reports every failure that fires — but a harness comparing the *first* failure, or a
@@ -2592,6 +2661,7 @@ Established by `Rules/Epoch.hs:298-319` + `Governance.hs:458-513`:
 ### GOV-70: at PV9 the Plutus V3 script context omits the deposit and refund on stake reg/unreg certificates
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the omitted deposit is in the Plutus V3 script context, so at PV9 it decides phase-2 validation on mainnet history; the source calls it a bug that can never be removed
 - **Applies to**: Conway PV9 vs PV≥10; permanent for the Conway era
 - **Behaviour**: `transTxCert pv` translates `RegDepositTxCert stakeCred deposit` to
   `PV3.TxCertRegStaking (transCred stakeCred) transDeposit` where `transDeposit` is `Nothing`

@@ -147,6 +147,78 @@ that gets acted on. The same defect appears in findings: an honest limitation
 buried in the body under an overstated title is an overstated finding. Put the
 bound where the claim is.
 
+## May we fix it? The deviation axis
+
+Severity says how bad a divergence would be. It does not say whether Bean is
+*allowed* to behave differently, and that is the question an implementer actually
+has in front of them when they find something the Haskell does badly.
+
+Every finding carries a `- **Deviation**:` bullet with one of four values.
+
+| value | meaning | Bean's freedom |
+|---|---|---|
+| `MUST-INHERIT` | decides whether a block or transaction is accepted, or what ledger state results | none — reproduce it exactly, defects included |
+| `CLIENT-CONTRACT` | no chain effect, but externally observable over node-to-client — a query codec, a failure's identity, mempool contents | none in practice; changing it breaks `cardano-cli`, wallets or db-sync rather than forking the chain |
+| `MECHANISM-FREE` | verdict *and* client-visible surface fixed; only the internal route differs | may reject cleanly where the Haskell raises, may bound what it leaves unbounded |
+| `MAY-HARDEN` | nothing outside Bean observes it — local resource use, peer handling, storage layout, diagnostics | free, and hardening is usually right |
+| `REPORT-UPSTREAM` | an ungated behaviour change, so today's source no longer describes the chain that exists | reproduce the *historical* behaviour, and tell the ledger team |
+
+### The decision procedure
+
+Ask, in order:
+
+1. **Can this change whether a block or transaction is accepted, or the ledger
+   state that results?** If yes it is `MUST-INHERIT`, no matter how wrong the
+   behaviour looks. The acceptance set is the specification: a node that rejects
+   what the network accepts stops following the chain, and one that accepts what
+   the network rejects follows a chain nobody else has. Both isolate Bean.
+2. **If the verdict is fixed but the route is not** — the Haskell raises where a
+   clean rejection would do, or leaves a bound off something that gets rejected
+   anyway — it is `MECHANISM-FREE`. Bean must agree on the answer, not on how it
+   got there.
+3. **If it cannot touch the acceptance set** — a queue bound, a timeout, an
+   on-disk layout, a trace name — it is `MAY-HARDEN`.
+4. **If the reference has changed behaviour without a protocol-version gate**, so
+   that current source no longer describes the chain that exists, it is
+   `REPORT-UPSTREAM`. Bean implements what the chain contains; the fix belongs
+   upstream, as a gate.
+
+### Why there are five values and not three
+
+`CLIENT-CONTRACT` was added after two independent classification passes hit the
+same gap from opposite sides and resolved it differently. The four-value scheme
+had no home for behaviour that cannot touch the chain but is still fixed by an
+external contract, and both agents were right that neither `MUST-INHERIT` nor
+`MAY-HARDEN` described it honestly.
+
+It covers three recurring shapes:
+
+- **Query codecs.** `UTCTime`/`SystemStart` and `IndividualPoolStake` are
+  node-to-client query formats with no chain effect. Bean is not free: a changed
+  codec breaks every client.
+- **Failure identity.** "Same verdict, different error" is not free, because
+  predicate failures are CBOR-serialised to node-to-client and a client can see
+  which constructor fired and in what order. The *verdict* is `MUST-INHERIT`; the
+  *identity* is `CLIENT-CONTRACT`. Where a finding is only about the identity,
+  this is its label.
+- **Mempool contents.** They reach a client over LocalTxMonitor without changing
+  what any block contains, so a stricter Bean is observably different without
+  being on a different chain.
+
+The practical difference from `MUST-INHERIT` is the failure mode, and it is worth
+keeping distinct: getting `MUST-INHERIT` wrong forks Bean off the chain, and
+getting `CLIENT-CONTRACT` wrong breaks somebody's wallet while Bean stays on the
+chain. Both are bugs; only one is a consensus failure.
+
+### Why this is a separate axis
+
+A `COSMETIC` finding can be `MUST-INHERIT` — an encoding nobody notices still
+changes a hash. A `CONSENSUS-CRITICAL` finding can be `MAY-HARDEN` — an
+exhaustion path that would take the node down without ever changing a verdict.
+Severity and deviation are orthogonal, and collapsing them is how an implementer
+ends up either "fixing" a bug the chain depends on, or faithfully reproducing an
+unbounded queue.
+
 ## Review verdicts
 
 Every finding carries a `**Verified**` bullet recording what a second agent found

@@ -16,8 +16,23 @@ This file is generated. Edit the catalogue under `catalogue/`, then run
 | VALIDITY | 328 | A transaction or block is wrongly accepted or rejected. |
 | INTEROP | 225 | Peers, clients or operator tooling break; the chain does not fork. |
 | COSMETIC | 54 | Observable but harmless divergence. |
-| REFUTED | 9 | Claim disproved by review. Kept so it is not rediscovered as new. |
-| FOLDED | 13 | Merged into another finding. Kept so nothing is renumbered. |
+| REFUTED | 8 | Claim disproved by review. Kept so it is not rediscovered as new. |
+| FOLDED | 14 | Merged into another finding. Kept so nothing is renumbered. |
+
+## By deviation
+
+Whether Bean is *allowed* to behave differently. Orthogonal to severity:
+a cosmetic finding can be MUST-INHERIT, and a consensus-critical one can be
+MAY-HARDEN. See the decision procedure in README.md.
+
+| Deviation | Count | Bean's freedom |
+|---|---:|---|
+| MAY-HARDEN | 50 | Free. Cannot touch the acceptance set. |
+| MECHANISM-FREE | 19 | Verdict and client surface fixed; only the internal route differs. |
+| MUST-INHERIT | 505 | None. Reproduce exactly, defects included. |
+| REPORT-UPSTREAM | 7 | Implement what the chain contains; the fix belongs upstream. |
+| UNCLASSIFIED | 586 | Not yet classified. |
+| n/a | 12 |  |
 
 ## By review verdict
 
@@ -759,7 +774,7 @@ is rediscovered as new.
 | `CFG-25` | REFUTED | REFUTED — the Shelley genesis epochLength ≥ 3k/f check is NOT executed by a release node; the node-level validator is dead code and the consensus-side call is a stripped assertion — The disproved claim was that Shelley.validateGenesis is "invoked by the node at Shelley-genesis-read time via Cardano.Node.Protocol.Shelley.validateGenesis", making the 3k/f bound (and the maxKESEv... |
 | `CFG-45` | FOLDED | Covered by catalogue 09 — this finding duplicated PRA-21 (conformance/catalogue/09-praos-vrf-nonces-opcert.md:730-760), which states the same on_chain_counter ≤ opcert_counter ≤ on_chain_counter + 1 bounds *and* the era-dep... |
 | `CFG-46` | FOLDED | Covered by catalogue 07 — this finding duplicated ADR-38 (conformance/catalogue/07-address-crypto-encodings.md:924-956), which states the same KESBeforeStartOCERT/KESAfterEndOCERT bounds, the same t = kp - c0 derivation, an... |
-| `FEE-33` | REFUTED | Folded into FEE-22 — This was not a distinct rule: it restated FEE-22's predicate (Alonzo/Rules/Utxo.hs:347-363) with a second numeric example and a "never use double" caution. Both now live in FEE-22 — the fee = 200_0... |
+| `FEE-33` | FOLDED | Folded into FEE-22 — This was not a distinct rule: it restated FEE-22's predicate (Alonzo/Rules/Utxo.hs:347-363) with a second numeric example and a "never use double" caution. Both now live in FEE-22 — the fee = 200_0... |
 | `GOV-04` | FOLDED | Folded into GOV-02 — this finding duplicated GOV-02 — both reduce to "fold over individualPoolStake, look the vote up per pool" (Rules/Ratify.hs:210-226). Its content is now in GOV-02. |
 | `GOV-11` | FOLDED | Folded into GOV-12 — this finding was the InfoAction row of GOV-12's table plus the ENACT no-op (Rules/Enact.hs:116). Its content is now in GOV-12. |
 | `GOV-22` | REFUTED | DISPROVED — "a vote cast in the final legal epoch can never be counted" — the claim that a vote cast in epoch p+L is legal but useless — because the pass it lands in has reCurrentEpoch = p+L+1 > gasExpiresAfter, so the action "is expired in that pass and never ratified" ... |
@@ -1936,7 +1951,6 @@ is rediscovered as new.
 | `CBOR-74` | REFUTED | Moved to the fees/value catalogue — Val.size is a min-UTxO rule concern, not serialisation | SPEC_ONLY |
 | `CFG-16` | REFUTED | REFUTED — ConsensusMode does NOT accept "Genesis"/"Praos", and LowLevelGenesisOptions is NOT required in GenesisMode | SPEC_ONLY |
 | `CFG-25` | REFUTED | REFUTED — the Shelley genesis epochLength ≥ 3k/f check is NOT executed by a release node; the node-level validator is dead code and the consensus-side call is a stripped assertion | SPEC_ONLY |
-| `FEE-33` | REFUTED | Folded into FEE-22 | SPEC_ONLY |
 | `GOV-22` | REFUTED | DISPROVED — "a vote cast in the final legal epoch can never be counted" | SPEC_ONLY |
 | `HFK-40` | REFUTED | REFUTED — readGenesisMaybe is dead code, and nothing pins the node's maximum protocol version to 8 when a Conway genesis file is absent | SPEC_ONLY |
 | `MEM-23` | REFUTED | Consensus never dedups by TxId — but since Conway the *ledger's* MEMPOOL rule rejects a fully-spent resubmission with a dedicated ConwayMempoolFailure "All inputs are spent…" (Dijkstra: AllInputsAreSpent), and only Shelley–Babbage report a BadInputsUTxO-headed list | SPEC_ONLY |
@@ -1947,6 +1961,7 @@ is rediscovered as new.
 | `CFG-19` | FOLDED | Folded into CFG-35 | SPEC_ONLY |
 | `CFG-45` | FOLDED | Covered by catalogue 09 | SPEC_ONLY |
 | `CFG-46` | FOLDED | Covered by catalogue 07 | SPEC_ONLY |
+| `FEE-33` | FOLDED | Folded into FEE-22 | SPEC_ONLY |
 | `GOV-04` | FOLDED | Folded into GOV-02 | SPEC_ONLY |
 | `GOV-11` | FOLDED | Folded into GOV-12 | SPEC_ONLY |
 | `HFK-34` | FOLDED | Folded into HFK-03 | SPEC_ONLY |

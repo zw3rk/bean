@@ -32,6 +32,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-01: Pre-protocol-version-3, a stake credential receives exactly ONE reward — the minimum under `Ord Reward`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `Set` minimum decides which single reward a credential is paid for mainnet epochs 209-236 and how much flows back to the reserves; it is a defect kept on purpose
 - **Applies to**: Shelley era, protocol major version <= 2 (mainnet epochs 208-235). Behaviour is switched off from Allegra (pv 3) onwards.
 - **Behaviour**: The reward update `rs` is a `Map (Credential Staking) (Set Reward)`. At
   application time, `filterRewards` splits the set: for `pvMajor <= 2` it keeps only
@@ -86,6 +87,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
   unreachable while one credential has one delegation and one pool has one reward account, as this
   entry itself notes; keep it as a modelling constraint)
 - **Verified**: CORRECTED by review 2026-09-03 — the `Set.fromList`/`Set.union` vector was self-contradictory; severity re-graded to INTEROP
+- **Deviation**: MUST-INHERIT — when two rewards collide on `(type, pool)` the retained one is the amount actually paid, so the set semantics decide an account balance
 - **Applies to**: all eras
 - **Behaviour**: Because `compare` never looks at `rewardAmount`, two `Reward` values with the same
   `RewardType` and the same pool hash but different amounts compare `EQ`. `Set.insert` /
@@ -130,6 +132,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-03: Zero-valued LEADER rewards are deliberately NOT filtered out — they exist to suppress member rewards pre-pv3
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the deliberately unfiltered zero leader reward is what suppresses a member reward at pv<=2, so dropping it changes the payout
 - **Applies to**: all eras (the zero entries are produced in all eras; they only *matter* for pv <= 2)
 - **Behaviour**: `rewardOnePoolMember` drops a member reward when `r == Coin 0`. `collectLRs`, by
   contrast, inserts the leader reward **unconditionally** (subject only to the pv<=6 registration
@@ -165,6 +168,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-04: The current pv<=2 rule (`Set` minimum) differs from the code that actually ran during mainnet's Shelley era in TWO configurations
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: UNVERIFIABLE as at 2026-09-03 — the code-level discrepancy is confirmed and extended to a second configuration, but whether either was ever paid out on mainnet needs a db-sync or replay query over reward updates whose `prevPParams` major is <= 2 (those built during epochs 209-236)
+- **Deviation**: REPORT-UPSTREAM — the pv<=2 rule was changed in 2021 (`5d1ed3ec00`) with no protocol-version gate, so current source no longer describes the code that paid mainnet epochs 209-236; whether any payout actually differed is still unverified
 - **Applies to**: pv <= 2 only
 - **Behaviour**: The *current* code takes the `Set` minimum under `Ord Reward` (RWD-01), so a leader
   reward from **any** pool beats a member reward from **any** pool, and a **zero** leader reward beats
@@ -248,6 +252,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-05: From protocol version 7 the reward calculation stops pre-filtering unregistered stake credentials (Shelley Ledger Errata 17.2)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the prefilter decides whether a deregistered credential's share returns to the reserves or the treasury
 - **Applies to**: `pvMajor > 6` (Babbage onwards). Shelley..Alonzo use the prefilter.
 - **Behaviour**: `rewardOnePoolMember`'s `prefilter` is
   `hardforkBabbageForgoRewardPrefilter pv || hk `Set.member` addrsRew`, where `addrsRew` is the set
@@ -284,6 +289,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-06: Rewards for credentials that are unregistered *at the epoch boundary* go to the TREASURY, not the reserves
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether an undeliverable reward lands in the treasury or the reserves
 - **Applies to**: all eras
 - **Behaviour**: `applyRUpdFiltered` partitions `rs ru` by current registration.
   `frTotalUnregistered = fold (aggregateRewards protVer unregisteredRewardsUpdate)` (note: the
@@ -318,6 +324,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-07: The protocol version and protocol parameters that govern a reward update are `prevPParams`, i.e. those in force TWO epoch boundaries earlier
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `prevPParams` selects which branch of every version-gated reward rule runs, hence every reward amount
 - **Applies to**: all eras
 - **Behaviour**: `startStep` reads every reward parameter from `pr = es ^. prevPParamsEpochStateL`
   (`rho`, `tau`, `d`, `a0`, `nOpt`, and `ProtVer`). `EPOCH` sets `prevPParams := pp` (the params in
@@ -353,6 +360,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-08: `maxPool'` — exact `a0`/`z0` saturation formula, evaluated in exact `Rational` and floored once
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `maxP` is the per-pool pot, so a single rounding difference changes every delegator's payout
 - **Applies to**: all eras (the `maxPledgeLeverage` extra term is Dijkstra-only, see RWD-48)
 - **Behaviour**: with `z0 = 1/nOpt`, `s' = min sigma z0`, `p' = min pR z0`:
   ```
@@ -398,6 +406,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-09: `sigma` (circulation) and `sigmaA`/`individualPoolStake` (snapshot total active stake) use two different denominators; the latter two share a formula but come from different snapshots
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — there are two denominator formulas, not three
+- **Deviation**: MUST-INHERIT — the two denominators feed `maxPool'` and apparent performance, hence every reward amount
 - **Applies to**: all eras
 - **Behaviour**: There are **two** denominator formulas, not three:
   - `sigma  = poolTotalStake %? totalStake` where `totalStake = circulation = maxLovelaceSupply -
@@ -450,6 +459,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-10: `mkApparentPerformance` — `d >= 0.8` forces performance to 1; `beta` divides by `max 1 blocksTotal`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the strict `d < 0.8` boundary and the `max 1` guard set the pool pot directly
 - **Applies to**: all eras (only exercised while `d > 0`, i.e. Shelley through the Alonzo-era
   decentralisation ramp; `d = 0` since mainnet epoch 234)
 - **Behaviour**:
@@ -483,6 +493,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-11: `poolR` is NOT capped at `maxP` — apparent performance can exceed 1
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a defensive `min maxP` clamp would underpay every over-performing pool
 - **Applies to**: all eras with `d < 0.8`
 - **Behaviour**: `poolR = rationalToCoinViaFloor (appPerf * fromIntegral maxP)` with no upper clamp.
   A pool that produced more blocks than its `sigmaA` predicts has `appPerf > 1` and receives more
@@ -505,6 +516,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-12: The pledge test uses only owner stake that is DELEGATED TO THIS POOL, and failing it zeroes the whole pot
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a failed pledge test zeroes an entire pool's pot, hence every delegator's reward and `deltaR2`
 - **Applies to**: all eras
 - **Behaviour**: `spssSelfDelegatedOwners = Set.filter (\o -> KeyHashObj o `Set.member` spsDelegators) spsOwners`;
   `spssSelfDelegatedOwnersStake` sums the snapshot stake of exactly those credentials. If
@@ -538,6 +550,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-13: Operator (leader) reward formula and its `f <= cost` short-circuit
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides the operator's payout, including the whole-pot `f <= cost` case
 - **Applies to**: all eras
 - **Behaviour**:
   ```
@@ -572,6 +585,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-14: Member reward formula, its `f <= cost` short-circuit, and the owner exclusion
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides each delegator's payout and whether the credential appears in the reward map at all
 - **Applies to**: all eras
 - **Behaviour**:
   ```
@@ -609,6 +623,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-15: Script-hash staking credentials earned no member rewards before protocol version 5 (switch since deleted)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: REPORT-UPSTREAM — `allowScriptStakeCredsToEarnRewards` was deleted outright rather than gated, so current source no longer describes the pv<=4 rule for any chain on which a script stake credential delegated
 - **Applies to**: `pvMajor <= 4` (Shelley, Allegra, Mary)
 - **Behaviour**: `notPoolOwner` used to return `HardForks.allowScriptStakeCredsToEarnRewards pp`
   for a `ScriptHashObj`, i.e. `False` for `pvMajor <= 4`, excluding every script-locked stake
@@ -632,6 +647,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-16: Epoch pot arithmetic — `eta`, `deltaR1`, `deltaT1`, `_R` (exact integer/rational, all floors)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — sets the whole epoch's reward pot and the treasury/reserves split
 - **Applies to**: all eras
 - **Behaviour**:
   ```
@@ -688,6 +704,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-17: The reward-update conservation identity `deltaT + deltaR + totalRewards + deltaF == 0`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the identity fixes how much ada moves between the pots; violating it creates or destroys ada
 - **Applies to**: all eras
 - **Behaviour**: `deltaR = -deltaR1 + deltaR2` where `deltaR2 = _R - sumRewards pv rs''`, and
   `deltaF = -ssFee`. `NEWEPOCH.updateRewards` asserts
@@ -725,6 +742,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
   i.e. reserves equal to `maxLovelaceSupply` and no UTxO at all, and the negative-reward path below is
   unreachable; keep it as a robustness note)
 - **Verified**: CORRECTED by review 2026-09-03 — the negative operator reward is unreachable; severity re-graded to COSMETIC
+- **Deviation**: MECHANISM-FREE — the only distinguishable behaviour is an exception on a degenerate zero-`totalStake` chain that no reachable path turns into a different reward, so Bean may reject cleanly where the Haskell raises
 - **Applies to**: all eras
 - **Behaviour**: `poolRelativePledge = pledge % totalStake` — a `Data.Ratio` division that throws
   `Ratio has zero denominator` if `totalStake == 0` (i.e. `reserves == maxLovelaceSupply`). The
@@ -774,6 +792,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-19: The reward pot consumes the FEE SNAPSHOT frozen at the previous SNAP, not the live fee pot
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the frozen snapshot fee is what the reward pot consumes and what the fee pot is debited by
 - **Applies to**: all eras
 - **Behaviour**: `SNAP` stores `ssFee = fees` (the live fee pot at that boundary). `startStep` uses
   `ssFee ss`; `deltaF = -ssFee`. So the update built during epoch `e` consumes the fees that were
@@ -805,6 +824,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-20: The three-snapshot pipeline — exactly which epoch each of mark/set/go is used in
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the mark/set/go assignment decides which stake elects and which stake is paid
 - **Applies to**: all eras
 - **Behaviour**: `SNAP` rotates `mark := <computed now>`, `set := old mark`, `go := old set`.
   Let `snap(n)` be the distribution computed at the boundary into epoch `n`. After that boundary:
@@ -841,6 +861,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-21: `SNAP` runs BEFORE `POOLREAP`, so a retired pool survives an extra epoch in the leader distribution and two more in the reward snapshot — Dijkstra moves `SNAP` last
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the SNAP/POOLREAP order decides whether a retiring pool is still in the next epoch's leader distribution
 - **Applies to**: Shelley..Conway (SNAP first); Dijkstra (SNAP last)
 - **Behaviour**: In `Shelley.EPOCH` and `Conway.EPOCH`, `SNAP` is applied to the *pre-reap* ledger
   state, so a pool retiring at this very boundary is still present in the freshly computed `mark`
@@ -877,6 +898,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-22: `nesPd` is memoized as `ssStakeMarkPoolDistr` and a pool with delegators but ZERO stake is still in the distribution
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `PoolDistr` domain is serialised into `NewEpochState` and hashed into `LedgerView`, so a filtered map is different ledger state
 - **Applies to**: all eras
 - **Behaviour**: `calculatePoolDistr'` includes a pool iff `spssNumDelegators spss > 0`, where
   `spssNumDelegators = Set.size spsDelegators` counts *registered delegators* from the
@@ -909,6 +931,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-23: The stake distribution is UTxO stake PLUS reward-account balances, restricted to registered AND delegated credentials
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — determines every credential's snapshot stake, hence every `sigma` and `sigmaA`
 - **Applies to**: all eras
 - **Behaviour**: `resolveActiveInstantStakeCredentials` merges the incremental UTxO stake map with
   the accounts map:
@@ -940,6 +963,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-24: Pointer-address stake is resolved and counted through Babbage; Conway drops both the pointer stake and the pointer map
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — pointer stake enters the snapshot through Babbage, so resolving or ignoring it changes the leader schedule and the rewards
 - **Applies to**: Shelley..Babbage (resolved); Conway onwards (ignored). Historically gated by
   `forgoPointerAddressResolution pv = pvMajor pv > 8`; now baked into the era's `InstantStake` type.
 - **Behaviour**: `ShelleyInstantStake` keeps a separate `sisPtrStake :: Map Ptr (CompactForm Coin)`.
@@ -983,6 +1007,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-25: Byron/bootstrap addresses, enterprise addresses and `StakeRefNull` contribute nothing to the instant stake
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which outputs contribute to the instant stake sets the total active stake and the serialised `InstantStake`
 - **Applies to**: all eras
 - **Behaviour**: `applyUTxOShelleyInstantStake` matches only `Addr _ _ (StakeRefPtr _)` and
   `Addr _ _ (StakeRefBase _)`; everything else (`AddrBootstrap`, `Addr _ _ StakeRefNull`) falls
@@ -1013,6 +1038,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-26: A `Ptr`'s slot component is truncated to 32 bits when the pointer is created
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the truncated slot is the pointer key, so it decides which credential a pointer output's stake resolves to
 - **Applies to**: Shelley..Babbage (where pointers still resolve)
 - **Behaviour**: `DELEGS` builds the pointer for each certificate as
   `Ptr (SlotNo32 (fromIntegral @Word64 @Word32 slot64)) txIx certIx`, silently wrapping the slot
@@ -1040,6 +1066,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-27: `RUPD` timing — the window is `(firstSlot + rsw, firstSlot + 2*rsw]`, and "too early" RESETS the pulser to `SNothing`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the start slot freezes `addrsRew` and `es`, and `nesRu` is serialised state
 - **Applies to**: all eras
 - **Behaviour**: with `rsw = randomnessStabilisationWindow`, `startAfter = firstSlot(e) + rsw`,
   `end = startAfter + rsw`:
@@ -1092,6 +1119,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-28: In the BABBAGE era only, the **candidate-nonce freeze** window is 3k/f — this does NOT move `RUPD`, which starts at 4k/f in every era
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the TPraos and RUPD claims are wrong; only the Babbage nonce-window claim stands
+- **Deviation**: MUST-INHERIT — the Babbage nonce window decides the epoch nonce, hence the next epoch's leader schedule
 - **Applies to**: Candidate-nonce freeze window: 3k/f in Shelley..Alonzo (TPraos `UPDN`, via
   `Globals.stabilityWindow`) **and** in Babbage (Praos, via the `PraosParams` override); 4k/f from
   Conway. `RUPD` uses `Globals.randomnessStabilisationWindow` = 4k/f in **every** era, Babbage
@@ -1159,6 +1187,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-29: The pulse schedule does not affect the result, but `neverpulsed` changes the emitted events
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the final `RewardUpdate` is provably independent of the pulse schedule, so Bean may compute it in one step; only the emitted event contents are fixed
 - **Applies to**: all eras
 - **Behaviour**: `pulseSize = max 1 (ceiling (numStakeCreds / (4 * k)))`, and each pulse consumes
   that many entries of the `go` snapshot's active-stake `VMap` in ascending key order. Because
@@ -1189,6 +1218,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-30: `NEWEPOCH` is a complete no-op unless the signalled epoch is exactly `succ nesEL`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — applying the boundary once per epoch rather than once per jump decides the entire post-gap state
 - **Applies to**: all eras
 - **Behaviour**: `if eNo /= succ eNoL then pure src`. Nothing rotates: no snapshot, no reward
   application, no `nesBprev` update, no MIR. In Conway the no-op branch still pulses the DRep
@@ -1224,6 +1254,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-31: Blocks minted in OVERLAY (OBFT) slots are NOT counted in `blocksMade`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — overlay slots change `blocksTotal`, hence every pool's apparent performance and pot
 - **Applies to**: all eras (only non-trivial while `d > 0`)
 - **Behaviour**: `incrBlocks` increments the issuer's counter only when the slot is not an overlay
   slot. `isOverlaySlot firstSlot d slot = ceiling (s*d) < ceiling ((s+1)*d)` where
@@ -1263,6 +1294,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-32: `blocksMade` is keyed by the raw block-issuer key coerced to a pool hash — genesis delegates land in the same map
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — genesis-delegate blocks are counted in `blocksTotal`, so filtering them changes every `beta` and every pot
 - **Applies to**: all eras
 - **Behaviour**: `hkAsStakePool = coerceKeyRole $ block ^. blockIssuerBlockHeaderG`. The ledger
   makes no attempt to distinguish a stake-pool cold key from a genesis-delegate key. The comment
@@ -1293,6 +1325,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-33: `POOLREAP` activates `futureStakePoolParams` BEFORE selecting the retiring set, and silently drops futures with no current pool
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the activate-then-retire order sets the pool parameters that pay a whole epoch of rewards and the deposit that is refunded
 - **Applies to**: all eras (Conway and Dijkstra reuse `Shelley.POOLREAP`)
 - **Behaviour**: order inside `poolReapTransition`:
   1. compute `danglingVRFKeyHashes` (VRF hashes replaced by a re-registration);
@@ -1335,6 +1368,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-34: Pool deposit refunds go to the account if it is registered, otherwise to the TREASURY; several pools sharing one account are summed
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a refund reaches an account or the treasury, and by how much the deposit pot falls
 - **Applies to**: all eras
 - **Behaviour**: `accountRefunds = Map.fromListWith (<>) [(unAccountId (spsAccountId sps), spsDeposit sps) | sps <- retiringPools]`.
   Partitioned by `isAccountRegistered`: `refunds` are added to the account balances
@@ -1369,6 +1403,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-35: Retirement epoch must satisfy `currentEpoch < e <= currentEpoch + eMax` (both bounds strict/inclusive as written)
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a retirement certificate is accepted, and the failure's asymmetric CBOR shape is what clients decode
 - **Applies to**: all eras
 - **Behaviour**: `(cEpoch < e && e <= limitEpoch) ?! StakePoolRetirementWrongEpochPOOL ...` with
   `limitEpoch = addEpochInterval cEpoch (pp ^. ppEMaxL)`. So retiring in the current epoch or any
@@ -1399,6 +1434,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-36: Re-registering a pool CANCELS a pending retirement and overwrites any pending `futureStakePoolParams`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a pool retires and which parameters pay the following epoch
 - **Applies to**: all eras
 - **Behaviour**: `RegPool` for an already-registered `sppId` does three things:
   `psFutureStakePoolParams := Map.insert sppId params` (overwriting an earlier re-registration in
@@ -1434,6 +1470,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-37: Reaping a pool CLEARS the stake-pool delegation of every one of its delegators
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — clearing the delegations sets the next epoch's active stake and every `sigmaA`
 - **Applies to**: all eras
 - **Behaviour**: `removeStakePoolDelegations (delegsToClear cs retired)` sets
   `stakePoolDelegationAccountStateL := Nothing` for every credential in the retiring pools'
@@ -1465,6 +1502,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-38: Delegating to an unregistered pool is a predicate failure; certificate effects are sequential within a transaction and across transactions in a block
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — sequential certificate application decides which transactions are valid
 - **Applies to**: all eras (Shelley `DelegStakeTxCert`, Conway `ConwayDelegCert`/`ConwayRegDelegCert`)
 - **Behaviour**: Shelley's `DELEG` checks `Map.member stakePool (psStakePools ...)` against the
   **current, incrementally updated** `PState` — so a `RegPool` certificate earlier in the *same*
@@ -1501,6 +1539,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-39: De-registering a stake credential with a non-zero reward balance is INVALID; withdrawals are drained before certificates run
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides transaction validity and whether ada is created or destroyed
 - **Applies to**: all eras
 - **Behaviour**: `UnRegTxCert` fails with `StakeKeyNonZeroAccountBalanceDELEG` if the account
   balance is non-zero. The `LEDGER` rule drains withdrawals from the accounts **before** invoking
@@ -1535,6 +1574,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-40: MIR to unregistered credentials is SILENTLY DROPPED at the epoch boundary, and the whole MIR is all-or-nothing
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides who is paid from the MIR pots and whether the pots move at all
 - **Applies to**: Shelley..Babbage (`MIR` rule; Conway has no MIR rule at all)
 - **Behaviour**: `MIR` intersects the pending instantaneous-rewards maps with the *current* accounts
   map — entries for credentials that were registered when the certificate was posted but have since
@@ -1569,6 +1609,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-41: MIR certificate accumulation semantics change at protocol version 5 (override -> add, negatives allowed, pot-to-pot transfers)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — override-versus-add decides the MIR payout and the pot balances either side of pv 5
 - **Applies to**: `pvMajor <= 4` vs `pvMajor > 4` (`hardforkAlonzoAllowMIRTransfer`)
 - **Behaviour**:
   - pv <= 4: `all (>= mempty) credCoinMap ?! MIRNegativesNotCurrentlyAllowed`, then
@@ -1613,6 +1654,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-42: MIR certificates have a hard slot deadline of ONE stability window before the next epoch
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the deadline decides whether a MIR-carrying transaction is accepted
 - **Applies to**: Shelley..Babbage
 - **Behaviour**: `checkSlotNotTooLate` requires
   `slot < epochInfoFirst(currentEpoch + 1) - stabilityWindow`, where `stabilityWindow` is `3k/f`
@@ -1641,6 +1683,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-43: `Likelihood`/`LogWeight` use 32-bit `Float`, `applyDecay` multiplies by the `Float` constant 0.9, and `<>` normalises by subtracting the minimum
 - **Severity**: INTEROP (serialised in `NewEpochState`; not consensus-relevant by itself)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `NonMyopic` is part of the serialised `NewEpochState`, so a `double` reimplementation produces different ledger state even though no reward amount changes
 - **Applies to**: all eras
 - **Behaviour**: `LogWeight` wraps a `Float`. `likelihood` computes
   `l x = n * log x + m * log (1 - t*x)` in `Double` at the 100 sample points
@@ -1684,6 +1727,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-44: `leaderProbability` for the likelihood uses `sigma` over TOTAL stake, not the active-stake ratio used for actual leader election
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the under-estimating `sigma` is wrong, but it is what the serialised `NonMyopic` contains; "fixing" it changes ledger state
 - **Applies to**: all eras
 - **Behaviour**: `startStep` calls `leaderProbability asc sigma (pr ^. ppDG)` where `sigma` is
   `poolRelativeStake = poolStake / totalStake` (circulation). Actual leader election uses
@@ -1721,6 +1765,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-45: `non-integral` `exp'`/`ln'`/`(***)` operate on a 34-decimal-digit fixed-point type with a hand-rolled continued fraction and Taylor series
 - **Severity**: CONSENSUS-CRITICAL (via the VRF leader check; the reward code itself uses `Double`)
 - **Verified**: CORRECTED by review 2026-09-03 — the corpus has six fields with a two-valued `GT`/`LT` verdict, and the rounding is floor, not truncation
+- **Deviation**: MUST-INHERIT — the fixed-point `exp'`/`ln'` error *is* the leader-election threshold; a more accurate implementation elects different leaders
 - **Applies to**: all eras
 - **Behaviour**: `FixedPoint = Data.Fixed.Fixed E34` (`resolution = 10^34`), so every arithmetic
   operation rounds toward **negative infinity** to 1e-34 — GHC's `Data.Fixed` instances go through
@@ -1815,6 +1860,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-46: Folded into PRA-02
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into PRA-02; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: nothing — this entry duplicated PRA-02 (`09-praos-vrf-nonces-opcert.md`), same
   claim and same evidence line (`BaseTypes.hs:742`).
 - **Behaviour**: See **PRA-02**, which carries the recomputed constants, the exact-floor comparison
@@ -1832,6 +1878,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-47: In Conway, treasury withdrawals, gov-action deposit refunds and donations are applied AFTER `SNAP`, so SPO voting stake lags DRep voting stake by one epoch (issue #5014)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the Conway SNAP-ordering bug (#5014) sets the SPO voting stake and the mark snapshot, and must be reproduced rather than fixed
 - **Applies to**: Conway (bug present); Dijkstra (fixed by moving `SNAP` last)
 - **Behaviour**: `Conway.EPOCH` runs `SNAP` first, then `POOLREAP`, then `applyEnactedWithdrawals`
   (crediting registered accounts from the treasury), then `returnProposalDeposits`. Everything
@@ -1868,6 +1915,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-48: Dijkstra adds a `maxPledgeLeverage` cap to `maxPool'` (CIP-50); it is `SNothing` in every earlier era
 - **Severity**: CONSENSUS-CRITICAL (Dijkstra), COSMETIC earlier
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the leverage cap changes `sigma'` and hence every Dijkstra pool pot
 - **Applies to**: Dijkstra onwards
 - **Behaviour**: `maxPool'` takes a `MaxPledgeLeverage = StrictMaybe NonNegativeInterval`.
   `SNothing` leaves `sigma' = min sigma z0` (original Shelley behaviour); `SJust l` additionally
@@ -1906,6 +1954,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-49: `ssTotalActiveStake` is clamped to a minimum of 1 lovelace, and the empty snapshot uses that clamp
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 1-lovelace clamp is the denominator of every stake ratio, and the omitted field must be recomputed on decode to match the serialised form
 - **Applies to**: all eras
 - **Behaviour**: `sumAllActiveStake` returns `NonZero Coin`, defaulting to `knownNonZeroCoin @1`
   when the active-stake map is empty. `emptySnapShot` uses the same default. This value is the
@@ -1945,6 +1994,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-50: `mark`/`markPoolDistr` are deliberately LAZY and are forced only by `TICK`, never by `TICKF`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — laziness is an evaluation strategy, not a value: Bean may force the mark snapshot eagerly as long as `ssStakeMarkPoolDistr` equals `calculatePoolDistr ssStakeMark` and `nesPd` is the pre-SNAP mark
 - **Applies to**: all eras
 - **Behaviour**: `SnapShots` keeps `ssStakeMark` and `ssStakeMarkPoolDistr` lazy
   (`AllowThunksIn '["ssStakeMark", "ssStakeMarkPoolDistr"]`), and `TICK` explicitly forces both so
@@ -1985,6 +2035,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-51: The `prevPParams` lag means the reward update built in the FIRST epoch after a hard fork still uses the PRE-fork major version
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the one-epoch lag decides which reward rule pays out at every reward-affecting hard fork
 - **Applies to**: every hard fork that changes reward behaviour — pv 2 -> 3 (RWD-01) and pv 6 -> 7
   (RWD-05)
 - **Behaviour**: RWD-07 states that reward parameters come from `prevPParams`. This finding spells
@@ -2034,6 +2085,7 @@ module (with two predicates that no longer exist as switches) can be recovered w
 ### RWD-52: Dijkstra runs `HARDFORK` BEFORE `SNAP`, so a Dijkstra snapshot sees post-hard-fork state
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — running `HARDFORK` before `SNAP` changes the Dijkstra mark snapshot, hence the leader distribution and the rewards
 - **Applies to**: Dijkstra only (Shelley..Conway have no `HARDFORK` step inside `EPOCH` at this
   position)
 - **Behaviour**: RWD-21 and RWD-47 describe Dijkstra as moving `SNAP` after `POOLREAP`, enactment,

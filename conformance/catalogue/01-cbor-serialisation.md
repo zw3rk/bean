@@ -32,6 +32,7 @@ decode call; there is no version-free codec.
 ### CBOR-01: The 23-element threshold flips definite ↔ indefinite framing
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — Seq/StrictSeq have no version gate, [a] is always indefinite below PV 2, and the byte saving starts at 256 elements
+- **Deviation**: MUST-INHERIT — the framing byte sits inside every segment, MemoBytes and script-integrity preimage, so it decides the hash
 - **Applies to**: `Set`, `Map`, `VMap`: PV ≥ 2 (at PV < 2 the encoding is definite always).
   `Seq`, `StrictSeq`: **all** versions, no version gate at all. `[a]`: PV ≥ 2; at PV < 2 a list
   is **always** indefinite.
@@ -96,6 +97,7 @@ decode call; there is no version-free codec.
 ### CBOR-02: Set encoding has THREE regimes, and tag 258 is forbidden in the middle one
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the set tag is part of the TxBody bytes, so emitting or omitting it changes the transaction id
 - **Applies to**: all `Set` fields, all eras
 - **Behaviour**:
   - **PV < 2** (Byron): `encodeTag 258` **followed by a definite-length** array. Decoder
@@ -153,6 +155,7 @@ decode call; there is no version-free codec.
 ### CBOR-03: Folded into CBOR-01 and CBOR-02
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into CBOR-01 and CBOR-02; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see CBOR-01 (maps and the "haddock is wrong" note) and CBOR-02 (sets).
 - **Behaviour**: This was a documentation contradiction, not a distinct wire rule: the PV < 2
   definite-framing behaviour it described is CBOR-02's first regime for sets and CBOR-01's map
@@ -169,6 +172,7 @@ decode call; there is no version-free codec.
 ### CBOR-04: Map duplicate-key handling changes at PV 2 and again at PV 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — VMap enforces no duplicates at every version and never runs the PV<2 canonicity check
+- **Deviation**: MUST-INHERIT — whether a duplicate-key map decodes is an accept/reject flip at PV 2 and again at PV 9
 - **Applies to**: every `Map`/`VMap`/`IntMap` field, all eras — but `VMap` has **no** PV < 2
   regime (see below).
 - **Behaviour**:
@@ -230,6 +234,7 @@ decode call; there is no version-free codec.
 ### CBOR-05: Map keys are emitted in Haskell `Ord` order, NOT CBOR canonical order
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the shortlex cross-reference is CBOR-26, not CBOR-33, and the vector now gives concrete bytes
+- **Deviation**: MUST-INHERIT — key order is TxBody bytes, so re-sorting to canonical order changes the transaction id
 - **Applies to**: every `Map` field, all eras
 - **Behaviour**: `encodeMap` folds with `Map.foldMapWithKey`, i.e. ascending Haskell `Ord` of
   the *key type*. For `Word`/`Int` keys that is numeric order. RFC 7049 canonical CBOR
@@ -266,6 +271,7 @@ decode call; there is no version-free codec.
 ### CBOR-06: Sparse (`Keyed`) maps are ALWAYS definite-length, and keys are NOT in ascending order
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the definite framing and the encoder's field order are the TxBody bytes the transaction id hashes
 - **Applies to**: `TxBody`, `TxWits`, `TxAuxData`, `PParamsUpdate`, all eras
 - **Behaviour**: The `Encode`-DSL interpreter emits `encodeMapLen n` where `n` is the number of
   *non-omitted* fields — never indefinite, regardless of `n` (so the 23 threshold of CBOR-01
@@ -308,6 +314,7 @@ decode call; there is no version-free codec.
 ### CBOR-07: TxBody field index table per era (which indices exist where)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which key exists in which era decides whether a body parses at all
 - **Applies to**: all eras
 - **Behaviour**: Indices **10** and **12** are never used in any era. Index **6** (`update`)
   exists Shelley..Babbage and is **removed** in Conway and Dijkstra (decoding key 6 in Conway
@@ -363,6 +370,7 @@ decode call; there is no version-free codec.
 ### CBOR-08: Shelley `ttl` (key 3) is mandatory and always written, default `SlotNo maxBound`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a Shelley body without key 3 must fail and an Allegra one without it must not
 - **Applies to**: Shelley only (PV 2)
 - **Behaviour**: Shelley's `SparseKeyed` required list is `[(0,"inputs"),(1,"outputs"),(2,"fee"),(3,"ttl")]`.
   A Shelley TxBody **without** key 3 is a decode failure. From Allegra on, key 3 is optional.
@@ -386,6 +394,7 @@ decode call; there is no version-free codec.
 ### CBOR-09: Encoder omits empty collections; only Conway+ decoders reject an explicitly-empty field
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an explicitly-empty field decodes before Conway and is a decode failure from Conway
 - **Applies to**: TxBody keys 4, 5, 9, 13, 14, 18, 19, 20, 22
 - **Behaviour**: All eras *encode* these fields only when non-empty (`Omit null`,
   `Omit (== mempty)`). **Shelley..Babbage decoders accept an explicitly-encoded empty value**
@@ -417,6 +426,7 @@ decode call; there is no version-free codec.
 ### CBOR-10: Conway/Dijkstra key 22 (treasury donation) — encoder omits 0, decoder rejects 0
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an explicit `22: 0` must fail while an absent key 22 must decode as zero
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: The Haskell field is a plain `Coin` (not `StrictMaybe Coin`). Encoding omits
   the key when the value is `Coin 0`; decoding uses `decodePositiveCoin`, so an explicit
@@ -434,6 +444,7 @@ decode call; there is no version-free codec.
 ### CBOR-11: Allegra key 9 (`mint`) is `()` and decodes CBOR `null`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an Allegra body carrying `09 f6` must decode, and a real MultiAsset there must not
 - **Applies to**: Allegra only (PV 3)
 - **Behaviour**: Allegra shares the Mary `AllegraTxBodyRaw ma l era` code with `ma ~ ()`.
   The encoder never emits key 9 (because `() == mempty` is always `True`), but the *decoder*
@@ -452,6 +463,7 @@ decode call; there is no version-free codec.
 ### CBOR-12: Sparse-map decoders reject duplicate keys and unknown keys — with different error text per era family
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — duplicate and unknown sparse keys decide whether the body parses; only the error text is free
 - **Applies to**: all eras
 - **Behaviour**: Both machineries reject duplicates and unknown keys, and both accept
   **definite and indefinite** map framing.
@@ -481,6 +493,7 @@ decode call; there is no version-free codec.
 ### CBOR-13: Block body hash (Shelley/Allegra/Mary) — 3 raw digests concatenated, no CBOR wrapper
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 96-byte preimage decides `blockMatchesHeader` for every Shelley..Mary block
 - **Applies to**: Shelley, Allegra, Mary (PV 2..4)
 - **Behaviour**:
   ```
@@ -522,6 +535,7 @@ decode call; there is no version-free codec.
 ### CBOR-14: Block body hash (Alonzo/Babbage/Conway) — 4 segments; the empty isValid segment is ALWAYS hashed
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the always-hashed empty isValid segment is part of the block body hash
 - **Applies to**: Alonzo, Babbage, Conway (PV 5..11)
 - **Behaviour**: `Blake2b_256( h(bodies) || h(wits) || h(auxData) || h(isValid) )` — a 128-byte
   preimage. Even when no transaction is phase-2 invalid, the fourth segment is the encoding of
@@ -554,6 +568,7 @@ decode call; there is no version-free codec.
 ### CBOR-15: Block body segments are serialised at `eraProtVerLow`, NOT the current protocol version
 - **Severity**: INTEROP (latent)
 - **Verified**: CORRECTED by review 2026-09-03 — the Haskell node encodes and decodes every block and tx at eraProtVerLow, so no codec reads the current PV
+- **Deviation**: MUST-INHERIT — the pinned version chooses the framing that every segment hash is taken over
 - **Applies to**: all eras with segwit (Shelley..Conway)
 - **Behaviour**: The `ShelleyBlockBody`/`AlonzoBlockBody` smart constructors bind
   `version = eraProtVerLow @era`. Conway spans PV 9, 10 and 11 but always serialises its body
@@ -599,6 +614,7 @@ decode call; there is no version-free codec.
 ### CBOR-16: The auxiliary-data segment is a SPARSE map keyed by tx index, with its own 23 threshold
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the present-entry count and the index keys are bytes inside the hashed aux-data segment
 - **Applies to**: Shelley..Conway
 - **Behaviour**: `encodeFoldableMapEncoder` walks the tx sequence, incrementing an index for
   **every** tx but emitting an entry only for those with aux data. The map length is the number
@@ -628,6 +644,7 @@ decode call; there is no version-free codec.
 ### CBOR-17: Aux-data segment index range check, and duplicate index keys only rejected from PV 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the index range check and the PV-9 duplicate flip decide whether the block decodes
 - **Applies to**: Shelley..Conway
 - **Behaviour**: The decoder requires every aux-data key to be in `0 .. bodiesLength-1`, else
   `"Some Auxiliarydata index is not in the range: 0 .. N"`. The map itself is decoded as an
@@ -657,6 +674,7 @@ decode call; there is no version-free codec.
 ### CBOR-18: a duplicate or unsorted `invalid_transactions` index makes the Haskell decoder raise, not decode
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED 2026-09-03 — the original claim that a negative `Seq.replicate` count yields an empty sequence is false; it raises. The trap and the consequence both change.
+- **Deviation**: MECHANISM-FREE — Bean must reject a block with a duplicate `invalid_transactions` index, but may reject it cleanly instead of raising out of `Seq.replicate`
 - **Applies to**: Alonzo, Babbage, Conway, Dijkstra (PV 5..12)
 - **Behaviour**: The decoder checks only that each index lies in `0 .. bodiesLength-1`
   (`Alonzo/BlockBody/Internal.hs:239-244`). It does **not** check ascending order and does
@@ -697,6 +715,7 @@ decode call; there is no version-free codec.
 ### CBOR-19: The block wrapper splices raw segment bytes; array arity is 4 / 5 / 2 by era
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the outer array arity and the spliced segment bytes are the block's own encoding
 - **Applies to**: all eras
 - **Behaviour**: `EncCBORGroup (BlockBody era)` emits `encodePreEncoded (bodyBytes <> witsBytes
   <> metadataBytes [<> invalidBytes])` — the segments are pasted into the enclosing block array
@@ -726,6 +745,7 @@ decode call; there is no version-free codec.
 ### CBOR-20: Dijkstra abandons segwit entirely — flat hash, `is_valid` moved into each transaction
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the flat body hash and the per-transaction `is_valid` position decide every Dijkstra block
 - **Applies to**: Dijkstra (PV 12)
 - **Behaviour**: `hashBlockBody` is just the `MemoBytes` hash of the block body's own CBOR:
   `Blake2b_256(blockBodyCborBytes)`. The body is a **definite 3-element array**
@@ -754,6 +774,7 @@ decode call; there is no version-free codec.
 ### CBOR-21: Segment/`MemoBytes` hashes are over RECEIVED byte spans; nothing is ever re-encoded on the receive path
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — hashing a re-encoding instead of the received span changes the hash of every non-canonical historical object
 - **Applies to**: all eras
 - **Behaviour**: `withSlice` pairs a decoder with an `Annotator` that slices the exact
   `[start,end)` byte span out of the full input. Block body segment hashes, TxBody hashes,
@@ -791,6 +812,7 @@ decode call; there is no version-free codec.
 ### CBOR-22: Mutating a memoized value re-encodes at `eraProtVerLow`, not the current version
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the re-encode version decides the transaction id of any edited body
 - **Applies to**: all eras, any code path that *builds or edits* a TxBody / TxWits / Data / Script
 - **Behaviour**: `lensMemoRawType` (the setter behind every `…TxBodyL` lens) calls
   `mkMemoizedEra @era`, i.e. `mkMemoized (eraProtVerLow @era)`. Editing any field of a decoded
@@ -820,6 +842,7 @@ decode call; there is no version-free codec.
 ### CBOR-23: `MemoBytes` equality and ordering compare BYTES first — not just content
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — byte-first equality decides which witnesses deduplicate, and so which transactions validate
 - **Applies to**: all memoized types
 - **Behaviour**: `Eq (MemoBytes t)` is `mbBytes x == mbBytes y && mbRawType x == mbRawType y`;
   `Ord` is `comparing mbBytes <> comparing mbRawType`. Two logically identical TxBodies with
@@ -846,6 +869,7 @@ decode call; there is no version-free codec.
 ### CBOR-24: Script integrity hash = raw concatenation of redeemer bytes ++ datum bytes ++ language views — with datums OMITTED when empty
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the empty-Redeemers default bytes are now stated (a0 from PV 9, 80 before)
+- **Deviation**: MUST-INHERIT — the raw concatenation is the script-integrity preimage
 - **Applies to**: Alonzo+ (PV 5+)
 - **Behaviour**: `originalBytes (ScriptIntegrity redeemers dats langViews)` is
   `originalBytes redeemers <> (if dats is empty then "" else originalBytes dats) <> serialize' (eraProtVerLow @era) (encodeLangViews langViews)`.
@@ -887,6 +911,7 @@ decode call; there is no version-free codec.
 ### CBOR-25: PlutusV1 cost models are hashed with an INDEFINITE-length list — a preserved Alonzo bug
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the indefinite list is part of the PlutusV1 language-view preimage
 - **Applies to**: Alonzo+ (PV 5+), PlutusV1 only
 - **Behaviour**: When computing the language view for the script integrity hash, the PlutusV1
   cost-model parameter list is encoded with `encodeFoldableAsIndefLenList` (`9f … ff`) because
@@ -915,6 +940,7 @@ decode call; there is no version-free codec.
 ### CBOR-26: The PlutusV1 language-view key is DOUBLE-encoded ("silly double bagging"), and views are sorted length-first
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the double encoding and the shortlex order are language-view preimage bytes
 - **Applies to**: Alonzo+ (PV 5+)
 - **Behaviour**: For PlutusV1 the key is `serialize' v (serialize' v lang)` — the language tag
   is CBOR-encoded, and the *resulting bytestring* is CBOR-encoded again (so the key on the wire
@@ -960,6 +986,7 @@ decode call; there is no version-free codec.
 ### CBOR-27: `Sized` records the byte span CONSUMED WHILE DECODING; `mkSized` re-encodes
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the recorded span feeds the min-UTxO and max-tx-size rules
 - **Applies to**: Babbage+ TxOut (`StrictSeq (Sized (TxOut era))`, keys 1 and 16)
 - **Behaviour**: `decodeSized` uses `annotatedDecoder` and stores `end - start`, i.e. the exact
   number of *received* bytes. `mkSized version a` instead computes
@@ -992,6 +1019,7 @@ decode call; there is no version-free codec.
 ### CBOR-28: Nested CBOR (tag 24) — the helper re-serialises at the current version, but both `TxOut` uses are insulated from it; the decoder demands full consumption
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — neither TxOut use of encodeNestedCbor re-serialises at the current version
+- **Deviation**: MUST-INHERIT — the inner bytes, and the version they are validated at, decide the TxOut bytes and which languages parse
 - **Applies to**: `Datum` inline data (Babbage+ TxOut key 2 variant), `script_ref` (TxOut key 3), Byron
 - **Behaviour**: `encodeNestedCbor` = `encodeTag 24 <> encCBOR (serialize <currentVersion> value)`
   — i.e. the helper *serialises the value afresh* at whatever version the outer encoder is
@@ -1033,6 +1061,7 @@ decode call; there is no version-free codec.
 ### CBOR-29: Datum hash is over the INNER Plutus-data bytes, not the tag-24 wrapper
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the preimage decides the datum hash
 - **Applies to**: Alonzo+ (inline datums: Babbage+)
 - **Behaviour**: `BinaryData era` is a newtype over the **inner** `ShortByteString` and derives
   `SafeToHash` from it. `hashBinaryData = hashAnnotated` therefore hashes only the plutus-data
@@ -1061,6 +1090,7 @@ decode call; there is no version-free codec.
 ### CBOR-30: `decodeBytes` / `decodeString` accept indefinite-length (chunked) strings ONLY from PV 12, and silently concatenate
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — Metadatum leaves accept chunked bytes and text at every PV
+- **Deviation**: MUST-INHERIT — whether a chunked bytestring decodes is a per-version acceptance boundary
 - **Applies to**: all bytestring/text fields decoded via `decodeBytes` / `decodeString` /
   `decodeByteArray` (`Decoder.hs:358-361`, `:1379-1384`, `:1555-1560`) — **except `Metadatum`
   leaves**, which accept chunked bytes and text at **every** PV (`Metadata.hs:167-185`).
@@ -1103,6 +1133,7 @@ decode call; there is no version-free codec.
 ### CBOR-31: There is NO 64-byte bytestring chunking rule in the ledger — the 64-byte limits are metadata VALUE limits
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 64-byte metadatum limit is skipped at PV 2 and enforced from PV 3, so it decides acceptance per era
 - **Applies to**: transaction metadata, Allegra+ (`dv > natVersion @2`)
 - **Behaviour**: The only 64-byte constants in scope are the metadatum limits:
   a `Metadatum` `B`/`S` value longer than 64 bytes fails with
@@ -1137,6 +1168,7 @@ decode call; there is no version-free codec.
 ### CBOR-32: Metadatum rejects bignum tags 2/3 and every other non-basic token type
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — accepting a bignum metadatum accepts a block the network rejects
 - **Applies to**: all eras (metadata)
 - **Behaviour**: `decodeMetadatum` dispatches on `peekTokenType` and handles only
   `TypeUInt`, `TypeUInt64`, `TypeNInt`, `TypeNInt64`, `TypeBytes(Indef)`, `TypeString(Indef)`,
@@ -1180,6 +1212,7 @@ decode call; there is no version-free codec.
 ### CBOR-33: Metadatum re-encodes as DEFINITE length, preserves list/map ORDER and DUPLICATES
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — order and duplicates survive into the re-encoding, and so into the auxiliary-data hash
 - **Applies to**: all eras (metadata)
 - **Behaviour**: `Metadatum`'s `Map` constructor holds a **list of pairs**, not a `Map`. The
   encoder emits `encodeMapLen (length kvs)` and the pairs in stored order — duplicates and
@@ -1207,6 +1240,7 @@ decode call; there is no version-free codec.
 ### CBOR-34: MaryValue — ada-only encodes as a BARE integer; `[coin, {}]` is accepted pre-PV12 and normalises away
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — mary.cddl says multiasset<uint>, not multiasset<positive_coin>
+- **Deviation**: MUST-INHERIT — the bare-integer form is nearly every TxOut's bytes, and `[coin, {}]` must decode before PV 12
 - **Applies to**: Mary+ (PV 4+)
 - **Behaviour**: `encCBOR (MaryValue c ma)` emits `encCBOR c` alone when the multi-asset map is
   empty, and `[coin, multiasset]` otherwise. The decoder dispatches on `peekTokenType`:
@@ -1244,6 +1278,7 @@ decode call; there is no version-free codec.
 ### CBOR-35: MultiAsset zero quantities — silently PRUNED before PV 9, REJECTED from PV 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — pruning versus rejecting a zero quantity is an accept/reject flip at PV 9
 - **Applies to**: Mary+ (PV 4+)
 - **Behaviour**: Three regimes:
   - **PV 4..8**: `pruneZeroMultiAsset` — zero quantities and the resulting empty inner maps are
@@ -1283,6 +1318,7 @@ decode call; there is no version-free codec.
 ### CBOR-36: The mint quantity decoder rejects bignums and bounds to Int64
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the bignum rejection and the Int64 bound are the mint field's acceptance boundary
 - **Applies to**: Mary+ (TxBody key 9)
 - **Behaviour**: `decodeIntegerBounded64` peeks the token type and accepts only major types 0
   and 1 (`TypeUInt`, `TypeUInt64`, `TypeNInt`, `TypeNInt64`) — **tag 2 / tag 3 bignums are
@@ -1315,6 +1351,7 @@ decode call; there is no version-free codec.
 ### CBOR-37: `AssetName` is bounded at 32 bytes with a specific error, and it is a bare bytestring
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 32-byte bound decides whether the value decodes
 - **Applies to**: Mary+
 - **Behaviour**: `> 32` bytes → `DecoderErrorCustom "asset name exceeds 32 bytes:" <hex>`.
   The bound is on the decoded bytes, so a PV12 chunked bytestring is measured after
@@ -1341,6 +1378,7 @@ decode call; there is no version-free codec.
 ### CBOR-38: Address decoding — pre-Babbage tolerated trailing garbage and CROPPED it; the compact form differs from the received bytes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — cropping trailing garbage is what makes historical mainnet UTxO entries decodable
 - **Applies to**: all eras; the pivots are PV 7 (Babbage) and PV 9 (Conway)
 - **Behaviour**: Three regimes selected in `fromCborBothAddr`:
   - **PV < 7**: `fromCborBackwardsBothAddr` — the address blob is *not* required to be fully
@@ -1392,6 +1430,7 @@ decode call; there is no version-free codec.
 ### CBOR-39: `Ptr` components that overflow are normalised to `Ptr 0 0 0` before PV 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — collapsing an overflowing pointer to all-zeros decides which reward account is credited
 - **Applies to**: pointer addresses and the `Ptr` CBOR group, PV < 9
 - **Behaviour**: `decodePtrLenient` decodes three unbounded 7-bit-varint `Word64`s and calls
   `mkPtrNormalized`, which returns `Ptr (SlotNo32 0) (TxIx 0) (CertIx 0)` if **any** component
@@ -1425,6 +1464,7 @@ decode call; there is no version-free codec.
 ### CBOR-40: The 7-bit varint used inside pointer addresses has width checks on the FIRST byte
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — strict varint decoding starts at PV 9, not PV 7, and the first-byte test is an overflow check, not a minimality check
+- **Deviation**: MUST-INHERIT — the first-byte width check is the pointer address's acceptance boundary from PV 9
 - **Applies to**: PV >= 9 (strict pointer decoding). **PV 7..8 still use the lenient `Word64`
   path**: `fromCborBothAddr` selects `fromCborRigorousBothAddr True` there
   (`Address.hs:462-468`), `isPtrLenient = True` reaches `decodeStakeReference`
@@ -1471,6 +1511,7 @@ decode call; there is no version-free codec.
 ### CBOR-41: Every `UnitInterval`/`NonNegativeInterval`/`PositiveInterval` on the wire is ALWAYS tagged 30, at every version
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — every BoundedRatio on the wire is tagged 30 in every era, encoder and decoder
+- **Deviation**: MUST-INHERIT — tag 30 is part of every pool margin and PParamsUpdate byte string, at every version
 - **Applies to**: every `UnitInterval` / `NonNegativeInterval` / `PositiveInterval` field (the
   `BoundedRatio` family) — all eras. Separately: bare `Rational`/`Ratio` values, of which there
   are none in any tx or block field.
@@ -1529,6 +1570,7 @@ decode call; there is no version-free codec.
 ### CBOR-42: `allowTag` fails on a *different* tag; `assertTag` fails on *no* tag
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an unexpected tag must fail and an absent one must not
 - **Applies to**: every "optional tag" site (set tag 258, rational tag 30)
 - **Behaviour**: `allowTag t` peeks; if there is no tag it does nothing; if there is a tag it
   consumes it and **fails unless it equals `t`**. So a set encoded with, say, tag 259 is a
@@ -1554,6 +1596,7 @@ decode call; there is no version-free codec.
 ### CBOR-43: `Maybe`/`StrictMaybe` are encoded as a 0- or 1-element ARRAY, not `null`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the null-optional site list now covers pool relays and metadata, Conway certificates and the governance types
+- **Deviation**: MUST-INHERIT — which optional convention a field uses decides its bytes, hence the transaction id
 - **Applies to**: all eras; the `null` convention is the rule in every pool certificate and in
   the whole Conway governance family, not a handful of exceptions.
 - **Behaviour**: `encodeMaybe`/`encodeStrictMaybe`: `Nothing → 80`, `Just x → 81 <x>`.
@@ -1608,6 +1651,7 @@ decode call; there is no version-free codec.
 ### CBOR-44: PV 12 relaxes fixed-arity records to accept indefinite arrays — but only where a decoder was explicitly changed
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the six Summands types already accepted indefinite arrays at every version; the real PV-12 relaxation is the RecD/enforceSize family
+- **Deviation**: MUST-INHERIT — indefinite framing on a fixed-arity record is accepted or rejected per type and per version
 - **Applies to**: PV 12 (Dijkstra)
 - **Behaviour**: A set of decoders gained a PV-12 branch that swaps `decodeListLenOf n`
   (definite only) for `decodeRecordNamed "…" (const n)` (definite or indefinite + break).
@@ -1659,6 +1703,7 @@ decode call; there is no version-free codec.
 ### CBOR-45: REFUTED — `decodeAnnSet` does NOT decode witness-set scripts; it has no wire-type users at all
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — refuted
 - **Applies to**: nothing on the wire. The real witness-set rules are **CBOR-84**.
 - **Behaviour**: `decodeAnnSet` and its Coders wrapper `setDecodeA` are **dead code for wire
   types**. The only references in the whole ledger tree are the two definitions and one
@@ -1704,6 +1749,7 @@ decode call; there is no version-free codec.
 ### CBOR-46: `Url` / `DnsName` byte bound rises from 64 to 128 at PV 9
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 64-to-128 pivot decides whether a pool registration certificate decodes
 - **Applies to**: pool metadata URLs, relay DNS names, anchors
 - **Behaviour**: `textDecCBOR 64` before PV 9, `textDecCBOR 128` from PV 9. The bound is on
   UTF-8 bytes.
@@ -1724,6 +1770,7 @@ decode call; there is no version-free codec.
 ### CBOR-47: CostModels decoding becomes fully lenient at PV 9 — length checks only exist before that
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the PV-9 leniency decides whether a cost-model governance action decodes
 - **Applies to**: PParams / PParamsUpdate cost models
 - **Behaviour**: Before PV 9, a cost model must be an array of **exactly**
   `costModelInitParamCount lang` integers, and only PlutusV1/V2 are decodable at all
@@ -1750,6 +1797,7 @@ decode call; there is no version-free codec.
 ### CBOR-48: `ExUnits` fields are bounded by `maxBound :: Int64` even though the type is `Natural`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the Int64 cap is an acceptance boundary on every redeemer
 - **Applies to**: Alonzo+
 - **Behaviour**: Each `ExUnits` component is decoded as `Word64` and then rejected if it exceeds
   `maxBound :: Int64` with `DecoderErrorCustom "ExUnits field" "values must not exceed maxBound :: Int64"`.
@@ -1772,6 +1820,7 @@ decode call; there is no version-free codec.
 ### CBOR-49: `decodeFull` rejects leftover bytes; `unsafeDeserialize` does NOT
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — tolerating trailing bytes admits mutated transactions the network rejects
 - **Applies to**: all top-level decode entry points
 - **Behaviour**: `decodeFullDecoder` returns `DecoderErrorLeftover` if the input is not consumed
   in full. `unsafeDeserialize` deliberately does not — its Haddock says so. Every network-facing
@@ -1797,6 +1846,7 @@ decode call; there is no version-free codec.
 ### CBOR-50: `decodeVector` chunks allocation to avoid a length-driven DoS
 - **Severity**: COSMETIC
 - **Verified**: CORRECTED by review 2026-09-03 — no ledger wire type is decoded with decodeVector
+- **Deviation**: MAY-HARDEN — no ledger wire type is decoded with `decodeVector`, so the chunking pattern touches nothing on the acceptance path
 - **Applies to**: **no ledger wire type** — general implementation guidance only.
   `grep -rn 'decodeVector\|encodeVector' eras/*/impl/src libs/cardano-ledger-core/src
   libs/cardano-ledger-api/src` returns nothing, and `VMap` goes through `decodeVMap`
@@ -1834,6 +1884,7 @@ decode call; there is no version-free codec.
 ### CBOR-51: `OutputVRF` length is only checked from PV 12
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — length-checking `OutputVRF` before PV 12 rejects historical headers
 - **Applies to**: block headers, PV 12+
 - **Behaviour**: Before PV 12 an `OutputVRF` of any byte length decodes successfully; from PV 12
   it must equal `sizeOutputVRF` for the algorithm, else
@@ -1867,6 +1918,7 @@ decode call; there is no version-free codec.
 ### CBOR-52: Mempool transactions on the wire are wrapped in tag 24 (CBOR-in-CBOR)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the tag-24 envelope decides whether a submitted transaction parses at all
 - **Applies to**: node-to-node / node-to-client TxSubmission
 - **Behaviour**: `ToCBOR (GenTx (ShelleyBlock proto era))` is `wrapCBORinCBOR toCBOR tx`, i.e.
   `tag 24 || bytes(<tx cbor>)`. The tx id is **not** transmitted — it is recomputed. The
@@ -1889,6 +1941,7 @@ decode call; there is no version-free codec.
 ### CBOR-53: `Credential` serialisation is deliberately UNVERSIONED (node-to-client compatibility)
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — there is no PV-12 relaxation on the Credential decode side
+- **Deviation**: MUST-INHERIT — the credential shape is identical at every version, so an era-varying encoding changes certificate bytes
 - **Applies to**: all eras
 - **Behaviour**: The `ToCBOR`/`FromCBOR` (plain) instances pin `shelleyProtVer` (= 2)
   regardless of the actual era, with an explicit `NOTE` saying the encoding must not change
@@ -1918,6 +1971,7 @@ decode call; there is no version-free codec.
 ### CBOR-54: `Sum`/`Rec` encodings — sum constructors are `[tag, fields…]` with the tag counted in the array length
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the tag-counted array length is part of every certificate and governance-action byte string
 - **Applies to**: every sum type encoded with the Coders DSL (certificates, gov actions, scripts, …)
 - **Behaviour**: `encodeCountPrefix n (Sum _ tag) = encodeListLen (n + 1) <> encodeWord tag`.
   The array length is *fields + 1*. The dual `decodeRecordSum` decodes the word, then the
@@ -1936,6 +1990,7 @@ decode call; there is no version-free codec.
 ### CBOR-55: `Nonce` is a sum whose *nothing* case is a 1-element array
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `81 00` is the neutral nonce's bytes inside PParams
 - **Applies to**: all eras
 - **Behaviour**: `NeutralNonce → 81 00`, `Nonce n → 82 01 <hash>`. Not `f6`, not `80`.
 - **Naive-implementation trap**: Encoding the neutral nonce as null or as an empty array.
@@ -1954,6 +2009,7 @@ decode call; there is no version-free codec.
 ### CBOR-56: `IPv4`/`IPv6` are encoded LITTLE-ENDIAN inside a bytestring
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the little-endian order is the relay's bytes in every pool registration certificate
 - **Applies to**: pool relays, all eras
 - **Behaviour**: `ipv4ToBytes = BSL.toStrict . runPut . putWord32le . fromIPv4w` — the four
   address octets are emitted **little-endian**, i.e. reversed relative to the usual network byte
@@ -1982,6 +2038,7 @@ decode call; there is no version-free codec.
 ### CBOR-57: `UTCTime` is a 3-element `[year, dayOfYear, picoseconds]` record
 - **Severity**: COSMETIC
 - **Verified**: CORRECTED by review 2026-09-03 — the framing regimes are inverted (PV >= 2 is definite-only) and the type reaches the wire only through SystemStart
+- **Deviation**: MUST-INHERIT — no block or transaction acceptance turns on it, but the `SystemStart` query codec is a fixed contract with every client
 - **Applies to**: `SystemStart` on the node-to-client queries. **Not** Byron or genesis
   structures: no ledger era type uses `UTCTime` on the wire at all — `grep 'UTCTime'` over
   `eras/*/impl/src` and `libs/cardano-ledger-core/src` finds only the instance definitions
@@ -2018,6 +2075,7 @@ decode call; there is no version-free codec.
 ### CBOR-58: `SlotNo`, `BlockNo` and `WithOrigin` go through the `serialise` package, not `EncCBOR`
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the vector now demands a GHCi-derived expected value for the serialise-package shape
+- **Deviation**: MUST-INHERIT — `SlotNo` reaches the transaction wire as `ttl`/`invalidHereafter`, so its shape is TxBody bytes
 - **Applies to**: all eras
 - **Behaviour**: `EncCBOR SlotNo = fromPlainEncoding . Serialise.encode` — the encoding is
   whatever `Codec.Serialise` does for `Word64` (a bare unsigned integer), and it is **not**
@@ -2053,6 +2111,7 @@ decode call; there is no version-free codec.
 ### CBOR-59: `Natural` encoding round-trips through `Integer`, and `decodeNatural` rejects negatives after the fact
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a `Natural` field accepting bignums where the mint field does not is an acceptance boundary
 - **Applies to**: all eras
 - **Behaviour**: `encCBOR @Natural = encCBOR . toInteger` (so large values become bignums via
   `cborg`'s `encodeInteger`), and `decodeNatural` decodes an `Integer` and then fails with
@@ -2079,6 +2138,7 @@ decode call; there is no version-free codec.
 ### CBOR-60: Byron addresses are recognised by the leading byte `0x82` and decoded as full Byron CBOR
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `0x82` discriminator is what makes Byron UTxO entries and bootstrap witnesses decodable
 - **Applies to**: bootstrap (Byron) addresses in all eras
 - **Behaviour**: The address header discriminator is `headerByron = 0b10000010` (0x82), i.e.
   the CBOR `array(2)` head that every Byron address begins with. If the first byte is exactly
@@ -2112,6 +2172,7 @@ decode call; there is no version-free codec.
 ### CBOR-61: Redeemers switch from a LIST of flat records to a MAP at PV 9, and the list form is forbidden at PV 12
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the redeemer wire shape is part of the script-integrity preimage
 - **Applies to**: Alonzo+ (TxWits key 5)
 - **Behaviour**:
   - **Encode, PV < 9**: `encodeFoldableEncoder` over `Map.toAscList rs` — a CBOR array whose
@@ -2165,6 +2226,7 @@ decode call; there is no version-free codec.
 ### CBOR-62: The redeemers MAP form does NOT reject duplicate keys, even at PV 12
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — duplicate redeemer keys must be accepted and the last wire entry must win
 - **Applies to**: Alonzo+ PV 9..13
 - **Behaviour**: `decodeMapRedeemers` collects pairs with `decodeListLikeWithCount` and builds
   the result with `Map.fromList` — last occurrence wins, no size-vs-count check. This is
@@ -2199,6 +2261,7 @@ decode call; there is no version-free codec.
 ### CBOR-63: TxWits field indices — non-monotonic encoder order, and PlutusV4 has NO witness-set index
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the key set and the encoder's emission order are the witness segment's bytes
 - **Applies to**: Shelley..Dijkstra
 - **Behaviour**:
   - **Shelley** keys: `0` vkey witnesses, `1` scripts, `2` bootstrap witnesses. Unknown → invalid.
@@ -2233,6 +2296,7 @@ decode call; there is no version-free codec.
 ### CBOR-64: Shelley/Alonzo script witnesses are a bare LIST of scripts, re-hashed on decode
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the Shelley script-witness decoder is witField 1, not the generic mapTraverseableDecoderA helper
+- **Deviation**: MUST-INHERIT — the bare-list form and the recomputed hash are the witness set's bytes
 - **Applies to**: all eras
 - **Behaviour**: The Haskell model is `Map ScriptHash (Script era)`, but the wire format is a
   **list of scripts only** — the hash is recomputed by the decoder
@@ -2272,6 +2336,7 @@ decode call; there is no version-free codec.
 ### CBOR-65: Alonzo/Babbage accept EMPTY witness-set fields, including a known decoder bug on keys 6 and 7
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the tagged empty-field test covers seven keys, not eight - key 5 is not a set
+- **Deviation**: MUST-INHERIT — an empty witness field must decode in Alonzo/Babbage and must fail from PV 9
 - **Applies to**: Alonzo (PV 5..6) and Babbage (PV 7..8)
 - **Behaviour**: All eight witness-set fields (0..7) decode successfully when supplied as an
   **empty** list, even though the encoder always omits them. The test suite documents keys 6
@@ -2313,6 +2378,7 @@ decode call; there is no version-free codec.
 ### CBOR-66: Auxiliary data has THREE wire shapes discriminated by token type; the Alonzo shape uses a MANDATORY tag 259
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the token-type discrimination and the mandatory tag 259 decide whether auxiliary data parses
 - **Applies to**: Alonzo+ decoders (must accept all three)
 - **Behaviour**: `decodeTxAuxDataByTokenType` peeks the token type:
   map → Shelley shape (bare `Map Word64 Metadatum`),
@@ -2351,6 +2417,7 @@ decode call; there is no version-free codec.
 ### CBOR-67: Allegra NEVER emits the bare-map aux-data shape, but accepts it (with scripts forced empty)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the emitted shape decides the aux-data hash and the accepted shape decides parsing
 - **Applies to**: Allegra, Mary
 - **Behaviour**: The Allegra encoder is unconditionally the 2-element list
   `[metadata, nativeScripts]`. The decoder additionally accepts the Shelley bare-map shape and,
@@ -2369,6 +2436,7 @@ decode call; there is no version-free codec.
 ### CBOR-68: Aux-data key 1 (native scripts) APPENDS instead of replacing
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — no input can reach the append path, because a duplicate key 1 is already rejected, so append and replace are indistinguishable
 - **Applies to**: Alonzo+
 - **Behaviour**: The field updater is
   `\scripts ad -> ad {atadrNativeScripts = atadrNativeScripts ad <> scripts}` rather than a
@@ -2395,6 +2463,7 @@ decode call; there is no version-free codec.
 ### CBOR-69: THREE different numberings exist for the four Plutus languages
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the prefix byte decides the script hash and the enum index decides the language view
 - **Applies to**: Alonzo+
 - **Behaviour**:
   | Language | `Language` CBOR enum | script-hash prefix byte | `AlonzoScript` sum tag | TxWits key | aux-data key |
@@ -2436,6 +2505,7 @@ decode call; there is no version-free codec.
 ### CBOR-70: `guardPlutus` gates each language behind a minimum protocol version
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the per-language minimum version is an acceptance boundary on every script
 - **Applies to**: witness-set keys 3/6/7 and aux-data keys 2..5
 - **Behaviour**: Decoding a script of language L fails unless the decoder version is at least:
   PlutusV1 → 5, PlutusV2 → 7, PlutusV3 → 9, PlutusV4 → 12. Error text:
@@ -2462,6 +2532,7 @@ decode call; there is no version-free codec.
 ### CBOR-71: Timelock scripts are a strict superset of Shelley MultiSig, sharing tags and the script-hash prefix
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the shared tags and prefix decide the hash of every Shelley multisig still in the UTxO
 - **Applies to**: Allegra+
 - **Behaviour**: The Timelock sum tags are chosen so that any Shelley `MultiSig` script
   deserialises unchanged as a Timelock, and both use `scriptPrefixTag = "\x00"` for hashing.
@@ -2492,6 +2563,7 @@ decode call; there is no version-free codec.
 ### CBOR-72: `BootstrapWitness` chain code must be exactly 32 bytes only from PV 12
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the decoder accepts indefinite framing at every PV
+- **Deviation**: MUST-INHERIT — enforcing 32 bytes in Conway rejects a bootstrap witness the network accepts
 - **Applies to**: bootstrap witnesses, PV 12+
 - **Behaviour**: Before PV 12 the chain code is an unchecked bytestring of any length; from
   PV 12 it must be 32 bytes, else `"ChainCode is expected to be 32 bytes in size"`. The
@@ -2524,6 +2596,7 @@ decode call; there is no version-free codec.
 ### CBOR-73: Folded into CBOR-32
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into CBOR-32; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see CBOR-32.
 - **Behaviour**: The `-2^64 .. 2^64-1` bound is the arithmetic consequence of CBOR-32's "no
   `TypeInteger`, no bignum tags" rule, not a separate check. The bound, its four boundary
@@ -2539,6 +2612,7 @@ decode call; there is no version-free codec.
 ### CBOR-74: Moved to the fees/value catalogue — `Val.size` is a min-UTxO rule concern, not serialisation
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — refuted
 - **Applies to**: n/a here. This belongs in the **fees/value catalogue** as a `Val.size`
   min-UTxO concern.
 - **Behaviour**: `Val.size` computes the width of the *in-memory* `CompactValue`
@@ -2560,6 +2634,7 @@ decode call; there is no version-free codec.
 ### CBOR-75: Dijkstra transactions have TWO wire shapes, and the `is_valid` flag sits in a different position in each
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the flag's position differs by context and decides whether the transaction parses
 - **Applies to**: Dijkstra (PV 12)
 - **Behaviour**:
   - **Mempool form** (`decodeDijkstraTopTx`): 3-element `[body, wits, auxData]` **or**
@@ -2606,6 +2681,7 @@ decode call; there is no version-free codec.
 ### CBOR-76: Duplicate delegation certificates decode fine Shelley..Babbage and fail from Conway
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — duplicates are accepted through Babbage, not just Shelley and Allegra
+- **Deviation**: MUST-INHERIT — duplicate certificates must decode through Babbage and must fail from Conway
 - **Applies to**: TxBody key 4
 - **Behaviour**: **Shelley through Babbage** (PV 2..8) store certs in a `StrictSeq` and accept
   duplicates — not just Shelley and Allegra. Conway stores them in an `OSet` and the decoder
@@ -2633,6 +2709,7 @@ decode call; there is no version-free codec.
 ### CBOR-77: The Haskell round-trip harness enforces DECODE-THEN-ENCODE BYTE IDENTITY — mirror it as your primary conformance test
 - **Severity**: INTEROP (test-methodology finding)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the byte-identity law is the codec's own: a codec that normalises framing changes transaction ids
 - **Applies to**: every `EncCBOR`/`DecCBOR` pair, versions 0..13
 - **Behaviour**: `roundTrip` re-serialises the decoded value and **fails if the bytes differ**
   from the input. `embedTripLabelExtra` additionally requires (a) the `dropCBOR` skipper to
@@ -2660,6 +2737,7 @@ decode call; there is no version-free codec.
 ### CBOR-78: Folded into CBOR-02 and CBOR-04
 - **Severity**: FOLDED
 - **Verified**: FOLDED by review 2026-09-03 — merged into CBOR-02 and CBOR-04; nothing in it was wrong
+- **Deviation**: n/a — folded
 - **Applies to**: n/a — see CBOR-02 (sets) and CBOR-04 (maps).
 - **Behaviour**: This restated the PV ≥ 9 four-shape set rule and the duplicate rules already
   given by CBOR-02 and CBOR-04. The four set byte-vectors now live in CBOR-02's test vector, the
@@ -2675,6 +2753,7 @@ decode call; there is no version-free codec.
 ### CBOR-79: The codec version is `eraProtVerLow @era` at every network entry point — the live protocol version is never threaded into a codec
 - **Severity**: INTEROP (structural)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the codec version chooses the framing every hash preimage is built from
 - **Applies to**: all eras; blocks, headers, transactions, mempool submissions, `MemoBytes`
 - **Behaviour**: There is exactly one place a codec version comes from, and it is the *era*, not
   the ledger state. Consensus pins it on both directions of the block codec —
@@ -2714,6 +2793,7 @@ decode call; there is no version-free codec.
 ### CBOR-80: Babbage+ `TxOut` has TWO wire shapes — the encoder emits the legacy 2/3-element ARRAY whenever there is no inline datum and no reference script
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the legacy array form is nearly every Babbage+ output's bytes, hence the transaction id
 - **Applies to**: Babbage, Conway, Dijkstra (`TxBody` keys 1 and 16)
 - **Behaviour**: The map shape everyone remembers from the Babbage CDDL is **not** the default.
   The encoder branches on the constructor:
@@ -2777,6 +2857,7 @@ decode call; there is no version-free codec.
 ### CBOR-81: Alonzo+ transaction size for the min-fee rule is computed over a 3-element encoding WITHOUT `is_valid`, at `eraProtVerLow`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the 3-element size feeds the min-fee rule directly
 - **Applies to**: Shelley..Dijkstra (`getMinFeeTx` / `MaxTxSizeUTxO`)
 - **Behaviour**: `sizeTxF` is **not** the length of the transaction as transmitted. It is
   `LBS.length (serialize (eraProtVerLow @era) (toCBORForSizeComputation tx))`, and
@@ -2827,6 +2908,7 @@ decode call; there is no version-free codec.
 ### CBOR-82: The Alonzo..Conway top-level transaction is a 4-element array with `is_valid` BEFORE the auxiliary data — and the decoder also accepts 3
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the flag's position and the accepted 3-element form decide whether the transaction parses and how it settles
 - **Applies to**: Alonzo, Babbage, Conway (PV 5..11)
 - **Behaviour**: The encoder always emits four elements, in the order
   `[body, wits, is_valid, auxData/nil]` — note `is_valid` sits **third**, before the auxiliary
@@ -2879,6 +2961,7 @@ decode call; there is no version-free codec.
 ### CBOR-83: `StakePoolParams` gains an optional BLS key at PV >= 12, and the decoder PEEKS to decide whether it is present
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the peek decides the array arity, and so the certificate's bytes
 - **Applies to**: Dijkstra (PV 12); every pool registration certificate
 - **Behaviour**: `StakePoolParams` is a flat array whose **length is dynamic**, which is why it
   does not use `EncCBORGroup` (whose `listLen` is static). Below PV 12 it is 9 elements. From
@@ -2935,6 +3018,7 @@ decode call; there is no version-free codec.
 ### CBOR-84: Witness-set duplicate and emptiness rules differ PER KEY and per version — Plutus scripts reject duplicates from PV 9, everything else from PV 12
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the per-key duplicate and emptiness pivots are accept/reject flips inside the witness set
 - **Applies to**: Alonzo..Dijkstra `TxWits` keys 0..4, 6, 7 (this replaces the refuted CBOR-45)
 - **Behaviour**: There is no single "witness set" rule. Each key group has its own decoder:
   - **Keys 0 and 2** (vkey witnesses, bootstrap witnesses):
@@ -2999,6 +3083,7 @@ decode call; there is no version-free codec.
 ### CBOR-85: A witness set with no key 5 still contributes the era-default empty `Redeemers` bytes to the script-integrity preimage
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the era-default empty-redeemers bytes are part of the script-integrity preimage
 - **Applies to**: Alonzo+ (script integrity hash, TxBody key 11)
 - **Behaviour**: CBOR-24 says the redeemers' original bytes are *always* part of the preimage,
   even when empty. What "empty" serialises to is not obvious, because the value never came off
@@ -3036,6 +3121,7 @@ decode call; there is no version-free codec.
 ### CBOR-86: A language enabled without a cost model contributes `f6` (null) to its language view, not an empty list
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `f6` is what the language-view map contains when a cost model is missing
 - **Applies to**: Alonzo+ (script integrity hash)
 - **Behaviour**: `getLanguageView` builds the view's value as
   `serialize' version (maybe encodeNull encodeCostModel costModel)` where
@@ -3066,6 +3152,7 @@ decode call; there is no version-free codec.
 ### CBOR-87: Non-minimal 7-bit varints inside pointer addresses are ACCEPTED at every version, PV 9 included
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — adding a minimality check rejects a pointer address, and so a block, that the network accepts
 - **Applies to**: pointer addresses, all versions
 - **Behaviour**: The strict pointer decoder used from PV 9 bounds the *value*, not the *encoding*.
   `decodeVariableLengthWord32` reads at most five 7-bit groups and, on the last one, checks that
@@ -3103,6 +3190,7 @@ decode call; there is no version-free codec.
 ### CBOR-88: The Allegra-shaped auxiliary-data ARRAY accepts indefinite framing only from PV 12, and the bare-map shape takes a separate PV-12 path
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — indefinite Allegra-shaped aux data is rejected before PV 12 and accepted at it
 - **Applies to**: Alonzo+ decoders (all three aux-data shapes, CBOR-66)
 - **Behaviour**: Of the three aux-data shapes, the **list** shape's framing rule changes at PV 12
   and the **map** shape's decoder is swapped for a different one:
@@ -3150,6 +3238,7 @@ decode call; there is no version-free codec.
 ### CBOR-89: Four sparse-map decoders swap machinery at PV 12 — same accepted inputs, different error strings
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — the two machineries accept exactly the same inputs; only the error strings differ
 - **Applies to**: `TxWits`, Babbage+ `TxOut`, `PParamsUpdate` and Alonzo aux data, at PV 12
 - **Behaviour**: Each of these types is decoded with the Coders-DSL `SparseKeyed` machinery below
   PV 12 and with `decodeSparseKeyed` from PV 12. The two are **behaviourally identical** on the
@@ -3183,6 +3272,7 @@ decode call; there is no version-free codec.
 ### CBOR-90: Reference scripts are decoded at the CURRENT decoder version, inline datums at `eraProtVerLow`
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the two versions decide which script languages parse inside a TxOut
 - **Applies to**: Babbage+ `TxOut` keys 2 and 3
 - **Behaviour**: The two tag-24-wrapped payloads inside a `TxOut` are validated at **different**
   versions, and the difference is observable through `guardPlutus` (CBOR-70):
@@ -3227,6 +3317,7 @@ decode call; there is no version-free codec.
 ### CBOR-91: `MaxPledgeLeverage` uses the `null` optional convention, not the array convention
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the `null` convention decides the PParamsUpdate bytes, hence the governance action id
 - **Applies to**: Dijkstra `PParams` / `PParamsUpdate` (CIP-50)
 - **Behaviour**: `MaxPledgeLeverage` wraps a `StrictMaybe NonNegativeInterval` and encodes it with
   `encodeNullStrictMaybe`, so it is `f6` when unset and the **bare** interval when set — not `80`
@@ -3263,6 +3354,7 @@ decode call; there is no version-free codec.
 ### CBOR-92: Chunks inside an indefinite-length metadatum bytestring or text must themselves be DEFINITE
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a nested indefinite chunk must fail and a definite one must not, at every version
 - **Applies to**: transaction metadata, all versions
 - **Behaviour**: `decodeMetadatum` accepts chunked bytes and text at **every** protocol version
   (see the CBOR-30 exception), but the chunks are read with `decodeByteArrayDefinite`, so a
@@ -3308,6 +3400,7 @@ decode call; there is no version-free codec.
 ### CBOR-93: Plutus `Data` re-encoding splits leaves longer than 64 bytes into indefinite-length chunks — including bignums
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the chunking rule decides whether a locally-built datum is accepted and what its hash is
 - **Applies to**: any locally-constructed `Data` value (datums, redeemer data). Never the receive
   path, which preserves original bytes.
 - **Behaviour**: The 64-byte limit CBOR-31 warns is *not* a ledger rule is a real rule one level
@@ -3349,6 +3442,7 @@ decode call; there is no version-free codec.
 ### CBOR-94: `IndividualPoolStake` becomes a 4-element array at PV >= 12 — ledger-state format, listed here only for cross-catalogue tracking
 - **Severity**: INTEROP (out of scope for tx/block wire; belongs in the state-serialisation catalogue)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — no chain effect, but the `PoolDistr` query codec is a fixed contract with every client
 - **Applies to**: `PoolDistr` in the ledger state and in node-to-client query results. **Not** a
   transaction or block field.
 - **Behaviour**: The record grows a fourth field, the pool's registered BLS key, exactly at the

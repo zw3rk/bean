@@ -32,6 +32,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-01: Non-minimal integer, length and tag heads are accepted by EVERY Shelley+ decoder; the only canonicity enforcement in the tree is Byron's
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — non-minimal heads are all over mainnet history and must decode
 - **Applies to**: every wire type in every era from Shelley (PV 2) onwards; the exceptions are Byron-only
 - **Behaviour**: `cborg` ships two decoders for every token — a permissive one and a `*Canonical`
   one that additionally requires the shortest head. The permissive one accepts `18 05`, `19 0005`,
@@ -88,6 +89,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-02: A Byron address's `AddrType` and attribute values are canonical-only — the sole canonicity check reachable from a Shelley+ transaction output
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the canonical `AddrType` and attribute readers are an acceptance boundary reachable from any Shelley+ output
 - **Applies to**: every era from Shelley onwards, wherever a bootstrap (Byron) address appears in a `TxOut`
 - **Behaviour**: `decodeBootstrapAddress` runs `decodeFull' byronProtVer` over the **whole**
   address buffer (`libs/cardano-ledger-core/src/Cardano/Ledger/Address.hs:701`), so the Byron
@@ -146,6 +148,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-03: A non-minimal encoding of an already-present element makes it a DUPLICATE — silently deduplicated before PV 9, a decode failure from PV 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — duplicate detection is on decoded values, so two byte-distinct entries can be one duplicate
 - **Applies to**: every `Set`, `Map`, `VMap` and set-like field, all eras
 - **Behaviour**: duplicate detection is **not** a byte comparison. `decodeSetLikeEnforceNoDuplicates`
   decodes every element into its Haskell value, builds the `Set`, and compares `Set.size` to the
@@ -188,6 +191,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-04: Sparse-map field keys are read with `decodeWord`, so `1800` IS field 0 — and duplicates field 0
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `1800` is field 0 and a duplicate of it, so the key reader decides whether the body parses
 - **Applies to**: `TxBody`, `TxWits`, Babbage+ `TxOut`, `PParamsUpdate`, Alonzo aux data — every era
 - **Behaviour**: both sparse-map engines read the field key with the permissive `decodeWord` and
   then compare *the decoded `Word`* against a `Set Word` of keys already seen. A field key written
@@ -232,6 +236,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-05: Set and map ORDER is never checked from PV 2 on; the only order-enforcing decoders are Byron's
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — enforcing ascending order rejects real traffic at every version from PV 2 on
 - **Applies to**: every `Set`/`Map` field, PV 2 and later
 - **Behaviour**: `decodeSet` and `decodeMapByKey` branch three ways. Below PV 2 they use
   `decodeSetSkel` / `decodeMapSkel`, which require a **definite** length, **strictly increasing**
@@ -268,6 +273,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-06: The set tag may be written in any of three head widths; any other tag value is fatal
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — all three head widths of tag 258 must be accepted and every other tag value must fail
 - **Applies to**: every set-shaped field, PV 9 and later
 - **Behaviour**: `allowTag setTag` reads the tag through `decodeTagMaybe`, which peeks the token
   type and dispatches `TypeTag -> decodeTag` / `TypeTag64 -> decodeTag64`. `cborg` classifies major
@@ -301,6 +307,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-07: An array or map length of 2^63 or more is a token failure, not an allocation
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MECHANISM-FREE — an over-large length always ends in a decode failure, so Bean may bound allocation; only a length that wraps into an empty collection is forbidden
 - **Applies to**: every collection decoder, every era
 - **Behaviour**: `cborg` decodes a `9b`/`bb` length into a `Word64` and then converts with
   `word64ToInt :: Word64 -> Maybe Int`; `Nothing` yields `DecodeFailure`. On a 64-bit build that
@@ -339,6 +346,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-08: `Coin` is exactly `decodeWord64` at every version — no negatives, no bignums, no 2^64
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `Coin` accepts exactly major type 0 up to 2^64-1 and nothing else
 - **Applies to**: `fee`, `total_collateral`, `current_treasury_value`, deposits, pool `cost` and
   `pledge`, withdrawal amounts, `TxOut` ada — all eras
 - **Behaviour**: `Coin` is a `newtype … Integer` in Haskell but its decoder is unversioned and
@@ -370,6 +378,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-09: `DeltaCoin` in an MIR certificate is an UNBOUNDED `Integer` and accepts bignum tags 2 and 3
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — a historical MIR certificate with a bignum or negative delta must decode
 - **Applies to**: `StakeAddressesMIR` inside `MIRCert`, Shelley through Babbage (MIR certificates were removed in Conway)
 - **Behaviour**: `MIRTarget`'s stake-address branch is `Map (Credential Staking) DeltaCoin`, and
   `DeltaCoin` derives its `DecCBOR` **newtype-wise from `Integer`**, i.e. `decodeInteger`. That
@@ -413,6 +422,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-10: `UnitInterval`/`NonNegativeInterval`/`PositiveInterval` change integer type at PV 12 — negatives and bignums go from ACCEPTED to REJECTED
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the accepted integer set for interval components flips at PV 12
 - **Applies to**: every `BoundedRatio` field — pool `margin`, `treasuryCut`, `monetaryExpansion`,
   `decentralisation`, `poolPledgeInfluence`, `executionPrices`, every Conway voting threshold — all eras
 - **Behaviour**: two different decoders, split at PV 12.
@@ -459,6 +469,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-11: The `BoundedRatio` range check runs AFTER the fraction is reduced, so an out-of-`Word64` denominator can still be accepted
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — reducing before the range check accepts `[2, 2^64]` and rejects `[1, 2^64]`
 - **Applies to**: every `BoundedRatio` field, PV 2–11 (at PV 12+ the tokens are `Word64` and the
   question cannot arise)
 - **Behaviour**: `fromRationalBoundedRatio` takes `numerator r` and `denominator r` of an
@@ -497,6 +508,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-12: Every fixed-arity record decoded with `decodeRecordNamed` accepts INDEFINITE framing at every protocol version — including the block, the transaction, `TxIn`, `TxOut` and `WitVKey`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — indefinite framing on these records is accepted at every version, up to whole blocks
 - **Applies to**: all eras, PV 2 onwards
 - **Behaviour**: CBOR-44 splits the fixed-arity types into "`Summands`, always accepted indefinite"
   and "`RecD`/`enforceSize`, indefinite only from PV 12". There is a third group it does not name:
@@ -563,6 +575,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-13: `TxIx` and `CertIx` are `Word16`; 65535 decodes and 65536 fails at the token
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — 65535 decodes and 65536 fails at the token, and masking would redirect the input to another UTxO entry
 - **Applies to**: `TxIn` output index and `Ptr` certificate index, all eras
 - **Behaviour**: both are `newtype … Word16` with a derived-newtype `DecCBOR`, so the decoder is
   `decodeWord16`: any head width, value range `0 .. 65535`. `cborg` bounds-checks the decoded
@@ -595,6 +608,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-14: The three enum-shaped scalars each use a different reader, and each rejects a different neighbour
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — each enum rejects a different neighbour, and all three accept non-minimal heads
 - **Applies to**: `Network` (tx-body key 15), `Vote` (Conway voting procedure), `Language` (cost-model key)
 - **Behaviour**: three near-identical-looking small enumerations, three different decoders.
   - `Network` — `Plain.decodeWord8` then a table lookup. Accepted: `0`, `1`. `2` decodes as a
@@ -654,6 +668,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-15: `ProtVer` has TWO stacked upper bounds — `MaxVersion = 13` in the binary layer and `eraProtVerHigh + 1` per era
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — an out-of-range protocol version is a decode failure, not a rule failure
 - **Applies to**: the `protocol_version` PParams-update field (Shelley `PParams.hs:479`) and the
   Conway `hard_fork_initiation_action` (`Procedures.hs:940, 956`)
 - **Behaviour**: `ProtVer` is a 2-element group `[major, minor]`. `major :: Version` decodes via
@@ -698,6 +713,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-16: `Url` and `DnsName` bound UTF-8 BYTES with `<=`, and invalid UTF-8 fails in the token decoder
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the UTF-8 byte bound and the strict UTF-8 decode are both acceptance boundaries
 - **Applies to**: pool metadata URLs, relay DNS names, every `Anchor` URL — all eras
 - **Behaviour**: CBOR-46 gives the 64 → 128 change at PV 9. Two edges it leaves open. First, the
   test is `len <= n` on `lengthWord8`, the **UTF-8 byte** count of the already-decoded `Text` —
@@ -743,6 +759,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-17: `decodeSparse` accepts a COMPLETELY EMPTY map for any type whose required-field list is empty
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `a0` must decode to the all-default record wherever the required-field list is empty
 - **Applies to**: `TxWits` (all eras from Alonzo), `PParamsUpdate` (all eras), Alonzo `AuxData`
 - **Behaviour**: the sparse-map engine checks presence only against the caller-supplied
   `requiredFields` list. `AlonzoTxWits` passes `[]` and `PParamsUpdate` passes `[]`, so `a0` —
@@ -787,6 +804,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-18: In Conway the `inputs` and `outputs` fields have NO empty guard, while eight sibling fields do
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the eight guarded fields reject an explicit empty that keys 0 and 1 accept
 - **Applies to**: Conway (PV 9–11) and Dijkstra (PV 12) transaction bodies
 - **Behaviour**: CBOR-09 states the Conway+ rule that an explicitly-empty optional field is a
   decode failure. The exception list matters as much as the rule. In `ConwayTxBodyRaw`'s field
@@ -836,6 +854,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-19: `Maybe`/`StrictMaybe` accepts exactly arity 0 and 1, and the indefinite form at every version
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — arity 0, arity 1 and the indefinite form must all decode at every version
 - **Applies to**: every `StrictMaybe` field encoded with the array convention (CBOR-43), all eras
 - **Behaviour**: `decodeStrictMaybe` is `decodeMaybeVarLen` at every version — no PV gate, because
   "Byron never used `StrictMaybe`". It accepts `Just 0` (→ `SNothing`), `Just 1` (→ `SJust`), and
@@ -878,6 +897,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-20: `AccountAddress` (a withdrawal key, a pool reward account) is exactly 29 bytes with exactly four legal header bytes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — exactly four header bytes and exactly 29 bytes, with none of `Addr`'s leniency
 - **Applies to**: `Withdrawals` map keys and `StakePoolParams.sppAccountAddress`, all eras
 - **Behaviour**: the field is a CBOR byte string whose contents are parsed by
   `decodeAccountAddressT`: one header byte, then a 28-byte hash, then `ensureBufIsConsumed`.
@@ -920,6 +940,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-21: At PV 12 a definite and an indefinite encoding of the same withdrawal key are a DUPLICATE
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the chunked and definite spellings of one key are a duplicate from PV 12, and only from PV 12
 - **Applies to**: `Withdrawals` (tx-body key 5) and every other map or set whose key is a byte
   string, from PV 12
 - **Behaviour**: this is BND-03 crossed with CBOR-30. From PV 12 `decodeBytes` accepts an
@@ -955,6 +976,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-22: The empty MultiAsset map moves from accepted to rejected at PV 12, one level higher than the inner map did at PV 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the emptiness rule tightens one nesting level per version pivot
 - **Applies to**: `MaryValue` in a `TxOut` and the `mint` field, Mary onwards
 - **Behaviour**: three regimes, and the emptiness rule tightens one nesting level at a time.
   - **PV 4–8** — `decodeWithPrunning`: plain nested `decodeMap`; zero quantities are pruned and
@@ -1002,6 +1024,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-23: `AssetName` accepts the EMPTY byte string and exactly 32 bytes; the check is on the decoded length
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the empty asset name is legal and the bound is on the decoded length
 - **Applies to**: every `AssetName` in a value or a mint field, Mary onwards
 - **Behaviour**: CBOR-37 gives the 32-byte bound. Two edges it leaves open: the empty asset name
   `40` is legal (and is the encoding of the "default"/unnamed token used by many real policies),
@@ -1037,6 +1060,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-24: `IPv4` and `IPv6` are exact-length byte strings and reject BOTH short and long
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — both short and long payloads must fail, and padding would register the wrong relay address
 - **Applies to**: `SingleHostAddr` relay fields in every pool registration certificate, all eras
 - **Behaviour**: both go through `binaryGetDecoder`, which decodes a CBOR byte string and then runs
   a `binary` `Get` over it: four little-endian bytes for IPv4, sixteen for IPv6. A short payload
@@ -1075,6 +1099,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-25: There is NO nesting-depth limit anywhere — not in `cborg`, not in the ledger; the practical ceiling is `maxTxSize`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the accept side is fixed, since every depth a legal transaction can encode must decode; only how Bean avoids the stack is free
 - **Applies to**: transaction metadata, native scripts (`Timelock`/`MultiSig`), Plutus `Data`,
   and every nested collection — all eras
 - **Behaviour**: a grep for `depth`, `nesting`, `maxDepth` and `recursion limit` over the whole
@@ -1127,6 +1152,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-26: A sum's constructor tag is a full `Word`, and the arity check runs AFTER the fields are decoded
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — a non-minimally-encoded constructor tag selects the same branch; only the order of the arity check is free
 - **Applies to**: every `Summands`/`decodeRecordSum` type — `Credential`, `DRep`, `Nonce`,
   `Delegatee`, `GovAction`, `Voter`, `AlonzoScript`, `Timelock`, `StakePoolRelay`, every
   certificate — all eras
@@ -1165,6 +1191,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-27: At PV 12 `StakePoolParams` has THREE accepted arities, chosen by peeking at slot 3
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the three accepted arities decide whether a Dijkstra pool registration parses
 - **Applies to**: every pool registration certificate, PV 12 (Dijkstra)
 - **Behaviour**: CBOR-83 records that the decoder peeks to decide whether the optional BLS key is
   present. The exact accepted set is three-valued, not two. After `sppId` and `sppVrf`, the
@@ -1219,6 +1246,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-28: `ExUnits` fields are `Word64` tokens bounded to `Int64`, and gain indefinite framing at PV 12
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the accepted range is exactly `0 .. 2^63-1`, and a signed reader would wrap into it
 - **Applies to**: redeemer `ex_units`, `maxTxExUnits`, `maxBlockExUnits` — Alonzo onwards
 - **Behaviour**: CBOR-48 gives the `maxBound :: Int64` cap. The exact accepted set needs both
   halves: the token must first decode as a `Word64` (so negatives and bignums fail at the token,
@@ -1261,6 +1289,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-29: `NonEmpty` rejects the empty array; `Set`-shaped witness fields reject it only from PV 12
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `decodeNonEmptyList` rejects the empty list at every version, not from PV 12; only the two error strings are free
 - **Applies to**: `decodeNonEmptyList` users and the Alonzo+ witness set, all eras
 - **Behaviour**: two different "non-empty" mechanisms sit next to each other in the witness-set
   code and behave differently across versions.
@@ -1306,6 +1335,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-30: `assertTag` and `allowTag` disagree about a bignum-tagged value, because `cborg` does not classify tags 2 and 3 as tags
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — on the `allowTag` path a mis-parsed bignum tag can turn a rejection into an acceptance
 - **Applies to**: every `assertTag`/`allowTag` site — tag 30 (`BoundedRatio`), tag 258 (sets),
   tag 24 (nested CBOR) — all eras
 - **Behaviour**: both helpers route through `decodeTagMaybe`, which decides by `peekTokenType`.
@@ -1350,6 +1380,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-31: `Voter` reserves tag 5 for a bespoke rejection, and its payload is a BARE hash, not a `Credential`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the payload is a bare hash and tag 5 must be rejected, so decoding it as a `Credential` rejects every real voter
 - **Applies to**: Conway and Dijkstra voting procedures
 - **Behaviour**: `Voter` looks like a `Credential`-carrying sum but is not. It is a flat
   `decodeRecordSum` over five tags, each of arity 2, whose second element is a bare 28-byte hash;
@@ -1388,6 +1419,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-32: `OSet` preserves the WIRE order and rejects duplicates at every version — certificate order is whatever the sender wrote
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — wire order is preserved and becomes the certificate index every redeemer pointer refers to
 - **Applies to**: Conway/Dijkstra `certs` (tx-body key 4) and `proposal_procedures` (key 20)
 - **Behaviour**: `OSet` is a `StrictSeq` plus a `Set` for uniqueness. Its decoder appends with
   `snoc`, which **silently drops** a repeat, and then `decodeSetLikeEnforceNoDuplicates` notices
@@ -1443,6 +1475,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-33: Dijkstra's `guards` field accepts an EMPTY set although its CDDL forbids it, and the FIRST element fixes the element type for the whole list
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — an empty `guards` decodes and a mixed list does not, both against the grammar
 - **Applies to**: Dijkstra (PV 12) transaction-body key 14
 - **Behaviour**: two independent surprises in one field.
   1. **No emptiness guard.** Conway's key 14 (`required_signers`) is `fieldGuarded … null`, so an
@@ -1508,6 +1541,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-34: Conway removed four `PParamsUpdate` keys, and they now fail as UNKNOWN rather than being ignored
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the four removed keys are a decode failure in Conway and valid in Babbage
 - **Applies to**: Conway (PV 9–11) and Dijkstra (PV 12) `protocol_param_update`
 - **Behaviour**: the field table is derived from `eraPParams @era`, taking only the entries whose
   `ppUpdate` is `Just`. Conway drops the decentralisation parameter (12), the extra entropy (13)
@@ -1548,6 +1582,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-35: A full `PParams` is a FLAT POSITIONAL ARRAY of exactly 31 (Conway) or 46 (Dijkstra) elements — not the sparse map its update sibling uses
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the positional arity and field order decide which value lands in which parameter
 - **Applies to**: `PParams era` wherever it appears (ledger-state queries, genesis, `EnactState`)
 - **Behaviour**: `PParamsUpdate` is a sparse map keyed by tag; `PParams` is a positional array in
   `eraPParams` declaration order, with the arity fixed at `length (eraPParams @era)`. The
@@ -1583,6 +1618,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-36: Plutus `Data` constructor tags — index 6 is tag 127, index 7 is tag 1280, index 127 is tag 1400, and the general form is accepted for EVERY index
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the tag gap decides which datum a value is, and so its hash
 - **Applies to**: every `Data` value — datums, redeemer data, inline datums — Alonzo onwards, at
   every protocol version (the `Data` codec is `fromPlainDecoder`, so it is version-independent)
 - **Behaviour**: the compact tag space has a **gap**. Indices 0..6 use tags 121..127; index 7
@@ -1635,6 +1671,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-37: A Plutus `Data` integer's magnitude is bounded at 2^512 only when the bignum payload is DEFINITE-length
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the 64-byte cap is per chunk, so a chunked bignum of any size must decode
 - **Applies to**: every `Data` integer leaf, all eras, every protocol version
 - **Behaviour**: `decodeBoundedBytes` caps a definite byte string at 64 bytes, and a bignum
   payload goes through that same function — so a definite bignum holds at most 64 bytes, i.e.
@@ -1686,6 +1723,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-38: Plutus `Data` maps KEEP duplicate keys — the one map on the wire that does not deduplicate or reject
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `Data` maps keep duplicates and wire order, which is what the script sees
 - **Applies to**: every `Data` map, all eras, every protocol version
 - **Behaviour**: `Data`'s `Map` constructor holds `[(Data, Data)]` — an association list, not a
   `Data.Map`. The decoder appends pairs in wire order and applies no uniqueness check and no
@@ -1726,6 +1764,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-39: An inline datum's tag 24 is mandatory, its payload must be consumed in full, and there is NO size bound
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the mandatory tag and the full-consumption rule decide whether an inline datum parses
 - **Applies to**: `BinaryData` — Babbage+ inline datums and Alonzo+ witness-set datums
 - **Behaviour**: `BinaryData` is `#6.24(bytes)` whose payload is validated as a complete `Data`
   item and then **stored as the received bytes**. Three edges:
@@ -1780,6 +1819,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-40: A redeemer pointer's index is `Word32`, not `Word64`
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `2^32-1` decodes and `2^32` fails at the token
 - **Applies to**: every redeemer, Alonzo onwards, in both the list and the map wire form
 - **Behaviour**: `AsIx ix it` is a newtype over `ix`, and every `PlutusPurpose` fixes `ix` to
   `Word32` — Alonzo's four purposes and Conway's six. So a redeemer index of `2^32-1` decodes and
@@ -1817,6 +1857,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-41: BLS keys are FULLY validated at decode (subgroup and infinity); Ed25519 and VRF keys are not validated at all
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — BLS points fail at decode and Ed25519 points do not, and unifying them moves the rejection in both directions
 - **Applies to**: the PV-12 `StakePoolParams` BLS key versus every other key type, all eras
 - **Behaviour**: the crypto types split into two sharply different groups.
   - **Ed25519 verification keys and signatures, Praos VRF keys and proofs, KES keys and
@@ -1874,6 +1915,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-42: The four `BoundedRatio` flavours have four different lower bounds, and two of them reject zero
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the four ranges differ and two of them reject zero, invisibly from the wire bytes
 - **Applies to**: every ratio-shaped protocol parameter and pool field, all eras
 - **Behaviour**: all four share the tag-30 wire form (CBOR-41) and the integer rules of BND-10,
   but their accepted ranges differ, and the difference is invisible from the wire bytes — it is
@@ -1921,6 +1963,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-43: From PV 9 a cost-model language key is a `Word8` and ids 4–255 are accepted and stored UNVALIDATED
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — unknown language ids and short parameter lists must both decode and land in the right bucket
 - **Applies to**: the `costModels` protocol parameter (update key 18), Conway and Dijkstra
 - **Behaviour**: CBOR-47 records that the length checks disappear at PV 9. The shape of the
   leniency matters. From PV 9 the map is decoded at type `Map Word8 [Int64]` and then folded:
@@ -1964,6 +2007,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-44: Dijkstra's `AccountBalanceInterval` dispatches on the token type and rejects a pair of nulls
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — `[null, null]` must fail and every other combination must decode
 - **Applies to**: Dijkstra (PV 12) transaction-body keys 26 and 27
 - **Behaviour**: the type has four constructors but only two wire shapes. A bare unsigned integer
   is the exact-balance form; anything else is read as a 2-element array of `null`-optional bounds,
@@ -2006,6 +2050,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-45: `ChainCode` and `OutputVRF` are UNCONSTRAINED below PV 12, and a bootstrap witness's attributes are unconstrained at every version
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the PV-12 length checks must not be applied retroactively, and the attributes field must stay unchecked
 - **Applies to**: `BootstrapWitness` (all eras) and `OutputVRF` inside every block header
 - **Behaviour**: CBOR-72 and CBOR-51 each record one half of a shared pattern: PV 12 is the first
   version that *adds* a length check to a field that previously had none. Stated together with
@@ -2075,6 +2120,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-46: The block header's `OCert` is a 4-element GROUP spliced into `BHBody`, so the header's arity is 15 — not a nested array
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — the spliced group makes the header 15 flat elements; nesting it misaligns every field after it
 - **Applies to**: TPraos and Praos block headers, all eras
 - **Behaviour**: `OCert` has a `DecCBORGroup` instance of `listLen 4`, and `BHBody` splices that
   group **and** `ProtVer`'s group (`listLen 2`) into its own array rather than nesting them. The
@@ -2132,6 +2178,7 @@ So `581c` ++ `H28` is a 28-byte CBOR byte string of zeros, and `5820` ++ `H32` a
 ### BND-47: `EpochInterval` is `Word32` while `EpochNo` and `SlotNo` are `Word64` — the three epoch/slot scalars do NOT share a width
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the decoder-boundary pass
+- **Deviation**: MUST-INHERIT — a 64-bit reader for `EpochInterval` over-accepts by 2^32 on a governance proposal
 - **Applies to**: `poolRetireMaxEpoch` (update key 7, all eras) and Conway's
   `committeeMaxTermLength` (28), `govActionLifetime` (29) and `dRepActivity` (32)
 - **Behaviour**: the three types are neighbours in `Cardano.Slotting.Slot`, are used side by side,

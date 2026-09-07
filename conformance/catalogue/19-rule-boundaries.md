@@ -40,6 +40,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-01: Shelley/Allegra/Mary/Alonzo/Babbage withdrawals must drain the account **exactly**, and the comparison is `==` against the pre-CERTS balance
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — exact-equality withdrawal decides acceptance, and `drainAccounts` zeroes the account either way, so a partial withdrawal diverges the ada total permanently
 - **Applies to**: LEDGER, Shelley (pv 2) through Babbage (pv 8); Conway pv 9–10 via CERTS; Conway pv 11+ back in LEDGER (RUL-05)
 - **Behaviour**: `testIncompleteAndMissingWithdrawals` splits the withdrawal map into
   two classes and reports each with its own constructor. The predicate is
@@ -80,6 +81,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-02: Conway `ConwayTreasuryValueMismatch` is exact equality against the **chain-account** treasury, and is skipped entirely for a phase-2-invalid transaction
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — whether the treasury is compared pre- or post-donation decides acceptance of every Conway donation transaction
 - **Applies to**: LEDGER, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `currentTreasuryValue` is a `StrictMaybe Coin`. `SNothing` → no check
   at all. `SJust v` → `v == actualTreasuryValue` where `actualTreasuryValue` is
@@ -112,6 +114,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-03: `ConwayTxRefScriptsSizeTooBig` compares `<=` against a **hardcoded** 204 800, and the size double-counts a script shared by two UTxO entries
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the hardcoded 204,800 and the double-counted shared script decide acceptance at exactly one byte
 - **Applies to**: LEDGER, Conway (pv 9–11); Dijkstra uses `batchNonDistinctRefScriptsSize` (RUL-82)
 - **Behaviour**: `totalRefScriptSize <= maxRefScriptSizePerTx` — **inclusive accept at
   equality**. `maxRefScriptSizePerTx` is `pp ^. ppMaxRefScriptSizePerTxG`, which is
@@ -149,6 +152,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-04: `ConwayWdrlNotDelegatedToDRep` fires only at pv ≥ 10, is keyed on **key-hash** accounts only, and reads the pre-CERTS account state
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-10 gate and the key-hash-only keying decide whether a withdrawal is accepted
 - **Applies to**: LEDGER, Conway pv 10 and 11, Dijkstra
 - **Behaviour**: the check is guarded by
   `unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL))`, and
@@ -188,6 +192,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-05: At pv 11 the withdrawal check, the drain and the DRep-expiry bumps move from CERTS to LEDGER — the failure constructor changes, and so does the order relative to the certificates
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-11 constructor split is CBOR-serialised into `ApplyTxError` and read by node-to-client clients
 - **Applies to**: LEDGER/CERTS, Conway pv 10 → pv 11 transition, and Dijkstra
 - **Behaviour**: `hardforkConwayMoveWithdrawalsAndDRepChecksToLedgerRule pv =
   pvMajor pv > natVersion @10`, i.e. **false at pv 10, true at pv 11**. Below the gate,
@@ -218,6 +223,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-06: Shelley `ttl` is `ttl >= slot` — **inclusive**, and the source comment says the opposite
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `ttl == slot` is accepted, so an exclusive port rejects the legal minimal `ttl` a wallet sets
 - **Applies to**: UTXO, Shelley only (pv 2); the `ttl` field disappears at Allegra
 - **Behaviour**: `failureUnless (ttl >= slot)`. A transaction whose `ttl` **equals** the
   current slot is **valid**. The Haddock immediately above says "it must be strictly less
@@ -246,6 +252,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-07: Allegra-and-later `ValidityInterval` — lower bound **inclusive**, upper bound **exclusive**, `SNothing` on either side is ±∞
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the inclusive lower and exclusive upper end decide acceptance at the two boundary slots
 - **Applies to**: UTXO and SUBUTXO, Allegra (pv 3) through Dijkstra (pv 12)
 - **Behaviour**: four explicit cases. `(SNothing, SNothing)` → always true.
   `(SNothing, SJust top)` → `slot < top`. `(SJust bottom, SNothing)` → `bottom <= slot`.
@@ -276,6 +283,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-08: A validity interval whose lower bound exceeds its upper bound is **not** a structural error — it is simply unsatisfiable, and the degenerate empty interval `[n, n)` rejects at every slot
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — rejecting an unsatisfiable interval at decode time replaces `OutsideValidityIntervalUTxO` with a decoder error, which clients read and which rejects a whole block as malformed
 - **Applies to**: UTXO and SUBUTXO, Allegra through Dijkstra
 - **Behaviour**: there is no well-formedness check on `ValidityInterval` at decode time
   or in the rule. `inInterval` evaluates `bottom <= slot && slot < top`, which for
@@ -302,6 +310,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-09: `OutsideForecast` fires only when the transaction has **at least one redeemer** *and* an `SJust invalidHereafter`; the epoch info is linearly extended first
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the redeemer-and-`SJust` gate decides whether `OutsideForecast` fires at all
 - **Applies to**: UTXO (Alonzo pv 5 → Dijkstra pv 12) and SUBUTXO (Dijkstra)
 - **Behaviour**: a three-way gate before any comparison happens.
   `vldt` must be `ValidityInterval _ (SJust ifj)`; the redeemer map must be non-empty
@@ -341,6 +350,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-10: `InputSetEmptyUTxO` tests the **spending** input set only, `/= Set.empty`, and is never relaxed
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the empty-spending-input test is the accept/reject boundary, and it is never relaxed
 - **Applies to**: UTXO, all eras Shelley → Dijkstra; SUBUTXO in Dijkstra (per sub-transaction)
 - **Behaviour**: `failureUnless (inputs /= Set.empty) InputSetEmptyUTxO` where `inputs`
   is `txb ^. inputsTxBodyL` — the *spending* inputs. Reference inputs and collateral
@@ -370,6 +380,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-11: `BadInputsUTxO` is a set difference against the UTxO, and a transaction **cannot** spend an output it creates
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the set difference decides which inputs resolve, and an output the transaction creates must not be spendable by it
 - **Applies to**: UTXO, all eras
 - **Behaviour**: `Set.filter (`Map.notMember` unUTxO utxo) inputs` — the UTxO consulted
   is the one *before* this transaction's outputs are added (`updateUTxOAndInstantStake`
@@ -409,6 +420,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-12: `FeeTooSmallUTxO` is `minFee <= txFee` — **equality is accepted**, and it is the only comparison in the fee block
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `minFee <= txFee` accepts equality, so a strict port rejects an exactly-funded transaction
 - **Applies to**: UTXO, all eras Shelley → Dijkstra
 - **Behaviour**: `failureUnless (minFee <= txFee)`, with
   `minFee = getMinFeeTxUtxo pp tx utxo` and `txFee = txBody ^. feeTxBodyL`. Paying
@@ -441,6 +453,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-13: The size that feeds **both** `minFee` and `maxTxSize` is `body + wits + auxData + 1`, which is the wire size **minus one byte** from Alonzo on
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the one-byte gap from the wire size shifts both the fee boundary and the `maxTxSize` boundary
 - **Applies to**: UTXO, Shelley → Dijkstra; the discrepancy exists only from Alonzo (pv 5) on
 - **Behaviour**: `sizeTxF` serialises `toCBORForSizeComputation`, which for Alonzo and
   later is `encodeListLen 3 <> body <> wits <> encodeNullStrictMaybe auxData` — a
@@ -487,6 +500,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-14: The size term of `minFee` multiplies a `Word32` by a `Coin`, and both era formulas add the flat term **after** the multiplication with no rounding
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the `Word32` multiply and the flat term added after it fix `minFee` to the lovelace
 - **Applies to**: UTXO, Shelley → Dijkstra
 - **Behaviour**: `shelleyMinFeeTx pp tx = (tx ^. sizeTxF <×> (fromCompact . unCoinPerByte) (pp ^. ppTxFeePerByteL)) <+> pp ^. ppTxFeeFixedL`.
   `sizeTxF` is `Word32`; `<×>` is `Val.scale`, which for `Coin` is
@@ -527,6 +541,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-15: `txscriptfee` rounds with **ceiling** on the combined mem+steps cost, never on each term separately
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — ceiling on the combined mem+steps cost, not per term, sets the script fee exactly
 - **Applies to**: UTXO fee, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**:
   `Coin $ ceiling ((fromIntegral m * unboundRational prMem) + (fromIntegral s * unboundRational prSteps))`.
@@ -562,6 +577,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-16: Conway's reference-script fee is a per-tier **floor** with a hardcoded 25 600-byte stride and a 1.2× multiplier — the price jumps at exactly 25 601 bytes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the per-tier floor makes the price jump at exactly 25,601 bytes
 - **Applies to**: UTXO fee, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `tierRefScriptFee multiplier sizeIncrement basePrice n` accumulates
   `sizeIncrement * curTierPrice` per whole stride, multiplying the price by
@@ -620,6 +636,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-17: `MaxTxSizeUTxO` is `txSize <= maxTxSize` with both sides `Word32`, and the compared size is the one from RUL-13
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `<=` on two `Word32` sizes decides acceptance at exactly `maxTxSize`
 - **Applies to**: UTXO, all eras; Dijkstra checks it only on the **top-level** transaction
 - **Behaviour**: `failureUnless (txSize <= maxTxSize)` — inclusive accept at equality.
   `txSize = tx ^. sizeTxF :: Word32`; `maxTxSize = pp ^. ppMaxTxSizeL :: Word32`. In
@@ -655,6 +672,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-18: `ValueNotConservedUTxO` is **equality of two `Value`s**, and the mint is split — positive quantities join `consumed`, negative quantities join `produced` as their absolute value
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the mint split decides value conservation, which is where ada is created or destroyed
 - **Applies to**: UTXO, all eras; Dijkstra evaluates it batch-wide (RUL-81)
 - **Behaviour**: `failureUnless (consumedValue == producedValue)`. There is no
   inclusive side — the two `Value`s must be *equal*, ada component and every asset
@@ -700,6 +718,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-19: A stake credential registered **and** deregistered in the same transaction refunds `ppKeyDeposit`, not the stored deposit — and the fold is order-sensitive
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the order-sensitive fold decides which refund amount enters the balance equation
 - **Applies to**: value conservation, all eras Shelley → Dijkstra
 - **Behaviour**: `shelleyTotalRefundsTxCerts` folds left over the certificate list
   carrying a set `regCreds` of credentials registered *by an earlier certificate in this
@@ -742,6 +761,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-20: The pool deposit is charged **once per distinct pool id per transaction**, and not at all for a pool already in `psStakePools`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — charging once per distinct pool id decides the deposit total the transaction must balance
 - **Applies to**: value conservation, all eras
 - **Behaviour**: `numNewRegPoolCerts = Set.size (foldl' addNewPoolIds Set.empty certs)`,
   where a pool id is added only if `not (isRegPoolRegistered sppId || Set.member sppId regPoolIds)`.
@@ -773,6 +793,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-21: Conway's deposit total adds `numProposals × ppGovActionDeposit` and `numRegDRep × ppDRepDeposit`; the proposal count is a **list** length, so duplicate proposals each pay
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the list-length proposal count decides the deposit total in conservation, so duplicates each pay
 - **Applies to**: value conservation, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `conwayTotalDepositsTxBody = getTotalDepositsTxCerts … <+> conwayProposalsDeposits pp txBody`
   with `conwayProposalsDeposits pp txBody = length (txBody ^. proposalProceduresTxBodyL) <×> pp ^. ppGovActionDepositL`,
@@ -810,6 +831,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-22: Shelley `OutputTooSmallUTxO` is a strict `<` on the **ada component only**, against a flat `ppMinUTxOValue`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — strict `<` on the ada component decides acceptance at exactly `ppMinUTxOValue`
 - **Applies to**: UTXO, Shelley only (pv 2)
 - **Behaviour**: `filter (\txOut -> txOut ^. coinTxOutL < getMinCoinTxOut pp txOut)`, and
   for Shelley `getMinCoinTxOut pp _ = pp ^. ppMinUTxOValueL`. The comparison reads
@@ -836,6 +858,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-23: Allegra/Mary use `Val.pointwise (<)`, which for any output holding a positive token is **always false** — the min-ada check silently does not apply to multi-asset outputs in the current source
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: REPORT-UPSTREAM — the ungated 2022 refactor to `Val.pointwise (<)` left the Allegra/Mary min-ada check unable to fire for multi-asset outputs, so current source no longer describes the Mary chain (see FEE-46); implement the historical form and report the missing gate
 - **Applies to**: UTXO, Allegra (pv 3) and Mary (pv 4)
 - **Behaviour**: `Val.pointwise (<) v (Val.inject (getMinCoinTxOut pp txOut))` expands,
   for `MaryValue`, to `p c d && CM.pointwise (CM.pointwise p) x y` with `y = Map.empty`.
@@ -882,6 +905,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-24: Alonzo `OutputTooSmallUTxO` is `not (Val.pointwise (>=) v (inject minCoin))`, which is `coin(v) < minCoin` for any decodable value — and `minCoin = utxoEntrySize × coinsPerUTxOWord`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `not (Val.pointwise (>=))` reduces to `coin(v) < minCoin` and sets the Alonzo boundary exactly
 - **Applies to**: UTXO, Alonzo (pv 5–6)
 - **Behaviour**: the multi-asset conjunct is `all (>= 0)` over every asset quantity,
   which always holds, so the effective predicate is `coin v < minCoin` — equality
@@ -921,6 +945,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-25: Babbage/Conway/Dijkstra min-UTxO is `(160 + sizedSize txOut) × coinsPerUTxOByte`, where `sizedSize` is the byte span of the output **as it arrived on the wire**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the wire byte span times `coinsPerUTxOByte` is the exact minimum the output must hold
 - **Applies to**: UTXO (Babbage pv 7 → Dijkstra pv 12) and SUBUTXO (Dijkstra)
 - **Behaviour**: `babbageMinUTxOValue pp sizedTxOut = Coin $ fromIntegral (160 + sizedSize sizedTxOut) * fromIntegral cpb`.
   The rule receives `f (Sized (TxOut era))` and uses `getMinCoinSizedTxOut`, so the size
@@ -966,6 +991,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-26: `OutputTooBigUTxO` is `serialisedValueSize > maxValSize` — **strictly greater** rejects; Allegra/Mary use a hardcoded 4 000 and Alonzo+ the protocol parameter
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — strictly-greater rejection means exactly `maxValSize` is still accepted
 - **Applies to**: UTXO, Allegra (pv 3) → Dijkstra (pv 12); SUBUTXO in Dijkstra
 - **Behaviour**: Allegra/Mary: `BSL.length (serialize version v) > maxValSize` with
   `maxValSize = 4000 :: Int64` **written into the rule**, not a parameter (`FEE-07`).
@@ -1005,6 +1031,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-27: `OutputBootAddrAttrsTooBig` measures the derivation-path plus **unknown** attribute bytes and rejects at `> 64`
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the `> 64` boundary on derivation-path plus unknown attribute bytes decides acceptance of a Byron output
 - **Applies to**: UTXO, all eras (Shelley reports it directly; Allegra+ inject it)
 - **Behaviour**: `bootstrapAddressAttrsSize addr > 64`. The measured quantity is *not*
   the full Byron address attribute map: the network-magic attribute is excluded, and
@@ -1036,6 +1063,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-28: The three network-id checks are **separate predicates** with different constructors, and an absent `txNetworkId` is always accepted
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — an absent `txNetworkId` must be accepted, and each of the three checks reports its own client-visible constructor
 - **Applies to**: UTXO, all eras (the third from Alonzo)
 - **Behaviour**: (1) `validateWrongNetwork` filters outputs by `getNetwork a /= netId`
   and reports `WrongNetwork netId [addrs]`; (2) `validateWrongNetworkWithdrawal` filters
@@ -1075,6 +1103,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-29: The whole collateral block is gated on a **non-empty redeemer map**, and in Dijkstra on the redeemers of the *batch*
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the non-empty-redeemer gate decides whether collateral is demanded at all
 - **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: `feesOK` Part 2 is
   `unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $ validateCollateral …`.
@@ -1113,6 +1142,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-30: `InsufficientCollateral` is a **cross-multiplication** `balance × 100 >= fee × collateralPercentage`, and the number in the failure is a *ceiling division* that agrees with it
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — cross-multiplication fixes the collateral boundary where a divided figure would round
 - **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: `Val.scale (100 :: Int) bal >= Val.scale collPerc (toDeltaCoin txfee)`.
   No division, therefore no rounding, therefore no lost lovelace. The reported required
@@ -1148,6 +1178,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-31: From Babbage the collateral balance is **net of the collateral return**, and the same net figure is both the sufficiency input and the fee taken on a phase-2 failure
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the net figure is both the sufficiency input and the fee taken on a phase-2 failure, so it moves the ada pot
 - **Applies to**: UTXO/UTXOS, Babbage (pv 7) → Dijkstra (pv 12)
 - **Behaviour**: `collAdaBalance txBody utxoCollateral = toDeltaCoin (colbal <-> collateralReturn.coin)`
   when the return is `SJust`, otherwise `colbal`. This single `DeltaCoin`:
@@ -1187,6 +1218,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-32: `IncorrectTotalCollateralField` is exact equality between the **net** balance and the declared `totalCollateral`; an absent field skips the check
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — exact equality against the declared `totalCollateral` decides acceptance, and an absent field skips it
 - **Applies to**: UTXO, Babbage (pv 7) → Dijkstra (pv 12)
 - **Behaviour**: `SNothing -> pure ()`, `SJust tc -> failureUnless (bal == toDeltaCoin tc)`.
   There is no inclusive side. The compared `bal` is the *net* figure of RUL-31, so the
@@ -1212,6 +1244,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-33: `TooManyCollateralInputs` is `<=` on a `Word16` count of a **`Set TxIn`**, so duplicate collateral inputs cannot inflate it, and the check runs even with zero redeemers
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `<=` accepts exactly `maxCollateralInputs`, and the check runs even with zero redeemers
 - **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12). **Absent from the current Alonzo transition** — see `UTX-17`; it is called from Babbage's `babbageUtxoValidation` and Dijkstra's transition, and was enforced throughout mainnet's Alonzo.
 - **Behaviour**: `failureUnless (numColl <= maxColl)` with
   `numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL :: Word16` and
@@ -1243,6 +1276,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-34: `NoCollateralInputs` tests the **UTxO-restricted** collateral map, so a collateral input that is not in the UTxO produces *two* failures
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — testing the resolved map rather than the declared set produces the three-failure `ApplyTxError` clients read
 - **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: `failureIf (null utxoCollateral) NoCollateralInputs`, where
   `utxoCollateral = Map.restrictKeys utxo collateral`. It is the *resolved* collateral
@@ -1275,6 +1309,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-35: `CollateralContainsNonADA` accepts non-ada collateral from Babbage **iff** the return output absorbs every token exactly, and the reported value is chosen three different ways
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — decides whether token-bearing collateral is accepted, and which value the failure reports
 - **Applies to**: UTXO; Alonzo form (pv 5–6) forbids all non-ada; Babbage+ (pv 7–12) allows it conditionally
 - **Behaviour**: Alonzo: `failureUnless (areAllAdaOnly collateralTxOuts)` — any token at
   all rejects. Babbage+: accept if
@@ -1309,6 +1344,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-36: Dijkstra adds `PtrPresentInCollateralReturn` — a *static* check on the collateral return address's staking reference
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — a pointer staking reference in the collateral return is rejected in Dijkstra and accepted before it
 - **Applies to**: UTXO, Dijkstra (pv 12) only
 - **Behaviour**: `failOnJustStatic` on the pattern
   `SJust collateralReturn` with `Addr _ _ (StakeRefPtr {})`. The boundary is
@@ -1346,6 +1382,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-37: `ExUnitsTooBigUTxO` is **componentwise** `<=`, not a comparison of a scalar cost
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — componentwise `<=` accepts `ExUnits` that any scalar comparison rejects
 - **Applies to**: UTXO, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: `pointWiseExUnits (<=) totalExUnits maxTxExUnits`, which is
   `(mem₁ <= mem₂) && (steps₁ <= steps₂)`. Both components must be within bound; either
@@ -1374,6 +1411,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-38: `BabbageNonDisjointRefInputs` is enforced at **protocol majors 9 and 10 only** — not in Babbage, not from pv 11
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the majors-9-and-10-only window decides whether overlapping reference inputs are accepted
 - **Applies to**: UTXO, Conway pv 9 and pv 10; off at pv ≤ 8 and pv ≥ 11
 - **Behaviour**: the check is wrapped in
   `when (pvMajor pv > eraProtVerHigh @BabbageEra && pvMajor pv < natVersion @11)`.
@@ -1408,6 +1446,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-39: The auxiliary-data check is a strict four-way case on `(auxDataHash, auxData)`, and each arm has its own constructor
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — each arm's constructor, and the arm that fires two failures, are what `ApplyTxError` carries
 - **Applies to**: UTXOW, all eras Shelley → Dijkstra
 - **Behaviour**: `(SNothing, SNothing) -> pure ()`; `(SJust mdh, SNothing) -> MissingTxMetadata mdh`;
   `(SNothing, SJust md) -> MissingTxBodyMetadataHash (hashTxAuxData md)`;
@@ -1443,6 +1482,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-40: `MIRInsufficientGenesisSigsUTXOW` requires `|genSig| >= quorum` and only when at least one MIR certificate is present
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the `>= quorum` comparison, and firing only when a MIR certificate is present, decide acceptance
 - **Applies to**: UTXOW, Shelley (pv 2) → Babbage (pv 8); MIR certificates do not exist from Conway
 - **Behaviour**: `not (null mirCerts) ==> Set.size genSig >= fromIntegral coreNodeQuorum`,
   where `genSig = genDelegates ∩ witsKeyHashes` and `genDelegates` are the *delegate*
@@ -1472,6 +1512,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-41: Missing vs. extraneous scripts are two separate set differences, and which scripts are validated changes at Babbage
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — which scripts are validated changes at Babbage, and the two set differences decide acceptance
 - **Applies to**: UTXOW, all eras
 - **Behaviour**: Shelley/Alonzo: `sNeeded \\ sProvided → MissingScriptWitnessesUTXOW`
   and `sProvided \\ sNeeded → ExtraneousScriptWitnessesUTXOW`, both emitted from the same
@@ -1508,6 +1549,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-42: `PPViewHashesDontMatch` becomes `ScriptIntegrityHashMismatch` at exactly pv 11 — same predicate, different constructor and payload
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-11 constructor and its extra payload are CBOR-serialised to clients
 - **Applies to**: UTXOW, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: the predicate is `suppliedScriptIntegrityHash == computedScriptIntegrityHash`
   — equality of two `StrictMaybe ScriptHash`, so "both absent" is accepted and
@@ -1536,6 +1578,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-43: `hasExactSetOfRedeemers` is a **symmetric difference**, so a redeemer for a native script is "extra" and a missing one is reported by pointer
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the symmetric difference rejects a redeemer pointing at a native script, which a subset test accepts
 - **Applies to**: UTXOW, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: `redeemersNeeded` is built only from needed script hashes that resolve
   to a **non-native** provided script (`not (isNativeScript script)`); a needed hash with
@@ -1569,6 +1612,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-44: `MIRCertificateTooLateinEpochDELEG` is `slot < firstSlotOfNextEpoch - stabilityWindow` — **strictly less**, so the boundary slot itself is rejected
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — strict `<` rejects the boundary slot itself
 - **Applies to**: DELEG, Shelley (pv 2) → Babbage (pv 8)
 - **Behaviour**: `tooLate = epochInfoFirst ei (curEpochNo + 1) *- Duration stabilityWindow`,
   and the predicate is `slot < tooLate`. Equality is **rejected**. `*-` is saturating
@@ -1599,6 +1643,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-45: `InsufficientForInstantaneousRewardsDELEG` is `<=` against a pot that includes the pending delta from **earlier MIR certificates in the same transaction**
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pot includes the pending delta from earlier MIR certificates in the same transaction, moving the boundary
 - **Applies to**: DELEG, Shelley (pv 2) → Babbage (pv 8)
 - **Behaviour**: `requiredForRewards <= available` — inclusive accept at equality, where
   `requiredForRewards = fold combinedMap` is the sum over the **union** of this
@@ -1637,6 +1682,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-46: `SendToOppositePotMIR` has a **two-sided** bound: `coin >= 0` and `coin <= availableAfterMIR`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the two-sided bound decides acceptance at both ends of the MIR amount
 - **Applies to**: DELEG, Alonzo (pv 5) → Babbage (pv 8); at pv ≤ 4 the whole construct is `MIRTransferNotCurrentlyAllowed`
 - **Behaviour**: two separate predicates, both inclusive:
   `coin >= mempty ?! MIRNegativeTransfer targetPot coin` and
@@ -1667,6 +1713,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-47: `StakeKeyNonZeroAccountBalanceDELEG` fires **before** `StakeKeyNotRegisteredDELEG`, and an unregistered credential produces only the latter
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — which of the two failures fires, and that only one does, is what `ApplyTxError` carries
 - **Applies to**: DELEG, all eras (Shelley form and Conway form both)
 - **Behaviour**: `unregisterShelleyAccount` returns `(mAccountState, accounts)`; the
   balance check is a `Maybe` computation that requires `mAccountState` to be `Just`, so
@@ -1703,6 +1750,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-48: `StakePoolCostTooLowPOOL` is `sppCost >= minPoolCost` — equality accepted; the existing ImpTest can generate the accepted value
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `>=` accepts a pool cost exactly equal to `minPoolCost`
 - **Applies to**: POOL, all eras Shelley → Dijkstra
 - **Behaviour**: `sppCost >= minPoolCost ?! StakePoolCostTooLowPOOL (Mismatch sppCost minPoolCost)`.
   Inclusive accept at equality. It applies to registration **and** re-registration alike.
@@ -1731,6 +1779,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-49: `StakePoolRetirementWrongEpochPOOL` is a genuinely **two-sided** bound: `cEpoch < e && e <= limitEpoch`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the two-sided epoch bound decides acceptance of a retirement certificate at both ends
 - **Applies to**: POOL, all eras Shelley → Dijkstra
 - **Behaviour**: one predicate with two conjuncts and **one** failure constructor
   carrying **two** mismatches. Lower bound **exclusive**: retiring in the current epoch
@@ -1768,6 +1817,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-50: `PoolMedataHashTooBig` is `sizeofByteArray <= 32` and only at pv > (5,0) — a **`ProtVer` comparison including the minor version**
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the `> (5,0)` `ProtVer` comparison, minor version included, decides when the 32-byte cap applies at all
 - **Applies to**: POOL, Alonzo (pv 5, minor > 0) → Dijkstra
 - **Behaviour**: `restrictPoolMetadataHash pv = pv > ProtVer (natVersion @5) 0` — a
   comparison of the whole `ProtVer`, **minor version included**. So it is off at exactly
@@ -1797,6 +1847,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-51: `addEpochInterval` is unchecked `Word64` addition and `binOpEpochNo (-)` is unchecked `Word64` subtraction — both **wrap**, and `computeDRepExpiry` can underflow to a huge epoch
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the wrapped epoch becomes the stored DRep expiry, and a signed Java `long` wraps the other way
 - **Applies to**: every epoch-arithmetic boundary — POOL retirement (RUL-49), GOVCERT DRep expiry (RUL-57), GOV action expiry (RUL-63), RATIFY committee terms (RUL-70)
 - **Behaviour**: `addEpochInterval (EpochNo n) (EpochInterval m) = EpochNo (n + fromIntegral @Word32 @Word64 m)`
   — modular `Word64` arithmetic with **no saturation and no bounds check**.
@@ -1844,6 +1895,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-52: Conway `RegCert`/`RegDelegCert` deposits are **exact equality** against `ppKeyDeposit`, and the field is optional — `SNothing` skips the check entirely
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — exact equality against `ppKeyDeposit`, and `SNothing` skipping the check, decide acceptance
 - **Applies to**: DELEG, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `checkDepositAgainstPParams deposit = deposit == ppKeyDeposit ?! …`.
   For `ConwayRegCert stakeCred sMayDeposit` the check is applied under `forM_ sMayDeposit`,
@@ -1878,6 +1930,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-53: Conway `UnRegCert` refunds are checked against the **stored** deposit, not `ppKeyDeposit`, and the check is suppressed for an unregistered credential
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the stored deposit is the refund reference for every account registered under an older `keyDeposit`
 - **Applies to**: DELEG, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `checkInvalidRefund` is a `Maybe` computation that requires **both**
   `sMayRefund` to be `SJust` **and** `mAccountState` to be `Just`, then
@@ -1918,6 +1971,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-54: `DelegateeDRepNotRegisteredDELEG` is suppressed at pv 9 exactly, and the two predefined DReps are **never** checked
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-9 suppression and the two never-checked predefined DReps decide acceptance
 - **Applies to**: DELEG, Conway (pv 9–11) and Dijkstra
 - **Behaviour**: `checkDRepRegistered` matches `DRepAlwaysAbstain -> pure ()` and
   `DRepAlwaysNoConfidence -> pure ()` before any lookup; only `DRepCredential targetDRep`
@@ -1955,6 +2009,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-55: `ConwayDRepIncorrectDeposit` is exact equality against `ppDRepDeposit`, and `ConwayDRepAlreadyRegistered` is checked **first** so both can fire
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — exact equality against `ppDRepDeposit` decides acceptance, and the ordering lets both failures fire
 - **Applies to**: GOVCERT, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: two independent predicates in sequence, neither short-circuiting:
   `Map.notMember cred vsDReps ?! ConwayDRepAlreadyRegistered cred`, then
@@ -1981,6 +2036,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-56: `ConwayDRepIncorrectRefund` compares against the **stored** `drepDeposit`, and is suppressed when the DRep is not registered
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the stored `drepDeposit` is the refund reference after any governance change to the parameter
 - **Applies to**: GOVCERT, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `drepRefundMismatch` requires `mDRepState` to be `Just`; then
   `guard (refund /= paidDeposit)` with `paidDeposit = drepState ^. drepDepositL`, the
@@ -2013,6 +2069,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-57: Committee hot-key authorisation accepts a cold credential that is a current member **or** appears in any pending `UpdateCommittee` proposal; a resigned member is rejected first
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — accepting a cold credential that appears only in a pending proposal decides acceptance of the authorisation
 - **Applies to**: GOVCERT, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `checkAndOverwriteCommitteeMemberState` runs two predicates in order.
   First, `coldCredResigned` — if `csCommitteeCreds` maps the cold credential to
@@ -2057,6 +2114,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-58: `ProposalDepositIncorrect` is exact equality against `ppGovActionDeposit`, and it is checked **per proposal** inside a left fold, so a later proposal sees the earlier ones' state
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the per-proposal left fold lets a later proposal see the earlier ones' state, moving the boundary
 - **Applies to**: GOV, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `pProcDeposit == expectedDeposit ?! ProposalDepositIncorrect (Mismatch pProcDeposit expectedDeposit)`
   with `expectedDeposit = pp ^. ppGovActionDepositL`. No inclusive side. `processProposal`
@@ -2089,6 +2147,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-59: `ExpirationEpochTooSmall` rejects a new committee member whose expiry is `<= currentEpoch` — the current epoch itself is **rejected**
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `<=` rejects an expiry equal to the current epoch
 - **Applies to**: GOV, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `Map.filter (<= currentEpoch) membersToAdd`, and any non-empty result is
   `ExpirationEpochTooSmall`. So an expiry equal to the current epoch is **too small**;
@@ -2121,6 +2180,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-60: `ZeroTreasuryWithdrawals` tests the **sum**, so `{a ↦ 0, b ↦ 0}` is rejected but `{a ↦ 5, b ↦ -5}` is unrepresentable
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — testing the sum rejects an all-zero withdrawal map that a per-entry test accepts
 - **Applies to**: GOV, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `F.fold wdrls /= mempty ?! ZeroTreasuryWithdrawals pProcGovAction` — the
   predicate is on `fold` over the `Map AccountAddress Coin`, i.e. the **total**, compared
@@ -2150,6 +2210,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-61: `MalformedProposal` is a conjunction of ten `/= 0` well-formedness clauses on a `PParamsUpdate`, two of them version-gated, plus "the update is not empty"
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the ten `/= 0` clauses, two of them version-gated, plus the non-empty test decide proposal acceptance
 - **Applies to**: GOV, Conway (pv 9–11); Dijkstra has its own `ppuWellFormed` with a different clause set
 - **Behaviour**: `actionWellFormed pv ga = failureUnless isWellFormed (MalformedProposal ga)`
   and for `ParameterChange _ ppd _` that is `ppuWellFormed pv ppd`. Every clause has the
@@ -2197,6 +2258,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-62: `ProposalCantFollow` uses `pvCanFollow`, which accepts **exactly two** successors: `(major+1, 0)` and `(major, minor+1)`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — exactly two successors are accepted, which decides acceptance of every hard-fork proposal
 - **Applies to**: GOV, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `pvCanFollow (ProtVer curMajor curMinor) (ProtVer newMajor newMinor) =
   (succVersion curMajor, 0) == (Just newMajor, newMinor) || (curMajor, curMinor + 1) == (newMajor, newMinor)`.
@@ -2225,6 +2287,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-63: `VotingOnExpiredGovAction` is `curEpoch <= gasExpiresAfter` — voting **in** the expiry epoch is still allowed
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `curEpoch <= gasExpiresAfter` still accepts a vote cast in the expiry epoch
 - **Applies to**: GOV, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `checkDisallowedVotes votes VotingOnExpiredGovAction $ \GovActionState {gasExpiresAfter} _ -> curEpoch <= gasExpiresAfter`.
   Inclusive: a vote cast in epoch `gasExpiresAfter` is accepted. RATIFY's expiry sweep
@@ -2255,6 +2318,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-64: `UnelectedCommitteeVoters` is enforced only from **pv 11**, and is a separate predicate from `DisallowedVoters`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-11 gate decides whether an unelected committee member's vote is accepted
 - **Applies to**: GOV, Conway pv 11 and Dijkstra
 - **Behaviour**: `when (hardforkConwayDisallowUnelectedCommitteeFromVoting $ pp ^. ppProtocolVersionL)`
   with `hardforkConwayDisallowUnelectedCommitteeFromVoting pv = pvMajor pv > natVersion @10`
@@ -2285,6 +2349,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-65: `checkBootstrapVotes` at pv 9 allows DRep votes **only** on `InfoAction`, and all other voters only on "bootstrap" actions
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-9 bootstrap rule decides which voter/action pairs are accepted
 - **Applies to**: GOV, Conway pv 9 only
 - **Behaviour**: gated by `hardforkConwayBootstrapPhase pv` (`pvMajor pv == 9`, an
   equality). Inside: `DRepVoter{} | gasAction gas == InfoAction -> True`;
@@ -2318,6 +2383,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-66: `InvalidGuardrailsScriptHash` is equality of two `StrictMaybe ScriptHash`, so "no constitution script and no proposal policy" is accepted and either one alone is not
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — equality of two `StrictMaybe ScriptHash` decides proposal acceptance, and both-absent is accepted
 - **Applies to**: GOV, Conway (pv 9–11) and Dijkstra (pv 12); only for `TreasuryWithdrawals` and `ParameterChange`
 - **Behaviour**: `failureUnless (actualHash == expectedHash) (InvalidGuardrailsScriptHash actualHash expectedHash)`
   where `expectedHash` is the constitution's guardrails script hash from `GovEnv` and
@@ -2348,6 +2414,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-67: `ProposalReturnAccountDoesNotExist` and `TreasuryWithdrawalReturnAccountsDoNotExist` are both suppressed at pv 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pv-9 suppression decides acceptance of a proposal whose return account is unregistered
 - **Applies to**: GOV, Conway pv 10 and 11, Dijkstra
 - **Behaviour**: both live inside `unless (hardforkConwayBootstrapPhase $ pp ^. ppProtocolVersionL)`.
   At pv 9 a proposal may name a return account that does not exist, and a
@@ -2387,6 +2454,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-68: Every acceptance test is `ratio >= threshold` with a **zero-threshold short circuit**, and `SNothing` means "never ratifiable"
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the threshold comparison and the zero-threshold short circuit decide ratification, an epoch-boundary state change
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: all three bodies share one shape:
   `case threshold of SJust r -> r == minBound || acceptedRatio >= unboundRational r; SNothing -> False`.
@@ -2428,6 +2496,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-69: A committee member or DRep whose expiry epoch **equals** the current epoch is still counted; the exclusion test is strict `>`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — strict `>` keeps a member expiring this epoch in the denominator, changing the ratio
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: in `committeeAcceptedRatio`,
   `| currentEpoch > expiry = (yes, tot)` — the member is dropped only when the current
@@ -2470,6 +2539,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-70: `validCommitteeTerm` is `all (<= addEpochInterval currentEpoch ppCommitteeMaxTermLength)` — inclusive, and re-checked at **enactment** time, not proposal time
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the inclusive term bound, re-checked at enactment, decides whether a committee update is enacted
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: for an `UpdateCommittee _ _ newMembers _`, every proposed expiry epoch
   must satisfy `<= addEpochInterval currentEpoch committeeMaxTermLength`, with
@@ -2504,6 +2574,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-71: The expiry sweep is `gasExpiresAfter < reCurrentEpoch` and runs **only on the not-ratified branch**, after the recursive call
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the expiry sweep decides which actions are dropped, and it runs only on the not-ratified branch
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: an action that *is* ratified never reaches the expiry test, so an action
   can be ratified in the very epoch after its expiry epoch would have removed it, provided
@@ -2537,6 +2608,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-72: `withdrawalCanWithdraw` is `sum <= treasury` — inclusive, and it is the **only** treasury bound in RATIFY
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the inclusive treasury bound decides whether a withdrawal is enacted
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `withdrawalCanWithdraw (TreasuryWithdrawals m _) treasury = Map.foldr' (<+>) zero m <= treasury`,
   and `True` for every other action. Inclusive: a withdrawal that empties the treasury
@@ -2571,6 +2643,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-73: The SPO ratio's denominator is `totalActiveStake − abstainStake`, taken from **two different sources**, and non-voting SPOs default differently per action type and per version
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the denominator's two sources and the per-action, per-version defaults decide ratification
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: `toInteger yesStake %? (unCoin (unNonZero totalActiveStake) - toInteger abstainStake)`.
   `totalActiveStake` is the `PoolDistr`'s recorded total; `abstainStake` is accumulated by
@@ -2622,6 +2695,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-74: The DRep denominator excludes both abstain kinds, and `DRepAlwaysNoConfidence` contributes **yes** on a `NoConfidence` action and **no** on every other
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the excluded abstain kinds and `DRepAlwaysNoConfidence`'s per-action side decide ratification
 - **Applies to**: RATIFY, Conway (pv 9–11) and Dijkstra (pv 12)
 - **Behaviour**: folding over `reDRepDistr`:
   - `DRepCredential cred` unregistered, or expired (`reCurrentEpoch > drepExpiry`) ⇒
@@ -2674,6 +2748,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-75: `legacyMode` is set by the **languages used**, not by a protocol version: any Plutus language `<= PlutusV3` anywhere in the batch turns it on
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the language-derived `legacyMode` selects which withdrawal and conservation rules apply to the whole batch
 - **Applies to**: UTXO and ENTITIES, Dijkstra (pv 12)
 - **Behaviour**: `dsattPlutusLegacyMode = not $ Set.null $ Set.filter (<= PlutusV3) languagesUsed`,
   computed once when the annotated transaction is built and then read by both
@@ -2708,6 +2783,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-76: Dijkstra checks inputs against the UTxO **twice** — `allInputs` against the original UTxO and spending `inputs` against the current one
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the two input checks against two different UTxOs are what prevent a batch double-spend
 - **Applies to**: UTXO and SUBUTXO, Dijkstra (pv 12)
 - **Behaviour**: the top-level rule runs
   `validateBadInputsUTxO originalUtxo allInputs` and then
@@ -2745,6 +2821,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-77: Dijkstra value conservation is **batch-wide**, plus a second per-transaction check that runs only in legacy mode and uses the post-sub-transaction `PState`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — batch-wide conservation plus the legacy per-transaction check is where a batch can mint ada
 - **Applies to**: UTXO, Dijkstra (pv 12)
 - **Behaviour**: the primary check is
   `validateValueNotConservedUTxO pp originalUtxo originalPState txBody` where
@@ -2787,6 +2864,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-78: Dijkstra ENTITIES chooses between **exact drain** and **`<=` balance** on `legacyMode`, and the two paths report different constructors
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — `legacyMode` selects exact drain or `<=` balance, two different acceptance sets
 - **Applies to**: ENTITIES and SUBENTITIES, Dijkstra (pv 12)
 - **Behaviour**: `validateWithdrawals legacyMode network withdrawals accounts`:
   - `legacyMode = True` ⇒ `withdrawalsThatDoNotDrainAccounts` (`==`) and the incomplete
@@ -2827,6 +2905,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-79: `validateBatchWithdrawals` caps the **summed** withdrawals per account across the whole batch at the *original* balance, with a strict `>` rejection
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the summed cap against the original balance is what stops a batch creating ada
 - **Applies to**: UTXO, Dijkstra (pv 12)
 - **Behaviour**: `Map.unionsWith (<>)` over the top-level withdrawal map and every
   sub-transaction's, then reject any account where `withdrawn > balance`. Equality is
@@ -2864,6 +2943,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-80: `AccountBalanceInterval` is the only place in the ledger with an **explicitly named** inclusive lower bound and exclusive upper bound
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the inclusive lower and exclusive upper end decide acceptance at exactly the upper bound
 - **Applies to**: ENTITIES and SUBENTITIES, Dijkstra (pv 12)
 - **Behaviour**: four constructors, four boundary shapes:
   `AccountBalanceLowerBound (Inclusive lo) -> lo <= bal`;
@@ -2908,6 +2988,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-81: Dijkstra's reference-script size bound is **batch-wide** — the top-level transaction plus every sub-transaction, each measured non-distinctly
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the batch-wide, non-distinct size decides acceptance against the reference-script cap
 - **Applies to**: LEDGER, Dijkstra (pv 12)
 - **Behaviour**: `batchNonDistinctRefScriptsSize utxo tx = txNonDistinctRefScriptsSize utxo tx + Σ over subTransactions`,
   compared `<= ppMaxRefScriptSizePerTxG` (still the hardcoded 204 800). Because each
@@ -2940,6 +3021,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-82: SUBUTXO repeats a **subset** of the top-level checks per sub-transaction, and the omissions are as load-bearing as the inclusions
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — which top-level checks SUBUTXO omits decides what a sub-transaction may get away with
 - **Applies to**: SUBUTXO, Dijkstra (pv 12)
 - **Behaviour**: each sub-transaction is checked for validity interval, forecast,
   `OutputTooBigUTxO`, empty input set, both bad-input checks, boot-address attributes,
@@ -2985,6 +3067,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-83: No predicate short-circuits, so a transaction on one boundary is routinely rejected for a *second*, unexpected reason
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the accumulated failure list, in its exact order, is what `ApplyTxError` carries to clients
 - **Applies to**: every rule, all eras
 - **Behaviour**: `runClause (Predicate cond orElse val)` records the failure and returns a
   dummy value, so execution continues into every later predicate and every later
@@ -3030,6 +3113,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-84: A phase-2-invalid transaction skips **certificates, withdrawals, GOV, the treasury check, the reference-script check and the donation** — so a boundary violation in any of those is not reachable
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the rules skipped for a phase-2-invalid transaction decide what such a transaction may contain
 - **Applies to**: LEDGER, Alonzo (pv 5) → Dijkstra (pv 12)
 - **Behaviour**: Conway's LEDGER wraps CERTS, GOV, `validateTreasuryValue`,
   `validateRefScriptSize` and `validateWithdrawalsDelegated` in
@@ -3069,6 +3153,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-85: `runTestOnSignal` checks are **skipped on mempool re-application**, so a boundary probe replayed from a block can pass a check that a freshly-submitted transaction fails
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MECHANISM-FREE — the block verdict is fixed either way, so Bean may run the static predicates in both modes; only mempool re-application behaviour differs
 - **Applies to**: every rule, Alonzo → Dijkstra
 - **Behaviour**: `runTestOnSignal` marks a predicate "static" — a function of the
   transaction alone, not of the ledger state — and the `ValidationPolicy` used for
@@ -3100,6 +3185,7 @@ concern, catalogued in `01-cbor-serialisation.md`, not a boundary concern.
 ### RUL-86: UTXOW is handed the **pre-CERTS** `CertState`, so refund and witness computations see accounts that CERTS has already removed
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-04, from the rule-boundary pass
+- **Deviation**: MUST-INHERIT — the pre-CERTS `CertState` is the state refund and witness computations read, and it decides acceptance
 - **Applies to**: LEDGER, all eras; the comment is explicit in Conway
 - **Behaviour**: Conway's LEDGER runs CERTS first, producing `certStateAfterCERTS`, but
   then calls UTXOW with `Shelley.UtxoEnv slot pp certState` — the **unmodified**

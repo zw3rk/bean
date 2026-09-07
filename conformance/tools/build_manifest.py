@@ -44,6 +44,7 @@ EVIDENCE = re.compile(
 FIELD_KEYS = {
     "severity": "severity",
     "verified": "verified",
+    "deviation": "deviation",
     "threat class": "threatClass",
     "direction": "direction",
     "leak kind": "leakKind",
@@ -287,6 +288,7 @@ def build() -> dict:
 
     by_review: dict[str, int] = {}
     by_threat: dict[str, int] = {}
+    by_deviation: dict[str, int] = {}
     by_severity: dict[str, int] = {}
     by_domain: dict[str, int] = {}
     by_status: dict[str, int] = {}
@@ -296,6 +298,12 @@ def build() -> dict:
         by_status[finding["status"]] = by_status.get(finding["status"], 0) + 1
         # The verdict bullet carries a full sentence; index on its leading keyword only.
         raw_verdict = (finding.get("verified") or "NOT REVIEWED").strip()
+        dev = finding.get("deviation")
+        if dev:
+            key = dev.split()[0].strip(".,;—-")
+            by_deviation[key] = by_deviation.get(key, 0) + 1
+        else:
+            by_deviation["UNCLASSIFIED"] = by_deviation.get("UNCLASSIFIED", 0) + 1
         threat = finding.get("threatClass")
         if threat:
             key = threat.split()[0].strip(".,;")
@@ -327,6 +335,7 @@ def build() -> dict:
             "byStatus": dict(sorted(by_status.items())),
             "byReview": dict(sorted(by_review.items())),
             "byThreatClass": dict(sorted(by_threat.items())),
+            "byDeviation": dict(sorted(by_deviation.items())),
         },
         "findings": findings,
     }
@@ -376,6 +385,26 @@ def render_index(manifest: dict) -> str:
     }
     for severity in sorted(summary["bySeverity"], key=lambda s: SEVERITY_ORDER.get(s, 9)):
         add(f"| {severity} | {summary['bySeverity'][severity]} | {meanings.get(severity, '')} |")
+    add("")
+
+    add("## By deviation")
+    add("")
+    add("Whether Bean is *allowed* to behave differently. Orthogonal to severity:")
+    add("a cosmetic finding can be MUST-INHERIT, and a consensus-critical one can be")
+    add("MAY-HARDEN. See the decision procedure in README.md.")
+    add("")
+    add("| Deviation | Count | Bean's freedom |")
+    add("|---|---:|---|")
+    meanings_dev = {
+        "MUST-INHERIT": "None. Reproduce exactly, defects included.",
+        "CLIENT-CONTRACT": "No chain effect, but fixed by an external contract over node-to-client.",
+        "MECHANISM-FREE": "Verdict and client surface fixed; only the internal route differs.",
+        "MAY-HARDEN": "Free. Cannot touch the acceptance set.",
+        "REPORT-UPSTREAM": "Implement what the chain contains; the fix belongs upstream.",
+        "UNCLASSIFIED": "Not yet classified.",
+    }
+    for dev, count in sorted(summary.get("byDeviation", {}).items()):
+        add(f"| {dev} | {count} | {meanings_dev.get(dev, '')} |")
     add("")
 
     add("## By review verdict")

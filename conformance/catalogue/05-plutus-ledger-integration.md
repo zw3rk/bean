@@ -33,6 +33,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-01: `LangDepView` for PlutusV1 double-encodes BOTH the tag and the cost model
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the double-bagged tag and params are in the script-integrity preimage; the source calls it compatibility with a past bug and every V1 transaction depends on it
 - **Applies to**: all eras from Alonzo on; PlutusV1 only
 - **Behaviour**: `getLanguageView` produces a `LangDepView {tag, params}` pair of *pre-encoded*
   byte strings. For PlutusV1 the tag is `serialize(serialize(PlutusV1))`, i.e. the CBOR
@@ -82,6 +83,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-02: PlutusV1 cost models use an **indefinite-length** CBOR array inside the language view
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the indefinite-length V1 cost-model array is in the hash preimage; the source calls it a mistake, and it must stay one
 - **Applies to**: all eras; PlutusV1 only
 - **Behaviour**: inside `getLanguageView` the cost model for PlutusV1 is encoded with
   `encodeFoldableAsIndefLenList` → `9f … ff`. V2/V3/V4 use `encodeFoldableAsDefLenList`
@@ -125,6 +127,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-03: `encodeLangViews` sorts by **tag length first**, so PlutusV1 sorts *last*
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the tag-length sort fixes the language-view map order, hence the script-integrity hash of any mixed-language transaction
 - **Applies to**: Babbage onwards (any tx using more than one Plutus language)
 - **Behaviour**: the language views are emitted as a definite-length CBOR **map**
   (`encodeMapLen n`) with pre-encoded key/value pairs, sorted by `shortLex` on the *tag only*
@@ -161,6 +164,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-04: the script-integrity preimage is a bare **concatenation**, and empty `TxDats` contributes zero bytes
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the bare concatenation and the omitted empty datum set *are* the hash preimage
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `originalBytes (ScriptIntegrity redeemers dats langViews) =
   originalBytes redeemers <> (if dats is empty then "" else originalBytes dats) <> serialize (encodeLangViews langViews)`.
@@ -209,6 +213,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-05: the redeemers and datums fed into the hash are the **as-received wire bytes** (memoised), not a re-encoding
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — hashing the as-received bytes makes two wire forms of the same value hash differently, so a re-encoder rejects blocks the network accepts
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `Redeemers` and `TxDats` are `MemoBytes` types; `originalBytes` returns the
   exact sub-slice of the transaction that was decoded. Re-serialising the decoded map/sets
@@ -261,6 +266,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-06: the script integrity hash is absent iff **all three** of redeemers, datums and languages are empty
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the presence predicate decides whether `PPViewHashesDontMatch` fires on an otherwise valid transaction
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `mkScriptIntegrity` returns `SNothing` only when the redeemer map is empty
   **and** the language-view set is empty **and** the datum map is empty. If, e.g., a tx has
@@ -294,6 +300,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-07: the "hash mismatch" predicate failure changes constructor at PV11
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — Conway uses its own UTXOW tag numbering (13 group-spliced at PV9–10, 18 nested at PV11), not Alonzo's
+- **Deviation**: MUST-INHERIT — the per-era tag numbers and shapes are what node-to-client consumers decode by
 - **Applies to**: Alonzo onwards; behaviour switches at `pvMajor < 11`
 - **Behaviour**: below PV11 the failure is `PPViewHashesDontMatch (Mismatch supplied expected)`;
   from PV11 it is `ScriptIntegrityHashMismatch (Mismatch …) (StrictMaybe ByteString)`, where the
@@ -351,6 +358,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-08: a language with **no cost model** still produces a language view, encoded as CBOR `null`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `null` cost model is in the hash preimage for a language used before its cost model exists
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `getLanguageView` looks the language up in `costModelsValid`; if absent the
   encoded cost model is `encodeNull` = `f6`. For PlutusV1 that is then byte-wrapped, giving
@@ -377,6 +385,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-09: cost model parameters are a **positional list**; the order comes from Plutus, and six PlutusV1 genesis names are legacy aliases
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the positional order is the `ParamName` *declaration* order, alphabetical only for the initial 166/175/251 entries; "sort by the modern name" was wrong
+- **Deviation**: MUST-INHERIT — the positional order sets both the hashed cost-model bytes and every script's cost
 - **Applies to**: all eras
 - **Behaviour**: on the wire and in the language view a cost model is just `[int]`. The
   positional order is the **declaration order of the Plutus `ParamName` enum** for that
@@ -439,6 +448,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-10: **too few** parameters — hard decode failure before PV9, silently accepted from PV9 (missing params default to `maxBound`)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a cost-model update decodes, and the short list is what gets hashed
 - **Applies to**: `decodeCostModel`/`decodeCostModels`, split at decoder version 9 (Conway)
 - **Behaviour**:
   - Decoder version < 9: `decodeCostModelLegacy` requires exactly
@@ -492,6 +502,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-11: **extra** parameters are stored verbatim, hashed, and ignored by the evaluator
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the retained extra parameters are re-serialised into the protocol parameters and hashed into the language view
 - **Applies to**: Conway (decoder ≥ 9) onwards
 - **Behaviour**: a longer-than-expected list is accepted; Plutus ignores the extra entries
   (warning `CMTooManyParamsWarn`), but the ledger keeps `cmValues` = the full supplied list.
@@ -519,6 +530,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-12: cost models for **unknown** languages round-trip through `costModelsUnknown`, and an update erases the unknown entry for a language that becomes valid
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — unknown-language models are part of the serialised protocol parameters and of their hash
 - **Applies to**: Conway (decoder ≥ 9) onwards
 - **Behaviour**: `mkCostModelsLenient` keys on `Word8`; if `mkLanguageEnum` does not recognise
   the byte, the list is stored in `_costModelsUnknown` untouched and re-emitted by
@@ -545,6 +557,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-13: per-language parameter counts and the language-availability gate
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — `guardPlutus` gates auxiliary-data scripts only; witness-set and `[tag, bytes]` scripts are gated by era, and `[2, h'…']` is PlutusV2, not V3
+- **Deviation**: MUST-INHERIT — the two availability gates decide whether a transaction decodes at all, per era and per decoder version
 - **Applies to**: all eras
 - **Behaviour**: `costModelInitParamCount`: PlutusV1 = 166, PlutusV2 = 175, PlutusV3 = 251,
   PlutusV4 = 251 (provisional). These are only the *initial* counts (used by genesis parsing
@@ -622,6 +635,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-14: `ExUnits` has **no total order**; all limit checks are pointwise
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the pointwise comparison decides whether a transaction or block is within its ExUnits limit
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `pointWiseExUnits (<=) a b` is `a.mem <= b.mem && a.steps <= b.steps`.
   Both `maxTxExUnits` (UTXO rule) and `maxBlockExUnits` (BBODY rule) use it. `ExUnits` is
@@ -645,6 +659,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-15: `totExUnits` sums the redeemer-declared budgets, **not** measured usage; block total includes phase-2-invalid transactions
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the declared budgets set the block total and the minimum fee, including for phase-2-invalid transactions
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `totExUnits tx = foldMap snd (redeemers)` — the values the *builder* wrote
   into the redeemer entries. `ExUnits`'s `Semigroup` is pointwise addition (via `Measure`).
@@ -671,6 +686,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-16: `ExUnits` fields are `Natural` on the wire but bounded by `maxBound :: Int64`
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the 2026-09-03 review: the stated consequence — a block exceeding `maxBlockExUnits` accepted via `validateExUnits`, `Alonzo/Rules/Bbody.hs:167-176` — is block-validity divergence, the same class as SCR-14/SCR-15)
 - **Verified**: CORRECTED by review 2026-09-03 — no PV12 tightening — both branches are `decodeRecordNamed` size 2 and both accept indefinite arrays; severity re-graded to CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — the decode bound and the unbounded accumulation decide whether a block exceeding `maxBlockExUnits` is rejected
 - **Applies to**: decoder, at **every** protocol version — nothing about `ExUnits` decoding
   changes at PV12 except the error label
 - **Behaviour**: both fields decode as `Word64` and are rejected with
@@ -712,6 +728,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-17: `txscriptfee` rounds **up** on the sum, not per component
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the single ceiling over the sum is the script fee, hence `FeeTooSmallUTxO`
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `ceiling (mem * priceMemory + steps * priceSteps)` on exact rationals.
   `Prices` are `NonNegativeInterval`s, i.e. exact `Rational`s decoded from CBOR tag-30
@@ -736,6 +753,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-18: Alonzo PlutusV1 **silently drops** Byron inputs and Byron outputs from the context; every later era raises a translation error
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — a golden record is a 6-element array ending in `VersionedTxInfo`, and the Dijkstra corpus is a stale 5-field copy with no reader
+- **Deviation**: MUST-INHERIT — silently dropping Byron inputs shifts the indices a V1 script sees; the source calls it a mistake made in Alonzo whose behaviour must be preserved
 - **Applies to**: AlonzoEra + PlutusV1 (the bug); Babbage/Conway raise `ByronTxOutInContext`
 - **Behaviour**: in `AlonzoEra`, `toPlutusTxInfo @PlutusV1` builds
   `txInfoInputs = catMaybes txInsMaybes` and `txInfoOutputs = mapMaybe transTxOut …`, where
@@ -777,6 +795,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-19: PlutusV1/V2 in **Babbage**: reference inputs, inline datums and reference scripts are translation *failures*, with distinct error constructors
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — each translation failure fails phase 2 for the whole transaction, and its identity reaches clients
 - **Applies to**: BabbageEra (this entry and SCR-20 are the two halves of one table: Babbage
   here, Conway there; read them together)
 - **Behaviour**: for PlutusV1 in Babbage:
@@ -820,6 +839,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-20: PlutusV1 in **Conway** drops the reference-script restriction but keeps the inline-datum one, and *validates* reference inputs it does not expose
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a Conway V1 script's context builds, hence the phase-2 outcome
 - **Applies to**: ConwayEra + PlutusV1 (the Conway half of the table whose Babbage half is
   SCR-19; read them together)
 - **Behaviour**: Conway's own `transTxOutV1` checks **only** the inline datum (no
@@ -852,6 +872,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-21: PlutusV1/V2 in Conway reject Conway-only *body fields*, with one error each and a fixed check order
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the guard decides whether a V1/V2 context builds, and `Either` short-circuits, so the check order fixes the reported error
 - **Applies to**: ConwayEra + PlutusV1/PlutusV2
 - **Behaviour**: `guardConwayFeaturesForPlutusV1V2` runs before anything else and fails, in this
   order, on: non-empty voting procedures (`VotingProceduresFieldNotSupported`, tag 12),
@@ -882,6 +903,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-22: PlutusV3 in Conway: certificate deposits are **omitted during the bootstrap phase** (`pvMajor == 9` exactly)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the omitted deposit changes the PV9 script-context bytes; the source says the bug was exercised on mainnet and can never be removed
 - **Applies to**: ConwayEra + PlutusV3, protocol major version 9 only
 - **Behaviour**: `hardforkConwayBootstrapPhase pv = pvMajor pv == natVersion @9` — an
   *equality*, not `<=`. During PV9 `RegDepositTxCert`/`UnRegDepositTxCert` translate to
@@ -912,6 +934,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-23: PlutusV3 in Conway rejects a reference input that is also a spending input — but only from PV11
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the rule moves from phase 1 to phase 2 at PV11, which changes whether collateral is forfeited
 - **Applies to**: ConwayEra + PlutusV3, `pvMajor >= 11`
 - **Behaviour**: `checkReferenceInputsNotDisjointFromInputs` fails with
   `ReferenceInputsNotDisjointFromInputs (NonEmpty TxIn)` (tag 15) if `inputs ∩ referenceInputs`
@@ -944,6 +967,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-24: `txInfoMint` carries an explicit **zero-lovelace** entry
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the zero-lovelace mint entry is what V1/V2 minting policies enumerate; the source calls it hysterical raisins and scripts depend on it
 - **Applies to**: all eras, PlutusV1/V2 (`transMintValue`); PlutusV3 uses `MintValue` from the
   same `Value` and drops the ada entry only via `PV1.getValue`
 - **Behaviour**: `transMintValue m = transCoinToValue zero <> transMultiAsset m` — the ledger
@@ -976,6 +1000,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-25: `validityInterval` → POSIX range: the **upper bound is inclusive** when there is no lower bound, in Alonzo and Babbage only
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the inclusive upper bound is asymmetric and wrong, but Alonzo and Babbage scripts were validated against it
 - **Applies to**: Alonzo + Babbage (all languages) vs Conway onwards (all languages)
 - **Behaviour**:
   | `(invalidBefore, invalidHereafter)` | Alonzo/Babbage POSIX range | Conway+ POSIX range |
@@ -1017,6 +1042,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-26: slot → POSIX time is `truncate(seconds * 1000)` on an exact rational, via `epochInfoSlotToUTCTime`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the truncation sets the boundary millisecond of every time-locked script
 - **Applies to**: all eras
 - **Behaviour**: `slotToPOSIXTime ei sysStart s =
   POSIXTime (truncate (nominalDiffTimeToSeconds (utcTimeToPOSIXSeconds t) * 1000))` where
@@ -1055,6 +1081,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-27: required signers appear in the context in **key-hash byte order**, and are also witness-required
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the 2026-09-03 review: `txInfoSignatories` is script-visible, `Alonzo/Plutus/TxInfo.hs:344-345`, so a wrong order changes script results exactly as SCR-28 does)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `txInfoSignatories` is script-visible, so its order changes script results
 - **Applies to**: Alonzo onwards, all languages
 - **Behaviour**: `txInfoSignatories = transKeyHash <$> Set.toList (reqSignerHashes)` — a
   `Set (KeyHash Guard)`, so the list is sorted by the raw 28-byte Blake2b-224 hash,
@@ -1082,6 +1109,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-28: `txInfoData` and `txInfoWdrl` are ordered by ledger `Ord`, not by wire order — and the withdrawal order differs between PlutusV1/V2 and PlutusV3
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the Plutus `StakingCredential` withdrawal order holds for PlutusV1/V2 only; PlutusV3 uses ledger `AccountAddress` order (script credentials first)
+- **Deviation**: MUST-INHERIT — scripts index into `txInfoWdrl` and `txInfoData`, so the two orders decide what a script reads
 - **Applies to**: `txInfoData` — all eras and languages. `txInfoWdrl` — **the orders differ by
   language**: Alonzo/Babbage/Conway PlutusV1 and PlutusV2 use the Plutus order; Conway PlutusV3
   uses the ledger order.
@@ -1149,6 +1177,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-29: PlutusV2/V3 `txInfoRedeemers` is built from **all** redeemers, and an unresolvable pointer fails the whole context
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an unresolvable pointer fails the whole V2/V3 context, hence phase 2 for every script in the transaction
 - **Applies to**: Babbage onwards, PlutusV2/V3
 - **Behaviour**: `transTxRedeemers` maps every entry of the tx's redeemer map through
   `redeemerPointerInverse`; if any pointer does not resolve to an item in the body the result
@@ -1178,6 +1207,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-30: reference inputs are in the V2/V3 context but their *outputs* go through the V2 translator (Byron reference input ⇒ failure)
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the 2026-09-03 review: a Byron reference input fails V2/V3 context construction, `Babbage/TxInfo.hs:393`, `:161`, so the outcome is a phase-2 failure with collateral forfeited where a passing script was expected — UTxO divergence, not merely a wrong error)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a Byron reference input fails the context, so collateral is forfeited where a passing script was expected
 - **Applies to**: Babbage onwards, PlutusV2/PlutusV3
 - **Behaviour**: `txInfoReferenceInputs = mapM transTxInInfoV2 (Set.toList referenceInputs)`
   (V3 uses `transTxInInfoV3`, which also calls `transTxOutV2`). A Byron address on a
@@ -1199,6 +1229,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-31: `TxInfo` is memoised per language per transaction, but the *script purpose* is per script
 - **Severity**: COSMETIC (performance/architecture), VALIDITY at the Dijkstra boundary
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the `TxInfo` a script sees is fixed (and from Dijkstra varies by purpose), but whether Bean memoises it per language or recomputes it per script is its own choice
 - **Applies to**: all eras
 - **Behaviour**: `TxInfoResult era` holds one lazily-computed `PlutusTxInfoResult l era` per
   supported language, shared by every script of that language in the transaction. From
@@ -1226,6 +1257,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-32: redeemer indices are indices into **ledger-sorted** collections, and the withdrawal order puts **script credentials first** — the opposite of the serialised address order
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the index order decides which redeemer a script receives, and script credentials sorting first is the opposite of the serialised byte order
 - **Applies to**: all eras
 - **Behaviour**: `getAlonzoScriptsNeeded`/`getConwayScriptsNeeded` enumerate:
   - **Spending**: `zipAsIxItem (txBody ^. inputsTxBodyL)` — a `Set TxIn`, sorted by
@@ -1279,6 +1311,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-33: an out-of-range or unmatched redeemer pointer is `ExtraRedeemers` (phase 1), computed by *symmetric difference*
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by the 2026-09-03 review, which observed that this entry and SCR-34 produce the identical consequence — `ExtraRedeemers`/`MissingRedeemers` from `Alonzo/Rules/Utxow.hs:258-273` — and asked for one grade; SCR-34's is the one kept)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the symmetric difference decides whether the transaction is accepted
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `hasExactSetOfRedeemers` builds `redeemersNeeded` from every
   `(purpose, scriptHash)` in `scriptsNeeded` whose script is **provided and non-native**, then
@@ -1308,6 +1341,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-34: **duplicate certificates** get the index of their first occurrence — in Alonzo and Babbage only
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the vector's registration certificates need no witness in Alonzo/Babbage; replaced with `ShelleyDelegCert` certificates
+- **Deviation**: MUST-INHERIT — the first-occurrence index is deliberately preserved for Alonzo and Babbage history; a plain enumeration diverges on replay
 - **Applies to**: AlonzoEra, BabbageEra (Conway forbids duplicates via `OSet`)
 - **Behaviour**: `getAlonzoScriptsNeeded` folds the certificate sequence maintaining a
   `Map TxCert Word32` of first-seen indices. The running counter still advances for *every*
@@ -1349,6 +1383,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-35: `PlutusPurpose` CBOR group tags are fixed and shared between the redeemer key and the failure encodings
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the purpose tags are in the redeemer map key, hence in the script-integrity preimage
 - **Applies to**: Alonzo onwards
 - **Behaviour**: `AlonzoPlutusPurpose` encodes as a 2-element group `<tag> <payload>`:
   Spending 0, Minting 1, Certifying 2, Withdrawing 3. Conway extends with Voting 4,
@@ -1382,6 +1417,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-36: a datum witness is required only for **PlutusV1/V2** spending scripts; PlutusV3 needs none (CIP-69) and an inline datum satisfies the requirement
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a script input is spendable without a datum
 - **Applies to**: Alonzo onwards; the `lang < PlutusV3` condition is Conway-era relevant
 - **Behaviour**: `getInputDataHashesTxBody` scans the *spending* inputs' resolved outputs:
   - `NoDatum` **and** the payment credential resolves to a **Plutus** script **and**
@@ -1418,6 +1454,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-37: the set of **allowed supplemental datums** widened in Babbage to include reference inputs and the collateral-return output
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a Babbage transaction carrying a reference input's datum is accepted
 - **Applies to**: Alonzo vs Babbage/Conway
 - **Behaviour**: any datum in `txdats` that is not *required* must be "allowed", else
   `NotAllowedSupplementalDatums notOk ok`.
@@ -1452,6 +1489,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-38: the datum handed to a spending script prefers the **inline** datum over a witness datum
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the inline datum decides the argument list a script receives
 - **Applies to**: Babbage onwards
 - **Behaviour**: `getBabbageSpendingDatum` is
   `strictMaybeToMaybe (txOut ^. dataTxOutL) <|> txOutDataFromWits` — the inline datum wins.
@@ -1485,6 +1523,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-39: reference scripts are resolved from **spending ∪ reference** inputs, keyed by recomputed `hashScript`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — which inputs contribute reference scripts decides whether the witness set is complete
 - **Applies to**: Babbage onwards
 - **Behaviour**: `getBabbageScriptsProvided` =
   `getReferenceScripts utxo (referenceInputs ∪ inputs) \`Map.union\` witnessScripts`.
@@ -1517,6 +1556,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-40: a script supplied **both** as a reference script and as a witness is an `ExtraneousScriptWitnessesUTXOW` failure
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — supplying a script both ways is a rejection, so a laxer `extra` set accepts transactions the chain rejects
 - **Applies to**: Babbage onwards
 - **Behaviour**: `babbageMissingScripts` computes
   `neededNonRefs = sNeeded \ sRefs`, `missing = neededNonRefs \ sReceived`,
@@ -1546,6 +1586,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-41: the reference-script **size** used for fees counts duplicates, and the block-level accounting changes at PV10→PV11
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the duplicate-counting size sets the minimum fee and the block-level limit
 - **Applies to**: Conway onwards
 - **Behaviour**: `txNonDistinctRefScriptsSize` sums `originalBytesSize` over
   `getReferenceScriptsNonDistinct utxo (referenceInputs ∪ inputs)` — a **list**, so the same
@@ -1582,6 +1623,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-42: phase-2 failure keeps different state in Alonzo vs Babbage/Conway
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the PPUP/GOV rule is not run at all for a `Phase2Invalid` transaction in any era
+- **Deviation**: MUST-INHERIT — the phase-2-invalid path decides the resulting UTxO set and fee pot
 - **Applies to**: Alonzo vs Babbage onwards
 - **Behaviour**: when `isPhase2Valid == Phase2Invalid`:
   - **Alonzo**: remove the collateral inputs from the UTxO; add their *entire* ada value to
@@ -1622,6 +1664,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-43: the collateral return output's `TxIx` is the **number of outputs**, saturating at `maxBound :: Word16`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the collateral return's `TxIx` is a permanent UTxO key
 - **Applies to**: Babbage onwards
 - **Behaviour**: `mkCollateralTxIn txBody = TxIn (txIdTxBody txBody) (TxIx (length outputs))`,
   and if that does not fit in a `Word16` the index is `maxBound = 65535`. The `txId` is the
@@ -1646,6 +1689,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-44: the "collateral must be ada-only" check is **relaxed** in Babbage and its failure order differs from Alonzo
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — Babbage accepts multi-asset collateral that Alonzo rejects, and the accumulated failure order reaches clients
 - **Applies to**: Alonzo vs Babbage onwards
 - **Behaviour**: the checks run only when the redeemer map is non-empty
   (`unless (null redeemers)` in `feesOK`). Alonzo's `validateCollateral` order is
@@ -1683,6 +1727,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-45: `totalCollateral`, when present, must equal the balance **exactly**, and the collateral-percentage check is `100 * balance >= collPerc * fee`
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the exact equality and the inclusive percentage boundary decide transaction validity, and the reported required amount reaches clients
 - **Applies to**: Babbage onwards (`totalCollateral`); Alonzo onwards (percentage)
 - **Behaviour**: `validateCollateralEqBalance bal txcoll` fails with
   `IncorrectTotalCollateralField bal tc` unless `bal == toDeltaCoin tc`, where
@@ -1716,6 +1761,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-46: `IsValid` semantics — a tag that disagrees with evaluation is a **phase-1** failure, and Alonzo silently skips evaluation on translation errors
 - **Severity**: CONSENSUS-CRITICAL for the `ValidationTagMismatch` half; COSMETIC for the "Alonzo silently skips" half (re-graded by the 2026-09-03 review: that half is unreachable — both `AlonzoContextError` constructors are pre-empted by phase-1 checks, `TranslationLogicMissingInput` by `BadInputsUTxO` and `TimeTranslationPastHorizon` by `OutsideValidityIntervalUTxO`/`OutsideForecast`, `Alonzo/Rules/Utxo.hs:379-398`)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a tag mismatch is a phase-1 rejection with no collateral taken, a different UTxO outcome from a phase-2 failure
 - **Applies to**: Alonzo (the skip); Babbage onwards (the fail)
 - **Behaviour**:
   - Tag `Phase2Valid` but scripts fail → `ValidationTagMismatch (IsValid True) (FailedUnexpectedly …)`.
@@ -1761,6 +1807,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-47: the `IsValid` field is **optional** in the transaction CBOR (3- or 4-element record), and excluded from the size computation
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the optional flag decides decodability, and its exclusion from the size decides the minimum fee
 - **Applies to**: Alonzo onwards
 - **Behaviour**: the mempool/N2N transaction decoder peeks at the token after `wits`; if it is
   a `bool` it is the `IsValid` flag and the record has 4 fields, otherwise the flag defaults to
@@ -1793,6 +1840,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-48: `Timelock` time predicates are **inclusive** and are `False` when the transaction omits the corresponding bound
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a missing transaction bound makes the predicate False, which decides whether a native script passes
 - **Applies to**: Allegra onwards (Alonzo/Babbage/Conway reuse `validateTimelock`)
 - **Behaviour**: given the transaction's `ValidityInterval (txStart, txExp)`:
   - `RequireTimeStart lockStart` (CBOR tag **4**, "invalid_before" in the CDDL) holds iff
@@ -1837,6 +1885,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-49: `RequireMOf` takes a **signed** `Int`; `M <= 0` is vacuously true and `M > n` is false, with early exit
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a negative `M` makes the script unconditionally true, so rejecting it rejects a script the chain accepts
 - **Applies to**: Shelley (`MultiSig`) and Allegra onwards (`Timelock`)
 - **Behaviour**: `isValidMOf n Empty = n <= 0`; `isValidMOf n (x :<| xs) = n <= 0 || …`.
   So `RequireMOf 0 []` is **True**, and a *negative* `M` (which the CBOR decoder accepts,
@@ -1867,6 +1916,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-50: `MultiSig` and `Timelock` share tags 0–3 so Shelley scripts deserialise unchanged in Allegra+, but the **script hash prefix differs by nothing** — the hash is stable across eras
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — the script bytes include the `581c` byte-string header; hash vector recomputed
+- **Deviation**: MUST-INHERIT — the shared tags and the `0x00` prefix are what keep Shelley UTxOs spendable after the Allegra fork
 - **Applies to**: Shelley → Allegra/Mary/Alonzo/Babbage/Conway
 - **Behaviour**: `TimelockRaw` uses the same summand tags as `MultiSigRaw`
   (0 signature, 1 all-of, 2 any-of, 3 m-of-n) and adds 4/5 for the time bounds — the comment
@@ -1908,6 +1958,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-51: native scripts are validated **only when needed**, and only against the transaction's VKey witnesses
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — validating an unneeded native script rejects transactions the chain accepts
 - **Applies to**: Babbage onwards (the "only when needed" part)
 - **Behaviour**: Alonzo validates every native script in `scriptsProvided`
   (`Shelley.validateFailedNativeScripts`); from Babbage, `validateFailedBabbageScripts` filters
@@ -1944,6 +1995,7 @@ turns on this behaviour must pin the Plutus version it assumes.
 ### SCR-52: the language set is derived from the **needed and provided** Plutus scripts, which includes reference scripts
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the language set is exactly what `mkScriptIntegrity` hashes
 - **Applies to**: Alonzo onwards (Babbage onwards for the reference-script part)
 - **Behaviour**: `asatPlutusLanguagesUsed =
   Set.fromList [plutusLanguage spr | (_, SupportedPlutusRunnable spr) <- plutusScriptsUsed]`
@@ -1989,6 +2041,7 @@ were written from the ledger source directly.
 ### SCR-53: empty redeemer, datum and script sets **cannot appear on the wire** from decoder version 9
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — an empty collection is a decode failure from PV9, so accepting it accepts a block the chain rejects
 - **Applies to**: the Alonzo transaction witness set (keys 1, 3, 4, 5, 6, 7); the split is at
   decoder version 9 (Conway)
 - **Behaviour**: from decoder version 9 every collection in the witness set is decoded by a
@@ -2047,6 +2100,7 @@ were written from the ledger source directly.
 ### SCR-54: **duplicate redeemer keys collapse, last one wins** — and the hashed bytes keep both
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — last-wins on duplicate redeemer keys sets the redeemer a script receives and the declared ExUnits, while the hash covers both entries
 - **Applies to**: Alonzo onwards, every protocol version, both the map and the list encoding
 - **Behaviour**: neither redeemer decoder checks for duplicate keys. The map form accumulates
   `(purpose, (data, exUnits))` pairs into a list and hands them to `Map.fromList`; the list form
@@ -2085,6 +2139,7 @@ were written from the ledger source directly.
 ### SCR-55: `TxDats` set-tag and duplicate handling changes twice — at PV9 and again at PV12
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the two switches decide decodability, and the received bytes decide the script-integrity hash
 - **Applies to**: witness-set key 4, decoder versions < 9, 9–11, and ≥ 12
 - **Behaviour**: three distinct decoders:
   - **< 9**: `decodeList decCBOR` then `Map.fromElems hashData`. A plain CBOR array; the `258`
@@ -2131,6 +2186,7 @@ were written from the ledger source directly.
 ### SCR-56: the PV11 block-level reference-script accumulator adds outputs but never removes consumed inputs
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis; re-graded INTEROP -> CONSENSUS-CRITICAL on 2026-09-03 after re-reading `totalRefScriptSizeInBlock`. The review graded this reporting-only, which holds for the specific already-spent-input case it considered, but the accumulator rule sets the total for *every* PV11 block: modelling `accUtxo` as a real UTxO that deletes spent inputs yields a strictly smaller total, so such an implementation accepts blocks the node rejects with `BodyRefScriptsSizeTooBig`. That is a block-validity divergence, not a reporting difference.
+- **Deviation**: MUST-INHERIT — the never-shrinking accumulator sets every PV11 block's reference-script total, hence `BodyRefScriptsSizeTooBig`
 - **Applies to**: Conway, `pvMajor >= 11`, the BBODY reference-script size check
 - **Behaviour**: `totalRefScriptSizeInBlock` folds `(accUtxo, accSum)` over the block's
   transactions. For each transaction it (a) computes `txNonDistinctRefScriptsSize (UTxO accUtxo)`
@@ -2174,6 +2230,7 @@ were written from the ledger source directly.
 ### SCR-57: two different `EpochInfo` objects govern slot → time, and only one of them is extended
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the two horizons decide whether a transaction fails in phase 1 or phase 2, which changes whether collateral is taken
 - **Applies to**: Alonzo onwards
 - **Behaviour**: the phase-1 `OutsideForecast` guard and the script-context time translation do
   **not** use the same `EpochInfo`.
@@ -2217,6 +2274,7 @@ were written from the ledger source directly.
 ### SCR-58: the `Redeemer` record and the `ExUnits` pair both accept **indefinite-length** arrays
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — indefinite-length forms decode to the same value but hash differently, and rejecting them rejects transactions the chain accepts
 - **Applies to**: Alonzo onwards, every protocol version
 - **Behaviour**: `decodeRecordNamed "Redeemer"` (expected length `listLen purpose + 2` = 4 for
   `AsIx`) and `decodeRecordNamed "ExUnits"` (length 2) both reach `decodeListLenOrIndef` through
@@ -2253,6 +2311,7 @@ were written from the ledger source directly.
 ### SCR-59: the Voting redeemer index follows `Ord Voter` — committee, then DRep, then stake pool
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `Ord Voter` decides which redeemer a voting script receives
 - **Applies to**: Conway onwards, `VotingPurpose`
 - **Behaviour**: voting purposes are `zipAsIxItem (Map.keys (unVotingProcedures …))` over a
   `Map Voter …`, so the index order is the derived `Ord Voter`. `Voter` declares
@@ -2294,6 +2353,7 @@ were written from the ledger source directly.
 ### SCR-60: the Conway cost-model decoder still **fails** when Plutus rejects a known language's model
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a Plutus construction failure aborts the whole `CostModels` decode, deciding whether a parameter update applies
 - **Applies to**: `mkCostModelsLenient`, decoder version ≥ 9
 - **Behaviour**: SCR-10's "from PV9 any `[int]` is accepted" holds only to the extent that
   Plutus accepts it. `mkCostModelsLenient` folds over the `Map Word8 [Int64]`; for every byte
@@ -2338,6 +2398,7 @@ were written from the ledger source directly.
 ### SCR-61: the block-level Plutus script cache is a **deserialisation** cache, never a source of provided scripts
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — resolving only from `scriptsProvided` decides the transaction's language set, hence its script-integrity hash
 - **Applies to**: Alonzo onwards, `resolveNeededPlutusScriptsWithPurpose`
 - **Behaviour**: the resolver takes both this transaction's `scriptsProvided` and a block-level
   `plutusScriptsCache` carried across transactions. `lookupPlutusScriptRunnable sh` looks in
@@ -2379,6 +2440,7 @@ were written from the ledger source directly.
 ### SCR-62: Conway renumbers **every** UTXOW predicate failure, and flattens the Alonzo/Babbage nesting
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the per-era tag sets and wrapper shapes are what node-to-client consumers decode
 - **Applies to**: node-to-client / `ledger-state` consumers, Conway onwards
 - **Behaviour**: the three eras use three different tag sets, and two different *shapes*.
   Alonzo nests the Shelley failure under tag 0; Babbage nests the whole Alonzo failure under

@@ -7,6 +7,7 @@ Scope: `cardano-ledger/eras/*/impl/src/**` and `cardano-ledger/libs/cardano-ledg
 ### FEE-01: Shelley-MA `scaledMinDeposit` derives `coinsPerUTxOWord` at runtime, not from a protocol parameter
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — Mary only, not Allegra; nine exact goldens exist at `Mary/Golden.hs:83-215`; the vector now discriminates floor from round
+- **Deviation**: MUST-INHERIT — the floor-divided per-word price is the exact min-ada a Mary multi-asset output must hold
 - **Applies to**: **Mary only.** Allegra's `getMinCoinTxOut pp _txOut = pp ^. ppMinUTxOValueL` is the flat Shelley rule (`cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/TxOut.hs:31`); only Mary wires `scaledMinDeposit` (`cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/TxOut.hs:33`). Allegra has no multi-asset `Value`, so the scaling formula cannot apply there at all.
 - **Behaviour**: `scaledMinDeposit v (Coin mv)`: if `isAdaOnly v`, result is exactly `Coin mv` (the raw `minUTxOValue` param). Otherwise `Coin $ max mv (coinsPerUTxOWord * (utxoEntrySizeWithoutVal + size v))` where `utxoEntrySizeWithoutVal = 6 + 14 + 7 = 27` and `coinsPerUTxOWord = quot mv (utxoEntrySizeWithoutVal + coinSize)` with `coinSize = 0`, i.e. `coinsPerUTxOWord = quot mv 27` — **integer division, rounds down**, recomputed from `minUTxOValue` on every call, not a stored/separate protocol parameter.
 - **Naive-implementation trap**: Treating `minUTxOValue` as a flat per-output minimum (as in pure Shelley) instead of re-deriving a per-word price via floor division by 27 and then rescaling by `(27 + size v)`.
@@ -28,6 +29,7 @@ scaledMinDeposit v (Coin mv)
 ### FEE-02: Alonzo `coinsPerUTxOWord` is a real protocol param, and `utxoEntrySize` adds a flat `dataHashSize` surcharge
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the test's "29" is now explained (27 + the 2-word ada-only `size`), and the same derivation is shown to produce mainnet's 34482
+- **Deviation**: MUST-INHERIT — the flat 10-word datum-hash surcharge moves the Alonzo min-ada threshold for every output carrying one
 - **Applies to**: Alonzo
 - **Behaviour**: `getMinCoinTxOut pp txOut = Coin (utxoEntrySize txOut * cpw)` where `cpw` comes straight from `pp ^. ppCoinsPerUTxOWordL` (now a genuine, upgradable protocol parameter). `utxoEntrySize txOut = 27 + size v + dataHashSize dh`, with `dataHashSize SNothing = 0`, `dataHashSize (SJust _) = 10` (constant 10 words regardless of actual hash length).
 - **Naive-implementation trap**: Reusing the Mary/Allegra "derive coinsPerUTxOWord from minUTxOValue" logic instead of reading the dedicated param; forgetting the flat +10 word datum-hash surcharge.
@@ -47,6 +49,7 @@ utxoEntrySize txOut = utxoEntrySizeWithoutVal + size v + dataHashSize dh
 ### FEE-03: Babbage/Conway/Dijkstra min-UTxO measures the WHOLE `TxOut` as it arrived on the wire (not just the `Value`, and not a re-serialisation)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the size is the `decodeSized` on-wire byte span, not a re-serialisation; the 978597 figure is arithmetically impossible (correct: 978370); and the 67/39 byte counts hold only for the map form, while the reference encoder emits the array form (65/37)
+- **Deviation**: MUST-INHERIT — the priced byte count is the sender's wire span, so a re-encoding port mis-prices ordinary outputs in both directions
 - **Applies to**: Babbage, Conway, Dijkstra (Conway/Dijkstra reuse `babbageMinUTxOValue` unchanged)
 - **Behaviour**: `babbageMinUTxOValue pp sizedTxOut = Coin $ fromIntegral (constantOverhead + sizedSize sizedTxOut) * fromIntegral cpb` with `constantOverhead = 160` and `cpb` from `ppCoinsPerUTxOByteL`. **`sizedSize` is the byte length of the output as it appeared on the wire, not a re-encoding of it.** Outputs in a decoded Babbage/Conway tx body are `Sized (TxOut era)` decoded with `From` (`cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/TxBody.hs:544-545`; `Conway/TxBody.hs:191, 234`), which resolves to `instance DecCBOR (Sized a)` -> `decodeSized`, and `decodeSized` records the decoder's own `ByteSpan`:
 ```haskell
@@ -78,6 +81,7 @@ babbageMinUTxOValue pp sizedTxOut =
 ### FEE-04: Word<->byte `coinsPerUTxOWord`/`coinsPerUTxOByte` conversion floors on the era upgrade — and the *other* conversion does no division at all
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the `...InTx` path performs NO division (it copies the per-word value into the per-byte field verbatim) and lives in `cardano-ledger-api` transaction translation, not in a Babbage-era protocol-parameter update
+- **Deviation**: MUST-INHERIT — path (a) fixes `coinsPerUTxOByte` for every Babbage min-ada, and path (b) decides the bytes of a translated Alonzo transaction
 - **Applies to**: (a) the Alonzo->Babbage era upgrade of `PParams`; (b) `cardano-ledger-api`'s translation of an **Alonzo-era** transaction that carries an Alonzo `Update` into Babbage (e.g. a mempool era transition). A *Babbage-era* transaction cannot touch this parameter at all: `BabbagePParams` has no `coinsPerUTxOWord` field (`cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/PParams.hs:307`).
 - **Behaviour**: Two conversions exist, and only one of them is a conversion.
   - **(a) Era upgrade.** `upgradePParamsHKD () = upgradeBabbagePParams True` (`PParams.hs:181`) selects `coinsPerUTxOWordToCoinsPerUTxOByte (CoinPerWord (Coin c)) = CoinPerByte . CompactCoin $ fromIntegral (c \`div\` 8)` (`:392`) — **floor** division by 8 (a word is 8 bytes). This is the path that affects chain state.
@@ -99,6 +103,7 @@ coinsPerUTxOWordToCoinsPerUTxOByteInTx (CoinPerWord (Coin c)) = CoinPerByte . to
 ### FEE-05: `Val.size` ada-only fast path is a hardcoded constant `2`, documented as WRONG for Mary
 - **Severity**: CONSENSUS-CRITICAL (re-graded from "COSMETIC / INTEROP" by review 2026-09-03: the `size = 2` branch **is** consensus in Alonzo — it is the branch `utxoEntrySize` takes for every ada-only output, so each must hold at least `29 * coinsPerUTxOWord` = 999,978 lovelace on mainnet, asserted at `Alonzo/Golden.hs:179`; a port that "fixes" it to 0 words accepts ada-only outputs in `[931_014, 999_977]` that the chain rejects)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the hardcoded `2` is Alonzo's ada-only floor, 999,978 lovelace rather than 931,014
 - **Applies to**: Mary onward (`MaryValue` is reused as the `Value` type through Dijkstra)
 - **Behaviour**: `size vv@(MaryValue _ (MultiAsset m)) | Map.null m = 2` — for any ada-only value, `size` unconditionally returns `2`, annotated in-source as an approximation that is only valid for Alonzo's compact representation, not Mary's. In practice this branch is unreachable from Mary's own min-ada formula because `scaledMinDeposit` short-circuits on `isAdaOnly` before ever calling `size` (see FEE-01), but it IS reached directly by Alonzo's `utxoEntrySize` (FEE-02).
 - **Naive-implementation trap**: Assuming `size` is always semantically meaningful/consistent across eras just because it has one shared implementation; missing that its ada-only branch is explicitly flagged incorrect for the era whose module it lives in.
@@ -121,6 +126,7 @@ coinsPerUTxOWordToCoinsPerUTxOByteInTx (CoinPerWord (Coin c)) = CoinPerByte . to
 ### FEE-06: Exact `Value` representation-size formula (bytes) and its magic constants
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — cross-policy name deduplication and ceiling rounding move min-ada by whole words
 - **Applies to**: Mary onward, wherever `Val.size` is used (Alonzo min-ada, etc.)
 - **Behaviour**: For a non-ada-only value with triples `[(PolicyID, AssetName, Integer)]`:
   `representationSize = abcRegionSize + pidBlockSize + anameBlockSize` where
@@ -149,6 +155,7 @@ repOverhead = 4 + adaWords + numberMulAssets   -- 4 + 1 + 1 = 6
 ### FEE-07: `maxValSize` is a HARDCODED CONSTANT (4000) in Allegra/Mary, only becomes a real protocol parameter from Alonzo
 - **Severity**: CONSENSUS-CRITICAL (re-graded from INTEROP by review 2026-09-03: this is the same class as FEE-36/FEE-37 — a hard-coded era constant with no parameter to read; any other value diverges on Mary-era replay, `Allegra/Rules/Utxo.hs:258`)
 - **Verified**: CORRECTED by review 2026-09-03 — the `Value` is serialised at the era's *current* `pvMajor`, not "the Alonzo CDDL version", and the check is effectively Mary-only because an Allegra `Value` is a bare `Coin`
+- **Deviation**: MUST-INHERIT — the hardcoded 4000 is the only output-size bound Mary has, and sourcing it from a parameter diverges on Mary replay
 - **Applies to**: Allegra, Mary vs. Alonzo+. In Allegra the check is vacuous: the era's `Value` is `Coin`, at most 9 CBOR bytes. Mary reuses the Allegra rule wholesale (`cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Rules/Utxo.hs:14-22`; there is no Mary-specific `validateOutputTooBigUTxO`), so 4000 bites only in Mary.
 - **Behaviour**: `validateOutputTooBigUTxO` in Allegra/Mary uses `maxValSize = 4000 :: Int64` as a literal constant baked into the code — it cannot be changed by any protocol-parameter update in these eras. Starting Alonzo, `ppMaxValSizeL` becomes a genuine, updatable `PParams` field (`Word32`), read via `pp ^. ppMaxValSizeL`.
 - **Naive-implementation trap**: Modeling `maxValSize` as a protocol parameter uniformly from genesis, or looking it up in Shelley/Allegra/Mary genesis JSON (it isn't one there) — a reimplementer must hardcode 4000 for those eras specifically.
@@ -167,6 +174,7 @@ repOverhead = 4 + adaWords + numberMulAssets   -- 4 + 1 + 1 = 6
 ### FEE-08: `maxValSize` check uses real CBOR byte length, NOT the `Val.size` word-count formula — two unrelated "size" concepts
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the cap is measured in CBOR bytes, so a word-count port rejects and accepts at the wrong point
 - **Applies to**: All eras from Allegra onward
 - **Behaviour**: The `OutputTooBigUTxO` check computes `serSize = BSL.length (serialize protVer v)` — the literal CBOR-encoded byte length of the `Value` — and compares against `maxValSize` (bytes). This is entirely separate machinery from `Val.size` (word-count formula, FEE-06) used for min-ada. A reimplementer who computes one "value size" and reuses it for both min-ada and max-value-size checks will get both wrong.
 - **Naive-implementation trap**: Believing "size of a value" is one number; conflating the compact in-memory word-count heuristic (`Val.size`, used for pricing/min-ada) with the actual serialized-bytes ceiling (`maxValSize`, used as a DoS/blob-size guard).
@@ -187,6 +195,7 @@ repOverhead = 4 + adaWords + numberMulAssets   -- 4 + 1 + 1 = 6
 ### FEE-09: `isMultiAssetSmallEnough` (Word16 compact-offset limit, 65535) is a SEPARATE hard cap from `maxValSize`
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by review 2026-09-03: it is a hard decode failure of the whole transaction/block, version-independent, and the *only* bound on the `Mint` field, which `maxValSize` never sees — a 1,489-asset mint fits comfortably inside `maxTxSize` and is rejected solely by `Value.hs:337`)
 - **Verified**: CORRECTED by review 2026-09-03 — `valueFromList` contains no size check; the `assert` sits in compaction/decompaction, and a dedicated negative golden exists
+- **Deviation**: MUST-INHERIT — the 65535 predicate decides whether the transaction decodes at all, and it is the only bound on the mint field
 - **Applies to**: Mary onward, enforced at decode time and by an `assert` at compaction/decompaction time
 - **Behaviour**: Independent of the protocol-parameter-governed `maxValSize`, every `MultiAsset` must satisfy `44 * totalAssetEntries + 28 * numUniquePolicyIds <= 65535` (derives from the compact representation's Word16 offset table, worst-case 32-byte asset names, coefficient 44 = 8+2+2+32). It is enforced in two places, and `valueFromList` is **not** one of them: (a) on CBOR decode, as the last step of `decodeMultiAsset` (`Mary/Value.hs:337`) — and at PV < 9 that check runs on the map *after* zero-pruning (`:341-342` prunes, then `:337` measures; see FEE-53); (b) as a Haskell `assert` inside the compact `to` (`:599`) and `from` (`:744-745`). The `assert` is kept live in release builds by `-fno-ignore-asserts` (`cardano-ledger/eras/mary/impl/cardano-ledger-mary.cabal:104`) and throws `AssertionFailed`, which is a crash, not a decoder error (`ValueSpec.hs:129-133` asserts exactly that). `valueFromList` (`:915-916`) and `multiAssetFromList` (`:912-913`) contain no size check at all. Not parameterizable, independent of `ppMaxValSizeL`.
 - **Naive-implementation trap**: Relying solely on `maxValSize` (protocol param) as "the" value-size limit and missing this second, protocol-version-independent, non-configurable structural cap baked into the compact CBOR/memory representation.
@@ -207,6 +216,7 @@ ma <$ unless (isMultiAssetSmallEnough ma) (fail "MultiAsset is too big to compac
 ### FEE-10: Zero-quantity `MultiAsset` entries: decode behaviour is PROTOCOL-VERSION-GATED (silently pruned -> hard rejected)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the same bytes must decode-and-prune before PV 9 and fail decode from PV 9 on
 - **Applies to**: pre-Conway (protocol version < 9): silently pruned; Conway (v9-11): hard rejected; Dijkstra (v12+): additionally rejects an explicit empty outer map
 - **Behaviour**: `decodeMultiAsset` branches on protocol version:
   - `< v9`: `decodeWithPrunning` — decodes zero entries and then calls `pruneZeroMultiAsset` (`filterMultiAsset (\_ _ -> (/= 0))`) to silently strip them post-hoc. A zero-quantity asset entry on the wire is accepted and silently dropped.
@@ -235,6 +245,7 @@ decodeMultiAsset decodeAmount = do
 ### FEE-11: `MultiAsset` equality treats a stored zero as equal to "absent" — but `Val.size` counts it as a real entry
 - **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: a non-canonical zero cannot arise through decode — pruned or rejected, FEE-10 — nor through arithmetic — FEE-13; the actionable rule is simply "keep maps canonical")
 - **Verified**: CORRECTED by review 2026-09-03 — `valueFromList` cannot produce a stored zero; only the raw `MultiAsset`/`Map` constructors can
+- **Deviation**: MAY-HARDEN — the `Eq`-versus-`size` asymmetry is reachable only through the raw constructors, which Bean need never expose; canonicity itself is pinned by FEE-10 and FEE-13
 - **Applies to**: All eras (structural property of `MultiAsset`/`MaryValue`)
 - **Behaviour**: `instance Eq MultiAsset where MultiAsset x == MultiAsset y = CM.pointwise (CM.pointwise (==)) x y` — `pointwise` (from `Data.CanonicalMaps`) treats any key missing on one side as implicitly holding `zeroC`, so a map with an explicit `{pid -> {name -> 0}}` entry compares `==` to a map lacking that key entirely, **as long as one whole side of the comparison has already been fully consumed down to an empty map (`Tip`)** — see FEE-44 for a deeper, asymmetric-recursion subtlety in this same function that breaks even that guarantee once BOTH sides are non-empty. But `Val.size` (FEE-06) computes `representationSize` from the literal list of triples returned by `gettriples`, which **includes** the zero-quantity entry, adding a full 12-byte slot (+ policy/name-dedup contribution) to the size — inflating min-ada even though the value is `==` to a strictly smaller one. Genuine "Eq-equal-but-different-size" pairs require the **raw `MultiAsset`/`Map` constructors** — e.g. `MultiAsset (Map.singleton pid (Map.singleton name 0))`. `valueFromList` cannot produce one: it routes through `multiAssetFromList` -> `insertMultiAsset (+)`, and `insertMultiAsset` never stores a zero (`if new == 0 then m2 else Map.insert ...` at `Mary/Value.hs:858-860`, `if new == 0 then link2 l1 l2 ...` at `:867-869`, and a merged zero is deleted at `:845-850`). Every smart constructor and combinator — `valueFromList`, `multiAssetFromList`, `insertMultiAsset`, `filterMultiAsset`, `mapMaybeMultiAsset`, `<>`, `invert`, `scale` — is canonical, and decode prunes or rejects (FEE-10).
 - **Naive-implementation trap**: Assuming `Eq`-equal `Value`s must have identical `size`/min-ada — they don't, if either side carries a non-canonical explicit zero.
@@ -255,6 +266,7 @@ pointwise p m (Bin _ k v2 ls rs) = case Map.splitLookup k m of
 ### FEE-12: A negative asset quantity CANNOT be decoded into a `TxOut`'s `Value` at all — the decoder itself is unsigned (`Word64`-based); only the `Mint` field's decoder is signed (`Int64`-bounded)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — an output value decodes unsigned and a mint signed, so one shared decoder accepts or rejects the wrong transactions
 - **Applies to**: All eras from Mary onward
 - **Behaviour**: A `TxOut`'s `Value` (`MaryValue`) has its own dedicated `DecCBOR` instance, `decCBOR = decodeMaryValue`, which for the multi-asset case calls `decodeValuePair (toInteger <$> decodeWord64)` — i.e. every asset quantity inside an output's `Value` is decoded via `decodeWord64`, an UNSIGNED decoder that only accepts CBOR major-type-0 (non-negative) integers; a CBOR-encoded negative integer (major type 1) in this position fails to decode outright, before any semantic validation rule ever runs. This is a *different* decoder from the generic `instance DecCBOR MultiAsset where decCBOR = decodeMultiAsset decodeIntegerBounded64` used for the `Mint` field (`mintTxBodyL :: Lens' (TxBody l era) MultiAsset`, decoded via the bare `MultiAsset` instance): `decodeIntegerBounded64` explicitly accepts CBOR major-type 0 OR 1 (unsigned or negative) integers within `[minBound::Int64, maxBound::Int64]`, deliberately avoiding `cborg`'s own `decodeInt64` because of a documented overflow bug in that library function. So the SAME `MultiAsset`/quantity machinery is wired to two structurally different amount-decoders depending on whether it's reached through `TxOut`'s `Value` (unsigned `Word64`) or through the bare `MultiAsset` `Mint` field (signed, `Int64`-bounded) — both then separately subject to the zero-rejection gating of FEE-10.
 - **Naive-implementation trap**: Sharing one decoder/bound-check for both mint and output-value amounts (plausible, since both are nominally "MultiAsset quantities" of the same Haskell type) will either (a) wrongly allow negative amounts to decode in transaction outputs — breaking the entire multi-asset accounting model, since nothing downstream expects to need to reject an already-impossible-to-decode value — or (b) wrongly reject legitimate negative mint amounts (burns) if the output's stricter unsigned rule is mistakenly applied to mint.
@@ -288,6 +300,7 @@ decodeIntegerBounded64 = do
 ### FEE-13: `canonicalMapUnion` (MultiAsset's `<>`) self-prunes results that sum to exactly zero
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by review 2026-09-03: a port that keeps zero entries fails the `consumed == produced` equality on **every full burn** and fails `Val.isAdaOnly` on **every fully-returned multi-asset collateral** — both are accept/reject divergences, not size approximations)
 - **Verified**: CORRECTED by review 2026-09-03 — `valueFromList` cannot produce the non-canonical state either (only the raw constructors can), the singleton fast paths prune too, and the severity is re-graded to CONSENSUS-CRITICAL
+- **Deviation**: MUST-INHERIT — an unpruned zero fails `consumed == produced` on every full burn and `isAdaOnly` on every fully-returned multi-asset collateral
 - **Applies to**: All eras — governs every `Value`/`MultiAsset` addition (`<+>`/`<>`), including mint-application to balances
 - **Behaviour**: `MultiAsset`'s `Semigroup` instance is `canonicalMapUnion (canonicalMapUnion (+))`. `canonicalMapUnion` checks, at every merged key, whether the combined value equals `zeroC`; if so, the key is dropped (`link2 l1l2 r1r2`, no re-insertion) rather than retained. The general case is `CanonicalMaps.hs:51-62` (quoted below); the singleton fast paths `canonicalMapUnion f t1 (Bin _ k x Tip Tip) = canonicalInsert f k x t1` (`:47-50`) prune through `canonicalInsert` (`:75-85`) instead, with the same result. So arithmetic on `MultiAsset`/`MaryValue` (e.g. minting then burning the same asset within balance-tracking) never produces a lingering explicit-zero entry. **Nor can any smart constructor**: `valueFromList` routes through `insertMultiAsset`, which never stores a zero (`Mary/Value.hs:845-869`, FEE-11). The only way to reach the non-canonical state exploited in FEE-11/FEE-44 is the raw `MultiAsset`/`Map` constructor.
 - **Naive-implementation trap**: Implementing `Value` addition as a naive `Map.unionWith (+)` (which retains zero results) rather than pruning the result. This is not a cosmetic size difference — it breaks two consensus predicates directly, because both are written against the *structure* of the map rather than its arithmetic meaning:
@@ -311,6 +324,7 @@ instance Semigroup MultiAsset where
 ### FEE-14: Deposit refunds always use the amount stored at registration time, never the current PParam — true since Shelley, not a Conway novelty
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the refund amount enters the balance equation, so stored-versus-current deposit flips conservation
 - **Applies to**: All eras Shelley through Dijkstra (stake key deposits)
 - **Behaviour**: `shelleyTotalRefundsTxCerts` takes a `lookupDeposit :: Credential Staking -> Maybe Coin` function, not the current `PParams`. On deregistration it uses `lookupDeposit cred` (the *stored* deposit) unless the same credential was registered earlier in the same transaction, in which case it uses the current `pp ^. ppKeyDepositL` (correct, since nothing is stored yet). The lookup function is `lookupDepositDState`, which reads `accountState ^. depositAccountStateL` from the per-credential `dsAccounts` map — i.e. the deposit amount is stored per-credential at registration and never recomputed from current params.
 - **Naive-implementation trap**: A reimplementer who only tracks "is this credential registered" (boolean) and computes refunds as `currentPParams.keyDeposit` will be wrong the instant `keyDeposit` changes via a parameter update between a key's registration and its deregistration.
@@ -338,6 +352,7 @@ lookupDepositDState DState {dsAccounts} cred = do
 ### FEE-15: Pool re-registration never re-charges or refunds the deposit — deposit is fixed at first registration
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by review 2026-09-03: the finding's own stated consequence is a wrong deposit total in `consumed == produced`, which is the same class of divergence as FEE-14; `Shelley/TxCert.hs:611-630`)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — re-charging or refunding on re-registration changes the deposit total the transaction must balance
 - **Applies to**: All eras with `POOL`/`DELEG` rule (Shelley onward)
 - **Behaviour**: On `RegPool` for a pool already in `psStakePools`, the code takes the "re-register" branch, which only updates `psFutureStakePoolParamsL` and clears `psRetiringL` — the stored `spsDeposit` in `StakePoolState` is left untouched. `mkStakePoolState (pp ^. ppPoolDepositCompactL) ...` (storing the current deposit param) only happens on first registration (`Nothing` branch). Additionally, `shelleyTotalDepositsTxCerts` explicitly excludes pools that are `isRegPoolRegistered` from the deposit sum, so a re-registration certificate costs zero deposit even if `poolDeposit` param has since increased.
 - **Naive-implementation trap**: Charging a deposit on every `RegPool` cert regardless of prior registration status, or updating the stored deposit to the current param on re-registration.
@@ -361,6 +376,7 @@ lookupDepositDState DState {dsAccounts} cred = do
 ### FEE-16: Pool deposit refund at retirement uses the stored per-pool deposit; if reward account is unregistered, refund goes to treasury instead of being lost
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides the treasury and reward-account balances produced at POOLREAP
 - **Applies to**: All eras with `POOLREAP` (Shelley onward)
 - **Behaviour**: At epoch boundary, for each pool retiring this epoch, `spsDeposit sps` (the value stored in `StakePoolState` at registration — see FEE-15) is looked up. Pools are split via `Map.partitionWithKey (\stakeCred _ -> isAccountRegistered stakeCred accounts)` into `refunds` (credited to the reward account balance) and `unclaimedDeposits`. The `unclaimed` sum is added to `casTreasury`, not returned to the pool operator by any other means and not burned.
 - **Naive-implementation trap**: Assuming pool deposit refund always succeeds (goes to the pool's reward account) — a pool operator can deregister their stake key before pool retirement completes, causing the deposit to permanently go to the treasury instead of their wallet.
@@ -386,6 +402,7 @@ lookupDepositDState DState {dsAccounts} cred = do
 ### FEE-17: Conway DRep deposit is validated with EXACT equality, not "at least"
 - **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here: this is an accept/reject check of the same kind as FEE-23, which is graded CONSENSUS-CRITICAL. Grade preserved pending a catalogue-wide normalisation across 01-45; treat it as accept/reject-divergent.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — exact equality against `ppDRepDeposit` is the accept/reject test for every DRep registration
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ConwayRegDRep` requires `deposit == ppDRepDeposit` (current param at time of registration) exactly — over- or under-paying both fail with `ConwayDRepIncorrectDeposit`. This differs from the general UTxO balance rule's usual "at least" semantics elsewhere in the ledger, and from the stake-key deposit which is optional to even specify in Conway (see FEE-20).
 - **Naive-implementation trap**: Treating DRep deposit like fee/collateral checks (`>=`) rather than strict equality; or treating it as optional like the stake key deposit field.
@@ -406,6 +423,7 @@ lookupDepositDState DState {dsAccounts} cred = do
 ### FEE-18: DRep deposit is never auto-refunded on expiry/inactivity — requires an explicit `UnRegDRep` cert whose refund value must exactly match the stored deposit
 - **Severity**: VALIDITY
 - **Verified**: CORRECTED by review 2026-09-03 — "an explicit signed transaction from anyone" is wrong: UTXOW requires a witness for the DRep credential itself
+- **Deviation**: MUST-INHERIT — auto-refunding an expired DRep changes `VState` contents and account balances
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: DRep "expiry" (`drepExpiry`, tracked via `vsNumDormantEpochsL`/`computeDRepExpiryVersioned`) only affects whether the DRep is counted in ratification — an expired/inactive DRep's registration and deposit remain in `vsDReps` indefinitely. The deposit is returned only by submitting `ConwayUnRegDRep cred refund`, and `refund` is checked to equal exactly `drepState ^. drepDepositL` (the stored value), else `ConwayDRepIncorrectRefund`.
 - **Naive-implementation trap**: Modelling DRep expiry like a governance-action's automatic epoch-boundary "removed->refunded" lifecycle (FEE-19) — assuming an inactive DRep's deposit is swept back automatically. It is not; it requires an explicit `UnRegDRep` certificate in a transaction. **The GOVCERT rule alone checks only the refund amount, but the DRep credential must still witness the transaction**, enforced one rule up in UTXOW: `getScriptWitnessConwayTxCert` requires the script hash of `ConwayUnRegDRep`'s credential (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/TxCert.hs:828`) and `getVKeyWitnessConwayTxCert` requires its key hash (`:848`). "Anyone" cannot deregister a DRep; a port that reads GOVCERT in isolation and concludes otherwise would accept a deposit theft.
@@ -428,6 +446,7 @@ lookupDepositDState DState {dsAccounts} cred = do
 ### FEE-19: Governance-action deposit refund at epoch boundary is conditional on the return account still being registered; unclaimed amounts go to treasury
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — decides whether a governance-action deposit returns to the account or falls to the treasury
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `returnProposalDeposits`, run in the `EPOCH` rule over `removedProposals` (enacted or expired governance actions), refunds `gasDeposit gas` to the account keyed by `gasReturnAddr gas`'s credential only if `updateLookupAccountState` finds that credential currently registered in `Accounts`; otherwise the `GovActionId -> Coin` pair is collected into an `unclaimed` map that later flows into the treasury.
 - **Naive-implementation trap**: Assuming the deposit-return address in a `ProposalProcedure` is always paid — a proposer can deregister their stake credential between proposing and the action's enactment/expiry, causing the deposit to be silently redirected to the treasury rather than failing or reverting.
@@ -452,6 +471,7 @@ returnProposalDeposits removedProposals oldAccounts =
 ### FEE-20: Conway stake-key registration/deregistration deposit fields are OPTIONAL (`StrictMaybe Coin`) for Shelley-cert backward compatibility — only checked when present
 - **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here, alongside FEE-17/22/24; grade preserved pending a catalogue-wide normalisation across 01-45)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — whether the optional deposit field is checked decides acceptance of Shelley-shaped certificates in Conway
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `ConwayRegCert :: Credential Staking -> StrictMaybe Coin -> ConwayDelegCert` and `ConwayUnRegCert` similarly. If `SNothing`, no deposit/refund check runs at all — `forM_ sMayDeposit checkDepositAgainstPParams` simply does nothing on `SNothing`; the account is still registered with deposit = current `ppKeyDepositCompact` regardless (`registerConwayAccount stakeCred ppKeyDepositCompact Nothing`). Only `ConwayRegDelegCert` (register+delegate in one cert) makes the deposit mandatory (a plain `Coin`, not `StrictMaybe`).
 - **Naive-implementation trap**: Assuming every Conway registration certificate carries an explicit, always-checked deposit value equal to what's charged. In fact the CBOR-encoded amount is optional (old-style Shelley cert encoding is preserved via `SNothing`), and when omitted the ledger silently uses the current param with no on-cert value to cross-check.
@@ -478,6 +498,7 @@ data ConwayDelegCert
 ### FEE-21: Protocol-version-gated predicate-failure constructor swap at PV>=11 for incorrect deposits/refunds (same validation, different error type)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the constructor is CBOR-serialised into `ApplyTxError` and read by clients at both protocol versions
 - **Applies to**: Conway, protocol version boundary at major version 11 (`pvMajor pv > natVersion @10`)
 - **Behaviour**: The underlying check (`deposit == ppKeyDeposit`, `refund == expectedRefund`) is unchanged across the boundary, but the predicate failure reported differs: PV <= 10 emits `IncorrectDepositDELEG deposit` (just the bad value, no mismatch structure); PV >= 11 emits `DepositIncorrectDELEG (Mismatch {mismatchSupplied, mismatchExpected})` / `RefundIncorrectDELEG (Mismatch ...)` with richer info. Gated by `hardforkConwayDELEGIncorrectDepositsAndRefunds`.
 - **Naive-implementation trap**: A reimplementer building only one error-reporting path (e.g. always the richer `Mismatch` form) will emit CBOR-serialised rejection reasons (in local mempool diagnostics / `ApplyTxError`) that don't match cardano-node's for a still-supported protocol version — mostly a client-tooling/diagnostics mismatch, not a chain-validity mismatch, since both forms reject the tx (this is why severity is INTEROP not CONSENSUS-CRITICAL — accept/reject outcome is identical, only the failure's shape differs).
@@ -495,6 +516,7 @@ hardforkConwayDELEGIncorrectDepositsAndRefunds pv = pvMajor pv > natVersion @10
 ### FEE-22: Alonzo collateral sufficiency check is done by cross-multiplication (no division); the reported required-collateral figure uses ceiling division
 - **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here — the now-folded FEE-33 stated the same predicate at CONSENSUS-CRITICAL; grade preserved pending a catalogue-wide normalisation across 01-45)
 - **Verified**: CONFIRMED by review 2026-09-03; FEE-33 folded in here as a duplicate
+- **Deviation**: MUST-INHERIT — the cross-multiplied comparison fixes the collateral boundary wherever `fee * collateralPercentage` is not a multiple of 100
 - **Applies to**: Alonzo onward (collateral-percentage check)
 - **Behaviour**: The actual pass/fail test is `Val.scale 100 bal >= Val.scale collPerc txfee` — i.e. `bal*100 >= fee*collateralPercentage`, done in Integer, no division at all. Only the informational value embedded in the `InsufficientCollateral` failure computes `rationalToCoinViaCeiling ((collPerc * fee) % 100)` — i.e. `ceiling(fee*collateralPercentage / 100)` — as "the minimum you needed." These two are mathematically equivalent (`bal >= ceil(a/b) <=> bal*b >= a` for integer `b>0`), so the accept/reject boundary itself is correct either way if a reimplementer uses ceiling division consistently — but floor division or a Double-based computation of the reported minimum will produce the wrong number in the rejection message and, if that miscomputed value is then used as the actual comparison target (a natural refactor: "compute required, then compare"), can flip the accept/reject boundary at the exact tie value.
 - **Naive-implementation trap**: Implementing "required collateral" via `floor` or `Double` division, and/or performing the boolean check as `bal >= requiredCollateral` computed with floor rounding instead of the ledger's exact cross-multiplication or ceiling — off-by-one at exact tie fractions. **Never use `double`/`float` anywhere in this computation, not even "just for the error message"** (folded in from FEE-33): the reference predicate `100 * balance >= collateralPercentage * fee` is pure integer multiplication with no division and no rational rounding at all, so a port that instead computes `required = ceil(fee * collateralPercentage / 100.0)` in IEEE-754 double precision loses exactness once `fee * collateralPercentage` passes 2^53 (about 9 quadrillion lovelace — far above any real fee, but a real correctness boundary). Use `BigInteger`/exact-rational ceiling division, and prefer reproducing the cross-multiplication for the gating check so the diagnostic path can never become the gate.
@@ -517,6 +539,7 @@ validateInsufficientCollateral pp txBody bal =
 ### FEE-23: Babbage+ collateral sufficiency/equality checks use NET collateral (inputs minus collateral-return output), not gross collateral input sum
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — gross versus net collateral shifts the sufficiency boundary on every Babbage collateral-return transaction
 - **Applies to**: Babbage, Conway, Dijkstra
 - **Behaviour**: `collAdaBalance` computes `sumAllCoin(collateralInputs) - coin(collateralReturnTxOut)` when a `collateralReturn` output is present (else just the input sum). This net value `bal` is what's used for (a) the `>= ceiling(fee*collPerc/100)` sufficiency check, and (b) the equality check against the optional `totalCollateral` field (`bal == totalCollateral`). Both checks operate on money that will actually leave the collateral inputs, i.e. what's left after subtracting whatever the collateral return sends back to the spender.
 - **Naive-implementation trap**: Computing collateral sufficiency/equality against the raw sum of collateral-input coin values, ignoring `collateralReturn`. This is the single most natural mistake once someone adds collateral-return-output support, since Alonzo's model (which has no return output) is `bal = sumAllCoin(collateralInputs)` directly.
@@ -537,6 +560,7 @@ collAdaBalance txBody utxoCollateral = toDeltaCoin $
 ### FEE-24: `validateTotalCollateral` (script-locked address, non-ADA, sufficiency, totalCollateral/return checks) is skipped entirely when the transaction has zero redeemers — but collateral inputs and the return output are still checked elsewhere
 - **Severity**: VALIDITY (review 2026-09-03 flags the catalogue's VALIDITY/CONSENSUS-CRITICAL boundary as inconsistently applied here, alongside FEE-17/20/22; grade preserved pending a catalogue-wide normalisation across 01-45)
 - **Verified**: CORRECTED by review 2026-09-03 — "all collateral validation" is too broad: collateral inputs must still resolve in the UTxO, and a collateral-return output is still an output for min-UTxO, max-value-size and bootstrap-attribute purposes
+- **Deviation**: MUST-INHERIT — the zero-redeemer gate decides which collateral checks run at all, in both directions
 - **Applies to**: Alonzo onward
 - **Behaviour**: In `feesOK`, `validateTotalCollateral pp txBody utxoCollateral` (Parts 3-7: the script-locked-address check, the non-ADA check, the sufficiency check, the `totalCollateral`-equality check, and the non-empty-collateral-inputs check) is only invoked `unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL)` (`Babbage/Rules/Utxo.hs:209-211`). A transaction that sets `collateralInputsTxBodyL`, `collateralReturnTxBodyL`, and/or `totalCollateralTxBodyL` but carries no redeemers (e.g. it only spends native-script or vkey-locked UTxOs) skips those five checks — even a nonsensical `totalCollateral` field that does not match the actual collateral input sum is not validated. **What is not skipped**: collateral inputs are part of `allInputs` and must still resolve in the UTxO (`Shelley.validateBadInputsUTxO utxo allInputs`, `:389-390`, failing with `BadInputsUTxO`), and a collateral-return output is part of `allSizedOutputsTxBodyF`, so it is still subject to min-UTxO (`:399`), `maxValSize` (`:404`) and the bootstrap-attribute size cap (`:407`). See FEE-51.
 - **Naive-implementation trap**: Two symmetric mistakes. Applying the five bundled checks unconditionally whenever the fields are present in the tx body, rather than gating on the presence of redeemers — and, having learned that, concluding that a redeemer-less transaction's collateral fields are unvalidated altogether and skipping input resolution or the return output's min-UTxO check.
@@ -556,6 +580,7 @@ collAdaBalance txBody utxoCollateral = toDeltaCoin $
 ### FEE-25: On Phase-2 script failure, the fee actually collected equals net collateral (`collAdaBalance`), added to the fee pot; the return output becomes a real UTxO entry
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the fee actually collected and the collateral-return UTxO entry are ledger state
 - **Applies to**: Babbage, Conway, Dijkstra
 - **Behaviour**: When a transaction fails Plutus (phase-2) validation, `UTXOS` deletes the collateral inputs from the UTxO set, inserts the `collateralReturn` output (via `collOuts`) as a new UTxO entry at a synthetic `TxIn` (`mkCollateralTxIn`), and adds `collAdaBalance txBody utxoDel` (the net collateral, i.e. gross collateral inputs minus the return output's coin — same quantity as FEE-23) to `utxosFees`. This is explicitly commented `-- NEW to Babbage`.
 - **Naive-implementation trap**: Crediting the gross collateral-input sum to fees and discarding the return output, or crediting `totalCollateral` field value instead of independently recomputing net collateral from inputs/return.
@@ -577,6 +602,7 @@ collAdaBalance txBody utxoCollateral = toDeltaCoin $
 ### FEE-26: `Coin` is unbounded signed `Integer`, but the on-chain `CompactForm Coin` is `Word64`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a uniformly bounded Coin type rejects legitimate negative intermediates and mis-rejects at the `Word64` compaction boundary
 - **Applies to**: all eras
 - **Behaviour**: `newtype Coin = Coin {unCoin :: Integer}` — arbitrary precision, can go negative via `Val`'s `(<->)` (`x <+> ((-1) <x> y)`) and the `Group`/`Abelian` instance derived via `Sum Integer`. The serialized/in-memory-compact representation `CompactForm Coin = CompactCoin Word64` is bounded; `toCompact`/`integerToWord64` reject negative or >maxBound::Word64 values by returning `Nothing`, and `compactCoinOrError` calls `error` on failure.
 - **Naive-implementation trap**: a reimplementer choosing `long`/`Word64`/`BigInteger` uniformly for "Coin" will miss that intermediate ledger-state arithmetic (deltas, MIR, reward calc) is deliberately signed/unbounded `Integer`, while final on-chain values must fit unsigned 64-bit. Using a single bounded type everywhere either panics on legitimate negative intermediates or silently loses the negative-value semantics used for `DeltaCoin`.
@@ -604,6 +630,7 @@ integerToWord64 c
 ### FEE-27: `CompactForm Coin` addition/subtraction silently wraps on `Word64` overflow/underflow — no bounds checking
 - **Severity**: COSMETIC (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the wrap is reachable only when a caller invariant is already broken — `Coin.hs:208-210` documents that as the caller's responsibility — and no valid chain state exercises it, so a checked-arithmetic port cannot be observed diverging)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — no valid chain state reaches the wrap, so Bean may bound arithmetic the Haskell leaves unbounded without ever disagreeing on a verdict
 - **Applies to**: all eras (account balances, governance-proposal deposit summation)
 - **Behaviour**: `addCompactCoin (CompactCoin x) (CompactCoin y) = CompactCoin (x + y)` and `subtractCompactCoin (CompactCoin amount) (CompactCoin source) = CompactCoin $ subtract amount source` operate directly on `Word64` with no overflow/underflow check. The doc comment explicitly warns about this. Used for reward/deposit account balance updates in `Cardano.Ledger.State.Account` and governance-proposal deposit accumulation in `Cardano.Ledger.Conway.Governance.Proposals`.
 - **Naive-implementation trap**: a reimplementer who adds bounds-checking (throwing on overflow) where the reference silently wraps (or vice versa) will diverge only in adversarial/edge states — but since ledger code deliberately omits the check and documents it as the caller's responsibility, any code path that can reach these functions with an unchecked subtraction amount larger than the source is a latent divergence point if callers' invariants ever differ between implementations.
@@ -627,6 +654,7 @@ subtractCompactCoin (CompactCoin amount) (CompactCoin source) =
 ### FEE-28: `DeltaCoin` is a distinct signed newtype used for reserves/treasury/fee deltas each epoch boundary
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the four epoch deltas must sum to exactly zero, so a wrong signed type breaks epoch accounting
 - **Applies to**: Shelley onward, `RewardUpdate`, `InstantaneousRewards` (MIR), `CertState`
 - **Behaviour**: `newtype DeltaCoin = DeltaCoin Integer`, separate from `Coin`. `fromDeltaCoin (DeltaCoin x) | x < 0 = Nothing | otherwise = Just (Coin x)` — converting a negative `DeltaCoin` to a `Coin` is explicitly rejected. `RewardUpdate` carries `deltaT`, `deltaR`, `deltaF :: DeltaCoin` representing signed movements between treasury/reserves/fee pot at epoch boundary; `StakeAddressesMIR :: Map (Credential Staking) DeltaCoin` lets an MIR certificate move a negative amount out of a stake account. `IncrementalStake.hs:121-122` applies these via `addDeltaCoin (Coin x) (DeltaCoin y) = Coin (x + y)` (unchecked signed add).
 - **Naive-implementation trap**: modeling reward-pot/treasury/reserves deltas as unsigned `Coin` (since "money" feels non-negative) will fail to represent legitimate negative deltas (e.g., `deltaR` is negative when reserves shrink after monetary expansion is applied and pool rewards exceed what returns unclaimed — see `deltaR = invert (toDeltaCoin deltaR1) <> toDeltaCoin deltaR2`) and will fail to represent MIR certificates that debit a stake account.
@@ -653,6 +681,7 @@ fromDeltaCoin (DeltaCoin x)
 ### FEE-29: monetary expansion (`rho`) formula — floor rounding, `min 1 eta` cap, and a `d >= 0.8` short-circuit
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — floor rounding and the `min 1 eta` cap fix `rPot` and therefore every reward in the epoch
 - **Applies to**: Shelley onward (decentralization param `d` is forced to 0 post-Shelley but the branch remains live code)
 - **Behaviour**: `startStep` computes:
 ```haskell
@@ -683,6 +712,7 @@ eta
 ### FEE-30: treasury cut (`tau`) formula — floor rounding applied to `(fees + deltaR1)`, not to `fees` alone
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the treasury/reward-pot split is ledger state carried forward every epoch
 - **Applies to**: Shelley onward
 - **Behaviour**: Immediately after `deltaR1` is computed (FEE-29), `startStep` does:
 ```haskell
@@ -700,6 +730,7 @@ _R = Coin $ rPot - deltaT1
 ### FEE-31: `UnitInterval`/`NonNegativeInterval`/`PositiveUnitInterval`/`PositiveInterval` are backed by `Ratio Word64`, not arbitrary-precision `Rational`, and construction can fail with `Nothing`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the `Word64` bound decides which protocol-parameter updates decode, and the promotion to `Rational` decides their ordering
 - **Applies to**: all eras (protocol parameters: `rho`, `tau`, pool margins, `a0`, decentralization `d`, Plutus cost-model interval params, etc.)
 - **Behaviour**: `newtype BoundedRatio b a = BoundedRatio (Ratio a)` and all four interval types are `BoundedRatio <Tag> Word64`. `fromRationalBoundedRatio` checks `n < minVal || d < minVal || n > maxVal || d > maxVal = Nothing` after reducing to lowest terms (numerator/denominator of a Haskell `Ratio` are always coprime, denominator > 0), where minVal/maxVal are the bounds of the underlying type (0 and `maxBound::Word64`). `PositiveInterval`/`PositiveUnitInterval` additionally have `minBound = positiveIntervalEpsilon = BoundedRatio (1 % 10^19)` (`maxDecimalsWord64 = 19`) — strictly greater than the smallest representable positive quantity, not a mathematical "> 0" test against arbitrary precision. `Ord` is deliberately implemented by promoting to arbitrary-precision `Rational` first: `instance Integral a => Ord (BoundedRatio b a) where compare (BoundedRatio a) (BoundedRatio b) = compare (promoteRatio a) (promoteRatio b)` with the comment "Deriving Ord instance can lead to integer overflow. We must go through Rational."
 - **Naive-implementation trap**: (a) using an unbounded rational/BigDecimal/double for these parameter types will silently accept protocol-parameter values that the real ledger's CBOR decoder would reject as out-of-range, causing divergence on which parameter updates are valid; (b) implementing comparison via straightforward cross-multiplication in a fixed-width type (the same bug the Haskell code explicitly guards against) risks overflow-driven incorrect comparisons for adversarial-but-decodable values close to `maxBound::Word64`.
@@ -722,6 +753,7 @@ fromRationalBoundedRatio r
 ### FEE-32: ada cannot be minted — enforced structurally by the `Mint` field's type, not by a runtime check
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the mint field's type is what rejects an ada-minting encoding at decode time, before any rule runs
 - **Applies to**: Mary era onward (introduction of multi-asset/mint field)
 - **Behaviour**: `newtype MultiAsset = MultiAsset (Map PolicyID (Map AssetName Integer))` (`cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:159`), where `PolicyID` is `newtype PolicyID = PolicyID {policyID :: ScriptHash}` — a script hash. The transaction body's mint field is typed `mintTxBodyL :: Lens' (TxBody l era) MultiAsset` (`Mary/TxBody.hs:71`) and in Conway `ctbrMint :: MultiAsset` (`Conway/TxBody.hs:399`). Ada/lovelace is represented exclusively by the separate `Coin` component of `Value`/`MaryValue` (`MaryValue Coin MultiAsset` — ada amount is never keyed by a `PolicyID`, and ada has no associated script/policy at all). There is consequently no bit pattern in a validly-typed `Mint` field that represents "mint N ada" — it is excluded by the type's structure (no ada slot exists in `MultiAsset`), not by a validation rule that could in principle be forgotten or mis-implemented. The CDDL grammar for `multiasset<...>` requires each key to be a `policy_id = script_hash`, giving no encoding for "no policy / ada" either, so this is excluded at the schema level too.
 - **Naive-implementation trap**: a reimplementer might look for (and fail to find, or worse, invent) an explicit "ada policy ID" sentinel/guard in transaction validation. There is none to port — the invariant is enforced entirely by the mint field's type (`MultiAsset`, not `Value`/`MaryValue`), so getting this right just means giving the mint field the correctly restrictive type, not adding a runtime check. A reimplementer who instead designs their own `Mint` representation as a general `Value`-like type (coin + assets) "for symmetry" makes ada-minting representable in-memory and must then invent the missing runtime rejection rule themselves, with no reference predicate-failure/protocol-version-gating to copy.
@@ -737,8 +769,9 @@ mintTxBodyL :: Lens' (TxBody l era) MultiAsset
 - **Existing golden data**: `cardano-ledger/eras/mary/impl/cddl/data/mary.cddl` (Conway: `cardano-ledger/eras/conway/impl/cddl/data/conway.cddl`) — the `multiasset` grammar itself is the "golden" proof of this structural exclusion. The previously cited `eras/mary/impl/cddl-files/mary.cddl` does not exist.
 
 ### FEE-33: Folded into FEE-22
-- **Severity**: REFUTED
+- **Severity**: FOLDED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — folded into FEE-22
 - **Applies to**: n/a — see FEE-22.
 - **Behaviour**: This was not a distinct rule: it restated FEE-22's predicate (`Alonzo/Rules/Utxo.hs:347-363`) with a second numeric example and a "never use `double`" caution. Both now live in FEE-22 — the `fee = 200_003 -> 300,005` tie in its test vector, the floating-point caution in its trap paragraph.
 - **Naive-implementation trap**: see FEE-22.
@@ -750,6 +783,7 @@ mintTxBodyL :: Lens' (TxBody l era) MultiAsset
 ### FEE-34: `Coin` CBOR decode of the base type only ever reads `Word64`, never arbitrary-precision — a decoded `Coin` is implicitly bounded even though the type is `Integer`
 - **Severity**: CONSENSUS-CRITICAL (re-graded from INTEROP by review 2026-09-03: this is the same class as FEE-12 — decode-time acceptance of bytes the reference rejects; a block containing a negative or bignum `Coin` is invalid, `Coin.hs:108-109`)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — a negative or bignum `Coin` must fail to decode rather than reach validation
 - **Applies to**: all eras
 - **Behaviour**: `instance FromCBOR Coin where fromCBOR = Coin . toInteger <$> Plain.decodeWord64` and `instance DecCBOR Coin` delegates to the same. Despite `Coin`'s Haskell representation being unbounded `Integer` (allowing negative/huge intermediate values in-memory, FEE-26/FEE-28), any `Coin` value that arrives over the wire (transaction outputs, fee field, deposits, etc.) is decoded strictly as a CBOR-encoded `Word64` — so on-chain/wire `Coin` values are always in `[0, 2^64-1]`; negative or >`Word64::maxBound` values are simply not decodable at the CBOR layer, independent of any later semantic/business-rule check.
 - **Naive-implementation trap**: a reimplementer who models the wire `Coin` decoder as "read a CBOR bignum/arbitrary integer, then separately validate range" instead of "read exactly a CBOR unsigned integer (major type 0)" may accept CBOR encodings (e.g. CBOR negative integers, major type 1, or CBOR bignums) that the reference decoder rejects outright as a parse error rather than a semantic validation error — a decode-time vs validate-time divergence.
@@ -769,6 +803,7 @@ instance DecCBOR Coin where
 ### FEE-35: Conway reference-script fee tiering — exact exponential formula, per-tier `floor`, hardcoded 25,600-byte tier and 1.2x multiplier
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03 (the finding stands; its coverage claim and its floating-point claim did not — see the test vector)
+- **Deviation**: MUST-INHERIT — the per-tier floor sets the exact minimum fee for any transaction above 25,600 reference-script bytes
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee`, where `refScriptsFee = tierRefScriptFee multiplier sizeIncrement refScriptCostPerByte refScriptsSize`. `tierRefScriptFee` walks tiers of `sizeIncrement` bytes each, multiplying the per-byte price by `multiplier` at every tier boundary, and takes a single `floor` only at the very end for the currently-partial (final) tier:
 ```haskell
@@ -798,6 +833,7 @@ tierRefScriptFee multiplier sizeIncrement
 ### FEE-36: `ppRefScriptCostMultiplierG` (1.2x) and `ppRefScriptCostStrideG` (25,600 bytes) are HARDCODED CONSTANTS disguised as protocol-parameter accessors — not updatable via governance
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 1.2x multiplier and 25,600-byte stride are inputs to that minimum fee, and no CBOR field can change them
 - **Applies to**: Conway, Dijkstra (same mechanism as FEE-37, different constants and different consumers — read the two together)
 - **Behaviour**: Despite living in the `ConwayEraPParams` typeclass alongside genuinely updatable fields, `ppRefScriptCostMultiplierG` and `ppRefScriptCostStrideG` are `SimpleGetter`s (read-only, `...G` suffix, not `...L` Lens suffix) whose instance implementation *ignores the actual `PParams` value entirely* and returns a compile-time constant:
 ```haskell
@@ -814,6 +850,7 @@ ppRefScriptCostStrideG = L.to . const $ knownNonZeroBounded @25_600
 ### FEE-37: `ppMaxRefScriptSizePerTxG` (204,800 bytes) and `ppMaxRefScriptSizePerBlockG` (1,048,576 bytes) are ALSO hardcoded constants, not real protocol parameters
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the 204,800 and 1,048,576 caps are the accept/reject boundary for a transaction and a block
 - **Applies to**: Conway, Dijkstra (same mechanism as FEE-36 — read the two together)
 - **Behaviour**: Same pattern as FEE-36 — `ppMaxRefScriptSizePerTxG = L.to . const $ 200 * 1024` (= 204,800 bytes) and `ppMaxRefScriptSizePerBlockG = L.to . const $ 1024 * 1024` (= 1,048,576 bytes), both `SimpleGetter`s that ignore the actual `PParams` argument. These bound `txNonDistinctRefScriptsSize` per-transaction (`ConwayTxRefScriptsSizeTooBig` check in the `LEDGER` rule) and the cumulative reference-script size across an entire block (`BodyRefScriptsSizeTooBig` check in `BBODY`), respectively.
 - **Naive-implementation trap**: Same as FEE-36 — modeling these as genesis-configurable or governance-updatable protocol parameters (their naming convention and typeclass placement strongly suggest this) rather than fixed constants baked into the Conway/Dijkstra era implementation.
@@ -825,6 +862,7 @@ ppRefScriptCostStrideG = L.to . const $ knownNonZeroBounded @25_600
 ### FEE-38: `txNonDistinctRefScriptsSize` double-counts a reference script used by two different UTxO entries, but dedups an input that is both a spending input and a reference input
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the non-distinct sum feeds both `minFee` and the size cap, so deduplicating changes the fee owed
 - **Applies to**: Conway, Dijkstra (reference-script size accounting for fees, FEE-35, and for the size caps, FEE-37)
 - **Behaviour**: `txNonDistinctRefScriptsSize utxo tx = getSum $ foldMap (Sum . originalBytesSize . snd) refScripts`, where `refScripts` is computed from `getReferenceScriptsNonDistinct utxo inputs` and `inputs = referenceInputsTxBodyL \`Set.union\` inputsTxBodyL`. The name is explicit and there is an in-source doc comment: "Duplicate scripts will be counted as many times as they occur, since there is never a reason to include an input with the same reference script." So if two distinct `TxIn`s (whether in the spending-inputs set or the reference-inputs set) both happen to carry the *same* script (byte-identical or otherwise), that script's byte size is counted TWICE toward both the fee (FEE-35) and the size caps (FEE-37). The `Set.union` of `referenceInputsTxBodyL` and `inputsTxBodyL` DOES deduplicate the case where the exact same `TxIn` appears in both sets (as reference input and again as a spending input) — that specific overlap is counted only once.
 - **Naive-implementation trap**: Assuming reference-script size accounting deduplicates by script hash/content (the "obviously correct" thing to do, since there's no reason to pay twice for the same bytes) — the real ledger deliberately does NOT do this dedup (beyond the input-set-overlap case), so a reimplementer's "smarter" deduplicated total would be systematically lower than the real ledger's for any tx referencing the same script from two different UTxOs, both underpricing the fee and under-counting toward the size caps.
@@ -849,6 +887,7 @@ txNonDistinctRefScriptsSize utxo tx = getSum $ foldMap (Sum . originalBytesSize 
 ### FEE-39: Block-level reference-script size accounting is protocol-version-gated: independent per-tx sums (PV<=10) vs. a running intra-block UTxO accumulator (PV>10)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the PV10/PV11 accounting switch decides BBODY validity for a block whose transaction references a UTxO created earlier in it
 - **Applies to**: Conway (PV 9-10 vs PV 11+), Dijkstra
 - **Behaviour**: `totalRefScriptSizeInBlock` computes the block-wide reference-script total used against `ppMaxRefScriptSizePerBlockG` (FEE-37) differently depending on protocol version:
 ```haskell
@@ -875,6 +914,7 @@ totalRefScriptSizeInBlock protVer txs (UTxO utxo)
 ### FEE-40: The transaction "size" used for both `minFeeTx` and `maxTxSize` is a synthetic re-serialization — distinct from the real on-chain (segwit) encoding AND from the mempool-submission encoding
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CORRECTED by review 2026-09-03 — the protocol version does NOT change any component's encoding (body, witnesses and aux data are `MemoBytes`, which re-emit their stored bytes), and the mempool encoding is longer by exactly one byte, not "at least" one
+- **Deviation**: MUST-INHERIT — the synthetic re-serialisation is the size that both `minFeeTx` and `maxTxSize` key off
 - **Applies to**: All eras from Shelley onward (Alonzo+ additionally drops the `IsValid` byte)
 - **Behaviour**: `sizeTxF` (used by both `shelleyMinFeeTx`/`alonzoMinFeeTx`'s `<×>` term, FEE-01-equivalent formula, AND by `validateMaxTxSizeUTxO`'s `txSize <= maxTxSize` check) is defined as:
 ```haskell
@@ -893,6 +933,7 @@ toCBORForSizeComputation ShelleyTx {stBody, stWits, stAuxData} =
 ### FEE-41: Plutus script execution-unit fee (`txscriptfee`) rounds with CEILING on the combined mem+step cost — opposite rounding direction from the reference-script tier fee (FEE-35, floor) and monetary expansion (floor)
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — ceiling of the combined mem+step cost sets the script fee to the lovelace
 - **Applies to**: Alonzo onward (part of every `minFeeTx` calculation once any redeemer exists)
 - **Behaviour**: `txscriptfee Prices {prMem, prSteps} ExUnits {exUnitsMem = m, exUnitsSteps = s} = Coin $ ceiling $ (fromIntegral m * unboundRational prMem) + (fromIntegral s * unboundRational prSteps)`. The memory-unit cost and step-unit cost are each computed as exact `Rational` products (`ExUnits` count times the `UnitInterval`-typed price-per-unit), SUMMED as exact Rationals, and only THEN rounded — with `ceiling`, not `floor` — exactly once, at the very end. This directly parallels the collateral formula's ceiling (FEE-22/FEE-33) but is the OPPOSITE rounding direction from `tierRefScriptFee` (FEE-35, floor) and from `monetaryExpansion`/`treasuryCut` (FEE-29/FEE-30, floor) — there is no single, uniform "ledger rounds down" or "ledger rounds up" rule; each formula's rounding direction must be individually verified against source.
 - **Naive-implementation trap**: (a) assuming a single project-wide rounding convention (e.g. "the ledger always floors monetary amounts," which is true for FEE-29/FEE-30/FEE-35 but false here); (b) rounding `mem`-cost and `step`-cost SEPARATELY (e.g. `ceiling(m*prMem) + ceiling(s*prSteps)`) instead of summing the two exact Rationals first and rounding once — these two approaches differ whenever both fractional parts are non-zero but their sum crosses (or doesn't cross) an integer boundary differently than the two individually-ceilinged parts would.
@@ -912,6 +953,7 @@ txscriptfee Prices {prMem, prSteps} ExUnits {exUnitsMem = m, exUnitsSteps = s} =
 ### FEE-42: `maxTxExUnits` (per-transaction, pointwise) and `maxBlockExUnits` (block-wide sum, pointwise) are two structurally separate checks enforced in two different STS rules
 - **Severity**: CONSENSUS-CRITICAL (re-graded from VALIDITY by review 2026-09-03: the block-level `TooManyExUnits` is a BBODY check, so missing it accepts blocks the chain rejects; `Alonzo/Rules/Bbody.hs:167-176`)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the block-wide ExUnits sum is a BBODY check, so missing it accepts blocks the chain rejects
 - **Applies to**: Alonzo onward
 - **Behaviour**: `validateExUnitsTooBigUTxO` (in `UTXO`/`UTXOS`) checks a single transaction's total redeemer `ExUnits` (`totExUnits tx = foldMap snd $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL`) against `pp ^. ppMaxTxExUnitsL`, using `pointWiseExUnits (<=)` — an independent `<=` comparison on BOTH the `mem` and `steps` components (`zipSemiExUnits`, `All`-combined), i.e. a tx can be rejected on the memory bound alone even if steps are far under budget, or vice versa. Separately, in `BBODY`, `validateExUnits txs (pp ^. ppMaxBlockExUnitsL)` sums `totExUnits` over EVERY transaction in the block (`foldMap totExUnits txs`) and applies the same pointwise `<=` check against `ppMaxBlockExUnitsL` — a block-level aggregate cap independent of (and checked in a different STS rule from) the per-tx cap.
 - **Naive-implementation trap**: Implementing only the per-tx `maxTxExUnits` check and assuming a block of individually-valid transactions is automatically block-valid (missing that a block full of transactions each just under `maxTxExUnits` can still collectively exceed `maxBlockExUnits`, and must be checked in `BBODY`, separately, as a sum); or implementing the pointwise mem/steps comparison as a single combined scalar (e.g. weighted sum) instead of two independent AND'd inequalities.
@@ -923,6 +965,7 @@ txscriptfee Prices {prMem, prSteps} ExUnits {exUnitsMem = m, exUnitsSteps = s} =
 ### FEE-43: `maxCollateralInputs` is checked with inclusive `<=` against a `Word16`-typed parameter; the input count is a `Set TxIn` size, so no duplicate-input trap exists here
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `<=` accepts exactly `maxColl` collateral inputs, and `<` rejects a transaction the chain accepts
 - **Applies to**: Alonzo onward
 - **Behaviour**: `validateTooManyCollateralInputs pp txBody = failureUnless (numColl <= maxColl) $ TooManyCollateralInputs ...` where `numColl = fromIntegral . Set.size $ txBody ^. collateralInputsTxBodyL` and `maxColl = pp ^. ppMaxCollateralInputsL :: Word16`. Because `collateralInputsTxBodyL` is typed as a `Set TxIn` (not a list), structural duplicate `TxIn`s are impossible to submit in the first place — there is no separate dedup step needed, unlike the reference-script size accounting of FEE-38. The comparison is inclusive (`<=`, exactly `maxColl` collateral inputs is allowed).
 - **Naive-implementation trap**: Using a signed/narrower integer type than `Word16` (e.g. `byte`/`Int8`) for the max-collateral-inputs parameter, or implementing collateral inputs as a `List`/`Vec` in the reimplementation (permitting duplicates) and then needing an explicit, easy-to-forget dedup step before comparing against the cap that the Haskell type system makes structurally unnecessary.
@@ -943,6 +986,7 @@ validateTooManyCollateralInputs pp txBody =
 ### FEE-44: `MultiAsset`'s canonical-map `pointwise` equality has an asymmetric recursion bug: a non-canonical zero entry is treated inconsistently depending on which side of the comparison it's on
 - **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: as FEE-11, non-canonical values are unreachable through decode or arithmetic; additionally the original vector was tree-shape-dependent)
 - **Verified**: CORRECTED by review 2026-09-03 — the two-key vector's result depends on which key roots `m2`'s tree and is `True` for `Map.fromList`; replaced with a shape-independent three-key vector
+- **Deviation**: MAY-HARDEN — the recursion asymmetry is visible only on values no decoder or combinator can build, so ordinary structural equality over canonical maps agrees everywhere Bean can reach
 - **Applies to**: All multi-asset eras (library-level, `Data.CanonicalMaps` + `Cardano.Ledger.Mary.Value`) — a deeper subtlety within the same mechanism as FEE-11/FEE-13
 - **Behaviour**: `CM.pointwise`'s recursive case, when a key from the second map is missing from a **non-empty** first map, returns `False` immediately without checking whether the corresponding value would compare equal to zero — it only performs the "missing key ~ zero" comparison in the base cases where one whole side has already been fully consumed down to `Tip` (empty):
 ```haskell
@@ -968,6 +1012,7 @@ pointwise p m (Bin _ k v2 ls rs) =
 ### FEE-45: The ada-only `Value` CBOR ENCODING fast path is a structural `Map.null` check, not a semantic "worth only ada" check — the encode-side counterpart to the decode-side pruning of FEE-10
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the divergent branch is reachable only with a hand-built `{pid: {}}` — every decode path is canonical (`Mary/Value.hs:341-342` prunes empty inner maps at PV<9, `:339-340` rejects them at PV>=9) and every combinator is canonical (FEE-13))
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the encoder's structural `Map.null` branch decides the `Value`'s bytes and therefore every hash taken over them
 - **Applies to**: All multi-asset eras
 - **Behaviour**: `instance EncCBOR MaryValue where encCBOR (MaryValue c ma@(MultiAsset m)) = if Map.null m then encCBOR c else encode (Rec MaryValue !> To c !> To ma)`. When the `MultiAsset` map is structurally empty, `Value` encodes as a bare CBOR integer (the ada `Coin`, matching the pre-Mary `Value = Coin` wire format); otherwise it encodes as a 2-element array `[coin, multiasset]`. This is a purely structural check (`Map.null`), identical in shape to `isAdaOnly`, not a semantic "are all quantities zero" check.
 - **Naive-implementation trap**: Given the self-pruning invariant normally holds (FEE-13), `Map.null` and "semantically ada-only" coincide in practice for values produced entirely through the canonical arithmetic combinators. But any code path that constructs a `MaryValue` directly (bypassing `mempty`/`canonicalMapUnion`) and leaves a residual empty-inner-map policy entry (e.g. `MultiAsset (Map.fromList [(pid, Map.empty)])` — an outer map that is non-null but whose value is an empty inner map) will NOT take the ada-only encoding path, producing a materially different (larger) CBOR encoding — and therefore a different `TxOut`/`TxBody` hash — than the "equivalent" true-ada-only value, even though a hand-rolled reimplementation's own "is ada only" predicate might check "all quantities are zero" instead of "outer map is empty" and disagree with the reference encoder's actual branch condition.
@@ -986,6 +1031,7 @@ instance EncCBOR MaryValue where
 ### FEE-46: The Allegra/Mary min-UTxO RULE is miswired in the current source — `pointwise (<)` can never fire for an output holding a positive token, so Mary's min-ada is unenforced for multi-asset outputs
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: REPORT-UPSTREAM — an ungated 2022 refactor to `Val.pointwise (<)` left Mary's min-ada unenforceable for multi-asset outputs, so current source no longer describes the Mary chain; implement the historical `not (Val.pointwise (>=))` and report the missing gate
 - **Applies to**: Allegra (PV 3) and Mary (PV 4). Mary has no UTXO rule of its own — `type instance EraRule "UTXO" MaryEra = Allegra.UTXO MaryEra` (`cardano-ledger/eras/mary/impl/src/Cardano/Ledger/Mary/Era.hs:71`), so the Allegra predicate *is* the Mary predicate. FEE-01 gives the minimum this rule is supposed to enforce; this finding is about the rule that consumes it.
 - **Behaviour**: `validateOutputTooSmallUTxO` flags an output when `Val.pointwise (<) v (Val.inject (getMinCoinTxOut pp txOut))`. For `MaryValue`, `Val.pointwise` is an **all** over every component — the ada coin *and* every token quantity — and the right-hand side is `inject minCoin`, whose `MultiAsset` is empty. So the token clause reads *"every token quantity is `< 0`"*, which is false for any output carrying a positive token. **In this checkout a Mary output holding one lovelace plus one token is never reported `OutputTooSmallUTxO`, no matter how far below `scaledMinDeposit` it sits.** Only pure-ada outputs are still checked (a single component, `coin < minCoin`).
   This is a refactoring regression, not the historical rule. Commit `3c1740839c` (2022-02-11, "Switch Utxo rule for ShelleyMA to new reusable Validation style") replaced `not $ Val.pointwise (>=) v (Val.inject $ scaledMinDeposit v minUTxOValue)` with `Val.pointwise (<) ...`. The two are not equivalent: `not (all (>=))` fires when *any* component is short, whereas `all (<)` requires *every* component to be short. Commit `312d551a34` (2022-04-04, "Fix 'UTxO entry too small' check") restored the strict form — **in Alonzo only**, one file changed — with the message "since `pointwise` is basically acting as `all` here, these checks are not equivalent. The former will return `True` on e.g. `[0, 0] [0, 1]`, but the latter will not". ShelleyMA was never fixed. Mainnet's Mary era ran 2021-03 to 2021-09, a year before the regression, so the code that actually validated mainnet Mary blocks was `not (Val.pointwise (>=) ...)`.
@@ -1011,6 +1057,7 @@ validateOutputTooSmallUTxO pp (UTxO outputs) =
 ### FEE-47: Babbage+ `TxOut` has two legal wire shapes and each is priced by its own decoded byte span
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — each of the two legal wire shapes is priced by its own decoded byte span, and wallets emit both
 - **Applies to**: Babbage, Conway, Dijkstra (`TxBody` output fields 1 and 16)
 - **Behaviour**: The encoder chooses between two shapes based only on the output's constructor: `TxOutCompact addr val` (no datum, no reference script) emits the two-element **array** `encodeListLen 2 <> encCBOR addr <> encCBOR cv`; `TxOutCompactDH addr val dh` (datum hash, no script) emits a three-element array; and only `TxOutCompactDatum` (inline datum) or `TxOutCompactRefScript` emit the sparse **map** form via `encodeTxOut` (keys 0, 1, optional 2, optional 3). Both array and map forms decode. The min-UTxO price is `(160 + sizedSize) * coinsPerUTxOByte` (FEE-03), and `sizedSize` for a decoded output is the `decodeSized` byte span — the sender's bytes — so **the same logical output costs a different minimum depending on the shape it was sent in**, and there is no canonicalisation step anywhere that would remove the difference. The same is true of any other encoding freedom the sender exercises: indefinite-length containers, non-minimal integer widths, or map-key order.
 - **Naive-implementation trap**: Building the min-UTxO check as "deserialise the output into my `TxOut` class, then serialise it back and measure". That is the natural Java shape, and it silently substitutes *your* encoder's choice for the sender's. It disagrees with the chain in both directions: an output the sender wrote in the map form gets priced 2 bytes cheaper (8,620 lovelace at `coinsPerUTxOByte = 4310`) if you re-encode it as an array, and vice versa. Keep the received byte span alongside the decoded object — the ledger's `Sized` wrapper exists for exactly this reason — and never recompute it.
@@ -1030,6 +1077,7 @@ instance (EraScript era, Val (Value era)) => EncCBOR (BabbageTxOut era) where
 ### FEE-48: Babbage collateral inputs MAY carry native tokens, provided the collateral-return output takes every one of them back
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — decides whether ordinary token-bearing collateral is accepted or rejected as `CollateralContainsNonADA`
 - **Applies to**: Babbage, Conway, Dijkstra. In Alonzo the rule is unconditional: collateral must be ada-only.
 - **Behaviour**: `validateCollateralContainsNonADA` passes when **either** disjunct holds: `utxoCollateralAndReturnHaveOnlyAda` (the cheap short-circuit — every collateral input and the return output are ada-only) **or** `allNonAdaIsConsumedByReturn = Val.isAdaOnly totalCollateralBalance`, where `totalCollateralBalance = sumAllValue utxoCollateral <-> (retTxOut ^. valueTxOutL)` — the full multi-asset balance, not just the coin. The in-source comment states the intent: *"Collateral inputs can contain multi-assets, as long all of them are returned to the `collateralReturnTxBodyL`. This design decision was also intentional, in order to simplify utxo selection for collateral."* The failure value reported in `CollateralContainsNonADA` is itself conditional: the return output's value when only the return carries non-ada, otherwise the collateral input balance.
   Note the dependency on FEE-13: `Val.isAdaOnly` is `Map.null` on the outer map, so this predicate is only correct if the subtraction prunes assets that net to zero. An unpruned `unionWith (+)` fails **every** fully-returned multi-asset collateral here.
@@ -1052,6 +1100,7 @@ instance (EraScript era, Val (Value era)) => EncCBOR (BabbageTxOut era) where
 ### FEE-49: Conway's deposit total in the balance equation includes DRep deposits and proposal deposits, and `produced` includes the treasury donation
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the DRep, proposal and donation terms decide conservation on the three most common Conway transaction shapes
 - **Applies to**: Conway, Dijkstra (Shelley through Babbage have only the stake-key and pool deposits of FEE-14/FEE-15)
 - **Behaviour**: Three Conway additions feed `consumed == produced`, and each takes the **current** protocol parameter multiplied by a *count* — the per-certificate amount is checked separately, by the rules of FEE-17 and FEE-20, and is not what enters the balance:
   - **DRep deposits.** `conwayTotalDepositsTxCerts pp isRegPoolRegistered certs = shelleyTotalDepositsTxCerts pp isRegPoolRegistered certs <+> conwayDRepDepositsTxCerts pp certs`, with `conwayDRepDepositsTxCerts pp certs = nDReps <×> depositPerDRep` where `nDReps` counts `RegDRepTxCert` occurrences and `depositPerDRep = pp ^. ppDRepDepositL`.
@@ -1075,6 +1124,7 @@ conwayProducedValue pp isStakePool txBody =
 ### FEE-50: The minimum-fee formula is a three-term composition that grows by one term per era — and the size term multiplies a `Word32`
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the minimum-fee formula is the accept/reject boundary applied to every transaction in every block
 - **Applies to**: All eras from Shelley onward. FEE-40 covers the size term's byte count and FEE-41 the script-fee term's rounding; neither states the composition, and nothing else in this catalogue did either.
 - **Behaviour**: Each era's `getMinFeeTx` is the previous era's plus one addend, and the result is compared against the transaction's declared fee by `feesOK` Part 1 (`minFee <= theFee`, else `FeeTooSmallUTxO`, `cardano-ledger/eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:203-208`):
   - **Shelley..Mary**: `shelleyMinFeeTx pp tx = (tx ^. sizeTxF <×> (fromCompact . unCoinPerByte) (pp ^. ppTxFeePerByteL)) <+> pp ^. ppTxFeeFixedL`.
@@ -1099,6 +1149,7 @@ getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee
 ### FEE-51: A redeemer-less transaction still has its collateral inputs resolved and its collateral-return output size-checked
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — a redeemer-less transaction's collateral inputs still resolve and its return output is still size-checked, which decides acceptance
 - **Applies to**: Babbage, Conway, Dijkstra (Alonzo has no collateral-return output; its collateral inputs are likewise part of `allInputs`)
 - **Behaviour**: FEE-24 establishes that `validateTotalCollateral` — the script-locked-address check, the non-ADA check (FEE-48), the sufficiency check (FEE-22/FEE-23), the `totalCollateral`-equality check and the non-empty-collateral-inputs check — is gated on the transaction having at least one redeemer. That gate is narrow, and two other checks see the same fields unconditionally:
   - **Collateral inputs must resolve.** `allInputs` is the union of spending, collateral and reference inputs, and `Shelley.validateBadInputsUTxO utxo allInputs` runs for every transaction (`Babbage/Rules/Utxo.hs:389-390`). A collateral input naming a non-existent `TxIn` fails with `BadInputsUTxO` whether or not there are redeemers.
@@ -1121,6 +1172,7 @@ getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee
 ### FEE-52: POOLREAP aggregates refunds per reward account before the registered/unregistered split, and reduces the deposit pot by the STORED deposits
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `utxosDeposited` is ledger state and feeds the total-ada invariant, so the error propagates to every later epoch
 - **Applies to**: All eras with `POOLREAP` (Shelley onward). FEE-16 covers the treasury redirection; this covers two details of the same rule that FEE-16 leaves implicit.
 - **Behaviour**: Two things happen in a specific order, and both matter.
   - **Aggregation precedes partition.** `accountRefunds = Map.fromListWith (<>) [(unAccountId $ spsAccountId sps, spsDeposit sps) | sps <- Map.elems retiringPools]` merges every retiring pool that names the *same* reward account into one entry, and only then is `Map.partitionWithKey (\stakeCred _ -> isAccountRegistered stakeCred accounts)` applied. Registration is therefore tested **once per account, not once per pool**: if three pools sharing a reward account retire in the same epoch and that account is unregistered, all three deposits go to the treasury together; if it is registered, all three are refunded together. There is no partial outcome.
@@ -1147,6 +1199,7 @@ getConwayMinFeeTx pp tx refScriptsSize = alonzoMinFeeTx pp tx <+> refScriptsFee
 ### FEE-53: At PV < 9 the `MultiAsset` size cap is measured AFTER zero-pruning, so the same bytes can pass at PV 8 and fail at PV 9 for a different reason
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — prune-then-measure ordering decides whether a pre-Conway transaction decodes at all
 - **Applies to**: Mary onward, at the PV 8 / PV 9 boundary. Combines FEE-09 (the cap) with FEE-10 (the zero gating); neither states the ordering.
 - **Behaviour**: `decodeMultiAsset` runs the version-gated shape decoder first and the size check last: the `isMultiAssetSmallEnough ma` test at `Mary/Value.hs:337` measures whatever the branch produced. At PV < 9 that branch is `decodeWithPrunning = pruneZeroMultiAsset . MultiAsset <$> ...` (`:341-342`), so zero-quantity entries are dropped **before** they are counted and never contribute to `44n + 28p`. At PV >= 9 the zero entries fail the decode outright (`decodeNonZeroAmount`, `:343-345`) before the size check is ever reached. The consequence is that the same byte string can be rejected at both versions **for entirely different reasons**, or accepted at one and rejected at the other, and the reason matters to anything that surfaces decoder errors.
 - **Naive-implementation trap**: Implementing the size cap as a pre-check on the raw decoded map at every protocol version — the natural "validate as you parse" ordering. At PV < 9 that counts entries the reference has already discarded, so a historical pre-Conway transaction whose zero entries push the raw count over the cap is rejected by the port and accepted by the node. The mirror-image trap is pruning at PV >= 9, which accepts what the node rejects (FEE-10).
@@ -1168,6 +1221,7 @@ decodeMultiAsset decodeAmount = do
 ### FEE-54: Every Alonzo ada-only output must hold at least 999,978 lovelace on mainnet — a directly checkable number the min-ada formula never states
 - **Severity**: CONSENSUS-CRITICAL
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — 999,978 lovelace is the accept/reject boundary for every ada-only Alonzo output on mainnet
 - **Applies to**: Alonzo (PV 5-6). Babbage onward replaces the word formula with the byte formula of FEE-03, and Mary's ada-only path short-circuits to the flat `minUTxOValue` (FEE-01).
 - **Behaviour**: The consequence of FEE-02 plus FEE-05, made concrete. For an ada-only output with no datum hash, `utxoEntrySize = utxoEntrySizeWithoutVal (27) + size v (2) + dataHashSize SNothing (0) = 29`, so `getMinCoinTxOut` returns `29 * coinsPerUTxOWord`. With mainnet's Alonzo `lovelacePerUTxOWord = 34482` that is exactly **999,978 lovelace** — the reason the parameter was chosen as `quot(1_000_000, 29)` in the first place, so that an ada-only output would keep costing about one ada across the Mary-to-Alonzo transition. Adding a datum hash raises it to `39 * 34482 = 1,344,798`.
 - **Naive-implementation trap**: Computing `size` of an empty `MultiAsset` as 0 rather than the hardcoded 2 (FEE-05 explains why the constant looks wrong and is nonetheless load-bearing). That gives a floor of `27 * 34482 = 931_014` and silently accepts every ada-only output in `[931_014, 999_977]` — a 68,964-lovelace-wide band that ordinary change outputs land in constantly. The error is invisible in any test whose fixtures carry assets, which is all ten of the ledger's own `calcMinUTxO` goldens.

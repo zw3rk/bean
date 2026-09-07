@@ -94,6 +94,7 @@ free choices upstream made, not rules the chain enforces.
 ### MEM-01: Mempool admission validates against `succ(tip slot)`, not the wall-clock slot
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the mempool's validation slot is node-local, and a transaction admitted at `tip+1` while the clock has moved on could never have reached a block anyway, so ticking to the real slot is stricter and safer.
 - **Compatibility class**: POLICY (re-classed from CLIENT-CONTRACT by review 2026-09-03: nothing on the wire commits to `tip+1`, and a client relying on it would be relying on a bug — a tx admitted at `tip+1` while the wall clock is at `tip+50` can never land in a block, since every future block has slot ≥ wall clock. A stricter implementation is *more* useful to a wallet, not less.)
 - **Applies to**: all eras, all node versions with this ticking scheme (long-standing behaviour)
 - **Behaviour**: When a tx is submitted, the mempool's cached ledger state (`isLedgerState`/`isSlotNo`) was ticked via `tickLedgerState` with `ForgeInUnknownSlot`, which optimistically assumes the tx will land in the slot *right after* the current tip's slot: `succ s` where `s = ledgerTipSlot`. This is **not** the real current wall-clock slot. If the chain has stalled (missed slots) the mempool still validates against `tip+1`, potentially many slots behind wall-clock. The tick is a full `applyChainTick OmitLedgerEvents cfg slot st` (`Common.hs:345`), so an epoch boundary falling at `tip+1` — new protocol parameters, a new nonce — is processed for mempool validation *before* any block crosses it. Upstream regards the whole scheme as provisional: `-- TODO: We should use time here instead` (`Common.hs:350-352`, ouroboros-network#1298).
@@ -118,6 +119,7 @@ tickLedgerState cfg (ForgeInUnknownSlot st) =
 ### MEM-02: Genesis edge case — slot used before any block exists
 - **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: the value is 0 for every Cardano block type, so only a block-less devnet can observe it)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the genesis slot decides only what a block-less devnet validates against, and every Cardano block type answers 0.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: this only decides which slot a fresh, block-less chain validates mempool txs against; no chain data is interpreted differently)
 - **Applies to**: all eras, node startup from genesis
 - **Behaviour**: When the ledger tip is `Origin` (no blocks yet), `tickLedgerState` uses `minimumPossibleSlotNo (Proxy @blk)` rather than `succ Origin` (which is not expressible for `SlotNo`). It is block-type-defined, which is why the call is made at all — but **for every Cardano block type the answer is 0**: the HFC delegates to its first era (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Block.hs:241-243`), Byron answers 0 (`ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/HeaderValidation.hs:40`), and the class default is 0 (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HeaderValidation.hs:330-331`). The "EBB-adjusted first slot" reading is hypothetical: the only source hint is `ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/History/Summary.hs:395-397` ("some ledgers might set it to 1"), and no Cardano block type does.
@@ -135,6 +137,7 @@ tickLedgerState cfg (ForgeInUnknownSlot st) =
 ### MEM-03: Forge-time revalidation uses the *real* current slot, which can diverge from the mempool's cached slot
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the only consequence is an invalid block *of your own*, rejected uniformly — a lost slot, no fork, no valid block refused)
 - **Verified**: CORRECTED by review 2026-09-03 — the forge-time reapply is the normal path on mainnet, not a fallback, and it runs only the ledger's non-static checks
+- **Deviation**: MECHANISM-FREE — every transaction in Bean's block must be valid at that block's own slot, but `getSnapshotFor` plus a throwaway recompute is one route to that; any route that revalidates at the forging slot is conformant.
 - **Compatibility class**: CONSENSUS (the *requirement* — every tx in a forged block must be valid at the block's own slot — is a block-validity rule) / POLICY (`getSnapshotFor` plus a throwaway `computeSnapshot` is one way to meet it)
 - **Applies to**: all eras
 - **Behaviour**: `forkBlockForging` calls `getSnapshotFor mempool currentSlot tickedLedgerState (roforkerReadTables forker)` where `currentSlot` is the actual wall-clock slot for which the node is leader (from `knownSlotWatcher`), not `tip+1`. `implGetSnapshotFor` returns the cached snapshot **only when** the mempool's `isTip` equals the forging tip **and** `isSlotNo == currentSlot` (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Query.hs:30-36`) — the two conditions are a conjunction, and on mainnet that is the *exception*, hit in roughly 1 leader slot in 20 (expected block gap 20 slots at `activeSlotsCoeff = 0.05`, `cardano-node/configuration/cardano/mainnet-shelley-genesis.json:2`). Otherwise it **reapplies** every mempool tx at `currentSlot` (`Query.hs:50` → `Common.hs:541-551`, `reapplyTxs @Discard`, i.e. the ledger's non-static checks only — `cardano-ledger/eras/shelley/impl/src/Cardano/Ledger/Shelley/API/Mempool.hs:472-473`), reusing the cached UTxO values when only the slot differs and re-reading them from the forker when the tip differs too (`Query.hs:42-49`). A tx whose interval has closed (`slot < invalidHereafter` fails, `cardano-ledger/eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:506-509`) is dropped from *this snapshot only*; `istate` is never written, so the mempool keeps the tx.
@@ -162,6 +165,7 @@ and `ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Que
 ### MEM-04: Mempool re-sync is triggered only by a tip *point* change, never by a bare slot tick
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — resync timing is node-local: eagerly expiring transactions changes only what Bean advertises over TxSubmission, never a verdict.
 - **Compatibility class**: POLICY (re-classed from CLIENT-CONTRACT by review 2026-09-03: peers can observe the advertised set over TxSubmission, but the protocol tolerates any set and nothing depends on an expired tx still being offered — same argument as MEM-01)
 - **Applies to**: all eras
 - **Behaviour**: The background sync thread watches `ledgerTipPoint` of the current ledger state (a `Watcher` keyed on `Point blk`), not the current slot. What TxSubmission reads is `getSnapshot` (`NodeKernel.hs:908`), which is a bare `readTMVar` (`Init.hs:116`) — there is no slot check of any kind on that path. So between blocks, no matter how many slots elapse, `isSlotNo`/`isTip` stay frozen at `tip+1` of the last-seen block. A tx that becomes invalid purely due to slot passage (e.g. `invalidHereafter` reached) is **not** proactively dropped from the persistent mempool state — it lingers until either (a) a new block arrives and triggers a real resync, or (b) a forge attempt calls `getSnapshotFor` at the real slot (MEM-03), which only affects that one throwaway snapshot.
@@ -188,6 +192,7 @@ and the `checkTodo` early-exit in `Update.hs:596-605` (`Left is0` when tip hash 
 ### MEM-05: Mempool capacity defaults to 2× the ledger's block capacity; override is reinterpreted as a block-count multiplier
 - **Severity**: VALIDITY
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — mempool capacity is a local admission bound; no peer and no block depends on how much Bean is willing to hold.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: `computeMempoolCapacity` computes `oneBlock = blockCapacityTxMeasure cfg st` (the ledger's current per-block limit as a `TxMeasure`) and, absent an override, sets mempool capacity to `2 * oneBlock` via a `Measure`-typed `stimes`. If `MempoolCapacityBytesOverride bytes` is given, it is **not** used as a literal byte cap; it's converted to a block-count (`ceil(bytes / oneBlockBytes)`, minimum 1) and then that many multiples of the *current* per-dimension block capacity (bytes **and** ex-units **and** ref-script bytes) are used. This recalculates every time the ledger state's protocol parameters change (e.g. at an era/parameter-update boundary), so the effective mempool capacity is not static even with an override.
@@ -212,6 +217,7 @@ computeMempoolCapacity cfg st override = capacity
 ### MEM-06: `getCapacity` (client-visible) excludes the `mempoolTimeoutCapacity` dimension
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — `getCapacity` is exposed over no mini-protocol and `cardano-node` never calls it, so its shape is a purely internal API choice.
 - **Compatibility class**: POLICY (re-classed from CLIENT-CONTRACT by review 2026-09-03: `getCapacity` is not exposed over any mini-protocol and `cardano-node` never calls it — no hit for `getCapacity` under `cardano-node/cardano-node/src`. It is purely an internal API shape.)
 - **Applies to**: eras where `MempoolTimeoutConfig` is active (see MEM-12), i.e. any node with mempool timeouts configured (default-on since introduction)
 - **Behaviour**: The `Mempool.getCapacity` field returns only the `TxMeasure`-based capacity (bytes/ex-units/ref-script bytes). The cumulative-validation-time budget (`mempoolTimeoutCapacity`, tracked internally via `TxMeasureWithDiffTime`) is a *separate*, additional admission gate not reflected in `getCapacity`'s return value.
@@ -228,6 +234,7 @@ computeMempoolCapacity cfg st override = capacity
 ### MEM-07: `TxMeasure` is a Phase1/Phase2 pair with per-era dimension counts, not a single opaque "size"
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the failure mode is your own block being invalid — a lost slot, not a fork)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the per-dimension BBODY limits fix whether the block Bean forges is valid, but making the mempool multi-dimensional at 2× a block is Bean's own accounting.
 - **Compatibility class**: CONSENSUS (the per-block limits are BBODY rules — `WrongBlockBodySizeBBODY`, `TooManyExUnits`, `BodyRefScriptsSizeTooBig`, `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:103-108` — and a forged block must respect them) / POLICY (making the *mempool* multi-dimensional at 2× a block, `Capacity.hs:68-69`, is a free choice)
 - **Applies to**: Shelley→Dijkstra (dimension count varies by era, see table below)
 - **Behaviour**: `TxMeasure blk = TxMeasure { tmPhase1 :: TxMeasurePhase1 blk, tmPhase2 :: TxMeasurePhase2 blk }`. Per era (`ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Mempool.hs:522-784`):
@@ -251,6 +258,7 @@ data TxMeasure blk = TxMeasure
 ### MEM-08: Reference-script size limit is per-**tx** for admission but per-**block** for mempool capacity, and counts non-distinct occurrences
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: an over-limit tx makes your own block invalid — a lost slot, not a fork)
 - **Verified**: CORRECTED by review 2026-09-03 — the Conway reference-script limits are hard-coded constants, not protocol parameters
+- **Deviation**: MECHANISM-FREE — the per-tx and per-block ref-script bounds are ledger rules Bean's block must satisfy exactly, deduplication by script hash included; the consensus-side front-run that avoids paying for validation adds no rule and is free.
 - **Compatibility class**: CONSENSUS — but for a different reason than the first draft gave. Both limits are *ledger* rules (LEDGER `ConwayTxRefScriptsSizeTooBig`, `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:479-485`; BBODY `BodyRefScriptsSizeTooBig`, `cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:351-364`). The consensus-side check merely front-runs the ledger to avoid paying for validation; it adds no rule.
 - **Applies to**: Conway, Dijkstra
 - **Behaviour**: `txMeasureRefScripts` sums a *single tx's* ref-script contribution via `SL.txNonDistinctRefScriptsSize` and checks it against `ppMaxRefScriptSizePerTxG`; `blockCapacityConwayMeasure` separately sizes the *mempool/block* dimension from `ppMaxRefScriptSizePerBlockG` (`ouroboros-consensus-cardano/.../Mempool.hs:695-727`).
@@ -289,6 +297,7 @@ txMeasureRefScripts st (ShelleyTx _txid tx') = RefScriptSize <$> refScriptBytes
 ### MEM-09: Wire size (`txWireSize`) and in-block/mempool-capacity size (`txMeasurePhase1`) are two different formulas
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — the in-block and wire figures use different lenses (`sizeTxF` vs `wireSizeTxF`) and the vector's arithmetic was wrong
+- **Deviation**: MUST-INHERIT — the advertised wire size is checked by the receiving peer (±32, NET-30), so `wireSizeTxF` is fixed; only the in-block estimate feeding Bean's own capacity accounting is free.
 - **Compatibility class**: POLICY (for the in-block figure — re-classed from CONSENSUS by review 2026-09-03: `txsz + perTxOverhead` is an *estimate* of block-space consumption that no other node ever compares against) / INTEROP (for the wire figure — the receiver does check it, fuzzily, ±32; see NET-30 in `13-network-mini-protocols.md`)
 - **Applies to**: all eras
 - **Behaviour**: The two formulas do not merely use different constants — **they read different lenses.**
@@ -329,6 +338,7 @@ txInBlockSize st (ShelleyTx _txid tx') =
 ### MEM-10: Block-size safety margin — `fixedBlockBodyOverhead = 1024` and `perTxOverhead = 4` bytes
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the worst case is an invalid block of your own. The "same mempool → different block hash" argument in the first draft is *not* a consensus consequence — two upstream nodes never have the same mempool either.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — a body that really fits `maxBBSize` is accepted by everyone, so the 1024/4 margin is Bean's estimation choice and only the resulting block must fit.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: 1024 and 4 are a safety margin. Any implementation whose real body fits `maxBBSize` produces a valid block, whatever margin it used to get there.)
 - **Applies to**: Shelley through Dijkstra (Shelley-based eras); Byron has its own, different margin (see MEM-34)
 - **Behaviour**: The mempool's notion of "block capacity in bytes" is `ppMaxBBSizeL - 1024`, and every individual tx's contribution to that budget is `serialisedSize + 4`, not its raw serialised size. Both constants exist purely as an estimation safety margin because the *actual* serialised block body (a CBOR sequence of txs plus witnesses framing) is not exactly the sum of individually-serialised tx sizes (referenced by the code comment as a real incident, cardano-node#1545). Note which pparams are read on the admission fast path: `txMeasurePhase1` is evaluated against the mempool's *post-tx* ledger state (`Update.hs:206`), not the tip's — identical for Cardano, since protocol parameters cannot change intra-block, but not identical in general.
@@ -352,6 +362,7 @@ txInBlockSize st (ShelleyTx _txid tx') =
 ### MEM-11: No post-hoc block-body size assertion after assembly — the safety margin is the only defence
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: a margin failure costs a slot, not a fork)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the absence of a post-assembly size assertion is not a rule: adding one can only make Bean skip a slot it was going to lose, and cannot make a block invalid.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: the finding is the *absence* of a check. Adding a post-assembly assertion is harmless and cannot make a block invalid — it can only make you skip a slot you were going to lose anyway.)
 - **Applies to**: all Shelley-based eras
 - **Behaviour**: `forgeShelleyBlock` computes `actualBodySize = SL.blockBodySize protocolVersion body` and embeds it in the header, but **never compares it against `ppMaxBBSizeL`**. The only integrity check performed (`verifyBlockIntegrity`, wrapped in an `assert`) checks the KES/header signature and that the body matches the header's committed hash — not size. The only thing preventing an oversized block is that `snapshotTake` (MEM-10) picked a prefix that was estimated to fit. If that estimate is ever wrong (margin insufficient), the node forges — and only discovers *after the fact* via `ChainDB.addBlockAsync`'s normal validation — that its own block is invalid.
@@ -379,6 +390,7 @@ and the recovery path in `NodeKernel.hs:768-783` (`TraceForgedInvalidBlock` → 
 ### MEM-12: `MempoolTimeoutConfig` — soft/hard/capacity validation-time DoS defence, mainnet defaults 1s / 1.5s / 5s
 - **Severity**: INTEROP (re-graded from "CONSENSUS-CRITICAL (hard timeout disconnects peers) / VALIDITY" by review 2026-09-03: a disconnect is INTEROP by the README's own wire-format rule, and the soft path drops a tx from a node-local mempool)
 - **Verified**: CORRECTED by review 2026-09-03 — there are no CLI flags, the soft timeout is era-gated, and a Conway local client over the hard timeout is rejected gracefully
+- **Deviation**: MAY-HARDEN — the timeout durations are node-local DoS defence, and this is the case where hardening is not optional: omitting the mechanism reopens a vector exploited on mainnet twice.
 - **Compatibility class**: POLICY (the mechanism itself) with a CLIENT-CONTRACT edge at the Conway error shape (MEM-13)
 - **Applies to**: all eras; introduced as a direct response to real mainnet incidents referenced in the source ("June 2024 incident", "November 2025 incident")
 - **Behaviour**: Three durations, **set together in the node config file** (`MempoolTimeoutSoft` / `MempoolTimeoutHard` / `MempoolTimeoutCapacity`, `cardano-node/src/Cardano/Node/Configuration/POM.hs:400-402`, all-or-nothing at `:893-897`, defaults `(1, 1.5, 5)` seconds at `:896`), gate `addTx`:
@@ -419,6 +431,7 @@ data MempoolTimeoutConfig = MempoolTimeoutConfig
 ### MEM-13: Only Conway *consensus* builds the soft-timeout error, so outside Conway a slow transaction is admitted rather than rejected — a live upstream TODO, not a rule to pin
 - **Severity**: INTEROP
 - **Verified**: CORRECTED by review 2026-09-03 — Dijkstra's ledger can encode the error and consensus has not wired it, so a slow Dijkstra tx is admitted, not escalated
+- **Deviation**: REPORT-UPSTREAM — the Conway-only era gate on `mkEraMkMempoolApplyTxError` is an acknowledged upstream TODO rather than a rule, so implement Conway's error shape, do not pin Dijkstra's `Nothing`, and tell the consensus team.
 - **Compatibility class**: CLIENT-CONTRACT **for the Conway error shape only.** The behaviour outside Conway is an upstream gap; see the warning below.
 - **Applies to**: Shelley, Allegra, Mary, Alonzo, Babbage, Dijkstra (consensus returns `Nothing`); Conway (supported)
 - **Behaviour**: `mkMempoolApplyTxError` — which constructs the `ApplyTxErr` meaning "this tx was too slow to validate" — delegates to `mkEraMkMempoolApplyTxError`, which returns `Nothing` for every era except Conway. Conway constructs `ConwayApplyTxError (NE.singleton (Conway.ConwayMempoolFailure txt))`.
@@ -448,6 +461,7 @@ instance ShelleyBasedEra DijkstraEra where
 ### MEM-14: Hard-timeout with no representable soft-error kills the local client's connection via an exception, not a clean `SubmitFail`
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the verdict is fixed (the slow transaction is not admitted) but the route is not: Bean may return a clean `SubmitFail` where the Haskell throws and tears down the local client's socket.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: all pre-Conway eras and Dijkstra for the *local-client* case (per MEM-13); **remote peers in every era including Conway** — `DoNotIntervene` never downgrades
 - **Behaviour**: When hard-timeout fires (`mbX == Nothing`), the code only downgrades to a graceful rejection if `(wti, mbTimeoutSoftTxErr) = (Intervene, Just txerr)` — i.e. only for a local client (`Intervene`) *and* only in an era that can construct the error (Conway). In every other combination (`DoNotIntervene`/remote peer, or an era where `mbTimeoutSoftTxErr == Nothing`), it unconditionally `throwIO $ MkExnMempoolTimeout dur tx` — even for a local wallet connection, in a non-Conway era. The exception propagates out of `withTMVarAnd` and the fairness-FIFO `withMVar`s, all of which are bracketed, so **the mempool state is left untouched**: no partial add, no lock held.
@@ -470,6 +484,7 @@ instance ShelleyBasedEra DijkstraEra where
 ### MEM-15: `mempoolTimeoutCapacity` deliberately admits one tx above its stated budget
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the one-transaction overshoot is a local budgeting artefact, and a strict cap is merely more conservative than upstream, though it narrows a DoS trade-off the recommended config already accounts for.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras with `MempoolTimeoutConfig` configured
 - **Behaviour**: Unlike the byte/ex-unit/ref-script capacity dimensions (which reject a tx that would push the *sum* over the limit), the cumulative-validation-time budget is checked *before* validating a new tx (you cannot know how long validation will take until you've done it), so the mempool can end up with `sum(validation times) up to mempoolTimeoutCapacity + (one tx's validation time)`, documented explicitly as unavoidable.
@@ -493,6 +508,7 @@ instance ShelleyBasedEra DijkstraEra where
 ### MEM-16: Sync revalidates off the state lock, holding it only for a bounded residual reapply (`syncDeltaCap=256`, `syncMaxIters=8`)
 - **Severity**: COSMETIC (performance-only; committed state is proven byte-identical — see MEM-18)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — off-lock revalidation is a concurrency strategy; only the committed result is externally meaningful (MEM-18), and any locking scheme reaching it is conformant.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras — this is a consensus-agnostic implementation detail of the reference node
 - **Behaviour**: On every tip change, `implSyncWithLedger` takes a `readTMVar` snapshot of the current internal state (`is0`), reads its LedgerDB inputs and revalidates the *entire* mempool against the new tip **without holding the writer lock** (`mpEnvStateVar`). It then loops (`revalidateDeltas`), off-lock, reapplying whatever txs were added/removed concurrently (the "delta", tracked by `TicketNo`) until the delta shrinks to ≤`syncDeltaCap` (256) or `syncMaxIters` (8) rounds are exhausted, at which point it takes the lock (`takeTMVar`) just long enough to reapply the final bounded residual and commit. This is a pure performance/concurrency refactor (readers — `getSnapshot`, forging — are no longer blocked for `O(occupancy)` time on every tip change); it does not change what set of txs ends up in the mempool.
@@ -512,6 +528,7 @@ Commit message: `git show 0ce94ef21` — "double-buffers the sync: revalidate of
 ### MEM-17: A sync is retried (never merged) if the tip moves again or a tx is force-removed while it was working off-lock
 - **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: an internal race inside one implementation strategy)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the removal-counter staleness check is internal to upstream's double-buffered design, and an implementation without that design has nothing to match, provided a force-removed transaction cannot resurrect.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: this is a concurrency-correctness property of upstream's own double-buffered design. A non-double-buffered implementation has nothing to match. The finding's own text already said "a within-node consistency property, not a cross-node one" — that is POLICY, by definition.)
 - **Applies to**: all eras
 - **Behaviour**: `InternalState` carries `isRemovalCounter`, a monotonic counter bumped only by `implRemoveTxsEvenIfValid` — and only when at least one of the listed ids was actually present (`length toKeep < length (isTxs is)`, `Update.hs:477-482`), so a removal request naming nothing does not invalidate a concurrent sync. A sync's off-lock candidate carries the removal-counter value it started from; both the off-lock loop and the final on-lock commit re-check `curTipHash /= tipHash0 || isRemovalCounter isNow /= isRemovalCounter cand` (`stale`) — if either changed, the *entire* sync is discarded and restarted from scratch (`goSync` loops), rather than trying to patch up the stale candidate. This prevents a subtle resurrection bug: without the counter check, a tx force-removed mid-sync could reappear in the committed state because the off-lock candidate was built before the removal was known.
@@ -536,6 +553,7 @@ Commit message: `git show 0ce94ef21` — "double-buffers the sync: revalidate of
 ### MEM-18: Committed mempool state after a double-buffered sync is guaranteed byte-identical to a naive full-under-lock revalidation
 - **Severity**: COSMETIC (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: this is an invariant between two *upstream* code paths, `Common.hs:437-441`. Nothing outside the node can observe which of the two ran.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the byte-identical equivalence holds between two upstream code paths nothing outside the node can tell apart; the requirement it stands in for is in-order reapplication, which is MEM-21.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03). The reimplementation-facing requirement this finding gestures at — in-order reapplication, dependency order preserved — is already stated as MEM-21; that is where a port should look. Read MEM-16, MEM-17 and MEM-18 together as implementation notes on the same sync.
 - **Applies to**: all eras
 - **Behaviour**: This is the core correctness invariant of the whole double-buffering refactor: regardless of how many off-lock rounds a sync goes through, the final on-lock commit always reapplies the outstanding delta *again* under the lock (`revalidateTxsFor'`), and only commits if the staleness check (MEM-17) passes — so the **result** (which txs survive, their diffs, the resulting `isLedgerState`) is defined to be identical to what a single, atomic, full revalidation under the lock would have produced. `revalidateTxsFor` (used for a from-scratch revalidation) is explicitly implemented as a call to `revalidateTxsFor'` "onto an empty candidate at this base... Sharing the one implementation keeps the two byte-identical by construction."
@@ -555,6 +573,7 @@ revalidateTxsFor frk capacityOverride cfg slot st lastTicketNo removalGen txTick
 ### MEM-19: The mempool holds its own dedicated `ReadOnlyForker`, refreshed only by the sync, not reacquired per-validation
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — holding one forker across syncs rather than reacquiring per validation is a local consistency-model choice with no external effect.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: `MempoolEnv` carries `mpEnvForker :: StrictMVar m (ReadOnlyForker m LedgerState blk)`, a single forker reused across all reads (tx admission's `roforkerReadTables`, revalidation) between syncs, replaced only at the end of a successful sync (`modifyMVar_ forkerMVar (\frkOld -> roforkerClose frkOld >> pure frk)`). This was a change from an earlier design where a forker was acquired fresh on each revalidation.
@@ -574,6 +593,7 @@ revalidateTxsFor frk capacityOverride cfg slot st lastTicketNo removalGen txTick
 ### MEM-20: Add-fairness is a two-tier FIFO: local clients get weight `1/(M+1)`, all remote peers *combined* also get `1/(M+1)`
 - **Severity**: INTEROP (re-graded from VALIDITY by review 2026-09-03: the consequence is wallet latency under load; no transaction is wrongly accepted or rejected)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — admission fairness is peer handling: the weights decide wallet latency under load, never whether a transaction is admitted.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: `implAddTx` serialises admission through two `MVar`-based FIFOs: `mpEnvAddTxsRemoteFifo` (only remote-peer adds wait on this) and `mpEnvAddTxsAllFifo` (everyone waits on this). A remote-peer add must acquire *both* in order; a local-client add only needs the second. The documented fairness guarantee: with N remote peers and M local clients, each local client gets weight `1/(M+1)`, and all N remote peers *together* also get `1/(M+1)` (so each individual remote peer gets `1/(N*(M+1))`) — i.e., "a single local client has the same weight as all the remote peers put together."
@@ -593,6 +613,7 @@ revalidateTxsFor frk capacityOverride cfg slot st lastTicketNo removalGen txTick
 ### MEM-21: Mempool order = `TicketNo` = order of *successful validation*, not submission-arrival order; block body is an exact prefix of that same order
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: a dependency-order violation makes your own block invalid — a lost slot, not a fork. The finding's own last paragraph says as much.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the block body must respect intra-block spend dependencies, but `TicketNo` FIFO is only one order that does; a fee-priority selector is free if it proves that property holds.
 - **Compatibility class**: POLICY for the ordering choice; CONSENSUS for the requirement that the chosen order must respect intra-block dependencies
 - **Applies to**: all eras
 - **Behaviour**: `TicketNo`s are assigned monotonically only inside `validateNewTransaction`, i.e. only once a tx has *passed* validation (`nextTicketNo = succ isLastTicketNo`) — a tx that is rejected, or that is still waiting in a fairness-FIFO queue (MEM-20), consumes no ticket. `TxSeq` is a `StrictFingerTree` ordered by `TicketNo`, append-only at the back (`:>`). `MempoolSnapshot.snapshotTake` (used by the forging loop, `NodeKernel.hs:705-707`) calls `TxSeq.splitAfterTxSize`, which takes the longest **prefix in `TicketNo` order** that fits the given capacity — no reordering, no priority/fee-based selection. `forgeShelleyBlock` then serialises the block body as `Seq.fromList (fmap extractTx txs)` in exactly that list order. So: mempool order (and thus block order, for this node's own forged blocks) is strictly FIFO-by-successful-admission.
@@ -615,6 +636,7 @@ revalidateTxsFor frk capacityOverride cfg slot st lastTicketNo removalGen txTick
 ### MEM-22: Forge-time capacity uses the ledger state *being extended*, not the mempool's own cached `isCapacity`
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: an over-capacity block of your own is a lost slot, not a fork)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — the forged block must respect the BBODY limits of the state it extends; recomputing capacity from `tickedLedgerState` at the call site is one way to guarantee that, not the only one.
 - **Compatibility class**: CONSENSUS (the requirement that a forged block respect the BBODY limits of the state it extends) / POLICY (recomputing at the call site is one way to meet it). This is the capacity half of the same `getSnapshotFor` call MEM-03 covers; read MEM-03 first, and take this as its one-line rider: capacity comes from `tickedLedgerState`, never from `snapshotLedgerState`.
 - **Applies to**: all eras
 - **Behaviour**: `snapshotTake` at forge time is called with `blockCapacityTxMeasure (configLedger cfg) tickedLedgerState`, i.e. recomputed fresh from the *actual* ticked ledger state the block will extend — explicitly *not* `mempoolSnapshot`'s own cached capacity (which may have been computed against a stale/different ledger state, e.g. if the mempool hasn't resynced since the last tip change, per MEM-04). The code has an explicit comment flagging this distinction.
@@ -638,6 +660,7 @@ revalidateTxsFor frk capacityOverride cfg slot st lastTicketNo removalGen txTick
 ### MEM-23: Consensus never dedups by `TxId` — but since Conway the *ledger's* `MEMPOOL` rule rejects a fully-spent resubmission with a dedicated `ConwayMempoolFailure "All inputs are spent…"` (Dijkstra: `AllInputsAreSpent`), and only Shelley–Babbage report a `BadInputsUTxO`-headed list
 - **Severity**: REFUTED
 - **Verified**: REFUTED by review 2026-09-03
+- **Deviation**: n/a — refuted
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: Conway and Dijkstra (dedicated error); Shelley through Babbage (generic list). Mainnet is in Conway, so the original claim is false on the network that matters.
 - **Behaviour**: The claim this finding was written to make — *"a resubmitted duplicate is rejected via a generic ledger double-spend error, not a distinct 'already known' error"* — is **false for every era since Conway**. Its consensus half survives; its ledger half does not.
@@ -676,6 +699,7 @@ revalidateTxsFor frk capacityOverride cfg slot st lastTicketNo removalGen txTick
 ### MEM-24: The P2P inbound TxSubmission path *does* pre-filter already-known txs via `mempoolHasTx`, before calling `addTx` — asymmetric with the local-client path (MEM-23)
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — a peer cannot observe whether Bean re-validated a transaction it already held, so the P2P pre-filter is an efficiency choice, and omitting it is a real amplification cost rather than a divergence.
 - **Compatibility class**: POLICY (re-classed from "CLIENT-CONTRACT / POLICY" by review 2026-09-03: a peer cannot observe whether the receiver re-validated a transaction it already held. It is an efficiency choice, not a contract.)
 - **Applies to**: all eras
 - **Behaviour**: `getMempoolReader`'s `mempoolGetSnapshot` exposes `mempoolHasTx = snapshotHasTx` to the (out-of-repo, `ouroboros-network`) TxSubmission inbound logic, which uses it to avoid re-requesting/re-validating txs the node already holds from peers. The enforcing sites are now verified, in `ouroboros-network` at `4b3ab76` read from the nix store: `ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V2/State.hs:1409` skips the request when `mempoolHasTx`, `:1095` drops an already-held tx that arrived anyway, and V1 does the same at `ouroboros-network/lib/Ouroboros/Network/TxSubmission/Inbound/V1.hs:365-368`. So the "no dedup" observation in MEM-23 applies specifically to the **local client** path (`localTxSubmissionServer`) — the **remote peer** path has dedup built in one layer up, before `addTx` is ever called for an already-known tx.
@@ -702,6 +726,7 @@ getMempoolReader mempool =
 ### MEM-25: `TxId` is computed once at `GenTx`/`Validated` construction time and cached, never recomputed on the hot path
 - **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: performance only, as the finding's own "Consequence" paragraph says)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — caching the id is a performance choice; the only fixed part is that the cached value stays the ledger's own `txIdTx`.
 - **Compatibility class**: POLICY (performance) with a CONSENSUS-adjacent correctness requirement (the id must remain the ledger's own `txIdTx`)
 - **Applies to**: Shelley-based eras (Byron has its own multi-constructor `TxId`, see evidence)
 - **Behaviour**: `data instance GenTx (ShelleyBlock proto era) = ShelleyTx !SL.TxId !(Tx TopTx era)` — the id is stored as the *first* field, computed by `mkShelleyTx tx = ShelleyTx (txIdTx tx) tx` at construction, and `txId (ShelleyTx i _) = ShelleyTxId i` is a pure field projection (`O(1)`, no recomputation/rehash). The same pattern holds for `Validated (GenTx (ShelleyBlock proto era))`.
@@ -726,6 +751,7 @@ instance ShelleyBasedEra era => HasTxId (GenTx (ShelleyBlock proto era)) where
 ### MEM-26: `SubmitFail` carries the raw, era-specific `ApplyTxErr` verbatim — its CBOR encoding *is* the client contract
 - **Severity**: INTEROP
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the CBOR encoding of the era's `ApplyTxErr` is the node-to-client contract every wallet and `cardano-cli` decodes, so a summarised error enum breaks them even when the verdict is right.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: all eras
 - **Behaviour**: `localTxSubmissionServer`'s handler for `recvMsgSubmitTx` does nothing more than call `addLocalTxs` and forward the result: `MempoolTxAdded _ _ -> SubmitSuccess`, `MempoolTxRejected _ addTxErr -> SubmitFail addTxErr`. There is no error-message summarisation, translation, or stable "error code" layer — `addTxErr :: ApplyTxErr blk` is the era's own ledger predicate-failure type (e.g. `SL.ApplyTxError ConwayEra`, a `NonEmpty` list of Conway UTXOW/UTXO/LEDGER rule failures), sent CBOR-encoded exactly as-is over node-to-client. Any client (cardano-cli, a wallet backend) that wants to present a human-readable rejection reason must decode this exact structure.
@@ -750,6 +776,7 @@ instance ShelleyBasedEra era => HasTxId (GenTx (ShelleyBlock proto era)) where
 ### MEM-27: `checkShouldForge` always evolves the KES key every slot, *before* checking leadership
 - **Severity**: COSMETIC (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the on-chain output is identical whether the key is evolved every slot or only before signing. A lost slot arises only if an implementation forgets to evolve before signing, and that is MEM-28's territory.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — the block on chain is identical whether the KES key is evolved every slot or only before signing, so eager evolution is a forward-secrecy choice; take the lazy route only with an unconditional evolve on the signing path.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: evolving eagerly is a **security** choice — forward secrecy, via `poisonState`/`forgetSignKeyKES` at `ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Ledger/HotKey.hs:359-370` — not a chain rule. Any implementation whose signing evolution equals `period − c0` produces the same block.)
 - **Applies to**: TPraos and Praos (all Shelley-based eras)
 - **Behaviour**: `checkShouldForge` unconditionally calls `updateForgeState cfg slot tickedChainDepState` first; only if that returns `ForgeStateUpdated info` does it proceed to check `checkIsLeader`. This means the KES hot key is evolved (or found to need evolving, or found expired) on *every* slot the node processes, regardless of whether it turns out to be leader — not lazily only when leadership is confirmed. Under the hard-fork combinator only the *current era's* forging state is updated (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Forging.hs:121-141`); the Praos body of that update is `HotKey.evolve hotKey (slotToPeriod curSlot)` (`ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Node/Praos.hs:83-85`).
@@ -770,6 +797,7 @@ instance ShelleyBasedEra era => HasTxId (GenTx (ShelleyBlock proto era)) where
 ### MEM-28: KES period arithmetic is `floor(slot / slotsPerKESPeriod)`; the valid-key check is a half-open interval `[start, end)`
 - **Severity**: CONSENSUS-CRITICAL — **kept**, and the only finding in this file that keeps it. The review re-graded 19 other entries down because "my own block is invalid" costs a slot, not a fork; this one is different because its *validation* side decides whether a block produced by **somebody else** is accepted. Disagree about the half-open range and you accept a header the rest of the network rejects, or reject one it accepts. That is a fork.
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — the validation half decides whether a header produced by somebody else is accepted, so the flooring division and the half-open `[start, end)` are fixed; only the forging half of the same arithmetic is free.
 - **Compatibility class**: CONSENSUS
 - **Applies to**: TPraos and Praos
 - **Behaviour**: The wall-clock KES period for a slot is computed as integer (floor) division: `KESPeriod (unSlotNo curSlot `div` praosSlotsPerKESPeriod)`. A key is usable in a given period iff `kesStartPeriod <= period < kesEndPeriod` (upper bound *exclusive* — code comment explicitly cites the spec: `c0 <= kesPeriod s < c0 + MaxKESEvo`). If the wallclock period is `< kesStartPeriod`, forging is refused with `PraosCannotForgeKeyNotUsableYet` (not an error — this is the ordinary "key not valid yet" case). If the wallclock period is `>= kesEndPeriod`, that's instead caught earlier, during `updateForgeState`/`evolveKey`, which poisons the key and returns `UpdateFailed (KESCouldNotEvolve ...)`.
@@ -808,6 +836,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-29: When another leader raced us in the same slot, we forge a *sibling* (same block number, same predecessor), never extend the existing same-slot block
 - **Severity**: VALIDITY (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: extending a same-slot block gets your own block rejected — a lost slot, not a fork)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MECHANISM-FREE — never extending a same-slot non-EBB block is forced by header validation, but forging a sibling rather than skipping the slot is Bean's own choice and both are valid.
 - **Compatibility class**: CONSENSUS (the invariant — never extending a same-slot non-EBB block — is forced by header validation, since slots must strictly increase along a chain) / POLICY (forging a *sibling* rather than skipping the slot is a free choice: skipping forfeits a block that could have won the Praos VRF tie-break, but is never invalid)
 - **Applies to**: all eras
 - **Behaviour**: `mkCurrentBlockContext` compares the current chain tip's slot to the slot we're about to forge for. If they're `EQ` (someone else already got a block into *this* slot before us) and that tip block is **not** an EBB, we forge an alternative block with the *same* `BlockNo` and the tip's *predecessor* as our own predecessor (i.e., a genuine same-height fork/sibling), rather than building on top of the existing same-slot block. If the existing same-slot tip *is* an EBB, we do build on top of it (EBBs share their predecessor's block number by convention, so this isn't really "the same slot" in the ordinary sense).
@@ -830,6 +859,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-30: A chain tip already in the *future* relative to the slot we're forging for causes an unconditional refusal to forge
 - **Severity**: COSMETIC (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: this is a refusal to forge. Nothing is produced, so nothing can be wrong.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — a refusal to forge produces nothing, so nothing can diverge; the direction that is not free is inventing the recovery path upstream considered and declined.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: refusing is the conservative option, and the source itself records that forging anyway was considered — `NodeKernel.hs:868-879`. A block built on the future tip's predecessor with a smaller slot would be perfectly valid.)
 - **Applies to**: all eras
 - **Behaviour**: If the chain tip's slot is *greater than* `currentSlot` (`GT` case in `mkCurrentBlockContext`), the node does not attempt any fallback (e.g. building on the tip's predecessor) — it simply traces `TraceBlockFromFuture` and gives up on forging for this slot entirely (`exitEarly`). The code's own comment notes this should not normally happen (ChainDB should not contain future blocks) except via a misconfigured clock leaving stale future blocks in the VolatileDB across a restart, or a benign race where slots advanced between reading `currentSlot` and querying the tip under heavy load.
@@ -849,6 +879,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-31: A self-forged block later found invalid on adoption causes *every* tx it contained to be force-removed from the mempool, unconditionally
 - **Severity**: INTEROP (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: without this recovery the operator loses slots repeatedly; the chain is unaffected)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — bulk removal after a self-forged invalid block is a recovery heuristic, and any scheme that stops the node re-forging the same block is conformant.
 - **Compatibility class**: POLICY. The catalogue's own summary table used to list this finding under CONSENSUS, contradicting this bullet; the review caught that and the table below is now consistent. This is a recovery heuristic, not a rule.
 - **Applies to**: all eras
 - **Behaviour**: After `ChainDB.addBlockAsync` processes a just-forged block, if it was **not** adopted (`mbCurTip /= SuccesfullyAddedBlock ...`) and it is specifically flagged **invalid** (not just "not adopted because a better chain arrived"), the node calls `removeTxsEvenIfValid mempool` on the `txId`s of *every* tx that was included in that block — even txs that, individually, might still be perfectly valid. This is a blunt, conservative recovery: "we don't know exactly which tx (or which interaction between txs) caused the mismatch between what the mempool thought was valid and what the ledger actually rejected, so throw all of them out rather than risk repeating the same invalid block."
@@ -879,6 +910,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-32: A tx from the wrong era is rejected at the mempool/HFC layer (`HardForkApplyTxErrWrongEra`), before any era-specific ledger rule runs
 - **Severity**: INTEROP (re-graded from CONSENSUS-CRITICAL by review 2026-09-03: the transaction can never enter a block in *any* implementation, because the block-body decoder is era-specific. Only the error a client receives can differ.)
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MUST-INHERIT — `HardForkApplyTxErrWrongEra` is the error a client decodes for an era-mismatched submission, and where in the pipeline the rejection happens is part of that contract.
 - **Compatibility class**: CLIENT-CONTRACT (re-classed from CONSENSUS by review 2026-09-03, for the same reason: what varies is `HardForkApplyTxErrWrongEra` versus a decode error or an era ledger failure — a client-visible difference, not a chain-data one)
 - **Applies to**: all eras, specifically the composed `CardanoBlock`/HardForkBlock instance
 - **Behaviour**: `applyHelper` (shared by `applyTx`/`reapplyTx` for the `HardForkBlock`) first calls `matchTx (unwrapTx tx) hardForkState`; if the tx's era tag doesn't match the ledger state's currently-active era, it fails immediately with `HardForkApplyTxErrWrongEra mismatch` — a mempool/HFC-level error distinct from any era's own `SL.ApplyTxError`. Only on a match does it proceed to run the era-specific `applyTx`/ledger rules.
@@ -901,6 +933,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-33: `TxSizeInBytes` no longer exists in this codebase's source — the abstraction is `TxMeasure`/`ByteSize32`/`TxMeasurePhase{1,2}Metrics`
 - **Severity**: COSMETIC
 - **Verified**: CONFIRMED by review 2026-09-03
+- **Deviation**: MAY-HARDEN — a renamed abstraction is a documentation hazard with no runtime behaviour to inherit or to change.
 - **Compatibility class**: POLICY (documentation hazard only)
 - **Applies to**: current `ouroboros-consensus` (post multi-dimensional-measure refactor)
 - **Behaviour**: A repo-wide search for `TxSizeInBytes` returns **zero hits in source** — but not zero hits overall: five remain in `ouroboros-consensus/CHANGELOG.md:389-393`, the entries recording the rename. Those changelog lines are the trail, not a live symbol. Older design docs and onboarding material using that name describe a pre-refactor single-byte-count model; the current, correct target types are `Ouroboros.Consensus.Ledger.SupportsMempool.TxMeasure`/`ByteSize32`/`TxMeasurePhase1Metrics`/`TxMeasurePhase2Metrics` (see MEM-07).
@@ -913,6 +946,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-34: Byron's block-size safety margin is a single constant subtracted from the whole block, and Byron has *no* per-tx in-block addend at all — the `+2` belongs to the wire size
 - **Severity**: COSMETIC (re-graded from VALIDITY by review 2026-09-03: these constants feed only `computeMempoolCapacity` and the forging loop, and Byron block production is dead on mainnet — this is dead code)
 - **Verified**: CORRECTED by review 2026-09-03 — the `+2` is on the wire size, not the in-block size, and Byron's constants never reach block validation
+- **Deviation**: MAY-HARDEN — these constants feed only mempool capacity and Byron block production, neither of which is live; validating historical Byron blocks never consults them, so Bean need not implement them at all.
 - **Compatibility class**: POLICY (re-classed from CONSENSUS by review 2026-09-03: `blockCapacityTxMeasure` is consumed only by `computeMempoolCapacity` (`Capacity.hs:65`) and the forging loop (`NodeKernel.hs:707`). **Validating a historical Byron block never touches it.** The first draft's claim that a from-scratch implementation replaying Byron history "must still get this right" was wrong: replay does not use these numbers.)
 - **Applies to**: Byron era only, and only for mempool capacity and block production — neither of which is live on mainnet
 - **Behaviour**: Byron's `blockCapacityTxMeasure` is `getMaxBlockSize cvs − byronBlockEncodingOverhead`, where `byronBlockEncodingOverhead = 650 + 12 + 1024 = 1686` bytes — 650 for the header, 12 for body framing (`1+2+1+1+1+2+1+1+2`), 1024 as the safety margin (`ouroboros-consensus-cardano/src/byron/Ouroboros/Consensus/Byron/Ledger/Serialisation.hs:136-156`).
@@ -947,6 +981,7 @@ consequential thing in this file after the ticking slot, and the first pass did 
 ### MEM-35: Transactions from remote peers have their `isValid` flag forced to `True`, and a phase-2 failure is then *re-admitted* with `isValid = False` so the block can take the collateral
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the remote/local `isValid` rewrite decides which transactions are admitted and whether a local client is warned before its collateral burns, and rejecting instead of rectifying propagates a strictly smaller set than the network.
 - **Compatibility class**: CLIENT-CONTRACT — this asymmetry is the entire reason `WhetherToIntervene` exists, and it is what separates a wallet's experience from a peer's. MEM-14 presents `WhetherToIntervene` as a timeout detail; that is the small half of it.
 - **Applies to**: Alonzo through Dijkstra (every era with a phase-2 validity flag)
 - **Behaviour**: `applyAlonzoBasedTx` does not validate the transaction it was given. It first rewrites the flag according to who sent it:
@@ -976,6 +1011,7 @@ consequential thing in this file after the ticking slot, and the first pass did 
 ### MEM-36: The forging side never checks the operational-certificate counter — a stale or over-incremented counter is discovered only when validators reject the block
 - **Severity**: VALIDITY (re-graded from COSMETIC on 2026-09-03. Omitting the check, as the Haskell does, is free: forging a doomed block and refusing to forge cost the same slot. But the two implementation errors are not symmetric — a check that is too strict, demanding `n == m` where `n == m+1` is legal, refuses slots that would have succeeded. A block the node was entitled to forge and did not is a validity failure, not a cosmetic one.)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — omitting the pre-forge counter check costs the same slot either way, so adding it is free — but only with the predicate exactly `m <= n <= m+1`, since a stricter one refuses slots that would have succeeded.
 - **Compatibility class**: POLICY
 - **Applies to**: TPraos and Praos
 - **Behaviour**: `praosCheckCanForge` checks the KES **start period** and nothing else (`ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/Praos.hs:702-717`); `tpraosCheckCanForge` is the same plus a VRF-hash check (`ouroboros-consensus-protocol/src/ouroboros-consensus-protocol/Ouroboros/Consensus/Protocol/TPraos.hs:492-505`). Neither consults the operational-certificate counter, and neither consults the stake distribution. `cardano-node`'s startup check verifies only that the certificate's hot-key hash matches the KES key it was given (`cardano-node/src/Cardano/Node/Protocol/Shelley.hs:214-225`). The counter predicate `m <= n <= m+1` exists **only on the validation side** (`Praos.hs:648-653`), so a node with a stale or over-incremented certificate forges happily and learns of the problem when every other node rejects the header.
@@ -995,6 +1031,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-37: Forging is refused outright when the wall-clock slot is past the ledger-view forecast horizon
 - **Severity**: COSMETIC (a refusal to forge produces nothing)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — refusing to forge past the forecast horizon produces nothing; the three distinct traces are operator diagnostics, and collapsing them costs legibility only.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: Before anything else, the forging loop needs a ledger view for `currentSlot`. `forecastFor (ledgerViewForecastAt …) currentSlot` fails with `OutsideForecastRange` once `currentSlot >= maxFor` — for Shelley the horizon is derived from the stability window `3k/f` (`ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/SupportsProtocol.hs:51-63`, `ouroboros-consensus-cardano/src/shelley/Ouroboros/Consensus/Shelley/Ledger/Ledger.hs:178-181`) — and the loop exits with `TraceNoLedgerView` (`NodeKernel.hs:613-631`). Two sibling refusals live in the same loop: `TraceSlotIsImmutable` when the volatile fragment is empty and its anchor is not older than `currentSlot` (`NodeKernel.hs:846-850`), and `TraceNoLedgerState` when the forker cannot be opened (`:602-605`). **A node recovering from a long outage does not forge until it has caught up**, by design — the source comment says it could produce a block from the ticked state but "we probably don't /want/ to".
@@ -1015,6 +1052,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-38: Conway and Dijkstra have mempool-only ledger checks that never apply to blocks
 - **Severity**: VALIDITY (a transaction upstream refuses is accepted, or the reverse)
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the Conway/Dijkstra `MEMPOOL` rule's own checks decide whether a submitted transaction is accepted, and the unelected-committee half is gated on `pvMajor < 11`, so the gate must be implemented with it.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: Conway and Dijkstra, at protocol major versions below 11
 - **Behaviour**: The `"MEMPOOL"` rule Conway and Dijkstra route `applyTx` and `reapplyTx` through (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway.hs:57,59`) is not merely a wrapper around `"LEDGER"`. It carries checks of its own that **no block is ever subject to**. Two exist today: the fully-spent-inputs check (MEM-23), and a rejection of votes cast by unelected committee members, gated on `hardforkConwayDisallowUnelectedCommitteeFromVoting protVer` and therefore live only while `pvMajor < 11` (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Mempool.hs:127-140`). The in-source comment says the check "can completely be removed once mainnet switches to protocol version 11, since the same check has been implemented in the GOV rule".
@@ -1036,6 +1074,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-39: Three rejections are built by *consensus*, not the ledger, and arrive as one-element failure lists
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — these three failures are the one place MEM-26's rule does not hold: consensus builds them itself as one-element lists, and a client matching on the list shape sees a different message otherwise.
 - **Compatibility class**: CLIENT-CONTRACT
 - **Applies to**: all Shelley-based eras (per check, as noted)
 - **Behaviour**: MEM-26 says `SubmitFail` carries the ledger's own `ApplyTxErr` verbatim. For three checks that is not true, because the ledger never runs: `txMeasurePhase1`/`txMeasurePhase2` reject an over-limit transaction *before* validation and construct the failure themselves, per era —
@@ -1053,6 +1092,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-40: The forging thread places no bound on the cumulative validation time it puts in a block, despite a doc comment implying one
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — the forging thread genuinely has no time bound and the Haddock describes an intent the code does not implement; bounding it only under-fills Bean's own blocks and changes no verdict.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: `implSnapshotTake` passes `InfiniteDiffTimeMeasure` as the time limit (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/Impl/Common.hs:648-653`), so a forged block may carry the whole mempool's accumulated validation-time budget. The Haddock for `mempoolTimeoutCapacity` speaks of *"the forging thread's limit for how much of this component it will put into a block"* (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/Mempool/API.hs:296-298`) — **there is no such limit.** The comment describes an intent, not the code.
@@ -1071,6 +1111,7 @@ praosCheckCanForge PraosConfig{praosParams} curSlot kesInfo
 ### MEM-41: Per-block reference-script accounting changes at protocol major 11 — block-start UTxO below, threaded UTxO at and above
 - **Severity**: VALIDITY
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — `totalRefScriptSizeInBlock` is the BBODY rule applied to *every* block, not only the one Bean forges, so keeping the block-start-UTxO branch at `pvMajor >= 11` under-counts and accepts a block the network rejects.
 - **Compatibility class**: CONSENSUS (block assembly: this is a BBODY rule, and getting it wrong forges an invalid block)
 - **Applies to**: Conway and Dijkstra, split at `pvMajor` 10 versus 11
 - **Behaviour**: `totalRefScriptSizeInBlock` has two branches. For `pvMajor <= 10` it sums each transaction's `txNonDistinctRefScriptsSize` against the **block-start UTxO** for every transaction. For `pvMajor >= 11` it **threads the UTxO through the block**, folding each transaction's outputs (or its collateral outputs, when phase 2 failed) into the map before measuring the next transaction (`cardano-ledger/eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Bbody.hs:366-379`). The mempool measures each transaction against the *running mempool state* (`Update.hs:340-344` → `ouroboros-consensus-cardano/.../Mempool.hs:717-718`), which matches the `>= 11` semantics and over-counts — safely — under 10.
@@ -1090,6 +1131,7 @@ totalRefScriptSizeInBlock protVer txs (UTxO utxo)
 ### MEM-42: `removeTxsEvenIfValid` reapplies the survivors against the *post-mempool* non-UTxO state, at the cached slot
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — the base state a forced removal reapplies onto is node-local and self-corrects at the next sync; nothing reaches the chain.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: The base state the survivors are reapplied onto is `isLedgerState is` with `withLedgerTables` applied to `emptyLedgerTables` (`Update.hs:489-490`; see the snippet below) — that is, the ledger **after** every mempool transaction has been applied (deposits, certificate state, governance state all included), with only the UTxO tables emptied and re-read from the forker — and the slot is the cached `isSlotNo`, not a fresh one. So a survivor whose validity depends on non-UTxO state that a *removed* transaction had touched can be kept where a from-tip reapplication would drop it. The next tip-change sync corrects it. This shape predates the double-buffering commit (the parent commit has it at `Update.hs:466-488`).
@@ -1109,6 +1151,7 @@ totalRefScriptSizeInBlock protVer txs (UTxO utxo)
 ### MEM-43: `isCapacity` is computed from the post-reapply state, contradicting the invariant its own Haddock states
 - **Severity**: COSMETIC
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MAY-HARDEN — the two states are indistinguishable on any Cardano network, since protocol parameters cannot change within a block; record which one Bean reads rather than silently "fixing" the mismatch.
 - **Compatibility class**: POLICY
 - **Applies to**: all eras
 - **Behaviour**: The Haddock on `isCapacity` says it is the result of `computeMempoolCapacity` on "the current chain's `TickedLedgerState`", and adds explicitly: *"NOTE: this does not correspond to `isLedgerState`, which is the `TickedLedgerState` /after/ applying the transactions in the Mempool… We don't want the Mempool's capacity to depend on its contents."* (`Common.hs:158-171`). The code does the opposite: `isCapacity = computeMempoolCapacity cfg st' capacityOverride` where `st'` is the state **after** the delta (`Common.hs:510`). This predates the double-buffering commit (parent commit, `Common.hs:439`).
@@ -1125,6 +1168,7 @@ totalRefScriptSizeInBlock protVer txs (UTxO utxo)
 ### MEM-44: What a peer actually receives is the hard-fork envelope on top of the era's `txWireSize` — plus 2 bytes, or 3 above era index 23
 - **Severity**: INTEROP
 - **Verified**: NEW 2026-09-03, added from review gap analysis
+- **Deviation**: MUST-INHERIT — the hard-fork envelope is part of the size a peer checks, so the era-index test (2 bytes at index ≤ 23, 3 above) is fixed, not the constant 2.
 - **Compatibility class**: INTEROP (the receiver checks the advertised size, fuzzily — see NET-30 in `13-network-mini-protocols.md`)
 - **Applies to**: `CardanoBlock` / any `HardForkBlock`, i.e. every real deployment
 - **Behaviour**: MEM-09 describes the Shelley-era `txWireSize`. That is not the number on the wire. For a `HardForkBlock` the advertised size is the era's own `txWireSize` **plus the era-tag envelope**: 2 bytes when the era index is at most 23, 3 above that (`ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/HardFork/Combinator/Mempool.hs:312-324`). The source notes the envelope is an upper bound when the HFC is disabled. Cardano has nine eras today, so the constant is 2 — but a port that hard-codes 2 rather than the index test will be wrong at era 25.
