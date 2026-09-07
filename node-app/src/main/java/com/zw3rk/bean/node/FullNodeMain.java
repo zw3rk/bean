@@ -41,6 +41,7 @@ import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
@@ -467,6 +468,43 @@ public final class FullNodeMain {
         shelleyGenesisJson == null
             ? Optional.empty()
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
+    // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
+    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis
+    // (the same sibling convention as conway-genesis.json above), it is part of the pinned config
+    // set the supervisor fetches from the authoring repository, and prototype-2026w36 added nine
+    // REQUIRED Leios parameters to it that w35 does not have. An explicit
+    // -Dcardano.bean.leios.prototype outranks it, for the interval where a node must speak one
+    // generation while the config still says the other.
+    Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
+        com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile);
+    LeiosPrototype leiosPrototype =
+        LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
+            .orElseGet(
+                () ->
+                    dijkstraGenesis
+                        .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+                        .orElse(LeiosPrototype.W35));
+    LeiosPrototype.arm(leiosPrototype);
+    // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
+    // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
+    // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
+    long slotLengthMs =
+        shelleyGenesis.map(g -> g.slotLengthSeconds() * 1000L).orElse(DEFAULT_SLOT_LENGTH_MILLIS);
+    long maxRankingBlockBodySize =
+        shelleyGenesis
+            .map(g -> g.pparamScalars().getOrDefault("maxBlockBodySize", DEFAULT_MAX_RB_BODY_SIZE))
+            .orElse(DEFAULT_MAX_RB_BODY_SIZE);
+    final LeiosParams leiosParams =
+        resolveLeiosParams(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "🌿 leios wire: "
+            + leiosPrototype
+            + " ("
+            + dijkstraGenesis
+                .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
+                .orElse("no dijkstra-genesis beside the shelley genesis")
+            + ")");
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
     boolean enforceExactChainExtensions =
@@ -2568,7 +2606,8 @@ public final class FullNodeMain {
                       snapshotStateBytes == null && shelleyGenesis.isPresent(),
                       shelleyGenesis,
                       network),
-                  leiosMaxKeyAgeEpochs(shelleyGenesis))
+                  leiosMaxKeyAgeEpochs(shelleyGenesis),
+                  leiosParams)
               : null;
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
@@ -2595,7 +2634,7 @@ public final class FullNodeMain {
       // :node-ops-tools:voteMisses for the per-miss RCA report.
       final com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger =
           leiosProducer != null
-              ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, devnetLeiosParams())
+              ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, leiosParams)
               : null;
       if (voteLedger != null) {
         leiosProducer.setVoteAccounting(voteLedger);
@@ -5449,6 +5488,50 @@ public final class FullNodeMain {
     return anyPresent && trackerAgrees && utxoAgrees ? chainTip : null;
   }
 
+  /** The slot length assumed when no shelley genesis was supplied: one second, as on every net. */
+  private static final long DEFAULT_SLOT_LENGTH_MILLIS = 1000;
+
+  /** The S_RB assumed when no shelley genesis was supplied — the deployed magic-164 value. */
+  private static final long DEFAULT_MAX_RB_BODY_SIZE = 90_000;
+
+  /**
+   * The Leios parameters this run uses.
+   *
+   * <p>Under {@code prototype-2026w36} they come from the network's {@code dijkstra-genesis.json},
+   * with the three period lengths converted from MILLISECONDS to slot counts against the shelley
+   * genesis {@code slotLength} (see {@link LeiosParams#fromDijkstraGenesis}). Under {@code
+   * prototype-2026w35} there is nothing to read — that generation states none of these on chain or
+   * in genesis, upstream hardcodes them, and so does bean.
+   *
+   * <p>A w36 genesis on a network whose slot length bean cannot represent is a hard failure, not a
+   * fallback: reading a millisecond figure as a slot count, or guessing the slot length, silently
+   * mis-times every vote window and certifies nothing. (bean models {@code slotLength} as whole
+   * seconds, which every Cardano network uses.)
+   */
+  private static LeiosParams resolveLeiosParams(
+      LeiosPrototype prototype,
+      Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
+      long slotLengthMs,
+      long maxRankingBlockBodySize) {
+    if (prototype != LeiosPrototype.W36 || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
+      return devnetLeiosParams();
+    }
+    if (slotLengthMs <= 0) {
+      throw new IllegalStateException(
+          "prototype-2026w36 states the Leios periods in milliseconds and bean holds them in"
+              + " slots, but the shelley genesis slotLength is "
+              + slotLengthMs
+              + " ms — refusing to guess a conversion that would mis-time every vote window");
+    }
+    return dijkstraGenesis.get().leiosParams(slotLengthMs, maxRankingBlockBodySize);
+  }
+
+  /**
+   * The compiled {@code prototype-2026w35} Leios parameters: L_hdr=1, L_vote=4, L_diff=40 slots,
+   * S_RB=90 000 B, S_EB=65 536 B, S_EB-tx=12 MB, σ_c=1/1, τ=3/4. Upstream hardcodes the same
+   * quantities for that generation ({@code LeiosDemoTypes.hs}), so there is nothing to read from
+   * genesis; from w36 they are governed and {@link #resolveLeiosParams} reads them.
+   */
   private static LeiosParams devnetLeiosParams() {
     return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
   }
@@ -5528,7 +5611,8 @@ public final class FullNodeMain {
       String network,
       Mempool mempool,
       EpochSchedule epochs,
-      long leiosMaxKeyAgeEpochs) {
+      long leiosMaxKeyAgeEpochs,
+      LeiosParams leiosParams) {
     if (tracker == null) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5589,7 +5673,7 @@ public final class FullNodeMain {
               w32Input.get(),
               credentials.operatorSecretsByPoolIdHex(),
               credentials.localPoolIds(),
-              devnetLeiosParams(),
+              leiosParams,
               mempool,
               new LeiosProducerStore())
           .orElse(null);
