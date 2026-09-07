@@ -10,6 +10,12 @@ timestamp, then renders one page of empirical CDFs. Stages, in pipeline order:
   cast     -> serve      the vote reaches a peer's socket             (VTRACE join)
   serve    -> recv       the vote comes back to us                    (VTRACE join)
 
+The chart draws the four DISJOINT stages plus exactly one total, `announce -> foreign vote seen`,
+the true end-to-end. `announce -> cast` is by construction the sum of the two stages either side of
+it, so as a curve it only restates them; it stays in the percentile table, as does the `closure
+wait` diagnostic. Every row is still reported on stdout and in the table -- only the plot is
+trimmed.
+
 `serve -> recv` is measured on our notify long-poll, so it is an upper bound on true propagation:
 our own polling cadence is inside it. Per-peer *ranking* is unaffected.
 
@@ -220,22 +226,28 @@ def cdf_points(xs, cap=400):
     return pts
 
 
+# (key, label, colour, plotted, blurb). `plotted` picks the CDF curves: the four disjoint stages
+# plus ONE total. A cumulative row whose curve is just the sum of the stages under it teaches the
+# reader nothing the stage curves do not, and three near-parallel curves crowd the ones that carry
+# the signal. Unplotted rows are still measured, tabulated and printed.
 STAGES = [
-    ("announce_closure", "announce &rarr; closure", "#0E8C7C",
+    ("announce_closure", "announce &rarr; closure", "#0E8C7C", True,
      "The EB's whole transaction closure is in hand. This is EB acquisition, and it dominates."),
-    ("announce_cast", "announce &rarr; cast", "#2E6FB7",
-     "Our vote is signed. Tracks closure almost exactly &mdash; signing itself is nearly free."),
-    ("closure_cast", "closure &rarr; cast", "#7A5AA8",
+    ("announce_cast", "announce &rarr; cast", "#2E6FB7", False,
+     "Our vote is signed. Tracks closure almost exactly &mdash; signing itself is nearly free. "
+     "Table only: it is announce &rarr; closure plus closure &rarr; cast, both drawn above."),
+    ("closure_cast", "closure &rarr; cast", "#7A5AA8", True,
      "Signing cost alone, once the closure is held."),
-    ("cast_serve", "cast &rarr; serve", "#B26436",
+    ("cast_serve", "cast &rarr; serve", "#B26436", True,
      "Signed vote reaches a peer's socket. Our egress delay."),
-    ("serve_recv", "serve &rarr; recv", "#B8403C",
+    ("serve_recv", "serve &rarr; recv", "#B8403C", True,
      "The vote comes back to us. Upper bound: our notify poll cadence is inside it."),
-    ("announce_foreign", "announce &rarr; foreign vote seen", "#1F8FA8",
+    ("announce_foreign", "announce &rarr; foreign vote seen", "#1F8FA8", True,
      "Another pool's vote reaches us, timed from the announcing block's slot. This is network "
      "diffusion as we observe it, and it is the only curve here we do not control."),
-    ("closure_wait", "closure wait", "#5B6A6E",
-     "waitMs as the closure assembler reports it, independent of the announce join."),
+    ("closure_wait", "closure wait", "#5B6A6E", False,
+     "waitMs as the closure assembler reports it, independent of the announce join. Table only: "
+     "an auxiliary diagnostic, not a leg of the ladder."),
 ]
 
 PAGE = """<title>Leios Timing Ladder</title>
@@ -306,9 +318,9 @@ footer code {{ font-family:"IBM Plex Mono",monospace; color:var(--muted); font-s
 <header>
   <p class="eyebrow">musashi &middot; magic 164 &middot; {window}</p>
   <h1>Leios Timing Ladder</h1>
-  <p>Every stage between seeing a block announced and our vote coming back to us, drawn as an
-     empirical CDF over {n_total} observations. Read a curve left to right: the height at any
-     x&nbsp;ms is the fraction of samples that finished by then. A curve that climbs early and
+  <p>Every stage between seeing a block announced and our vote coming back to us, measured over
+     {n_total} observations and drawn as empirical CDFs. Read a curve left to right: the height at
+     any x&nbsp;ms is the fraction of samples that finished by then. A curve that climbs early and
      steeply is fast and consistent; a long flat tail on the right is the part that loses
      certificates, because a certificate freezes the instant verified weight crosses &tau;.</p>
 </header>
@@ -316,9 +328,12 @@ footer code {{ font-family:"IBM Plex Mono",monospace; color:var(--muted); font-s
 <dl class="stats">{stats}</dl>
 
 <section class="card">
-  <h2>All stages</h2>
-  <p class="note">Log-scaled x-axis &mdash; the stages differ by three orders of magnitude.
-     Click a stage to toggle it. Hover for the value at a percentile.</p>
+  <h2>Stages, and one total</h2>
+  <p class="note">The four disjoint stages of the ladder, plus one total &mdash;
+     <em>announce &rarr; foreign vote seen</em>, the end-to-end. <em>announce &rarr; cast</em> is
+     the sum of the two stages either side of it, so it is left to the table below, as is the
+     <em>closure wait</em> diagnostic. Log-scaled x-axis: the stages differ by three orders of
+     magnitude. Click a stage to toggle it. Hover for the value at a percentile.</p>
   <canvas id="main" width="1120" height="470"></canvas>
   <div class="legend" id="legend"></div>
   {drop_note}
@@ -326,8 +341,8 @@ footer code {{ font-family:"IBM Plex Mono",monospace; color:var(--muted); font-s
 
 <section>
   <h2>Percentiles</h2>
-  <p class="note">The same data as a table. p99 minus p50 is the width of the tail that decides
-     whether a vote lands inside the certificate or after it.</p>
+  <p class="note">Every stage, including the two the chart leaves out. p99 minus p50 is the width
+     of the tail that decides whether a vote lands inside the certificate or after it.</p>
   <div class="card scroll">
     <table>
       <thead><tr><th>Stage</th><th>n</th><th>p10</th><th>p50</th><th>p90</th><th>p99</th><th>max</th></tr></thead>
@@ -495,10 +510,11 @@ def relay_section(relay):
 def render(stages, peer_rt, fetch_outcome, ebs, foreign, out, mb, window,
            dropped, join_ms, relay=None, link_cap=40):
     series, rows = [], []
-    for key, label, color, blurb in STAGES:
+    for key, label, color, plotted, blurb in STAGES:
         xs = stages.get(key, [])
-        series.append({"key": key, "label": label, "color": color,
-                       "n": len(xs), "pts": cdf_points(xs)})
+        if plotted:
+            series.append({"key": key, "label": label, "color": color,
+                           "n": len(xs), "pts": cdf_points(xs)})
         cls = ' class="dim"' if not xs else ""
         rows.append(
             f"<tr><td{cls} title=\"{html.escape(blurb, quote=True)}\">{label}</td>"
