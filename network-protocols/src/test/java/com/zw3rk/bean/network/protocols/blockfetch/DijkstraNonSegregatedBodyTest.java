@@ -294,23 +294,39 @@ final class DijkstraNonSegregatedBodyTest {
 
   // ---- negative ----
 
-  /** A body that is not the 4-field non-segregated shape is hashed VERBATIM (fail closed). */
+  /**
+   * A body that is neither generation's non-segregated shape is hashed VERBATIM (fail closed).
+   * (Arity 3 used to be the alien shape here; it is now the {@code prototype-2026w36} body, so the
+   * unrecognised cases are an alien ARITY and a body whose arity matches but whose fields do not.)
+   */
   @Test
-  void nonFourFieldBodyIsHashedVerbatim() {
-    byte[] threeField =
+  void unrecognisedBodyShapeIsHashedVerbatim() {
+    byte[] alienArity =
         new CborWriter()
-            .writeArrayHeader(3)
+            .writeArrayHeader(5)
             .writeNull()
             .writeArrayHeader(0)
             .writeNull()
+            .writeNull()
+            .writeNull()
             .toByteArray();
     assertArrayEquals(
-        threeField,
-        DijkstraNonSegregatedBody.canonicalize(threeField),
+        alienArity,
+        DijkstraNonSegregatedBody.canonicalize(alienArity),
         "an unrecognised shape must not be silently normalised");
     assertArrayEquals(
-        Blake2b.hash256(threeField),
-        DijkstraNonSegregatedBody.bodyHash(threeField),
+        Blake2b.hash256(alienArity),
+        DijkstraNonSegregatedBody.bodyHash(alienArity),
         "fail-closed: hash the verbatim bytes (will simply not match a real header)");
+
+    // w36 arity, but the transactions slot is nil rather than an array.
+    byte[] malformedW36 =
+        new CborWriter().writeArrayHeader(3).writeNull().writeNull().writeNull().toByteArray();
+    assertArrayEquals(
+        malformedW36,
+        DijkstraNonSegregatedBody.canonicalize(malformedW36),
+        "a body that cannot be read is hashed verbatim, never thrown out of the preimage");
+    assertArrayEquals(
+        Blake2b.hash256(malformedW36), DijkstraNonSegregatedBody.bodyHash(malformedW36));
   }
 }

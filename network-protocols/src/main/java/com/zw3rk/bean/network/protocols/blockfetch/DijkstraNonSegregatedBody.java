@@ -149,8 +149,26 @@ public final class DijkstraNonSegregatedBody {
             + " (see DijkstraNonSegregatedBody javadoc — the w34/w35 mixed-convention class)");
   }
 
-  /** The number of top-level fields in a Dijkstra non-segregated {@code block_body} array. */
+  /**
+   * The number of top-level fields in a {@code prototype-2026w35} non-segregated {@code block_body}
+   * array — {@code [invalid_transactions/nil, [* transaction], leios_certificate/nil,
+   * peras_certificate/nil]}.
+   */
   public static final int BODY_FIELDS = 4;
+
+  /**
+   * The number of top-level fields in a {@code prototype-2026w36} {@code block_body} — {@code [[*
+   * block_transaction], leios_certificate/nil, peras_certificate/nil]}. {@code
+   * invalid_transactions} is gone: its information now rides on each transaction as a trailing
+   * {@code bool} (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:109-113}).
+   *
+   * <p>The hash MECHANISM is unchanged — {@code Blake2b256} over the flat body bytes — but the
+   * preimage's shape is not, so every routine here reads the arity it was handed and splices the
+   * matching field list. The two arities cannot be confused with one another, which is why no
+   * configured generation is consulted anywhere in this class.
+   */
+  public static final int W36_BODY_FIELDS = 3;
 
   /** CBOR null (0xF6) — a {@code StrictMaybe} that is {@code Nothing} / an absent field. */
   private static final byte CBOR_NULL = (byte) 0xF6;
@@ -230,6 +248,32 @@ public final class DijkstraNonSegregatedBody {
     return w.toByteArray();
   }
 
+  /**
+   * Serialise a {@code prototype-2026w36} {@code block_body} — {@code [[* block_transaction],
+   * leios_certificate/nil, peras_certificate/nil]} — using the default {@link #FRAMING}. Each
+   * {@code block_transaction} already carries its own trailing {@code is_valid}, so there is no
+   * {@code invalid_transactions} field to write; passing one would be a w35 body.
+   */
+  public static byte[] serializeW36(
+      List<byte[]> transactions,
+      Optional<byte[]> leiosCertificate,
+      Optional<byte[]> perasCertificate) {
+    return serializeW36(FRAMING, transactions, leiosCertificate, perasCertificate);
+  }
+
+  /** {@link #serializeW36(List, Optional, Optional)} with an explicit {@code transactions} framing. */
+  public static byte[] serializeW36(
+      Framing framing,
+      List<byte[]> transactions,
+      Optional<byte[]> leiosCertificate,
+      Optional<byte[]> perasCertificate) {
+    CborWriter w = new CborWriter().writeArrayHeader(W36_BODY_FIELDS);
+    writeTransactions(framing, w, transactions);
+    writeStrictMaybe(w, leiosCertificate);
+    writeStrictMaybe(w, perasCertificate);
+    return w.toByteArray();
+  }
+
   /** Write the {@code transactions} array with the {@code framing}-selected length framing. */
   private static void writeTransactions(Framing framing, CborWriter w, List<byte[]> transactions) {
     if (usesIndefiniteTxArray(framing, transactions.size())) {
@@ -263,20 +307,33 @@ public final class DijkstraNonSegregatedBody {
    * plausible-but-wrong preimage — it will simply fail the hash check.
    */
   public static byte[] canonicalize(Framing framing, byte[] wireBody) {
-    CborReader r = new CborReader(MemorySegment.ofArray(wireBody));
-    long fields = r.readArrayHeader();
-    boolean indefiniteOuter = fields == -1;
-    if (!indefiniteOuter && fields != BODY_FIELDS) {
-      return wireBody; // not the CIP-176 non-segregated body — hash verbatim (fail closed)
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(wireBody));
+      long fields = r.readArrayHeader();
+      if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
+        // Neither generation's shape (including an indefinite outer array, which carries no arity
+        // at all and so cannot select a grammar) — hash verbatim, fail closed. The body then simply
+        // fails its hash check instead of being normalised into a plausible-but-wrong preimage.
+        return wireBody;
+      }
+      if (fields == W36_BODY_FIELDS) {
+        List<byte[]> txs = readTransactions(r);
+        Optional<byte[]> leios = readStrictMaybe(r);
+        Optional<byte[]> peras = readStrictMaybe(r);
+        return serializeW36(framing, txs, leios, peras);
+      }
+      Optional<byte[]> invalid = readStrictMaybe(r);
+      List<byte[]> txs = readTransactions(r);
+      Optional<byte[]> leios = readStrictMaybe(r);
+      Optional<byte[]> peras = readStrictMaybe(r);
+      return serialize(framing, invalid, txs, leios, peras);
+    } catch (RuntimeException malformed) {
+      // A body whose arity matches a grammar but whose fields do not — hash verbatim, exactly as
+      // for an unrecognised arity. This is a hash preimage, not a validator: the caller's job is to
+      // compare it with the header's commitment, and an exception here would turn a clean
+      // "block_body_hash mismatch" rejection into a fetch-path failure.
+      return wireBody;
     }
-    Optional<byte[]> invalid = readStrictMaybe(r);
-    List<byte[]> txs = readTransactions(r);
-    Optional<byte[]> leios = readStrictMaybe(r);
-    Optional<byte[]> peras = readStrictMaybe(r);
-    if (indefiniteOuter) {
-      r.tryReadBreak(); // close the (rare) indefinite outer array
-    }
-    return serialize(framing, invalid, txs, leios, peras);
   }
 
   /**
