@@ -3427,7 +3427,10 @@ public final class FullNodeMain {
             // (exactly
             // one is non-null — see N2cWiring.QueryDispatch).
             snapshotQueryState,
-            chainQueryState);
+            chainQueryState,
+            // A1: the configured ledger validator, so the multi-peer branch commit gets the same
+            // ledger stage the single-peer follow has always had.
+            blockValidator);
       } else {
         // Single-peer (--target) turbo residue: the HeaderMonitor folds the nonce as turbo stores,
         // so the follower's leader election resumes at T−k with the correct epoch nonce.
@@ -4640,7 +4643,11 @@ public final class FullNodeMain {
       // the GetCBOR(DebugChainDepState) exposure gap so `query kes-period-info` stops reading "No
       // blocks minted so far" for a pool that has, in fact, minted.
       SnapshotNodeQueryState snapshotQueryStateForOcert,
-      ChainNodeQueryState chainQueryStateForOcert) {
+      ChainNodeQueryState chainQueryStateForOcert,
+      // A1: the SAME configured BlockValidator the single-peer follow enforces with. Before this,
+      // followMultiPeer took no validator at all and the multi-peer branch commit ran with no
+      // ledger stage whatsoever. Null keeps the pre-A1 behaviour for callers that have none.
+      BlockValidator branchBlockValidator) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -5069,6 +5076,21 @@ public final class FullNodeMain {
     // per-peer tip-delivery recency through followerRef. Null when --peers is static (no wrapper).
     if (followerRef != null) {
       followerRef.set(follower);
+    }
+    // A1: install the ledger gate on every reorg executor this follower builds. Default posture is
+    // MONITOR (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): every live bean follower
+    // runs this path, so enforcing by default would change consensus admission everywhere at once.
+    // Monitor is persist-only and is deliberately NOT a claim that the branch was validated.
+    if (branchBlockValidator != null) {
+      MultiPeerBranchLedgerGate.Mode gateMode = MultiPeerBranchLedgerGate.configuredMode();
+      if (gateMode != MultiPeerBranchLedgerGate.Mode.OFF) {
+        follower.setBranchLedgerValidator(
+            new MultiPeerBranchLedgerGate(
+                branchBlockValidator, gateMode, StrictWireValidation.enforcementConfigured()));
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🔒 multi-peer branch ledger gate: " + gateMode + " (A1)");
+      }
     }
     // Register an announcing RB from the ChainSync HEADER rather than waiting for its block to be
     // applied — the header is validated whole slots earlier, and on magic-164 that lag ran 4-6

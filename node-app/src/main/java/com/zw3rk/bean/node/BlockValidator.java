@@ -339,6 +339,24 @@ public final class BlockValidator {
    * Does not mutate the live view.
    */
   public List<String> divergences(long slot, ConwayBlockBody body) {
+    // A throwaway overlay per block: this entry point judges ONE block against the live view and
+    // discards whatever it applied. Branch validation needs the opposite — see divergencesOver.
+    return divergencesOver(new OverlayUtxoMap(liveView), slot, body);
+  }
+
+  /**
+   * The phase-1 divergences in {@code body} at {@code slot}, judged against the caller-supplied
+   * {@code view} and <b>applying</b> the block's accepted effects into it (A1).
+   *
+   * <p>The distinction from {@link #divergences(long, ConwayBlockBody)} is the whole point: that
+   * one allocates a throwaway overlay, so a second block judged after it cannot see what the first
+   * created. An ordered candidate branch must be judged the way the chain would apply it — block
+   * {@code i+1} against the state block {@code i} left behind — so branch validation threads a
+   * single overlay through every block instead. Handing in the view also means the caller decides
+   * WHICH state the branch is judged against; nothing here assumes the live tip.
+   */
+  List<String> divergencesOver(
+      Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
     // GOV DisallowedVoters: snapshot the live governance state once for this block (immutable; the
     // tracker only advances after the block is persisted, so this is the parent state the block's
     // votes reference). A vote on an action not tabled here is deferred (resolver returns empty).
@@ -348,8 +366,7 @@ public final class BlockValidator {
             ? id -> Optional.empty()
             : id -> gov.proposal(id).map(Governance.ProposalProcedure::action);
     LedgerValidator validator =
-        new LedgerValidator(
-            new OverlayUtxoMap(liveView), pparams, networkId, govResolver, slotTime);
+        new LedgerValidator(view, pparams, networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes nothing
@@ -386,6 +403,46 @@ public final class BlockValidator {
       // anyway keeps that a property of the code rather than of who happens to call it.
       validator.endAccountsPass();
     }
+  }
+
+  /** One block of an ordered candidate branch: the slot it claims and its decoded body. */
+  public record BranchBlock(long slot, ConwayBlockBody body) {}
+
+  /**
+   * The phase-1 divergences across an ordered candidate {@code branch} (oldest first), judged
+   * against the state supplied as {@code ancestorView} and threaded block by block (A1).
+   *
+   * <p>Each entry is prefixed with the block's slot, so a caller can tell a valid prefix from the
+   * suffix that broke. Empty means bean's phase-1 agrees with every block in the branch.
+   *
+   * <p><b>{@code ancestorView} must be the UTxO state at the branch's common ancestor.</b> This
+   * method cannot check that and does not try: passing the live tip's view for a branch that forks
+   * below the tip judges the candidate against state it never descended from, which is worse than
+   * not judging it at all. The only caller that may pass the live view is one that has established
+   * the ancestor IS the live tip (a forward extension).
+   */
+  public List<String> branchDivergences(
+      Map<Transaction.Input, UtxoEntry> ancestorView, List<BranchBlock> branch) {
+    // ONE overlay for the whole branch: block i's accepted transactions land in it, so block i+1
+    // resolves inputs block i created and cannot re-spend what block i consumed. A per-block
+    // overlay would false-reject every cross-block dependency in the candidate.
+    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    List<String> all = new ArrayList<>();
+    for (BranchBlock b : branch) {
+      for (String d : divergencesOver(threaded, b.slot(), b.body())) {
+        all.add("slot " + b.slot() + ": " + d);
+      }
+    }
+    return all;
+  }
+
+  /**
+   * As {@link #branchDivergences}, judged against this validator's own live view — valid ONLY for
+   * a branch whose common ancestor is the current tip (a forward extension), where the live view
+   * and the ancestor view are the same state. The caller establishes that; this method cannot.
+   */
+  public List<String> branchDivergencesFromLiveTip(List<BranchBlock> branch) {
+    return branchDivergences(liveView, branch);
   }
 
   /** The per-transaction divergence loop, inside the block's reward-account pass. */

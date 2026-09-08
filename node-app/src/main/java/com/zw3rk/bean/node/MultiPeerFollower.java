@@ -102,6 +102,25 @@ public final class MultiPeerFollower {
   private static final System.Logger LOG =
       System.getLogger(MultiPeerFollower.class.getName());
 
+  /**
+   * A1: the ledger gate installed on EVERY reorg executor this follower builds — the legacy
+   * select-and-switch path, the eager stale-fork re-anchor, and the trusted deep re-anchor all
+   * commit through {@link ChainDbReorgExecutor#executeReport}, so all three carry the same gate and
+   * there is no alternate unchecked adoption route. Null leaves the historical behaviour exactly.
+   */
+  private volatile ChainDbReorgExecutor.BranchLedgerValidator branchLedgerValidator;
+
+  /** Install the A1 branch ledger gate (see {@link #branchLedgerValidator}). */
+  public void setBranchLedgerValidator(ChainDbReorgExecutor.BranchLedgerValidator gate) {
+    this.branchLedgerValidator = gate;
+  }
+
+  /** Build a reorg executor with the A1 gate already installed. */
+  private ChainDbReorgExecutor gated(ChainDbReorgExecutor executor) {
+    executor.setBranchLedgerValidator(branchLedgerValidator);
+    return executor;
+  }
+
   /** One peer's ChainSync + BlockFetch, abstracted from the mux for testability. */
   public interface PeerSession extends N2nFollowSession {
     // No combined/default operations here: inherit N2nFollowSession's mandatory split send/receive
@@ -4465,7 +4484,7 @@ public final class MultiPeerFollower {
       // below for the header-format observation + fetch metric so the whole pass sees one view.
       CandidateFragment.Snapshot fragSnap = fragment.snapshot();
       ChainDbReorgExecutor executor =
-          new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
+          gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
       // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg re-checks
       // it
       // against the LIVE tip immediately before committing (stillPreferredAtCommit), so a forge
@@ -4678,7 +4697,7 @@ public final class MultiPeerFollower {
     }
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor executor =
-        new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session));
+        gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
     ChainDbReorgExecutor.ExecReport report =
         executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
     if (report.outcome() != ChainSelection.Outcome.SWITCHED) {
@@ -4834,12 +4853,13 @@ public final class MultiPeerFollower {
     // UTxO
     // from local storage (the in-node equivalent of a genesis resync); null on a non-LSM follow.
     ChainDbReorgExecutor deepExecutor =
-        new ChainDbReorgExecutor(
-            chainDb,
-            coordinator,
-            branchBuilderFor(session),
-            /* allowDeepRollback= */ true,
-            deepReanchorGuard);
+        gated(
+            new ChainDbReorgExecutor(
+                chainDb,
+                coordinator,
+                branchBuilderFor(session),
+                /* allowDeepRollback= */ true,
+                deepReanchorGuard));
     // FOLLOW-3: atomic (anchorHash, headers) — never a torn pair (see selectAndMaybeSwitch).
     CandidateFragment.Snapshot fragSnap = fragment.snapshot();
     ChainDbReorgExecutor.ExecReport report =

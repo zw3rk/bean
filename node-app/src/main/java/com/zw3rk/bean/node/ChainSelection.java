@@ -50,7 +50,14 @@ public final class ChainSelection {
      */
     REJECTED_TOO_DEEP,
     /** The candidate was preferred but its bodies could not be fetched yet; retry later. */
-    CANNOT_FETCH
+    CANNOT_FETCH,
+    /**
+     * The candidate was preferred and fetched, but ledger validation refused it (A1): either its
+     * ordered blocks diverge from bean's phase-1 rules, or the state needed to judge them was not
+     * available and enforcement will not adopt what it cannot check. Nothing was committed — the
+     * chain store and every derived sink are untouched.
+     */
+    REJECTED_INVALID
   }
 
   /**

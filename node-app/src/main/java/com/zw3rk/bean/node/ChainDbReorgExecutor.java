@@ -46,6 +46,51 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
   }
 
   /**
+   * The ledger verdict on an ordered candidate branch, consulted immediately before canonical
+   * publication (A1). Every adoption route through this executor passes the same gate — the
+   * legacy, eager and deep-re-anchor paths all commit through {@link #executeReport}, so there is
+   * no second, unchecked way in.
+   *
+   * <p>Policy lives in the implementation, not here: it decides whether it is enforcing, whether
+   * it holds the state a given branch needs, and therefore whether the commit is refused. The
+   * executor only obeys {@link Verdict#refuse()}.
+   */
+  public interface BranchLedgerValidator {
+
+    /** What the ledger made of the branch. */
+    enum Decision {
+      /** Every block agreed with bean's phase-1 rules, threaded in order. */
+      VALID,
+      /** At least one block diverged. */
+      INVALID,
+      /**
+       * The exact state this branch had to be judged against was not available — most importantly
+       * a branch forking BELOW our tip, whose ancestor UTxO/accounts/certs/governance and
+       * historical protocol state we cannot reconstruct here. Judging it against the live tip
+       * instead would be the wrong state, so it is not attempted.
+       */
+      STATE_UNAVAILABLE
+    }
+
+    /**
+     * @param forwardExtend the candidate extends our current tip, so the live view IS the
+     *     ancestor view; false means it forks below the tip
+     */
+    Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch);
+
+    /**
+     * {@code refuse} is the only thing the executor acts on. A monitoring configuration reports
+     * {@code INVALID} or {@code STATE_UNAVAILABLE} with {@code refuse=false} — persist-only, and
+     * deliberately not the same thing as having validated the branch.
+     */
+    record Verdict(Decision decision, boolean refuse, String detail) {
+      public static Verdict valid() {
+        return new Verdict(Decision.VALID, false, "");
+      }
+    }
+  }
+
+  /**
    * Deep-re-anchor UTxO self-heal hook (RCA {@code
    * lode/research/storage/utxo-reorg-view-corruption.md}, option 3). Wired ONLY on the trusted
    * deep-re-anchor executor ({@code allowDeepRollback}); {@code null} on every other path. A
@@ -177,6 +222,18 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     public boolean isForwardExtend() {
       return ancestorStored && rollbackDepth == 0;
     }
+  }
+
+  /** A1: the ledger gate on candidate branches; null leaves the historical behaviour exactly. */
+  private volatile BranchLedgerValidator branchLedgerValidator;
+
+  /**
+   * Install the A1 ledger gate. A setter rather than a constructor parameter because seven
+   * constructors and every one of their call sites would otherwise have to change to say "no
+   * validator", which is the configuration that must stay effortless for local/replay callers.
+   */
+  public void setBranchLedgerValidator(BranchLedgerValidator validator) {
+    this.branchLedgerValidator = validator;
   }
 
   public ChainDbReorgExecutor(
@@ -538,6 +595,28 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // advance
     // the frontier, so a pre-switch snapshot is the honest baseline for detecting a below-frontier
     // target afterwards. Only the trusted deep executor carries a guard; every other path is inert.
+    // A1: validate the ordered candidate branch BEFORE anything is published. This is the gate the
+    // multi-peer path never had — the branch builder checks identity, body commitment and wire
+    // strictness, none of which establish transaction authorization or value conservation.
+    BranchLedgerValidator ledgerGate = branchLedgerValidator;
+    if (ledgerGate != null) {
+      BranchLedgerValidator.Verdict verdict =
+          ledgerGate.validate(!bootstrap && rollbackDepth == 0, built.get());
+      if (verdict.refuse()) {
+        // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
+        // left exactly as they were. The candidate is simply not adopted.
+        return new ExecReport(
+            ChainSelection.Outcome.REJECTED_INVALID,
+            tipBlockNo,
+            ancestorBlockNo,
+            !bootstrap,
+            rollbackDepth,
+            suffixBlocks,
+            chunkBlocks,
+            chunkBytes,
+            true);
+      }
+    }
     long frontierBefore =
         (allowDeepRollback && deepReanchorGuard != null && ancestorPoint != null)
             ? deepReanchorGuard.settledFrontierSlot()
