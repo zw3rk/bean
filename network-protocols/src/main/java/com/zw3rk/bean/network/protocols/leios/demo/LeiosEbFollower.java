@@ -27,6 +27,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -96,6 +97,39 @@ public final class LeiosEbFollower {
    */
   public static final String CLOSURE_RUNGS_MILLIS_PROPERTY =
       "cardano.bean.leios.closure.rungsMillis";
+
+  /**
+   * Operator override for how many closure sources one <b>in-window</b> ladder rung dials at once
+   * ({@code LeiosClosureSources.racingDialer}); default {@link #CLOSURE_RACE_WIDTH_DEFAULT}.
+   *
+   * <p>{@code 1} (or any malformed value below 1) restores the pre-2026-09-03 behaviour exactly:
+   * the in-window rungs go back to {@code rotatingDialer}, one source per rung, no extra thread and
+   * no extra socket. That is the rollback — unset or set to 1 and restart, no rebuild, no state.
+   *
+   * <p>Parsed leniently by {@link #resolveRaceWidth(String)}: a typo costs the override, never the
+   * node.
+   */
+  public static final String CLOSURE_RACE_WIDTH_PROPERTY = "cardano.bean.leios.closure.raceWidth";
+
+  /**
+   * How many sources an in-window rung races by default.
+   *
+   * <p><b>Why 8.</b> Fetch success is monotone in time (measured magic-164: 0.3-12.8% SERVED at
+   * announce+0..1 s rising to 76-91% at +2..4 s), because a peer that has not yet received the
+   * announced EB answers with a body we reject as {@link ClosureFetchOutcome#EB_MISMATCH} rather
+   * than with nothing. Earliness is therefore not fatal, it is merely improbable per peer — so the
+   * counter to it is BREADTH at the earliest rung, not a later first dial, which the vote window
+   * ({@code announce+3}) leaves no room for. Eight doubles the peers asked at announce+0, where the
+   * per-peer odds are worst.
+   *
+   * <p>With the thirteen sources the magic-164 producer configures this exhausts the ring in two
+   * rungs (8 claimed, then the 5 still free), and a third rung falls back to its one nominal
+   * unclaimed dial. That is the deliberate trade: more peers asked EARLY, fewer distinct peers held
+   * in reserve for a late rung. The resource ceiling is unchanged — the racer's one-dial-per-source
+   * rule still caps throwaway connections at the configured source count however many EB ladders
+   * overlap.
+   */
+  public static final int CLOSURE_RACE_WIDTH_DEFAULT = 8;
 
   /**
    * Application-level inactivity deadline for the standing notify stream. The keepalive detects a
@@ -186,6 +220,31 @@ public final class LeiosEbFollower {
 
   /** Result of a follow run: how much was acquired + verified. */
   public record Stats(int ebsStored, int txBatchesStored, int votesStored, int verifiedTxs) {}
+
+  /**
+   * The offer-graph attachments for a follow: the shared {@link LeiosOfferBook} that the
+   * notify-only intake links ({@link LeiosOfferIntake}) write into, and the {@link
+   * LeiosVoteDedupGate} that every vote deposit passes through.
+   *
+   * <p>{@link #off()} is the unarmed default and is byte-for-byte today's behaviour: no book means
+   * the in-window wave composes exactly as before and every rung keeps its {@code LADDER_<n>}
+   * label; the disabled gate returns the caller's own vote list, so {@code putVotes} sees precisely
+   * what arrived.
+   *
+   * <p>The gate belongs on THIS link too, not only on the intake links: the standing link receives
+   * the relay's echo of votes bean itself cast, and re-broadcasting those to every downstream
+   * subscriber is the same amplification the intake links would cause.
+   */
+  public record OfferGraph(LeiosOfferBook book, LeiosVoteDedupGate voteGate) {
+    public OfferGraph {
+      voteGate = voteGate == null ? LeiosVoteDedupGate.DISABLED : voteGate;
+    }
+
+    /** The unarmed default — no book, no gate. */
+    public static OfferGraph off() {
+      return new OfferGraph(null, LeiosVoteDedupGate.DISABLED);
+    }
+  }
 
   /**
    * Run a <b>dedicated-connection</b> EB-layer follow loop until {@code running} goes false (or the
@@ -295,13 +354,36 @@ public final class LeiosEbFollower {
       java.util.function.Consumer<LeiosClosurePuller> pullerReady) {
     follow(
         host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
-        Tuning.production());
+        OfferGraph.off());
   }
 
   /**
-   * As above with an explicit {@link Tuning} (test seam) — production always calls the 9-arg form
-   * above, which supplies {@link Tuning#production()}. See {@link #NOTIFY_ROTATE_PROPERTY} for
-   * what {@code tuning.rotateStanding()} changes.
+   * As above, attaching the offer graph ({@link OfferGraph}): the in-window wave leads with peers
+   * that offered this EB, a closure offer dials that peer at once ({@link
+   * LeiosClosurePuller#offerDirected}), rungs split their labels into {@code OFFERED_<n>} /
+   * {@code LADDER_<n>}, and every vote deposit passes the dedup gate. {@link OfferGraph#off()}
+   * reproduces the 9-arg form exactly.
+   */
+  public static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      OfferGraph offerGraph) {
+    follow(
+        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady,
+        Tuning.production(), offerGraph);
+  }
+
+  /**
+   * As above with an explicit {@link Tuning} (test seam) — production always calls the public forms
+   * above, which supply {@link Tuning#production()}. See {@link #NOTIFY_ROTATE_PROPERTY} for what
+   * {@code tuning.rotateStanding()} changes.
    */
   static void follow(
       String host,
@@ -314,28 +396,146 @@ public final class LeiosEbFollower {
       LeiosClosureSources.AttemptObserver attemptObserver,
       java.util.function.Consumer<LeiosClosurePuller> pullerReady,
       Tuning tuning) {
+    follow(
+        host, port, magic, sources, store, running, listener, attemptObserver, pullerReady, tuning,
+        OfferGraph.off());
+  }
+
+  /**
+   * As above, arming the inbound vote trace from {@code -Dcardano.bean.leios.vote.trace.seats}.
+   *
+   * <p>Every production entry point lands here, so the {@code hop=recv} probe is armed by the
+   * property alone — no wiring change in {@code FullNodeMain}, and nothing to forget at a call
+   * site. The 12-arg form below is the test seam that proves this delegation actually happens.
+   */
+  static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      Tuning tuning,
+      OfferGraph offerGraph) {
+    follow(
+        host,
+        port,
+        magic,
+        sources,
+        store,
+        running,
+        listener,
+        attemptObserver,
+        pullerReady,
+        tuning,
+        offerGraph,
+        productionVoteHop());
+  }
+
+  /**
+   * The implementation: explicit {@link Tuning}, {@link OfferGraph} AND {@link LeiosVoteTrace.Hop}.
+   *
+   * <p>{@code voteHop} is rebound to each connection's {@code Mux.peerLabel()} as it is dialled —
+   * the same label the serve hop stamps — so a served vote and its echo back over the same route
+   * carry the same {@code link=} and join without a lookup table.
+   */
+  static void follow(
+      String host,
+      int port,
+      long magic,
+      LeiosClosureSources sources,
+      LeiosRelayStore store,
+      BooleanSupplier running,
+      LeiosClosurePuller.AcquisitionListener listener,
+      LeiosClosureSources.AttemptObserver attemptObserver,
+      java.util.function.Consumer<LeiosClosurePuller> pullerReady,
+      Tuning tuning,
+      OfferGraph offerGraph,
+      LeiosVoteTrace.Hop voteHop) {
     // 2026-07-17 RCA: closure pulls for bare BlockOffers are ISOLATED from this standing
     // connection — the puller dials on short-lived throwaway connections (defer-then-pull, then
     // the front-loaded ladder; see LeiosClosurePuller). Constructed OUTSIDE the reconnect loop so
     // a defer/ladder in flight survives a standing-link drop.
-    try (LeiosClosurePuller puller =
-        new LeiosClosurePuller(
-            sources.rotatingDialer(
-                (source, point, replyTimeoutNanos) ->
+    //
+    // Salvage rungs (past the vote window) keep the cheap one-source-per-rung rotation.
+    LeiosClosurePuller.Dialer salvageDialer =
+        sources.rotatingDialer(
+            (source, point, replyTimeoutNanos) ->
+                fetchClosureOutcome(
+                    source.host(), source.port(), source.magic(), point, store, replyTimeoutNanos),
+            attemptObserver);
+    // In-window rungs RACE (2026-09-03): the vote window fits only three rungs, so asking one
+    // source per rung asked 3 of 12 and lost 12.3% of votable RBs to a fully-exhausted ladder.
+    // A concurrent wave costs ~1 RTT instead of N x the reply bound, so breadth is affordable
+    // exactly where it was previously ruled out. raceWidth=1 keeps the rotating dialer here too —
+    // the documented, rebuild-free rollback.
+    int raceWidth = resolveRaceWidth();
+    LeiosClosurePuller.Dialer inWindowDialer =
+        raceWidth > 1 && sources.size() > 1
+            ? sources.racingDialer(
+                (source, point, replyTimeoutNanos, connection) ->
                     fetchClosureOutcome(
                         source.host(),
                         source.port(),
                         source.magic(),
                         point,
                         store,
-                        replyTimeoutNanos),
-                attemptObserver),
+                        replyTimeoutNanos,
+                        connection),
+                attemptObserver,
+                raceWidth,
+                // Offer terms lead the wave when the book is armed; null/empty = today's wave.
+                offerGraph.book())
+            : salvageDialer;
+    LOG.log(
+        System.Logger.Level.INFO,
+        inWindowDialer == salvageDialer
+            ? "🌿 Leios closure ladder: in-window racing OFF — one source per rung across "
+                + sources.size()
+                + " source(s)"
+            : "🌿 Leios closure ladder: in-window rungs race "
+                + Math.min(raceWidth, sources.size())
+                + " of "
+                + sources.size()
+                + " sources at once (first success wins); salvage rungs rotate one per rung");
+    try (LeiosClosurePuller puller =
+        new LeiosClosurePuller(
+            salvageDialer,
             store,
             running,
             resolveDeferMillis(),
             resolveRungOffsetsMillis(),
-            LeiosClosurePuller.MAX_CONCURRENT_PULLS)) {
+            LeiosClosurePuller.MAX_CONCURRENT_PULLS,
+            inWindowDialer)) {
       puller.setListener(listener);
+      if (offerGraph.book() != null) {
+        // The offer graph's two live edges, both owned by the puller so there is still exactly ONE
+        // component deciding when a closure is dialled:
+        //   1. a directed dialer — the same throwaway fetch every rung uses, aimed at ONE peer;
+        //   2. the book, read only to split a rung's label (OFFERED_<n> vs LADDER_<n>).
+        puller.armOfferGraph(
+            offerGraph.book(),
+            (point, source, replyTimeoutNanos) ->
+                fetchClosureOutcome(
+                        source.host(),
+                        source.port(),
+                        source.magic(),
+                        point,
+                        store,
+                        replyTimeoutNanos)
+                    .held());
+        // A closure offer becomes an immediate dial at the peer that volunteered it. The listener
+        // is set HERE, on the one thread that owns a puller, so an intake link that starts earlier
+        // simply records offers until the follow loop is up.
+        offerGraph.book().setListener(puller::offerDirected);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 Leios offer graph armed: waves lead with offerers, a closure offer dials that peer"
+                + " directly, and rungs report OFFERED_<n> vs LADDER_<n>");
+      }
       pullerReady.accept(puller);
 
       // The standing-connection ring: primary ({@code host:port}) first, then whatever else
@@ -406,6 +606,9 @@ public final class LeiosEbFollower {
             try {
               MuxChannel notify = mux.channel(DemoLeiosNotify.MINI_PROTOCOL_ID);
               MuxChannel fetch = mux.channel(DemoLeiosFetch.MINI_PROTOCOL_ID);
+              // Bind hop=recv to THIS connection. Once per dial, never per vote; unarmed it
+              // rebinds to LeiosVoteTrace.Hop.OFF itself and allocates nothing.
+              LeiosVoteTrace.Hop connectionHop = voteHop.on(mux.peerLabel());
               // The half-quiet-upstream watchdog (see NOTIFY_INACTIVITY_MILLIS): closing the mux
               // is the ONLY way out of receiveItem's untimed wait; the close surfaces there as a
               // MuxException, which the outer catch turns into backoff + reconnect (+ rotation).
@@ -446,7 +649,9 @@ public final class LeiosEbFollower {
                     NOTIFICATIONS_PER_BATCH,
                     TARGETED_REPLY_TIMEOUT_NANOS,
                     puller,
-                    activity);
+                    activity,
+                    offerGraph.voteGate(),
+                    connectionHop);
               }
             } finally {
               // The servers die with the connection: interrupt (task #26 — a notify server
@@ -485,6 +690,18 @@ public final class LeiosEbFollower {
         }
       }
     }
+  }
+
+  /**
+   * The exact {@code hop=recv} probe production uses: armed from {@code
+   * -Dcardano.bean.leios.vote.trace.seats}, sinking to this class's log.
+   *
+   * <p>Named rather than inlined so a test can assert that the property really does arm it — the
+   * failure this guards is the one the serve hop already suffered: a probe plumbed all the way
+   * through, looking deployed, reading a property that armed nothing.
+   */
+  static LeiosVoteTrace.Hop productionVoteHop() {
+    return LeiosVoteTrace.Hop.recv(line -> LOG.log(System.Logger.Level.INFO, line));
   }
 
   private static void backoff(BooleanSupplier running, long backoffMillis) {
@@ -674,6 +891,30 @@ public final class LeiosEbFollower {
     return LeiosClosurePuller.DEFER_MILLIS;
   }
 
+  /** Resolve the in-window race width from the live system property. */
+  static int resolveRaceWidth() {
+    return resolveRaceWidth(System.getProperty(CLOSURE_RACE_WIDTH_PROPERTY));
+  }
+
+  /**
+   * The testable form: a missing, non-numeric, or below-1 value keeps {@link
+   * #CLOSURE_RACE_WIDTH_DEFAULT}; {@code 1} is a legitimate override meaning "do not race at all"
+   * and is returned as-is, because that is the documented rollback.
+   */
+  static int resolveRaceWidth(String propertyValue) {
+    if (propertyValue != null) {
+      try {
+        int parsed = Integer.parseInt(propertyValue.trim());
+        if (parsed >= 1) {
+          return parsed;
+        }
+      } catch (NumberFormatException malformed) {
+        // fall through to the default below
+      }
+    }
+    return CLOSURE_RACE_WIDTH_DEFAULT;
+  }
+
   /** Resolve the production puller's rung ladder from the live system property. */
   static long[] resolveRungOffsetsMillis() {
     return resolveRungOffsetsMillis(System.getProperty(CLOSURE_RUNGS_MILLIS_PROPERTY));
@@ -760,6 +1001,32 @@ public final class LeiosEbFollower {
       DemoPoint point,
       LeiosRelayStore store,
       long replyTimeoutNanos) {
+    return fetchClosureOutcome(
+        host, port, magic, point, store, replyTimeoutNanos, connection -> {});
+  }
+
+  /**
+   * As above, additionally publishing the live {@link Mux} to {@code connection} as soon as it is
+   * dialled, so a caller that no longer needs this fetch can tear it down at once.
+   *
+   * <p>This is what makes the in-window closure race cancellable. The blocking wait here is {@code
+   * MuxChannel.receiveItem(replyTimeoutNanos)}, which is uninterruptible by contract ({@code
+   * MuxChannel.java:350-356} remembers and restores an interrupt; only the deadline exits it), so
+   * interrupting a losing dial does not stop it — closing its mux does, surfacing as the {@code
+   * MuxException} the {@code FETCH_FAILED} branch below already handles. Without this seam a
+   * winning race would still leave every loser holding a socket for its full reply budget, and for
+   * an unreachable peer for the whole {@code CONNECT_TIMEOUT_MILLIS}.
+   *
+   * <p>Closing twice is safe: the {@code try (mux)} below closes it again on the way out.
+   */
+  public static ClosureFetchOutcome fetchClosureOutcome(
+      String host,
+      int port,
+      long magic,
+      DemoPoint point,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      java.util.function.Consumer<AutoCloseable> connection) {
     if (store.hasTxs(point)) {
       return ClosureFetchOutcome.ALREADY_HELD; // already complete — never re-fetch
     }
@@ -770,6 +1037,11 @@ public final class LeiosEbFollower {
       return ClosureFetchOutcome.CONNECT_FAILED;
     }
     try (mux) {
+      try {
+        connection.accept(mux); // the teardown handle; a broken sink must not cost the fetch
+      } catch (RuntimeException sinkBug) {
+        // best effort — the dial proceeds, it just cannot be cancelled early
+      }
       HandshakeResult hs;
       try {
         hs = HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), magic);
@@ -787,7 +1059,36 @@ public final class LeiosEbFollower {
         // wire from an unresponsive peer, so the outcome says both.
         return ClosureFetchOutcome.NO_EB_REPLY;
       }
-      if (!Arrays.equals(eb.computeEbHash(), point.ebHash())) {
+      byte[] served = eb.computeEbHash();
+      if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
+        // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
+        // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
+        // asked for and never reach here, so an empty body under a non-matching hash is always the
+        // sentinel. It is a routine negative, not a corrupt peer: the caller keeps the source.
+        return ClosureFetchOutcome.EB_ABSENT;
+      }
+      if (!Arrays.equals(served, point.ebHash())) {
+        // A NON-EMPTY body under the wrong hash is genuinely anomalous — the routine "not yet"
+        // negative is EB_ABSENT above. Keep the full record: a served hash stable across peers
+        // means they agree on some other EB for this slot, one that differs per peer means each
+        // served its own, and either would be a protocol finding rather than a timing one.
+        LOG.log(
+            System.Logger.Level.INFO,
+            () ->
+                "🔍 eb-mismatch want="
+                    + hex12(point.ebHash())
+                    + " got="
+                    + hex12(served)
+                    + " slot="
+                    + point.slot()
+                    + " refs="
+                    + eb.references().size()
+                    + " bytes="
+                    + eb.ebBytes().length
+                    + " peer="
+                    + host
+                    + ":"
+                    + port);
         return ClosureFetchOutcome.EB_MISMATCH; // corrupt/mispaired — the caller decides
       }
       if (store.block(point).isEmpty()) {
@@ -800,6 +1101,12 @@ public final class LeiosEbFollower {
     } catch (RuntimeException failed) {
       return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
+  }
+
+  /** First 12 hex chars of a hash — enough to join records, short enough to grep. */
+  private static String hex12(byte[] hash) {
+    String hex = HexFormat.of().formatHex(hash);
+    return hex.length() <= 12 ? hex : hex.substring(0, 12);
   }
 
   /**
@@ -854,7 +1161,16 @@ public final class LeiosEbFollower {
       LeiosRelayStore store,
       int maxNotifications,
       long replyTimeoutNanos) {
-    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, null, null);
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        null,
+        null,
+        LeiosVoteDedupGate.DISABLED,
+        LeiosVoteTrace.Hop.OFF);
   }
 
   /**
@@ -874,7 +1190,16 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       LeiosClosurePuller puller) {
     java.util.Objects.requireNonNull(puller, "puller");
-    return followIntoImpl(notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, null);
+    return followIntoImpl(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        null,
+        LeiosVoteDedupGate.DISABLED,
+        LeiosVoteTrace.Hop.OFF);
   }
 
   /** As above, also touching {@code activity} per drained notification (watchdog + rotation). */
@@ -886,9 +1211,75 @@ public final class LeiosEbFollower {
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
       NotifyActivity activity) {
+    return followInto(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        LeiosVoteDedupGate.DISABLED);
+  }
+
+  /**
+   * As above, passing every vote batch through {@code voteGate} before it reaches the store. The
+   * standing link needs the gate for the same reason the intake links do: with the offer graph
+   * armed the same network vote arrives on many links, and {@code putVotes} re-broadcasts each
+   * batch to every downstream subscriber. {@link LeiosVoteDedupGate#DISABLED} is the pass-through.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate) {
+    return followInto(
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        LeiosVoteTrace.Hop.OFF);
+  }
+
+  /**
+   * As above, stamping {@code hop=recv} for every vote that arrives on this link ({@link
+   * LeiosVoteTrace.Hop}).
+   *
+   * <p>This is the inbound counterpart of the {@code hop=serve} probe in {@link
+   * DemoLeiosNotifyServer}: joined on {@code (rb, seat)} the pair times a full round trip of one
+   * of our own votes over this route, which is the only propagation measurement available while
+   * the certifier that freezes the certificate runs on somebody else's machine. {@link
+   * LeiosVoteTrace.Hop#OFF} is the default of every other overload and emits nothing.
+   */
+  static Stats followInto(
+      MuxChannel notify,
+      MuxChannel fetch,
+      LeiosRelayStore store,
+      int maxNotifications,
+      long replyTimeoutNanos,
+      LeiosClosurePuller puller,
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop) {
     java.util.Objects.requireNonNull(puller, "puller");
     return followIntoImpl(
-        notify, fetch, store, maxNotifications, replyTimeoutNanos, puller, activity);
+        notify,
+        fetch,
+        store,
+        maxNotifications,
+        replyTimeoutNanos,
+        puller,
+        activity,
+        voteGate,
+        voteHop);
   }
 
   /** Shared drain loop; {@code puller} is nullable — null ⇒ the legacy inline WP4 pull. */
@@ -899,7 +1290,9 @@ public final class LeiosEbFollower {
       int maxNotifications,
       long replyTimeoutNanos,
       LeiosClosurePuller puller,
-      NotifyActivity activity) {
+      NotifyActivity activity,
+      LeiosVoteDedupGate voteGate,
+      LeiosVoteTrace.Hop voteHop) {
     int ebs = 0;
     int txBatches = 0;
     int votes = 0;
@@ -995,8 +1388,20 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.Votes v -> {
-          store.putVotes(v.votes());
-          votes += v.votes().size();
+          // hop=recv, BEFORE the dedup gate and on the WIRE batch. The gate admits a vote on
+          // whichever link delivers it first and drops the other twelve arrivals, so tracing
+          // post-gate would collapse thirteen routes into one and time only the winner — the
+          // opposite of the per-route round trip this probe exists to measure. n/pos then also
+          // mean on this hop exactly what they mean on the serve hop: position in the REAL batch.
+          voteHop.observe(v.votes());
+          // The gate returns the caller's OWN list when it filtered nothing, so the disabled gate
+          // deposits precisely what arrived — an empty batch included. An all-duplicate batch is
+          // dropped whole rather than re-broadcast to every downstream subscriber.
+          java.util.List<DemoLeiosNotify.Vote> admitted = voteGate.admit(v.votes());
+          if (admitted == v.votes() || !admitted.isEmpty()) {
+            store.putVotes(admitted);
+            votes += admitted.size();
+          }
         }
         case DemoLeiosNotify.Done ignored -> {
           return new Stats(ebs, txBatches, votes, verifiedTxs);
@@ -1040,6 +1445,15 @@ public final class LeiosEbFollower {
     byte[][] bodies = new byte[n][];
     int missing = n;
     int verified = 0;
+    // PULL PROFILE (measurement only). CLOSURE_INCOMPLETE lumps two causes that need opposite
+    // fixes: a peer that replied with FEWER bodies than asked, and a peer that went silent until
+    // the 10s deadline. The vote window is only 4s wide ([announce+3, +7]), so one timeout burns
+    // it outright while a short reply may still finish in time. The counters below tell them apart.
+    long pullStartNanos = System.nanoTime();
+    int rounds = 0;
+    int requested = 0;
+    boolean timedOut = false;
+    int batchSeq = 0; // which request on this channel failed: the FIRST, or the Nth?
     for (int attempt = 0; attempt < MAX_CLOSURE_ATTEMPTS && missing > 0; attempt++) {
       // The still-missing indices, batched under the per-request byte budget.
       java.util.List<Integer> want = new java.util.ArrayList<>(missing);
@@ -1048,7 +1462,15 @@ public final class LeiosEbFollower {
           want.add(idx);
         }
       }
+      rounds++;
       for (java.util.List<Integer> batch : byteBudgetBatches(want, eb)) {
+        requested += batch.size();
+        batchSeq++;
+        long batchBytes = 0;
+        for (int idx : batch) {
+          batchBytes += eb.references().get(idx).txSize();
+        }
+        long batchStartNanos = System.nanoTime();
         fetch.send(
             new DemoLeiosFetch.BlockTxsRequest(point, DemoLeiosFetch.selectIndices(batch))
                 .encode());
@@ -1059,6 +1481,10 @@ public final class LeiosEbFollower {
           // one fetch round per reconnect, then AWAIT until the peer reset — votes froze).
           replyItem = fetch.receiveItem(replyTimeoutNanos);
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
+          timedOut = true;
+          logCloseShape(
+              fetch, point, n, batch.size(), batchBytes, batchSeq, verified, batchStartNanos,
+              timedOutOrClosed);
           LOG.log(
               System.Logger.Level.WARNING,
               "🌿 LeiosFetch: no closure reply for "
@@ -1066,6 +1492,7 @@ public final class LeiosEbFollower {
                   + " ("
                   + timedOutOrClosed.getMessage()
                   + ") — skipping this EB, follow continues");
+          logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
         if (!(DemoLeiosFetch.decode(replyItem) instanceof DemoLeiosFetch.BlockTxs reply)) {
@@ -1090,11 +1517,127 @@ public final class LeiosEbFollower {
         }
       }
     }
-    if (missing == 0) {
+    // Re-check on the way out, not only on the way in: since 2026-09-03 the in-window ladder
+    // RACES several sources for the same point, so a peer that lost the race by microseconds can
+    // still arrive here with a complete closure. Depositing it again would re-append a redundant
+    // BlockTxsOffer and re-fire the #193 persist for bytes the store already holds.
+    if (missing == 0 && !store.hasTxs(point)) {
       store.putTxs(point, java.util.List.of(bodies));
     }
+    logPullProfile(point, n, requested, verified, rounds, pullStartNanos, timedOut);
     return verified;
   }
+
+  /**
+   * One line per closure pull: {@code 🔬 pull} with refs / requested / verified / rounds / elapsed
+   * and whether the 10s reply deadline fired.
+   *
+   * <p><b>Why this exists.</b> {@code CLOSURE_INCOMPLETE} conflates a peer that answered SHORT with
+   * a peer that went SILENT, and the two want opposite fixes. The vote window is 4s wide
+   * ({@code [announce+3, +7]}) while {@link #TARGETED_REPLY_TIMEOUT_NANOS} is 10s, so a single
+   * silent peer costs more than the whole window; a short reply may still finish inside it, since
+   * the retry re-requests only what is still missing. Measured 2026-09-05: 36% of fetch outcomes
+   * were CLOSURE_INCOMPLETE, cause unknown — this is what tells them apart.
+   *
+   * <p>Off by default behind {@code -Dcardano.bean.leios.pull.profile}.
+   */
+  private static void logPullProfile(
+      DemoPoint point,
+      int refs,
+      int requested,
+      int verified,
+      int rounds,
+      long startNanos,
+      boolean timedOut) {
+    if (!PULL_PROFILE) {
+      return;
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "🔬 pull slot="
+            + point.slot()
+            + " refs="
+            + refs
+            + " requested="
+            + requested
+            + " verified="
+            + verified
+            + " missing="
+            + (refs - verified)
+            + " rounds="
+            + rounds
+            + " ms="
+            + ((System.nanoTime() - startNanos) / 1_000_000)
+            + " outcome="
+            + (timedOut ? "TIMEOUT" : (verified == refs ? "COMPLETE" : "SHORT")));
+  }
+
+  /**
+   * The request shape at the instant the peer closed the channel.
+   *
+   * <p><b>Why.</b> Measured 2026-09-05: 33% of closure pulls end in {@code mux channel 19 closed}
+   * after a median of 18 ms — far too fast to be work, so it reads as a REJECTION rather than a
+   * failure, and {@link #TARGETED_REPLY_TIMEOUT_NANOS} is never reached. Three candidates remain
+   * and this line separates them:
+   *
+   * <ul>
+   *   <li>a per-request <b>index-count or byte</b> limit we exceed → the close correlates with
+   *       {@code idx} / {@code bytes}, and succeeds below some threshold;
+   *   <li>a <b>protocol shape</b> the responder refuses outright → the close is independent of
+   *       size and hits {@code seq=1} every time;
+   *   <li>a <b>concurrency</b> cap → the close correlates with the peer, not the request, and
+   *       clusters when sibling rungs hold the same {@code peer}.
+   * </ul>
+   *
+   * <p>{@code seq} is which request on this channel failed — first or Nth — which is what tells a
+   * refused-outright case from one that dies partway through a multi-batch closure.
+   */
+  private static void logCloseShape(
+      MuxChannel fetch,
+      DemoPoint point,
+      int refs,
+      int batchIdx,
+      long batchBytes,
+      int batchSeq,
+      int verifiedSoFar,
+      long batchStartNanos,
+      RuntimeException cause) {
+    if (!PULL_PROFILE) {
+      return;
+    }
+    String peer;
+    try {
+      peer = fetch.mux().peerLabel();
+    } catch (RuntimeException unavailable) {
+      peer = "?"; // never let a diagnostic throw into the fetch path
+    }
+    LOG.log(
+        System.Logger.Level.INFO,
+        "🔬 close slot="
+            + point.slot()
+            + " peer="
+            + peer
+            + " refs="
+            + refs
+            + " idx="
+            + batchIdx
+            + " bytes="
+            + batchBytes
+            + " seq="
+            + batchSeq
+            + " verified="
+            + verifiedSoFar
+            + " ms="
+            + ((System.nanoTime() - batchStartNanos) / 1_000_000)
+            + " open="
+            + fetch.isOpen()
+            + " cause="
+            + cause.getMessage());
+  }
+
+  /** {@code -Dcardano.bean.leios.pull.profile}: one 🔬 pull line per closure fetch. */
+  private static final boolean PULL_PROFILE =
+      Boolean.getBoolean("cardano.bean.leios.pull.profile");
 
   /**
    * Split {@code indices} (ascending) into request batches whose referenced tx bytes stay under

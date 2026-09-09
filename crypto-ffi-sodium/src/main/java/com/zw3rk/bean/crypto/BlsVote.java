@@ -259,7 +259,12 @@ public final class BlsVote {
    * CBOR_bytes(ebHash)} (built by the caller).
    */
   public static byte[] signDemoVote(BigInteger secretKey, byte[] message) {
-    byte[] h = Bls12381.g1HashToGroup(message, DEMO_VOTE_DST);
+    return signUnderDst(secretKey, message, DEMO_VOTE_DST);
+  }
+
+  /** {@code signDSIGN dst message sk} — {@code sk · H_dst(message)} in G1, 48 bytes compressed. */
+  private static byte[] signUnderDst(BigInteger secretKey, byte[] message, byte[] dst) {
+    byte[] h = Bls12381.g1HashToGroup(message, dst);
     return Bls12381.g1ScalarMul(h, reduce(secretKey));
   }
 
@@ -270,10 +275,18 @@ public final class BlsVote {
    * throws) on malformed input.
    */
   public static boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
+    return verifyUnderDst(publicKey, message, signature, DEMO_VOTE_DST);
+  }
+
+  /**
+   * {@code verifyDSIGN dst vk message sig} — the pairing check; false (never throws) on garbage.
+   */
+  private static boolean verifyUnderDst(
+      byte[] publicKey, byte[] message, byte[] signature, byte[] dst) {
     try {
       byte[] pk = validG2(publicKey);
       byte[] sig = validG1(signature);
-      byte[] h = Bls12381.g1HashToGroup(message, DEMO_VOTE_DST);
+      byte[] h = Bls12381.g1HashToGroup(message, dst);
       return Bls12381.finalVerify(
           Bls12381.millerLoop(h, pk), Bls12381.millerLoop(sig, G2_GENERATOR));
     } catch (RuntimeException e) {
@@ -291,41 +304,161 @@ public final class BlsVote {
   //   createPossessionProofDSIGN ctx sk = signDSIGN ctx (rawEncodeFixedSized vk) sk
   //   verifyPossessionProofDSIGN ctx vk pop = verifyDSIGN ctx vk (rawEncodeFixedSized vk) pop
   //
-  // with ctx = minSigPoPDST and `rawEncodeFixedSized vk` the 96-byte COMPRESSED G2 key. Pinned to
-  // cardano-base 9c6078d9c39c542abcb5912d0d7c222b7ba8a03d,
-  // `cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:541-552`, the pin named by
-  // ouroboros-consensus 6dc84b8fe's cabal.project.
+  // with `rawEncodeFixedSized vk` the 96-byte COMPRESSED G2 key. Only `ctx` — the
+  // domain-separation tag — is in motion; see `PopDst` below.
+  //
+  //   PRE-#695  ctx = minSigPoPDST = "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_"
+  //             cardano-base 9c6078d9c39c542abcb5912d0d7c222b7ba8a03d,
+  //             `cardano-crypto-class/src/Cardano/Crypto/DSIGN/BLS12381/Internal.hs:541-552`,
+  //             the pin named by ouroboros-consensus 6dc84b8fe's cabal.project. THE DEFAULT.
+  //   POST-#695 ctx = popDST      = "BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_"
+  //             cardano-base PR 695 head de557081c7c53ffbeb333078e56fac99d64832d9,
+  //             `.../BLS12381/Internal.hs:255-259` (popDST) and `:578-586`
+  //             (createPossessionProofDSIGN / verifyPossessionProofDSIGN now hash under it).
+  //             #695 IS STILL OPEN — the head may move before the release is cut.
+  //
+  // The *signing* DST is unchanged in bytes across #695 (`signatureDST`, Internal.hs:247-251, is
+  // byte-identical to the old minSigPoPDST), so votes and certificate signatures are unaffected;
+  // only PoPs break. That is why DEMO_VOTE_DST stays exactly where it is.
 
   /** The registered-key proof-of-possession size (bytes): one compressed G1 point. */
   public static final int POSSESSION_PROOF_SIZE = SIGNATURE_SIZE;
 
   /**
-   * The <b>registered-key</b> proof of possession for {@code secretKey}: {@code sk ·
-   * H_POP_DST(pk96)} in G1, 48 bytes compressed, where {@code pk96} is this key's own compressed G2
-   * public key. This is cardano-base's {@code createPossessionProofDSIGN minSigPoPDST}, i.e. the
-   * exact value a pool registers as {@code pool_params.leios_key.leios_possessionproof}.
+   * The domain-separation tag a <b>proof of possession</b> is created and verified under.
+   *
+   * <p>cardano-base <a href="https://github.com/IntersectMBO/cardano-base/pull/695">#695</a> is a
+   * domain-separation fix, not a cosmetic one: the pre-#695 code created and verified PoPs under
+   * the <em>signing</em> ciphersuite DST (the removed {@code minSigPoPDST}), where
+   * draft-irtf-cfrg-bls-signature-06 §4.2.3 mandates a distinct PoP ciphersuite. Every proof made
+   * under one tag fails verification under the other, in both directions — there is no overlap
+   * window.
+   *
+   * <p><b>#695 is still OPEN.</b> Flipping the tag changes the bytes bean puts on chain, so the
+   * choice is a flag whose default is <em>today's</em> behaviour ({@link #SIGNING_SUITE}). The flip
+   * at the respin is a one-line configuration change: {@code -Dcardano.bean.leios.pop.dst=pop}.
+   * Flipping early would make bean register proofs the <em>current</em> network rejects, and judge
+   * the current network's proofs invalid — the exact failure the flag exists to avoid.
+   */
+  public enum PopDst {
+    /**
+     * Pre-#695 (and today's magic-164): the min-sig <em>signing</em> ciphersuite DST, reused for
+     * PoPs. cardano-base {@code 9c6078d9…} {@code Internal.hs} {@code minSigPoPDST}. Byte-identical
+     * to {@link BlsVote#DEMO_VOTE_DST}, which is why {@code possessionProof} was originally just
+     * {@code signDemoVote(sk, pk)}.
+     */
+    SIGNING_SUITE("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_"),
+
+    /**
+     * Post-#695: the dedicated PoP ciphersuite of draft-irtf-cfrg-bls-signature-06 §4.2.3. Leios is
+     * the min-sig variant (signatures in G1, keys in G2), so upstream's {@code popDST} resolves to
+     * the {@code G1} spelling — cardano-base {@code de557081…} {@code Internal.hs:255-259}.
+     */
+    POP_SUITE("BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_");
+
+    private final byte[] dst;
+
+    PopDst(String tag) {
+      this.dst = tag.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** The tag's ASCII bytes, as passed to hash-to-curve. <b>Returns a copy.</b> */
+    public byte[] tag() {
+      return dst.clone();
+    }
+  }
+
+  /**
+   * The system property selecting the PoP domain-separation tag: {@code sig} (default, pre-#695) or
+   * {@code pop} (post-#695). Anything else is a hard error rather than a silent fallback — a typo
+   * here decides whether our registrations are accepted, and the failure is otherwise invisible
+   * until a seat sits keyless on chain.
+   */
+  public static final String POP_DST_PROPERTY = "cardano.bean.leios.pop.dst";
+
+  /**
+   * The PoP tag the no-argument {@link #possessionProof(BigInteger)} / {@link
+   * #verifyPossessionProof(byte[], byte[])} use. Read once at class initialisation from {@link
+   * #POP_DST_PROPERTY}; defaults to {@link PopDst#SIGNING_SUITE}, i.e. the behaviour bean ships
+   * with today.
+   */
+  private static final PopDst ACTIVE_POP_DST = resolvePopDst(System.getProperty(POP_DST_PROPERTY));
+
+  /**
+   * Parse the {@link #POP_DST_PROPERTY} value; {@code null}/empty selects the current default.
+   *
+   * <p>Public because the generation-driven resolution lives one module up ({@code
+   * com.zw3rk.bean.consensus.leios.LeiosPopDst} — this module cannot see the Leios prototype
+   * generation, and should not): the operator override is parsed here, the generation default is
+   * chosen there.
+   */
+  public static PopDst resolvePopDst(String value) {
+    if (value == null || value.isBlank()) {
+      return PopDst.SIGNING_SUITE;
+    }
+    return switch (value.trim().toLowerCase(java.util.Locale.ROOT)) {
+      case "sig", "signing", "bls_sig" -> PopDst.SIGNING_SUITE;
+      case "pop", "bls_pop" -> PopDst.POP_SUITE;
+      default ->
+          throw new IllegalArgumentException(
+              "-D"
+                  + POP_DST_PROPERTY
+                  + " must be \"sig\" (pre-cardano-base#695, the default) or \"pop\""
+                  + " (post-#695), but was \""
+                  + value
+                  + "\"");
+    };
+  }
+
+  /** The PoP domain-separation tag this JVM creates and verifies proofs of possession under. */
+  public static PopDst activePopDst() {
+    return ACTIVE_POP_DST;
+  }
+
+  /**
+   * The <b>registered-key</b> proof of possession for {@code secretKey} under the {@linkplain
+   * #activePopDst() active} PoP tag: {@code sk · H_DST(pk96)} in G1, 48 bytes compressed, where
+   * {@code pk96} is this key's own compressed G2 public key. This is cardano-base's {@code
+   * createPossessionProofDSIGN}, i.e. the exact value a pool registers (pre-#6048 as {@code
+   * pool_params.leios_key.leios_possessionproof}, post-#6048 as the tag-19 certificate's third
+   * field).
    *
    * <p>NOT {@link #makeLeiosPop}, which is the 96-byte CIP-0164 {@code mu1 ‖ mu2} form.
    */
   public static byte[] possessionProof(BigInteger secretKey) {
-    return signDemoVote(secretKey, publicKey(secretKey));
+    return possessionProof(secretKey, ACTIVE_POP_DST);
   }
 
   /**
-   * Verify a <b>registered-key</b> proof of possession — cardano-base's {@code
-   * verifyPossessionProofDSIGN minSigPoPDST}: the 48-byte G1 {@code proof} must be a signature by
-   * {@code publicKey}'s secret over {@code publicKey}'s own 96 compressed bytes. Returns {@code
-   * false} (never throws) on malformed input, so one bad registration cannot take a committee down
-   * — the upstream {@code mkLeiosCommittee} contract, which drops such a seat to keyless.
+   * The registered-key proof of possession for {@code secretKey} under an explicit PoP tag — the
+   * seam that lets both arms of the #695 flip be tested against fixed vectors without touching
+   * global state.
+   */
+  public static byte[] possessionProof(BigInteger secretKey, PopDst dst) {
+    return signUnderDst(secretKey, publicKey(secretKey), dst.dst);
+  }
+
+  /**
+   * Verify a <b>registered-key</b> proof of possession under the {@linkplain #activePopDst()
+   * active} PoP tag — cardano-base's {@code verifyPossessionProofDSIGN}: the 48-byte G1 {@code
+   * proof} must be a signature by {@code publicKey}'s secret over {@code publicKey}'s own 96
+   * compressed bytes. Returns {@code false} (never throws) on malformed input, so one bad
+   * registration cannot take a committee down — the upstream {@code mkLeiosCommittee} contract,
+   * which drops such a seat to keyless.
    */
   public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof) {
+    return verifyPossessionProof(publicKey, proof, ACTIVE_POP_DST);
+  }
+
+  /** Verify a registered-key proof of possession under an explicit PoP tag. */
+  public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof, PopDst dst) {
     if (publicKey == null
         || proof == null
         || publicKey.length != PUBLIC_KEY_SIZE
         || proof.length != POSSESSION_PROOF_SIZE) {
       return false;
     }
-    return verifyDemoVote(publicKey, publicKey, proof);
+    return verifyUnderDst(publicKey, publicKey, proof, dst.dst);
   }
 
   /**

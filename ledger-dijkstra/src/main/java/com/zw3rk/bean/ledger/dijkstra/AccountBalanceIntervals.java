@@ -18,74 +18,154 @@ package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.Set;
 
 /**
- * The decoded Dijkstra {@code account_balance_intervals} (transaction_body key 26) — a per-account
- * bound on the account's <em>resulting</em> balance. Per the pinned CDDL (@ {@link
- * PinnedCddl#COMMIT}):
+ * The decoded Dijkstra {@code account_balance_intervals} (transaction_body key 26, and — from
+ * {@code prototype-2026w36} — {@code starting_account_balance_intervals}, key 27): a per-account
+ * bound on the account's <em>resulting</em> balance.
+ *
+ * <h2>The grammar moved between the two Leios prototype generations</h2>
  *
  * <pre>
- *   account_balance_intervals = {+ credential =&gt; account_balance_interval}
- *   account_balance_interval =
- *     [  inclusive_lower_bound : coin, exclusive_upper_bound : coin/ nil
- *     // inclusive_lower_bound : coin/ nil, exclusive_upper_bound : coin
- *     ]
- *   credential = [0, addr_keyhash] / [1, script_hash]
+ *   w35  account_balance_intervals = {+ credential =&gt; account_balance_interval}
+ *        account_balance_interval  =
+ *          [  inclusive_lower_bound : coin, exclusive_upper_bound : coin/ nil
+ *          // inclusive_lower_bound : coin/ nil, exclusive_upper_bound : coin ]
+ *
+ *   w36  account_balance_intervals = {+ reward_account =&gt; account_balance_interval}
+ *        account_balance_interval  =
+ *            [inclusive_lower_bound : coin, exclusive_upper_bound : coin/ nil]
+ *          / [inclusive_lower_bound : coin/ nil, exclusive_upper_bound : coin]
+ *          / coin
  * </pre>
  *
- * <p>Each interval is a 2-element array {@code [lower, upper]} where each bound is a {@code coin}
- * or {@code nil}, and — per the upstream {@code DecCBOR} ({@code Dijkstra/Scripts.hs}: {@code "Both
- * interval bounds cannot be nil."}) — at least one bound must be present. The lower bound is
- * <em>inclusive</em>, the upper bound <em>exclusive</em> ({@code [lower, upper)}).
+ * (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+ * eras/dijkstra/impl/cddl/data/dijkstra.cddl:840-846}; the fourth constructor {@code
+ * AccountBalanceExact} and its {@code TypeUInt} decode arm are {@code
+ * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:654-680}. The key type is upstream's
+ * {@code Map AccountAddress}, {@code Scripts.hs:699-703}.)
  *
- * <h2>Phase-1 semantics — grounded in cardano-ledger @ {@link PinnedCddl#COMMIT}</h2>
+ * <p>Both deltas ARE self-describing on the wire — a {@code credential} is a 2-element array where
+ * a {@code reward_account} is a byte string, and the {@code coin} arm is a uint where the bounded
+ * arms are arrays — so this decoder reads what is actually there. It then checks that against the
+ * generation and <b>refuses a mismatch</b> rather than silently accepting a shape the network of
+ * the day would reject: belt and braces, since accepting one is an
+ * accept-what-the-node-rejects hazard and the tx id is over the original bytes either way.
+ *
+ * <h2>Phase-1 semantics — grounded in cardano-ledger</h2>
  *
  * The balance-bound itself is <b>state-dependent and not yet enforced even by the reference
  * ledger</b>: {@code account_balance_intervals} appears in <em>no</em> UTXO / SubUtxo / Utxos rule
  * at the pinned commit — its only consumer is {@code guardDijkstraFeaturesForPlutusV1toV3} ({@code
  * Dijkstra/TxInfo.hs}), which merely forbids a non-empty intervals map under a PlutusV1-V3 script
  * context ({@code AccountBalanceIntervalsNotSupported}). There is no {@code TransitionRule} that
- * compares an account's resulting balance against {@code [lower, upper)}. bean therefore enforces
- * only the <b>structural</b> validity (well-formed 2-element interval, both-bounds-not-nil — this
- * {@code decode}), and <b>defers the balance-bound check</b>: it would require the account /
- * reward-state bean does not track, and the reference ledger has not yet wired it. See {@link
+ * compares an account's resulting balance against the interval. bean therefore enforces only the
+ * <b>structural</b> validity (this {@code decode}) and <b>defers the balance-bound check</b>: it
+ * would require the account / reward state bean does not track. See {@link
  * DijkstraLedgerValidator}.
  *
  * <p>This record preserves wire order in a list of {@link Entry}.
  */
 public record AccountBalanceIntervals(List<Entry> entries) {
 
-  /** One {@code credential =&gt; account_balance_interval} entry. */
-  public record Entry(Credential credential, Interval interval) {}
+  private static final HexFormat HEX = HexFormat.of();
 
   /**
-   * A decoded {@code account_balance_interval}: an inclusive lower bound and/or an exclusive upper
-   * bound on an account's resulting balance, at least one present. The bounds are {@link
-   * OptionalLong} ({@code coin} is an unsigned uint; bean stores it as a {@code long}, sufficient
-   * for any on-chain coin total).
+   * The account an interval binds. w35 names it by {@code credential} (a 2-element {@code [type,
+   * hash]} array); w36 names it by {@code reward_account} (the 29-byte account address, header byte
+   * ‖ 28-byte credential) — upstream's {@code AccountAddress}, the same key type {@code
+   * direct_deposits} already uses.
    */
-  public record Interval(OptionalLong inclusiveLowerBound, OptionalLong exclusiveUpperBound) {
+  public sealed interface Account permits CredentialKey, RewardAccountKey {}
 
-    /** A well-formed interval has at least one bound present (mirrors the upstream DecCBOR). */
+  /** A {@code prototype-2026w35} {@code credential} key. */
+  public record CredentialKey(Credential credential) implements Account {}
+
+  /**
+   * A {@code prototype-2026w36} {@code reward_account} key. WARNING: the accessor returns the
+   * internal array; treat it as read-only.
+   */
+  public record RewardAccountKey(byte[] address) implements Account {
+
+    public RewardAccountKey {
+      address = address.clone();
+    }
+
+    /**
+     * The network id in the account's header-byte low nibble (0 testnet, 1 mainnet), or {@code -1}
+     * when the address is empty — mirrors cardano-ledger {@code aaNetworkId}.
+     */
+    public int networkId() {
+      return address.length == 0 ? -1 : (address[0] & 0x0F);
+    }
+  }
+
+  /** One {@code account =&gt; account_balance_interval} entry, in wire order. */
+  public record Entry(Account account, Interval interval) {}
+
+  /**
+   * A decoded {@code account_balance_interval} — upstream's four-constructor {@code
+   * AccountBalanceInterval}:
+   *
+   * <ul>
+   *   <li>{@code AccountBalanceLowerBound} — an inclusive lower bound only;
+   *   <li>{@code AccountBalanceUpperBound} — an exclusive upper bound only;
+   *   <li>{@code AccountBalanceBothBounds} — both;
+   *   <li>{@code AccountBalanceExact} (w36 only) — the balance must equal one {@code coin}.
+   * </ul>
+   *
+   * The three bounded forms carry their bounds in {@code inclusiveLowerBound} / {@code
+   * exclusiveUpperBound} with {@code exactBalance} empty; the exact form carries only {@code
+   * exactBalance}. Exactly one of those two groups is populated — a both-nil bounded interval is
+   * upstream's {@code "Both interval bounds cannot be nil."} rejection. ({@code coin} is an
+   * unsigned uint; bean stores it as a {@code long}, sufficient for any on-chain coin total.)
+   */
+  public record Interval(
+      OptionalLong inclusiveLowerBound,
+      OptionalLong exclusiveUpperBound,
+      OptionalLong exactBalance) {
+
     public Interval {
-      if (inclusiveLowerBound.isEmpty() && exclusiveUpperBound.isEmpty()) {
+      boolean bounded = inclusiveLowerBound.isPresent() || exclusiveUpperBound.isPresent();
+      if (exactBalance.isPresent() && bounded) {
+        throw new IllegalStateException(
+            "an exact account_balance_interval carries no lower/upper bound");
+      }
+      if (!exactBalance.isPresent() && !bounded) {
         throw new IllegalStateException("account_balance_interval bounds cannot both be nil");
       }
     }
 
+    /** {@code AccountBalanceLowerBound} / {@code UpperBound} / {@code BothBounds}. */
+    public static Interval bounded(OptionalLong lower, OptionalLong upper) {
+      return new Interval(lower, upper, OptionalLong.empty());
+    }
+
+    /** {@code AccountBalanceExact} — the w36-only bare-{@code coin} arm. */
+    public static Interval exact(long coin) {
+      return new Interval(OptionalLong.empty(), OptionalLong.empty(), OptionalLong.of(coin));
+    }
+
     /**
      * Whether a candidate resulting account balance satisfies this interval — {@code lower <=
-     * balance < upper} for the present bounds. Provided for completeness so a future increment that
-     * tracks account state can enforce the bound; it is <em>not</em> called by the current
-     * validator (the balance-bound check is deferred — see the class Javadoc).
+     * balance < upper} for the present bounds, or {@code balance == coin} for the exact form.
+     * Provided for completeness so a future increment that tracks account state can enforce the
+     * bound; it is <em>not</em> called by the current validator (the balance-bound check is
+     * deferred — see the class Javadoc).
      */
     public boolean contains(long balance) {
+      if (exactBalance.isPresent()) {
+        return balance == exactBalance.getAsLong();
+      }
       if (inclusiveLowerBound.isPresent() && balance < inclusiveLowerBound.getAsLong()) {
         return false;
       }
@@ -99,53 +179,103 @@ public record AccountBalanceIntervals(List<Entry> entries) {
   }
 
   /**
-   * Decode the raw {@code account_balance_intervals} value CBOR (the bytes {@link
-   * DijkstraTransaction#accountBalanceIntervals()} preserves) into the typed form. The value is a
-   * non-empty map from a {@code credential} ({@code [type, hash]}) to an {@code
-   * account_balance_interval} ({@code [lower/nil, upper/nil]}, not both nil). An empty map is
-   * rejected (the CDDL {@code {+ ...}}); a malformed interval throws; a malformed {@code credential}
-   * key throws ({@link DijkstraCredentials} enforces its arity and type tag); and the raw item must
-   * be consumed in full.
-   *
-   * <p>A <b>repeated</b> {@code credential} key is rejected, matching key 25 ({@link DirectDeposits})
-   * and the top-level body key rule. Upstream this field is a {@code Map} (cardano-ledger {@link
-   * PinnedCddl#COMMIT}, {@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs}:654-658 —
-   * {@code newtype AccountBalanceIntervals … Map.Map AccountId (AccountBalanceInterval era) …
-   * deriving newtype (… DecCBOR)}), and {@code DecCBOR (Map k v)} is {@code decodeMap}, which at
-   * decoder version ≥ 9 is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode
-   * FAILURE, not last-wins (cardano-ledger-binary {@code Decoding/Decoder.hs}:784-799). Dijkstra
-   * decodes at version 12, so accepting one would leave bean deciding a body the network never
-   * admits, with the surviving entry's interval check applied to a body the node discarded.
+   * Decode under the {@linkplain LeiosPrototype#active() armed} prototype generation. Prefer {@link
+   * #decode(byte[], LeiosPrototype)} where the caller already holds the generation the body was
+   * decoded under, so a decoded view can never disagree with its decode.
    */
   public static AccountBalanceIntervals decode(byte[] rawIntervals) {
+    return decode(rawIntervals, LeiosPrototype.active());
+  }
+
+  /**
+   * Decode the raw {@code account_balance_intervals} value CBOR (the bytes {@link
+   * DijkstraTransaction#accountBalanceIntervals()} preserves) into the typed form, under {@code
+   * prototype}'s grammar. An empty map is rejected (the CDDL {@code {+ ...}}); a malformed interval
+   * throws; a key of the other generation's type throws; and the raw item must be consumed in full.
+   *
+   * <p>A <b>repeated</b> key is rejected, matching key 25 ({@link DirectDeposits}) and the
+   * top-level body key rule. Upstream this field is a {@code Map} (cardano-ledger {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:699-703} — {@code newtype
+   * AccountBalanceIntervals … Map.Map AccountAddress (AccountBalanceInterval era) … deriving newtype
+   * (… DecCBOR)}), and {@code DecCBOR (Map k v)} is {@code decodeMap}, which at decoder version ≥ 9
+   * is {@code decodeMapLikeEnforceNoDuplicates} — a duplicate key is a decode FAILURE, not
+   * last-wins (cardano-ledger-binary {@code Decoding/Decoder.hs}). Dijkstra decodes at version 12,
+   * so accepting one would leave bean deciding a body the network never admits.
+   */
+  public static AccountBalanceIntervals decode(byte[] rawIntervals, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawIntervals));
     long n = r.readMapHeader();
     boolean indef = n < 0;
     List<Entry> entries = new ArrayList<>();
-    Set<Credential> seen = new HashSet<>();
+    Set<String> seen = new HashSet<>();
     long i = 0;
     while (indef ? !r.tryReadBreak() : i < n) {
       i++;
-      Credential credential = DijkstraCredentials.decode(r);
-      if (!seen.add(credential)) {
+      Account account = decodeAccount(r, prototype);
+      if (!seen.add(accountKey(account))) {
         throw new IllegalStateException(
-            "duplicate credential key in account_balance_intervals (body key 26)");
+            "duplicate account key in account_balance_intervals (body key 26/27)");
       }
-      entries.add(new Entry(credential, decodeInterval(r)));
+      entries.add(new Entry(account, decodeInterval(r, prototype)));
     }
     if (entries.isEmpty()) {
       throw new IllegalStateException(
-          "account_balance_intervals (body key 26) must be a non-empty map");
+          "account_balance_intervals (body key 26/27) must be a non-empty map");
     }
     if (r.hasRemaining()) {
       throw new IllegalStateException(
-          "trailing bytes after account_balance_intervals (body key 26)");
+          "trailing bytes after account_balance_intervals (body key 26/27)");
     }
     return new AccountBalanceIntervals(entries);
   }
 
-  /** account_balance_interval = [inclusive_lower_bound/nil, exclusive_upper_bound/nil]. */
-  private static Interval decodeInterval(CborReader r) {
+  /**
+   * The map key. The two generations spell it differently and the two spellings are distinguishable
+   * on the wire (array vs byte string), so read what is there and then insist it is what this
+   * generation permits — a mismatch is a body the network of the day rejects.
+   */
+  private static Account decodeAccount(CborReader r, LeiosPrototype prototype) {
+    boolean rewardAccountOnTheWire = r.peekMajorType() == 2; // byte string
+    if (prototype == LeiosPrototype.W36) {
+      if (!rewardAccountOnTheWire) {
+        throw new IllegalStateException(
+            "account_balance_intervals is keyed by reward_account under prototype-2026w36, but the"
+                + " key is CBOR major type "
+                + r.peekMajorType()
+                + " (a credential is the prototype-2026w35 spelling)");
+      }
+      return new RewardAccountKey(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    }
+    if (rewardAccountOnTheWire) {
+      throw new IllegalStateException(
+          "account_balance_intervals is keyed by credential under prototype-2026w35, but the key is"
+              + " a byte string (reward_account is the prototype-2026w36 spelling)");
+    }
+    return new CredentialKey(DijkstraCredentials.decode(r));
+  }
+
+  private static String accountKey(Account account) {
+    return switch (account) {
+      case CredentialKey c -> "c:" + c.credential();
+      case RewardAccountKey a -> "r:" + HEX.formatHex(a.address());
+    };
+  }
+
+  /**
+   * {@code account_balance_interval}: the two bounded arms, plus w36's bare {@code coin}. Upstream
+   * dispatches on the token type ({@code peekTokenType >>= TypeUInt/TypeUInt64 -> exact}), which is
+   * what the major-type peek reproduces.
+   */
+  private static Interval decodeInterval(CborReader r, LeiosPrototype prototype) {
+    if (r.peekMajorType() == 0) { // an unsigned integer — the exact arm
+      long coin = r.readUInt();
+      if (prototype != LeiosPrototype.W36) {
+        throw new IllegalStateException(
+            "a bare-coin account_balance_interval is a prototype-2026w36 arm; under"
+                + " prototype-2026w35 the interval must be a 2-element [lower, upper]");
+      }
+      return Interval.exact(coin);
+    }
     long len = r.readArrayHeader();
     if (len != 2) {
       throw new IllegalStateException(
@@ -153,7 +283,7 @@ public record AccountBalanceIntervals(List<Entry> entries) {
     }
     OptionalLong lower = readCoinOrNil(r);
     OptionalLong upper = readCoinOrNil(r);
-    return new Interval(lower, upper); // the compact ctor rejects a both-nil interval
+    return Interval.bounded(lower, upper); // the compact ctor rejects a both-nil interval
   }
 
   /** A coin (uint) or nil. Major type 7 (simple/null) at the cursor means the bound is omitted. */

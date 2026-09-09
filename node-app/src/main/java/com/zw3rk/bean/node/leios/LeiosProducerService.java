@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
@@ -77,7 +78,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * are verified against the seat's pool-id-derived key over the 34-byte {@code 0x5820‖rbHash}
  * preimage and tallied. At τ=3/4 of committee weight the tally assembles the real {@code
  * [signers_bitfield, 48B aggregate]} {@code LeiosCert}, which {@link #certifyFor} hands the forge
- * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#MIN_CERTIFICATION_GAP} ∧
+ * under the one-shot rule (parent announced ∧ gap > {@link LeiosParams#minCertificationGap()} ∧
  * closure held ∧ cert assembled).
  *
  * <p><b>Concurrency.</b> The follow/adoption virtual threads call {@link #sink()} callbacks, {@link
@@ -100,7 +101,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * after {@link #onForgeTick} returns; {@link #certifyFor} then sees no certificate yet and forges a
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
  * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
- * certification needs {@code gap > }{@link LeiosParams#MIN_CERTIFICATION_GAP}{@code = 10}, so three
+ * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
+ * prototype-2026w35, governed from prototype-2026w36), so three
  * slots separate the last cast from the first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
@@ -379,7 +381,7 @@ public final class LeiosProducerService {
    *
    * <p>128 MiB caps the retained closure arena at a few percent of that heap while holding several
    * worst-case closures — far more than the announce→certify gap ({@link
-   * com.zw3rk.bean.consensus.leios.LeiosParams#MIN_CERTIFICATION_GAP} slots) needs to resolve
+   * com.zw3rk.bean.consensus.leios.LeiosParams#minCertificationGap()} slots) needs to resolve
    * a CertRB's own EB. Exceeding it evicts oldest-first, which degrades exactly like never having
    * fetched the closure: the fold takes the loud body-only fallback rather than the node exhausting
    * its heap.
@@ -718,6 +720,40 @@ public final class LeiosProducerService {
   private String egressStatusFragment() {
     LeiosRelayStore store = this.demoStore;
     return store == null ? "vote-egress: n/a" : store.egressStatus();
+  }
+
+  /**
+   * The offer book, when multi-peer offer intake is armed — read only for the status line.
+   *
+   * <p>This is the direct health metric of the intake: it is how much positive (point, peer)
+   * provenance the notify-only links actually delivered. It degrades visibly when they wedge, and
+   * without it a starved intake is indistinguishable from a healthy one, because the ladder's blind
+   * fallback keeps working either way.
+   */
+  private volatile com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook;
+
+  /**
+   * The vote-dedup gate, for the status line.
+   *
+   * <p>The gate exists because the notify-only intake links subscribe to ~13 peers, so without it
+   * every vote batch would be re-broadcast to every downstream subscriber once per link. That is
+   * the amplification the gate prevents — and until now nothing rendered its counters anywhere:
+   * {@code status()} was called only from tests, so {@code vote-dedup:} never once reached the log.
+   * The gate was therefore working invisibly, and "the counter never printed" was mistaken for
+   * possible evidence that it was not firing. An instrument nobody can read is not an instrument.
+   */
+  private volatile com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedup;
+
+  /** Attach the offer book for the status line ({@code null} omits the fragment). */
+  public void setOfferBook(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook) {
+    this.offerBook = offerBook;
+  }
+
+  /** Attach the vote-dedup gate for the status line ({@code null} omits the fragment). */
+  public void setVoteDedupGate(
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate gate) {
+    this.voteDedup = gate;
   }
 
   /** Per-seat own-vote placement relative to our own certificate close, for the status line. */
@@ -1336,7 +1372,13 @@ public final class LeiosProducerService {
       return Optional.empty();
     }
     Optional<CommitteeState> initial =
-        buildCommitteeState(sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
+        buildCommitteeState(
+            sourceEpoch,
+            w32Distribution,
+            operatorSecretsByPoolIdHex,
+            localPoolIds,
+            params,
+            LeiosPrototype.active());
     if (initial.isEmpty()) {
       return Optional.empty();
     }
@@ -1368,12 +1410,50 @@ public final class LeiosProducerService {
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
+    return buildCommitteeState(
+        sourceEpoch,
+        w32Distribution,
+        operatorSecretsByPoolIdHex,
+        localPoolIds,
+        W35_COVERAGE_PARAMS,
+        LeiosPrototype.W35);
+  }
+
+  /**
+   * {@link #buildCommitteeState(long, LeiosBlsStakeDistribution, Map, List)} under an explicit
+   * prototype generation. The generation chooses the committee CUTOFF — 99 %-stake coverage under
+   * {@code prototype-2026w35}, {@code min(leiosCommitteeSize, n)} by count under {@code
+   * prototype-2026w36} — and with it the proof-of-possession tag each seat is keyed by. A different
+   * cutoff means a different membership, hence different seat INDICES, and a vote carries only an
+   * index: picking the wrong rule resolves every incoming vote to the wrong key. See {@link
+   * LeiosSeatCommittee#select(List, LeiosParams, LeiosPrototype)}.
+   */
+  static Optional<CommitteeState> buildCommitteeState(
+      long sourceEpoch,
+      LeiosBlsStakeDistribution w32Distribution,
+      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      List<byte[]> localPoolIds,
+      LeiosParams params,
+      LeiosPrototype prototype) {
     if (w32Distribution.isEmpty()) {
       return Optional.empty();
     }
     return buildW32CommitteeState(
-        sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds);
+        sourceEpoch,
+        w32Distribution,
+        operatorSecretsByPoolIdHex,
+        localPoolIds,
+        params,
+        prototype);
   }
+
+  /**
+   * The parameters the four-argument {@link #buildCommitteeState(long, LeiosBlsStakeDistribution,
+   * Map, List)} overload passes: {@code prototype-2026w35} bounds the committee by stake coverage
+   * and consults no governed size, so every field but the generation is inert there.
+   */
+  private static final LeiosParams W35_COVERAGE_PARAMS =
+      new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
 
   /**
    * Build one epoch's {@link CommitteeState} under {@code prototype-2026w32} semantics.
@@ -1406,8 +1486,11 @@ public final class LeiosProducerService {
       long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
       Map<String, BigInteger> operatorSecretsByPoolIdHex,
-      List<byte[]> localPoolIds) {
-    LeiosSeatCommittee seatCommittee = LeiosSeatCommittee.select(w32Distribution.entries());
+      List<byte[]> localPoolIds,
+      LeiosParams params,
+      LeiosPrototype prototype) {
+    LeiosSeatCommittee seatCommittee =
+        LeiosSeatCommittee.select(w32Distribution.entries(), params, prototype);
     if (seatCommittee.size() == 0) {
       return Optional.empty();
     }
@@ -1612,7 +1695,13 @@ public final class LeiosProducerService {
   RefreshDecision applyRefresh(
       long sourceEpoch, LeiosBlsStakeDistribution w32Distribution, long entryTicket) {
     Optional<CommitteeState> next =
-        buildCommitteeState(sourceEpoch, w32Distribution, w32Operators, localPoolIds);
+        buildCommitteeState(
+            sourceEpoch,
+            w32Distribution,
+            w32Operators,
+            localPoolIds,
+            params,
+            LeiosPrototype.active());
     CommitteeState installed = null;
     boolean suspensionImposed = false;
     boolean suspensionLifted = false;
@@ -2763,7 +2852,7 @@ public final class LeiosProducerService {
    * The {@code ForgeLoop.LeiosCertifySource} — the respin <b>one-shot certify</b> decision for a v2
    * Dijkstra forge extending {@code parentHash} at {@code slot}: the encoded {@code
    * [signers_bitfield, aggregate]} cert iff (a) the parent IS an announcing RB we observed, (b)
-   * {@code slot − parentSlot > } {@link LeiosParams#MIN_CERTIFICATION_GAP}, (c) the announced EB's
+   * {@code slot − parentSlot > } {@link LeiosParams#minCertificationGap()}, (c) the announced EB's
    * closure is held, (d) the τ-weight cert is assembled <b>under the committee generation in
    * force</b>, and (e) that committee was derived <b>for the epoch {@code slot} falls in</b>; else
    * empty (⇒ a nil cert slot, a plain RB).
@@ -2824,7 +2913,13 @@ public final class LeiosProducerService {
       epochOk = inForce.sourceEpoch() == slotToEpoch.applyAsLong(slot);
       RbContext ctx = byRbHash.get(java.util.HexFormat.of().formatHex(parentHash));
       announcer = ctx != null;
-      boolean gapOk = gap > LeiosParams.MIN_CERTIFICATION_GAP;
+      // The gap is a compiled constant under prototype-2026w35 and a GOVERNED quantity from
+      // prototype-2026w36 (derived from the three period lengths and the era's slot length —
+      // LeiosParams.fromDijkstraGenesis). Reading the constant where the network reads a parameter
+      // certifies an EB the network calls too fresh: the block carries a certificate its peers
+      // reject and the leader slot is lost. So read it off the params this service was built with.
+      long minCertificationGap = params.minCertificationGap();
+      boolean gapOk = gap > minCertificationGap;
       closure = announcer && closureHeld(ctx);
       // ONE guarded read of the context, inside the monitor, returning a clone of the one reference
       // it took. The previous shape read the volatile field twice — `!= null`, then `.clone()` —
@@ -2845,7 +2940,7 @@ public final class LeiosProducerService {
         reason = "parent-not-announcer"; // the tip carries no EB announcement — nothing to certify
         result = Optional.empty();
       } else if (!gapOk) {
-        reason = "gap<=" + LeiosParams.MIN_CERTIFICATION_GAP; // announcement too fresh
+        reason = "gap<=" + minCertificationGap; // announcement too fresh
         result = Optional.empty();
       } else if (!closure) {
         reason = "no-closure"; // EB not (fully) downloaded — upstream refuses to certify blind
@@ -3267,7 +3362,7 @@ public final class LeiosProducerService {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s"
+                "🗳 vote-time closure check %s eb=%s rb=%s announceSlot=%d micros=%d status=%s%s"
                     + " reason=%s",
                 enforced ? "REFUSED" : "WOULD REFUSE",
                 shortHex(ctx.ebHash),
@@ -3275,6 +3370,7 @@ public final class LeiosProducerService {
                 ctx.announceSlot,
                 micros,
                 outcome.status(),
+                statesFragment(outcome),
                 outcome.reason()));
       }
       case UNAVAILABLE -> {
@@ -3299,6 +3395,18 @@ public final class LeiosProducerService {
     voteAccounting.onClosureCheck(ctx.rbHash, outcome.status(), enforced, outcome.reason(), micros);
     ctx.closureCheckOutcome = outcome; // published last: a racing reader sees a fully-formed one
     return outcome;
+  }
+
+  /**
+   * The vote-time refusal's measurement, as one bracketed field: {@code states=[entry=17/2400
+   * missing=1 checked=1 spent=1 never=0 live=0]}. {@code spent} counts inputs bean itself already
+   * consumed — a re-reference across consecutive EBs, i.e. bean false-rejecting a good closure;
+   * {@code never} counts inputs with no record on bean's chain. Empty (and omitted entirely) when
+   * the gate measured nothing. See {@link MissingInputStates}.
+   */
+  static String statesFragment(LeiosVoteClosureCheck.Outcome outcome) {
+    String detail = outcome.detail();
+    return detail == null || detail.isEmpty() ? "" : " states=[" + detail + "]";
   }
 
   /** WP-vote-validate: the vote-time closure check summary for the periodic status line. */
@@ -3434,7 +3542,13 @@ public final class LeiosProducerService {
             + " certify: decisions=%d embeds=%d last-skip=%s |"
             + " vote-skips: tip-not-announcer=%d no-closure=%d window-missed=%d no-local-seat=%d"
             + " expired-backlog=%d | pulse-age=%dms"
-            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s",
+            // SEVEN trailing %s, one per optional fragment below, counted against the argument
+            // list every time either changes. The vote-dedup fragment was appended as an argument
+            // WITHOUT its placeholder and String.format discards a surplus argument in silence —
+            // no exception, no warning, just a counter that never printed. The comment below
+            // guards the format string against untrusted TEXT; this one guards it against a
+            // miscount, which is the same failure mode with a quieter symptom.
+            + " | own-vote-in-cert(seat:before/total)=%s | %s%s%s%s%s%s%s",
         ebsForged.get(),
         ebsReceived.get(),
         rbAnnounced.get(),
@@ -3474,7 +3588,14 @@ public final class LeiosProducerService {
         closures == null ? "" : " | " + closures.statusLine(),
         suspended == null ? "" : " | voting=SUSPENDED(" + suspended + ")",
         repair == null ? "" : repair.statusLine(),
-        voteValidateStatusFragment());
+        voteValidateStatusFragment(),
+        // OFFER-GRAPH HEALTH: how much positive (point, peer) provenance the notify-only intake
+        // links delivered. Omitted entirely when the offer graph is not armed.
+        offerBook == null ? "" : " | " + offerBook.status(),
+        // The gate's own counters: dropped should be roughly (links - 1) x admitted once the
+        // intake links are up. Near-zero with intakes running means the duplicates are arriving
+        // somewhere the gate does not cover, which is the failure this fragment exists to expose.
+        voteDedup == null ? "" : " | " + voteDedup.status());
   }
 
   /**

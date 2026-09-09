@@ -101,4 +101,39 @@ final class LeiosEbFollowerClosureTuningTest {
     assertArrayEquals(
         LeiosClosurePuller.RUNG_OFFSETS_MILLIS, LeiosEbFollower.resolveRungOffsetsMillis("   "));
   }
+
+  // -----------------------------------------------------------------------------------------
+  // In-window race width (-Dcardano.bean.leios.closure.raceWidth) — how many closure sources one
+  // in-window rung dials at once. 1 is the documented rollback to one-source-per-rung.
+  // -----------------------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("(-) no property: the documented default race width")
+  void missingRaceWidthPropertyIsTheDefault() {
+    assertEquals(
+        LeiosEbFollower.CLOSURE_RACE_WIDTH_DEFAULT, LeiosEbFollower.resolveRaceWidth(null));
+  }
+
+  @Test
+  @DisplayName("(+) THE OPERATOR LEVER: a valid race width is honoured")
+  void validRaceWidthIsHonoured() {
+    assertEquals(12, LeiosEbFollower.resolveRaceWidth("12"));
+  }
+
+  @Test
+  @DisplayName("(+) THE ROLLBACK: width 1 is honoured, not defaulted away")
+  void raceWidthOneIsTheRollback() {
+    assertEquals(1, LeiosEbFollower.resolveRaceWidth(" 1 "));
+  }
+
+  @Test
+  @DisplayName("(-) a malformed or below-1 race width falls back to the default, never throws")
+  void malformedRaceWidthFallsBackToTheDefault() {
+    assertEquals(
+        LeiosEbFollower.CLOSURE_RACE_WIDTH_DEFAULT,
+        assertDoesNotThrow(() -> LeiosEbFollower.resolveRaceWidth("not-a-number")));
+    assertEquals(LeiosEbFollower.CLOSURE_RACE_WIDTH_DEFAULT, LeiosEbFollower.resolveRaceWidth("0"));
+    assertEquals(
+        LeiosEbFollower.CLOSURE_RACE_WIDTH_DEFAULT, LeiosEbFollower.resolveRaceWidth("-3"));
+  }
 }

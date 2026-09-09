@@ -123,4 +123,28 @@ final class LeiosRelayStoreTest {
       assertEquals(DemoLeiosNotify.Votes.class, s.next().getClass());
     }
   }
+
+  @Test
+  void reStoringAHeldEbOffersItOnlyOnce() throws Exception {
+    // The dedup used to guard only `ebOrder`, so a second putEb of a point already held still
+    // appended a second BlockOffer. Since the in-window ladder RACES several sources for the same
+    // point, the losers routinely arrive with a body the winner already deposited — and every
+    // redundant offer is a wire round trip each downstream subscriber pays before it reaches the
+    // votes that are only useful inside a four-slot window.
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosNotifyServer.Source subscriber = store.notificationSource();
+    DemoLeiosFetch.Block eb = new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(h(1), 5)));
+    DemoPoint point = new DemoPoint(11, eb.computeEbHash());
+
+    store.putEb(point, eb);
+    store.putEb(point, eb); // the racing loser
+    store.putEb(point, eb); // and another
+    store.putVotes(List.of(new DemoLeiosNotify.Vote(point.ebHash(), 0, new byte[48])));
+
+    assertEquals(DemoLeiosNotify.BlockOffer.class, subscriber.next().getClass());
+    assertEquals(
+        DemoLeiosNotify.Votes.class,
+        subscriber.next().getClass(),
+        "the re-stores must not put two more BlockOffers in front of the votes");
+  }
 }

@@ -181,6 +181,10 @@ public record CertState(
       case Cert.PoolRetire ignored -> this; // retirement is applied at the scheduled epoch boundary
       case Cert.AuthHotCommittee ignored -> this;
       case Cert.ResignColdCommittee ignored -> this;
+      // The Leios voting-key registration (on-chain tag 19) touches none of these core maps: it
+      // neither registers nor delegates nor deposits, it only sets the pool's BLS key. That key
+      // lives in LedgerState#putPoolLeiosKey, alongside the pool's other registration state.
+      case Cert.LeiosKeyRegister ignored -> this;
     };
   }
 

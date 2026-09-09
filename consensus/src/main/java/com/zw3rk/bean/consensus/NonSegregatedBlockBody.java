@@ -87,8 +87,20 @@ public record NonSegregatedBlockBody(
     Optional<byte[]> leiosCertificate,
     Optional<byte[]> perasCertificate) {
 
-  /** The number of top-level fields in a Dijkstra {@code block_body} array (#167: was 3). */
+  /**
+   * The number of top-level fields in a {@code prototype-2026w35} Dijkstra {@code block_body} array
+   * (#167: was 3).
+   */
   private static final int BODY_FIELDS = 4;
+
+  /**
+   * The number of top-level fields in a {@code prototype-2026w36} {@code block_body}: {@code [[*
+   * block_transaction], leios_certificate/nil, peras_certificate/nil]}. {@code
+   * invalid_transactions} is gone — its information rides on each transaction's trailing {@code
+   * bool} instead (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:3-9,109-113}).
+   */
+  private static final int W36_BODY_FIELDS = 3;
 
   /** CBOR major type 4 — an array (the {@code transactions} field). */
   private static final int MAJOR_ARRAY = 4;
@@ -131,12 +143,20 @@ public record NonSegregatedBlockBody(
   public static NonSegregatedBlockBody decode(byte[] blockBody) {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
-      if (r.readArrayHeader() != BODY_FIELDS) {
+      long fields = r.readArrayHeader();
+      if (fields != BODY_FIELDS && fields != W36_BODY_FIELDS) {
         throw new IllegalArgumentException(
-            "Dijkstra block_body must be a " + BODY_FIELDS + "-element array");
+            "Dijkstra block_body must be a "
+                + W36_BODY_FIELDS
+                + "-element (prototype-2026w36) or "
+                + BODY_FIELDS
+                + "-element (prototype-2026w35) array, got "
+                + (fields < 0 ? "an indefinite-length array" : fields + " elements"));
       }
 
-      Optional<byte[]> invalid = readStrictMaybe(r);
+      // w35 carries validity out of band in a leading index set; w36 has no such field at all.
+      Optional<byte[]> invalid =
+          fields == BODY_FIELDS ? readStrictMaybe(r) : Optional.<byte[]>empty();
 
       if (r.peekMajorType() != MAJOR_ARRAY) {
         throw new IllegalArgumentException(
@@ -195,6 +215,43 @@ public record NonSegregatedBlockBody(
       w.writeEncoded(auxiliaryData);
     }
     return w.toByteArray();
+  }
+
+  /**
+   * Assemble a {@code prototype-2026w36} {@code block_body} — {@code [[* block_transaction],
+   * leios_certificate/nil, peras_certificate/nil]} — through the SAME canonical serializer the
+   * block-fetch verify path uses ({@link DijkstraNonSegregatedBody#serializeW36}), so the forge's
+   * committed {@code block_body_hash} and a verifier's recomputed hash can never diverge. There is
+   * no {@code invalid_transactions} argument because there is no such field: each {@link
+   * #blockTransaction} carries its own validity.
+   */
+  public static byte[] assembleW36(
+      List<byte[]> transactions,
+      Optional<byte[]> leiosCertificate,
+      Optional<byte[]> perasCertificate) {
+    return DijkstraNonSegregatedBody.serializeW36(
+        transactions, leiosCertificate, perasCertificate);
+  }
+
+  /**
+   * Encode one {@code prototype-2026w36} {@code block_transaction = [transaction_body,
+   * transaction_witness_set, auxiliary_data/nil, bool]} from its Conway-shaped raw parts. Identical
+   * to {@link #transaction} except for the trailing {@code is_valid}, which the block PRODUCER sets
+   * (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:5-9}) — under w35 the same information travelled in
+   * the body's {@code invalid_transactions} index set. The parts are spliced in <b>verbatim</b>, so
+   * a mempool tx's bytes are preserved exactly; {@code auxiliaryData} may be {@code null} (⇒ the
+   * {@code / nil} arm).
+   */
+  public static byte[] blockTransaction(
+      byte[] body, byte[] witnessSet, byte[] auxiliaryData, boolean isValid) {
+    CborWriter w = new CborWriter().writeArrayHeader(4).writeEncoded(body).writeEncoded(witnessSet);
+    if (auxiliaryData == null) {
+      w.writeNull();
+    } else {
+      w.writeEncoded(auxiliaryData);
+    }
+    return w.writeBool(isValid).toByteArray();
   }
 
   /**

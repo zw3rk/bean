@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.dijkstra;
 
 import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import java.util.List;
@@ -57,7 +58,9 @@ public record DijkstraTransaction(
     Optional<byte[]> subTransactions,
     Optional<byte[]> requiredTopLevelGuards,
     Optional<byte[]> directDeposits,
-    Optional<byte[]> accountBalanceIntervals) {
+    Optional<byte[]> accountBalanceIntervals,
+    Optional<byte[]> startingAccountBalanceIntervals,
+    LeiosPrototype prototype) {
 
   /** Defensive copy of the txid and the preserved raw-CBOR fields (each Optional may be empty). */
   public DijkstraTransaction {
@@ -67,6 +70,8 @@ public record DijkstraTransaction(
     requiredTopLevelGuards = requiredTopLevelGuards.map(byte[]::clone);
     directDeposits = directDeposits.map(byte[]::clone);
     accountBalanceIntervals = accountBalanceIntervals.map(byte[]::clone);
+    startingAccountBalanceIntervals = startingAccountBalanceIntervals.map(byte[]::clone);
+    java.util.Objects.requireNonNull(prototype, "prototype");
   }
 
   // ----- Conway-shared field delegates (so callers need not reach through `conway()`) -----
@@ -127,7 +132,7 @@ public record DijkstraTransaction(
    * this).
    */
   public Optional<List<SubTransaction>> subTransactionsDecoded() {
-    return subTransactions.map(SubTransaction::decodeOrderedSet);
+    return subTransactions.map(raw -> SubTransaction.decodeOrderedSet(raw, prototype));
   }
 
   /**
@@ -165,6 +170,19 @@ public record DijkstraTransaction(
    * DijkstraLedgerValidator}). Decoded on demand (the body's id is over the raw bytes, never this).
    */
   public Optional<AccountBalanceIntervals> accountBalanceIntervalsDecoded() {
-    return accountBalanceIntervals.map(AccountBalanceIntervals::decode);
+    return accountBalanceIntervals.map(raw -> AccountBalanceIntervals.decode(raw, prototype));
+  }
+
+  /**
+   * The typed {@code starting_account_balance_intervals} ({@code prototype-2026w36} body key 27),
+   * decoded from the preserved raw CBOR — {@link Optional#empty()} when the body carries none, as
+   * it always does under {@code prototype-2026w35}, which has no such key. Same grammar as key 26
+   * (a non-empty {@code reward_account} map); upstream admits it at the TOP level only ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:454-461}, guarded {@code | STopTx <-
+   * sTxLevel}). Decoded on demand (the body's id is over the raw bytes, never this).
+   */
+  public Optional<AccountBalanceIntervals> startingAccountBalanceIntervalsDecoded() {
+    return startingAccountBalanceIntervals.map(
+        raw -> AccountBalanceIntervals.decode(raw, prototype));
   }
 }

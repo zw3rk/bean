@@ -78,17 +78,29 @@ public final class LedgerStateCheckpointCodec {
    * carries each pool's optional {@code leios_key} (the Leios {@code prototype-2026w30} {@code
    * pool_params} field) so a restart does not downgrade a key-bearing pool's {@code
    * GetStakePoolParams} reply; the pool-parameters entry is self-describing (8 elements without the
-   * key, 9 with), so a v2/v3 checkpoint decodes unchanged with no key.
+   * key, 9 with), so a v2/v3 checkpoint decodes unchanged with no key. v5 appends the pools'
+   * <b>Leios voting keys</b> — the Dijkstra tag-19 {@code bls_key_registration_cert} state
+   * (cardano-ledger#6048): pool id hex → {@code [bls_pubkey, bls_possession_proof,
+   * registeredEpoch]}. It is an eighteenth top-level field rather than more pool-parameter
+   * elements, because #6048 moves the key OUT of {@code pool_params} and the registration epoch has
+   * no home there. A v2/v3/v4 checkpoint (19 top-level elements) still decodes, with no keys — a
+   * producer restart therefore does not need a wipe, it re-learns each key from the next
+   * registration or rotation. A v5 checkpoint cannot be read by an older bean.
    */
-  public static final int FORMAT_VERSION = 4;
+  public static final int FORMAT_VERSION = 5;
 
-  /** The prior versions v4 still decodes (see the version history above). */
+  /** The prior versions v5 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V4 = 4;
+
   private static final int FORMAT_VERSION_V3 = 3;
 
   private static final int FORMAT_VERSION_V2 = 2;
 
-  /** Top-level array arity: {@code [magic, version, <17 payload fields>]}. */
-  private static final int TOP_ARITY = 19;
+  /** Top-level array arity: {@code [magic, version, <18 payload fields>]}. */
+  private static final int TOP_ARITY = 20;
+
+  /** The v2/v3/v4 top-level arity ({@code <17 payload fields>}), still decodable. */
+  private static final int TOP_ARITY_LEGACY = 19;
 
   /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
   private static final Comparator<Credential> CRED_ORDER =
@@ -126,6 +138,8 @@ public final class LedgerStateCheckpointCodec {
     w.writeInt(s.poolDeposit()); // signed: -1 = unseeded sentinel
     w.writeInt(s.govActionLifetime()); // signed: -1 = unseeded sentinel
     writeProposalDeposits(w, s.proposalDeposits());
+    // v5: the Dijkstra tag-19 Leios voting keys.
+    writeLeiosKeys(w, s.poolLeiosKeys());
     return w.toByteArray();
   }
 
@@ -209,6 +223,24 @@ public final class LedgerStateCheckpointCodec {
     writeOptionalBytes(w, p.rawRelays());
     writeOptionalBytes(w, p.rawMetadata());
     p.rawLeiosKey().ifPresent(w::writeBytes);
+  }
+
+  /**
+   * The Leios voting keys, sorted by pool-id hex for byte-determinism: {@code {poolIdHex =>
+   * [bls_pubkey, bls_possession_proof, registeredEpoch]}}. The epoch is signed — {@code -1} is the
+   * "epoch unknown when folded" sentinel {@link LedgerState.LeiosKeyState} documents.
+   */
+  private static void writeLeiosKeys(CborWriter w, Map<String, LedgerState.LeiosKeyState> m) {
+    List<String> keys = sortedKeys(m);
+    w.writeMapHeader(keys.size());
+    for (String k : keys) {
+      w.writeText(k);
+      LedgerState.LeiosKeyState v = m.get(k);
+      w.writeArrayHeader(3)
+          .writeBytes(v.blsPubKey())
+          .writeBytes(v.blsPop())
+          .writeInt(v.registeredEpoch());
+    }
   }
 
   private static void writeRelay(CborWriter w, Relay r) {
@@ -315,14 +347,30 @@ public final class LedgerStateCheckpointCodec {
    */
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
-    requireArray(r, TOP_ARITY, "ledger checkpoint");
+    long topArity = r.readArrayHeader();
+    if (topArity != TOP_ARITY && topArity != TOP_ARITY_LEGACY) {
+      throw new IllegalStateException(
+          "ledger checkpoint expected "
+              + TOP_ARITY
+              + " (or the legacy "
+              + TOP_ARITY_LEGACY
+              + ") entries but found "
+              + topArity);
+    }
     String magic = r.readTextString();
     if (!MAGIC.equals(magic)) {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION && version != FORMAT_VERSION_V3 && version != FORMAT_VERSION_V2) {
+    if (version != FORMAT_VERSION
+        && version != FORMAT_VERSION_V4
+        && version != FORMAT_VERSION_V3
+        && version != FORMAT_VERSION_V2) {
       throw new IllegalStateException("unsupported ledger checkpoint version: " + version);
+    }
+    if ((version >= FORMAT_VERSION) != (topArity == TOP_ARITY)) {
+      throw new IllegalStateException(
+          "ledger checkpoint version " + version + " does not match its arity " + topArity);
     }
     Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r, version);
     Map<Credential, Long> rewardBalances = readCredLongMap(r);
@@ -343,6 +391,9 @@ public final class LedgerStateCheckpointCodec {
     long govActionLifetime = r.readInt();
     Map<Governance.GovActionId, LedgerState.ProposalDeposit> proposalDeposits =
         readProposalDeposits(r);
+    // v5: the Dijkstra tag-19 Leios voting keys; absent (and empty) in v2/v3/v4.
+    Map<String, LedgerState.LeiosKeyState> poolLeiosKeys =
+        version >= FORMAT_VERSION ? readLeiosKeys(r) : Map.of();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -361,7 +412,22 @@ public final class LedgerStateCheckpointCodec {
         currentPoolParams,
         poolDeposit,
         govActionLifetime,
-        proposalDeposits);
+        proposalDeposits,
+        poolLeiosKeys);
+  }
+
+  private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {
+    long n = r.readMapHeader();
+    Map<String, LedgerState.LeiosKeyState> out = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      String poolIdHex = r.readTextString();
+      requireArray(r, 3, "leios key state");
+      byte[] pubKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] pop = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      long epoch = r.readInt();
+      out.put(poolIdHex, new LedgerState.LeiosKeyState(pubKey, pop, epoch));
+    }
+    return out;
   }
 
   private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r, int version) {

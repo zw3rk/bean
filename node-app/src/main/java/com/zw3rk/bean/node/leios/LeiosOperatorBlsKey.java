@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationCert;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.io.IOException;
 import java.io.InputStream;
@@ -127,7 +129,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * never vote.
    */
   public byte[] possessionProof() {
-    return BlsVote.possessionProof(secretKey);
+    return BlsVote.possessionProof(secretKey, popDst());
   }
 
   /**
@@ -175,7 +177,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   public static byte[] verifiedRegistrationSlot(byte[] leiosPubKey, byte[] leiosPossessionProof) {
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     byte[] slot = PoolParameters.encodeLeiosKey(leiosPubKey, leiosPossessionProof);
-    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof)) {
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
       throw new IllegalArgumentException(
           "leios_possessionproof does not verify against leios_pubkey: it must be the 48-byte"
               + " cardano-base createPossessionProofDSIGN proof (BlsVote.possessionProof) over the"
@@ -183,6 +185,47 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
               + " committee seat KEYLESS — seated, silently unable to vote");
     }
     return slot;
+  }
+
+  /**
+   * The Dijkstra tag-19 {@code bls_key_registration_cert} for {@code poolId} under this key — the
+   * post-#6048 replacement for {@link #leiosKeyRegistrationSlot()}, which put the key inside {@code
+   * pool_params}.
+   *
+   * <p>Goes through {@link #verifiedRegistrationCert}, so a proof that does not verify cannot reach
+   * the wire. Under #6048 that matters more than it used to: an invalid proof no longer produces a
+   * keyless seat, it makes the whole transaction invalid.
+   *
+   * <p>The proof is created under the {@linkplain com.zw3rk.bean.crypto.BlsVote#activePopDst()
+   * active} domain-separation tag. Before the cardano-base#695 flip that is the pre-#695 tag; at
+   * the respin it must be the post-#695 one, or the ledger refuses the registration.
+   */
+  public LeiosKeyRegistrationCert registrationCert(byte[] poolId) {
+    return verifiedRegistrationCert(poolId, verificationKey(), possessionProof());
+  }
+
+  /**
+   * Build a tag-19 registration certificate, refusing a proof of possession that does not
+   * <b>verify</b> against the key — the same structural-then-cryptographic split as {@link
+   * #verifiedRegistrationSlot}, for the certificate that replaces the {@code pool_params} slot.
+   *
+   * @throws IllegalArgumentException if any field is the wrong length, or the proof does not verify
+   */
+  public static LeiosKeyRegistrationCert verifiedRegistrationCert(
+      byte[] poolId, byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
+    LeiosKeyRegistrationCert cert =
+        new LeiosKeyRegistrationCert(poolId, leiosPubKey, leiosPossessionProof);
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
+      throw new IllegalArgumentException(
+          "bls_possession_proof does not verify against bls_pubkey under the active PoP"
+              + " domain-separation tag ("
+              + popDst()
+              + "): it must be the 48-byte cardano-base createPossessionProofDSIGN proof over the"
+              + " key's own compressed bytes. The ledger rejects the whole transaction for an"
+              + " invalid proof (BlsKeyPossessionProofInvalidPOOL)");
+    }
+    return cert;
   }
 
   /**
@@ -338,4 +381,16 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
         + HexFormat.of().formatHex(verificationKey())
         + "]";
   }
+
+  /**
+   * The proof-of-possession domain-separation tag for the generation this node is running — the
+   * network's own {@code dijkstra-genesis.json} decides it, with {@code
+   * -Dcardano.bean.leios.pop.dst} as the operator override. Creating our registration proof under
+   * the wrong tag leaves the pool seated and permanently mute with no error anywhere; see {@link
+   * com.zw3rk.bean.consensus.leios.LeiosPopDst}.
+   */
+  private static BlsVote.PopDst popDst() {
+    return com.zw3rk.bean.consensus.leios.LeiosPopDst.forPrototype(LeiosPrototype.active());
+  }
+
 }

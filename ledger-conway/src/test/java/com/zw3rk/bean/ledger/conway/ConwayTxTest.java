@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -29,6 +30,7 @@ import java.math.BigInteger;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Consumer;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /** Decoding Conway transaction bodies and witness sets from synthetic CBOR. */
@@ -989,5 +991,86 @@ final class ConwayTxTest {
         IllegalStateException.class,
         () -> ConwayTx.decodeBodies(segment),
         "Conway's strict decoder rejects the duplicate (TX-14) — bodyInputs must not inherit that");
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // required_signers carries CREDENTIALS, not bare key hashes.
+  //
+  // Captured off magic-164 on 2026-09-05 after the follow stopped dead at 04:54Z with
+  // "expected major type 2 but found major type 4" (ConwayTx:455 -> decodeKeyHashes). Field 14
+  // reads: 0e d9 0102 81 8200 581c <28 bytes> -- tag 258, array(1), and the element is the
+  // 2-element credential [0, hash], not a bare bytestring. Corroborated by the tx's own output
+  // address 581d 60 26ef..427c carrying the SAME hash, so this is a self-signed key credential
+  // and the parse is coherent rather than a misaligned read.
+  // -------------------------------------------------------------------------------------------
+
+  /** The exact body that wedged the magic-164 follow. */
+  private static final String WEDGED_BODY_HEX =
+      "a800d9010282825820702a426dc3bac7d7d00732cb73c1d7268a764cb5c8102e01fe002a24d3d073460082"
+          + "5820702a426dc3bac7d7d00732cb73c1d7268a764cb5c8102e01fe002a24d3d07346010dd901028182"
+          + "5820bf3bc6e6ef3aabcd2c1ae57e172faefceca164a6722a258abf54ece8dc9e3b830001818258"
+          + "1d6026ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c1b000000025327eb6a1082"
+          + "581d6026ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c1a00293ab4111a00048c"
+          + "0c021a000308080ed90102818200581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90"
+          + "ff427c0b582082b3a686ebb951a71174fddf711e3d06c9e9ae0d41acb36c8a58737e902c7d82";
+
+  @Test
+  @DisplayName("(+) THE WEDGE: required_signers as [0, hash] credentials decodes")
+  void requiredSignersAcceptsKeyCredentialForm() {
+    byte[] body = java.util.HexFormat.of().parseHex(WEDGED_BODY_HEX);
+
+    Transaction tx = ConwayTx.decodeBody(body);
+
+    assertEquals(1, tx.requiredSigners().size(), "the single required signer must survive");
+    assertEquals(
+        "26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c",
+        java.util.HexFormat.of().formatHex(tx.requiredSigners().get(0)),
+        "the 28-byte hash must be unwrapped from the credential, not the whole [0, hash] array");
+  }
+
+  @Test
+  @DisplayName("(-) the OLD bare-bytestring form must still decode — this is not a replacement")
+  void requiredSignersStillAcceptsBareKeyHash() {
+    // Same body with field 14 rewritten to the pre-change shape: 0e d9 0102 81 581c <28 bytes>.
+    String bare = WEDGED_BODY_HEX.replace(
+        "0ed90102818200581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c",
+        "0ed9010281581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c");
+    assertNotEquals(WEDGED_BODY_HEX, bare, "the rewrite must actually change the body");
+
+    Transaction tx = ConwayTx.decodeBody(java.util.HexFormat.of().parseHex(bare));
+
+    assertEquals(1, tx.requiredSigners().size());
+    assertEquals(
+        "26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c",
+        java.util.HexFormat.of().formatHex(tx.requiredSigners().get(0)));
+  }
+
+  @Test
+  @DisplayName("(-) a SCRIPT credential in required_signers is not a vkey-witness need")
+  void requiredSignersDropsScriptCredential() {
+    // Same body, credential type flipped 0 -> 1. A script credential is script-authorized, so
+    // admitting it would manufacture a witness requirement no signature can satisfy and
+    // false-reject the transaction. NOTE: this pins OUR reading of the new shape; it has not been
+    // cross-checked against the upstream ledger, so treat it as a decision, not a proven rule.
+    String scriptCred = WEDGED_BODY_HEX.replace(
+        "0ed90102818200581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c",
+        "0ed90102818201581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c");
+    assertNotEquals(WEDGED_BODY_HEX, scriptCred, "the rewrite must actually change the body");
+
+    Transaction tx = ConwayTx.decodeBody(java.util.HexFormat.of().parseHex(scriptCred));
+
+    assertEquals(
+        0, tx.requiredSigners().size(), "a script credential contributes no vkey-witness need");
+  }
+
+  @Test
+  @DisplayName("(-) an unknown credential type is a malformed body, not a silent skip")
+  void requiredSignersRejectsUnknownCredentialType() {
+    String bogus = WEDGED_BODY_HEX.replace(
+        "0ed90102818200581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c",
+        "0ed90102818207581c26ef2714badd53e3477ca0aa94443e3522c4e4e895a67efb90ff427c");
+    byte[] body = java.util.HexFormat.of().parseHex(bogus);
+
+    assertThrows(IllegalStateException.class, () -> ConwayTx.decodeBody(body));
   }
 }

@@ -181,13 +181,25 @@ public final class LeiosRelayStore implements LeiosServable {
     this.ebTxObserver = observer == null ? EbTxSlotObserver.NONE : observer;
   }
 
-  /** Store an EB body and offer it to downstream peers. */
+  /**
+   * Store an EB body and offer it to downstream peers — <b>once per point</b>.
+   *
+   * <p>The dedup used to guard only {@code ebOrder}, so a second {@code putEb} of a point already
+   * held still appended a second {@code BlockOffer}. Most callers pre-check
+   * ({@code LeiosEbFollower.fetchClosureOutcome}), but the standing link's {@code BlockOffer}
+   * branch does not, and since the in-window ladder RACES several sources for the same point the
+   * losers routinely arrive with a body the winner already deposited. Every redundant append is a
+   * notification every downstream subscriber pays a round trip for, in front of the votes that are
+   * only useful inside a four-slot window. An offer carries no information the first one did not,
+   * so it is appended exactly when the body is new.
+   */
   public void putEb(DemoPoint point, DemoLeiosFetch.Block eb) {
     synchronized (this) {
-      if (ebs.put(point, eb) == null) {
-        ebOrder.add(point);
-        evictOldestBeyondRetention();
+      if (ebs.put(point, eb) != null) {
+        return; // already held — re-offering it tells no subscriber anything new
       }
+      ebOrder.add(point);
+      evictOldestBeyondRetention();
       // Under the monitor, so the seed a new subscriber takes and the log position it starts from
       // are one snapshot: an EB is either in the seed or after the cursor, never both and never
       // neither. The APPEND itself needs no lock; it is here only for that snapshot.

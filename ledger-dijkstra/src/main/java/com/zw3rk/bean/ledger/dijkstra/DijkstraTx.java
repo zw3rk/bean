@@ -21,6 +21,7 @@ import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
@@ -79,7 +80,9 @@ public final class DijkstraTx {
   private static final int KEY_REQUIRED_TOP_LEVEL_GUARDS =
       24; // { + credential => plutus_data/nil } — sub_transaction_body ONLY
   private static final int KEY_DIRECT_DEPOSITS = 25; // { + reward_account => coin }
-  private static final int KEY_ACCOUNT_BALANCE_INTERVALS = 26; // { + credential => interval }
+  private static final int KEY_ACCOUNT_BALANCE_INTERVALS = 26; // { + credential/reward_account => }
+  // starting_account_balance_intervals — prototype-2026w36 ONLY, and TOP level only
+  private static final int KEY_STARTING_ACCOUNT_BALANCE_INTERVALS = 27;
   private static final int KEY_CERTIFICATES = 4; // certificates — tags 0/1 removed in Dijkstra
 
   /**
@@ -132,6 +135,20 @@ public final class DijkstraTx {
    * transaction (the node's {@code decodeFull} does too).
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
+    return decodeTransaction(txCbor, LeiosPrototype.active());
+  }
+
+  /**
+   * {@link #decodeTransaction(byte[])} under an explicit prototype generation, which decides the
+   * admissibility of body keys 24 and 27 — see {@link #decodeBody(byte[], LeiosPrototype)}. The
+   * transaction ENVELOPE is unchanged between the two generations: {@code mempool_transaction} is
+   * still the 3-element form plus the deprecated 4-element {@code is_valid == true} form
+   * (cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/cddl/data/dijkstra.cddl:11-24}). The w36 4-element {@code
+   * block_transaction} is a BLOCK shape, never a mempool one, and is read by {@code
+   * ConwayBlockBody.decodeNonSegregated}.
+   */
+  public static DecodedTransaction decodeTransaction(byte[] txCbor, LeiosPrototype prototype) {
     CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
     long n = r.readArrayHeader();
     if (n != 3 && n != 4) {
@@ -167,7 +184,7 @@ public final class DijkstraTx {
       throw new IllegalStateException("trailing bytes after transaction");
     }
     return new DecodedTransaction(
-        decodeBody(rawBody),
+        decodeBody(rawBody, prototype),
         typeWitnessSet(rawWitnessSet),
         rawBody,
         rawWitnessSet,
@@ -211,7 +228,26 @@ public final class DijkstraTx {
    * handed to Conway).
    */
   public static DijkstraTransaction decodeBody(byte[] body) {
-    return decodeBody(body, false);
+    return decodeBody(body, LeiosPrototype.active());
+  }
+
+  /**
+   * Decode one top-level Dijkstra {@code transaction_body} under an explicit prototype generation.
+   * Two body keys have no wire signal for which generation wrote them, so the generation decides
+   * whether they are admissible at all (cardano-ledger {@code
+   * 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:433-461}):
+   *
+   * <ul>
+   *   <li><b>key 24</b> {@code required_top_level_guards} — {@code prototype-2026w35} admits it in
+   *       a {@code sub_transaction_body} only; w36 removed that level guard, so it is legal at both
+   *       levels.
+   *   <li><b>key 27</b> {@code starting_account_balance_intervals} — w36 only, and top level only
+   *       ({@code | STopTx <- sTxLevel}). Under w35 there is no such key at all.
+   * </ul>
+   */
+  public static DijkstraTransaction decodeBody(byte[] body, LeiosPrototype prototype) {
+    return decodeBody(body, false, prototype);
   }
 
   /**
@@ -225,6 +261,12 @@ public final class DijkstraTx {
    * bytes.
    */
   static DijkstraTransaction decodeBody(byte[] body, boolean isSubTransactionBody) {
+    return decodeBody(body, isSubTransactionBody, LeiosPrototype.active());
+  }
+
+  /** {@link #decodeBody(byte[], boolean)} under an explicit prototype generation. */
+  static DijkstraTransaction decodeBody(
+      byte[] body, boolean isSubTransactionBody, LeiosPrototype prototype) {
     byte[] txId = Blake2b.hash256(body); // over the ORIGINAL bytes — the canonical id
 
     CborReader r = new CborReader(MemorySegment.ofArray(body));
@@ -239,6 +281,7 @@ public final class DijkstraTx {
     Optional<byte[]> requiredTopLevelGuards = Optional.empty();
     Optional<byte[]> directDeposits = Optional.empty();
     Optional<byte[]> accountBalanceIntervals = Optional.empty();
+    Optional<byte[]> startingAccountBalanceIntervals = Optional.empty();
 
     // Two passes are avoided: we buffer the shared (key, value) pairs and count them, then write a
     // definite-length map header followed by the buffered pairs. Buffering keeps the original value
@@ -294,13 +337,34 @@ public final class DijkstraTx {
           subTransactions = Optional.of(CborSegments.bytes(r.readRawItem()));
         }
         case KEY_REQUIRED_TOP_LEVEL_GUARDS -> {
-          // required_top_level_guards (key 24) is valid ONLY in a sub_transaction_body.
-          if (!isSubTransactionBody) {
+          // required_top_level_guards (key 24): a sub_transaction_body-only key under
+          // prototype-2026w35 (TxBody.hs @ 9edd1c664 matched it only under `SSubTx <- sTxLevel`),
+          // legal at BOTH levels from prototype-2026w36 (TxBody.hs:433 @ 1587f21a7 has no level
+          // guard on 24). No wire signal tells the two apart, so the generation decides.
+          if (!isSubTransactionBody && prototype != LeiosPrototype.W36) {
             throw new IllegalStateException(
-                "transaction_body must not carry required_top_level_guards (key 24) — it is a"
-                    + " sub_transaction_body-only key");
+                "transaction_body must not carry required_top_level_guards (key 24) under"
+                    + " prototype-2026w35 — it is a sub_transaction_body-only key there (it became"
+                    + " legal at the top level in prototype-2026w36)");
           }
           requiredTopLevelGuards = Optional.of(CborSegments.bytes(r.readRawItem()));
+        }
+        case KEY_STARTING_ACCOUNT_BALANCE_INTERVALS -> {
+          // starting_account_balance_intervals (key 27) exists only from prototype-2026w36, and
+          // only at the top level (TxBody.hs:454-461 @ 1587f21a7, guarded `| STopTx <- sTxLevel`).
+          // Under w35 it would otherwise fall through to Conway's unknown-key rejection, whose
+          // message says nothing about which generation defines it.
+          if (prototype != LeiosPrototype.W36) {
+            throw new IllegalStateException(
+                "transaction_body must not carry starting_account_balance_intervals (key 27) under"
+                    + " prototype-2026w35 — the key was introduced in prototype-2026w36");
+          }
+          if (isSubTransactionBody) {
+            throw new IllegalStateException(
+                "sub_transaction_body must not carry starting_account_balance_intervals (key 27)"
+                    + " — it is a top-level-only key");
+          }
+          startingAccountBalanceIntervals = Optional.of(CborSegments.bytes(r.readRawItem()));
         }
         case KEY_DIRECT_DEPOSITS -> directDeposits = Optional.of(CborSegments.bytes(r.readRawItem()));
         case KEY_ACCOUNT_BALANCE_INTERVALS ->
@@ -334,7 +398,9 @@ public final class DijkstraTx {
         subTransactions,
         requiredTopLevelGuards,
         directDeposits,
-        accountBalanceIntervals);
+        accountBalanceIntervals,
+        startingAccountBalanceIntervals,
+        prototype);
   }
 
   /**
@@ -342,7 +408,9 @@ public final class DijkstraTx {
    * stake_deregistration}), the deposit-free reg/dereg. Conway still accepts them, so this is the
    * decode-time enforcement of the Dijkstra cert delta — a focused scan of the {@code certificates}
    * set that reads only each cert's leading tag. The surviving tags (2-4, 7-18) are left for the
-   * reused Conway cert decoder to handle (their wire shape is unchanged).
+   * reused Conway cert decoder to handle (their wire shape is unchanged), and so is the Dijkstra
+   * <em>addition</em> <b>19</b> ({@code bls_key_registration_cert}, cardano-ledger#6048) — a tag
+   * this scan must pass through, not reject.
    */
   private static void requireNoRemovedCertificateTags(byte[] certs) {
     CborReader r = new CborReader(MemorySegment.ofArray(certs));

@@ -306,4 +306,35 @@ final class LeiosProducerServiceVoteClosureCheckTest {
     assertEquals(0, h.diffused.size(), "ENFORCE + UNAVAILABLE fails closed — no vote");
     assertEquals(1, check.calls.get());
   }
+
+  // ---- the INVALID warning's forensic field ---------------------------------
+  //
+  // 27/27 live refusals read "input not found in UTxO: <txid>#0", which does not say whether bean
+  // already spent that input (our false-reject) or has no record of it (a genuinely bad EB). Gate B
+  // measures that (MissingInputStates) and the producer prints it as ONE bracketed field, so the
+  // operator can count the two populations with a grep instead of reading prose.
+
+  @Test
+  void theInvalidWarningCarriesTheMissingInputStateSummary() {
+    assertEquals(
+        " states=[entry=17/2400 missing=1 checked=1 spent=1 never=0 live=0]",
+        LeiosProducerService.statesFragment(
+            LeiosVoteClosureCheck.Outcome.invalid(
+                "certified EB abc123 (announce slot 42) carries a tx that fails phase-1: input not"
+                    + " found in UTxO: ff00#0",
+                "entry=17/2400 missing=1 checked=1 spent=1 never=0 live=0")));
+  }
+
+  @Test
+  void anOutcomeThatMeasuredNothingAddsNoFieldAtAll() {
+    assertEquals(
+        "",
+        LeiosProducerService.statesFragment(LeiosVoteClosureCheck.Outcome.invalid("boom")),
+        "an unmeasured refusal must not print an empty states=[] field");
+    assertEquals(
+        "",
+        LeiosProducerService.statesFragment(LeiosVoteClosureCheck.Outcome.unavailable("no bytes")));
+    assertEquals(
+        "", LeiosProducerService.statesFragment(LeiosVoteClosureCheck.Outcome.VALID_OUTCOME));
+  }
 }

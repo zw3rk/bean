@@ -57,11 +57,12 @@ public final class PParamGroups {
   public record Modified(Set<DRepGroup> dRepGroups, boolean touchesSecurity) {}
 
   // The DRep group of each protocol_param_update key (indexed by key; null = unused key). Conway
-  // keys 0–33, gaps at 12–15. Mirrors the ConwayPParams THKD drep-group tags.
-  private static final DRepGroup[] DREP_GROUP = new DRepGroup[34];
+  // keys 0–33, gaps at 12–15; Dijkstra adds 34–48. Mirrors the THKD drep-group tags of
+  // ConwayPParams and DijkstraPParams.
+  private static final DRepGroup[] DREP_GROUP = new DRepGroup[49];
 
   // Whether each key is in the Security group (SPOs vote). Mirrors the THKD pool-group tags.
-  private static final boolean[] SECURITY = new boolean[34];
+  private static final boolean[] SECURITY = new boolean[49];
 
   static {
     put(0, DRepGroup.ECONOMIC, true); // minfee A (txFeePerByte)
@@ -94,6 +95,31 @@ public final class PParamGroups {
     put(31, DRepGroup.GOVERNANCE, false); // drep deposit
     put(32, DRepGroup.GOVERNANCE, false); // drep activity
     put(33, DRepGroup.ECONOMIC, true); // min fee ref-script cost per byte
+
+    // ---- Dijkstra (cardano-ledger, eras/dijkstra/impl/.../PParams.hs) -------------------------
+    //
+    // Verified against the DijkstraPParams THKD annotations at merge commit a8202cd7f36e (the
+    // #6002 merge). Nine of these eleven are 'PPGroups 'NetworkGroup 'SecurityGroup — so a
+    // proposal touching only Leios parameters needs an SPO vote, and computing "no group at all"
+    // for it (what an unlisted key does) is the exact wrong answer: the DRep threshold collapses
+    // to max ∅ = 0, i.e. auto-accept, and SPOs are told they have no say.
+    put(34, DRepGroup.NETWORK, true); // max refScript size per block
+    put(35, DRepGroup.NETWORK, true); // max refScript size per tx
+    put(36, DRepGroup.NETWORK, true); // refScript cost stride
+    put(37, DRepGroup.NETWORK, true); // refScript cost multiplier
+    put(38, DRepGroup.TECHNICAL, false); // max pledge leverage ('NoStakePoolGroup)
+    put(39, DRepGroup.ECONOMIC, false); // min pool margin ('NoStakePoolGroup)
+
+    // ---- Leios (cardano-ledger#6002, tags 40–48) ----------------------------------------------
+    put(40, DRepGroup.NETWORK, true); // leios announcement period length (L_hdr)
+    put(41, DRepGroup.NETWORK, true); // leios vote period length (L_vote)
+    put(42, DRepGroup.NETWORK, true); // leios diffusion period length (L_diff)
+    put(43, DRepGroup.NETWORK, true); // leios committee size (N_c)
+    put(44, DRepGroup.NETWORK, true); // leios quorum stake threshold (τ)
+    put(45, DRepGroup.NETWORK, true); // max endorser block references size (S_EB)
+    put(46, DRepGroup.NETWORK, true); // max endorser block txs size (S_EB-tx)
+    put(47, DRepGroup.NETWORK, true); // max endorser block ex units
+    put(48, DRepGroup.NETWORK, true); // max refScript size per endorser block
   }
 
   private static void put(int key, DRepGroup group, boolean security) {

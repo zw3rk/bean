@@ -241,8 +241,17 @@ public final class EbFoldingBlockSink implements BlockSink {
     ClosureValidator ACCEPT_ALL = (announceSlot, ebHash, closure) -> Verdict.FOLD;
   }
 
-  /** How a validated certified-EB closure routes at the fold point. */
-  public record Verdict(Decision decision, String reason) {
+  /**
+   * How a validated certified-EB closure routes at the fold point.
+   *
+   * <p>{@code detail} is a compact, machine-greppable <b>measurement</b> alongside the
+   * human-readable {@code reason} — never a second reason, and never consulted by any routing
+   * decision. Gate B fills it with the failing closure entry's index and, for a {@code
+   * BadInputsUTxO}, the 3-state classification of the missing inputs ({@link
+   * com.zw3rk.bean.node.leios.MissingInputStates}). Empty on {@link Decision#FOLD} and
+   * whenever nothing was measured.
+   */
+  public record Verdict(Decision decision, String reason, String detail) {
 
     public enum Decision {
       /**
@@ -262,16 +271,26 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
 
     /** All txs valid — fold the closure. */
-    public static final Verdict FOLD = new Verdict(Decision.FOLD, "");
+    public static final Verdict FOLD = new Verdict(Decision.FOLD, "", "");
 
     /** MONITOR: an EB tx failed phase-1 — record the disagreement; the closure is folded. */
     public static Verdict bodyOnly(String reason) {
-      return new Verdict(Decision.BODY_ONLY, reason);
+      return bodyOnly(reason, "");
+    }
+
+    /** As above, carrying the measurement {@code detail}. */
+    public static Verdict bodyOnly(String reason, String detail) {
+      return new Verdict(Decision.BODY_ONLY, reason, detail);
     }
 
     /** ENFORCE: an EB tx failed phase-1 — park the CertRB (do not fold divergent state). */
     public static Verdict park(String reason) {
-      return new Verdict(Decision.PARK, reason);
+      return park(reason, "");
+    }
+
+    /** As above, carrying the measurement {@code detail}. */
+    public static Verdict park(String reason, String detail) {
+      return new Verdict(Decision.PARK, reason, detail);
     }
   }
 

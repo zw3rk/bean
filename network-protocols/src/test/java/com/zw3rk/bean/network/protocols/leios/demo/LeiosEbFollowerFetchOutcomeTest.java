@@ -30,6 +30,7 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.DisplayName;
@@ -268,6 +269,54 @@ final class LeiosEbFollowerFetchOutcomeTest {
               new LeiosRelayStore(),
               SHORT_REPLY_TIMEOUT_NANOS));
     }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(-) an EMPTY EB body under a non-matching hash is EB_ABSENT, not EB_MISMATCH")
+  void ebAbsentSentinel() throws Exception {
+    // The magic-164 prototype says "I do not hold this EB" by serving an EB body with ZERO
+    // references rather than by sending nothing, so the wire carries a well-formed reply whose hash
+    // is Blake2b256(0xa0) on every peer and every slot. Reporting that as EB_MISMATCH conflated the
+    // routine negative with a corrupt one; it must classify as EB_ABSENT so exhaustion counts one
+    // event instead of two, and so the source stays on the ladder.
+    DemoLeiosFetch.Block empty = new DemoLeiosFetch.Block(List.of());
+    DemoPoint asked = new DemoPoint(1581010, new byte[32]); // not the empty EB's hash
+    DemoLeiosFetchServer.Store absent =
+        new DemoLeiosFetchServer.Store() {
+          @Override
+          public Optional<DemoLeiosFetch.Block> block(DemoPoint p) {
+            return Optional.of(empty);
+          }
+
+          @Override
+          public List<byte[]> txs(DemoPoint p, List<DemoLeiosFetch.ChunkBitmap> bitmaps) {
+            return List.of();
+          }
+        };
+    try (Upstream up = new Upstream(MAGIC, absent)) {
+      assertEquals(
+          ClosureFetchOutcome.EB_ABSENT,
+          LeiosEbFollower.fetchClosureOutcome(
+              "127.0.0.1",
+              up.port(),
+              MAGIC,
+              asked,
+              new LeiosRelayStore(),
+              SHORT_REPLY_TIMEOUT_NANOS));
+    }
+  }
+
+  @Test
+  @Timeout(30)
+  @DisplayName("(+) the empty-EB sentinel hashes to the value measured on every magic-164 peer")
+  void emptyEbSentinelHash() {
+    // Pins the identification itself: 148 of 148 live "absent" answers carried this hash. If the
+    // prototype ever changes its sentinel, this fails rather than silently reclassifying every
+    // absent reply as a corrupt one.
+    assertEquals(
+        "d36a2619a672",
+        HexFormat.of().formatHex(new DemoLeiosFetch.Block(List.of()).computeEbHash()).substring(0, 12));
   }
 
   @Test

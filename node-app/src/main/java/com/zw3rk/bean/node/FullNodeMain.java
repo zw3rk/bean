@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.TPraosVrf;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeLoader;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.leios.LeiosVotingKeys;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
@@ -40,6 +41,7 @@ import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
@@ -466,6 +468,43 @@ public final class FullNodeMain {
         shelleyGenesisJson == null
             ? Optional.empty()
             : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
+    // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
+    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis
+    // (the same sibling convention as conway-genesis.json above), it is part of the pinned config
+    // set the supervisor fetches from the authoring repository, and prototype-2026w36 added nine
+    // REQUIRED Leios parameters to it that w35 does not have. An explicit
+    // -Dcardano.bean.leios.prototype outranks it, for the interval where a node must speak one
+    // generation while the config still says the other.
+    Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
+        com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile);
+    LeiosPrototype leiosPrototype =
+        LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
+            .orElseGet(
+                () ->
+                    dijkstraGenesis
+                        .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
+                        .orElse(LeiosPrototype.W35));
+    LeiosPrototype.arm(leiosPrototype);
+    // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
+    // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
+    // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
+    long slotLengthMs =
+        shelleyGenesis.map(g -> g.slotLengthSeconds() * 1000L).orElse(DEFAULT_SLOT_LENGTH_MILLIS);
+    long maxRankingBlockBodySize =
+        shelleyGenesis
+            .map(g -> g.pparamScalars().getOrDefault("maxBlockBodySize", DEFAULT_MAX_RB_BODY_SIZE))
+            .orElse(DEFAULT_MAX_RB_BODY_SIZE);
+    final LeiosParams leiosParams =
+        resolveLeiosParams(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "🌿 leios wire: "
+            + leiosPrototype
+            + " ("
+            + dijkstraGenesis
+                .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
+                .orElse("no dijkstra-genesis beside the shelley genesis")
+            + ")");
     Path leadershipIcal = cfg.leadershipIcal();
     boolean enforceValidation = cfg.enforceValidation();
     boolean enforceExactChainExtensions =
@@ -2566,7 +2605,9 @@ public final class FullNodeMain {
                   followEpochSchedule(
                       snapshotStateBytes == null && shelleyGenesis.isPresent(),
                       shelleyGenesis,
-                      network))
+                      network),
+                  leiosMaxKeyAgeEpochs(shelleyGenesis),
+                  leiosParams)
               : null;
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
@@ -2593,7 +2634,7 @@ public final class FullNodeMain {
       // :node-ops-tools:voteMisses for the per-miss RCA report.
       final com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger =
           leiosProducer != null
-              ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, devnetLeiosParams())
+              ? new com.zw3rk.bean.node.leios.LeiosVoteLedger(network, leiosParams)
               : null;
       if (voteLedger != null) {
         leiosProducer.setVoteAccounting(voteLedger);
@@ -2626,7 +2667,10 @@ public final class FullNodeMain {
                     voteGate.validateForVote(announceSlot, ebHash, closure);
                 return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
                     ? Outcome.VALID_OUTCOME
-                    : Outcome.invalid(verdict.reason());
+                    // Carry Gate B's measurement through verbatim — the failing entry's index and
+                    // the spent-vs-never-seen classification of the missing inputs, which is what
+                    // tells a bean-side false-reject from a genuinely invalid closure.
+                    : Outcome.invalid(verdict.reason(), verdict.detail());
               }
             });
         LOG.log(
@@ -2644,7 +2688,8 @@ public final class FullNodeMain {
       // committee pool(s)" forever). A virtual thread polls the tracker's epoch and re-selects the
       // committee from poolDistributionForEpoch when it advances.
       if (leiosProducer != null && ledgerStateTracker != null) {
-        startLeiosCommitteeRefresher(ledgerStateTracker, leiosProducer, running::get);
+        startLeiosCommitteeRefresher(
+            ledgerStateTracker, leiosProducer, running::get, leiosMaxKeyAgeEpochs(shelleyGenesis));
       }
       // #116 demo wire (--leios-wire demo): the demo-servable store for the magic-164 prototype's
       // DemoLeiosNotify(18)/DemoLeiosFetch(19). A PRODUCER routes its forged EBs into it
@@ -2771,16 +2816,55 @@ public final class FullNodeMain {
         final java.util.concurrent.atomic.AtomicReference<
                 com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller>
             closurePullerRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+        // THE OFFER GRAPH (default OFF). Armed, bean subscribes to the LeiosNotify stream of every
+        // ring peer instead of just the one it fetches on, records who offered what in a bounded
+        // book, leads each in-window wave with those peers, and dials a closure-offerer the moment
+        // it volunteers. Unarmed, the book is null and the gate is the pass-through, so every path
+        // below is exactly what it was: same wave composition, same LADDER_<n> labels, same
+        // putVotes deposits, same announce+0 first dial.
+        final boolean offerIntakeArmed =
+            Boolean.getBoolean(
+                com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.INTAKE_PROPERTY);
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
+            offerIntakeArmed
+                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook(
+                    Integer.getInteger(
+                        "cardano.bean.leios.offer.book.points",
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook
+                            .DEFAULT_MAX_TRACKED_POINTS))
+                : null;
+        // MANDATORY with intake, inert without it: N links carry the SAME network votes, and every
+        // putVotes batch is re-broadcast to every downstream subscriber. See LeiosVoteDedupGate.
+        final com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedupGate =
+            offerIntakeArmed
+                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate(
+                    Integer.getInteger(
+                        "cardano.bean.leios.vote.dedup.size",
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate
+                            .DEFAULT_CAPACITY))
+                : com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate.DISABLED;
+        final long announceClosureDeferMillis =
+            announceClosureDeferMillis(
+                System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
+        if (offerBook != null) {
+          // Every journalled dial is stamped policy=OFFERED|BLIND, so the blind fallback's yield
+          // is read off the record instead of assumed (acceptance predicate: EB_ABSENT collapses
+          // on OFFERED dials and survives on BLIND ones).
+          closureFetchJournal.setOfferProvenance(offerBook::hasOffered);
+        }
         if (leiosProducer != null) {
+          leiosProducer.setOfferBook(offerBook); // status-line gauge; null ⇒ fragment omitted
+          leiosProducer.setVoteDedupGate(voteDedupGate); // ditto: DISABLED renders seen=0 dropped=0
           leiosProducer.setAnnouncedClosureAcquirer(
               point -> {
                 var puller = closurePullerRef.get();
                 if (puller != null) {
                   // An announcement is not a consumed offer: the EB may not exist at any peer yet.
-                  // -Dcardano.bean.leios.closure.announceDeferMillis delays this first dial off the
-                  // dead zone (measured: 0.3-12.8% SERVED at announce+0..1s vs 76-91% at +2..4s).
-                  // 0 (default) keeps today's behaviour.
-                  puller.escalateAfter(point, ANNOUNCE_CLOSURE_DEFER_MILLIS);
+                  // The defer keeps this first dial off the measured dead zone (0.3-12.8% SERVED at
+                  // announce+0..1s vs 76-91% at +2..4s). 0 unless the offer graph is armed to cover
+                  // that window with something better than a guess — see announceClosureDeferMillis.
+                  puller.escalateAfter(point, announceClosureDeferMillis);
                 }
               });
         }
@@ -2798,9 +2882,9 @@ public final class FullNodeMain {
                         target.port(),
                         target.magic(),
                         // The standing notify link stays on --target; only the throwaway closure
-                        // ladder fans out (one source per rung — see LeiosClosureSources).
-                        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
-                            target, configuredRoots),
+                        // ladder fans out — in-window rungs RACE every source at once, salvage
+                        // rungs rotate one per rung (see LeiosClosureSources).
+                        closureSources,
                         demoLeiosStore,
                         running::get,
                         // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
@@ -2813,13 +2897,56 @@ public final class FullNodeMain {
                         // sweep reports into (above) — now the in-window ladder's dials are ALSO
                         // forensic (source, outcome, elapsed) instead of only the backstop's.
                         closureFetchJournal,
-                        closurePullerRef::set));
+                        closurePullerRef::set,
+                        // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
+                        // DISABLED) — byte-identical to the pre-offer-graph follow.
+                        new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                            .OfferGraph(offerBook, voteDedupGate)));
         LOG.log(
             System.Logger.Level.INFO,
             "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
                 + target.host()
                 + ":"
                 + target.port());
+        if (offerBook != null) {
+          // IN-DEGREE > 1. The standing link already consumes --target's offers; every OTHER ring
+          // peer gets a notify-only intake, so an EB held anywhere in the ring reaches the book
+          // instead of being invisible until a blind rung happens to guess that peer.
+          com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource standing =
+              new com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource(
+                  target.host(), target.port(), target.magic());
+          int intakes = 0;
+          for (com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source :
+              closureSources.all()) {
+            if (source.equals(standing)) {
+              continue; // already subscribed, on the standing link
+            }
+            final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource intakeSource =
+                source;
+            Thread.ofVirtual()
+                .name("leios-offer-intake-" + intakeSource.host() + ":" + intakeSource.port())
+                .start(
+                    () ->
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.run(
+                            intakeSource, demoLeiosStore, offerBook, voteDedupGate, running::get));
+            intakes++;
+          }
+          LOG.log(
+              System.Logger.Level.INFO,
+              "🌿 Leios offer intake ARMED: notify-only subscriptions to "
+                  + intakes
+                  + " ring peer(s) beside the standing link; announcement defer "
+                  + announceClosureDeferMillis
+                  + " ms");
+          if (intakes == 0) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "🌿 Leios offer intake is armed but every closure source IS --target — there is"
+                    + " nobody else to subscribe to, so the offer book can only ever hold what the"
+                    + " standing link already sees. Name independent peers with"
+                    + " -Dcardano.bean.leios.closure.peers=host:port,...");
+          }
+        }
         // EB3 (#131): also serve the demo Leios layer (mux 18/19) to INBOUND peers on the --listen
         // path, so peers dialing us pull our forged EBs — announce (BlockOffer) + body/txs. The
         // producer mirrors each forged EB into demoLeiosStore (mirrorForgedEbToDemo); the outbound
@@ -5383,6 +5510,50 @@ public final class FullNodeMain {
     return anyPresent && trackerAgrees && utxoAgrees ? chainTip : null;
   }
 
+  /** The slot length assumed when no shelley genesis was supplied: one second, as on every net. */
+  private static final long DEFAULT_SLOT_LENGTH_MILLIS = 1000;
+
+  /** The S_RB assumed when no shelley genesis was supplied — the deployed magic-164 value. */
+  private static final long DEFAULT_MAX_RB_BODY_SIZE = 90_000;
+
+  /**
+   * The Leios parameters this run uses.
+   *
+   * <p>Under {@code prototype-2026w36} they come from the network's {@code dijkstra-genesis.json},
+   * with the three period lengths converted from MILLISECONDS to slot counts against the shelley
+   * genesis {@code slotLength} (see {@link LeiosParams#fromDijkstraGenesis}). Under {@code
+   * prototype-2026w35} there is nothing to read — that generation states none of these on chain or
+   * in genesis, upstream hardcodes them, and so does bean.
+   *
+   * <p>A w36 genesis on a network whose slot length bean cannot represent is a hard failure, not a
+   * fallback: reading a millisecond figure as a slot count, or guessing the slot length, silently
+   * mis-times every vote window and certifies nothing. (bean models {@code slotLength} as whole
+   * seconds, which every Cardano network uses.)
+   */
+  private static LeiosParams resolveLeiosParams(
+      LeiosPrototype prototype,
+      Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
+      long slotLengthMs,
+      long maxRankingBlockBodySize) {
+    if (prototype != LeiosPrototype.W36 || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
+      return devnetLeiosParams();
+    }
+    if (slotLengthMs <= 0) {
+      throw new IllegalStateException(
+          "prototype-2026w36 states the Leios periods in milliseconds and bean holds them in"
+              + " slots, but the shelley genesis slotLength is "
+              + slotLengthMs
+              + " ms — refusing to guess a conversion that would mis-time every vote window");
+    }
+    return dijkstraGenesis.get().leiosParams(slotLengthMs, maxRankingBlockBodySize);
+  }
+
+  /**
+   * The compiled {@code prototype-2026w35} Leios parameters: L_hdr=1, L_vote=4, L_diff=40 slots,
+   * S_RB=90 000 B, S_EB=65 536 B, S_EB-tx=12 MB, σ_c=1/1, τ=3/4. Upstream hardcodes the same
+   * quantities for that generation ({@code LeiosDemoTypes.hs}), so there is nothing to read from
+   * genesis; from w36 they are governed and {@link #resolveLeiosParams} reads them.
+   */
   private static LeiosParams devnetLeiosParams() {
     return new LeiosParams(1, 4, 40, 90_000, 65_536, 12_000_000, 1, 1, 3, 4);
   }
@@ -5413,18 +5584,57 @@ public final class FullNodeMain {
   }
 
   /**
-   * Defer before the announcement-triggered closure ladder fires its first dial, in milliseconds.
-   * 0 (default) is today's behaviour. See {@code LeiosClosurePuller#escalateAfter}.
+   * Operator override for the defer before the announcement-triggered closure ladder fires its
+   * first dial, in milliseconds. See {@code LeiosClosurePuller#escalateAfter} and {@link
+   * #announceClosureDeferMillis}.
    */
-  private static final long ANNOUNCE_CLOSURE_DEFER_MILLIS =
-      Long.getLong("cardano.bean.leios.closure.announceDeferMillis", 0L);
+  static final String ANNOUNCE_CLOSURE_DEFER_PROPERTY =
+      "cardano.bean.leios.closure.announceDeferMillis";
+
+  /**
+   * The announcement defer once the offer graph is armed: the measured dead zone.
+   *
+   * <p>An announcement says an EB was announced, not that any peer holds it — measured on
+   * magic-164, a dial at announce+0..1 s is SERVED 0.3-12.8% of the time against 76-91% at +2..4 s.
+   * With multi-peer offer intake live, that first two seconds is covered by something better than a
+   * guess: if anyone in our subscription set actually has the EB that early they will OFFER it, and
+   * the offer dials that peer directly. So the announcement stops paying for announce+0 blind dials
+   * and becomes what it always was — the safety net behind the offer path.
+   */
+  static final long ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS = 2_000L;
+
+  /**
+   * Resolve the announcement-triggered defer: an explicit, well-formed, non-negative property value
+   * always wins; otherwise {@link #ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS} when the offer
+   * graph is armed and {@code 0} — today's behaviour — when it is not.
+   *
+   * <p>The default is conditional on purpose. Deferring the first dial is only an improvement when
+   * something else covers the gap; with no offer intake there is nothing else, and a 2 s defer
+   * would be a pure regression. Tying the two together means the flag that arms the offer graph is
+   * the only decision an operator has to make.
+   */
+  static long announceClosureDeferMillis(String propertyValue, boolean offerGraphArmed) {
+    if (propertyValue != null) {
+      try {
+        long parsed = Long.parseLong(propertyValue.trim());
+        if (parsed >= 0) {
+          return parsed;
+        }
+      } catch (NumberFormatException malformed) {
+        // fall through to the default — a typo costs the override, never the node
+      }
+    }
+    return offerGraphArmed ? ANNOUNCE_CLOSURE_DEFER_ARMED_DEFAULT_MILLIS : 0L;
+  }
 
   private static LeiosProducerService buildLeiosProducerService(
       LedgerStateTracker tracker,
       List<Path> poolKeysDirs,
       String network,
       Mempool mempool,
-      EpochSchedule epochs) {
+      EpochSchedule epochs,
+      long leiosMaxKeyAgeEpochs,
+      LeiosParams leiosParams) {
     if (tracker == null) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5465,7 +5675,8 @@ public final class FullNodeMain {
       }
       // A failed leios_key join means the committee cannot be keyed, so there is nothing safe to
       // vote under (BEAN-ADR-20260817-10). Fail closed.
-      Optional<LeiosBlsStakeDistribution> w32Input = leiosW32Distribution(tracker, pd.get());
+      Optional<LeiosBlsStakeDistribution> w32Input =
+          leiosW32Distribution(tracker, pd.get(), epoch, leiosMaxKeyAgeEpochs);
       if (w32Input.isEmpty()) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -5484,7 +5695,7 @@ public final class FullNodeMain {
               w32Input.get(),
               credentials.operatorSecretsByPoolIdHex(),
               credentials.localPoolIds(),
-              devnetLeiosParams(),
+              leiosParams,
               mempool,
               new LeiosProducerStore())
           .orElse(null);
@@ -5524,11 +5735,38 @@ public final class FullNodeMain {
    *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
    *     committee ({@code BEAN-ADR-20260817-10}).
    */
+  /**
+   * {@code maxKeyAgeEpochs} for this network, derived from the KES genesis constants exactly as
+   * cardano-ledger#6047 derives it — it is not a governed protocol parameter. Without a Shelley
+   * genesis there is nothing to derive it from, and the answer is "no expiry": a Leios voting key
+   * that never expires costs at worst a stale seat, while a guessed bound could expire a key the
+   * network still honours and silently un-key our own pools.
+   */
+  static long leiosMaxKeyAgeEpochs(Optional<ShelleyGenesis> shelleyGenesis) {
+    return shelleyGenesis
+        .map(
+            g ->
+                LeiosVotingKeys.maxKeyAgeEpochs(
+                    g.maxKesEvolutions(), g.slotsPerKesPeriod(), g.epochLength()))
+        .orElse(Long.MAX_VALUE);
+  }
+
   private static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
-      LedgerStateTracker tracker, PoolDistribution pd) {
+      LedgerStateTracker tracker,
+      PoolDistribution pd,
+      long distributionEpoch,
+      long leiosMaxKeyAgeEpochs) {
     try {
       LedgerState ledger = tracker.ledgerState();
-      return Optional.of(LeiosBlsStakeLoader.join(pd, ledger::currentPoolParametersOf));
+      // The dedicated tag-19 registrations (cardano-ledger#6048), filtered to those the network
+      // considers active for THIS epoch: two boundaries after registration, and not yet expired.
+      // Without that filter bean would key a seat up to two epochs before every other node does
+      // and disagree with the network about which certificates are valid — see LeiosVotingKeys.
+      LeiosVotingKeys votingKeys =
+          new LeiosVotingKeys(ledger.poolLeiosKeys(), leiosMaxKeyAgeEpochs);
+      return Optional.of(
+          LeiosBlsStakeLoader.join(
+              pd, ledger::currentPoolParametersOf, votingKeys, distributionEpoch));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -5555,7 +5793,8 @@ public final class FullNodeMain {
   private static void startLeiosCommitteeRefresher(
       LedgerStateTracker tracker,
       LeiosProducerService producer,
-      java.util.function.BooleanSupplier running) {
+      java.util.function.BooleanSupplier running,
+      long leiosMaxKeyAgeEpochs) {
     LeiosCommitteeRefresher refresher = new LeiosCommitteeRefresher(producer);
     Thread.ofVirtual()
         .name("leios-committee-refresh")
@@ -5568,7 +5807,9 @@ public final class FullNodeMain {
                     Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
                       PoolDistribution dist = pd.get();
-                      refresher.onEpoch(epoch, () -> leiosW32Distribution(tracker, dist));
+                      refresher.onEpoch(
+                          epoch,
+                          () -> leiosW32Distribution(tracker, dist, epoch, leiosMaxKeyAgeEpochs));
                     }
                   }
                 } catch (RuntimeException e) {

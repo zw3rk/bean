@@ -168,6 +168,56 @@ public sealed interface Cert {
     }
   }
 
+  /**
+   * {@code DijkstraTxCertRegBlsKey poolId blsKey} — the dedicated <b>Leios voting-key
+   * registration</b>, on-chain tag <b>19</b>. New in Dijkstra with cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">#6048</a>, which also deletes
+   * the {@code ? bls_key} slot the w30 prototype squeezed into {@code pool_params}:
+   *
+   * <pre>{@code
+   * bls_key_registration_cert = (19, pool_keyhash, bls_pubkey, bls_possession_proof)
+   * bls_pubkey                = bytes .size 96
+   * bls_possession_proof      = bytes .size 48
+   * }</pre>
+   *
+   * <p>Registering again <em>renews</em> the key (rotation is re-registration). The pool cold key
+   * is the only witness — {@code getVKeyWitnessDijkstraTxCert} yields {@code Just (asWitness
+   * poolId)} and {@code getScriptWitnessDijkstraTxCert} yields {@code Nothing}, so a script
+   * credential can never authorise one. The certificate carries no deposit.
+   *
+   * <p><b>#6048 is still OPEN</b> (surveyed at head {@code 5d7a541b…}); the wire shape above is
+   * what bean decodes, and the field layout is the part most likely to move before the release is
+   * cut. There is deliberately <em>no</em> Plutus constructor index here: upstream marks the
+   * certificate script-witness-free and whether it appears in the Dijkstra {@code TxInfo} certs
+   * list at all is unresolved (plan §8-U6), so the script-context arms refuse rather than guess an
+   * index that would silently feed a script the wrong data.
+   */
+  record LeiosKeyRegister(byte[] poolId, byte[] blsPubKey, byte[] blsPop) implements Cert {
+    public LeiosKeyRegister {
+      poolId = poolId.clone();
+      blsPubKey = blsPubKey.clone();
+      blsPop = blsPop.clone();
+    }
+
+    /** The registering pool's 28-byte cold-key hash. <b>Returns a copy.</b> */
+    @Override
+    public byte[] poolId() {
+      return poolId.clone();
+    }
+
+    /** The 96-byte compressed G2 Leios verification key. <b>Returns a copy.</b> */
+    @Override
+    public byte[] blsPubKey() {
+      return blsPubKey.clone();
+    }
+
+    /** The 48-byte compressed G1 proof of possession. <b>Returns a copy.</b> */
+    @Override
+    public byte[] blsPop() {
+      return blsPop.clone();
+    }
+  }
+
   /** {@code TxCertPoolRetire poolId epoch} — Plutus tag 8 (on-chain tag 4). */
   record PoolRetire(byte[] poolId, long epoch) implements Cert {
     public PoolRetire {

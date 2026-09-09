@@ -181,6 +181,19 @@ public final class DijkstraLedgerValidator {
   private boolean certStateRequired;
   private boolean govStateRequired;
 
+  private static final System.Logger LOG =
+      System.getLogger(DijkstraLedgerValidator.class.getName());
+
+  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
+
+  /**
+   * Injected proof-of-possession verifier for tag-19 certificates; null => the check is skipped.
+   */
+  private LeiosPossessionProofVerifier leiosPopVerifier;
+
+  /** One warning per validator when a tag-19 certificate arrives with no verifier wired. */
+  private boolean warnedAboutMissingLeiosPopVerifier;
+
   /** Validate against {@code view} alone (no fee/size/network rules — the bare test path). */
   public DijkstraLedgerValidator(UtxoView view) {
     this(view, null, -1);
@@ -232,6 +245,37 @@ public final class DijkstraLedgerValidator {
 
   public void setCertState(CertState certState) {
     this.certState = certState;
+  }
+
+  /**
+   * Verifies a Leios {@code bls_possession_proof} against its {@code bls_pubkey} — cardano-base's
+   * {@code verifyPossessionProofDSIGN}. Injected rather than called directly because {@code
+   * ledger-conway}/{@code ledger-dijkstra} deliberately do not depend on {@code crypto-ffi-sodium}
+   * (the boundary {@code LedgerConwayDependencyBoundaryTest} enforces); node-app, which has both on
+   * its classpath, supplies {@code BlsVote::verifyPossessionProof}. Same split as {@code
+   * PoolParameters.encodeLeiosKey} (structural) versus {@code
+   * LeiosOperatorBlsKey.verifiedRegistrationSlot} (cryptographic).
+   */
+  @FunctionalInterface
+  public interface LeiosPossessionProofVerifier {
+    /** Whether {@code blsPop} is a valid proof of possession for {@code blsPubKey}. */
+    boolean verifies(byte[] blsPubKey, byte[] blsPop);
+  }
+
+  /**
+   * Wire the proof-of-possession verifier the tag-19 certificate rule needs ({@code
+   * BlsKeyPossessionProofInvalidPOOL}). Leaving it unset <b>skips</b> the cryptographic half of the
+   * rule — deliberately fail-open, and logged the first time it matters.
+   *
+   * <p>Fail-open is the wrong default for a validity rule, and it is chosen anyway: fail-closed
+   * would mean that a single unwired call site turns every valid key registration on chain into a
+   * rejected block, i.e. exactly the follow outage the tag-19 work exists to prevent. Under-
+   * rejecting costs a transaction-validity divergence on a transaction that is invalid for everyone
+   * else — bad, loud in the logs, and recoverable; over-rejecting stops the node. Every production
+   * path must wire it; the warning is how an unwired one is found.
+   */
+  public void setLeiosPossessionProofVerifier(LeiosPossessionProofVerifier verifier) {
+    this.leiosPopVerifier = verifier;
   }
 
   public void requireCertState() {
@@ -327,6 +371,7 @@ public final class DijkstraLedgerValidator {
     // exact.
     if (body.subTransactions().isEmpty()) {
       requireState(conway);
+      requireLeiosKeyRegistrations(conway);
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
       LedgerValidator conwayValidator = conwayValidator(resolved);
       conwayValidator.requireFeeAndSize(conway, canonicalStandaloneSize(decoded));
@@ -702,6 +747,65 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * The Dijkstra {@code bls_key_registration_cert} (tag 19) rule — cardano-ledger <a
+   * href="https://github.com/IntersectMBO/cardano-ledger/pull/6048">#6048</a> {@code
+   * Dijkstra/Rules/Cert.hs}, repeated verbatim in {@code Rules/SubCert.hs}:
+   *
+   * <ol>
+   *   <li>the pool must already be registered, else {@code StakePoolNotRegisteredOnKeyPOOL};
+   *   <li>the proof of possession must verify against the key, else the new {@code
+   *       BlsKeyPossessionProofInvalidPOOL}.
+   * </ol>
+   *
+   * <p>Both make the <em>transaction</em> invalid — a change from the w30 {@code pool_params} slot,
+   * where a bad proof merely produced a keyless committee seat. bean must apply the same rule at
+   * both mempool admission and block apply, or its transaction validity (and with it every
+   * downstream state hash) diverges from the network.
+   *
+   * <p>Each half degrades to a skip when the state it needs is not wired: no {@link CertState}
+   * means the registration check cannot run, and no {@link LeiosPossessionProofVerifier} means the
+   * proof check cannot. Both are logged. See {@link #setLeiosPossessionProofVerifier} for why the
+   * missing-verifier case is fail-open rather than fail-closed.
+   *
+   * <p><b>#6048 is still open.</b> The predicate names and their wire tags may move; the two rules
+   * themselves are the stable part.
+   */
+  private void requireLeiosKeyRegistrations(Transaction level) {
+    for (com.zw3rk.bean.ledger.conway.Cert cert : level.certificates().certs()) {
+      if (!(cert instanceof com.zw3rk.bean.ledger.conway.Cert.LeiosKeyRegister registration)) {
+        continue;
+      }
+      String poolIdHex = HEX.formatHex(registration.poolId());
+      if (certState != null && !certState.isPoolRegistered(poolIdHex)) {
+        throw new ValidationException(
+            "bls_key_registration_cert for pool "
+                + poolIdHex
+                + " whose stake pool is not registered (StakePoolNotRegisteredOnKeyPOOL)");
+      }
+      if (leiosPopVerifier == null) {
+        if (!warnedAboutMissingLeiosPopVerifier) {
+          warnedAboutMissingLeiosPopVerifier = true;
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "a bls_key_registration_cert (tag 19) was admitted WITHOUT verifying its proof of"
+                  + " possession: no verifier is wired into this DijkstraLedgerValidator. bean may"
+                  + " therefore accept a transaction the network rejects"
+                  + " (BlsKeyPossessionProofInvalidPOOL). Wire"
+                  + " setLeiosPossessionProofVerifier(BlsVote::verifyPossessionProof)");
+        }
+        continue;
+      }
+      if (!leiosPopVerifier.verifies(registration.blsPubKey(), registration.blsPop())) {
+        throw new ValidationException(
+            "bls_key_registration_cert for pool "
+                + poolIdHex
+                + " carries a proof of possession that does not verify against its bls_pubkey"
+                + " (BlsKeyPossessionProofInvalidPOOL)");
+      }
+    }
+  }
+
+  /**
    * The UTXO admission rules <b>every level</b> of a sub-transaction hierarchy must still pass —
    * everything the reference rules check beyond inputs-exist, witnessing and the (aggregate) value
    * conservation. Without this, {@link #validateWithSubTransactions} ran {@code
@@ -760,6 +864,9 @@ public final class DijkstraLedgerValidator {
     requireValueSize(level);
     requireNetwork(level);
     requireBodyNetworkId(level);
+    // CERT / SUBCERT: upstream registers a Leios voting key through BOTH paths (#6048 adds the
+    // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked.
+    requireLeiosKeyRegistrations(level);
     if (topLevel) {
       levelValidator.requireExUnits(level, levelWits);
       requireCollateralInputs(level);

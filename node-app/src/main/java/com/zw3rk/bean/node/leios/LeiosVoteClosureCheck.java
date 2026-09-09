@@ -59,20 +59,33 @@ public interface LeiosVoteClosureCheck {
     UNAVAILABLE
   }
 
-  /** The result of one vote-time closure check. */
-  record Outcome(Status status, String reason) {
+  /**
+   * The result of one vote-time closure check.
+   *
+   * <p>{@code detail} is a compact, machine-greppable measurement carried alongside the
+   * human-readable {@code reason} — the failing closure entry's index and, for a {@code
+   * BadInputsUTxO}, the 3-state classification of the missing inputs (spent-by-us vs never-seen;
+   * see {@link MissingInputStates}). It answers "is this refusal ours or the EB's?" without parsing
+   * prose. Empty when nothing was measured.
+   */
+  record Outcome(Status status, String reason, String detail) {
 
     /** The closure validated cleanly. */
-    public static final Outcome VALID_OUTCOME = new Outcome(Status.VALID, "");
+    public static final Outcome VALID_OUTCOME = new Outcome(Status.VALID, "", "");
 
     /** The closure was available and failed phase-1, for {@code reason}. */
     public static Outcome invalid(String reason) {
-      return new Outcome(Status.INVALID, reason);
+      return invalid(reason, "");
+    }
+
+    /** As above, carrying the measurement {@code detail}. */
+    public static Outcome invalid(String reason, String detail) {
+      return new Outcome(Status.INVALID, reason, detail);
     }
 
     /** The closure could not be checked, for {@code reason}. */
     public static Outcome unavailable(String reason) {
-      return new Outcome(Status.UNAVAILABLE, reason);
+      return new Outcome(Status.UNAVAILABLE, reason, "");
     }
   }
 

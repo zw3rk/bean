@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
+import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.util.Set;
 
@@ -36,8 +37,25 @@ public final class RelayUpstreamProtocols {
    * treats an SDU naming an id outside {@code allowedProtocols} as a fatal framing violation, so an
    * asymmetric rollout would kill the block-diffusion backhaul, not just the new feature.
    *
-   * <p>Mux 19 ({@code DemoLeiosFetch}, EB bodies) is deliberately NOT admitted: this backhaul
-   * carries votes only (§11 — EB bodies are out of scope for the 48 MiB relay).
+   * <p><b>Mux 19 ({@code DemoLeiosFetch}, EB bodies) is now admitted.</b> It was excluded because
+   * "EB bodies are out of scope for the 48 MiB relay" (§11) — a budget argument that measurement
+   * has retired. The relay's EB store is index-only and streams chunk-wise off disk: 242.5 MiB of
+   * retained EB content costs 164 KiB of heap, and serving three transactions out of a 2 MiB
+   * closure allocates under 64 KiB. The machines also run 512 MB now, not the 48 MiB the note
+   * assumed.
+   *
+   * <p>Why it must be admitted at all: our relay swarm could not serve a single EB to anyone. A
+   * peer that learned of one of our announcements and asked a relay for the closure got nothing,
+   * and without the closure it cannot vote on that announcement — so a distribution tier was
+   * stripped of the one payload the goal depends on. Bodies reach the relay over this backhaul
+   * from the producer's full Leios layer ({@code -Dcardano.bean.leios.relay.serveFull=true}).
+   *
+   * <p><b>DEPLOY BOTH ENDS BEFORE ARMING.</b> This widening changes zero wire bytes, but {@link
+   * com.zw3rk.bean.network.mux.Mux} treats an SDU naming an id outside {@code
+   * allowedProtocols} as a FATAL FRAMING VIOLATION. A relay that sends {@code
+   * MsgLeiosBlockRequest} to a producer still running the old set does not merely lose the new
+   * feature — it drops ChainSync, BlockFetch and the block push with it. Order: land this on the
+   * producer first, then arm the relay's carriage flag, one relay before the fleet.
    */
   public static final Set<Integer> PROTOCOLS =
       Set.of(
@@ -48,5 +66,6 @@ public final class RelayUpstreamProtocols {
           MiniProtocolId.KEEP_ALIVE.number(),
           MiniProtocolId.RELAY_UPSTREAM_AUTH.number(),
           MiniProtocolId.RELAY_BLOCK_PUSH.number(),
-          DemoLeiosNotify.MINI_PROTOCOL_ID);
+          DemoLeiosNotify.MINI_PROTOCOL_ID,
+          DemoLeiosFetch.MINI_PROTOCOL_ID);
 }

@@ -83,6 +83,32 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
     final LinkedHashMap<GroupKey, Group> groups = new LinkedHashMap<>();
   }
 
+  /**
+   * Whether the dialled source had OFFERED this point when the dial was made.
+   *
+   * <p>This is what makes the blind fallback measurable instead of assumed. The offer graph keeps
+   * blind dials deliberately — absence of an offer is evidence about OUR subscription set, not
+   * about the network — so the two policies have to be separable in the record: the expected
+   * signature of a working offer graph is {@code EB_ABSENT} collapsing on {@code policy=OFFERED}
+   * dials and surviving on {@code policy=BLIND} ones. Pooled, they say nothing.
+   *
+   * <p>{@link #BLIND} is the default and is honest when the offer graph is off: every dial then IS
+   * blind.
+   */
+  @FunctionalInterface
+  public interface OfferProvenance {
+    boolean offered(DemoPoint point, LeiosClosureSource source);
+
+    OfferProvenance BLIND = (point, source) -> false;
+  }
+
+  private volatile OfferProvenance provenance = OfferProvenance.BLIND;
+
+  /** Attach the offer-provenance predicate ({@code null} restores "every dial is blind"). */
+  public void setOfferProvenance(OfferProvenance provenance) {
+    this.provenance = provenance == null ? OfferProvenance.BLIND : provenance;
+  }
+
   private final LineSink sink;
 
   /** Guarded by {@code this}; access-ordered so summarize/attempted both refresh recency. */
@@ -124,14 +150,15 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
             outcome.held() ? System.Logger.Level.INFO : System.Logger.Level.WARNING,
             String.format(
                 "🌿 Leios closure fetch attempt #%d: EB %s (announce slot %d) source %s → %s (%s)"
-                    + " in %d ms",
+                    + " in %d ms policy=%s",
                 attemptNo,
                 shortHex(point.ebHash()),
                 point.slot(),
                 source,
                 outcome.name(),
                 outcome.detail(),
-                elapsedMillis));
+                elapsedMillis,
+                policyOf(point, source)));
       } else if (attemptNo == MAX_LOGGED_ATTEMPTS_PER_EB + 1) {
         sink.line(
             System.Logger.Level.WARNING,
@@ -184,6 +211,15 @@ public final class LeiosClosureFetchJournal implements LeiosClosureSources.Attem
           .append(" ms)");
     }
     return sb.toString();
+  }
+
+  /** {@code OFFERED} iff this source had offered this point; {@code BLIND} otherwise. */
+  private String policyOf(DemoPoint point, LeiosClosureSource source) {
+    try {
+      return provenance.offered(point, source) ? "OFFERED" : "BLIND";
+    } catch (RuntimeException provenanceBug) {
+      return "BLIND"; // observability must never cost the fold
+    }
   }
 
   private static String key(long announceSlot, byte[] ebHash) {

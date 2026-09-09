@@ -316,6 +316,29 @@ tasks.register<JavaExec>("leiosFollow") {
     }
 }
 
+// Emit a pool's Dijkstra Leios voting-key registration certificate (on-chain tag 19,
+// cardano-ledger#6048) from its key directory. At the respin every pool must submit one in its
+// first hour — the key is not committee-visible for two more epoch boundaries — and cardano-cli
+// support for tag 19 is an unchecked box upstream, so this keeps us off that critical path.
+//   gradle :node-app:leiosKeyCert -PleiosKeyCertArgs="--pool-keys DIR [--out FILE]"
+tasks.register<JavaExec>("leiosKeyCert") {
+    group = "application"
+    description = "Emit a pool's tag-19 Leios voting-key registration certificate (CBOR hex)."
+    mainClass.set("com.zw3rk.bean.node.leios.LeiosKeyRegistrationMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    // Resolve --pool-keys relative to the repo root, like leiosFollow, so a path an operator types
+    // means the same thing from either directory.
+    workingDir = rootProject.projectDir
+    // Forward the PoP domain-separation-tag flip so the respin-day flag reaches the child JVM.
+    System.getProperty("cardano.bean.leios.pop.dst")?.let {
+        systemProperty("cardano.bean.leios.pop.dst", it)
+    }
+    if (project.hasProperty("leiosKeyCertArgs")) {
+        args((project.property("leiosKeyCertArgs") as String).split(" ").filter { it.isNotBlank() })
+    }
+}
+
 // Export node-app's runtime classpath to a file so the node can be launched as a *plain* java
 // process — not through `gradle run`, which would hold a Gradle daemon for the whole (open-ended)
 // run and contend with other builds. Use: `gradle :node-app:leiosClasspath` then

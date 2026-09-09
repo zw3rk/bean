@@ -18,9 +18,17 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /**
  * The ordered set of peers an EB tx closure may be fetched from — <b>primary first</b>.
@@ -46,12 +54,67 @@ import java.util.Objects;
  *   <li>{@link #sweep} — <b>every source, in order, until one answers</b>. Used by the targeted
  *       CertRB backstop, which runs after the vote window is already lost. There is no schedule
  *       left to protect there, so breadth beats timing.
+ *   <li>{@link #racingDialer} — <b>many sources at once, first success wins</b> (2026-09-03). The
+ *       rotating rule above rules out <em>serial</em> breadth inside a rung, and only that: a
+ *       concurrent fan-out costs ~1 RTT, not N × 1.5 s. Measured on magic-164, one-per-rung meant
+ *       just 3 of the operator's 12 sources were asked before the vote window shut, and 12.3% of
+ *       votable RBs were lost to {@code NO_CLOSURE_LADDER_EXHAUSTED}. This is the in-window
+ *       policy; the salvage rungs keep {@link #rotatingDialer}, which is cheaper and has time.
  * </ul>
  *
  * <p>Duplicates collapse by value: passing the same host as both {@code --target} and {@code
  * --peers} (exactly how the magic-164 producer is configured) must not dial it twice.
  */
 public final class LeiosClosureSources {
+
+  /**
+   * Share of a rung's wave spent re-dialling sources that already answered absent for this EB:
+   * {@code REDIAL_NUMERATOR/REDIAL_DENOMINATOR}, i.e. half. See {@link #claimWave}.
+   */
+  /**
+   * Dial ONLY the peers that offered this EB's closure, when any did.
+   *
+   * <p>A {@code BlockTxsOffer} is upstream's statement that the offering peer's own closure
+   * COMPLETED, so it is the one signal in the wave that is not a guess. Once we hold it, the rest
+   * of the width is contention: measured on magic-164 (2026-09-04) the ring answered {@code
+   * EB_ABSENT} 7083 times against {@code SERVED} 845 — 8.4 wasted dials for every useful one,
+   * racing the dial that will answer for the same sockets and the same virtual threads.
+   *
+   * <p>A bare body offer does NOT qualify: {@code BlockOffer} follows body insertion while the
+   * closure may still be assembling, so it keeps the blind halves as insurance.
+   *
+   * <p>OFF by default: this narrows live fetch traffic, so it stays opt-in until measured, exactly
+   * as {@code targetLast} did.
+   */
+  public static final String OFFER_EXCLUSIVE_PROPERTY = "cardano.bean.leios.closure.offerExclusive";
+
+  /**
+   * Never dial a peer that has not offered this EB. The strict form of {@link
+   * #OFFER_EXCLUSIVE_PROPERTY}: where that one only collapses the wave once an offer exists, this
+   * one also refuses to blind-dial when none does — the rung costs zero sockets and the ladder
+   * tries again, by which time the offer has usually landed.
+   *
+   * <p><b>Why waiting beats guessing.</b> Measured on magic-164 (2026-09-05), 15 of 17 tracked
+   * points DID acquire a closure offer ({@code offer-book closure-pts=15 pts=17}) — but rung 0
+   * fires off the header announce, before the offer arrives, so we blind-dialled anyway: 1334
+   * dials across 147 EBs for {@code EB_ABSENT} 1023 against {@code SERVED} 135. The offers were
+   * coming; we just asked the network first. This waits for the SIGNAL rather than for a fixed
+   * {@code announceDeferMillis} interval, which is the form of the defer that was tried and
+   * falsified.
+   *
+   * <p>A body offer still counts: it is a peer telling us something true about this EB, not a
+   * guess. Only the blind halves are removed.
+   *
+   * <p>OFF by default, and strictly narrower than {@code offerExclusive} — with no offer at all
+   * this dials NOTHING, so it can starve acquisition if the offer intake is unhealthy. That is the
+   * risk it trades for: it is only correct while {@code offer-book closure-pts} tracks {@code
+   * pts}.
+   */
+  public static final String OFFER_ONLY_PROPERTY = "cardano.bean.leios.closure.offerOnly";
+
+  private static final int REDIAL_NUMERATOR = 1;
+
+  private static final int REDIAL_DENOMINATOR = 2;
 
   private final List<LeiosClosureSource> sources;
 
@@ -216,6 +279,477 @@ public final class LeiosClosureSources {
         return LeiosClosureSources.this.attempt(source, point, replyTimeoutNanos, fetcher, observer);
       }
     };
+  }
+
+  /**
+   * As {@link OutcomeSourceFetcher}, additionally publishing the <b>live connection</b> to {@code
+   * connection} the moment it exists, so a race that has already been won can close it at once
+   * instead of leaving it to time out.
+   *
+   * <p>This seam is not cosmetic. A closure dial's blocking wait is {@code
+   * MuxChannel.receiveItem(timeout)}, which is <em>uninterruptible by contract</em> ({@code
+   * MuxChannel.java:350-356}: an interrupt is remembered and restored, and only the deadline
+   * exits the wait). Interrupting a loser therefore does NOT unblock it — closing its mux does
+   * ({@code Mux.close()} → {@code MuxChannel.closeChannel()} signals the waiter, which then throws
+   * {@code MuxException}). The racer does both.
+   *
+   * <p>Same never-throw contract as {@link OutcomeSourceFetcher}; the {@code connection} consumer
+   * is safe to call more than once and safe to ignore.
+   */
+  @FunctionalInterface
+  public interface RacingSourceFetcher {
+    ClosureFetchOutcome fetch(
+        LeiosClosureSource source,
+        DemoPoint point,
+        long replyTimeoutNanos,
+        Consumer<AutoCloseable> connection);
+
+    /** A fetcher with nothing to cancel — the race falls back to interrupt + the reply bound. */
+    static RacingSourceFetcher of(OutcomeSourceFetcher plain) {
+      return (source, point, replyTimeoutNanos, connection) ->
+          plain.fetch(source, point, replyTimeoutNanos);
+    }
+  }
+
+  /**
+   * A {@link LeiosClosurePuller.Dialer} that dials up to {@code maxInFlight} sources
+   * <b>concurrently</b> per rung and returns at the <b>first success</b>, cancelling the losers.
+   *
+   * <p><b>Why (magic-164, 2026-09-01/02).</b> 12.3% of votable RBs were lost to {@code
+   * NO_CLOSURE_LADDER_EXHAUSTED} — every rung missed, so bean never even cast — and {@code
+   * seen2closure} sat at a p50 of ~2650 ms against the 4000 ms vote window {@code [announce+3,
+   * announce+7]}. Only the rungs inside {@link LeiosClosurePuller#IN_WINDOW_HORIZON_MILLIS} fire
+   * before that window shuts, so with {@link #rotatingDialer} exactly THREE of the operator's
+   * twelve configured sources were ever asked in time. The one-per-rung rule was argued against a
+   * <em>serial</em> sweep ("N × 1.5 s eats the next rung's slot"); a concurrent fan-out costs ~1
+   * RTT, not N × 1.5 s, so that argument never reached racing.
+   *
+   * <h2>Shape</h2>
+   *
+   * <ul>
+   *   <li><b>Wave.</b> Rung {@code r} dials the {@code maxInFlight}-wide window starting at ring
+   *       index {@code r × maxInFlight}, so successive rungs cover fresh sources: 4 wide over the
+   *       three in-window rungs reaches all twelve, each exactly once, instead of three.
+   *   <li><b>First success wins.</b> The rung returns as soon as one source reports {@link
+   *       ClosureFetchOutcome#held()} — never after the slowest source's deadline.
+   *   <li><b>Losers are cancelled</b> — connection closed (see {@link RacingSourceFetcher}) and
+   *       thread interrupted — so a win costs one closure, not {@code maxInFlight} lingering
+   *       sockets.
+   *   <li><b>Rung budget.</b> The rung stops WAITING at {@code replyTimeoutNanos} even if dials are
+   *       still out, so one hung source can no longer eat the next rung's slot — which the serial
+   *       ladder could (its 1.5 s bound covers the reply, not the 10 s TCP connect).
+   *   <li><b>One dial per source at a time.</b> A source with a dial still in flight is skipped and
+   *       the wave takes the next free one, so this dialer's steady-state connection count is
+   *       bounded by {@link #size()} no matter how many EB ladders overlap — the hard bound that
+   *       {@code LeiosClosurePuller.MAX_CONCURRENT_PULLS} alone can no longer give once a rung
+   *       returns while its losers are still winding down. A fully saturated ring still makes the
+   *       rung's one nominal dial (see {@link #claimWave}), so racing never dials LESS than the
+   *       ladder it replaces.
+   * </ul>
+   *
+   * <p>Every dialled source still reaches {@code observer} with its outcome and elapsed ms — a
+   * loser's report simply arrives after the rung returned, and carries {@link
+   * ClosureFetchOutcome#RACE_ABANDONED} when the race, not the peer, ended it.
+   */
+  public LeiosClosurePuller.Dialer racingDialer(
+      RacingSourceFetcher fetcher, AttemptObserver observer, int maxInFlight) {
+    return racingDialer(fetcher, observer, maxInFlight, null);
+  }
+
+  /**
+   * As above, consulting {@code offerBook} FIRST when composing each rung's wave (see {@link
+   * #claimWave}): peers that offered this point's closure lead, then peers that offered its body,
+   * then today's absent-redial / fresh-rotation halves fill the remainder.
+   *
+   * <p>{@code null} — or an empty book — reproduces the pre-offer-graph wave exactly, which is the
+   * rollback: the leading terms contribute nothing and the two halves see the same width and the
+   * same ring position they saw before.
+   */
+  public LeiosClosurePuller.Dialer racingDialer(
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      int maxInFlight,
+      LeiosOfferBook offerBook) {
+    Objects.requireNonNull(fetcher, "racing fetcher");
+    // One dial per source at a time, across every rung and every concurrently-racing EB ladder.
+    Set<LeiosClosureSource> inFlight = ConcurrentHashMap.newKeySet();
+    int width = Math.max(1, Math.min(maxInFlight, sources.size()));
+    AbsentMemory absent = new AbsentMemory();
+    // Read once per dialer, not per rung: the wave path runs inside the vote window.
+    boolean offerExclusive = Boolean.getBoolean(OFFER_EXCLUSIVE_PROPERTY);
+    boolean offerOnly = Boolean.getBoolean(OFFER_ONLY_PROPERTY);
+    return new LeiosClosurePuller.Dialer() {
+      @Override
+      public boolean pull(DemoPoint point, long replyTimeoutNanos) {
+        return pull(point, replyTimeoutNanos, 0);
+      }
+
+      @Override
+      public boolean pull(DemoPoint point, long replyTimeoutNanos, int attempt) {
+        return race(
+            point, replyTimeoutNanos, attempt, fetcher, observer, width, inFlight, absent,
+            offerBook, offerExclusive, offerOnly);
+      }
+    };
+  }
+
+  /**
+   * Which sources have already answered {@link ClosureFetchOutcome#EB_ABSENT} for a given EB.
+   *
+   * <p>An absent answer means "I do not hold this EB <b>yet</b>" — it is cheap (measured p50 92 ms,
+   * p90 550 ms) and true only for the instant it was given. Availability is monotone in time, so
+   * the peers most likely to change their answer are precisely the ones that just said no. Before
+   * this memory existed the ring rotation moved each rung onto FRESH sources instead, and the
+   * result was measurable: over one run, 148 distinct (EB, peer) absent answers produced
+   * <b>zero</b> re-dials that later served, and only 34 of 3277 (EB, peer) pairs were dialled more
+   * than once at all. We never went back to ask again.
+   *
+   * <p>Bounded by {@link #MAX_TRACKED_POINTS} in insertion order: an EB whose ladder has finished
+   * is never consulted again, so evicting the oldest is free.
+   */
+  private static final class AbsentMemory {
+    private static final int MAX_TRACKED_POINTS = 64;
+
+    private final Map<DemoPoint, Set<LeiosClosureSource>> byPoint =
+        new LinkedHashMap<>(MAX_TRACKED_POINTS, 0.75f, false) {
+          @Override
+          protected boolean removeEldestEntry(Map.Entry<DemoPoint, Set<LeiosClosureSource>> e) {
+            return size() > MAX_TRACKED_POINTS;
+          }
+        };
+
+    synchronized void record(DemoPoint point, LeiosClosureSource source) {
+      byPoint.computeIfAbsent(point, k -> new LinkedHashSet<>()).add(source);
+    }
+
+    synchronized Set<LeiosClosureSource> forPoint(DemoPoint point) {
+      Set<LeiosClosureSource> known = byPoint.get(point);
+      return known == null ? Set.of() : new LinkedHashSet<>(known);
+    }
+
+    synchronized void forget(DemoPoint point) {
+      byPoint.remove(point);
+    }
+  }
+
+  /** One in-flight racing dial: its cancellation state, connection handle, and thread. */
+  private static final class Attempt {
+    private static final int RUNNING = 0;
+    private static final int CANCELLED = 1;
+    private static final int SETTLED = 2;
+
+    final LeiosClosureSource source;
+
+    /**
+     * True when this attempt holds the source's one-dial-at-a-time claim, so only it releases the
+     * claim on the way out. False for the saturation fallback below, which deliberately dials
+     * alongside an existing claim and must not release the claim it never took.
+     */
+    final boolean claimed;
+
+    private final AtomicInteger state = new AtomicInteger(RUNNING);
+    private volatile AutoCloseable connection;
+    private volatile Thread thread;
+
+    Attempt(LeiosClosureSource source, boolean claimed) {
+      this.source = source;
+      this.claimed = claimed;
+    }
+
+    /** The fetcher published its live connection; close it right away if we already lost. */
+    void register(AutoCloseable live) {
+      connection = live;
+      if (state.get() == CANCELLED) {
+        closeQuietly(live);
+      }
+    }
+
+    /** Another source won (or the ladder is stopping): tear this dial down now. */
+    void cancel() {
+      if (!state.compareAndSet(RUNNING, CANCELLED)) {
+        return; // already settled or already cancelled
+      }
+      closeQuietly(connection); // the ONLY thing that unblocks an uninterruptible mux receive
+      Thread t = thread;
+      if (t != null) {
+        t.interrupt(); // ...and the thing that unblocks everything else
+      }
+    }
+
+    /** True iff {@link #cancel()} won the race against this dial concluding on its own. */
+    boolean settleAndWasCancelled() {
+      return !state.compareAndSet(RUNNING, SETTLED);
+    }
+
+    private static void closeQuietly(AutoCloseable c) {
+      if (c == null) {
+        return;
+      }
+      try {
+        c.close();
+      } catch (Exception teardownFailed) {
+        // Best effort: a socket we are abandoning must never throw into the vote path.
+      }
+    }
+  }
+
+  private boolean race(
+      DemoPoint point,
+      long replyTimeoutNanos,
+      int rung,
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      int width,
+      Set<LeiosClosureSource> inFlight,
+      AbsentMemory absent,
+      LeiosOfferBook offerBook,
+      boolean offerExclusive,
+      boolean offerOnly) {
+    List<Attempt> wave =
+        claimWave(point, rung, width, inFlight, absent, offerBook, offerExclusive, offerOnly);
+    if (wave.isEmpty()) {
+      // Only reachable under offerOnly: nobody has offered this EB yet, so this rung deliberately
+      // spends nothing and the ladder tries again. Returning early is not optional — the verdict
+      // queue below is sized from the wave, and ArrayBlockingQueue(0) throws.
+      return false;
+    }
+    // One slot per attempt: an attempt can always publish its verdict and exit, even after the
+    // rung stopped listening. Nothing in the wave can ever block on this queue.
+    ArrayBlockingQueue<Boolean> verdicts = new ArrayBlockingQueue<>(wave.size());
+    for (Attempt a : wave) {
+      Thread t =
+          Thread.ofVirtual()
+              .name("leios-closure-race-" + point.slot() + "-" + a.source.host())
+              .unstarted(
+                  () ->
+                      runAttempt(
+                          a, point, replyTimeoutNanos, fetcher, observer, inFlight, verdicts,
+                          absent));
+      a.thread = t; // assigned BEFORE start, so cancel() can never miss the interrupt
+      t.start();
+    }
+    boolean held = false;
+    try {
+      long deadline = System.nanoTime() + Math.max(0, replyTimeoutNanos);
+      for (int seen = 0; seen < wave.size(); seen++) {
+        long remaining = deadline - System.nanoTime();
+        Boolean verdict = remaining <= 0 ? null : verdicts.poll(remaining, TimeUnit.NANOSECONDS);
+        if (verdict == null) {
+          break; // the rung's budget is spent; the stragglers are bounded by their own deadlines
+        }
+        if (verdict) {
+          held = true;
+          break;
+        }
+      }
+    } catch (InterruptedException stopped) {
+      Thread.currentThread().interrupt(); // close()/shutdown — the puller's loop exits next
+      wave.forEach(Attempt::cancel);
+      return false;
+    }
+    if (held) {
+      // We have the closure. Every other connection is now pure waste — close them at once
+      // rather than paying their reply deadline (and, on a dead peer, their connect deadline).
+      wave.forEach(Attempt::cancel);
+      absent.forget(point); // this ladder is done; nothing will consult its absent set again
+    }
+    return held;
+  }
+
+  /**
+   * The sources rung {@code rung} may dial: the {@code width}-wide ring window starting at {@code
+   * rung × width}, skipping any source that already has a dial in flight and taking the next free
+   * one instead. Claiming is atomic per source, so two overlapping ladders can never both take the
+   * same peer — that is what keeps the racer's steady-state connection count at or below {@link
+   * #size()} however many EB ladders overlap.
+   *
+   * <p><b>Saturation fallback.</b> If every source is busy, the rung still dials its nominal
+   * rotating source, unclaimed. The bound is what racing must not buy at the schedule's expense:
+   * dialling is monotone in TIME (measured magic-164: 0.3-12.8% SERVED at announce+0..1 s rising
+   * to 76-91% at +2..4 s), so a rung that dialled NOTHING because an earlier rung's sockets are
+   * still winding down would be strictly worse than the one-per-rung ladder this replaces. The
+   * ceiling stays hard: {@link #size()} claimed dials plus at most one fallback per concurrent
+   * rung, and concurrent rungs are capped by {@code LeiosClosurePuller.MAX_CONCURRENT_PULLS}.
+   */
+  /**
+   * Compose one rung's wave: first the peers that OFFERED this EB (closure-offerers, then
+   * body-offerers, from {@link LeiosOfferBook}), then — for whatever width is left — half RE-DIALS
+   * of sources that already answered absent for this EB and half FRESH sources this EB has not
+   * asked yet.
+   *
+   * <p>The offer term ranks first because it is the only term backed by evidence about THIS peer
+   * and THIS EB: the two halves below both reason about peers whose state we do not know. With no
+   * book, or an empty one, the term is empty and the composition is exactly what it was before the
+   * offer graph existed.
+   *
+   * <p>Both halves answer a different question, and both are live. A fresh source might already
+   * hold the EB — we have simply never asked it. An absent source has told us it does not, but
+   * that answer expires: availability is monotone in time, so the peer that said no a second ago
+   * is the one whose answer is most likely to have changed. Rotating onto fresh peers alone spent
+   * every rung on the first question and never revisited the second, which is why 148 absent
+   * answers produced zero later successes from the same peer.
+   *
+   * <p>The split is deliberately even rather than weighted, because we have no evidence yet on
+   * which half pays. Redial has NEVER been tried in production, so its yield is unmeasured; the
+   * even split makes the comparison observable in the attempt log rather than assuming an answer.
+   * {@link #REDIAL_NUMERATOR}/{@link #REDIAL_DENOMINATOR} exist so that comparison can move it.
+   *
+   * <p>Neither half is allowed to starve the other: an unfilled redial quota is given to fresh
+   * sources and vice versa, so a wave is always as wide as the ring allows. Ordering within the
+   * fresh half still rotates by rung, preserving the old spread across the source list.
+   *
+   * <p><b>Saturation fallback.</b> If every source is busy, the rung still dials its nominal
+   * rotating source, unclaimed — dialling is monotone in TIME (measured magic-164: 0.3-12.8%
+   * SERVED at announce+0..1 s rising to 76-91% at +2..4 s), so a rung that dialled NOTHING because
+   * an earlier rung's sockets are still winding down would be strictly worse than the one-per-rung
+   * ladder this replaces. The ceiling stays hard: {@link #size()} claimed dials plus at most one
+   * fallback per concurrent rung, and concurrent rungs are capped by {@code
+   * LeiosClosurePuller.MAX_CONCURRENT_PULLS}.
+   */
+  private List<Attempt> claimWave(
+      DemoPoint point,
+      int rung,
+      int width,
+      Set<LeiosClosureSource> inFlight,
+      AbsentMemory absent,
+      LeiosOfferBook offerBook,
+      boolean offerExclusive,
+      boolean offerOnly) {
+    int n = sources.size();
+    Set<LeiosClosureSource> saidAbsent = absent.forPoint(point);
+    int redialQuota = saidAbsent.isEmpty() ? 0 : (width * REDIAL_NUMERATOR) / REDIAL_DENOMINATOR;
+    List<Attempt> wave = new ArrayList<>(width);
+
+    // OFFER TERMS, ahead of both halves below. An offerer is not a guess: under the upstream
+    // contract a peer emits BlockTxsOffer only once its own closure completed and BlockOffer only
+    // after inserting the body, so these are peers that told us they hold what we are about to
+    // ask for. Both halves below answer questions about peers we know nothing about for this EB;
+    // this one asks the peers we DO know something positive about. Closure-offerers first (they
+    // announced completeness), then body-offerers (the closure usually follows within ~1 s).
+    //
+    // An empty (or absent) book contributes nothing, so the composition below is untouched — that
+    // is the rollback, and it is what the "empty book reproduces today's wave" test pins.
+    if (offerBook != null) {
+      claimOfferers(offerBook.closureOfferers(point), wave, width, inFlight);
+      // OFFER-EXCLUSIVE. A BlockTxsOffer is upstream's statement that the peer's own closure
+      // COMPLETED, so once one arrives the remaining width buys nothing and costs contention:
+      // measured on magic-164 (2026-09-04) the ring answered EB_ABSENT 7083 times against SERVED
+      // 845 -- 8.4 wasted dials per useful one, racing the dial that will actually answer for the
+      // same sockets. Only a CLOSURE offer earns this; a bare body offer says the body was
+      // inserted while the closure may still be assembling, so it keeps the blind halves below.
+      // `wave` may still be empty here if the offerer is already dialling on a concurrent rung --
+      // fall through in that case, or the rung would dial nothing at all.
+      if (offerExclusive && !wave.isEmpty()) {
+        return wave;
+      }
+      claimOfferers(offerBook.bodyOfferers(point), wave, width, inFlight);
+      if (offerOnly) {
+        return wave; // possibly EMPTY: no offer means no dial, and the rung costs nothing
+      }
+    }
+    if (offerOnly) {
+      return wave; // no book at all under offerOnly is the same statement: nobody offered
+    }
+
+    // Re-dial half: oldest absent answer first — it has had the longest to become true.
+    for (LeiosClosureSource source : saidAbsent) {
+      if (wave.size() >= redialQuota) {
+        break;
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
+
+    // Fresh half: rotate by rung as before, skipping anything already asked for THIS EB.
+    int base = (int) Math.floorMod((long) rung * width, n);
+    for (int i = 0; i < n && wave.size() < width; i++) {
+      LeiosClosureSource source = sources.get((base + i) % n);
+      if (saidAbsent.contains(source)) {
+        continue; // belongs to the redial half; do not spend a fresh slot on it
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
+
+    // Neither half starves the other: if fresh ran out, let re-dials take the remaining width.
+    for (LeiosClosureSource source : saidAbsent) {
+      if (wave.size() >= width) {
+        break;
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
+
+    if (wave.isEmpty()) {
+      wave.add(new Attempt(sources.get(base), false)); // saturated — never dial nothing
+    }
+    return wave;
+  }
+
+  /**
+   * Claim as many of {@code offerers} as the wave still has room for, in offer order (earliest
+   * offer first — that peer has held it longest). Skips anything already dialling: the
+   * one-dial-per-source rule is what bounds the racer's socket count, and an offerer is not exempt
+   * from it.
+   */
+  private static void claimOfferers(
+      List<LeiosClosureSource> offerers,
+      List<Attempt> wave,
+      int width,
+      Set<LeiosClosureSource> inFlight) {
+    for (LeiosClosureSource source : offerers) {
+      if (wave.size() >= width) {
+        return;
+      }
+      if (inFlight.add(source)) {
+        wave.add(new Attempt(source, true));
+      }
+    }
+  }
+
+  private void runAttempt(
+      Attempt a,
+      DemoPoint point,
+      long replyTimeoutNanos,
+      RacingSourceFetcher fetcher,
+      AttemptObserver observer,
+      Set<LeiosClosureSource> inFlight,
+      ArrayBlockingQueue<Boolean> verdicts,
+      AbsentMemory absent) {
+    long startNanos = System.nanoTime();
+    ClosureFetchOutcome outcome;
+    try {
+      outcome = fetcher.fetch(a.source, point, replyTimeoutNanos, a::register);
+      if (outcome == null) {
+        outcome = ClosureFetchOutcome.FETCH_FAILED; // contract violation, contained
+      }
+    } catch (RuntimeException contractViolation) {
+      // The fetcher contract is never-throw. Containing it here is what keeps ONE bad source from
+      // costing the whole race — the fault this class exists to fix.
+      outcome = ClosureFetchOutcome.FETCH_FAILED;
+    }
+    boolean cancelled = a.settleAndWasCancelled();
+    if (cancelled && !outcome.held()) {
+      // WE ended this dial; whatever it reported afterwards is our teardown, not the peer's health.
+      outcome = ClosureFetchOutcome.RACE_ABANDONED;
+    }
+    long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+    if (outcome == ClosureFetchOutcome.EB_ABSENT) {
+      // "Not yet" — remember it, because this is the source worth asking AGAIN a moment later.
+      absent.record(point, a.source);
+    }
+    if (a.claimed) {
+      inFlight.remove(a.source); // only the claimant releases the claim
+    }
+    try {
+      observer.attempted(a.source, point, outcome, elapsedMillis);
+    } catch (RuntimeException observerBug) {
+      // Observability must never cost the race its verdict.
+    }
+    verdicts.offer(outcome.held());
   }
 
   private boolean attempt(

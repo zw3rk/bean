@@ -349,6 +349,8 @@ public final class ScriptContextBuilder {
           throw certNotSupported("committee hot-key authorization");
       case Cert.ResignColdCommittee ignored ->
           throw certNotSupported("committee cold-key resignation");
+      case Cert.LeiosKeyRegister ignored ->
+          throw certNotSupported("Leios BLS voting-key registration (Dijkstra tag 19)");
     };
   }
 
@@ -997,6 +999,18 @@ public final class ScriptContextBuilder {
       case Cert.PoolRetire p -> constr(8, List.of(b(p.poolId()), i(p.epoch())));
       case Cert.AuthHotCommittee a -> constr(9, List.of(credential(a.cold()), credential(a.hot())));
       case Cert.ResignColdCommittee a -> constr(10, List.of(credential(a.cold())));
+      // The Dijkstra Leios key registration (tag 19) has NO settled Plutus representation. Its
+      // upstream pull request (cardano-ledger#6048) marks the certificate script-witness-free, and
+      // whether it appears in the Dijkstra TxInfo certs list — and at which constructor index —
+      // is unresolved (plan §8-U6). Refusing is loud and local: only a transaction that both
+      // registers a Leios key AND runs a Plutus script can reach here, and it fails visibly rather
+      // than feeding the script a guessed index whose wrong answer would be silent. Settle this
+      // against the merged ledger before the respin.
+      case Cert.LeiosKeyRegister ignored ->
+          throw new IllegalStateException(
+              "PlutusV3 context: the Dijkstra Leios BLS key registration (on-chain tag 19) has no"
+                  + " pinned TxCert constructor index at cardano-ledger#6048's head — refusing"
+                  + " rather than guessing one (plan §8-U6, re-verify at the release pin)");
     };
   }
 
