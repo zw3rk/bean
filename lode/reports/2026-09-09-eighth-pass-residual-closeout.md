@@ -4,15 +4,15 @@
 **Companion to:** `2026-09-01-full-codebase-ultra-deep-adversarial-review-eighth-pass.md` (committed `c8daed8`)
 **Cross-reference:** `2026-09-08-full-codebase-adversarial-review.md` (a parallel review cycle whose fixes landed between the two reports)
 
-This pass closes the three residual areas the eighth-pass report disclosed (§4.1 coverage note,
+This pass closes the residual areas the eighth-pass report disclosed (§4.1 coverage note,
 §7 coverage note, §10 "Residual areas"): `LedgerState.java` (epoch/rewards), the snapshot/
-checkpoint decode codecs, and the storage UTxO layer. Three specialist subagents read each scope
-in full; every finding below was re-verified by the lead at file:line against the CURRENT HEAD
-(8 days after the specialists ran — all cited line numbers re-pinned; none of the intervening fix
-commits touch the cited files). A fourth specialist (ScriptContextBuilder / phase-2 context
-byte-exactness) is running; its results append to this report when they land.
+checkpoint decode codecs, the storage UTxO layer, and `ScriptContextBuilder` (phase-2 context
+byte-exactness). Four specialist subagents read each scope in full; every finding below was
+re-verified by the lead at file:line against the CURRENT HEAD (the first three specialists ran
+8 days earlier — all cited line numbers re-pinned; none of the intervening fix commits touch the
+cited files).
 
-**New open findings: 3 HIGH · 5 MEDIUM · 5 LOW · 3 INFO**, plus 2 items recognized as duplicates
+**New open findings: 4 HIGH · 10 MEDIUM · 7 LOW · 4 INFO**, plus 2 items recognized as duplicates
 of already-tracked findings and 2 eighth-pass status updates (M-1(a) and MED-07 are FIXED).
 
 ---
@@ -294,11 +294,147 @@ private staging root with file-key-validated moves, zero-write livelock guard.
 
 ---
 
-## 5. ScriptContextBuilder / phase-2 context (IN PROGRESS)
+## 5. ScriptContextBuilder / phase-2 context (new findings P-1..P-9)
 
-The specialist covering `ScriptContextBuilder`, `ScriptDataBuilder(+Bridge)`, and the
-`Phase2Validator` consumer contract is running; findings will append here as §6 with the same
-corroboration standard.
+Specialist pass: `ScriptContextBuilder.java` (all 1,283 lines), `ScriptDataBuilder.java`,
+`ScriptDataBuilderBridge.java`, `Phase2Validator.java` (all 767 lines) read fully, plus the
+consumer types, the pinned encoding spec (`lode/research/plutus/scriptcontext-encoding.md`), the
+translation golden and its disabled gates. Assessment: the TxInfo SHAPE (field counts/order,
+constr indices, calling conventions, validity-interval shapes, CBOR primitives, datum dedup,
+cert arms) is faithful and determinism holds (no HashMap iteration leaks into output bytes); the
+open divergences concentrate in ORDERING PREMISES the golden gate does not cover and in
+fail-OPEN placeholder handling. Four findings were re-verified at file:line by the lead
+(**corroborated**); the rest carry the specialist's confidence.
+
+**P-1 — V3 `txInfoWdrl` order and REWARD redeemer-pointer resolution are script-first, contradicting the ledger's `Map RewardAccount` byte order (key-first).** Severity: **HIGH.**
+`ScriptContextBuilder.java:872-928` (`sortedWithdrawals(tx, keyFirst)`, V3 uses
+`keyFirst=false`), `sortedWithdrawalCredentials` (`:893-895`) — which drives the V1/V2 REWARD
+purpose, the V3 ScriptInfo, AND `Phase2Validator.findScript`'s REWARD resolution — **corroborated
+this pass**, including the decisive evidence: `TranslationGoldenTest.java:498-502` DISABLES the
+gate for exactly this field (`knownResiduals = Set.of("V3.txCerts", "V3.wdrl")`) and its own
+comment concedes "Single-entry V3 wdrl are byte-exact" — multi-entry order was never
+oracle-verified. The in-code premise ("ledger `Credential` Ord = ScriptHashObj < KeyHashObj") is
+doubly wrong: the V3 map is keyed by `RewardAccount` BYTES (header 0xE key < 0xF script ⇒
+key-first), and cardano-ledger declares `Credential = KeyHashObj … | ScriptHashObj …`
+(KeyHashObj first). Scenario: a valid V3 tx withdrawing from `{keyA(0xE0…), scriptB(0xF0…)}` —
+the node's REWARD `RdmrPtr` index for scriptB is 1 (key-first position); bean's
+`rewardCred(index=1)` returns keyA: wrong credential in the purpose/ScriptInfo, `findScript`
+gets a key credential → lone-witness fallback or null → the correct validator never runs;
+enforcement on ⇒ reject-valid, and a forge mis-orders `txInfoWdrl` bytes. Bean's own V1/V2 wdrl
+encoding (key-first) and its REWARD pointer resolution (script-first) index the SAME ledger map
+with opposite orders. Fix: sort V3 wdrl and the REWARD pointer list by raw 29-byte
+reward-account bytes; pin against the live node (`ctxdump`) with a mixed key+script withdrawal
+fixture; re-enable the `V3.wdrl` golden gate.
+
+**P-2 — V3 `treasuryDonation`: explicit zero collapses to `Nothing` where the node emits `Just 0`.** Severity: **MEDIUM.**
+`ScriptContextBuilder.java:843-844` — **corroborated verbatim this pass**:
+`tx.currentTreasuryValue() < 0 ? nothing() : just(...)` (sentinel presence, correct) beside
+`tx.donation() == 0 ? nothing() : just(...)` (no presence flag, wrong). Wire `22: 0` (legal
+CDDL `? 22: coin`) translates to `Just (Lovelace 0)` at the node, `Nothing` in bean — same class
+as the already-fixed L2 total-collateral bug (`f090e8cbc`). Rare trigger; golden-blind. Fix:
+`donationPresent` flag or `-1` sentinel like the treasury field.
+
+**P-3 — V3 `txInfoVotes`/VOTE pointer: script-voters sorted before key-voters within a rank — same inverted-Ord premise as P-1.** Severity: **MEDIUM.**
+`ScriptContextBuilder.java:522-545` (`VOTER_ORDER`: `int s = Integer.compare(voterIsScript(a) ?
+0 : 1, voterIsScript(b) ? 0 : 1)` within Committee/DRep ranks), `:437-445` (`voteCred`),
+`:627-634` (`voterAt`). Upstream `Voter` derives its Ord with ledger `Credential` = KeyHashObj
+first ⇒ key-first within a rank. A tx voting as both a DRep-key and DRep-script voter diverges
+in `txInfoVotes` byte order AND mis-resolves the VOTE `RdmrPtr` index → wrong/no validator.
+Golden coverage of mixed same-rank voters is effectively nil. Fix: flip the within-rank
+comparator to key-first; pin with a synthetic two-voter fixture against `ctxdump v3info`.
+
+**P-4 — Byron addresses: V1 `txInfoInputs` doesn't drop Byron inputs (contradicts the repo's own pin); every Byron/unknown address is silently replaced by a fabricated all-zero `PubKeyCredential`.** Severity: **MEDIUM.**
+`ScriptContextBuilder.java:1049-1056` (no V1 filter), `:1071-1101` (zero-cred substitution),
+`:1160-1166` (`outputAddress`); the pin `lode/research/plutus/scriptcontext-encoding.md` §5 says
+"V1 Alonzo drops Byron-address inputs". `UtxoEntry.paymentAddress`'s discriminated `Bootstrap`
+marker is never consulted. (a) V1: a script on a tx that also spends a Byron UTxO (legal on
+mainnet) sees an extra input entry the node's context lacks; (b) V2/V3: Byron TxOuts get
+`Address (PubKeyCredential 0×28) Nothing` — never oracle-verified (golden set is
+Conway-complete). Fix: implement the V1 drop; resolve upstream's actual bootstrap translation
+(or fail closed) and pin with a Byron-bearing golden.
+
+**P-5 — Fail-open placeholders and index clamping for out-of-range redeemer targets; V3 CERT silently substitutes an empty cert where V1/V2 throws.** Severity: **MEDIUM (low while enforcement off; rises at enforce-flip).**
+`ScriptContextBuilder.java:1008-1013` — **corroborated this pass**: `certAt` returns
+`constr(0, List.of())` for an out-of-range index while V1/V2 `certAtForCert` (`:245-253`)
+THROWS on the same condition; same fail-open family at `spentInput` (`:388-393`), `mintPolicy`
+(`:400-406`), `rewardCred` (`:424-430`), `voteCred` (`:437-445`), `voterAt` (`:627-634`),
+`proposalAt` (`:639-646`), and the silent `continue` on non-29-byte reward accounts (`:876-878`).
+Out-of-range pointers are phase-1-rejected by the node, so in monitor mode this poisons the live
+differential with fabricated contexts; if enforcement flips with imperfect phase-1 pointer
+coverage, an out-of-range redeemer evaluates against the LAST input/policy (clamped) or an empty
+cert — accept-invalid potential. Fix: make all resolvers throw (the existing
+`Phase2Validator` `catch (Throwable)` converts that to a failed redeemer).
+
+**P-6 — Quadratic, ExUnits-free context construction: the whole TxInfo — including re-hashing every witness datum — is rebuilt per redeemer.** Severity: **MEDIUM.**
+`Phase2Validator.java:141-181` — **corroborated this pass**: the per-redeemer loop calls
+`ScriptContextBuilder.apply(...)` fresh each iteration; each call re-runs `buildContext` →
+`datumMap`/`datumAssocList` → `sortedDatums` (`:1193-1201`: Blake2b-256 over EVERY witness datum
++ hex-format allocations + re-sort), plus `resolveSpendingDatum` (`:1243-1265`) re-hashing the
+datum set again per SPEND redeemer, plus full TxInfo re-encoding. For R redeemers and D datums:
+≈ R×(2D Blake2b-256 + D log D + whole-TxInfo CBOR) — entirely outside declared ExUnits (context
+building is plain Java before CEK). An adversarial tx packing hundreds of small redeemers +
+hundreds of witness datums (within tx-size limits) forces megabytes of redundant hashing per tx;
+the node builds TxInfo once per tx. Bounded but a cheap CPU force-multiplier, and pure waste for
+honest multi-redeemer txs. Fix: compute `sortedDatums` (ideally the whole per-language TxInfo)
+once per `(tx, ws, lang)`; memoize the datum-hash map.
+
+**P-7 — Bridge "faithful production repro" feeds different bytes than the block path: hardcoded `null` SlotTime emits raw slots where production emits POSIX time.** Severity: **LOW (diagnostic-only).**
+`ScriptDataBuilderBridge.java:71-92` (`evalRedeemerProduction` passes `null` for `slotTime`) vs
+the block path threading the real `SlotTime` (`LedgerValidator.evaluatePhase2`). Any RCA on a tx
+with a validity interval evaluates a different ScriptContext than production — masking real
+divergences or fabricating phantoms. No production caller (node-diagnostics + tests only). Fix:
+thread a `SlotTime` parameter.
+
+**P-8 — Governance sub-action maps/lists preserve wire order instead of the ledger's `Data.Map`/`Set` key order.** Severity: **LOW.**
+`ScriptContextBuilder.java:728-756` (treasury withdrawals "in wire order", committee
+added/removed), `ScriptDataBuilder.java:370-385` (`changedParameters` in wire tag order).
+Upstream decodes into sorted maps/sets; a legal tx with non-canonically-ordered multi-entry maps
+yields different PROPOSE-context bytes. Inconsistent with bean's own deliberate re-sorting of
+`votesV3`. Low probability (builders emit sorted keys) but attacker-constructible; golden
+coverage nil. Fix: re-sort to the upstream `Data.Map` invariants.
+
+**P-9 — Signed-long coin encoding for fee/ada entries.** Severity: **INFO.**
+`ScriptContextBuilder.java:826` (`i(tx.fee())`) and `ScriptDataBuilder` ada entries vs the
+correct `iBig(ValueConservation.u64(...))` in `treasuryWithdrawalsMap`. Unreachable (supply
+bounds + decode-side ≥2^63 rejection); consistency note only.
+
+### Verified sound (specialist)
+
+TxInfo field counts/order for V1(10)/V2(12)/V3(16) exactly per the pinned spec; ScriptContext
+shells and 3/2/1-arg calling conventions; TxId/TxOutRef version split (`Constr 0 [B]` vs bare
+`B`); purpose/ScriptInfo constructor indices incl. the `getBabbageSpendingDatum`-resolved
+`Maybe Datum` with NO single-witness fallback (the documented self-inflicted-divergence fix is
+in place); redeemers-map RdmrPtr ordering defensible under upstream's positional
+`unsafeFromList` (kept on the enforce-flip watchlist — the one ordering where bean's map is not
+ascending by its own Constr tags; duplicate-pointer dedup last-wins matches `Map.fromList`,
+regression-pinned); determinism (every `Map.copyOf` consumer neutralizes iteration order via
+TreeMap/explicit sorts with total comparators); validity-interval shapes incl. the
+`strictUpperBound` quirk and `pvMajor > 8` gate; exact two-segment Byron/Shelley SlotTime
+conversion; canonical PlutusCore.Data CBOR primitives (Constr 121/1280/102, indefinite lists,
+definite maps, minimal-width headers); Value/mint encoding (ada-first, unsigned-ascending
+policies, V3 zero-ada omission, `iBig` burn-safe quantities); datum dedup by Blake2b-256 +
+ascending sort; V3 TxCert arms 0-10 with the PV9 deposit rule; V1/V2 `CertificateNotSupported`
+throws incl. the whole-context governance-cert throw; missing-data handling for non-Byron
+(unit-datum V1/V2 convention, `Nothing` ScriptInfo/reference-script); opaque datum/redeemer
+bytes (no recursion exposure); bridge isolation from block validation.
+
+### P-series remediation (ordered)
+
+- [ ] **R-P1** Key-first ordering for V3 `txInfoWdrl` + the REWARD pointer list (raw 29-byte
+      reward-account sort); live-oracle pin with a mixed key+script fixture; re-enable the
+      `V3.wdrl` golden gate (P-1).
+- [ ] **R-P3** Key-first within-rank voter ordering for `txInfoVotes` + the VOTE pointer plan;
+      two-voter oracle fixture (P-3).
+- [ ] **R-P2** `donation` presence flag / `-1` sentinel so an explicit `22: 0` emits `Just 0`
+      (P-2 — mirror the L2 collateral fix `f090e8cbc`).
+- [ ] **R-P5** All purpose-target resolvers throw on out-of-range indices (fail the redeemer),
+      removing clamps and placeholders; stop silently dropping malformed reward accounts (P-5).
+- [ ] **R-P4** Implement the V1 Byron-input drop per the repo's own pin; resolve the V2/V3
+      bootstrap-address translation against upstream (or fail closed); Byron-bearing golden (P-4).
+- [ ] **R-P6** Build `sortedDatums`/TxInfo once per `(tx, ws, lang)`; memoize the datum-hash map
+      (P-6).
+- [ ] **R-P7/P8** Thread `SlotTime` into `evalRedeemerProduction` (P-7); re-sort governance
+      sub-action maps to `Data.Map` key order (P-8).
 
 ---
 
@@ -351,10 +487,11 @@ corroboration standard.
 
 ---
 
-*Method note: three specialist subagents read their full scopes (`LedgerState.java` + reward/pot
+*Method note: four specialist subagents read their full scopes (`LedgerState.java` + reward/pot
 support classes + both production callers; the snapshot/checkpoint codecs + facade + consumers;
-the eleven storage UTxO files + dependencies + wiring traces) and reported only file:line-
-demonstrated defects. The lead re-pinned every cited line at HEAD `87b85c098` (8 days after the
-specialists ran; no intervening commit touches the cited files) and cross-checked each finding
-against the 2026-09-08 review to mark duplicates. The ScriptContextBuilder specialist re-launched
-after a quota interruption; its results append as §5.*
+the eleven storage UTxO files + dependencies + wiring traces; `ScriptContextBuilder` +
+`ScriptDataBuilder(+Bridge)` + `Phase2Validator` + the pinned encoding spec and golden gates)
+and reported only file:line-demonstrated defects. The lead re-pinned every cited line at HEAD
+`87b85c098` and cross-checked each finding against the 2026-09-08 review to mark duplicates. The
+ScriptContextBuilder specialist re-launched after a quota interruption; its results are folded as
+§5 with the same corroboration standard (P-1, P-2, P-5, P-6 lead-verified).*
