@@ -21,7 +21,6 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -56,8 +55,7 @@ import java.util.function.Function;
  */
 public final class MempoolPruneBlockSink implements BlockSink {
 
-  private static final System.Logger LOG =
-      System.getLogger(MempoolPruneBlockSink.class.getName());
+  private static final System.Logger LOG = System.getLogger(MempoolPruneBlockSink.class.getName());
 
   private final Mempool mempool;
   private final EbFoldingBlockSink.ClosureResolver ebClosure;
@@ -94,8 +92,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * not be fully accounted for — a partial union must never reach the no-op detector, so the whole
    * chunk then takes the full pass. Reset to an empty list (not null) when a batch opens.
    */
-  private List<Transaction.Input> pendingSpentInputs =
-      new ArrayList<>();
+  private List<Transaction.Input> pendingSpentInputs = new ArrayList<>();
 
   private long pendingMaxSlot = Long.MIN_VALUE;
 
@@ -113,22 +110,23 @@ public final class MempoolPruneBlockSink implements BlockSink {
   /**
    * @param ebClosure the raw tx bodies of an Endorser Block's closure, keyed by the EB's
    *     <em>(announce slot, EB hash)</em> — the SAME source {@code EbFoldingBlockSink} folds into
-   *     the UTxO (P1: the slot alone is not an identity — two EBs can share an announce slot).
-   *     Used ONLY by the MW7 certification-gated drain ({@link #addCertifiedEbTxIds}): at a
-   *     Dijkstra CertRB, the closure of the EB the block certifies (announced by its parent) is
-   *     looked up here and drained. On a Leios net most transactions are confirmed inside EBs, not
-   *     the ranking block, so without this the mempool keeps (and re-diffuses / re-forges)
-   *     certified EB txs forever. It is <b>not</b> consulted at an announcing RB: an
-   *     announced-but-uncertified EB's txs are not yet on chain (upstream confirms them only at the
-   *     CertRB — Dijkstra {@code Leios.hs} {@code applyLeiosClosure}), so draining them at
-   *     announcement would strand them if the EB is never certified (the announce-time-drain bug,
-   *     Q1). Effective only together with a non-null {@code parentAnnouncement}; {@code null} ⇒
-   *     RB-body drain only (pre-Leios / non-demo wire).
+   *     the UTxO (P1: the slot alone is not an identity — two EBs can share an announce slot). Used
+   *     ONLY by the MW7 certification-gated drain ({@link #addCertifiedEbTxIds}): at a Dijkstra
+   *     CertRB, the closure of the EB the block certifies (announced by its parent) is looked up
+   *     here and drained. On a Leios net most transactions are confirmed inside EBs, not the
+   *     ranking block, so without this the mempool keeps (and re-diffuses / re-forges) certified EB
+   *     txs forever. It is <b>not</b> consulted at an announcing RB: an announced-but-uncertified
+   *     EB's txs are not yet on chain (upstream confirms them only at the CertRB — Dijkstra {@code
+   *     Leios.hs} {@code applyLeiosClosure}), so draining them at announcement would strand them if
+   *     the EB is never certified (the announce-time-drain bug, Q1). Effective only together with a
+   *     non-null {@code parentAnnouncement}; {@code null} ⇒ RB-body drain only (pre-Leios /
+   *     non-demo wire).
    * @param parentAnnouncement MW7: resolves a CertRB's parent-header hash to the parent's
    *     announcement (announce slot + announced EB hash), so a <em>certified</em> EB's txs are
-   *     drained at the CertRB (keyed by that exact EB). Closes the gap where an EB fetched only AFTER its announcing RB was adopted was
-   *     never drained at its certification event, leaving certified txs to bloat a relaxed mempool
-   *     (the magic-164 wedge). {@code null} ⇒ RB-body drain only (no EB drain at all).
+   *     drained at the CertRB (keyed by that exact EB). Closes the gap where an EB fetched only
+   *     AFTER its announcing RB was adopted was never drained at its certification event, leaving
+   *     certified txs to bloat a relaxed mempool (the magic-164 wedge). {@code null} ⇒ RB-body
+   *     drain only (no EB drain at all).
    */
   public MempoolPruneBlockSink(
       Mempool mempool,
@@ -221,12 +219,36 @@ public final class MempoolPruneBlockSink implements BlockSink {
     }
     for (byte[] body : bodies.get()) {
       try {
-        spent.addAll(ConwayTx.decodeBody(body).inputs());
+        spent.addAll(closureEntryTx(body).inputs());
       } catch (RuntimeException undecodable) {
         return false; // one unreadable body makes the whole set partial
       }
     }
     return true;
+  }
+
+  /**
+   * Decode one EB-closure entry to its transaction.
+   *
+   * <p>A closure entry is a Dijkstra {@code transaction_mempool} and comes in <b>two</b> wire
+   * shapes: the standalone {@code transaction} array (what a peer diffuses, and what {@code
+   * EbTxStore} keeps), or a bare {@code transaction_body} map (our own EB forge / the #129
+   * vectors). {@code UtxoBlockDiff#applyEndorserTx} and {@code LedgerStateTracker#applyTxBody} both
+   * branch on that; this collector did not, and handed the array form straight to {@link
+   * ConwayTx#decodeBody} — which wants a map. Every certified EB then threw here, the collector
+   * declined, and the incremental prune fast path was dead on a Leios net (the full pass still ran,
+   * so the mempool stayed CORRECT — the cost was the fast path, plus a decode-failure dump per
+   * closure once {@code -Dcardano.bean.ledger.bodyDumpOnFailure} is armed).
+   */
+  private static Transaction closureEntryTx(byte[] entry) {
+    boolean standalone =
+        entry.length > 0 && new CborReader(MemorySegment.ofArray(entry)).peekMajorType() == 4;
+    return standalone ? ConwayTx.decodeTransaction(entry).body() : ConwayTx.decodeBody(entry);
+  }
+
+  /** Test seam for {@link #closureEntryTx}: the two admissible closure-entry wire shapes. */
+  static List<Transaction.Input> closureEntryInputs(byte[] entry) {
+    return closureEntryTx(entry).inputs();
   }
 
   public static List<byte[]> blockTxIds(byte[] rawBlock) {
@@ -369,14 +391,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
   /**
    * MW7 — append the certified EB's tx ids to {@code ids} when {@code rawBlock} is a Dijkstra
    * CertRB. The certified Endorser Block is the one ANNOUNCED BY THIS BLOCK'S PARENT, whose closure
-   * the {@link EbFoldingBlockSink.ClosureResolver} keys under the parent's (announce slot, EB
-   * hash) — not this cert block's own slot.
-   * The upstream rule is that an EB's txs are confirmed exactly when its direct-child CertRB is
-   * adopted (Dijkstra {@code Leios.hs:129} {@code applyLeiosClosure}); this drains them from the
-   * mempool at that same event, so a relaxed (witness-only) leios mempool — which cannot drop
-   * inputs-spent txs on {@code revalidate} — no longer keeps (and re-diffuses) already-certified
-   * txs. Best-effort and defensive: an unparseable header, a non-cert block, or a missing parent
-   * announcement is a no-op.
+   * the {@link EbFoldingBlockSink.ClosureResolver} keys under the parent's (announce slot, EB hash)
+   * — not this cert block's own slot. The upstream rule is that an EB's txs are confirmed exactly
+   * when its direct-child CertRB is adopted (Dijkstra {@code Leios.hs:129} {@code
+   * applyLeiosClosure}); this drains them from the mempool at that same event, so a relaxed
+   * (witness-only) leios mempool — which cannot drop inputs-spent txs on {@code revalidate} — no
+   * longer keeps (and re-diffuses) already-certified txs. Best-effort and defensive: an unparseable
+   * header, a non-cert block, or a missing parent announcement is a no-op.
    */
   private void addCertifiedEbTxIds(byte[] rawBlock, List<byte[]> ids) {
     if (parentAnnouncement == null || ebClosure == null) {
@@ -404,7 +425,8 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * The announcement (announce slot + EB hash) of the Endorser Block a Dijkstra CertRB certifies
    * (its parent's announcement), or {@code null} when {@code rawBlock} is not a CertRB, carries no
    * parent hash, or cannot be decoded. A cert block sets the 12-field header's {@code certified_eb}
-   * bit; the EB it certifies was announced by its parent (resolved via {@link #parentAnnouncement}).
+   * bit; the EB it certifies was announced by its parent (resolved via {@link
+   * #parentAnnouncement}).
    */
   private EbFoldingBlockSink.Announced certifiedParentAnnouncement(byte[] rawBlock) {
     try {
@@ -439,8 +461,8 @@ public final class MempoolPruneBlockSink implements BlockSink {
    * when a 1-second-slot network hands out leader slots.
    *
    * <p>So: time every withdrawal, and report the ones long enough to have cost something. This is
-   * not debug output — a producer that silently cannot forge for a minute at a time is a
-   * production fault, and this is the line that names it.
+   * not debug output — a producer that silently cannot forge for a minute at a time is a production
+   * fault, and this is the line that names it.
    */
   private static final long READINESS_WARN_MILLIS =
       Long.getLong("cardano.bean.forge.readiness.warnMillis", 2_000L);
