@@ -185,6 +185,44 @@ supervisors. Only 5 bundles (1.6 GB) were referenced by nothing. Do not mass-pru
 The guard reads the live bundle from `ps`, honours the rollback ladder, never touches `db/leios`,
 and rotates logs by copy-then-truncate so the writer's fd stays valid.
 
+### The guard, as actually installed (2026-09-14)
+
+`~/bean/disk-guard.sh` driven by `~/bean/disk-guard-loop.sh` (detached, PPID 1, every 900 s).
+The guard runs on **every** tick, not only when the disk is high: log growth is the dominant
+driver and waiting for 80% is waiting until the problem is large. Above 90% it escalates to
+`KEEP_BUNDLES=3 LOG_MAX_MB=128`.
+
+Four defects were found and fixed only after it had been "installed" for 19 hours without ever
+executing for real — it would have failed at the first line that mattered:
+
+1. `mapfile` does not exist in macOS bash 3.2, so the bundle loop aborted immediately. The guard
+   was inert the whole time and its log showed nothing but an old dry run.
+2. Rotation by `cp` + truncate **reclaims nothing** (same bytes, twice) until an old copy ages
+   out. It now writes `gzip -c … > …1.gz`, which frees space on the spot.
+3. Extracted bundles carry the tarball's **1980 timestamps**, so "keep the newest 8 by mtime"
+   does not protect a freshly staged bundle — the guard proposed deleting `fc8450095`, the
+   staged deployment candidate. `~/bean/disk-guard.keep` is an explicit never-prune list.
+4. Bundle JDKs contain read-only conf trees; `rm -rf` alone leaves a half-deleted directory.
+   The guard now does `chmod -R u+w` first.
+
+Verify a change to it with `DRY_RUN=1 bash ~/bean/disk-guard.sh`, then run it twice: the second
+run must be a clean no-op.
+
+### Boot persistence is NOT achievable from ssh
+
+`launchctl bootstrap gui/$UID` fails with **`125: Domain does not support specified action`** —
+the box has **no Aqua login session** (`who` is empty), and there is no passwordless sudo for a
+LaunchDaemon. The pre-existing `com.bean.producer-supervisor.plist` documents the same finding.
+`~/Library/LaunchAgents/com.zw3rk.diskguard.plist` is installed and will load at the next GUI
+login, but must not be relied on.
+
+**After every reboot, run `~/bean/bean-boot.sh`.** It is idempotent and starts only what is down:
+the Leios supervisor, the flood supervisor, the auto-delegate loop and the disk guard. It
+deliberately does NOT start preview or preprod, which sit outside the Leios standing authority.
+
+The disk filling once already took down all three nodes *and* sshd; the guard only helps if it is
+running, so this one command is the thing that must not be forgotten.
+
 **Truncating `~/bean/leios/node.log` destroys history other tools mine.** The Flood Throughput
 Watch rebuilds its mempool series from `REVALIDATE` lines in that log; truncating to the last 50 MB
 cut its samples from 7,932 to 848. Archive the matched lines before truncating if the series
