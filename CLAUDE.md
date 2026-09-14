@@ -16,6 +16,14 @@ verification, and distribution verification are authorized. Artifact publication
 creation, credential access, deployment, and live-system changes require separate authority.
 Legal readiness is `READY_OWNER_SPECIFIC_NOTICE_ASSEMBLY`.
 
+## Leios / magic-164 operations
+
+Before touching the Leios testnet producer, its wallets, or its pools, read
+`lode/runbooks/leios-darwin2-operations.md`. Two points cost hours when rediscovered:
+`cardano-cli` cannot query a Dijkstra ledger (it fails, and fails *silently* under `2>/dev/null`,
+yielding zero balances) — use `bean-wallet` (`WalletCliMain`) instead; and the node log exceeds
+5 GB, so always read a bounded tail, never the whole file.
+
 ## Verification
 
 Run `make policy-check` for the static boundary policy. With the exact immutable artifact

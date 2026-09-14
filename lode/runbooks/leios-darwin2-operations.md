@@ -1,0 +1,258 @@
+# Leios / darwin-2 operations runbook
+
+Operational knowledge for the magic-164 "Musashi" Leios testnet producer on `aarch64-darwin-2.lan`,
+and for the wallets and pools that live with it. Written 2026-09-14 after a disk-exhaustion outage
+cost a day of measurement and several hours were lost re-deriving facts recorded nowhere.
+
+Everything here is verified against the running system on the date given. Re-verify before acting:
+paths, bundle names and pool state all drift.
+
+---
+
+## 1. Querying balances: `cardano-cli` DOES NOT WORK on this network
+
+`cardano-cli` **cannot query a Dijkstra-era ledger**. Every `query utxo`, `query
+stake-address-info` and similar call dies with:
+
+```
+cardano-cli: shelleyBasedEraConstraints: Dijkstra is not yet supported
+CallStack (from HasCallStack):
+  error, called at src/Cardano/Api/Era/Internal/Eon/ShelleyBasedEra.hs:264:38
+    in cardano-api-10.25.0.0
+```
+
+(observed with `cardano-cli 10.15.1.0 - darwin-aarch64 - ghc-9.6` at
+`~/cardano-tools/cardano-cli`). `query tip` still answers, but **reports the wrong epoch** — it
+assumes an 86400-slot epoch, while magic-164 uses 21600, so it showed `epoch 7` when the chain was
+at epoch 28. Do not trust it for epoch.
+
+**This failure is silent if you redirect stderr.** A shell pipeline of the shape
+`cli query utxo … 2>/dev/null | grep -oE '"lovelace": *[0-9]+' | awk '{s+=$1} END {print s+0}'`
+turns the error into a clean `0`. That produced a plausible-looking table of zero balances for all
+41 wallets, RESERVE included. **Never sum a query you have not error-checked.**
+
+### Use `bean-wallet` instead — it is era-agnostic
+
+```
+kr.co.bitgongjakso.cardano.wallet.cli.WalletCliMain
+```
+
+Classpath is the flood-tool jars plus a bean bundle's jars:
+
+```bash
+CP=$(ls ~/bean/leios-flood/lib/*.jar ~/bean/cardano-bean-98545dfe5-darwin-arm64/lib/*.jar | tr '\n' ':')
+JAVA=~/bean/cardano-bean-6a0f4c3ac-darwin-arm64/jdk/bin/java
+SOCK=~/bean/leios/db/leios/node.socket
+
+"$JAVA" --enable-native-access=ALL-UNNAMED -cp "$CP" \
+  kr.co.bitgongjakso.cardano.wallet.cli.WalletCliMain \
+  balance --socket "$SOCK" --magic 164 --addr-file /tmp/addrs.txt
+```
+
+Subcommands (`<subcommand> --help` for detail):
+
+| subcommand | purpose |
+|---|---|
+| `balance` | `--addr <bech32>` (repeatable) or `--addr-file <p>`, `[--utxos]` |
+| `rewards` | `--stake-addr`, `--stake-addr-file`, or `--stake-vkey` |
+| `send` | `--skey --from --to --amount [--fee] [--dry-run]` |
+| `braid` | self-braid `--addr --count --amount` |
+| `flood` | `--rate --duration [--pattern shawl\|weave --wallets-file]` |
+| `pool reregister` | metadata / relay re-registration, no new deposit |
+| `pool registration-plan` | plan a pool registration |
+
+Exit codes: `0` ok, `1` usage/build error, `2` rejected. This is the same tool the flood generator
+drives (`~/bean/leios-flood/leios-diffuse.sh`), so it is always Dijkstra-current.
+
+### Wallet directory layout
+
+Under `~/bean/keys-leios/<NAME>/`, the payment address file is **`payment.addr`**, not
+`base.addr`. `RESERVE` additionally has `enterprise.addr`. Stake address is `stake.addr` (files
+have **no trailing newline**). Pool dirs also carry `pool.id` (bech32), `cold.vkey`, `vrf.*`,
+`kes.*`, `opcert.cert`, and — importantly — `leios-bls.skey`, `leios-reg.signed`,
+`leios-deleg.signed`.
+
+Wallet families: `BEAN1`–`BEAN10`, `JAVA0`–`JAVA9`, `KALX0`–`KALX9`, `LISP0`–`LISP9`, `RESERVE`.
+
+---
+
+## 2. Pool state (verified 2026-09-14)
+
+Live stake comes from the node's own `σ-watch` log lines, which do **not** go through
+`cardano-cli` and are therefore reliable:
+
+```bash
+tail -c 30000000 ~/bean/leios/node.log | grep -a 'σ-watch' | grep -a "<poolid-prefix>" | tail -1
+```
+
+All 10 BEAN pools are registered. Stake splits cleanly into two groups:
+
+| pools | live stake | delegators |
+|---|---|---|
+| BEAN1, 3, 4, 5, 6 | ~1,028,000–1,039,000 ADA | 3 |
+| BEAN2, 7, 8, 9, 10 | ~18,400–28,300 ADA | 2 |
+
+The second group never received its 1M delegation. Total across pools ≈ **5,255,422 ADA**.
+
+Committee seat stake has a hard cliff: bottom seats near 9,497 ADA, then nothing until a dense
+cluster at exactly 1,000,000 (median ~1,011,629). Exactly 1,000,000 outranks only 5 of 110;
+2,000,000 outranks 96.
+
+### Two blockers keep our pools contributing nothing
+
+1. **KEYLESS seats.** The node logs, per pool: *"holds seat N but that seat is KEYLESS — it
+   registers no usable `leios_key` on-chain, so it CANNOT cast"*. Result: `votes cast=0` against a
+   four-figure `votable` count. Not diffusion, not timing, not a node defect — ingest timings are
+   healthy (noticed and applied inside ~2 slots) and we relay others' votes fine. The pools were
+   registered without a Leios key. `LeiosKeyRegistrationMain` exists in the tree and the per-pool
+   `leios-bls.skey` / `leios-reg.signed` artifacts are already on disk.
+2. **Stale opcerts.** `[forge] pool=… LED but skipped: KES keyPeriod=-2 outside [0,62)`. Issued
+   16 Aug against the pre-respin timeline; the respun chain (systemStart 2026-09-07) puts us two
+   KES periods before the valid range. Every led slot is skipped.
+
+Also: all 10 pools registered with `pool_metadata = null`, so the roll-call's `our seats []`
+under-reports regardless of actual on-chain seats — it matches "ours" by ticker prefix from the
+explorer. **The node's KEYLESS lines are authoritative; the artifact's "our" column is not.**
+Fixable with `pool reregister` / `REREG=1` (no new deposit).
+
+---
+
+## 3. Network parameters (magic-164, respun 2026-09-07)
+
+| parameter | value |
+|---|---|
+| systemStart | `2026-09-07T00:00:00Z` |
+| epochLength | 21600 slots (6 h), slotLength 1 s |
+| keyDeposit | 2,000,000 |
+| poolDeposit | 500,000,000 |
+| minPoolCost | 170,000,000 |
+| slotsPerKESPeriod | 129600, maxKESEvolutions 62 |
+| tau | 75% stake |
+
+Stake snapshot lag is **2 epoch boundaries** (a delegation at 01:30Z in epoch 20 first counted in
+the epoch 22 committee).
+
+---
+
+## 4. What runs on darwin-2, and what does not survive a reboot
+
+`crontab` is blocked from ssh sessions by macOS TCC. The house pattern is **detached bash loops
+reparented to PID 1**. None of them survive a reboot — after any restart, relaunch by hand:
+
+```bash
+cd ~/bean/leios      && nohup ./leios-supervisor.sh      >> supervisor.log          2>&1 &
+cd ~/bean/leios-flood && nohup ./leios-flood-forever.sh  >> flood-forever-loop.log  2>&1 &
+cd ~/bean            && nohup ./auto-delegate-loop.sh    >> auto-delegate-loop.log  2>&1 &
+cd ~/bean            && nohup ./disk-guard-loop.sh       >> disk-guard-loop.log     2>&1 &
+```
+
+Ports: Leios node `:3003`, preview `:3001`, preprod `:3002` — all three co-located on the 16 GB
+box, all three killed together when the volume filled.
+
+`pgrep -f leios-supervisor` **matches the ssh command string itself** and will over-count. Use
+`pgrep -f "leios-supervisor.sh"` with the extension.
+
+The supervisor's prose header names a bundle (`cardano-bean-030498a47`) that is **not** the live
+`BUNDLE=` assignment. Read the assignment, never the comment.
+
+---
+
+## 5. Disk — what actually fills the volume
+
+The volume is 228 GiB. It reached 99.5% on 2026-09-13 and took down all three nodes at ~01:00Z;
+sshd then could not allocate sessions, which presents as `Permission denied (publickey…)` and looks
+exactly like a key/agent problem. **A sudden total ssh lockout on this box is a full-disk symptom
+until proven otherwise.**
+
+Measured breakdown of `~/bean` (137 GB at the time):
+
+| source | size | note |
+|---|---|---|
+| stale chain DBs | 16.2 GB | `db/leios-oldchain-*`, `-staleGenesis-*`, `-stale2-*` |
+| diverged chain kept for RCA | 5.1 GB | `leios-db-diverged-2026-08-30` |
+| old heap dump | 5.2 GB | `preview-oom-heapdump-20260803*.hprof` |
+| unrotated diagnostic logs | 9.5 GB | `forge-adoption*.log`, `node.log` |
+| all 91 bundles | **28.4 GB** | ~320 MB each — **not** the main consumer |
+
+**`du -sg` rounds every directory up to a whole GB** and will wildly overstate a set of many small
+directories; use `du -sm` and divide. This produced a false "138 GB of bundles" reading.
+
+Bundles are mostly **not** disposable: the supervisor carries a documented `ROLLBACK: BUNDLE→…
+(retained)` ladder, 32 entries in the current file and 60 more named only by superseded `.bak-*`
+supervisors. Only 5 bundles (1.6 GB) were referenced by nothing. Do not mass-prune bundles.
+
+`~/bean/disk-guard.sh` + `disk-guard-loop.sh` now prune at 80% and harder at 90%, every 15 min.
+The guard reads the live bundle from `ps`, honours the rollback ladder, never touches `db/leios`,
+and rotates logs by copy-then-truncate so the writer's fd stays valid.
+
+**Truncating `~/bean/leios/node.log` destroys history other tools mine.** The Flood Throughput
+Watch rebuilds its mempool series from `REVALIDATE` lines in that log; truncating to the last 50 MB
+cut its samples from 7,932 to 848. Archive the matched lines before truncating if the series
+matters.
+
+---
+
+## 6. Log reading discipline
+
+`~/bean/leios/node.log` exceeds 5 GB. **Never full-file grep.** Copy a bounded tail first:
+
+```bash
+tail -c 40000000 ~/bean/leios/node.log > /tmp/l.log   # then grep the copy
+awk '/🫘/{f=1} f' /tmp/l.log > /tmp/boot.log          # slice at the last boot banner
+```
+
+Under load a 20 MB tail can exceed a 300 s ssh timeout; drop to 6 MB.
+
+**The canary is `grep -ac UNOBTAINABLE` and `grep -ac closure-gap` — both MUST be 0.**
+
+Cumulative counters must be read as **marginal rates between samples**, never as a rate.
+
+### Overlay stalls are normal and self-resolving
+
+The Leios overlay stalls repeatedly while Praos keeps advancing. Signature: `RBs announced`,
+`votes received` and `EBs received` all frozen across consecutive 1-minute status lines, with
+`certs ready` decaying to 0. Twenty observed; every one self-resolved in **~44–90 min** with no
+intervention. Start times are irregular (intervals from 1h38m to 2h27m) — **do not forecast them**;
+a two-hour cadence appeared to hold twice and then broke.
+
+Confirm with several timestamped samples before calling a stall; two identical readings a minute
+apart are not evidence.
+
+---
+
+## 7. Shell gotchas on this box
+
+- No `python3`, no `timeout`, no `strings`. `perl` works.
+- macOS ships **bash 3.2** — no `mapfile` / `readarray`.
+- `ps -eo rss` requires an entitlement and fails.
+- **Do not patch remote files through nested ssh quoting.** A heredoc sent that way silently did
+  not apply, and the failure was only caught by a follow-up `grep -c`. `scp` the file down, edit it
+  locally with asserted anchors, `scp` it back.
+- Unix socket paths over ~104 bytes fail to bind; deep worktree paths trip this.
+- Pool ids: `pool.id` holds **bech32**, while ledger/log output is **hex**. Convert with
+  `cardano-cli conway stake-pool id --output-format hex --cold-verification-key-file cold.vkey`
+  before comparing, or you will conclude zero pools are registered when all ten are.
+
+---
+
+## 8. Balances snapshot (2026-09-14, via `bean-wallet balance`)
+
+41 addresses, 27 UTxOs, **239,926.71 ADA** total.
+
+| wallet | ADA | | wallet | ADA |
+|---|---:|---|---|---:|
+| BEAN1 | 7,580.97 | | JAVA0 | 9,266.35 |
+| BEAN2 | 19,058.81 | | JAVA1 | 9,259.90 |
+| BEAN3 | 19,047.24 | | JAVA2 | 9,253.29 |
+| BEAN4 | 19,036.01 | | JAVA3 | 9,245.53 |
+| BEAN5 | 19,026.09 | | JAVA4 | 9,239.74 |
+| BEAN6 | 18,893.74 | | JAVA5 | 9,494.54 |
+| BEAN7 | 9,170.51 | | JAVA6 | 9,489.75 |
+| BEAN8 | 9,163.57 | | JAVA7 | 9,484.46 |
+| BEAN9 | 9,156.30 | | JAVA8 | 9,479.01 |
+| BEAN10 | 9,150.19 | | JAVA9 | 9,472.73 |
+| RESERVE | 6,954.51 | | KALX0–9, LISP0–9 | **0.00** (all 20 unfunded) |
+
+BEAN1 is the flood funder and is drained relative to its siblings. Fund pool registrations from
+`RESERVE` (`FUNDER=RESERVE` in `~/bean/reg-leios-pool.sh`) — BEAN1 is one of the 40 flood wallets
+and the generator will spend the UTxO mid-build, producing `BadInputsUTxO`.
