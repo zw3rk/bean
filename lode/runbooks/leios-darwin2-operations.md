@@ -98,6 +98,59 @@ Committee seat stake has a hard cliff: bottom seats near 9,497 ADA, then nothing
 cluster at exactly 1,000,000 (median ~1,011,629). Exactly 1,000,000 outranks only 5 of 110;
 2,000,000 outranks 96.
 
+### A registration certificate is a FULL REPLACEMENT — this is the recurring trap
+
+`pool_registration` replaces the whole record. **Anything the certificate omits is erased.**
+Omit `metadata_url`/`metadata_hash` and the ticker stops resolving; omit `leios_key` and the
+seat silently goes KEYLESS — seated, counted, unable to cast, with no error anywhere. A
+Musashi respin wipes both, which is why the tickers "went missing again".
+
+Two live hazards followed from that:
+
+* `ops-darwin2/rereg-leios-metadata.sh` restores metadata but carries **no** Leios key. Run
+  today it would un-key all 10 pools. It is now disarmed — it exits 2 unless
+  `I_KNOW_THIS_WIPES_LEIOS_KEYS=1`. Backup at `.bak-preguard-20260914`.
+* The reverse is just as easy: a leios-key re-registration that forgets metadata drops the
+  tickers. That is exactly what happened at 03:0x on 2026-09-14 and had to be redone at 04:2x.
+
+**Always re-register carrying BOTH.** `~/bean/pool-registration-guard.sh` does this:
+
+```bash
+bash ~/bean/pool-registration-guard.sh        # report only (exit 1 if any pool incomplete)
+FIX=1 bash ~/bean/pool-registration-guard.sh  # rebuild + submit for incomplete pools
+```
+
+It is driven hourly by `~/bean/pool-guard-loop.sh` (started by `bean-boot.sh`). Its detection
+was proven both ways against real ledger dumps: 10/10 flagged on the pre-fix dump, 0/10 on the
+repaired one — not merely observed to say "OK".
+
+Metadata anchors live in `ops-darwin2/leios-pool-metadata.tsv`; all 19 fetch 200 and hash-match.
+Quirk: **BEAN10 uses `BEAN0.json`** (ticker BEAN0) because `BEAN10.json` 404s.
+
+### Registering a Leios voting key (tag 19 / `leios_key`)
+
+The PoP domain-separation tag is decided by the wire generation — `W35 -> SIGNING_SUITE`,
+`W36 -> POP_SUITE` (`LeiosPopDst`). The respun chain is **W36**, confirmed by the node's boot
+line `🌿 leios wire: W36 (prototype-2026w36 …)`. There is **no wire signal and no error** when
+this is wrong: a mismatched proof seats the pool KEYLESS forever.
+
+Generate the key material with the node-operations tool (needs the native lib paths):
+
+```bash
+com.zw3rk.bean.node.leios.LeiosKeyRegistrationMain --pool-keys ~/bean/keys-leios/<POOL>
+# with -Dcardano.bean.leios.pop.dst=pop   -> prints bls_pubkey (96B) and bls_possession_proof (48B)
+```
+
+**The wallet must run on the SAME bean jars as the node.** Paired with the older
+`cardano-bean-98545dfe5` jars it cannot verify POP_SUITE proofs at all and rejects a correct
+key; with `6a0f4c3ac` it accepts. Falling back to SIGNING_SUITE to "fix" that rejection would
+have registered keys the network rejects, silently.
+
+Fund from **RESERVE** — every BEAN/JAVA/KALX/LISP wallet is in the flood set and the generator
+will spend the input between build and submit (`BadInputsUTxO`; it happened on the first
+attempt). RESERVE holds one spendable input at a time, so submit sequentially and wait for the
+change to reappear before building the next.
+
 ### Two blockers keep our pools contributing nothing
 
 1. **KEYLESS seats.** The node logs, per pool: *"holds seat N but that seat is KEYLESS — it
