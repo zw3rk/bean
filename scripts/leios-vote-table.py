@@ -64,8 +64,12 @@ def ssh(host, cmd):
             ["ssh", "-o", "IdentityAgent=none", "-o", "IdentitiesOnly=yes",
              "-i", os.path.expanduser("~/.ssh/id_rsa"), host, cmd],
             capture_output=True, text=True)
+    if p.returncode == 1 and not (p.stderr or "").strip():
+        # grep(1) exits 1 for "no lines matched". That is a DATA condition, not a transport
+        # failure: report it as empty output and let the caller say what is actually missing.
+        return p.stdout
     if p.returncode != 0:
-        sys.exit(f"ssh {host} failed: {p.stderr.strip()[:400]}")
+        sys.exit(f"ssh {host} failed (rc={p.returncode}): {p.stderr.strip()[:400]}")
     return p.stdout
 
 
@@ -77,7 +81,12 @@ def epoch_of(ts, system_start):
 
 def load_seats(host, logpath, system_start, epoch):
     """seat index -> (pool-id prefix, active stake) for the requested epoch."""
-    raw = ssh(host, f"grep -a 'committee seats:' {logpath}")
+    # The live log is rotated (disk guard, 512MB) but a `committee seats:` line is emitted
+    # only ONCE per epoch, so a rotation can easily discard the only copy for the current
+    # epoch -- it did on 2026-09-15. The guard now mirrors these lines into a sidecar that
+    # rotation never touches; read both, newest wins.
+    sidecar = os.path.join(os.path.dirname(logpath), "committee-seats.log")
+    raw = ssh(host, f"grep -ah 'committee seats:' {sidecar} {logpath} 2>/dev/null || true")
     best = None
     for line in raw.splitlines():
         ts, _, rest = line.partition(" ")
@@ -89,6 +98,11 @@ def load_seats(host, logpath, system_start, epoch):
         except ValueError:
             continue
         best = rest.split("committee seats:", 1)[1].strip()
+    if best is None and not raw.strip():
+        sys.exit(
+            f"no 'committee seats:' line for epoch {epoch} in {logpath} or its sidecar. "
+            "The node emits one per epoch boundary; if the log was just rotated or the node "
+            "just restarted, it reappears at the next boundary.")
     if best is None:
         sys.exit(f"no 'committee seats:' line found for epoch {epoch} in {logpath}")
     seats = {}
