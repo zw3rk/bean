@@ -283,6 +283,23 @@ matters.
 
 ---
 
+## 5b. flyctl IS available — via nix
+
+`flyctl` is not on `PATH` on either host. That is **not** a dead end and must not be reported as
+"relay status unavailable": per the standing ground rules, one-off tools come from nix.
+
+```bash
+TOK=$(grep -E 'access_token' ~/.fly/config.yml | sed -E 's/.*access_token: *//; s/^"//; s/"$//')
+FLY_API_TOKEN="$TOK" nix run nixpkgs#flyctl -- status -a bean-relays
+```
+
+Two gotchas: `nix run nixpkgs#flyctl` alone reports **"no access token available"** even though
+`~/.fly/config.yml` holds one — the nix-run binary does not pick the config up, so pass
+`FLY_API_TOKEN` explicitly. And the first invocation downloads the derivation, so give it a
+generous timeout.
+
+Verified 2026-09-15: 6 relay machines (sin, sjc, fra, iad, nrt, gru), all `started`, version 52.
+
 ## 6. Log reading discipline
 
 `~/bean/leios/node.log` exceeds 5 GB. **Never full-file grep.** Copy a bounded tail first:
