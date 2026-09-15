@@ -29,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 
 /**
  * In-memory <b>store-and-forward</b> backing for bean as a Leios relay: it holds the EB bodies, EB
@@ -70,6 +71,15 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class LeiosRelayStore implements LeiosServable {
 
+  public LeiosRelayStore() {
+    this(System::currentTimeMillis);
+  }
+
+  /** Test seam: the clock that ages {@link #VOTE_SEED_MAX_AGE_MILLIS}. */
+  LeiosRelayStore(LongSupplier clock) {
+    this.clock = clock;
+  }
+
   private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
 
   private final Map<DemoPoint, DemoLeiosFetch.Block> ebs = new ConcurrentHashMap<>();
@@ -100,6 +110,43 @@ public final class LeiosRelayStore implements LeiosServable {
    * #block}/{@link #txs}; this bounds only what we volunteer on subscribe.
    */
   private static final int SEED_OFFER_EBS = 32;
+
+  /**
+   * How long a published vote batch stays eligible to SEED a newly opened subscription.
+   *
+   * <p>A vote is only useful while its EB can still be certified, so replaying an old batch costs
+   * bandwidth and buys nothing. Sized against the vote window ({@code L_hdr + L_vote} slots at
+   * 1 s/slot, with headroom for a reconnect landing mid-window) rather than picked round.
+   */
+  public static final long VOTE_SEED_MAX_AGE_MILLIS = 8_000L;
+
+  /** Hard cap on seeded batches, so a burst cannot make one subscribe unboundedly expensive. */
+  private static final int SEED_VOTE_BATCHES = 16;
+
+  /** Milliseconds, injectable so the ageing above is testable without sleeping. */
+  private final LongSupplier clock;
+
+  /**
+   * Recently published vote batches, newest last, for seeding a subscription that opened after the
+   * cast. WHY THIS EXISTS: the notification log is a linked list and a new {@link Subscription}
+   * starts at the CURRENT tail, so it sees only what is published afterwards. EB offers were
+   * already seeded; votes were not. Measured on magic-164 on 2026-09-15, the sole vote-egress
+   * consumer reconnected with a p50 session lifetime of 280 ms and 73% of its sessions served zero
+   * votes, so most batches were skipped permanently and earned no on-chain credit.
+   *
+   * <p>Guarded by the store monitor, like {@link #ebOrder}.
+   */
+  private final ArrayDeque<SeededVotes> recentVotes = new ArrayDeque<>();
+
+  /** A published batch with the time it was published, for {@link #VOTE_SEED_MAX_AGE_MILLIS}. */
+  private record SeededVotes(long publishedAtMillis, DemoLeiosNotify.Votes notification) {}
+
+  private synchronized void rememberForSeeding(DemoLeiosNotify.Votes votes) {
+    recentVotes.addLast(new SeededVotes(clock.getAsLong(), votes));
+    while (recentVotes.size() > SEED_VOTE_BATCHES) {
+      recentVotes.removeFirst();
+    }
+  }
 
   private void evictOldestBeyondRetention() {
     while (ebOrder.size() > MAX_RETAINED_EBS) {
@@ -320,6 +367,7 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
     Runnable notifyObserver = () -> voteObserver.accept(votes);
+    rememberForSeeding(new DemoLeiosNotify.Votes(votes));
     append(
         new DemoLeiosNotify.Votes(votes),
         own == null ? notifyObserver : () -> own.deliver(notifyObserver));
@@ -628,6 +676,14 @@ public final class LeiosRelayStore implements LeiosServable {
         }
       }
     }
+    // Votes published just before this subscription opened. A reconnecting consumer would
+    // otherwise never see them: the cursor below starts at the CURRENT tail.
+    long cutoff = clock.getAsLong() - VOTE_SEED_MAX_AGE_MILLIS;
+    for (SeededVotes v : recentVotes) {
+      if (v.publishedAtMillis() >= cutoff) {
+        seed.add(v.notification());
+      }
+    }
     return new Subscription(seed, logTail.get());
   }
 
@@ -726,6 +782,11 @@ public final class LeiosRelayStore implements LeiosServable {
     public DemoLeiosNotify next() throws InterruptedException {
       DemoLeiosNotify seeded = seed.poll();
       if (seeded != null) {
+        // A seeded batch is a genuine delivery: count it, or `votes-served` under-reports
+        // exactly when the vote seed is doing its job.
+        if (seeded instanceof DemoLeiosNotify.Votes votes) {
+          votesServed.addAndGet(votes.votes().size());
+        }
         return seeded;
       }
       if (cursor == null) {
