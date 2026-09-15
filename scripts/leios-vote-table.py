@@ -202,11 +202,19 @@ def decode(bitfield, n_seats, order):
     """Bitfield hex -> set of seat indices that signed.  Drops the leading CBOR byte-string header."""
     raw = bytes.fromhex(bitfield)
     need = (n_seats + 7) // 8
-    if len(raw) == need + 1:
-        raw = raw[1:]          # strip the CBOR header; see the note at the top of this file
-    elif len(raw) != need:
-        raise SystemExit(f"bitfield is {len(raw)} bytes; expected {need} or {need + 1} "
-                         f"for a {n_seats}-seat committee")
+    # Strip the CBOR byte-string header by READING it, not by assuming the length. The served value
+    # is `signers` as CBOR, so byte 0 is 0x40|len for any len < 24 -- and the encoder is free to pad
+    # the string WIDER than ceil(n_seats/8): the respun magic-164 chain's first certificate (block
+    # 17532) carried 0x4b + 11 bytes = 88 bits against a 79-seat committee, whose minimum is 10.
+    # That certificate is perfectly well-formed -- its highest set bit is 72, inside the committee,
+    # and the padding invariant below still proves the decode. Requiring exactly `need` or `need+1`
+    # rejected it and, because the check was a SystemExit, took the WHOLE roll call down with it:
+    # precisely the failure the padding guard below was softened to avoid ("one bad input must not
+    # take the instrument down"), which was never applied to the length check.
+    if len(raw) > 1 and (raw[0] & 0xe0) == 0x40 and (raw[0] & 0x1f) == len(raw) - 1:
+        raw = raw[1:]          # a well-formed CBOR bstr header; see the note at the top of this file
+    if len(raw) * 8 < n_seats:
+        raise BitfieldTooShort(len(raw), need, n_seats)
     signed = set()
     for i in range(n_seats):
         byte, bit = raw[i // 8], i % 8
@@ -232,6 +240,19 @@ class PaddingBitSet(Exception):
     def __init__(self, bit):
         super().__init__(f"padding bit {bit} set past the committee")
         self.bit = bit
+
+
+class BitfieldTooShort(Exception):
+    """A certificate cannot even address every seat -- skip that block, keep the report.
+
+    Only a bitfield NARROWER than the committee is undecodable; a wider one is padding, which the
+    invariant in `decode` already checks. Non-fatal for the same reason PaddingBitSet is.
+    """
+
+    def __init__(self, got, need, n_seats):
+        super().__init__(f"bitfield is {got} bytes, under the {need} a {n_seats}-seat "
+                         f"committee needs")
+        self.got, self.need, self.n_seats = got, need, n_seats
 
 
 PAGE = """<title>Leios Roll Call</title>
@@ -623,6 +644,9 @@ def main():
                 sg = decode(bf, len(seats), a.bit_order)
             except PaddingBitSet as odd:
                 anomalies.append((b["block_no"], f"bit {odd.bit} past {len(seats)} seats"))
+                continue
+            except BitfieldTooShort as short:
+                anomalies.append((b["block_no"], str(short)))
                 continue
             st = signed_stake(sg, seats)
             if st < TAU - 0.5:  # half a point of slack for stake-snapshot rounding
