@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
@@ -102,8 +103,8 @@ import java.util.concurrent.atomic.AtomicLong;
  * plain RB. That is the fail-closed direction, it costs at most one certification opportunity, and
  * in practice it cannot even arise: the vote window is {@code [announce+3, announce+7]} while
  * certification needs {@code gap > }{@link LeiosParams#minCertificationGap()} ({@code 10} under
- * prototype-2026w35, governed from prototype-2026w36), so three
- * slots separate the last cast from the first slot that could carry its certificate.
+ * prototype-2026w35, governed from prototype-2026w36), so three slots separate the last cast from
+ * the first slot that could carry its certificate.
  *
  * <p>The <b>committee-generation lifecycle</b> is what the rest of it turns on, and it has exactly
  * one rule: every mutable field of an {@link RbContext} — its tally, its ready certificate and its
@@ -591,9 +592,9 @@ public final class LeiosProducerService {
   private volatile LeiosVoteAccounting voteAccounting = LeiosVoteAccounting.NONE;
 
   /**
-   * The vote-time closure check ({@link LeiosVoteClosureCheck}), or {@code null} when unwired
-   * (the default — voting is then entirely unaffected by this class's existence). Volatile: set
-   * once at wiring, read by the vote-pulse/forge threads.
+   * The vote-time closure check ({@link LeiosVoteClosureCheck}), or {@code null} when unwired (the
+   * default — voting is then entirely unaffected by this class's existence). Volatile: set once at
+   * wiring, read by the vote-pulse/forge threads.
    *
    * <p><b>MONITOR must be provably unable to reduce participation.</b> Every caller of this field
    * that can affect casting lives in {@link #closureCheckOnce} and its callers; see {@link
@@ -607,11 +608,11 @@ public final class LeiosProducerService {
    * Announcement-triggered closure acquisition (the no-offer hole fix — a 2026-08 live-producer
    * vote audit's largest recoverable bucket: ~13 rows per 2.5h where the network voted and bean
    * missed because NO acquisition ever started). {@code null} (the default) leaves acquisition
-   * entirely offer/CertRB-backstop-driven, exactly as before this field existed. When set, a
-   * fresh announcement whose closure the store does not yet hold escalates the puller's
-   * throwaway ladder immediately from {@link #onRbAnnouncement} — see there for the freshness
-   * gate that keeps a catch-up replay from dialing thousands of dead ladders. Volatile: set once
-   * at wiring, read by the announcement-intake path.
+   * entirely offer/CertRB-backstop-driven, exactly as before this field existed. When set, a fresh
+   * announcement whose closure the store does not yet hold escalates the puller's throwaway ladder
+   * immediately from {@link #onRbAnnouncement} — see there for the freshness gate that keeps a
+   * catch-up replay from dialing thousands of dead ladders. Volatile: set once at wiring, read by
+   * the announcement-intake path.
    */
   private volatile java.util.function.Consumer<DemoPoint> announcedClosureAcquirer;
 
@@ -653,12 +654,12 @@ public final class LeiosProducerService {
   /**
    * How long the vote pulse should sleep given {@code millisToBoundary} until the next slot starts.
    *
-   * <p>A certificate freezes the instant a node's verified weight first crosses tau, so inclusion is
-   * a sub-second arrival race. The vote window opens ON a slot boundary ({@code announce+3}), but a
-   * flat {@value #VOTE_PULSE_MILLIS} ms sleep evaluates the gate at an arbitrary phase — a uniform
-   * 0-{@value #VOTE_PULSE_MILLIS} ms delay, mean ~125 ms, given away on every vote. Measured cast
-   * offsets bear that out: p50 149 ms, essentially all quantization rather than network or closure
-   * cost.
+   * <p>A certificate freezes the instant a node's verified weight first crosses tau, so inclusion
+   * is a sub-second arrival race. The vote window opens ON a slot boundary ({@code announce+3}),
+   * but a flat {@value #VOTE_PULSE_MILLIS} ms sleep evaluates the gate at an arbitrary phase — a
+   * uniform 0-{@value #VOTE_PULSE_MILLIS} ms delay, mean ~125 ms, given away on every vote.
+   * Measured cast offsets bear that out: p50 149 ms, essentially all quantization rather than
+   * network or closure cost.
    *
    * <p>The sleep is still capped at the old cadence, so behaviour away from a boundary is unchanged
    * and the pulse can never become slower; only the last hop before a boundary is shortened to land
@@ -680,23 +681,24 @@ public final class LeiosProducerService {
 
   /**
    * Publish this bean's own votes as ONE batch per vote instead of one batch for all of them
-   * ({@code -Dcardano.bean.leios.vote.splitBatches}). Default OFF — today's behaviour byte-for-byte.
+   * ({@code -Dcardano.bean.leios.vote.splitBatches}). Default OFF — today's behaviour
+   * byte-for-byte.
    *
-   * <p><b>Why the experiment exists.</b> On 2026-09-01 this bean's six seats signed at 78.4 / 54.1 /
-   * 32.4 / 27.0 / 18.9 / 16.2 percent of epoch-103 certificates — strictly monotone in the order the
-   * votes are cast (rank correlation −1.0 over 141 batches, every one of them complete and in the
-   * same order). It is position, not stake: the cast order is not weight order, and the seat with
-   * the MOST stake of the six sits second and signs 24 points below the seat ahead of it.
+   * <p><b>Why the experiment exists.</b> On 2026-09-01 this bean's six seats signed at 78.4 / 54.1
+   * / 32.4 / 27.0 / 18.9 / 16.2 percent of epoch-103 certificates — strictly monotone in the order
+   * the votes are cast (rank correlation −1.0 over 141 batches, every one of them complete and in
+   * the same order). It is position, not stake: the cast order is not weight order, and the seat
+   * with the MOST stake of the six sits second and signs 24 points below the seat ahead of it.
    *
    * <p><b>What it is expected to show — and the honest prediction is "nothing".</b> Every per-batch
    * cap has been ruled out: {@code LeiosRelayStore.publishOwnVotes} appends the whole list
-   * atomically with no bound, six votes are ~840 bytes against a 131072-byte relay carry budget, and
-   * neither {@code LeiosVoteTally.offer} nor {@code EbCertifier.offer} refuses a post-quorum vote.
-   * What DOES close is {@code certificate()}, which finalizes when quorum is reached, so a vote
-   * verified after that moment is simply absent. Splitting the batch does not get any vote verified
-   * earlier — it adds message overhead — so it should NOT move the gradient. It is worth running
-   * precisely because it is cheap and falsifiable: if the gradient flattens, the cause is per-batch
-   * handling somewhere not yet found, and every conclusion above is wrong.
+   * atomically with no bound, six votes are ~840 bytes against a 131072-byte relay carry budget,
+   * and neither {@code LeiosVoteTally.offer} nor {@code EbCertifier.offer} refuses a post-quorum
+   * vote. What DOES close is {@code certificate()}, which finalizes when quorum is reached, so a
+   * vote verified after that moment is simply absent. Splitting the batch does not get any vote
+   * verified earlier — it adds message overhead — so it should NOT move the gradient. It is worth
+   * running precisely because it is cheap and falsifiable: if the gradient flattens, the cause is
+   * per-batch handling somewhere not yet found, and every conclusion above is wrong.
    */
   private volatile boolean splitVoteBatches =
       Boolean.getBoolean("cardano.bean.leios.vote.splitBatches");
@@ -1056,6 +1058,7 @@ public final class LeiosProducerService {
     // first-writer-wins; 0 means "not yet".
     volatile long announceSeenMillis;
     volatile long closureHeldMillis;
+
     /** Wall-clock at which this RB's own tally first crossed tau (P3). 0 until it does. */
     volatile long ownTallyCrossedMillis;
 
@@ -1176,7 +1179,17 @@ public final class LeiosProducerService {
       if (!advanceTo(current)) {
         return false;
       }
-      return finalizeIfQuorum(gen.tally().offer(vote));
+      return finalizeIfQuorum(gen.tally().offer(castOf(vote)));
+    }
+
+    /**
+     * The wire→consensus boundary conversion: the pre-freeze demo-wire vote as the field-for-field
+     * {@link CastVote} the tally consumes. It lives here, on the node-app side, so a testnet wire
+     * respin cannot reach into {@code consensus} (T5/F5a); the three fields are identical, so this
+     * is a copy and nothing about admission, weighting, or the certificate bitfield moves.
+     */
+    private static CastVote castOf(DemoLeiosNotify.Vote vote) {
+      return new CastVote(vote.rbHash(), vote.voterId(), vote.signature());
     }
 
     /**
@@ -1242,7 +1255,7 @@ public final class LeiosProducerService {
       // closed; the caller records it per seat. That is the mechanism reproduced locally, on the
       // one node we can observe. RbContext is static, so the counters live on the service.
       boolean afterCert = gen.certificate() != null;
-      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(vote)), afterCert);
+      return new OwnApply(true, finalizeIfQuorum(gen.tally().offerOwn(castOf(vote))), afterCert);
     }
 
     /**
@@ -1439,12 +1452,7 @@ public final class LeiosProducerService {
       return Optional.empty();
     }
     return buildW32CommitteeState(
-        sourceEpoch,
-        w32Distribution,
-        operatorSecretsByPoolIdHex,
-        localPoolIds,
-        params,
-        prototype);
+        sourceEpoch, w32Distribution, operatorSecretsByPoolIdHex, localPoolIds, params, prototype);
   }
 
   /**
@@ -2331,9 +2339,9 @@ public final class LeiosProducerService {
   }
 
   /**
-   * Attach the announcement-triggered closure acquirer ({@code null} restores the unwired
-   * default — acquisition stays entirely offer/CertRB-backstop-driven). Call once at wiring; see
-   * {@link #announcedClosureAcquirer}'s javadoc for what this closes.
+   * Attach the announcement-triggered closure acquirer ({@code null} restores the unwired default —
+   * acquisition stays entirely offer/CertRB-backstop-driven). Call once at wiring; see {@link
+   * #announcedClosureAcquirer}'s javadoc for what this closes.
    */
   public void setAnnouncedClosureAcquirer(java.util.function.Consumer<DemoPoint> acquirer) {
     this.announcedClosureAcquirer = acquirer;
@@ -2378,13 +2386,14 @@ public final class LeiosProducerService {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
             LeiosIngestProbe.registered(rbHash, rbSlot);
-            return stampSeen(new RbContext(
-                rbSlot,
-                rbHash.clone(),
-                announcedEbHash.clone(),
-                state,
-                params.tauNum(),
-                params.tauDen()));
+            return stampSeen(
+                new RbContext(
+                    rbSlot,
+                    rbHash.clone(),
+                    announcedEbHash.clone(),
+                    state,
+                    params.tauNum(),
+                    params.tauDen()));
           });
     } finally {
       committeeLifecycle.readLock().unlock();
@@ -2434,8 +2443,8 @@ public final class LeiosProducerService {
    * has no slot clock, and deriving one from the slot number alone carries up to a full slot of
    * error.
    *
-   * <p>A large {@code seen2closure} is a closure-fetch problem; a small one against a large
-   * {@code seen2cast} is pulse quantization. {@code ?} means the stamp was never taken.
+   * <p>A large {@code seen2closure} is a closure-fetch problem; a small one against a large {@code
+   * seen2cast} is pulse quantization. {@code ?} means the stamp was never taken.
    */
   static String castDecomposition(
       long announceSeenMillis, long closureHeldMillis, long castMillis) {
@@ -3304,8 +3313,8 @@ public final class LeiosProducerService {
   /**
    * The announced EB's transaction closure, if held — the SAME two sources {@link #closureHeld}
    * consults, in the same order, but returning the bytes rather than a boolean: the vote-time
-   * closure check needs the closure itself to validate. {@code null} when neither source has it
-   * (a possible-but-rare eviction between the cast and the window-close check, since {@link
+   * closure check needs the closure itself to validate. {@code null} when neither source has it (a
+   * possible-but-rare eviction between the cast and the window-close check, since {@link
    * #closureHeld} was already {@code true} at cast time).
    */
   private List<byte[]> heldClosureBytes(RbContext ctx) {

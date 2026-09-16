@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -34,9 +33,9 @@ import org.junit.jupiter.api.Test;
  * {@link LeiosVoteTally} — the respin per-announcing-RB vote tally that assembles the real {@code
  * [signers_bitfield, 48B aggregate]} certificate at τ=3/4 of committee weight, and verifies one:
  * aggregate the set-bit voters' G2 keys, one pairing over the 34-byte {@code 0x58 0x20 ‖ rbHash}
- * preimage, plus the weight check ({@code Cardano.Crypto.Leios verifyLeiosCert} /
- * {@code LeiosVoteState.hs}). Keys are the pool-id-derived demo scheme (the prototype's
- * committee), so the whole round-trip needs no key exchange.
+ * preimage, plus the weight check ({@code Cardano.Crypto.Leios verifyLeiosCert} / {@code
+ * LeiosVoteState.hs}). Keys are the pool-id-derived demo scheme (the prototype's committee), so the
+ * whole round-trip needs no key exchange.
  */
 final class LeiosVoteTallyTest {
 
@@ -59,8 +58,7 @@ final class LeiosVoteTallyTest {
   /** stakes 100/200/300 (total 600) at σ_c=1/1 — seats ascending: 0→100, 1→200, 2→300. */
   private static LeiosCommittee committee() {
     return LeiosCommittee.select(
-        List.of(
-            new PoolStake(pid(1), 100), new PoolStake(pid(2), 200), new PoolStake(pid(3), 300)),
+        List.of(new PoolStake(pid(1), 100), new PoolStake(pid(2), 200), new PoolStake(pid(3), 300)),
         1,
         1);
   }
@@ -74,11 +72,9 @@ final class LeiosVoteTallyTest {
     return keys;
   }
 
-  private static DemoLeiosNotify.Vote vote(LeiosCommittee c, int voterId, byte[] rb) {
-    BigInteger sk =
-        BlsVote.demoVoteSecretKeyFromPoolId(c.member(voterId).orElseThrow().poolId());
-    return new DemoLeiosNotify.Vote(
-        rb, voterId, BlsVote.signDemoVote(sk, LeiosVoteTally.preimage(rb)));
+  private static CastVote vote(LeiosCommittee c, int voterId, byte[] rb) {
+    BigInteger sk = BlsVote.demoVoteSecretKeyFromPoolId(c.member(voterId).orElseThrow().poolId());
+    return new CastVote(rb, voterId, BlsVote.signDemoVote(sk, LeiosVoteTally.preimage(rb)));
   }
 
   @Test
@@ -109,9 +105,7 @@ final class LeiosVoteTallyTest {
     LeiosCommittee cx =
         LeiosCommittee.select(
             List.of(
-                new PoolStake(pid(1), 150),
-                new PoolStake(pid(2), 150),
-                new PoolStake(pid(3), 300)),
+                new PoolStake(pid(1), 150), new PoolStake(pid(2), 150), new PoolStake(pid(3), 300)),
             1,
             1);
     LeiosVoteTally tx = new LeiosVoteTally(cx, keys(cx), rb, 3, 4);
@@ -192,12 +186,11 @@ final class LeiosVoteTallyTest {
     // Wrong target rbHash.
     assertFalse(tally.offer(vote(c, 0, rbHash(7))), "a vote for another RB is rejected");
     // Out-of-committee voter id.
-    DemoLeiosNotify.Vote member = vote(c, 0, rb);
-    assertFalse(
-        tally.offer(new DemoLeiosNotify.Vote(rb, 9, member.signature())), "seat 9 of 3 rejected");
+    CastVote member = vote(c, 0, rb);
+    assertFalse(tally.offer(new CastVote(rb, 9, member.signature())), "seat 9 of 3 rejected");
     // Wrong signature (signed by another seat's key).
     assertFalse(
-        tally.offer(new DemoLeiosNotify.Vote(rb, 1, member.signature())),
+        tally.offer(new CastVote(rb, 1, member.signature())),
         "seat 0's signature under seat 1's key rejected");
     // Valid then duplicate.
     assertTrue(tally.offer(member));

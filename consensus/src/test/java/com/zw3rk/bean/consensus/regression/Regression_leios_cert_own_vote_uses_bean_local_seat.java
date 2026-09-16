@@ -21,12 +21,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
@@ -155,7 +155,7 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
   }
 
   /** The wire vote a peer emits: its signature under the seat the NETWORK gives it. */
-  private static DemoLeiosNotify.Vote peerVote(LeiosCommittee network, String name) {
+  private static CastVote peerVote(LeiosCommittee network, String name) {
     Row r = row(name);
     int networkSeat = network.voterId(r.poolId()).orElseThrow();
     return vote(r, networkSeat);
@@ -165,17 +165,17 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
    * The vote bean casts for its own pool — {@code LeiosProducerService.tryVoteRespin} stamps {@code
    * committee.voterId(pool.poolId())}, i.e. BEAN's local seat, which is the whole defect.
    */
-  private static DemoLeiosNotify.Vote beanOwnVote(LeiosCommittee bean, String name) {
+  private static CastVote beanOwnVote(LeiosCommittee bean, String name) {
     Row r = row(name);
     int beanSeat = bean.voterId(r.poolId()).orElseThrow();
     return vote(r, beanSeat);
   }
 
-  private static DemoLeiosNotify.Vote vote(Row r, int claimedSeat) {
+  private static CastVote vote(Row r, int claimedSeat) {
     byte[] sig =
         BlsVote.signDemoVote(
             BlsVote.demoVoteSecretKeyFromPoolId(r.poolId()), LeiosVoteTally.preimage(RB_HASH));
-    return new DemoLeiosNotify.Vote(RB_HASH, claimedSeat, sig);
+    return new CastVote(RB_HASH, claimedSeat, sig);
   }
 
   /** Pins the fixture: bean's drift transposes exactly seats 0–3 and nothing else. */

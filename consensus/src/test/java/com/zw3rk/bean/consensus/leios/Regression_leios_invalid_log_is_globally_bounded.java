@@ -19,8 +19,6 @@ package com.zw3rk.bean.consensus.leios;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
-
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
@@ -30,9 +28,9 @@ import org.junit.jupiter.api.Test;
  * <p>The per-RB throttle (first N, then every 100th) bounds one tally. It does not bound the
  * producer: every new announcing RB starts a fresh allowance, so at roughly one RB per second the
  * floor is ~14,400 lines/hour, and the retention window lets thousands of live contexts spend their
- * allowance at once. The {@code printf} runs INSIDE the offer path, so an unbounded diagnostic would
- * delay vote processing — perturbing the very producer the instrumentation exists to measure, and
- * flooding the multi-gigabyte log it exists to make readable.
+ * allowance at once. The {@code printf} runs INSIDE the offer path, so an unbounded diagnostic
+ * would delay vote processing — perturbing the very producer the instrumentation exists to measure,
+ * and flooding the multi-gigabyte log it exists to make readable.
  *
  * <p>This pins the ceiling itself. Deleting the budget check leaves every other test in this area
  * green, which is precisely why it needs its own regression: a guard nothing tests is a guard a
@@ -71,9 +69,9 @@ final class Regression_leios_invalid_log_is_globally_bounded {
   }
 
   /** A signature from a pool the committee does not contain — the RESOLVE_INVALID branch. */
-  private static DemoLeiosNotify.Vote strangerVote(int voterId) {
+  private static CastVote strangerVote(int voterId) {
     java.math.BigInteger sk = BlsVote.demoVoteSecretKeyFromPoolId(pool(99));
-    return new DemoLeiosNotify.Vote(
+    return new CastVote(
         RB_HASH, voterId, BlsVote.signDemoVote(sk, LeiosVoteTally.preimage(RB_HASH)));
   }
 
@@ -110,7 +108,9 @@ final class Regression_leios_invalid_log_is_globally_bounded {
     }
   }
 
-  /** (+) With allowance remaining, the same vote IS named — the ceiling gates, it does not disable. */
+  /**
+   * (+) With allowance remaining, the same vote IS named — the ceiling gates, it does not disable.
+   */
   @Test
   @DisplayName("(+) with budget remaining the invalid vote is still named")
   void withBudgetRemainingTheInvalidVoteIsStillNamed() {

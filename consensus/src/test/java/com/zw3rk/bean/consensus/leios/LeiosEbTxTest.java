@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -106,8 +106,7 @@ final class LeiosEbTxTest {
     byte[] refHash = Blake2b.hash256(tx); // EB references a tx by Blake2b256(serialize' tx)
 
     // The EB references this tx; its bytes are the ones we fetched.
-    DemoLeiosFetch.Block eb =
-        new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(refHash, tx.length)));
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(refHash, tx.length)));
     Map<String, byte[]> fetched = Map.of(HexFormat.of().formatHex(refHash), tx);
 
     // Synthetic starting UTxO: the input the tx spends is present (a real magic-164 ledger is
@@ -136,8 +135,7 @@ final class LeiosEbTxTest {
     byte[] body = txBody(filled(32, 0xCD), 0, filled(29, 0x22), 500_000, 50_000);
     byte[] tx = standaloneTx(body);
     byte[] refHash = Blake2b.hash256(tx);
-    DemoLeiosFetch.Block eb =
-        new DemoLeiosFetch.Block(List.of(new DemoLeiosFetch.TxRef(refHash, tx.length)));
+    EndorserBlock eb = new EndorserBlock(List.of(new EndorserBlock.TxRef(refHash, tx.length)));
     Map<String, byte[]> fetched = Map.of(HexFormat.of().formatHex(refHash), tx);
 
     // Empty UTxO ⇒ the tx's input is unknown ⇒ a UTXO failure.

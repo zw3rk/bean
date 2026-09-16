@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -62,8 +63,8 @@ import org.junit.jupiter.api.Test;
  *       committee, and rejected the whole block.
  *   <li><b>Non-monotonic rebinding.</b> Callers passed a previously-captured {@code CommitteeState}
  *       and rebinding compared it by object identity, which detects difference but cannot ORDER —
- *       so a delayed thread dragged a context BACKWARDS onto an older committee, discarding a
- *       newer tally and admitting stale-seat votes.
+ *       so a delayed thread dragged a context BACKWARDS onto an older committee, discarding a newer
+ *       tally and admitting stale-seat votes.
  *   <li><b>An unassociated certificate.</b> The encoded cert carried no record of the state it was
  *       aggregated under, so nothing downstream could check the association.
  *   <li><b>A dead local-vote repair.</b> {@code localVoted} was consulted in {@code tryVoteRespin}
@@ -77,10 +78,10 @@ import org.junit.jupiter.api.Test;
  * </ol>
  *
  * <p><b>The fixtures.</b> Committee A = {P1:300, P0:100} of 400; committee B adds P2:400 for a
- * total of 800. σ_c = 99/100 seats every pool in both, descending σ, so the seat table is A =
- * [P1, P0] and B = [P2, P1, P0] — every one of bean's own seats renumbers across the refresh,
- * which is the live epoch-boundary shape. τ = 3/4, so P1 alone certifies under A (300/400) and
- * nothing short of P2+P1 certifies under B.
+ * total of 800. σ_c = 99/100 seats every pool in both, descending σ, so the seat table is A = [P1,
+ * P0] and B = [P2, P1, P0] — every one of bean's own seats renumbers across the refresh, which is
+ * the live epoch-boundary shape. τ = 3/4, so P1 alone certifies under A (300/400) and nothing short
+ * of P2+P1 certifies under B.
  */
 final class Regression_leios_committee_generation_lifecycle {
 
@@ -124,7 +125,9 @@ final class Regression_leios_committee_generation_lifecycle {
 
   private static final byte[] Q2 = pool(6);
 
-  /** {@code WHALE} 10 000 000, {@code NEAR} 1 000 000, {@code P0} 999 000 — NEAR and P0 adjacent. */
+  /**
+   * {@code WHALE} 10 000 000, {@code NEAR} 1 000 000, {@code P0} 999 000 — NEAR and P0 adjacent.
+   */
   private static LeiosBlsStakeDistribution nearDist() {
     return LeiosTestStake.keyed(
         List.of(
@@ -146,10 +149,10 @@ final class Regression_leios_committee_generation_lifecycle {
 
   /**
    * Committee A′: A with P1 one lovelace richer. SAME seat table, SAME keys — so a vote stamped
-   * under A is a current-seat vote under A′ too — and P1 alone still clears τ (301·4 ≥ 3·401). It is
-   * nonetheless an EFFECTIVE change, so refreshing between A and A′ advances the generation every
-   * time. That is what lets the certify racer rebuild a certificate under every generation it sees,
-   * instead of losing the only one to the first refresh and then racing an empty window.
+   * under A is a current-seat vote under A′ too — and P1 alone still clears τ (301·4 ≥ 3·401). It
+   * is nonetheless an EFFECTIVE change, so refreshing between A and A′ advances the generation
+   * every time. That is what lets the certify racer rebuild a certificate under every generation it
+   * sees, instead of losing the only one to the first refresh and then racing an empty window.
    */
   private static LeiosBlsStakeDistribution distAprime() {
     return LeiosTestStake.keyed(List.of(new PoolStake(P0, 100), new PoolStake(P1, 301)));
@@ -162,8 +165,8 @@ final class Regression_leios_committee_generation_lifecycle {
   /** A producer seated under committee A, running bean's own pool P0. */
   private static LeiosProducerService serviceOnA() {
     return LeiosProducerService.build(
-                0,
-                LeiosTestStake.DEVNET_EPOCHS,
+            0,
+            LeiosTestStake.DEVNET_EPOCHS,
             distA(),
             LeiosTestStake.operators(List.of(P0)),
             List.of(P0),
@@ -184,8 +187,7 @@ final class Regression_leios_committee_generation_lifecycle {
   /** The committee state a distribution yields, from the same construction production uses. */
   private static LeiosProducerService.CommitteeState stateOf(LeiosBlsStakeDistribution dist) {
     return LeiosProducerService.buildCommitteeState(
-                0,
-            dist, LeiosTestStake.operators(List.of(P0)), List.of(P0))
+            0, dist, LeiosTestStake.operators(List.of(P0)), List.of(P0))
         .orElseThrow();
   }
 
@@ -202,6 +204,16 @@ final class Regression_leios_committee_generation_lifecycle {
     return new DemoLeiosNotify.Vote(rbHash, committee.voterId(poolId).orElseThrow(), sig);
   }
 
+  /**
+   * The wire→consensus boundary conversion {@code LeiosProducerService.RbContext.castOf} performs
+   * in production: the demo-wire vote as the {@link CastVote} the tally consumes. Tests that drive
+   * a {@link LeiosVoteTally} directly go through it, so they exercise the same copy the live path
+   * does.
+   */
+  private static CastVote castOf(DemoLeiosNotify.Vote vote) {
+    return new CastVote(vote.rbHash(), vote.voterId(), vote.signature());
+  }
+
   // ---------------------------------------------------------------------------------------------
   // Defect 1 + 3 + 5 — a certificate must not outlive the committee it was aggregated under.
   // ---------------------------------------------------------------------------------------------
@@ -211,9 +223,9 @@ final class Regression_leios_committee_generation_lifecycle {
    *
    * <p>This is the whole cost of lazy rebinding. Nothing re-binds a context except {@code offer},
    * so an epoch boundary that lands in a quiet moment — the common case, since a context's votes
-   * arrive in a 5-slot burst and the boundary does not wait for one — leaves the old certificate
-   * in place. The forge then embeds a certificate whose bitfield names seats of a committee that
-   * no longer exists, and every peer rejects the block that carries it.
+   * arrive in a 5-slot burst and the boundary does not wait for one — leaves the old certificate in
+   * place. The forge then embeds a certificate whose bitfield names seats of a committee that no
+   * longer exists, and every peer rejects the block that carries it.
    */
   @Test
   @DisplayName("(-) a refresh with no subsequent vote must invalidate the cached certificate")
@@ -230,7 +242,8 @@ final class Regression_leios_committee_generation_lifecycle {
         "precondition: the cert assembled under committee A and certifyFor would embed it");
 
     // The epoch boundary. NOTHING votes afterwards — the whole point.
-    assertTrue(svc.refreshCommittee(0, distB()), "the changed distribution must swap the committee");
+    assertTrue(
+        svc.refreshCommittee(0, distB()), "the changed distribution must swap the committee");
     assertEquals(1L, svc.currentCommitteeState().generation(), "an effective swap advances by one");
     assertEquals(
         1L,
@@ -330,7 +343,8 @@ final class Regression_leios_committee_generation_lifecycle {
 
     svc.onVoteTick(3004); // still inside the window, now under committee B
 
-    assertEquals(2, diffused.size(), "bean must cast again — its earlier vote named a foreign seat");
+    assertEquals(
+        2, diffused.size(), "bean must cast again — its earlier vote named a foreign seat");
     assertEquals(
         committeeOf(distB()).voterId(P0).orElseThrow(),
         diffused.get(1).voterId(),
@@ -392,8 +406,8 @@ final class Regression_leios_committee_generation_lifecycle {
    *
    * <p>The previous attempt at this area cleared {@code certificate} on rebind while {@code
    * certifyFor} still read the field twice — a null-check then a {@code clone()} — and put an NPE
-   * on the FORGE path, losing a leader slot. That is the worst failure mode here, so it gets its own
-   * guard even though the value it protects is only observable at the decision point.
+   * on the FORGE path, losing a leader slot. That is the worst failure mode here, so it gets its
+   * own guard even though the value it protects is only observable at the decision point.
    *
    * <p><b>The window has to be OPEN for a racer to find it.</b> This test used to refresh A → B,
    * which discards the certificate and — because P1 alone is under τ on B — leaves nothing able to
@@ -411,7 +425,8 @@ final class Regression_leios_committee_generation_lifecycle {
    * the aliasing case below are the deterministic halves.
    */
   @Test
-  @DisplayName("certifyFor never throws, and only ever hands out a verifying cert, while refreshes race")
+  @DisplayName(
+      "certifyFor never throws, and only ever hands out a verifying cert, while refreshes race")
   void certifyForNeverThrowsWhileRefreshesRaceIt() throws InterruptedException {
     LeiosProducerService svc = serviceOnA();
     svc.enableDemoWire();
@@ -448,8 +463,7 @@ final class Regression_leios_committee_generation_lifecycle {
                     // A and A′ share seats and keys, so a certificate aggregated under either must
                     // verify against either. Anything the forge is handed has to be embeddable.
                     assertTrue(
-                        LeiosVoteTally.verify(
-                            a.committee(), a.committeeKeys(), rbX, decoded, 3, 4),
+                        LeiosVoteTally.verify(a.committee(), a.committeeKeys(), rbX, decoded, 3, 4),
                         "a certificate handed to the forge must VERIFY against the committee");
                   }
                 }
@@ -502,16 +516,16 @@ final class Regression_leios_committee_generation_lifecycle {
    * equivocation.
    *
    * <p>Clearing the local-vote guard on an advance permits one cast per (pool, RB, GENERATION)
-   * rather than per (pool, RB). That is only safe if the network cannot count both, so it is checked
-   * here against the real wire format and the real verification path rather than argued:
+   * rather than per (pool, RB). That is only safe if the network cannot count both, so it is
+   * checked here against the real wire format and the real verification path rather than argued:
    *
    * <ol>
-   *   <li>The BLS preimage is {@code 0x5820‖rbHash} ({@code LeiosVoteTally.preimage}) — the seat and
-   *       the committee are NOT signed. Both casts are therefore the same 48 bytes, differing only
-   *       in the unsigned {@code voter_id}: the same statement re-addressed, not a second one.
-   *   <li>{@code LeiosVoteTally} dedups by RECOVERED SIGNER IDENTITY ({@code countedSigners}), not by
-   *       claimed seat, and BLS makes the verifying key unique — so whichever branch the stale-seat
-   *       cast takes, its weight is charged once.
+   *   <li>The BLS preimage is {@code 0x5820‖rbHash} ({@code LeiosVoteTally.preimage}) — the seat
+   *       and the committee are NOT signed. Both casts are therefore the same 48 bytes, differing
+   *       only in the unsigned {@code voter_id}: the same statement re-addressed, not a second one.
+   *   <li>{@code LeiosVoteTally} dedups by RECOVERED SIGNER IDENTITY ({@code countedSigners}), not
+   *       by claimed seat, and BLS makes the verifying key unique — so whichever branch the
+   *       stale-seat cast takes, its weight is charged once.
    *   <li>A dropped vote carries no misbehaviour treatment anywhere on the respin path: {@code
    *       offer} returns false, the vote is discarded, and there is no scoring, ban or equivocation
    *       proof for demo-wire votes.
@@ -520,29 +534,32 @@ final class Regression_leios_committee_generation_lifecycle {
    * <p>Both dedup branches are exercised, because they are reached by different reseats: a
    * weight-DISTANT stale seat is rejected as unrecoverable, a weight-NEAR one is recovered onto the
    * signer's true seat and then deduped there. <b>Both here arrive in the SAFE order</b> — the
-   * current-seat vote first. That is the only order this case can speak about; the stale-first order
-   * is a different outcome entirely and has its own case below.
+   * current-seat vote first. That is the only order this case can speak about; the stale-first
+   * order is a different outcome entirely and has its own case below.
    */
   @Test
-  @DisplayName("a peer counts a reseated pool's vote at most once — a second cast is not equivocation")
+  @DisplayName(
+      "a peer counts a reseated pool's vote at most once — a second cast is not equivocation")
   void aPeerCountsAReseatedPoolsVoteAtMostOnce() {
     byte[] rbX = rb(7);
 
     // (1) WEIGHT-DISTANT reseat — the fixtures' own A → B move (P0: seat 1 of 400 → seat 2 of 800).
     LeiosProducerService.CommitteeState peer =
         LeiosProducerService.buildCommitteeState(0, distB(), Map.of(), List.of()).orElseThrow();
-    LeiosVoteTally distant =
-        new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
+    LeiosVoteTally distant = new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
     DemoLeiosNotify.Vote underA = voteOf(P0, rbX, committeeOf(distA()));
     DemoLeiosNotify.Vote underB = voteOf(P0, rbX, committeeOf(distB()));
     assertArrayEquals(
         underA.signature(),
         underB.signature(),
         "the preimage binds the RB hash alone, so a reseat re-addresses the SAME signature");
-    assertTrue(distant.offer(underB), "the current-seat cast is counted");
-    assertFalse(distant.offer(underA), "and the stale-seat cast is not");
+    assertTrue(distant.offer(castOf(underB)), "the current-seat cast is counted");
+    assertFalse(distant.offer(castOf(underA)), "and the stale-seat cast is not");
     assertEquals(
-        100.0 / 800.0, distant.signedWeightFraction(), 1e-12, "P0's weight is counted exactly once");
+        100.0 / 800.0,
+        distant.signedWeightFraction(),
+        1e-12,
+        "P0's weight is counted exactly once");
     assertEquals(
         1,
         distant.unrecoverableCount(),
@@ -559,10 +576,9 @@ final class Regression_leios_committee_generation_lifecycle {
     byte[] sig = BlsVote.signDemoVote(LeiosTestStake.secretFor(P0), LeiosVoteTally.preimage(rbX));
     LeiosVoteTally recovered =
         new LeiosVoteTally(nearCommittee, nearPeer.committeeKeys(), rbX, 3, 4);
-    assertTrue(
-        recovered.offer(new DemoLeiosNotify.Vote(rbX, p0Seat, sig)), "the true-seat cast counts");
+    assertTrue(recovered.offer(new CastVote(rbX, p0Seat, sig)), "the true-seat cast counts");
     assertFalse(
-        recovered.offer(new DemoLeiosNotify.Vote(rbX, neighbourSeat, sig)),
+        recovered.offer(new CastVote(rbX, neighbourSeat, sig)),
         "the near-seat cast is recovered onto P0's seat and deduped there");
     assertEquals(
         999_000.0 / 11_999_000.0,
@@ -607,16 +623,17 @@ final class Regression_leios_committee_generation_lifecycle {
 
     LeiosVoteTally tally = new LeiosVoteTally(committee, peer.committeeKeys(), rbX, 3, 4);
     assertTrue(
-        tally.offer(new DemoLeiosNotify.Vote(rbX, obsoleteSeat, sigP0)),
+        tally.offer(new CastVote(rbX, obsoleteSeat, sigP0)),
         "the STALE vote arrives first and is accepted — recovered onto P0's true seat");
     assertEquals(1, tally.recoveredCount(), "precondition: identity recovery is what accepted it");
     assertFalse(
-        tally.offer(new DemoLeiosNotify.Vote(rbX, p0Seat, sigP0)),
+        tally.offer(new CastVote(rbX, p0Seat, sigP0)),
         "and the later CORRECT vote is now rejected as a duplicate signer, so the bit is never"
             + " corrected");
 
     // A whale carries the tally past τ on its own, so a certificate is actually assembled.
-    assertTrue(tally.offer(voteOf(WHALE, rbX, committee)), "the whale's vote reaches quorum");
+    assertTrue(
+        tally.offer(castOf(voteOf(WHALE, rbX, committee))), "the whale's vote reaches quorum");
     assertTrue(tally.hasQuorum());
     LeiosCert cert =
         tally
@@ -639,21 +656,23 @@ final class Regression_leios_committee_generation_lifecycle {
    * (+) The fail-closed caveat, PROVEN rather than asserted in a comment.
    *
    * <p>{@code aPeerCountsAReseatedPoolsVoteAtMostOnce} books a weight-distant stale seat as
-   * unrecoverable and used to claim, in an assertion message, that this "makes that peer fail closed
-   * on its own certificate — a liveness cost, never a safety one". Nothing in that case called
-   * {@code offerOwn}, reached quorum, or called {@code certificate()}, so the claim was unproven.
-   * Both halves are proved here, because the caveat has two:
+   * unrecoverable and used to claim, in an assertion message, that this "makes that peer fail
+   * closed on its own certificate — a liveness cost, never a safety one". Nothing in that case
+   * called {@code offerOwn}, reached quorum, or called {@code certificate()}, so the claim was
+   * unproven. Both halves are proved here, because the caveat has two:
    *
    * <ul>
    *   <li><b>Safety.</b> An unrecoverable vote is evidence that this node's seat ordering and the
-   *       network's disagree, so this node's OWN bit — the one bit not in network space — is dropped
-   *       from the certificate. What remains verifies.
+   *       network's disagree, so this node's OWN bit — the one bit not in network space — is
+   *       dropped from the certificate. What remains verifies.
    *   <li><b>Liveness.</b> When the own bit was load-bearing, dropping it loses quorum and the node
    *       declines to certify at all. That is the cost, and it is only ever a lost opportunity.
    * </ul>
    */
   @Test
-  @DisplayName("(+) an unrecoverable stale seat drops this node's own bit — a liveness cost, never a safety one")
+  @DisplayName(
+      "(+) an unrecoverable stale seat drops this node's own bit — a liveness cost, never a safety"
+          + " one")
   void anUnrecoverableStaleSeatMakesThisNodeFailClosed() {
     byte[] rbX = rb(9);
 
@@ -661,15 +680,17 @@ final class Regression_leios_committee_generation_lifecycle {
     // cast arrives (weight-distant ⇒ unrecoverable), then P1 and P2 vote correctly.
     LeiosProducerService.CommitteeState peer =
         LeiosProducerService.buildCommitteeState(0, distB(), Map.of(), List.of()).orElseThrow();
-    LeiosVoteTally tally =
-        new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
+    LeiosVoteTally tally = new LeiosVoteTally(peer.committee(), peer.committeeKeys(), rbX, 3, 4);
     int ownSeat = committeeOf(distB()).voterId(P0).orElseThrow();
-    assertTrue(tally.offerOwn(voteOf(P0, rbX, committeeOf(distB()))), "our own vote, current seat");
+    assertTrue(
+        tally.offerOwn(castOf(voteOf(P0, rbX, committeeOf(distB())))),
+        "our own vote, current seat");
     assertFalse(
-        tally.offer(voteOf(P0, rbX, committeeOf(distA()))), "our superseded A-seat cast arrives");
+        tally.offer(castOf(voteOf(P0, rbX, committeeOf(distA())))),
+        "our superseded A-seat cast arrives");
     assertEquals(1, tally.unrecoverableCount(), "precondition: booked unrecoverable");
-    assertTrue(tally.offer(voteOf(P2, rbX, committeeOf(distB()))));
-    assertTrue(tally.offer(voteOf(P1, rbX, committeeOf(distB()))));
+    assertTrue(tally.offer(castOf(voteOf(P2, rbX, committeeOf(distB())))));
+    assertTrue(tally.offer(castOf(voteOf(P1, rbX, committeeOf(distB())))));
     assertTrue(tally.hasQuorum(), "precondition: τ is reached WITH our own bit");
 
     LeiosCert cert =
@@ -693,13 +714,14 @@ final class Regression_leios_committee_generation_lifecycle {
     LeiosProducerService.CommitteeState q =
         LeiosProducerService.buildCommitteeState(0, loadBearing, Map.of(), List.of()).orElseThrow();
     LeiosVoteTally scarce = new LeiosVoteTally(q.committee(), q.committeeKeys(), rbX, 3, 4);
-    assertTrue(scarce.offerOwn(voteOf(Q1, rbX, q.committee())), "our own vote (300)");
+    assertTrue(scarce.offerOwn(castOf(voteOf(Q1, rbX, q.committee()))), "our own vote (300)");
     byte[] sigQ2 = BlsVote.signDemoVote(LeiosTestStake.secretFor(Q2), LeiosVoteTally.preimage(rbX));
     assertFalse(
-        scarce.offer(new DemoLeiosNotify.Vote(rbX, q.committee().voterId(Q0).orElseThrow(), sigQ2)),
+        scarce.offer(new CastVote(rbX, q.committee().voterId(Q0).orElseThrow(), sigQ2)),
         "a weight-distant stale seat: Q2 signed but claims Q0's seat");
     assertEquals(1, scarce.unrecoverableCount(), "precondition: booked unrecoverable");
-    assertTrue(scarce.offer(voteOf(Q0, rbX, q.committee())), "and Q0 votes correctly (500)");
+    assertTrue(
+        scarce.offer(castOf(voteOf(Q0, rbX, q.committee()))), "and Q0 votes correctly (500)");
     assertTrue(scarce.hasQuorum(), "precondition: 800 of 1000 clears τ WITH our own bit");
     assertTrue(
         scarce.certificate().isEmpty(),
@@ -768,12 +790,14 @@ final class Regression_leios_committee_generation_lifecycle {
               return; // one probe is enough; a re-entrant cast must not spawn another
             }
             Thread boundary =
-                new Thread(() -> svc.refreshCommittee(0, distB()), "refresh-between-cast-and-publish");
+                new Thread(
+                    () -> svc.refreshCommittee(0, distB()), "refresh-between-cast-and-publish");
             refresher.set(boundary);
             boundary.start();
             // Exact, not timed: a refresh that CAN proceed acquires the write lock without ever
             // enqueueing and finishes; one shut out by a held read lock is enqueued at once.
-            long deadline = System.nanoTime() + 30_000_000_000L; // a hang guard, never a timing gate
+            long deadline =
+                System.nanoTime() + 30_000_000_000L; // a hang guard, never a timing gate
             while (boundary.isAlive()
                 && svc.lifecycleQueueLength() == 0
                 && System.nanoTime() < deadline) {
@@ -900,7 +924,8 @@ final class Regression_leios_committee_generation_lifecycle {
     assertTrue(svc.certifyFor(14_015, rbX, 14_000).isPresent(), "precondition: certified under A");
 
     // Epoch E+1 (ticket 2) builds fast and installs committee B.
-    assertTrue(svc.refreshCommittee(0, distB(), 2), "the later-started refresh installs its committee");
+    assertTrue(
+        svc.refreshCommittee(0, distB(), 2), "the later-started refresh installs its committee");
     assertEquals(1L, svc.currentCommitteeState().generation());
     assertEquals(3, svc.currentCommitteeState().committee().size(), "precondition: B is in force");
 
@@ -926,9 +951,9 @@ final class Regression_leios_committee_generation_lifecycle {
   }
 
   /**
-   * (+) The guard must not reject the ordinary sequence: tickets arriving in order still install.
-   * A freshness check strict enough to drop a legitimate later refresh would freeze the committee
-   * at the first epoch and is far worse than the defect it prevents.
+   * (+) The guard must not reject the ordinary sequence: tickets arriving in order still install. A
+   * freshness check strict enough to drop a legitimate later refresh would freeze the committee at
+   * the first epoch and is far worse than the defect it prevents.
    */
   @Test
   @DisplayName("(+) refreshes that arrive in entry order still install, one generation each")
@@ -955,7 +980,8 @@ final class Regression_leios_committee_generation_lifecycle {
   @DisplayName("(+) the committee generation advances by one per effective swap, never on a no-op")
   void theGenerationIsMonotoneAcrossEffectiveSwapsOnly() {
     LeiosProducerService svc = serviceOnA();
-    assertEquals(0L, svc.currentCommitteeState().generation(), "a booted committee is generation 0");
+    assertEquals(
+        0L, svc.currentCommitteeState().generation(), "a booted committee is generation 0");
     assertFalse(svc.refreshCommittee(0, distA()));
     assertEquals(0L, svc.currentCommitteeState().generation(), "no-op ⇒ no bump");
     assertTrue(svc.refreshCommittee(0, distB()));
@@ -987,17 +1013,18 @@ final class Regression_leios_committee_generation_lifecycle {
    * BY DESIGN and could not simply be repaired. It is replaced by the property the fixed design
    * actually has: nobody wedges, and the refresh completes as soon as the publication is done.
    *
-   * <p>It also fixes what made the old probe unfalsifiable: it asserted only {@code isAlive()}, so a
-   * refresher that threw, or that returned before ever reaching the write lock, passed. Here the
+   * <p>It also fixes what made the old probe unfalsifiable: it asserted only {@code isAlive()}, so
+   * a refresher that threw, or that returned before ever reaching the write lock, passed. Here the
    * refresher's exception is captured and rethrown, its RESULT is asserted, and it is required to
    * have been genuinely QUEUED on the lifecycle lock before the publication proceeds.
    *
-   * <p><b>Deterministic, not raced.</b> Every step waits for an exact state — a thread queued on the
-   * lifecycle lock, a thread parked — never for a duration. Every worker is a daemon, so a
+   * <p><b>Deterministic, not raced.</b> Every step waits for an exact state — a thread queued on
+   * the lifecycle lock, a thread parked — never for a duration. Every worker is a daemon, so a
    * regression fails this test on a join timeout instead of hanging the suite.
    */
   @Test
-  @DisplayName("(-) a follow thread inside putVotes must not wedge the caster, the refresh or itself")
+  @DisplayName(
+      "(-) a follow thread inside putVotes must not wedge the caster, the refresh or itself")
   void theVotePathMustNotWedgeWhileAFollowThreadIsInsidePutVotes() throws InterruptedException {
     LeiosProducerService svc = serviceOnA();
     LeiosRelayStore store = svc.enableDemoWire();
@@ -1057,7 +1084,8 @@ final class Regression_leios_committee_generation_lifecycle {
         "the caster is wedged: it holds the lifecycle read lock and is waiting for the relay-store"
             + " monitor, which a follow thread holds while waiting for that same read lock behind a"
             + " queued refresh — the three-way deadlock");
-    assertTrue(refreshWasQueued.get(), "precondition: the refresh really was shut out, not a no-op");
+    assertTrue(
+        refreshWasQueued.get(), "precondition: the refresh really was shut out, not a no-op");
     Thread refresher = refresherRef.get();
     Thread follower = followerRef.get();
     assertTrue(refresher != null && follower != null, "precondition: both probes were started");
@@ -1095,7 +1123,9 @@ final class Regression_leios_committee_generation_lifecycle {
     return t;
   }
 
-  /** Spin until {@code condition} holds, with a hang guard so a regression fails rather than hangs. */
+  /**
+   * Spin until {@code condition} holds, with a hang guard so a regression fails rather than hangs.
+   */
   private static void spinUntil(java.util.function.BooleanSupplier condition) {
     long deadline = System.nanoTime() + JOIN_BUDGET_MILLIS * 1_000_000L;
     while (!condition.getAsBoolean() && System.nanoTime() < deadline) {

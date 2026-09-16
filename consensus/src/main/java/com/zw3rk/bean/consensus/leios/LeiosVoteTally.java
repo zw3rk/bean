@@ -19,7 +19,6 @@ package com.zw3rk.bean.consensus.leios;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -82,8 +81,8 @@ public final class LeiosVoteTally {
 
   /**
    * WP16-instr: votes whose signature verified against a committee key but at a weight too distant
-   * to be a plausible σ-drift permutation — dropped, uncounted. A rising count means the
-   * tolerance is too tight for the live drift (or the votes are genuinely inconsistent).
+   * to be a plausible σ-drift permutation — dropped, uncounted. A rising count means the tolerance
+   * is too tight for the live drift (or the votes are genuinely inconsistent).
    */
   private int unrecoverableVotes;
 
@@ -93,8 +92,8 @@ public final class LeiosVoteTally {
   /**
    * WP16-instr: votes that reached signer-identity resolution at all — the DENOMINATOR for {@link
    * #recoveredCount}, {@link #unrecoverableCount} and {@link #invalidCount}. Without it the three
-   * are bare counts on the 🌿 status line and a reader cannot tell "3 invalid out of 4" from "3
-   * out of 4000". Incremented before the resolution, so it counts every vote that got as far as a
+   * are bare counts on the 🌿 status line and a reader cannot tell "3 invalid out of 4" from "3 out
+   * of 4000". Incremented before the resolution, so it counts every vote that got as far as a
    * signature check (a wrong-RB / out-of-range / duplicate-seat vote never does).
    */
   private int resolvedVotes;
@@ -137,7 +136,10 @@ public final class LeiosVoteTally {
    * @param tauDen τ denominator (4 on the respin net)
    */
   public LeiosVoteTally(
-      LeiosCommittee committee, List<byte[]> committeeKeys, byte[] rbHash, long tauNum,
+      LeiosCommittee committee,
+      List<byte[]> committeeKeys,
+      byte[] rbHash,
+      long tauNum,
       long tauDen) {
     if (committeeKeys.size() != committee.size()) {
       throw new IllegalArgumentException(
@@ -194,7 +196,7 @@ public final class LeiosVoteTally {
    * ordering rather than read off the wire. {@link #certificate()} needs to know which bit that is
    * so it can drop it when the orderings are shown to differ.
    */
-  public boolean offerOwn(DemoLeiosNotify.Vote vote) {
+  public boolean offerOwn(CastVote vote) {
     boolean accepted = offer(vote);
     if (accepted) {
       ownSeat = vote.voterId();
@@ -202,7 +204,7 @@ public final class LeiosVoteTally {
     return accepted;
   }
 
-  public boolean offer(DemoLeiosNotify.Vote vote) {
+  public boolean offer(CastVote vote) {
     if (!Arrays.equals(vote.rbHash(), rbHash)) {
       return false; // a vote for a different announcing RB
     }
@@ -259,9 +261,9 @@ public final class LeiosVoteTally {
    * <p>The two differ only on the UNRECOVERABLE path, and carrying the identity out is the whole
    * point of the record: there the signer <em>is</em> known — the vote is dropped because its
    * weight is implausibly distant, not because it is unattributable — but the seat used to be
-   * discarded at the {@code return}, so the drop line could only describe what bean EXPECTED at
-   * the claimed seat and left the pool that actually signed to be inferred. Re-deriving it after
-   * the fact would cost a second pass of pairings, so it rides out of the resolution instead.
+   * discarded at the {@code return}, so the drop line could only describe what bean EXPECTED at the
+   * claimed seat and left the pool that actually signed to be inferred. Re-deriving it after the
+   * fact would cost a second pass of pairings, so it rides out of the resolution instead.
    */
   private record Resolution(int seat, int verifiedSeat) {}
 
@@ -284,8 +286,7 @@ public final class LeiosVoteTally {
     }
     long claimedStake = committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L);
     for (int seat = 0; seat < committeeKeys.size(); seat++) {
-      if (seat != voterId
-          && BlsVote.verifyDemoVote(committeeKeys.get(seat), preimage, signature)) {
+      if (seat != voterId && BlsVote.verifyDemoVote(committeeKeys.get(seat), preimage, signature)) {
         long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
         // Same predicate, same verdict as before — the seat now rides out either way so the drop
         // line can name the pool that signed (observability only; nothing about acceptance moves).
@@ -310,9 +311,9 @@ public final class LeiosVoteTally {
   }
 
   /**
-   * WP16-instr: one line per recovery decision — {@code voterId=N seat[N]=poolX → verified as
-   * poolY (seat M, weight w)} — so a live log discriminates "recovery is firing" from "recovery
-   * isn't lifting the tally".
+   * WP16-instr: one line per recovery decision — {@code voterId=N seat[N]=poolX → verified as poolY
+   * (seat M, weight w)} — so a live log discriminates "recovery is firing" from "recovery isn't
+   * lifting the tally".
    */
   private void logRecovery(String kind, int voterId, int signerSeat) {
     if (!LOG_RECOVERY) {
@@ -323,8 +324,14 @@ public final class LeiosVoteTally {
         System.Logger.Level.INFO,
         String.format(
             "🔎 vote %s: rb=%s voterId=%d seat[%d]=%s → verified as %s (seat %d, weight %d)",
-            kind, shortHex(rbHash), voterId, voterId, seatPool(voterId),
-            shortHex(signer.poolId()), signerSeat, signer.stake()));
+            kind,
+            shortHex(rbHash),
+            voterId,
+            voterId,
+            seatPool(voterId),
+            shortHex(signer.poolId()),
+            signerSeat,
+            signer.stake()));
   }
 
   /**
@@ -345,9 +352,15 @@ public final class LeiosVoteTally {
             "🔎 vote UNRECOVERABLE: rb=%s voterId=%d seat[%d]=%s (weight %d) → signed by %s"
                 + " (seat %d, weight %d) — a committee member signed but at a weight-distant seat"
                 + " (beyond the %d ppm σ-drift tolerance); dropped",
-            shortHex(rbHash), voterId, voterId, seatPool(voterId),
+            shortHex(rbHash),
+            voterId,
+            voterId,
+            seatPool(voterId),
             committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L),
-            shortHex(signer.poolId()), signerSeat, signer.stake(), DRIFT_STAKE_TOLERANCE_PPM));
+            shortHex(signer.poolId()),
+            signerSeat,
+            signer.stake(),
+            DRIFT_STAKE_TOLERANCE_PPM));
   }
 
   /**
@@ -407,7 +420,8 @@ public final class LeiosVoteTally {
       return;
     }
     // GLOBAL bound on top of the per-RB clock. Per-RB alone is not a rate limit: every new RB
-    // refreshes the first-N allowance, so ~1 announcing RB/s makes a floor of 14,400 lines/hour, and
+    // refreshes the first-N allowance, so ~1 announcing RB/s makes a floor of 14,400 lines/hour,
+    // and
     // the 600-slot retention lets thousands of live contexts each spend their allowance at once.
     // This printf runs INSIDE the offer path, so unbounded logging would delay vote processing —
     // perturbing the very producer this instrumentation exists to measure.
@@ -455,8 +469,8 @@ public final class LeiosVoteTally {
   }
 
   /**
-   * WP16-instr: votes that reached a signature check on this tally — the denominator the
-   * recovered / unrecoverable / invalid counts are rates OF.
+   * WP16-instr: votes that reached a signature check on this tally — the denominator the recovered
+   * / unrecoverable / invalid counts are rates OF.
    */
   public int resolvedCount() {
     return resolvedVotes;
@@ -470,8 +484,7 @@ public final class LeiosVoteTally {
   /**
    * WP15 introspection: the accepted seats' cumulative stake as a fraction of total active stake
    * ({@code 0.0 – 1.0}) — how close this tally is to the τ quorum. Not synchronized here; callers
-   * must read it under the same monitor that guards {@link #offer} (the producer's per-RB
-   * context).
+   * must read it under the same monitor that guards {@link #offer} (the producer's per-RB context).
    */
   public double signedWeightFraction() {
     if (signatures.isEmpty() || committee.totalActiveStake() == 0) {
@@ -514,8 +527,9 @@ public final class LeiosVoteTally {
    * verifies under a DIFFERENT seat's key than the {@code voter_id} it claims, and the bit is set
    * for the claimed seat regardless. Whenever recovery has fired, the seat table this tally reasons
    * with and the one the verifier reconstructs disagree, so a bit can name a seat whose key did not
-   * sign — an aggregate that cannot verify by construction. Producing no certificate costs this node
-   * one certification opportunity; producing a bad one costs every node that fetches the block.
+   * sign — an aggregate that cannot verify by construction. Producing no certificate costs this
+   * node one certification opportunity; producing a bad one costs every node that fetches the
+   * block.
    *
    * <p>The same reasoning covers {@link #unrecoverableCount}: those votes were dropped rather than
    * seated, but their presence is direct evidence that this tally's ordering does not match the
@@ -525,8 +539,8 @@ public final class LeiosVoteTally {
    * <p><b>Then verify.</b> Assembling and re-verifying costs one pairing and is the only check that
    * exercises the bytes actually emitted, so a future assembly bug cannot leave the building. It is
    * NOT redundant with the guard above and NOT sufficient on its own: a self-verify passes whenever
-   * bean's own committee view is self-consistent, including when that view is uniformly wrong, so it
-   * would not have caught block 98458 by itself. Both conditions are load-bearing.
+   * bean's own committee view is self-consistent, including when that view is uniformly wrong, so
+   * it would not have caught block 98458 by itself. Both conditions are load-bearing.
    */
   public Optional<LeiosCert> certificate() {
     if (!hasQuorum()) {

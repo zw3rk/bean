@@ -20,11 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosNotify;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.math.BigInteger;
@@ -37,13 +37,13 @@ import org.junit.jupiter.api.Test;
 
 /**
  * Observability regression — the two <b>blind spots</b> in {@link LeiosVoteTally}'s vote-drop
- * accounting, found while diagnosing why a bean Leios producer on musashi has never had a
- * signature reach chain.
+ * accounting, found while diagnosing why a bean Leios producer on musashi has never had a signature
+ * reach chain.
  *
  * <p>The diagnosis is that bean's committee SEAT TABLE disagrees with the network's, so bean stamps
- * its votes with a seat index the network assigns to a different pool. The evidence — 42,973
- * {@code 🔎 vote recovered:} lines over three epochs, a stable non-order-preserving permutation, and
- * a set deficit of exactly 2 pools — came entirely from the RECOVERED path, because:
+ * its votes with a seat index the network assigns to a different pool. The evidence — 42,973 {@code
+ * 🔎 vote recovered:} lines over three epochs, a stable non-order-preserving permutation, and a set
+ * deficit of exactly 2 pools — came entirely from the RECOVERED path, because:
  *
  * <ul>
  *   <li>{@code RESOLVE_INVALID} — a vote from a pool bean does not hold AT ALL — was counted and
@@ -108,9 +108,9 @@ final class Regression_leios_vote_drop_observability {
   }
 
   /** A vote claiming {@code voterId}, signed by {@code signerPoolId}'s derived key. */
-  private static DemoLeiosNotify.Vote voteBy(byte[] signerPoolId, int voterId) {
+  private static CastVote voteBy(byte[] signerPoolId, int voterId) {
     BigInteger sk = BlsVote.demoVoteSecretKeyFromPoolId(signerPoolId);
-    return new DemoLeiosNotify.Vote(
+    return new CastVote(
         RB_HASH, voterId, BlsVote.signDemoVote(sk, LeiosVoteTally.preimage(RB_HASH)));
   }
 
@@ -229,7 +229,7 @@ final class Regression_leios_vote_drop_observability {
   void resolvedCountIsTheDenominator() {
     LeiosVoteTally tally = tally();
     byte[] otherRb = new byte[32];
-    assertFalse(tally.offer(new DemoLeiosNotify.Vote(otherRb, 0, new byte[48])));
+    assertFalse(tally.offer(new CastVote(otherRb, 0, new byte[48])));
     assertEquals(0, tally.resolvedCount(), "a vote for another RB never reaches a signature check");
 
     captureOut(

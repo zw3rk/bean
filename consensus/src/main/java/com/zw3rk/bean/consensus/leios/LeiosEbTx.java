@@ -20,8 +20,6 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosSeenTxSet;
-import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -115,11 +113,16 @@ public final class LeiosEbTx {
   }
 
   /**
-   * Apply a (fetched) demo-wire EB's transactions over a coin-valued UTxO, in EB order, skipping
-   * any already applied in an earlier EB ({@code reuse}). The bridge that runs {@link
-   * LeiosEbApplicator#applyEb} — the generic apply + work-reuse logic — concretely on the live EB
-   * layer: the demo-wire references are mapped to {@link EndorserBlock} references (same {@code
-   * (tx_hash, size)} pairs) and applied with {@link #COIN_UTXO_APPLIER}.
+   * Apply a (fetched) EB's transactions over a coin-valued UTxO, in EB order, skipping any already
+   * applied in an earlier EB ({@code reuse}). The bridge that runs {@link
+   * LeiosEbApplicator#applyEb} — the generic apply + work-reuse logic — concretely with {@link
+   * #COIN_UTXO_APPLIER}.
+   *
+   * <p>The EB arrives as an {@link EndorserBlock}, the {@code (tx_hash, size)} reference list
+   * {@link LeiosEbApplicator} already works in. A caller holding a <em>pre-freeze</em> demo-wire EB
+   * body ({@code DemoLeiosFetch.Block}) maps its references across at the boundary — the same
+   * pairs, one {@link EndorserBlock.TxRef} each — so the unstable wire record stays out of
+   * consensus.
    *
    * @param base the UTxO to extend
    * @param eb the EB whose transactions to apply
@@ -129,14 +132,9 @@ public final class LeiosEbTx {
    */
   public static Map<Transaction.Input, Long> applyEb(
       Map<Transaction.Input, Long> base,
-      DemoLeiosFetch.Block eb,
+      EndorserBlock eb,
       Map<String, byte[]> txBytesByHash,
       LeiosSeenTxSet reuse) {
-    List<EndorserBlock.TxRef> refs = new ArrayList<>(eb.references().size());
-    for (DemoLeiosFetch.TxRef r : eb.references()) {
-      refs.add(new EndorserBlock.TxRef(r.txHash(), r.txSize()));
-    }
-    return LeiosEbApplicator.applyEb(
-        base, new EndorserBlock(refs), txBytesByHash, reuse, COIN_UTXO_APPLIER);
+    return LeiosEbApplicator.applyEb(base, eb, txBytesByHash, reuse, COIN_UTXO_APPLIER);
   }
 }
