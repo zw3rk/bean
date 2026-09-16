@@ -19,10 +19,74 @@ title: "ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module"
 > convention plugin. Decision items 1–3 are done. In the retained zw3rk repository the allow-list
 > contains `crypto-ffi-sodium`, `plutus-uplc`, `storage`, `node-app`, `node-diagnostics`, and
 > `benchmark`; owner-specific native checks now live in the real downstream repositories.
-> **Item 4 is now done too:** `make verify-rules` runs `native-access-check`
-> (`scripts/check-native-access.sh`) — it fails the build if `--enable-native-access`
-> appears outside the allow-list {crypto-ffi-sodium, plutus-uplc, storage, node-app,
-> node-diagnostics, benchmark} or blanket in buildSrc.
+> **Item 4 is done, but not where this said it was:** the gate is
+> `scripts/check-native-access.sh`, and it fails the build if `--enable-native-access` appears
+> outside the allow-list {crypto-ffi-sodium, plutus-uplc, storage, node-app, node-diagnostics,
+> benchmark} or blanket in buildSrc. It is **not** run by `make verify-rules` — no such target
+> exists here; see the correction below.
+
+> **Update (2026-09-16) — what this ADR's enforcement actually is.** Two of the four Decision
+> items are checked mechanically, one is checked only in part, and the `make verify-rules`
+> wrapper named above has not existed since 2026-08-02. Corrected, item by item:
+>
+> - **Where the gate runs.** `scripts/check-native-access.sh` is invoked by `make policy-check`
+>   (`Makefile:112`), and its self-test `scripts/test/native-access-check-test.sh` by
+>   `make boundary-check` (`Makefile:74`); `policy-check` also runs in CI
+>   (`.github/workflows/ci.yml:46-49`). There is no `verify-rules` target in this repository —
+>   split commit `ee45c36b1` (2026-08-02, *refactor(split): retain only zw3rk node source*)
+>   deleted it along with the rest of the pre-split governance aggregate
+>   (`ee45c36b1^:Makefile:765`), and `scripts/tech-debt-check.sh:6-7` records the same absence.
+>   [ADR-0009](0009-extract-consensus-module.md)'s companion gate went with it and is **not**
+>   restored; this one survived. Read every remaining `make verify-rules` in these decisions as
+>   "the check named next to it, run from `policy-check`" — or, for ADR-0009, as nothing at all.
+> - **What the gate proves (items 2-4, build-file half).** It reads build files only: scan (1)
+>   rejects a blanket grant in the `buildSrc` convention plugins, scan (2) rejects the flag on any
+>   tracked `*/build.gradle.kts` outside the six-module allow-list
+>   (`scripts/check-native-access.sh:17`, scans at `:46` and `:68`). Both scan `git ls-files`
+>   output and abort rather than pass when the listing fails. This catches a module that *asks*
+>   for native access.
+> - **What it did NOT prove.** Until 2026-09-16 the checker never read a Java source, so a module
+>   that simply wrote a `Linker`/`SymbolLookup` downcall without adding the flag tripped nothing.
+>   Decision item 2 — "`crypto` becomes **pure JVM**" — was therefore convention plus review, not
+>   a check. The gap was real, not theoretical: the ArchUnit rule that once claimed to enforce
+>   this imported zero classes under the Java 25 toolchain and passed over an empty set
+>   (`config/architecture/crypto-sodium-consumers.txt:4-8`).
+> - **What closes it (landing as this update was written).** A source-side scan (3) is present in
+>   the working tree at `scripts/check-native-access.sh:102-146`: no tracked `*.java` outside
+>   {allow-list + `node-diffusion`} may name `java.lang.foreign.Linker`, `SymbolLookup`,
+>   `System.load` or `System.loadLibrary`. It was **uncommitted** at the time of writing — verify
+>   it is in `HEAD` before relying on this bullet. Independently of it, the consumer set of the
+>   native package is pinned both ways by `ArchitectureTest`
+>   (`node-app/src/test/java/com/zw3rk/bean/node/ArchitectureTest.java:137-193`) against
+>   `config/architecture/crypto-sodium-consumers.txt`: adding a consumer is a reviewable edit and
+>   a stale entry fails.
+> - **The blind spot both of those share.** The manifest rule keys on the package prefix
+>   `com.zw3rk.bean.crypto.sodium.` (`ArchitectureTest.java:59`), not on the module. A type
+>   that lives in `crypto-ffi-sodium` under a *different* package is invisible to it — which is
+>   exactly the state of `BlsVote`; see the deviation below.
+
+> **Deviation from Decision item 1 (recorded 2026-09-16) — `BlsVote` is in the wrong package.**
+> Item 1 specifies package `com.zw3rk.bean.crypto.sodium` for the native leaf.
+> `crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/BlsVote.java:17` declares
+> `package com.zw3rk.bean.crypto;` — the package `:crypto` owns
+> (`crypto/src/main/java/com/zw3rk/bean/crypto/`, 14 types including `Blake2b`, `Sum6Kes`,
+> `Ed25519`). Two modules therefore contribute one package. Consequences, in order of weight:
+> (a) the split package blocks a JPMS module descriptor and makes the owning module
+> unguessable from the fully-qualified name; (b) a reference to
+> `com.zw3rk.bean.crypto.BlsVote` reaches into the native leaf **without** matching the
+> `…crypto.sodium.` prefix the consumer manifest scans, so that rule cannot see it. No
+> unsanctioned module has slipped through yet: the live consumers are `consensus`
+> (`consensus/src/main/java/com/zw3rk/bean/consensus/leios/`), `node-app`
+> (`node-app/src/main/java/com/zw3rk/bean/node/leios/`, plus
+> `localclient/LedgerHandleTxApplier.java`) and `node-diagnostics`
+> (`node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilBlsVerifier.java`),
+> all three already declared in `config/architecture/crypto-sodium-consumers.txt`. The ledger
+> modules only *name* the type in javadoc and error strings and hold no dependency on it
+> (`ledger-conway/.../PoolParameters.java:235-246`,
+> `ledger-conway/.../LeiosKeyRegistrationCert.java:41`,
+> `ledger-dijkstra/.../DijkstraLedgerValidator.java:255`; `ledger-conway/build.gradle.kts:10-21`,
+> `ledger-dijkstra/build.gradle.kts:9-16`). **Disposition and trigger are recorded as ADR8-DEV-1
+> in [ADR-0037](0037-ar4-review-dispositions.md)**, the dispositions ledger.
 
 ## Context
 
@@ -77,7 +141,9 @@ module** and grant `--enable-native-access` narrowly.
    mmaps via FFM (ADR-0006).
 4. Add a **native-access-scope check** to `make verify-rules` that fails if any
    module other than the allow-list carries the flag — so the boundary is
-   mechanically enforced going forward, not merely documented.
+   mechanically enforced going forward, not merely documented. **(The check exists and is
+   enforced; the wrapper does not. It runs from `make policy-check` — `Makefile:112`. See the
+   2026-09-16 Update.)**
 
 The native dependency then flows only to the modules that genuinely need the VRF:
 after ADR-0009 that is `consensus` (leader election + header validation) and

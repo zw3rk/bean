@@ -15,11 +15,73 @@ title: "ADR-0009: Extract a `consensus` module from `ledger-conway`"
 > **Update (implemented).** The `consensus` module exists (`HeaderValidator`,
 > `LeaderElection`, `BlockForge`, `FixedPoint`, `NonIntegral`, `ForgeLoop`, `SlotClock`,
 > `ChainOrder`), depends downward on `ledger-conway`, and — the predicted payoff —
-> `ledger-conway` no longer depends on `crypto-ffi-sodium`. The
-> dependency-direction check is now **done**: `make verify-rules` runs
-> `dep-direction-check` (`scripts/check-dependency-direction.sh`) — a per-module rank
-> gate that fails on any upward runtime edge, plus an explicit guard that
-> `ledger-conway` never depends on `crypto-ffi-sodium` (the native-free invariant).
+> `ledger-conway` no longer depends on `crypto-ffi-sodium`
+> (`ledger-conway/build.gradle.kts:10-21` declares `cbor`, `crypto` and `plutus-uplc`, and
+> nothing native).
+
+> **Update (2026-09-16) — the build-graph claim is WITHDRAWN.** The paragraph above used to
+> continue: *"The dependency-direction check is now **done**: `make verify-rules` runs
+> `dep-direction-check` (`scripts/check-dependency-direction.sh`) — a per-module rank gate that
+> fails on any upward runtime edge, plus an explicit guard that `ledger-conway` never depends on
+> `crypto-ffi-sodium` (the native-free invariant)."* **No part of that machinery exists in this
+> repository.** It is recorded here rather than deleted, because a reader who trusted it was
+> trusting nothing.
+>
+> - **What was removed, and when.** Split commit `ee45c36b1` (2026-08-02, *refactor(split):
+>   retain only zw3rk node source*) deleted `scripts/check-dependency-direction.sh` (1173 lines),
+>   its test `scripts/test/check-dependency-direction-test.sh` (999 lines), their fixtures under
+>   `scripts/test/fixtures/dependency-direction/`, and the layer table the checker read,
+>   `config/architecture/module-layers.tsv` (41 rows, columns
+>   `project·layer·target_owner·role·disposition·…`). The same commit rewrote the `Makefile` and
+>   dropped the aggregate that ran them: `verify-rules` was
+>   `ee45c36b1^:Makefile:765` and `dep-direction-check` was `ee45c36b1^:Makefile:746-747`.
+> - **What the retained tree actually has.** No `verify-rules` target and no
+>   `dep-direction-check` target (the whole `.PHONY` set is `Makefile:21-25`;
+>   `scripts/tech-debt-check.sh:6-7` states the absence in prose). The module direction is
+>   therefore **not** enforced at the build graph today. `policy-check` (`Makefile:91-116`) and
+>   `boundary-check` (`Makefile:65-85`) enforce the distribution/diagnostics/native-access
+>   boundaries — not the inter-module rank order.
+> - **What *is* enforced, and by what.** Two source-text rules in the ordinary `:node-app:test`
+>   suite, not a policy gate: `ArchitectureTest.consensusDoesNotLeakIntoLedgerConway`
+>   (`node-app/src/test/java/com/zw3rk/bean/node/ArchitectureTest.java:96-111`) fails if any
+>   file under `ledger-conway/src/main/java` names `com.zw3rk.bean.consensus.`, and
+>   `networkDoesNotLeakIntoLedgerConway` (`:113-134`, the AR4-14c rule of
+>   [ADR-0037](0037-ar4-review-dispositions.md)) does the same for
+>   `com.zw3rk.bean.network.`. Both scan text (`references`, `:86-94`) and both assert their
+>   input is non-empty first, so they cannot pass vacuously. They guard **one** module in **one**
+>   direction: they say nothing about the other 17 projects in `settings.gradle.kts`, and nothing
+>   about Gradle edges that no source file names.
+> - **The native-free invariant is a fact, not a check.** `ledger-conway` declares no
+>   `crypto-ffi-sodium` dependency (`ledger-conway/build.gradle.kts:10-21`); the five modules that
+>   do are `consensus`, `node-app`, `node-diagnostics`, `plutus-uplc`, `storage`. Nothing asserts
+>   that at the build graph. The nearest live assertion is the sodium-consumer manifest
+>   (`ArchitectureTest.java:137-193` against `config/architecture/crypto-sodium-consumers.txt`),
+>   which keys on the `com.zw3rk.bean.crypto.sodium.` package prefix — see
+>   [ADR-0008](0008-confine-native-access.md) for what that prefix does and does not cover.
+> - **RESTORED the same day — the build-graph claim is true again.**
+>   `scripts/check-dependency-direction.sh` (300 lines, replacing the deleted 1173) and
+>   `config/architecture/module-layers.tsv` now run inside `boundary-check`, which is a
+>   `policy-check` prerequisite and therefore CI-enforced. It reads its project set from
+>   `settings.gradle.kts`, its publication split from
+>   `config/architecture/zw3rk-artifact-family.tsv`, and its layers from the table — naming no
+>   project itself, so adding a module means editing data, not the gate. It proves nine rules
+>   (R1-R9): universe agreement both ways, publication agreement both ways, target existence,
+>   strictly-descending production edges, no published module production-depending on a
+>   local-only one, platform projects declaring no edges, ADR-named forbidden targets rejected in
+>   every scope, an acyclic combined production+test graph, and bare `project(":x")` references
+>   being declared dependencies. Current tree: 18 projects, 70 edges (53 production, 12 test).
+>   Paired fixtures `scripts/test/check-dependency-direction-test.sh` (26 cases) prove it
+>   REJECTS each violation shape, including injections into a mirror of the real graph.
+> - **Two scope notes on the restoration.** (a) The native-free prohibition is applied to
+>   `ledger-byron` and `ledger-dijkstra` as well as the `ledger-conway` this ADR names — all
+>   three hold today, and a native-free ledger layer is the invariant being defended; the letter
+>   of the ADR is narrower than the enforcement, deliberately. (b) Recreating
+>   `config/architecture/module-layers.tsv` re-armed a dormant check:
+>   `scripts/check-local-artifact-publication.sh:118-129` reads that exact path behind an
+>   `[[ -f ]]` guard and had silently no-op'd since the split deleted it. The table therefore
+>   keeps `target_owner` in field 3, and the D-10 zw3rk-ownership check is live again as a side
+>   effect. A first draft that reordered those columns broke it
+>   (`✗ publication project is not zw3rk-owned in D-10: network-mux`) — do not reorder them.
 
 ## Context
 
@@ -88,7 +150,9 @@ then *removes* `ledger-conway`'s transitional native dependency as a visible win
 
 A **dependency-direction check** (parse the `build.gradle.kts` graph, assert only
 allowed edges; forbid `ledger-conway → consensus`) is added to `make
-verify-rules` so the boundary is mechanically enforced.
+verify-rules` so the boundary is mechanically enforced. **(Historical: that check and the
+`make verify-rules` target it hung from were deleted in `ee45c36b1`; neither exists in this
+repository. See the second Update for what replaced them and what is still pending.)**
 
 ## Consequences
 
@@ -96,7 +160,9 @@ verify-rules` so the boundary is mechanically enforced.
 - Clean ledger/consensus separation; each module smaller and more coherent.
 - `ledger-conway` drops its native dependency (synergy with ADR-0008): pure
   ledger no longer compiles against the VRF.
-- Dependency direction is enforced at the build graph, not by convention.
+- Dependency direction is enforced at the build graph, not by convention. **(Withdrawn
+  2026-09-16 — the gate was deleted in `ee45c36b1`; see the second Update. Today the direction is
+  convention plus two `ArchitectureTest` source rules.)**
 
 **Negative / cost**
 - The largest diff of the refactor: `git mv` + repo-wide import rewrites.

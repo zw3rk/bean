@@ -97,6 +97,10 @@ governance (ADR numbering, `REVIEW.md` reconciliation, link-checking).
      (progressive disclosure) alongside the README global index.
    - `scripts/lode-check.sh` — extended to **fail** when any non-reserved doc
      lacks a non-empty `type`. Wired into `make docs-check` → `make verify-rules`.
+     **(2026-09-16: none of this exists in the retained repository — `scripts/lode-index.sh`,
+     `scripts/lode-check.sh`, `make docs`, `make docs-check` and `make verify-rules` were all
+     removed by split commit `ee45c36b1`, 2026-08-02. The front-matter convention below is
+     followed by hand; nothing checks it. Same defect class as ADR-0009's 2026-09-16 Update.)**
 
 ## Consequences
 

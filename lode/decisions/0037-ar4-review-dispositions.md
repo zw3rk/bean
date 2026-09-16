@@ -55,6 +55,11 @@ wiring; that wiring is the trigger.
 wire/domain types (ConsensusProtocol, EbForge). Removing it means relocating those shared types to a
 common module — an ADR-level move. Accepted for now: it is a types-only edge, and the ledger (the
 layer that must stay pure) is guarded by the new AR4-14c rule.
+*(2026-09-16: AR4-14c is `ArchitectureTest.networkDoesNotLeakIntoLedgerConway`,
+`node-app/src/test/java/com/zw3rk/bean/node/ArchitectureTest.java:113-134` — a source-text
+scan of `ledger-conway/src/main/java` for `com.zw3rk.bean.network.`, run by `:node-app:test`.
+It guards that one module in that one direction and nothing else; see the enforcement correction
+below before reading "guarded" more broadly.)*
 
 **AR4-14b — consensus as a second composition root.** consensus consumes storage SPIs + ledger +
 network, making it a de-facto composition root beside node-app. This is an architectural shape, not
@@ -123,3 +128,65 @@ Confirmed at BlockBody.java.
 **R2 — native timelock invalid_hereafter off-by-one: REFUTED.** NativeScript uses
 `validityEnd <= h.slot()` for InvalidHereafter (and `i <= j` for InvalidBefore), matching upstream
 `ltePosInfty` which permits equality. Confirmed at NativeScript.java.
+
+## Enforcement corrections and later dispositions (2026-09-16)
+
+Added after the AR4 pass, on the same principle as the rest of this file: an item whose correct
+disposition is a documented decision is recorded here, with its reason and its trigger. These two
+come from the Bean Hardening Plan T3 / finding F1 — three ADRs asserted build-graph enforcement
+that no longer exists.
+
+**ENF-01 — "enforced at the build graph" is withdrawn for ADR-0009; ADR-0008's gate survives.**
+Several dispositions above lean on the idea that module layering is mechanically gated. Precisely
+what is and is not gated, verified against this tree:
+
+- *Gone.* Split commit `ee45c36b1` (2026-08-02, *refactor(split): retain only zw3rk node source*)
+  deleted `scripts/check-dependency-direction.sh` (1173 lines), its 999-line test, their fixtures,
+  the layer table `config/architecture/module-layers.tsv` (41 rows), and the `make verify-rules`
+  aggregate that ran them (`ee45c36b1^:Makefile:765`; `dep-direction-check` at
+  `ee45c36b1^:Makefile:746-747`). There is no `verify-rules` target here — `Makefile:21-25` is the
+  whole `.PHONY` set, and `scripts/tech-debt-check.sh:6-7` says so in prose.
+- *Alive.* The ADR-0008 native-access gate, `scripts/check-native-access.sh`, run by
+  `make policy-check` (`Makefile:112`) and in CI (`.github/workflows/ci.yml:46-49`), with its
+  self-test run by `make boundary-check` (`Makefile:74`).
+- *Alive, narrower than it reads.* The three `ArchitectureTest` rules —
+  `consensusDoesNotLeakIntoLedgerConway` (`ArchitectureTest.java:96-111`),
+  `networkDoesNotLeakIntoLedgerConway` (`:113-134`, AR4-14c) and
+  `cryptoFfiSodiumConsumersAreExactlyTheDeclaredSet` (`:137-193`). They are source-text scans in
+  the unit-test suite, not policy gates, and they cover one module (`ledger-conway`) plus one
+  package prefix (`com.zw3rk.bean.crypto.sodium.`).
+- *Pending, do not cite as enforcement.* A replacement dependency-direction gate is being written
+  in parallel with this entry; at the time of writing `scripts/check-dependency-direction.sh` and
+  `config/architecture/module-layers.tsv` exist in the working tree as untracked files, wired into
+  no `Makefile` target.
+
+Full record in the amended Updates of [ADR-0008](0008-confine-native-access.md) and
+[ADR-0009](0009-extract-consensus-module.md). **Trigger:** when the replacement gate lands, name
+its target in all three places and delete the "pending" wording.
+
+**ADR8-DEV-1 — `BlsVote` violates ADR-0008 Decision item 1 (wrong package).** ADR-0008 item 1
+gives the native leaf the package `com.zw3rk.bean.crypto.sodium`.
+`crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/BlsVote.java:17` declares
+`package com.zw3rk.bean.crypto;`, split-packaging with `:crypto`
+(`crypto/src/main/java/com/zw3rk/bean/crypto/`, 14 types). Two harms: it blocks a JPMS module
+descriptor, and it puts a native-reaching type outside the prefix the consumer manifest rule scans
+(`ArchitectureTest.java:59`, `:137-193`), so that rule cannot see a module that reaches the leaf
+through `com.zw3rk.bean.crypto.BlsVote`. Not currently exploited — every live consumer
+(`consensus`, `node-app`, `node-diagnostics`) is already on
+`config/architecture/crypto-sodium-consumers.txt`, and the ledger modules only name the type in
+javadoc and error strings (`ledger-conway/.../PoolParameters.java:235-246`,
+`ledger-conway/.../LeiosKeyRegistrationCert.java:41`,
+`ledger-dijkstra/.../DijkstraLedgerValidator.java:255`) while declaring no dependency on it
+(`ledger-conway/build.gradle.kts:10-21`, `ledger-dijkstra/build.gradle.kts:9-16`).
+
+*Disposition:* fix by moving the type to `com.zw3rk.bean.crypto.sodium` — mechanical, but 73
+tracked Java files name `BlsVote` (24 main sources, 49 tests/integration tests across
+`crypto-ffi-sodium`, `consensus`, `node-app`, `node-diagnostics`), so it is a deliberate change,
+not a drive-by. The weaker alternative — widening the `ArchitectureTest` rule to
+key on the owning *module* instead of the package prefix — closes harm (b) only and leaves the
+split package. **Trigger:** the next change to `BlsVote`'s API, any JPMS module-descriptor work, or
+— whichever comes first — a *fourth* module acquiring a `BlsVote` reference. Until then the
+deviation is recorded, not accepted as correct. This entry is deliberately disposition-only: a
+concurrent change may already be moving the file, in which case retire this entry rather than
+re-doing the move. Related: **L-05** above, which retires the demo-wire half of `BlsVote` on a
+different trigger.

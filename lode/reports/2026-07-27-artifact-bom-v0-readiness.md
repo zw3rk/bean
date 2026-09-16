@@ -35,6 +35,15 @@ The former `refresh_after` column is now `acceptance_basis`. Its only accepted v
 `ADR-0041+R12` and `ADR-0041+LEAN05+R12`; they record the structural decision/census basis and do
 not pretend to be an artifact digest.
 
+> **Note added 2026-09-16.** Of those three tokens only `R12`
+> (`config/architecture/bean-provider-api.tsv`) and `LEAN05`
+> (`2026-07-23-lean-05-executable-root-inventory-f03933026.md`, this directory) resolve inside this
+> repository; ADR-0041 is not retained here.
+> [ADR-0042](../decisions/0042-artifact-family-acceptance-basis.md) restates its §2 acceptance
+> rationale inline, records the exact history coordinate, and explains why the citation cannot be
+> repaired in the table itself (the checker pins the header and both literal basis strings). The
+> values above are unchanged and must stay unchanged.
+
 ## Accepted family
 
 | Kind | Projects |

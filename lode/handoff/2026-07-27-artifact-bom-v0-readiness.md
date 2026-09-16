@@ -28,7 +28,12 @@ status: accepted
 ## Read first
 
 - [Accepted readiness report](../reports/2026-07-27-artifact-bom-v0-readiness.md)
-- ADR-0041 (local three-repository cut contracts; not retained in this repository)
+- ADR-0041 (local three-repository cut contracts; not retained in this repository). Its
+  acceptance-relevant substance — §2 *Local artifact identity* — is restated inline in
+  [ADR-0042](../decisions/0042-artifact-family-acceptance-basis.md) (2026-09-16), which also
+  gives the exact history coordinate
+  (`ee45c36b1^:lode/decisions/0041-local-three-repository-cut-contracts.md`) and resolves the
+  `LEAN05` and `R12` tokens to retained files.
 - The original provisional CUT-04 report and handoff (not retained in this repository)
 - `config/architecture/zw3rk-artifact-family.tsv`
 

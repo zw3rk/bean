@@ -9,7 +9,8 @@ title: "ADR-0015: Split `LedgerValidator` into UTXO and UTXOW sub-validators"
   settling — `LedgerValidator` is an actively-changed file owned by the phase-2 stream)
 - **Date:** 2026-06-16
 - **Related:** [ADR-0009](0009-extract-consensus-module.md) (the precedent — a
-  behaviour-preserving structural split with a `make verify-rules` gate),
+  behaviour-preserving structural split with a `make verify-rules` gate; **that gate and that
+  target were deleted in `ee45c36b1`, 2026-08-02 — see ADR-0009's 2026-09-16 Update**),
   [../review/2026-06-16_tech-debt-sweep-5.md](../review/2026-06-16_tech-debt-sweep-5.md)
   (the file-size finding that prompted this)
 
@@ -54,7 +55,9 @@ must stay green, plus a re-run of the M3.5/phase-1 gates).
   the phase-2 stream is not mid-change, to avoid colliding with the active
   `BlockValidator`/phase-2 work in the same module.
 - No new module (unlike ADR-0009) — both classes stay in `ledger-conway`; the dependency
-  direction is unchanged, so the `dep-direction-check` gate is unaffected.
+  direction is unchanged, so the `dep-direction-check` gate is unaffected. **(2026-09-16: there is
+  no `dep-direction-check` gate any more — `ee45c36b1` deleted it. The reasoning stands; the gate
+  it names does not. See ADR-0009's 2026-09-16 Update.)**
 
 ## Alternatives considered
 
