@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -170,10 +171,16 @@ final class Regression_overlay_resume_gap_skips_window {
       assertEquals(
           0, mapSize(utxo.byTxIn(txInQuery(fundTxId, 0))), "funding UTxO absent on the gapped overlay");
 
-      // Re-follow WITHOUT realigning first: apply() skips the window block (slot ≤ currentPoint Y),
-      // so the funding UTxO stays missing — the bug.
-      utxo.apply(fundPoint, fundBlock);
-      // (No assertion here on the broken path; the realign below is what makes the difference.)
+      // Re-follow WITHOUT realigning first. This is the field bug: the window block is at a slot
+      // ≤ currentPoint Y, so the guard treated it as re-delivery and skipped it, and the funding
+      // UTxO stayed missing. It is now caught instead of silently dropped — this overlay never
+      // applied fundPoint, so it is novel, not re-delivery (see
+      // Regression_novel_earlier_slot_block_is_not_silently_dropped). The legitimate resume path
+      // realigns first, below, and is unaffected.
+      assertThrows(
+          IllegalStateException.class,
+          () -> utxo.apply(fundPoint, fundBlock),
+          "re-applying a window without realigning first must fail loud, not gap query utxo");
 
       // The fix: realign the overlay's applied point back to the resume point X, then re-apply.
       assertTrue(utxo.realignTo(resumePoint), "the ahead overlay must report it had to rewind");

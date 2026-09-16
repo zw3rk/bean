@@ -188,6 +188,36 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   private record FoldUndo(LedgerPoint point, Map<UtxoKey, UtxoLookup> prior) {}
 
+  /**
+   * Did this overlay actually fold {@code point}? Hash-exact, unlike the slot test in {@link
+   * #applyDiff}: a folded block is either still a volatile layer or still carries its pre-image in
+   * the undo log, and those are the only places an earlier point can legitimately have come from.
+   */
+  private boolean alreadyApplied(LedgerPoint point) {
+    for (LedgerPoint p : volatilePoints) {
+      if (p.equals(point)) {
+        return true;
+      }
+    }
+    for (FoldUndo u : undoLog) {
+      if (u.point().equals(point)) {
+        return true;
+      }
+    }
+    return point.equals(settledPoint) || point.equals(basePoint);
+  }
+
+  /**
+   * Is {@code point} recent enough that {@link #alreadyApplied} can actually answer? Strictly above
+   * the settled frontier (and the snapshot base) the rollback window is complete, so absence proves
+   * novelty. At or below it the evidence is gone — deep catch-up re-delivery and a novel block look
+   * identical, and crying wolf there would turn routine re-sync into a crash loop.
+   */
+  private boolean withinRollbackWindow(LedgerPoint point) {
+    LedgerPoint floor = settledPoint != null ? settledPoint : basePoint;
+    return floor == null || point.slot() > floor.slot();
+  }
+
   private final Deque<FoldUndo> undoLog = new ArrayDeque<>();
 
   /**
@@ -553,8 +583,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       // CURRENT slot with no intervening rollbackTo is not re-delivery — it is a multi-leader slot
       // being folded without the fork switch that must precede it (a fork switch calls rollbackTo,
       // which moves currentPoint back below this slot, so the legitimate path never reaches here).
-      // Silently discarding it would let a wrong tip persist unseen; fail loud instead. Earlier
-      // slots remain legitimate re-delivery and are still skipped.
+      // Silently discarding it would let a wrong tip persist unseen; fail loud instead.
       if (point.slot() == at.slot() && !point.equals(at)) {
         throw new IllegalStateException(
             "applyDiff: a different block at the current slot ("
@@ -562,6 +591,29 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
                 + " vs already-applied "
                 + at
                 + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
+      // The same hash-blindness one slot down. An EARLIER block is normally the catch-up→live
+      // overlap re-delivering what we already folded, and that tolerance is load-bearing — but the
+      // slot test alone cannot tell it from a block we have NEVER applied, whose spends and creates
+      // are then lost for good while the chain advances over the hole. Measured on magic-164
+      // 2026-09-15: the node sat at the correct tip with 974 UTxOs/2997.465571 ADA at one address
+      // against the chain's 961/2963.219399, having never applied tx 7dd69ce2e576… of block 34685 —
+      // it still held that tx's 3.511028 ADA input and lacked the 3.345967 ADA output (the
+      // difference is exactly the 165061 fee). A certified EB later spent the output we did not
+      // have, and the node has reported DISAGREEMENT ever since.
+      //
+      // Adjudicate with the state we already keep. Within the rollback window every point we
+      // folded is in volatilePoints or still carries a pre-image in the undo log, so absence there
+      // means novel. Below that window we genuinely cannot tell, so those stay skipped rather than
+      // turning ordinary deep catch-up into a crash loop.
+      if (point.slot() < at.slot() && withinRollbackWindow(point) && !alreadyApplied(point)) {
+        throw new IllegalStateException(
+            "applyDiff: a block at an earlier slot ("
+                + point
+                + ", current "
+                + at
+                + ") that this overlay never applied — not re-delivery but UTxO loss; a fork"
+                + " switch must call rollbackTo before its blocks fold");
       }
       return;
     }

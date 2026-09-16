@@ -239,7 +239,15 @@ class SnapshotUtxoLsmTest {
       utxo.apply(at100a, block);
 
       // (+) an EARLIER already-applied block (catch-up re-delivery) is still silently skipped.
-      utxo.apply(new LedgerPoint(75, new byte[] {9}), block);
+      // The point must genuinely have been folded for this to be the re-delivery case it claims:
+      // passing a never-applied point here tested the opposite — that a NOVEL earlier block is
+      // dropped, which is the UTxO loss Regression_novel_earlier_slot_block_is_not_silently_dropped
+      // now pins as a fail-loud.
+      LedgerPoint at75 = new LedgerPoint(75, new byte[] {9});
+      utxo.rollbackTo(basePoint);
+      utxo.apply(at75, block);
+      utxo.apply(at100a, block);
+      utxo.apply(at75, block);
 
       // (+) the legitimate fork switch — rollback first, then the competing block applies cleanly.
       utxo.rollbackTo(basePoint);
