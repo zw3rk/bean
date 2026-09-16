@@ -57,6 +57,7 @@ class ArchitectureTest {
   private static final String CONSENSUS_PKG = "com.zw3rk.bean.consensus";
   private static final String NETWORK_PKG = "com.zw3rk.bean.network";
   private static final String SODIUM_PKG = "com.zw3rk.bean.crypto.sodium";
+  private static final String LEIOS_DEMO_PKG = "com.zw3rk.bean.network.protocols.leios.demo";
 
   /** Repo root, found by walking up to the settings file rather than assuming a working directory. */
   private static Path repoRoot() {
@@ -108,6 +109,40 @@ class ArchitectureTest {
         List.of(),
         offenders,
         "ADR-0009: ledger-conway must not depend on consensus — the dependency runs downward only");
+  }
+
+  /**
+   * F5a: consensus must not reference the pre-freeze Leios demo wire.
+   *
+   * <p>{@code leios/demo} is explicitly unstable — the provider facade "intentionally does not
+   * stabilize the working Leios message-record hierarchy" ({@code
+   * api/LeiosObservationSession.java:52}) and ADR-0035 gates its byte codecs on the CDDL freeze.
+   * Until 61da2b98c those records sat in consensus METHOD SIGNATURES ({@code LeiosEbTx},
+   * {@code LeiosVoteTally}), so testnet format churn reached into a core module's API. They were
+   * replaced by the consensus-owned {@code CastVote} record and a conversion at the node-app
+   * boundary.
+   *
+   * <p>This rule exists because nothing else can catch the regression. The
+   * dependency-direction gate reasons about MODULE edges, and {@code consensus →
+   * network-protocols} is entirely legitimate — the demo package is a sub-package of a dependency
+   * consensus is supposed to have. Only a package-level rule distinguishes them.
+   */
+  @Test
+  void leiosDemoWireDoesNotLeakIntoConsensus() {
+    Path root = repoRoot();
+    List<String> offenders =
+        mainSources(root, "consensus").stream()
+            .filter(f -> references(f, LEIOS_DEMO_PKG))
+            .map(f -> root.relativize(f).toString())
+            .sorted()
+            .collect(Collectors.toList());
+    assertEquals(
+        List.of(),
+        offenders,
+        "F5a: consensus must not import "
+            + LEIOS_DEMO_PKG
+            + " — it is pre-freeze testnet wire (ADR-0035). Convert at the node-app boundary into a"
+            + " consensus-owned record, as LeiosProducerService.RbContext.castOf does for CastVote.");
   }
 
   /**
