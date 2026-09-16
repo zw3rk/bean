@@ -1,0 +1,61 @@
+# Module layer table — the ADR-0009 dependency-direction authority.
+#
+# WHY THIS FILE EXISTS
+#   ADR-0009 records that the dependency direction is "enforced at the build graph". That claim was
+#   fiction from split commit ee45c36b1 until this table and scripts/check-dependency-direction.sh
+#   were restored: the checker and its own layer table were deleted with the 29-project tree, and
+#   nothing replaced them for the 18 modules that remain. A second consumer had been quietly
+#   disarmed by the same deletion — scripts/check-local-artifact-publication.sh reads the
+#   `target_owner` column of this file and skips its D-10 ownership assertion when the file is
+#   absent. That column is retained here, at its original position, so that check is armed again.
+#
+# WHY THE LAYER IS NOT A COLUMN IN zw3rk-artifact-family.tsv
+#   That table is the single source for WHICH projects are an accepted publication artifact and of
+#   what kind, and check-dependency-direction.sh reads it for exactly that — the checker names no
+#   project itself. It cannot also carry the layer: check-local-artifact-publication.sh rejects any
+#   row there with more than five tab-separated fields, and it covers only the 15 published
+#   projects, not the three local-only ones (benchmark, node-app, testkit) whose edges are still
+#   worth constraining. So the layer lives here, and the checker diffs the `publication` column
+#   against the family table in BOTH directions — a project accepted into the family without a layer
+#   fails, and a layer row claiming family membership it does not have fails. The two files cannot
+#   drift apart. This is the same two-table consistency idiom
+#   zw3rk-node-runtime-allowed-modules.tsv already uses.
+#
+# THE RULE
+#   For every direct PRODUCTION project edge a -> b: layer(a) > layer(b), strictly. Equal layers may
+#   not depend on each other. Test-scoped edges are exempt from the ordering (storage's test suite
+#   depends on testkit, which sits above it) but still may not form a cycle.
+#
+# COLUMNS
+#   project             the Gradle project, as included by settings.gradle.kts
+#   layer               non-negative integer; higher may depend on strictly lower
+#   target_owner        D-10 disposition owner; every module retained by the split is `zw3rk`
+#                       (the three-owner boundary itself is external — ADR-0042 §3 carries its
+#                       exact history coordinate)
+#   publication         family — an accepted row in zw3rk-artifact-family.tsv;
+#                       local-only — built here, never published
+#   forbidden_targets   comma-separated projects this one may not depend on in ANY scope, even
+#                       though the layer order would permit it; `-` for none
+#   basis               where the placement or the prohibition is recorded
+#
+# FORMAT
+#   Tab-separated, strictly sorted by project, no empty fields. Comments only in this leading block.
+project	layer	target_owner	publication	forbidden_targets	basis
+bean-platform	0	zw3rk	family	-	ADR-0042-local-artifact-identity
+benchmark	7	zw3rk	local-only	-	settings.gradle.kts
+cbor	0	zw3rk	family	-	zw3rk-artifact-family.tsv
+consensus	4	zw3rk	family	-	ADR-0009
+crypto	0	zw3rk	family	-	zw3rk-artifact-family.tsv
+crypto-ffi-sodium	1	zw3rk	family	-	ADR-0008-native-leaf
+ledger-byron	3	zw3rk	family	crypto-ffi-sodium	ADR-0008-native-free-ledger
+ledger-conway	3	zw3rk	family	crypto-ffi-sodium	ADR-0009-native-free-ledger
+ledger-dijkstra	4	zw3rk	family	crypto-ffi-sodium	ADR-0009-native-free-ledger
+network-mux	1	zw3rk	family	-	zw3rk-artifact-family.tsv
+network-protocols	2	zw3rk	family	-	zw3rk-artifact-family.tsv
+node-app	6	zw3rk	local-only	-	settings.gradle.kts
+node-diagnostics	5	zw3rk	family	-	zw3rk-artifact-family.tsv
+node-diffusion	3	zw3rk	family	-	zw3rk-artifact-family.tsv
+node-observability-api	0	zw3rk	family	-	zw3rk-artifact-family.tsv
+plutus-uplc	2	zw3rk	family	-	zw3rk-artifact-family.tsv
+storage	0	zw3rk	family	-	ADR-0006-storage-leaf
+testkit	1	zw3rk	local-only	-	settings.gradle.kts

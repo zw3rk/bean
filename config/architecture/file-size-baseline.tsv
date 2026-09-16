@@ -1,0 +1,38 @@
+# File-size trend baseline — the trigger AR4 L-20 was deferred without.
+#
+# L-20 ("split the god-files") was recorded and then deferred with no condition attached, so nothing
+# ever said when it became due. FullNodeMain grew ~25% in the meantime and no gate noticed, because
+# no gate was watching. scripts/check-file-size-trend.sh watches, against this file.
+#
+# Every tracked */src/main/**/*.java at or above the threshold on the day the gate was written, with
+# its line count. The checker reports the DELTA, not the absolute size: a file already on this list
+# is a known, accepted debt; the same file 400 lines later is new debt, and a file that crosses the
+# threshold for the first time is a new entry on the list. Shrinking one is the only way to get off
+# it.
+#
+# The gate WARNS. It is a trend instrument, not a boundary, and a refactor should not be blocked by
+# the file it is halfway through splitting. Run it with BEAN_FILE_SIZE_TREND_STRICT=1 to make growth
+# fail instead, once the trend is going the right way.
+#
+# Re-seed deliberately, with `scripts/check-file-size-trend.sh --seed`, as part of a tech-debt sweep
+# (rule 7) — never to quiet a warning.
+#
+# FORMAT
+#   lines<TAB>path, sorted by path. Comments only in this leading block.
+lines	path
+1615	consensus/src/main/java/com/zw3rk/bean/consensus/ForgeLoop.java
+1565	consensus/src/main/java/com/zw3rk/bean/consensus/utxo/SnapshotUtxoLsm.java
+1764	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java
+2770	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerState.java
+2544	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerValidator.java
+4819	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java
+2371	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerAccountingProvider.java
+1667	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/demo/LeiosEbFollower.java
+5961	node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java
+5472	node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java
+1958	node-app/src/main/java/com/zw3rk/bean/node/NodeFollower.java
+2303	node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java
+1754	node-app/src/main/java/com/zw3rk/bean/node/forge/ProducerService.java
+3656	node-app/src/main/java/com/zw3rk/bean/node/leios/LeiosProducerService.java
+1834	storage/src/main/java/com/zw3rk/bean/storage/ChainDb.java
+2020	storage/src/main/java/com/zw3rk/bean/storage/RollbackUtxoStoreSupport.java
