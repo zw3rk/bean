@@ -16,6 +16,31 @@ cd "$(dirname "$0")/.."
 #   benchmark          runs the node JVM
 ALLOW="crypto-ffi-sodium plutus-uplc storage node-app node-diagnostics benchmark"
 
+# WHY THIS LIST IS HARD-CODED, NOT GENERATED. The obvious source would be
+# config/architecture/zw3rk-artifact-family.tsv, but that file cannot express this set. Its
+# columns are project/artifact_id/kind/status/acceptance_basis — there is no native-access
+# column, so no predicate over it selects these six. Worse, it is the wrong population in both
+# directions: it OMITS `node-app` (an application, not a family artifact) and `benchmark` (not an
+# artifact at all), both of which are on this list; and it INCLUDES eleven projects that are
+# deliberately NOT on this list (cbor, consensus, crypto, ledger-byron, ledger-conway,
+# ledger-dijkstra, network-mux, network-protocols, node-diffusion, node-observability-api,
+# bean-platform). Generating from it would either grant native access to the whole family or
+# silently drop two sanctioned modules. config/architecture/bean-provider-api.tsv does carry
+# NATIVE-* rows, but only three (crypto-ffi-sodium, node-diffusion, storage) and it is a census
+# frozen at a base_sha, not a live input. So the allow-list stays here, and ADR-0008 quotes it;
+# the two are kept in step by review, and scripts/test/native-access-check-test.sh proves the
+# checker enforces whatever this line says.
+
+# Modules whose Java SOURCES may make native calls (scan (3) below). A superset of $ALLOW: every
+# module sanctioned to carry the flag is by definition sanctioned to make the call the flag is
+# for. The one addition is node-diffusion, which does a macOS `proc_pid_rusage` downcall in
+# node-diffusion/src/main/java/com/zw3rk/bean/node/ProcessMemory.java (the off-heap RSS soak,
+# ADR-0022) — recorded as NATIVE-NODE.DIFFUSION in config/architecture/bean-provider-api.tsv. It
+# is deliberately NOT in $ALLOW: it does not (and must not) grant itself --enable-native-access in
+# its own build file; the grant comes from whichever runner loads it, which is node-app. Keeping
+# the two sets distinct means adding node-diffusion here does not quietly widen scan (2).
+ALLOW_SOURCE="$ALLOW node-diffusion"
+
 fail=0
 
 # (1) No blanket grant in the shared convention plugin. Scanned via `git ls-files` (tracked
@@ -74,8 +99,55 @@ if [ -n "$module_hits" ]; then
   done <<<"$module_hits"
 fi
 
+# (3) THE SOURCE-SIDE SCAN. Scans (1) and (2) read build files only, so they can only catch a
+# module that ASKS for native access. A module that just writes the native call and never adds
+# the flag tripped nothing at all — "`:crypto` stays pure-JVM" was convention, not a check. This
+# scan closes that: no tracked Java source outside $ALLOW_SOURCE may open a native downcall
+# (`java.lang.foreign.Linker` / `SymbolLookup` — the `dlopen`+downcall pair) or load a shared
+# library (`System.load`/`System.loadLibrary`).
+#
+# `java.lang.foreign.MemorySegment`, `Arena`, `ValueLayout` and friends are deliberately NOT
+# matched: they are the off-heap MEMORY half of FFM and need no --enable-native-access. storage's
+# mmap'd UTxO and testkit's fixture readers use them, and flagging those would make the gate
+# noise. Linker/SymbolLookup/System.load are the whole of the "calls out of the JVM" surface.
+#
+# Same `git ls-files` discipline as (1) and (2), for the same three reasons: it lists only THIS
+# worktree's tracked files (a filesystem walk descends into nested linked worktrees under
+# .claude/worktrees/<branch>/ and falsely flags their modules); an unquoted glob that matches
+# nothing expands to the literal pattern, which grep then fails to open with `2>/dev/null`
+# swallowing it; and the pipeline is captured into a variable rather than run inside a
+# `< <(...)` process substitution, whose exit status `set -e` never inspects. A git failure must
+# abort here, not feed the loop an empty stream and report a clean pass.
+if ! tracked_java=$(git ls-files '*.java'); then
+  echo "✗ git ls-files failed while scanning Java sources for native calls" >&2
+  exit 1
+fi
+source_hits=""
+if [ -n "$tracked_java" ]; then
+  source_hits=$(printf '%s\n' "$tracked_java" \
+    | xargs -r grep -l -E 'java\.lang\.foreign\.(Linker|SymbolLookup)|System\.load' 2>/dev/null) || true
+fi
+if [ -n "$source_hits" ]; then
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    m="${f%%/*}"
+    case "$m" in buildSrc*) continue ;; esac
+    case " $ALLOW_SOURCE " in
+      *" $m "*) : ;;
+      *)
+        echo "✗ module '$m' makes native calls from Java source but is not sanctioned to (ADR-0008)"
+        echo "  ($ALLOW_SOURCE)"
+        grep -n -E 'java\.lang\.foreign\.(Linker|SymbolLookup)|System\.load' "$f" \
+          | sed "s|^|    $f:|"
+        fail=1
+        ;;
+    esac
+  done <<<"$source_hits"
+fi
+
 if [ "$fail" -ne 0 ]; then
   echo "✗ native-access-scope check FAILED (ADR-0008)"
   exit 1
 fi
-echo "✓ native-access scope: --enable-native-access confined to {$ALLOW}; none in buildSrc"
+echo "✓ native-access scope: --enable-native-access confined to {$ALLOW}; none in buildSrc;"
+echo "  native calls in Java sources confined to {$ALLOW_SOURCE}"

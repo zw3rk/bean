@@ -1,0 +1,19 @@
+# Ratchet baseline for scripts/check-println-trend.sh — the number of `System.out.` /
+# `System.err.` call sites in the tracked main Java sources (`*/src/main/java/*.java`).
+#
+# The gate FAILS when the live count exceeds this number and passes when it is equal or lower, so
+# direct-to-stdout writes in main sources can only be removed, never added. When you remove some,
+# ratchet this down in the same commit:
+#
+#     scripts/check-println-trend.sh --update
+#
+# Recount by hand with:
+#
+#     git ls-files '*/src/main/java/*.java' | xargs grep -o -E 'System\.(out|err)\.' | wc -l
+#
+# Seeded 2026-09-16 at the then-current count. The distribution at seeding was node-app 60,
+# benchmark 21, node-diagnostics 9, node-observability-api 2, node-diffusion 2 — i.e. it is almost
+# entirely the CLI mains and the benchmark harness, where writing to stdout is the program's job.
+# The residue in library modules is the part worth driving to zero. See the script's own header for
+# why this is a ratchet and not a ban, and for the two spellings it deliberately does not count.
+94
