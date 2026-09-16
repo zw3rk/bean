@@ -29,6 +29,7 @@ policy	git	the boundary scripts read the tracked tree via `git ls-files`
 policy	gitleaks	scripts/secret-scan.sh scans the tracked tree for credentials
 policy	jq	scripts/secret-scan.sh parses the gitleaks JSON report
 policy	shasum	scripts/secret-scan.sh verifies the .gitleaksignore digests
+policy	python3	make conformance-check runs conformance/tools/*.py — stdlib only, no network
 
 # -- tests: `make check` (unit + property suites, forced re-execution, JUnit evidence gate).
 tests	nix	the JDK 25 + Gradle toolchain comes from `nix develop`, pinned by flake.lock

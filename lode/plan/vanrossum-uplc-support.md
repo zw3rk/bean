@@ -25,7 +25,7 @@ title: "VanRossum (PV11) UPLC support — implementation plan"
   `valueData`/`unValueData` (Data Map) + flat codec; unit tests + golden vector.
 - **Phase 0 (test infra): DONE** — array normalize-hack removed (Phase 2); the
   **upstream `plutus-conformance` corpus is integrated** via
-  `scripts/fetch-plutus-conformance.sh` + `make conformance-upstream`
+  `scripts/fetch-plutus-conformance.sh` + `scripts/conformance-upstream.sh`
   (`-Dpluc.conformance.dir` override; 999 cases, same file format). All VanRossum
   builtin subsets pass against it (G1/G2 multiScalarMul 24/24, insertCoin 15/15,
   lookupCoin 2/2, unionValue 9/9, valueContains 12/12, valueData 6/6, unValueData
@@ -51,7 +51,13 @@ the authoritative upstream vectors; the PluC corpus stays 824/824.
 > **999 cases vs our PluC snapshot's 824**; after the VanRossum fixes, ~18 upstream
 > cases for *existing* builtins/constants still fail (`bool/string/integer/pair/list/
 > unit/constr` constant formatting, `writeBits`, `case`) — newer than our snapshot,
-> a separate triage. `make conformance-upstream` (no `SUBSET=`) surfaces them.
+> a separate triage. `scripts/conformance-upstream.sh` (no `--subset=`) surfaces them.
+>
+> **Re-measured 2026-09-16** against upstream `7d6eead0` (the vendored corpus is still pinned at
+> `252301cb`): the corpus is now 1009 cases and **66 fail**, not ~18 — and upstream has renamed the
+> budget goldens to `<case>.budget.expected`, which `ConformanceTests` does not look for, so those
+> 66 are result mismatches with every budget assertion silently inert. The drift report is
+> `scripts/conformance-upstream.sh --fetch-only`.
 
 ## Gap summary
 

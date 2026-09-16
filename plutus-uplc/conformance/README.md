@@ -17,7 +17,21 @@ This corpus is the **current** conformance oracle, run by `ConformanceTest`
 supersedes the older external PluC snapshot, which lagged current Plutus on
 string-escaping, shift/rotate Int64 bounds, and case-on-constants.
 
-To refresh against a newer upstream: re-run `make conformance-upstream` (which
-clones the current corpus) and re-vendor, updating the commit hash above.
+## Checking it against current upstream
+
+`scripts/conformance-upstream.sh` (`make conformance-upstream` wraps it) clones the *current*
+upstream corpus, reports what has been added, removed or changed relative to this vendored copy,
+and re-runs `ConformanceTest` against upstream rather than against the snapshot here. It needs
+network access, so it is deliberately **not** part of `make check` — what `make check` runs,
+offline, is the corpus vendored above.
+
+Re-vendoring is a manual copy over `uplc/evaluation/` plus updating the commit hash above. **Read
+the drift report before you copy.** Upstream has since renamed the budget goldens from
+`<case>.uplc.budget.expected` to `<case>.budget.expected`, and `ConformanceTests` resolves them by
+the old name — a straight copy would silently drop all 999 budget assertions and still report a
+green suite. Measured against upstream `7d6eead0` (2026-09-16): 108 cases added, 98 dropped, 121
+`.uplc` programs and 50 `.uplc.expected` goldens changed, and the budget-file rename above. Running
+`ConformanceTest` against that upstream corpus: **1009 cases, 66 failures** — against 999 cases and
+0 failures on the corpus vendored here. Those 66 are the debt a re-vendor would make visible.
 
 Licensed under Apache-2.0, as upstream. See the upstream `LICENSE`/`NOTICE`.
