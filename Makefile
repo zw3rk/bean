@@ -21,6 +21,7 @@ INTEGRATION_RESULT_DIRS := \
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
+  conformance-upstream file-size-trend println-trend-check \
   leios-key-cert \
   install-hooks publish release deploy materialize
 
@@ -38,6 +39,9 @@ help:
 	  'tech-debt-check  Fails when a tech-debt sweep is due; advisory only via the pre-push hook' \
 	  'conformance-index  Regenerate conformance/CATALOGUE.md and conformance/MANIFEST.json' \
 	  'conformance-check  Fail if the conformance index is stale or a vector is malformed' \
+	  'conformance-upstream  Drift-check the vendored UPLC corpus against live upstream (NETWORK)' \
+	  'file-size-trend  Advisory: report main sources that grew past the size baseline (never fails)' \
+	  'println-trend-check  Ratchet: fails if main-source System.out/err sites exceed the baseline' \
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
@@ -58,8 +62,11 @@ conformance-check:
 	@python3 conformance/tools/check_vectors.py
 	@python3 conformance/tools/check_hashes.py
 	@python3 conformance/generators/ref_script_fee.py >/dev/null
-	@python3 conformance/generators/genesis_hashes.py ../cardano-node/configuration/cardano >/dev/null \
-	  || printf 'conformance: genesis-hash generator skipped (cardano-node checkout not present)\n'
+	@if test -d ../cardano-node/configuration/cardano; then \
+	  python3 conformance/generators/genesis_hashes.py ../cardano-node/configuration/cardano >/dev/null; \
+	else \
+	  printf 'conformance: genesis-hash generator skipped (no ../cardano-node checkout)\n'; \
+	fi
 	@printf 'conformance: index fresh, vectors parse, generators reproduce their goldens\n'
 
 boundary-check:
@@ -83,12 +90,17 @@ boundary-check:
 	@scripts/check-integration-suite-wiring.sh $(INTEGRATION_PROJECTS)
 	@scripts/test/stale-junit-prune-test.sh
 	@scripts/test/required-fix-ancestry-test.sh
+	@scripts/test/conformance-upstream-test.sh
+	@scripts/test/check-dependency-direction-test.sh
+	@scripts/check-dependency-direction.sh
+	@scripts/test/println-trend-test.sh
+	@scripts/check-println-trend.sh
 
 # The darwin-2 producer launchers and their supervisor guards moved to the operations repository
 # (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are
 # operator tooling, not part of the retained node boundary, and that repository is where they are
 # deployed from. Run them there with `make relay-topology-check`.
-policy-check: boundary-check
+policy-check: boundary-check conformance-check
 	@test -f settings.gradle.kts
 	@test -f build.gradle.kts
 	@test -f flake.lock
@@ -217,6 +229,28 @@ test-pairing-check:
 # script with `|| true` so it warns at push time without blocking.
 tech-debt-check:
 	@scripts/tech-debt-check.sh
+
+# AR4 L-20: the size trigger the finding was deferred without. Advisory like test-pairing-check --
+# reports growth in already-oversized main sources against
+# config/architecture/file-size-baseline.tsv and never blocks a build. Escalate with
+# BEAN_FILE_SIZE_TREND_STRICT=1 once the trend points the right way.
+file-size-trend:
+	@scripts/test/file-size-trend-test.sh
+	@scripts/check-file-size-trend.sh
+
+# Hygiene ratchet: main-source System.out/System.err sites may only go DOWN from the number in
+# config/stdio-println-baseline.txt. Not a ban -- bean logs to stdout by design; this freezes the
+# drift. Also run inside boundary-check. Ratchet with `scripts/check-println-trend.sh --update`.
+println-trend-check:
+	@scripts/check-println-trend.sh
+
+# The vendored UPLC corpus under plutus-uplc/conformance/ is what `make check` judges the evaluator
+# against, offline. This checks that ORACLE for drift: clone current upstream, report what changed,
+# re-run ConformanceTest against it. NETWORK -- deliberately not a check/policy-check prerequisite.
+#
+#   make conformance-upstream [SUBSET=builtin/semantics] [DEST=<clone dir>]
+conformance-upstream:
+	@SUBSET='$(SUBSET)' DEST='$(DEST)' scripts/conformance-upstream.sh $(CONFORMANCE_UPSTREAM_ARGS)
 
 # Runs gitleaks over the git-TRACKED tree only (never build output or untracked residue — see
 # .gitignore) and verifies every .gitleaksignore row still points at the exact content its
