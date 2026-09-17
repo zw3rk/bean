@@ -43,8 +43,8 @@ import org.junit.jupiter.api.Test;
  * rules, for the parent as well as for every sub-transaction.
  *
  * <p>{@code validateWithSubTransactions} ran only {@code requireFeeAndSize} (parent) + {@code
- * requireInputsAndWitnesses} (per level) + the cross-level double-spend + aggregate conservation. It
- * never reached Conway's {@code applyTransaction}, and Conway's own {@code
+ * requireInputsAndWitnesses} (per level) + the cross-level double-spend + aggregate conservation.
+ * It never reached Conway's {@code applyTransaction}, and Conway's own {@code
  * requireInputsAndWitnesses} javadoc is explicit that it runs "without value conservation, the
  * size/min-UTxO/network admission rules". So min-UTxO, {@code maxValueSize} and the output / body
  * network-id checks ran for <b>no level, including the parent</b>: a parent transaction with one
@@ -53,10 +53,11 @@ import org.junit.jupiter.api.Test;
  * throwaway sub-transaction was a rule-set bypass.
  *
  * <p>The rule sets are the reference ones at {@code PinnedCddl#COMMIT}: {@code
- * Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} for the top level (min-UTxO,
- * outputTooBig, wrongNetwork, wrongNetworkInTxBody, exUnits, tooManyCollateralInputs, …) and {@code
+ * Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} for the top level (min-UTxO, outputTooBig,
+ * wrongNetwork, wrongNetworkInTxBody, exUnits, tooManyCollateralInputs, …) and {@code
  * Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition} for each sub level (the same output
- * rules, and deliberately <em>no</em> fee/size, ex-unit or collateral rule — those are the parent's).
+ * rules, and deliberately <em>no</em> fee/size, ex-unit or collateral rule — those are the
+ * parent's).
  *
  * <p><b>Teeth:</b> drop the {@code requireLevelAdmissionRules} calls from {@code
  * validateWithSubTransactions} and every negative below stops failing.
@@ -64,6 +65,7 @@ import org.junit.jupiter.api.Test;
 final class Regression_dijkstra_subtx_path_runs_utxo_rules {
 
   private static final byte[] SEED = filled(32, 0x42);
+
   /** A network-0 (testnet) payment address. */
   private static final byte[] ADDRESS = address(0);
 
@@ -279,10 +281,10 @@ final class Regression_dijkstra_subtx_path_runs_utxo_rules {
     return Credential.keyHash(Blake2b.hash224(vkey()));
   }
 
-  /** A 29-byte CIP-19 payment address (type 0 key/key) on the given network. */
+  /** A 29-byte CIP-19 enterprise payment address on the given network. */
   private static byte[] address(int networkId) {
-    byte[] a = filled(29, 0x11);
-    a[0] = (byte) (networkId & 0x0F);
+    byte[] a = filled(29, 0x61);
+    a[0] = (byte) (0x60 | (networkId & 0x0F));
     return a;
   }
 

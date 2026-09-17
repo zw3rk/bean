@@ -56,7 +56,7 @@ import org.junit.jupiter.api.Test;
  */
 final class DijkstraDeferredSetTest {
 
-  private static final byte[] ADDRESS = filled(29, 0x00); // network-0 payment address
+  private static final byte[] ADDRESS = filled(29, 0x60); // network-0 payment address
 
   @Test
   void acceptsTransactionCarryingBothDirectDepositsAndBalanceIntervalBarePath() {
@@ -98,7 +98,7 @@ final class DijkstraDeferredSetTest {
 
   /** A 29-byte reward account whose header low nibble carries {@code networkId}. */
   private static byte[] rewardAccount(int networkId) {
-    byte[] a = filled(29, 0xE0 | (networkId & 0x0F));
+    byte[] a = filled(29, 0x60 | (networkId & 0x0F));
     a[0] = (byte) (0xE0 | (networkId & 0x0F)); // stake key-hash header (0xE) ‖ network nibble
     return a;
   }

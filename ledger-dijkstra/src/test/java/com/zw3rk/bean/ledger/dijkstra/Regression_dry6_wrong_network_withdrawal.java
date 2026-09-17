@@ -44,14 +44,14 @@ import org.junit.jupiter.api.Test;
  * justification went stale at BEAN-AR-20260818-28 ({@code 43fa6139d}), which started ADMITTING a
  * parent-level withdrawal via the drain rule — and the drain rule resolves credentials
  * network-blind ({@code Addresses.rewardAccountCredential} reads only the type nibble, never the
- * network nibble). The result: a parent transaction withdrawing from a wrong-network reward
- * account (registered credential, exact drain, reward view wired) was REJECTED single-level but
- * ACCEPTED the moment body key 23 was attached — an accept-what-the-node-rejects divergence, since
- * the reference runs {@code validateWrongNetworkWithdrawal} in the Dijkstra UTXO family too.
+ * network nibble). The result: a parent transaction withdrawing from a wrong-network reward account
+ * (registered credential, exact drain, reward view wired) was REJECTED single-level but ACCEPTED
+ * the moment body key 23 was attached — an accept-what-the-node-rejects divergence, since the
+ * reference runs {@code validateWrongNetworkWithdrawal} in the Dijkstra UTXO family too.
  *
- * <p><b>Teeth:</b> revert the withdrawal loop in {@code DijkstraLedgerValidator.requireNetwork}
- * and {@link #wrongNetworkParentWithdrawalIsRejectedOnTheHierarchyPath} stops failing to accept —
- * i.e. the hierarchy silently admits the wrong-network withdrawal again.
+ * <p><b>Teeth:</b> revert the withdrawal loop in {@code DijkstraLedgerValidator.requireNetwork} and
+ * {@link #wrongNetworkParentWithdrawalIsRejectedOnTheHierarchyPath} stops failing to accept — i.e.
+ * the hierarchy silently admits the wrong-network withdrawal again.
  */
 final class Regression_dry6_wrong_network_withdrawal {
 
@@ -172,14 +172,13 @@ final class Regression_dry6_wrong_network_withdrawal {
   private static byte[] wrap(byte[] rawBody) {
     return DijkstraTestWire.tx3(
         rawBody,
-        DijkstraTestWire.vkeyWitnessSet(
-            DijkstraTestWire.vkey(), DijkstraTestWire.bodyId(rawBody)));
+        DijkstraTestWire.vkeyWitnessSet(DijkstraTestWire.vkey(), DijkstraTestWire.bodyId(rawBody)));
   }
 
   /**
-   * A validator with networkId 0, funded inputs, and the withdrawal's stake credential (the
-   * signing key's hash — so the withdrawal is witnessed) REGISTERED at exactly {@link #BALANCE}:
-   * the drain rule passes and these tests measure the network rule alone.
+   * A validator with networkId 0, funded inputs, and the withdrawal's stake credential (the signing
+   * key's hash — so the withdrawal is witnessed) REGISTERED at exactly {@link #BALANCE}: the drain
+   * rule passes and these tests measure the network rule alone.
    */
   private static DijkstraLedgerValidator validator() {
     Map<Transaction.Input, UtxoEntry> utxo = DijkstraTestWire.mutableUtxo();
@@ -234,10 +233,10 @@ final class Regression_dry6_wrong_network_withdrawal {
     return account;
   }
 
-  /** A 29-byte CIP-19 payment address (type 0 key/key) on the given network. */
+  /** A 29-byte CIP-19 enterprise payment address on the given network. */
   private static byte[] address(int networkId) {
-    byte[] a = DijkstraTestWire.filled(29, 0x11);
-    a[0] = (byte) (networkId & 0x0F);
+    byte[] a = DijkstraTestWire.filled(29, 0x61);
+    a[0] = (byte) (0x60 | (networkId & 0x0F));
     return a;
   }
 }
