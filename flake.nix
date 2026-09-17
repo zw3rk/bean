@@ -48,6 +48,7 @@
               pkgs.curl
               pkgs.cddl
               pkgs.rubyPackages.base64
+              pkgs.python3
             ];
             shellHook = ''
               export JAVA_HOME="${jdk}"

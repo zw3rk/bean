@@ -71,10 +71,33 @@ to a facade is a large, mechanical, separate change with its own review; it is n
 failures, consistent with the codebase's System.err convention, and are left as-is pending the facade
 decision.
 
-**L-03 — CborReader zero-copy slice aliasing.** Type-system-unenforced; retaining a slice past the
-source buffer's reuse corrupts silently. No current caller does; the guard is a discipline note
-(already partly in the javadoc). A wrapping/owning-copy API is the structural fix if this class grows
-external consumers.
+**L-03 — CborReader zero-copy slice aliasing. DECIDED 2026-09-17: accept aliasing under a
+documented contract; the owning-copy API already exists.** The recorded trigger ("if this class
+grows external consumers") has fired — `:cbor` is a published family artifact exposed via
+bean-platform — so the disposition is resolved here rather than deferred again.
+
+Two measurements changed the answer from the one this entry originally assumed:
+
+1. **The owning-copy API is already shipped.** `CborSegments.bytes(MemorySegment)` is the module's
+   single owning-copy entry point and is public. Nothing new has to be built; what was missing was
+   a *contract* telling consumers when they must call it.
+2. **The failure is loud, not silent.** Every off-heap source in this repository is mapped through
+   an `Arena` scoped to a try-with-resources block (`SnapshotUtxoLsm.scanTable`,
+   `RawUtxoBootstrap.fromTables`, `SnapshotRawUtxoBootstrap`), so a retained slice throws
+   `IllegalStateException` on access after close and `WrongThreadException` off-thread. The
+   "corrupts silently" framing above predates the JDK foreign-memory safety net and is withdrawn.
+   Silent corruption would require a *reused* heap array under a live slice; no decode path reuses
+   one today.
+
+**Decision.** The aliasing stands (it is the hot path), and the contract is now normative in
+`CborReader`'s class javadoc under "Slice lifetime": a returned segment is valid only for the
+duration of the decode call that produced it, and anything retained past that must be copied via
+`CborSegments.bytes`. The definite/indefinite asymmetry — alias vs fresh copy from the same call —
+is called out there explicitly, because it is the part a caller cannot infer from the return type.
+
+**Standing trigger.** Introducing a buffer pool or any reused backing array in front of a decoder
+reintroduces the silent-corruption class and voids this disposition; that change must revisit L-03
+and ship the wrapping API instead.
 
 **L-04 — CborWriter canonical map ordering.** Currently SAFE: txids hash the original wire bytes, not
 a re-encode, so map order is never bean's responsibility on the hashing path. An ordering assertion
@@ -164,29 +187,23 @@ Full record in the amended Updates of [ADR-0008](0008-confine-native-access.md) 
 [ADR-0009](0009-extract-consensus-module.md). **Trigger:** when the replacement gate lands, name
 its target in all three places and delete the "pending" wording.
 
-**ADR8-DEV-1 — `BlsVote` violates ADR-0008 Decision item 1 (wrong package).** ADR-0008 item 1
-gives the native leaf the package `com.zw3rk.bean.crypto.sodium`.
-`crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/BlsVote.java:17` declares
-`package com.zw3rk.bean.crypto;`, split-packaging with `:crypto`
-(`crypto/src/main/java/com/zw3rk/bean/crypto/`, 14 types). Two harms: it blocks a JPMS module
-descriptor, and it puts a native-reaching type outside the prefix the consumer manifest rule scans
-(`ArchitectureTest.java:59`, `:137-193`), so that rule cannot see a module that reaches the leaf
-through `com.zw3rk.bean.crypto.BlsVote`. Not currently exploited — every live consumer
-(`consensus`, `node-app`, `node-diagnostics`) is already on
-`config/architecture/crypto-sodium-consumers.txt`, and the ledger modules only name the type in
-javadoc and error strings (`ledger-conway/.../PoolParameters.java:235-246`,
-`ledger-conway/.../LeiosKeyRegistrationCert.java:41`,
-`ledger-dijkstra/.../DijkstraLedgerValidator.java:255`) while declaring no dependency on it
-(`ledger-conway/build.gradle.kts:10-21`, `ledger-dijkstra/build.gradle.kts:9-16`).
+**ADR8-DEV-1 — `BlsVote` violated ADR-0008 Decision item 1 (wrong package). RETIRED 2026-09-16
+(T9/F5c): the split package is gone.** ADR-0008 item 1 gives the native leaf the package
+`com.zw3rk.bean.crypto.sodium`; `BlsVote` declared `package com.zw3rk.bean.crypto;` from
+inside `crypto-ffi-sodium`, split-packaging with `:crypto` and putting a native-reaching type
+outside the prefix the consumer manifest rule scans (`ArchitectureTest.java:59`, `:137-193`).
 
-*Disposition:* fix by moving the type to `com.zw3rk.bean.crypto.sodium` — mechanical, but 73
-tracked Java files name `BlsVote` (24 main sources, 49 tests/integration tests across
-`crypto-ffi-sodium`, `consensus`, `node-app`, `node-diagnostics`), so it is a deliberate change,
-not a drive-by. The weaker alternative — widening the `ArchitectureTest` rule to
-key on the owning *module* instead of the package prefix — closes harm (b) only and leaves the
-split package. **Trigger:** the next change to `BlsVote`'s API, any JPMS module-descriptor work, or
-— whichever comes first — a *fourth* module acquiring a `BlsVote` reference. Until then the
-deviation is recorded, not accepted as correct. This entry is deliberately disposition-only: a
-concurrent change may already be moving the file, in which case retire this entry rather than
-re-doing the move. Related: **L-05** above, which retires the demo-wire half of `BlsVote` on a
-different trigger.
+*Outcome.* Closed by splitting the type along the line the harm followed rather than by relocating
+it wholesale — `BlsVote` made no native call of its own; every curve operation went through
+`Bls12381`. The blst-backed half is now
+`crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/sodium/SodiumBlsVote.java` (the package
+item 1 names), implementing a latched `BlsVote.Backend`; the curve-free half — sizes, `PopDst` and
+the `cardano.bean.leios.pop.dst` flip, the scalar derivations, the malformed-input rejections —
+stays as `crypto/src/main/java/com/zw3rk/bean/crypto/BlsVote.java`, pure JVM. `crypto-ffi-sodium`
+declares nothing in `com.zw3rk.bean.crypto` any more, in main or test sources, so the
+disposition's stated worry — 73 tracked files naming `BlsVote` — cost nothing: every one of them
+keeps the name it had. The weaker alternative the disposition described (widening the rule to key on
+the module) was not needed. The matching `Vrf` seam landed at the same time, and `consensus` left
+`config/architecture/crypto-sodium-consumers.txt` as a consequence. Related: **L-05** above, which
+retires the demo-wire half of `BlsVote` on a different trigger, and is unaffected — that half now
+lives in `SodiumBlsVote` plus its `BlsVote` facade methods.

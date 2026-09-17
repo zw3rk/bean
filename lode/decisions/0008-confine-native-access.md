@@ -62,31 +62,45 @@ title: "ADR-0008: Confine native access to a `crypto-ffi-sodium` leaf module"
 >   a stale entry fails.
 > - **The blind spot both of those share.** The manifest rule keys on the package prefix
 >   `com.zw3rk.bean.crypto.sodium.` (`ArchitectureTest.java:59`), not on the module. A type
->   that lives in `crypto-ffi-sodium` under a *different* package is invisible to it — which is
->   exactly the state of `BlsVote`; see the deviation below.
+>   that lives in `crypto-ffi-sodium` under a *different* package is invisible to it — which was
+>   exactly the state of `BlsVote` until the deviation below was closed. The blind spot itself
+>   remains: the rule still keys on the package, so a future type placed outside it would again be
+>   invisible. What changed is that no such type exists any more.
 
-> **Deviation from Decision item 1 (recorded 2026-09-16) — `BlsVote` is in the wrong package.**
-> Item 1 specifies package `com.zw3rk.bean.crypto.sodium` for the native leaf.
-> `crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/BlsVote.java:17` declares
-> `package com.zw3rk.bean.crypto;` — the package `:crypto` owns
-> (`crypto/src/main/java/com/zw3rk/bean/crypto/`, 14 types including `Blake2b`, `Sum6Kes`,
-> `Ed25519`). Two modules therefore contribute one package. Consequences, in order of weight:
-> (a) the split package blocks a JPMS module descriptor and makes the owning module
-> unguessable from the fully-qualified name; (b) a reference to
-> `com.zw3rk.bean.crypto.BlsVote` reaches into the native leaf **without** matching the
-> `…crypto.sodium.` prefix the consumer manifest scans, so that rule cannot see it. No
-> unsanctioned module has slipped through yet: the live consumers are `consensus`
-> (`consensus/src/main/java/com/zw3rk/bean/consensus/leios/`), `node-app`
-> (`node-app/src/main/java/com/zw3rk/bean/node/leios/`, plus
-> `localclient/LedgerHandleTxApplier.java`) and `node-diagnostics`
-> (`node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilBlsVerifier.java`),
-> all three already declared in `config/architecture/crypto-sodium-consumers.txt`. The ledger
-> modules only *name* the type in javadoc and error strings and hold no dependency on it
-> (`ledger-conway/.../PoolParameters.java:235-246`,
-> `ledger-conway/.../LeiosKeyRegistrationCert.java:41`,
-> `ledger-dijkstra/.../DijkstraLedgerValidator.java:255`; `ledger-conway/build.gradle.kts:10-21`,
-> `ledger-dijkstra/build.gradle.kts:9-16`). **Disposition and trigger are recorded as ADR8-DEV-1
-> in [ADR-0037](0037-ar4-review-dispositions.md)**, the dispositions ledger.
+> **Deviation from Decision item 1 (recorded 2026-09-16) — `BlsVote` was in the wrong package.
+> CLOSED the same day (T9/F5c).** Item 1 specifies package `com.zw3rk.bean.crypto.sodium` for
+> the native leaf; `crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/BlsVote.java:17`
+> declared `package com.zw3rk.bean.crypto;`, so two modules contributed one package. The two
+> harms were (a) a split package, which blocks a JPMS module descriptor and makes the owning module
+> unguessable from the fully-qualified name, and (b) a native-reaching type sitting outside the
+> `…crypto.sodium.` prefix the consumer manifest rule scans.
+>
+> **How it was closed.** The type was split along the line the harm actually followed — `BlsVote`
+> made *no* native call itself; all of its curve arithmetic went through `Bls12381`. The blst-backed
+> half is now `crypto-ffi-sodium/src/main/java/com/zw3rk/bean/crypto/sodium/SodiumBlsVote.java`,
+> in the package item 1 names, implementing the `BlsVote.Backend` interface; the pure-JVM half — the
+> sizes, the `PopDst` tag selection and the `cardano.bean.leios.pop.dst` flip switch, the seed and
+> pool-id scalar derivations, the Fait-Accompli index scalar, and the malformed-input rejections —
+> is `crypto/src/main/java/com/zw3rk/bean/crypto/BlsVote.java`, a latched facade of the same
+> shape as `Ed25519` and `Blake2b`. `crypto-ffi-sodium` now declares nothing in
+> `com.zw3rk.bean.crypto`, main or test: the split package is gone in both directions, and
+> every call site keeps the name it already used.
+>
+> The sibling seam landed with it: `crypto/src/main/java/com/zw3rk/bean/crypto/Vrf.java` does
+> the same for the Praos VRF over `SodiumVrfBackend`. Both differ from `Ed25519`/`Blake2b` in one
+> respect only — `:crypto` has no pure-JVM implementation to default to (rule 10 forbids rolling
+> one), so the default is a `java.util.ServiceLoader` *discovery* of a provider rather than a
+> fallback implementation, and the unarmed state throws with an actionable message instead of
+> degrading. An explicit `setBackend` before first use pre-empts discovery; after first use the
+> backend is latched exactly as the other two are.
+>
+> **What moved as a result.** `consensus` main no longer names `com.zw3rk.bean.crypto.sodium`
+> at all and has been removed from `config/architecture/crypto-sodium-consumers.txt`; its
+> `build.gradle.kts` demotes the native module to `runtimeOnly` (plus `testImplementation`, for
+> `LeiosVoteBlsTest`'s raw-primitive comparison). `consensus/src/test/java/com/zw3rk/bean/
+> consensus/VrfSeamWithoutNativeLibraryTest.java` drives the production leadership predicate on a
+> fake VRF in a classloader with `crypto-ffi-sodium` removed — the thing that was impossible before.
+> The ADR-0037 entry **ADR8-DEV-1** is retired accordingly.
 
 ## Context
 
