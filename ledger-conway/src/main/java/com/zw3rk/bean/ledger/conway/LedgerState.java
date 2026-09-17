@@ -201,10 +201,10 @@ public final class LedgerState implements RewardAccountView {
    *
    * <p>Fed by {@link #accrueTreasuryDonation} — a caller-wired accrual, like {@link #accrueFees} —
    * and drained by {@link #tickEpoch}. Journaled like every other pot mutation, so a reorg that
-   * drops the donating transaction (or the boundary itself) unwinds it. <b>Not</b> carried by
-   * {@link Snapshot} / {@code LedgerStateCheckpointCodec}: a checkpoint resume mid-epoch therefore
-   * forgets the donations accrued so far in that epoch (a strictly smaller gap than dropping every
-   * donation, but a residual — closing it needs a checkpoint format bump).
+   * drops the donating transaction (or the boundary itself) unwinds it. Carried by {@link Snapshot}
+   * and {@code LedgerStateCheckpointCodec} since checkpoint format v6: a resume mid-epoch used to
+   * forget the donations accrued so far in that epoch, leaving the treasury short by exactly that
+   * sum at the next boundary. A v2–v5 checkpoint restores it as zero, the pre-bump behaviour.
    */
   private long pendingTreasuryDonation;
 
@@ -2490,7 +2490,59 @@ public final class LedgerState implements RewardAccountView {
       // Dijkstra tag-19 Leios voting keys (cardano-ledger#6048): pool id hex -> key + the epoch it
       // was registered in. Not derivable from anything else in the checkpoint, and the epoch stamp
       // is what activation and expiry are judged from, so it must travel with the state.
-      Map<String, LeiosKeyState> poolLeiosKeys) {
+      Map<String, LeiosKeyState> poolLeiosKeys,
+      // The treasury_donation (tx body key 22) accrued by valid transactions since the last epoch
+      // boundary — upstream's UTxOState.utxosDonation. It reaches the treasury at the BOUNDARY, not
+      // at the transaction, so a checkpoint cut mid-epoch must carry it: without it a resume forgets
+      // every donation accrued so far that epoch and the treasury comes up short by exactly that sum
+      // at the next boundary. Not derivable from anything else in the checkpoint.
+      long pendingTreasuryDonation) {
+
+    /**
+     * Without the pending treasury donation — the pre-v6 shape. Kept so every existing construction
+     * site (and every checkpoint written before the accumulator travelled) still means the same
+     * thing: a state with nothing accrued since the last boundary.
+     */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+        Map<String, LeiosKeyState> poolLeiosKeys) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          poolLeiosKeys,
+          0L);
+    }
 
     /**
      * Without the Leios voting keys — the pre-#6048 shape. Kept so every existing construction site
@@ -2533,7 +2585,8 @@ public final class LedgerState implements RewardAccountView {
           poolDeposit,
           govActionLifetime,
           proposalDeposits,
-          Map.of());
+          Map.of(),
+          0L);
     }
 
     /** The immutable mark/set/go triple + operating epoch — a capture of {@link StakeSnapshots}. */
@@ -2597,7 +2650,8 @@ public final class LedgerState implements RewardAccountView {
         poolDeposit,
         govActionLifetime,
         proposalDeposits,
-        poolLeiosKeys);
+        poolLeiosKeys,
+        pendingTreasuryDonation);
   }
 
   /**
@@ -2650,6 +2704,9 @@ public final class LedgerState implements RewardAccountView {
     proposalDeposits.putAll(snap.proposalDeposits());
     poolLeiosKeys.clear();
     poolLeiosKeys.putAll(snap.poolLeiosKeys());
+    // The mid-epoch donation accumulator. A v5-or-older checkpoint carries 0, which is exactly the
+    // pre-bump behaviour, so an old checkpoint restores as it always did.
+    pendingTreasuryDonation = snap.pendingTreasuryDonation();
   }
 
   /**

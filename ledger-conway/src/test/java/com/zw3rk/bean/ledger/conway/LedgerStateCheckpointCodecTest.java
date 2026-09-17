@@ -427,6 +427,82 @@ final class LedgerStateCheckpointCodecTest {
   }
 
   @Test
+  void pendingTreasuryDonationSurvivesTheCheckpointRoundTrip() {
+    // T21 / F12. A treasury_donation (tx body key 22) accrues in the UTxO rule and only reaches the
+    // treasury at the EPOCH boundary. The checkpoint did not carry the accumulator, so a mid-epoch
+    // resume forgot every donation accrued so far in that epoch and the treasury came up short by
+    // exactly that sum at the next boundary. The field's own javadoc admitted the gap; this closes
+    // it with a v5 -> v6 format bump.
+    LedgerState orig = new LedgerState();
+    orig.seedPots(new Pots(100L, 1_000L, 50L));
+    Transaction donating =
+        new Transaction(
+            filled(32, 0x5A),
+            List.of(),
+            List.of(),
+            170_000L,
+            0L,
+            7_000_000L,
+            Certificates.NONE);
+    orig.accrueTreasuryDonation(donating);
+    assertEquals(7_000_000L, orig.pendingTreasuryDonation(), "precondition: the donation accrued");
+
+    LedgerState.Snapshot decoded =
+        LedgerStateCheckpointCodec.decode(LedgerStateCheckpointCodec.encode(orig.snapshot()));
+    assertEquals(
+        7_000_000L,
+        decoded.pendingTreasuryDonation(),
+        "the pending donation must travel with the checkpoint");
+
+    // And it must survive all the way back into a restored state, so the next boundary pays it.
+    LedgerState restored = new LedgerState();
+    restored.restore(decoded);
+    assertEquals(
+        7_000_000L,
+        restored.pendingTreasuryDonation(),
+        "restore() must reinstate the accumulator, else the boundary underpays the treasury");
+  }
+
+  @Test
+  void aV5CheckpointStillDecodesWithNoPendingDonation() {
+    // Backward compatibility, the same property every prior bump kept: an existing on-disk
+    // checkpoint must still load, so a producer restart never needs a wipe. A v5 payload carries no
+    // donation field, and must read as zero rather than failing.
+    LedgerState orig = buildRich();
+    byte[] v6 = LedgerStateCheckpointCodec.encode(orig.snapshot());
+    byte[] v5 = downgradeToV5(v6);
+
+    LedgerState.Snapshot decoded = LedgerStateCheckpointCodec.decode(v5);
+    assertEquals(
+        0L, decoded.pendingTreasuryDonation(), "a v5 checkpoint has no donation; it reads as zero");
+    // The rest of the v5 payload must still arrive intact.
+    assertEquals(
+        orig.snapshot().poolParams().keySet(),
+        decoded.poolParams().keySet(),
+        "downgrading only drops the donation field");
+  }
+
+  /**
+   * Re-frame a v6 encoding as the v5 it extends: arity 21 -> 20, version 6 -> 5, and drop the
+   * trailing donation field. Built by re-reading the v6 stream rather than by hand-writing CBOR, so
+   * the fixture cannot drift away from what the encoder actually produces.
+   */
+  private static byte[] downgradeToV5(byte[] v6) {
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(v6));
+    long arity = r.readArrayHeader();
+    com.zw3rk.bean.cbor.CborWriter w = new com.zw3rk.bean.cbor.CborWriter();
+    w.writeArrayHeader(arity - 1).writeText(r.readTextString());
+    r.readUInt(); // the v6 version word
+    w.writeUInt(5);
+    // Copy every payload item except the last (the donation), verbatim.
+    for (long i = 0; i < arity - 3; i++) {
+      w.writeEncoded(com.zw3rk.bean.cbor.CborSegments.bytes(r.readRawItem()));
+    }
+    return w.toByteArray();
+  }
+
+  @Test
   void encodeIsDeterministicAndByteExactAcrossReencode() {
     LedgerState orig = buildRich();
     byte[] first = LedgerStateCheckpointCodec.encode(orig.snapshot());

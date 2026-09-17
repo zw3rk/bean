@@ -86,21 +86,53 @@ public final class LedgerStateCheckpointCodec {
    * no home there. A v2/v3/v4 checkpoint (19 top-level elements) still decodes, with no keys — a
    * producer restart therefore does not need a wipe, it re-learns each key from the next
    * registration or rotation. A v5 checkpoint cannot be read by an older bean.
+   *
+   * <p>v6 appends the <b>pending treasury donation</b> — upstream's {@code UTxOState.utxosDonation},
+   * the {@code treasury_donation} (tx body key 22) accrued by valid transactions since the last
+   * epoch boundary. A donation reaches the treasury at the BOUNDARY, never at the transaction, so a
+   * checkpoint cut mid-epoch that omits the accumulator loses every donation accrued so far in that
+   * epoch and the treasury comes up short by exactly that sum at the next boundary. A v2–v5
+   * checkpoint decodes with zero, which is precisely the pre-bump behaviour, so no wipe is needed.
+   *
+   * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
+   * (AR4-06(a)), despite both being called "a format revision". They are different formats with
+   * different mechanics: this codec already versions itself and reads every prior version, so
+   * adding a field is cheap; {@code Segment} has no version constant at all, so its CRC means
+   * introducing versioning where none exists — its own workstream, on its own recorded trigger.
+   * Coupling them would have parked this correctness fix behind that one.
    */
-  public static final int FORMAT_VERSION = 5;
+  public static final int FORMAT_VERSION = 6;
 
-  /** The prior versions v5 still decodes (see the version history above). */
+  /** The prior versions v6 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V5 = 5;
+
   private static final int FORMAT_VERSION_V4 = 4;
 
   private static final int FORMAT_VERSION_V3 = 3;
 
   private static final int FORMAT_VERSION_V2 = 2;
 
-  /** Top-level array arity: {@code [magic, version, <18 payload fields>]}. */
-  private static final int TOP_ARITY = 20;
+  /** Top-level array arity: {@code [magic, version, <19 payload fields>]}. */
+  private static final int TOP_ARITY = 21;
+
+  /** The v5 top-level arity ({@code <18 payload fields>}), still decodable. */
+  private static final int TOP_ARITY_V5 = 20;
 
   /** The v2/v3/v4 top-level arity ({@code <17 payload fields>}), still decodable. */
   private static final int TOP_ARITY_LEGACY = 19;
+
+  /**
+   * The arity each accepted version carries. Version and arity are checked as a PAIR: a stream
+   * claiming one version with another's arity is malformed, not merely old, and reading it would
+   * silently misalign every field after the divergence.
+   */
+  private static long expectedArity(int version) {
+    return switch (version) {
+      case FORMAT_VERSION -> TOP_ARITY;
+      case FORMAT_VERSION_V5 -> TOP_ARITY_V5;
+      default -> TOP_ARITY_LEGACY;
+    };
+  }
 
   /** Total order over credentials: script flag first, then unsigned-lexicographic hash. */
   private static final Comparator<Credential> CRED_ORDER =
@@ -140,6 +172,8 @@ public final class LedgerStateCheckpointCodec {
     writeProposalDeposits(w, s.proposalDeposits());
     // v5: the Dijkstra tag-19 Leios voting keys.
     writeLeiosKeys(w, s.poolLeiosKeys());
+    // v6: the mid-epoch treasury_donation accumulator.
+    w.writeUInt(s.pendingTreasuryDonation());
     return w.toByteArray();
   }
 
@@ -348,11 +382,13 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY && topArity != TOP_ARITY_LEGACY) {
+    if (topArity != TOP_ARITY && topArity != TOP_ARITY_V5 && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
               + TOP_ARITY
-              + " (or the legacy "
+              + " (or the older "
+              + TOP_ARITY_V5
+              + " / "
               + TOP_ARITY_LEGACY
               + ") entries but found "
               + topArity);
@@ -363,12 +399,13 @@ public final class LedgerStateCheckpointCodec {
     }
     int version = Math.toIntExact(r.readUInt());
     if (version != FORMAT_VERSION
+        && version != FORMAT_VERSION_V5
         && version != FORMAT_VERSION_V4
         && version != FORMAT_VERSION_V3
         && version != FORMAT_VERSION_V2) {
       throw new IllegalStateException("unsupported ledger checkpoint version: " + version);
     }
-    if ((version >= FORMAT_VERSION) != (topArity == TOP_ARITY)) {
+    if (topArity != expectedArity(version)) {
       throw new IllegalStateException(
           "ledger checkpoint version " + version + " does not match its arity " + topArity);
     }
@@ -393,7 +430,10 @@ public final class LedgerStateCheckpointCodec {
         readProposalDeposits(r);
     // v5: the Dijkstra tag-19 Leios voting keys; absent (and empty) in v2/v3/v4.
     Map<String, LedgerState.LeiosKeyState> poolLeiosKeys =
-        version >= FORMAT_VERSION ? readLeiosKeys(r) : Map.of();
+        version >= FORMAT_VERSION_V5 ? readLeiosKeys(r) : Map.of();
+    // v6: the mid-epoch treasury_donation accumulator; absent (and zero) before v6, which is the
+    // pre-bump behaviour exactly — an older checkpoint restores as it always did.
+    long pendingTreasuryDonation = version >= FORMAT_VERSION ? r.readUInt() : 0L;
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -413,7 +453,8 @@ public final class LedgerStateCheckpointCodec {
         poolDeposit,
         govActionLifetime,
         proposalDeposits,
-        poolLeiosKeys);
+        poolLeiosKeys,
+        pendingTreasuryDonation);
   }
 
   private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {
