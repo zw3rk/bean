@@ -544,16 +544,7 @@ public final class FullNodeMain {
     // lambdas).
     final boolean warmPool = cfg.warmPool();
     final int hotTarget = cfg.ledgerPeerTarget();
-    int ledgerPeerTarget =
-        (warmPool && hotTarget > 0) ? MultiPeerFollower.warmTarget(hotTarget) : hotTarget;
-    if (warmPool && hotTarget > 0) {
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format(
-              "🌡️ warm/hot split ON (--warm-pool): oversampling to %d warm peer(s), %d hot"
-                  + " ceiling",
-              ledgerPeerTarget, hotTarget));
-    }
+    int ledgerPeerTarget = resolveLedgerPeerTarget(warmPool, hotTarget);
     boolean insecureSnapshot = cfg.insecureSnapshot();
     Path ancillaryVkey = cfg.ancillaryVkey();
     boolean producerMode = cfg.producerMode();
@@ -806,45 +797,11 @@ public final class FullNodeMain {
       reconcileFromGenesisOverlay(snapshotUtxo, chainDb, dbDir);
     }
 
-    // #75 — startup health check for the no-gap invariant: the UTxO overlay point must never exceed
-    // the durable chain-store tip. After the alignment above this should hold; if it does NOT (the
-    // chain store lost the volatile blocks the overlay had persisted past), LOUDLY warn the
-    // operator
-    // — query utxo may be gapped until the follower realigns + re-applies the window (which
-    // NodeFollower now does, #74). Cheap: two slot reads, no scan.
-    if (snapshotUtxo != null) {
-      UtxoDiagnostics health =
-          UtxoDiagnostics.check(
-              snapshotUtxo.currentPoint() != null
-                  ? java.util.OptionalLong.of(snapshotUtxo.currentPoint().slot())
-                  : java.util.OptionalLong.empty(),
-              chainDb
-                  .tip()
-                  .map(b -> java.util.OptionalLong.of(b.slotNo()))
-                  .orElse(java.util.OptionalLong.empty()));
-      if (health.verdict() != UtxoDiagnostics.Verdict.OK) {
-        LOG.log(System.Logger.Level.WARNING, health.message());
-      } else {
-        LOG.log(System.Logger.Level.INFO, health.message());
-      }
-    }
+    logUtxoOverlayHealth(snapshotUtxo, chainDb);
     // N2C query surface a cardano-cli talks to over the socket. See N2cWiring; the
     // NodeToClientServer
     // socket lifecycle stays below in the try-with-resources.
-    // N2C GetSystemStart: SlotTime's magic table names only preprod/mainnet/preview and falls back
-    // to preview for anything else, so magic-164 (leios "musashi") used to report preview's
-    // 2022-10-25 while the node's own slot clock ran on the genesis instant. Hand the genesis
-    // systemStart to the dispatcher for exactly the magics that table does NOT name.
-    //
-    // Do NOT reuse networkSystemStart(magic, genesis) here: for the named networks it returns a
-    // VIRTUAL anchor back-dated by the Byron prefix for the 1s linear slot clock (mainnet
-    // 2020-06-07, not the true 2017-09-23 genesis). Correct for slot arithmetic, wrong for this
-    // reply, which must carry the real genesis instant a cardano-cli builds syncProgress from.
-    Long n2cSystemStartMs =
-        switch ((int) target.magic()) {
-          case 1, 2, 764_824_073 -> null;
-          default -> shelleyGenesis.map(g -> g.systemStartInstant().toEpochMilli()).orElse(null);
-        };
+    Long n2cSystemStartMs = n2cSystemStartMillis(target, shelleyGenesis);
     N2cWiring.QueryDispatch n2c =
         N2cWiring.buildQueryDispatch(
             snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb, n2cSystemStartMs);
@@ -869,30 +826,7 @@ public final class FullNodeMain {
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
         new java.util.concurrent.atomic.AtomicReference<>();
 
-    // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
-    // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
-    // `📊 mem:` lines (scripts/mem-csv.sh) — heap_used is the figure the off-heap design keeps flat
-    // while the mmap'd UTxO (in rss) grows.
-    Thread.ofVirtual()
-        .name("mem-report")
-        .start(
-            () -> {
-              while (running.get()) {
-                LOG.log(System.Logger.Level.INFO, "📊 mem: " + ProcessMemory.snapshot());
-                LedgerStateTracker sigmaTracker = sigmaFoldReport.get();
-                if (sigmaTracker != null) {
-                  String alarm = sigmaTracker.sigmaFoldCensus().alarmLine();
-                  if (alarm != null) {
-                    LOG.log(System.Logger.Level.INFO, alarm);
-                  }
-                }
-                try {
-                  Thread.sleep(30_000);
-                } catch (InterruptedException e) {
-                  return;
-                }
-              }
-            });
+    startMemoryReportLoop(running, sigmaFoldReport);
 
     // Periodic UTxO-overlay checkpoint: persist the live overlay on the follow cadence, not only at
     // shutdown. Without this the on-disk checkpoint trails the chain-store tip by however far the
@@ -917,53 +851,8 @@ public final class FullNodeMain {
     // is OFF or no snapshot/tracker is active.
     final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
         ledgerCheckpointerRef = new java.util.concurrent.atomic.AtomicReference<>();
-    final LiveUtxo overlayForCheckpoint = snapshotUtxo;
-    if (overlayForCheckpoint != null) {
-      Thread.ofVirtual()
-          .name("overlay-checkpoint")
-          .start(
-              () -> {
-                while (running.get()) {
-                  try {
-                    Thread.sleep(60_000);
-                  } catch (InterruptedException e) {
-                    return;
-                  }
-                  if (!running.get()) {
-                    return; // a shutdown raced in; the shutdown hook does the final persist
-                  }
-                  try {
-                    // Option C: bound the durable checkpoint to the chain store's DURABLE
-                    // (immutable) tip, never the live tip. The ChainDb volatile fragment (< k) is
-                    // in-memory only, so its durable tip is structurally live_tip − k; persisting
-                    // the overlay at the live tip left the checkpoint ~k blocks AHEAD of the
-                    // recoverable chain tip and forced a deep REALIGN_TO_TIP on every restart
-                    // (#131).
-                    long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
-                    MultiForkUtxoSink sink = multiForkSinkRef.get();
-                    if (sink != null) {
-                      sink.persistUpTo(durableSlot);
-                    } else {
-                      overlayForCheckpoint.persistUpTo(durableSlot);
-                    }
-                    // #157 WP-D: the UTxO overlay is now flushed to the settled tip — advance the
-                    // settled σ+gov checkpointer and (re)write the LedgerCheckpoint at that same
-                    // settled tip (it self-gates on the #78 η checkpoint keying to the same point,
-                    // so the set is always consistent, never torn). Best-effort inside the sink.
-                    SettledLedgerCheckpointer ledgerCk = ledgerCheckpointerRef.get();
-                    if (ledgerCk != null) {
-                      ledgerCk.advance(chainDb);
-                    }
-                  } catch (RuntimeException e) {
-                    // Defensive: a transient flush failure must never kill the follow — log + retry
-                    // on the next tick. The shutdown hook persists again on exit as a backstop.
-                    LOG.log(
-                        System.Logger.Level.WARNING,
-                        "periodic UTxO-overlay checkpoint failed: " + e);
-                  }
-                }
-              });
-    }
+    startOverlayCheckpointLoop(
+        snapshotUtxo, chainDb, multiForkSinkRef, ledgerCheckpointerRef, running);
 
     // Optional history truncation (ADR-0020): prune settled segments older than the retention
     // window
@@ -1329,89 +1218,19 @@ public final class FullNodeMain {
             chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target, configuredRoots);
       }
 
-      // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
-      // from-genesis PRODUCER used to forge with the genesis NEUTRAL nonce (and the leadership
-      // schedule used the same neutral seed via SeedEpochNonceView). But the network's epoch-N η is
-      // the accumulated Praos chain nonce — η₀ evolved each epoch from the blocks' VRF outputs —
-      // which is not neutral past epoch 0, so a block forged over the wrong η is REJECTED (the last
-      // blocker for ADOPTED magic-164 production). This engine reconstructs the real η by folding
-      // η₀
-      // + the local chain (the proven GenesisVrfReplay fold, fold-only over the trusted store).
-      // Like
-      // #117's CertState replay it must rebuild on boot, because the durable UTxO overlay makes the
-      // live follow resume from the tip (so without the rebuild the nonce would miss all historical
-      // VRF contributions). Built only when PRODUCING from genesis (the rebuild scans the chain).
-      // It
-      // is added to the follow sink below (stays current) and feeds both the producer + the
-      // emitter.
-      FromGenesisEpochNonce fromGenesisEpochNonce = null;
-      if (producerMode && snapshotStateBytes == null && shelleyGenesis.isPresent()) {
-        ShelleyGenesis sg = shelleyGenesis.get();
-        byte[] eta0 = TPraosVrf.initialNonce(Files.readAllBytes(shelleyGenesisFile));
-        fromGenesisEpochNonce =
-            new FromGenesisEpochNonce(
-                eta0,
-                EpochSchedule.fromGenesis(sg.epochLength()),
-                sg.securityParam(),
-                sg.activeSlotsCoeff(),
-                () -> chainDb.tip().map(b -> b.slotNo()).orElse(-1L));
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "🎲 from-genesis: deriving the network epoch nonce η from the local chain (η₀=%s…,"
-                    + " k=%d, f=%s) — the producer + leadership schedule forge with the real Praos"
-                    + " nonce, not the genesis neutral seed (#119)",
-                HexFormat.of().formatHex(eta0).substring(0, 16),
-                sg.securityParam(),
-                sg.activeSlotsCoeff()));
-        fromGenesisEpochNonce.rebuild(chainDb);
-      }
+      FromGenesisEpochNonce fromGenesisEpochNonce =
+          buildFromGenesisEpochNonce(
+              producerMode, snapshotStateBytes, shelleyGenesis, shelleyGenesisFile, chainDb);
 
-      // ── Bean-native Mithril signer (--mithril-sign, default OFF;
-      // lode/plan/bean-native-mithril.md)
-      // ─ Retires the external mithril-signer binary: reuses the forge KES/opcert (never a separate
-      // key), bean's own σ, and the settled ImmutableDb to register the pool's per-epoch BLS key
-      // and
-      // sign CardanoDatabase beacons. The durable per-epoch keystore lives under <db-dir>/mithril-
-      // signer so the two-epoch warm-up survives restarts. A σ-equivalence gate refuses
-      // registration
-      // when bean's stake distribution does not credit the pool. Fail-safe by construction: any
-      // startup/config problem logs and skips (the node runs normally), and the loop runs on its
-      // own
-      // virtual thread so a signer error never disturbs forging/follow. Started here, once the σ
-      // source (LedgerStateTracker) and the settled store are ready.
-      {
-        java.util.function.LongSupplier mithrilCurrentSlot;
-        Optional<Instant> mithrilStart = networkSystemStart(target.magic(), shelleyGenesis);
-        if (mithrilStart.isPresent()) {
-          SlotClock mithrilClock = new SlotClock(mithrilStart.get(), Duration.ofSeconds(1));
-          mithrilCurrentSlot = () -> mithrilClock.currentSlot(Clock.systemUTC());
-        } else {
-          mithrilCurrentSlot = () -> chainDb.immutable().tipSlot().orElse(-1L);
-        }
-        Optional<MithrilSignerLoop> mithrilSigner =
-            MithrilSignerService.startIfEnabled(
-                cfg.mithrilSign(),
-                cfg.mithrilAggregator(),
-                cfg.mithrilPartyId(),
-                ledgerStateTracker,
-                chainDb.immutable(),
-                target.magic(),
-                poolKeysDirs,
-                mithrilCurrentSlot,
-                dbDir);
-        // A-MED-22 (related Low): hand the signer's stop to the ORDERED node-shutdown hook instead
-        // of registering a second hook. Independent hooks run concurrently, so a
-        // "mithril-signer-shutdown" thread could still be reading the ImmutableDb while
-        // node-shutdown closes it; sequenced here, the signer stops before any store is touched.
-        // stopAndJoin, not a bare interrupt: an interrupt only ASKS the loop to stop, so an
-        // in-flight tick would keep reading the ImmutableDb while the later steps checkpoint and
-        // close it. Bounded (SHUTDOWN_JOIN_TIMEOUT) so a wedged tick cannot hold up the rest.
-        mithrilSigner.ifPresent(
-            loop ->
-                mithrilSignerStop.set(
-                    () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
-      }
+      startMithrilSigner(
+          cfg,
+          target,
+          shelleyGenesis,
+          chainDb,
+          ledgerStateTracker,
+          poolKeysDirs,
+          dbDir,
+          mithrilSignerStop);
 
       bindLiveLedgerIntoQueries(
           snapshotQueryState,
@@ -1421,141 +1240,7 @@ public final class FullNodeMain {
           networkId,
           snapshotStateBytes);
 
-      // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live
-      // incremental per-credential UTxO stake against a fresh UTxO re-scan and log any divergence —
-      // the σ residual that false-rejects razor-thin marginal leadership blocks (#158). Read-only
-      // (a defensive copy under the fold monitor), off by default, never touches the forge path.
-      if (ledgerStateTracker != null
-          && snapshotUtxo != null
-          && Boolean.getBoolean("cardano.bean.stake.check")) {
-        final LedgerStateTracker lstForCheck = ledgerStateTracker;
-        final LiveUtxo utxoForCheck = snapshotUtxo;
-        Thread.ofVirtual()
-            .name("stake-consistency-check")
-            .start(
-                () -> {
-                  // Also keyed on the shutdown flag (TRANCHE-3 note): nothing ever interrupts this
-                  // detached diagnostic vthread, so isInterrupted() alone kept it alive past
-                  // shutdown; now it exits within one sleep of running.set(false).
-                  while (running.get() && !Thread.currentThread().isInterrupted()) {
-                    try {
-                      Thread.sleep(java.time.Duration.ofSeconds(60));
-                      var result =
-                          StakeConsistencyCheck.check(
-                              utxoForCheck, lstForCheck.incrementalStakeByCredential());
-                      long epoch = lstForCheck.currentEpoch();
-                      if (result.exact()) {
-                        LOG.log(
-                            System.Logger.Level.INFO,
-                            String.format(
-                                "[stake-check] epoch %d: σ UTxO-stake EXACT (incremental == UTxO"
-                                    + " re-scan)",
-                                epoch));
-                      } else {
-                        String top =
-                            result.divergences().stream()
-                                .sorted(
-                                    (a, b) ->
-                                        Long.compare(Math.abs(b.delta()), Math.abs(a.delta())))
-                                .limit(8)
-                                .map(d -> d.credential() + " Δ=" + d.delta())
-                                .collect(java.util.stream.Collectors.joining(", "));
-                        LOG.log(
-                            System.Logger.Level.INFO,
-                            String.format(
-                                "[stake-check] epoch %d: σ UTxO-stake DRIFT netDelta=%d absDelta=%d"
-                                    + " over %d credential(s); top: %s",
-                                epoch,
-                                result.netDelta(),
-                                result.absDelta(),
-                                result.divergences().size(),
-                                top));
-                      }
-                      // #166: when a credential is watched, diff its incremental-tracked outRefs
-                      // against the off-heap UTxO's. off-heap-only = a missing produce (σ under);
-                      // incremental-only = a stale/extra consume (σ over). Names the exact output.
-                      String watch = System.getProperty("cardano.bean.stake.watchcred", "");
-                      if (!watch.isEmpty()) {
-                        java.util.Map<String, Long> off = new java.util.HashMap<>();
-                        utxoForCheck.forEachLiveOutput(
-                            (in, addr, coin) -> {
-                              var c =
-                                  com.zw3rk.bean.ledger.conway.Addresses.stakeCredentialOf(
-                                      addr);
-                              if (c != null
-                                  && java.util.HexFormat.of().formatHex(c.hash()).equals(watch)) {
-                                off.put(
-                                    java.util.HexFormat.of().formatHex(in.txId())
-                                        + "#"
-                                        + in.index(),
-                                    coin);
-                              }
-                            });
-                        java.util.Map<String, Long> inc = new java.util.HashMap<>();
-                        lstForCheck
-                            .incrementalStakeIndex()
-                            .forEach(
-                                (in, ref) -> {
-                                  if (java.util.HexFormat.of()
-                                      .formatHex(ref.credential().hash())
-                                      .equals(watch)) {
-                                    inc.put(
-                                        java.util.HexFormat.of().formatHex(in.txId())
-                                            + "#"
-                                            + in.index(),
-                                        ref.coin());
-                                  }
-                                });
-                        var missing =
-                            off.entrySet().stream()
-                                .filter(e -> !inc.containsKey(e.getKey()))
-                                .toList();
-                        var extra =
-                            inc.entrySet().stream()
-                                .filter(e -> !off.containsKey(e.getKey()))
-                                .toList();
-                        LOG.log(
-                            System.Logger.Level.INFO,
-                            String.format(
-                                "[outref-diff] epoch %d cred %s: offheap=%d incr=%d MISSING=%d"
-                                    + " EXTRA=%d",
-                                epoch,
-                                watch,
-                                off.size(),
-                                inc.size(),
-                                missing.size(),
-                                extra.size()));
-                        missing.stream()
-                            .limit(12)
-                            .forEach(
-                                e ->
-                                    LOG.log(
-                                        System.Logger.Level.INFO,
-                                        String.format(
-                                            "[outref-diff]   MISSING %s coin=%d",
-                                            e.getKey(), e.getValue())));
-                        extra.stream()
-                            .limit(12)
-                            .forEach(
-                                e ->
-                                    LOG.log(
-                                        System.Logger.Level.INFO,
-                                        String.format(
-                                            "[outref-diff]   EXTRA %s coin=%d",
-                                            e.getKey(), e.getValue())));
-                      }
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                    } catch (RuntimeException e) {
-                      LOG.log(System.Logger.Level.WARNING, "[stake-check] error: " + e);
-                    }
-                  }
-                });
-        LOG.log(
-            System.Logger.Level.INFO,
-            "🔬 σ-exactness check armed (-Dcardano.bean.stake.check): incremental stake vs UTxO"
-                + " re-scan every 60s");
-      }
+      startStakeConsistencyCheck(ledgerStateTracker, snapshotUtxo, running);
 
       // P2P (--ledger-peers): curate the multi-peer follow set from the governor's sources — the
       // --peers roots plus stake-weighted, DNS-resolved ledger-pool relays. The governor selects;
@@ -1763,106 +1448,11 @@ public final class FullNodeMain {
                 churnIntervalSeconds));
       }
 
-      // #100: live PeerSharing client discovery (opt-in, --peer-sharing-discovery). Ask the peers
-      // we
-      // currently follow for the peers THEY know (the PeerSharing mini-protocol, id 10), and blend
-      // the routable, novel results into the follow set — so the outbound set grows by gossip
-      // beyond
-      // the on-chain-registered relays --ledger-peers sees (eclipse resistance; finds hidden
-      // relays).
-      // Default-safe: only when both --ledger-peers (a churnable follow set to blend into) and the
-      // flag are on; otherwise dynamicPeers is exactly the prior sticky-ledger supplier.
-      java.util.function.Supplier<List<String>> dynamicPeers = ledgerStickyPeers;
-      if (cfg.peerSharingDiscovery() && ledgerStickyPeers != null) {
-        // Self-exclusion: our own advertised public relays (a peer may share OUR address back).
-        final java.util.Set<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> selfSet =
-            new java.util.LinkedHashSet<>();
-        for (String hp : peers) {
-          var pa = parsePeerAddress(hp);
-          if (pa != null
-              && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter.isPublic(
-                  pa)) {
-            selfSet.add(pa);
-          }
-        }
-        final java.util.function.Supplier<List<String>> establishedSrc = ledgerStickyPeers;
-        final com.zw3rk.bean.network.protocols.peerselection.PeerSharingDiscovery discovery =
-            com.zw3rk.bean.network.protocols.peerselection.PeerSharingDiscovery.builder(
-                    new com.zw3rk.bean.node.p2p.MuxPeerSharingQuerier(target.magic(), 10_000))
-                // The peers we currently follow are who we ask (parsed to PeerAddress, public
-                // only).
-                .established(() -> parseAddressSet(establishedSrc.get()))
-                // Don't re-discover peers already in the follow set.
-                .known(() -> parseAddressSet(ledgerStickyPeers.get()))
-                .self(selfSet)
-                .maxPool(Math.max(64, ledgerPeerTarget * 4))
-                .build();
-        // A bounded discovery cadence on a virtual thread (cf. policyPeerShareRetryTime ~900s; we
-        // probe more often early to bootstrap the pool). Each round asks one followed peer.
-        Thread.ofVirtual()
-            .name("peer-sharing-discovery")
-            .start(
-                () -> {
-                  try {
-                    while (true) {
-                      Thread.sleep(60_000L);
-                      discovery.discoverOnce(Math.min(255, Math.max(8, ledgerPeerTarget)));
-                    }
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                  } catch (RuntimeException e) {
-                    LOG.log(
-                        System.Logger.Level.WARNING,
-                        "[peer-sharing] discovery loop ended: " + e.getMessage());
-                  }
-                });
-        // Blend: reserve up to a quarter of the target as audition slots for discovered newcomers,
-        // fill the rest from the sticky-ledger set, deduped + capped at the target
-        // (SharedPeerBlend).
-        final int maxShared = Math.max(1, ledgerPeerTarget / 4);
-        dynamicPeers =
-            () ->
-                com.zw3rk.bean.node.p2p.SharedPeerBlend.blend(
-                    ledgerStickyPeers.get(),
-                    discovery.poolSupplier().get(),
-                    ledgerPeerTarget,
-                    maxShared);
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "🔭 PeerSharing discovery ON: asking followed peers for more, blending up to %d"
-                    + " auditioned newcomers into the %d-peer follow set",
-                maxShared, ledgerPeerTarget));
-      }
+      java.util.function.Supplier<List<String>> dynamicPeers =
+          resolveDynamicPeers(cfg, ledgerStickyPeers, peers, target, ledgerPeerTarget);
       final java.util.function.Supplier<List<String>> dynamicPeersFinal = dynamicPeers;
 
-      // #131: advertise PeerSharingEnabled + serve the responder on the inbound relay, sharing up
-      // to
-      // n of our resolved public ledger peers (PS-1: never loopback / the reverse-SSH tunnel). This
-      // makes peers willing to share OUR address, so more nodes discover and follow us → our forged
-      // blocks reach more peers (the diffusion-reach lever; the outbound duplex advertises to
-      // match).
-      // Setter on the running relay (volatile) — new connections pick it up.
-      if (relay != null && dynamicPeersFinal != null) {
-        final java.util.function.Supplier<List<String>> shareSrc = dynamicPeersFinal;
-        relay.servePeerSharing(
-            n -> {
-              List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> out =
-                  new java.util.ArrayList<>();
-              for (String hp : shareSrc.get()) {
-                if (out.size() >= n) {
-                  break;
-                }
-                var pa = parsePeerAddress(hp);
-                if (pa != null
-                    && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter
-                        .isPublic(pa)) {
-                  out.add(pa);
-                }
-              }
-              return out;
-            });
-      }
+      serveInboundPeerSharing(relay, dynamicPeersFinal);
 
       // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
       // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
@@ -1885,127 +1475,14 @@ public final class FullNodeMain {
             "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
       }
 
-      // HE-B1: the recurring-RATIFY MONITOR — run RATIFY each epoch boundary on the LIVE
-      // ratification distributions (vs the one-shot GovernanceEnactor on the snapshot's frozen
-      // ones)
-      // and LOG the candidate enacted pparams for the cardano-node cross-check soak. Monitor-only:
-      // it
-      // never applies them or removes the ProposalDepositIncorrect carve-out — that flip is gated
-      // on
-      // the soak (enacting wrong pparams forks the node). See RatifyMonitor / the
-      // conway-governance-
-      // pparam-enactment sub-plan. The live DRep-stake + SPO inputs come from the governance/ledger
-      // trackers; the committee/expiry inputs are the snapshot-seeded best-effort (buildInputs).
-      RatifyMonitor ratifyMonitor = null;
-      if (govSeed != null
-          && governanceTracker != null
-          && ledgerStateTracker != null
-          && snapshotQueryState != null) {
-        final LedgerStateTracker lst = ledgerStateTracker;
-        final SnapshotLedgerStateFactory.GovernanceSeed seed = govSeed;
-        // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
-        // the
-        // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
-        // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
-        // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-
-        // for-byte first — enacting wrong pparams forks the node); off by default → monitor-only.
-        boolean ratifyEnact = Boolean.getBoolean("cardano.bean.ratify.enact");
-        // In lock-step: with recurring enactment applying, enforce ProposalDepositIncorrect on the
-        // follow path (the served govActionDeposit now tracks the network — carve-out removed).
-        if (blockValidatorForEnact != null) {
-          blockValidatorForEnact.setRatifyEnact(ratifyEnact);
-          // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather
-          // than
-          // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
-          // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
-          // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
-          // (bean's CONS-10 note records that trusting it already produced a false positive on
-          // Preview signalling PV12 over enacted PV11).
-          final SnapshotNodeQueryState pvSource = snapshotQueryState;
-          if (pvSource != null) {
-            blockValidatorForEnact.setEnactedProtocolMajor(
-                () -> {
-                  try {
-                    byte[] served = pvSource.protocolParametersCbor();
-                    return served == null
-                        ? null
-                        : Math.toIntExact(Enact.protocolVersionOf(served).major());
-                  } catch (RuntimeException unreadable) {
-                    return null; // fall back to the compiled-in default rather than guess
-                  }
-                });
-          }
-        }
-        final SnapshotNodeQueryState sqs = snapshotQueryState;
-        java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
-            ratifyEnact
-                ? (effectiveEpoch, pp) -> {
-                  sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
-                  ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
-                  if (blockValidatorForEnact != null) {
-                    blockValidatorForEnact.refreshProtocolParams(
-                        effectiveEpoch, en); // phase-1 validation + fork history
-                  }
-                  if (mempoolForEnact != null) {
-                    mempoolForEnact.setProtocolParams(en); // mempool admission
-                    // BEAN-AR2-26: and the enacted MAJOR, not just the scalars. -41 threaded it
-                    // through the block path only, so the mempool kept costing phase-2 scripts at
-                    // the compiled-in constant — admitting (or refusing) on different terms than
-                    // the block path would then apply. Same source as the pparams beside it.
-                    try {
-                      mempoolForEnact.setProtocolMajor(
-                          Math.toIntExact(Enact.protocolVersionOf(pp).major()));
-                    } catch (RuntimeException unreadable) {
-                      // Leave the previous major in place rather than guess; the block path's own
-                      // supplier falls back the same way.
-                    }
-                  }
-                }
-                : (effectiveEpoch, pp) -> {
-                  /* monitor-only (default): apply nothing */
-                };
-        ratifyMonitor =
-            RatifyMonitor.pointAware(
-                seed.epochs(),
-                seed.bootstrapEpoch(),
-                seed.seed().govRelation(),
-                governanceTracker::govState,
-                governanceTracker::delegationState,
-                c -> lst.ledgerState().utxoStakeOf(c) + lst.ledgerState().rewardBalanceOf(c),
-                () -> livePoolStakes(lst),
-                snapshotQueryState::protocolParametersCbor,
-                epoch ->
-                    SnapshotGovStateLoader.buildInputs(
-                        seed.seed(),
-                        seed.committeeHotAuthorizations(),
-                        epoch,
-                        seed.committeeMinSize()),
-                ratifyEnactSink);
-        {
-          // sigma-8a (#31): return the deposits of the actions enacted each boundary
-          // UNCONDITIONALLY — credited to each return account's reward balance inside the
-          // boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze), the enact
-          // counterpart of tickEpoch's expiry return. This is NOT the pparam-application flip
-          // (which stays behind -Dcardano.bean.ratify.enact): upstream returns a removed action's
-          // deposit at the removal boundary regardless of anything (Epoch.hs:314-335), and the old
-          // "returned later when the action expires" consolation was DOUBLY false — an enacted
-          // action is REMOVED, so the expiry pass never reaches it, and the from-genesis path
-          // never tracked the deposit at all (sigma-8b). Measured on musashi: the two enacted
-          // actions' 2e11 in never-returned deposits deflated bean's total active stake 0.24%,
-          // under-paying EVERY pool's rewards every epoch until weight-adjacent seats transposed.
-          // Double-return-safe: returnEnactedProposalDeposits removes the tracked entry, so the
-          // expiry pass finds nothing.
-          final RatifyMonitor rm = ratifyMonitor;
-          lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
-        }
-        LOG.log(
-            System.Logger.Level.WARNING,
-            ratifyEnact
-                ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"
-                    + " candidate pparams each boundary"
-                : "🔬 recurring-RATIFY monitor armed (HE-B1, monitor-only — logs candidate pparams"
-                    + " for the cardano-node soak)");
-      }
+      RatifyMonitor ratifyMonitor =
+          buildRatifyMonitor(
+              govSeed,
+              governanceTracker,
+              ledgerStateTracker,
+              snapshotQueryState,
+              blockValidatorForEnact,
+              mempoolForEnact);
 
       // ADR-0023 L2.3 A1 (#64): the follower owns a MultiForkUtxo (one LedgerHandle per candidate
       // over the snapshot's shared settled backing) and drives the volatile UTxO window through a
@@ -2514,49 +1991,7 @@ public final class FullNodeMain {
       // main so it reaches both the producer wiring below and followMultiPeer; harmless on the
       // pure-relay path (it publishes with no awaiter).
       TipEvents tipEvents = new TipEvents();
-      // --tip-sink-api-key: ask an optional, separately distributed tip-event provider for sinks.
-      // The retained node knows only this versioned seam (TipEventSinkProviderV1); no sink
-      // implementation is a declared production dependency. Producer-only, best-effort, and off by
-      // default (no flag means no discovery and no traffic).
-      if (cfg.tipSinkApiKey() != null && !cfg.tipSinkApiKey().isBlank()) {
-        if (!producerMode) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "--tip-sink-api-key ignored: requires --producer (no pool id to report)");
-        } else {
-          java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
-          if (poolIds.isEmpty()) {
-            LOG.log(
-                System.Logger.Level.WARNING,
-                "--tip-sink-api-key: no loadable pool id found — reporting disabled");
-          } else {
-            TipEventSinkContextV1 context =
-                new TipEventSinkContextV1(
-                    Map.of(
-                        "tip-sink.api-key",
-                        cfg.tipSinkApiKey(),
-                        "tip-sink.node-id",
-                        cfg.tipSinkNodeId() == null ? "" : cfg.tipSinkNodeId(),
-                        "tip-sink.platform",
-                        cfg.tipSinkPlatform() == null ? "bean" : cfg.tipSinkPlatform()),
-                    List.copyOf(poolIds),
-                    BuildVersion.gitShort());
-            List<TipEventSinkV1> sinks = loadTipEventSinks("tip-sink", context);
-            TipEventSinkWiring.start(tipEvents, sinks, running::get);
-            if (sinks.isEmpty()) {
-              LOG.log(
-                  System.Logger.Level.WARNING,
-                  "--tip-sink-api-key: no tip-event sink provider found — reporting disabled");
-            } else {
-              LOG.log(
-                  System.Logger.Level.INFO,
-                  String.format(
-                      "📡 tip-sink: reporting tip health through %d external sink(s)",
-                      sinks.size()));
-            }
-          }
-        }
-      }
+      startTipEventSinks(cfg, producerMode, poolKeysDirs, network, tipEvents, running);
       LatencyStats latency =
           new LatencyStats(); // realtime-path telemetry (forge/adopt/serve + lag)
       // #61: self-annotate this (re)start + build version into forge-restarts-<network>.csv (the
@@ -2564,36 +1999,8 @@ public final class FullNodeMain {
       // automatically — previously appended by hand in the deploy swap script. Gated on producer
       // mode: a pure relay/follower forges nothing, so it writes no restart row. Best effort.
       ProducerService.recordRestart(producerMode, network, BuildVersion.gitShort());
-      // WP1: record this run's provenance to forge-run-<network>.csv (a NEW sibling of
-      // forge-metrics — never widening it), so the forge PDF is self-describing about which
-      // bundle/protocol/era/flags actually forged (e.g. Leios major 11, Conway, no
-      // --leios-produce).
-      // Resolve the forge major exactly as startBlockProducer does; the era + forge-dijkstra flag
-      // follow from it. Gated on producer mode inside recordRun; best effort (never breaks
-      // startup).
-      if (producerMode) {
-        int runMajor =
-            ProducerWiring.resolveForgeProtocolMajor(
-                cfg.producerProtocolMajor(), snapshotStateBytes);
-        Optional<Era> runEra = Era.forProtocolMajor(runMajor);
-        ProducerService.recordRun(
-            producerMode,
-            network,
-            BuildVersion.bundleSha(),
-            BuildVersion.gitShort(),
-            runMajor,
-            runEra.map(Era::displayName).orElse("unknown"),
-            cfg.leiosWire().name().toLowerCase(java.util.Locale.ROOT),
-            cfg.leiosProduce(),
-            runEra.map(e -> e == Era.DIJKSTRA).orElse(false),
-            cfg.forgeVetoMode().name().toLowerCase(java.util.Locale.ROOT),
-            poolKeysDirs.isEmpty() ? 1 : poolKeysDirs.size(),
-            listenPort,
-            ProducerService.peerMode(
-                !cfg.relays().isEmpty(), !peers.isEmpty() || cfg.ledgerPeerTarget() > 0),
-            cfg.peerRank().name().toLowerCase(java.util.Locale.ROOT),
-            cfg.followPipelineDepth());
-      }
+      recordForgeRunProvenance(
+          cfg, producerMode, network, snapshotStateBytes, poolKeysDirs, listenPort, peers);
 
       // M9 T2 (--leios-produce): build the live Leios producer service when a forging node opts in.
       // It owns the EB forge / vote / aggregate / cert-embed loop (LeiosProducerService). DEFAULT
@@ -2652,47 +2059,7 @@ public final class FullNodeMain {
         LOG.log(
             System.Logger.Level.INFO, "🗳 vote-ledger: per-announced-EB vote accounting ENABLED");
       }
-      // Vote-time closure validation (prototype-2026w35: validate before voting). Default
-      // MONITOR — measures what ENFORCE would have refused, strictly AFTER the vote has already
-      // left (LeiosVoteClosureCheck's class doc carries the participation guarantee); ENFORCE is
-      // owner-gated via -Dcardano.bean.leios.vote.validate=enforce; "off" leaves the producer
-      // entirely unwired. Reuses Gate B's OWN phase-1 rules through its memo-free entry point
-      // (validateForVote never touches foldMemo — see that method's javadoc), so this is never a
-      // second, differently-tuned validator. Requires both a live producer and the concrete Gate
-      // B instance — i.e. a Leios wire — never the gate itself is handed to the producer.
-      LeiosVoteClosureCheck.Mode resolvedVoteValidateMode =
-          voteValidateMode(System.getProperty(VOTE_VALIDATE_PROP));
-      if (leiosProducer != null && concreteEbGate != null && resolvedVoteValidateMode != null) {
-        final LeiosEbValidatingGate voteGate = concreteEbGate;
-        final LeiosVoteClosureCheck.Mode mode = resolvedVoteValidateMode;
-        leiosProducer.setVoteClosureCheck(
-            new LeiosVoteClosureCheck() {
-              @Override
-              public Mode mode() {
-                return mode;
-              }
-
-              @Override
-              public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
-                EbFoldingBlockSink.Verdict verdict =
-                    voteGate.validateForVote(announceSlot, ebHash, closure);
-                return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
-                    ? Outcome.VALID_OUTCOME
-                    // Carry Gate B's measurement through verbatim — the failing entry's index and
-                    // the spent-vs-never-seen classification of the missing inputs, which is what
-                    // tells a bean-side false-reject from a genuinely invalid closure.
-                    : Outcome.invalid(verdict.reason(), verdict.detail());
-              }
-            });
-        LOG.log(
-            System.Logger.Level.INFO,
-            String.format(
-                "🗳 vote-validate: vote-time EB closure check %s",
-                mode == LeiosVoteClosureCheck.Mode.ENFORCE
-                    ? "ENFORCE — withholds a vote on an invalid closure (owner-gated, post-soak)"
-                    : "MONITOR — measures what ENFORCE would refuse (default; never gates a"
-                        + " vote)"));
-      }
+      wireVoteClosureCheck(leiosProducer, concreteEbGate);
       // #116 committee freeze fix: refresh the Leios committee from the LIVE tracker as the follow
       // catches up across epochs. A from-genesis node boots at epoch 0 (committee = the bootstrap
       // pool only); without this the committee never reflects the live tip stake ("size 1, 0 local
@@ -2749,227 +2116,17 @@ public final class FullNodeMain {
       if (demoLeiosStore != null && leiosProducer != null) {
         demoLeiosStore.setVoteObserver(leiosProducer::onDemoVotes);
       }
-      // #193 (RCA #189): persist every observed EB's tx bodies durably at their POPULATE point —
-      // the
-      // demo EB fetch (LeiosRelayStore.putTxs, line ~167 of LeiosEbFollower) and the CIP fetch
-      // (LeiosProducerService.sink().ebFetched) — so a from-genesis restart's boot re-fold replays
-      // EB-carried delegations regardless of RB-adoption fold timing. The EB layer is fetched on a
-      // DEDICATED connection, so an EB routinely lands in memory AFTER its RB was already adopted
-      // RB-only; the resolve-at-fold-time persist (ebTxsForSlot wrap) therefore missed those EBs,
-      // leaving eb-txs.dat empty despite thousands of live folds. Observing at the populate point
-      // captures every fetched EB. First-writer-wins per (slot, EB hash); a persist error is
-      // swallowed so it
-      // can
-      // never wedge the fetch loop. Inert when the sidecar is off (ebTxStore == null / non-Leios).
-      com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebPersist =
-          ebTxStore == null
-              ? null
-              : (slot, ebHash, txs) -> {
-                try {
-                  if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
-                    ebTxStore.put(slot, ebHash, txs);
-                  }
-                } catch (RuntimeException persistFailed) {
-                  LOG.log(
-                      System.Logger.Level.WARNING,
-                      "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
-                }
-              };
-      // Vote-ledger closure-arrival tap: putTxs is the single populate point EVERY acquired
-      // closure passes (standing pulls, ladder rungs, the targeted CertRB fetch, self-forged
-      // mirrors — and the CIP sink via the producer's observer), so stamping the row's
-      // closure_at_slot here covers all paths; the WHICH-path attribution rides the puller's
-      // AcquisitionListener separately. Defensive: accounting must never wedge the fetch loop.
-      com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ledgerTap =
-          voteLedger == null
-              ? null
-              : (slot, ebHash, txs) -> {
-                try {
-                  voteLedger.onClosureLanded(slot);
-                } catch (RuntimeException accountingFailed) {
-                  LOG.log(
-                      System.Logger.Level.WARNING,
-                      "🗳 vote-ledger closure tap failed at slot "
-                          + slot
-                          + ": "
-                          + accountingFailed);
-                }
-              };
-      final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver persistTap = ebPersist;
-      final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver closureTap = ledgerTap;
-      com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebObserver =
-          closureTap == null
-              ? persistTap
-              : persistTap == null
-                  ? closureTap
-                  : (slot, ebHash, txs) -> {
-                    closureTap.onEbTxs(slot, ebHash, txs);
-                    persistTap.onEbTxs(slot, ebHash, txs);
-                  };
-      if (ebObserver != null) {
-        if (demoLeiosStore != null) {
-          demoLeiosStore.setEbTxObserver(ebObserver);
-        }
-        if (leiosProducer != null) {
-          leiosProducer.setEbTxObserver(ebObserver);
-        }
-      }
-      if (demoLeiosStore != null) {
-        LOG.log(
-            System.Logger.Level.INFO,
-            "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
-        // ANNOUNCEMENT-TRIGGERED ACQUISITION (the no-offer hole fix): the dedicated EB-fetch
-        // thread owns its LeiosClosurePuller for its whole lifetime and never returns it — so a
-        // handle is captured here, published once the follow loop constructs it (pullerReady),
-        // and read (never written) from the announcement-intake path below. A reconnect rebuilds
-        // the puller with the SAME sources/store/running, so a stale reference here would only
-        // ever point at an equally-valid puller — never null after the first publish.
-        final java.util.concurrent.atomic.AtomicReference<
-                com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller>
-            closurePullerRef = new java.util.concurrent.atomic.AtomicReference<>();
-
-        // THE OFFER GRAPH (default OFF). Armed, bean subscribes to the LeiosNotify stream of every
-        // ring peer instead of just the one it fetches on, records who offered what in a bounded
-        // book, leads each in-window wave with those peers, and dials a closure-offerer the moment
-        // it volunteers. Unarmed, the book is null and the gate is the pass-through, so every path
-        // below is exactly what it was: same wave composition, same LADDER_<n> labels, same
-        // putVotes deposits, same announce+0 first dial.
-        final boolean offerIntakeArmed =
-            Boolean.getBoolean(
-                com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.INTAKE_PROPERTY);
-        final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
-            offerIntakeArmed
-                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook(
-                    Integer.getInteger(
-                        "cardano.bean.leios.offer.book.points",
-                        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook
-                            .DEFAULT_MAX_TRACKED_POINTS))
-                : null;
-        // MANDATORY with intake, inert without it: N links carry the SAME network votes, and every
-        // putVotes batch is re-broadcast to every downstream subscriber. See LeiosVoteDedupGate.
-        final com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedupGate =
-            offerIntakeArmed
-                ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate(
-                    Integer.getInteger(
-                        "cardano.bean.leios.vote.dedup.size",
-                        com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate
-                            .DEFAULT_CAPACITY))
-                : com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate.DISABLED;
-        final long announceClosureDeferMillis =
-            announceClosureDeferMillis(
-                System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
-        if (offerBook != null) {
-          // Every journalled dial is stamped policy=OFFERED|BLIND, so the blind fallback's yield
-          // is read off the record instead of assumed (acceptance predicate: EB_ABSENT collapses
-          // on OFFERED dials and survives on BLIND ones).
-          closureFetchJournal.setOfferProvenance(offerBook::hasOffered);
-        }
-        if (leiosProducer != null) {
-          leiosProducer.setOfferBook(offerBook); // status-line gauge; null ⇒ fragment omitted
-          leiosProducer.setVoteDedupGate(voteDedupGate); // ditto: DISABLED renders seen=0 dropped=0
-          leiosProducer.setAnnouncedClosureAcquirer(
-              point -> {
-                var puller = closurePullerRef.get();
-                if (puller != null) {
-                  // An announcement is not a consumed offer: the EB may not exist at any peer yet.
-                  // The defer keeps this first dial off the measured dead zone (0.3-12.8% SERVED at
-                  // announce+0..1s vs 76-91% at +2..4s). 0 unless the offer graph is armed to cover
-                  // that window with something better than a guess — see announceClosureDeferMillis.
-                  puller.escalateAfter(point, announceClosureDeferMillis);
-                }
-              });
-        }
-        // EB1 (#131): fetch the live EB layer on a DEDICATED connection to the target relay — the
-        // relay withholds LeiosNotify on the chain-syncing link (testnet-wire.md), so the EB layer
-        // must dial its own. Populates demoLeiosStore ⇒ EbFoldingBlockSink folds each RB's EB tx
-        // bodies into the UTxO (closing the from-genesis EB-gap), decoupled from --leios-produce.
-        // The shared loop reconnects with backoff and stops with the node (running::get).
-        Thread.ofVirtual()
-            .name("leios-eb-fetch")
-            .start(
-                () ->
-                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
-                        target.host(),
-                        target.port(),
-                        target.magic(),
-                        // The standing notify link stays on --target; only the throwaway closure
-                        // ladder fans out — in-window rungs RACE every source at once, salvage
-                        // rungs rotate one per rung (see LeiosClosureSources).
-                        closureSources,
-                        demoLeiosStore,
-                        running::get,
-                        // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
-                        // (the ledger implements the puller's AcquisitionListener; NONE when off).
-                        voteLedger != null
-                            ? voteLedger
-                            : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
-                                .AcquisitionListener.NONE,
-                        // SELF-DIAGNOSING FETCH: the same journal the targeted CertRB backstop
-                        // sweep reports into (above) — now the in-window ladder's dials are ALSO
-                        // forensic (source, outcome, elapsed) instead of only the backstop's.
-                        closureFetchJournal,
-                        closurePullerRef::set,
-                        // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
-                        // DISABLED) — byte-identical to the pre-offer-graph follow.
-                        new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
-                            .OfferGraph(offerBook, voteDedupGate)));
-        LOG.log(
-            System.Logger.Level.INFO,
-            "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
-                + target.host()
-                + ":"
-                + target.port());
-        if (offerBook != null) {
-          // IN-DEGREE > 1. The standing link already consumes --target's offers; every OTHER ring
-          // peer gets a notify-only intake, so an EB held anywhere in the ring reaches the book
-          // instead of being invisible until a blind rung happens to guess that peer.
-          com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource standing =
-              new com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource(
-                  target.host(), target.port(), target.magic());
-          int intakes = 0;
-          for (com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source :
-              closureSources.all()) {
-            if (source.equals(standing)) {
-              continue; // already subscribed, on the standing link
-            }
-            final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource intakeSource =
-                source;
-            Thread.ofVirtual()
-                .name("leios-offer-intake-" + intakeSource.host() + ":" + intakeSource.port())
-                .start(
-                    () ->
-                        com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.run(
-                            intakeSource, demoLeiosStore, offerBook, voteDedupGate, running::get));
-            intakes++;
-          }
-          LOG.log(
-              System.Logger.Level.INFO,
-              "🌿 Leios offer intake ARMED: notify-only subscriptions to "
-                  + intakes
-                  + " ring peer(s) beside the standing link; announcement defer "
-                  + announceClosureDeferMillis
-                  + " ms");
-          if (intakes == 0) {
-            LOG.log(
-                System.Logger.Level.WARNING,
-                "🌿 Leios offer intake is armed but every closure source IS --target — there is"
-                    + " nobody else to subscribe to, so the offer book can only ever hold what the"
-                    + " standing link already sees. Name independent peers with"
-                    + " -Dcardano.bean.leios.closure.peers=host:port,...");
-          }
-        }
-        // EB3 (#131): also serve the demo Leios layer (mux 18/19) to INBOUND peers on the --listen
-        // path, so peers dialing us pull our forged EBs — announce (BlockOffer) + body/txs. The
-        // producer mirrors each forged EB into demoLeiosStore (mirrorForgedEbToDemo); the outbound
-        // follow only loopback-serves, so without this the network can't fetch our EBs. leiosStore
-        // is volatile (read live per connection), so attaching it after relay.start() is safe.
-        if (relay != null) {
-          relay.leiosRelay(demoLeiosStore);
-          LOG.log(
-              System.Logger.Level.INFO,
-              "🌿 --leios-wire demo: serving the EB layer to inbound peers on :" + listenPort);
-        }
-      }
+      wireEbTxObservers(ebTxStore, voteLedger, demoLeiosStore, leiosProducer);
+      startDemoLeiosWire(
+          demoLeiosStore,
+          leiosProducer,
+          voteLedger,
+          closureSources,
+          closureFetchJournal,
+          target,
+          relay,
+          listenPort,
+          running);
 
       if (producerMode) {
         // FORGE-6: the single --target path wires () -> Long.MIN_VALUE tip signals, so every
@@ -3114,338 +2271,42 @@ public final class FullNodeMain {
       //                             only as a defensive fallback (superseded by #119 when
       // producing).
       final boolean fromGenesisSeed = snapshotStateBytes == null && shelleyGenesis.isPresent();
-      EpochNonceView nonceView = null;
-      if (fromGenesisEpochNonce != null) {
-        nonceView = fromGenesisEpochNonce; // #119: the folded network η, shared with the producer
-      } else if (liveEpochNonce != null) {
-        nonceView = liveEpochNonce;
-      } else if (headerMonitor != null) {
-        nonceView =
-            new HeaderMonitorEpochNonceView(headerMonitor, () -> reader.tip().point().slotNo());
-      } else if (fromGenesisSeed && producerMode) {
-        nonceView =
-            new SeedEpochNonceView(
-                com.zw3rk.bean.ledger.conway.Nonce.NEUTRAL.value(),
-                EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength()),
-                () -> reader.tip().point().slotNo());
-      }
-      if (leadershipIcal != null && producerMode && nonceView != null) {
-        Optional<Instant> sysStart = networkSystemStart(target.magic(), shelleyGenesis);
-        if (sysStart.isEmpty()) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "--leadership-ical disabled: no system start configured for " + network);
-        } else {
-          final Path icalOut = leadershipIcal;
-          final EpochNonceView nonces = nonceView;
-          final LedgerStateTracker tracker = ledgerStateTracker;
-          final java.util.List<Path> keyDirs =
-              poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-          // From-genesis: derive the schedule / f / randomness window from the shelley-genesis —
-          // the
-          // SAME values ProducerWiring's from-genesis seed uses — so the emitter's leader test is
-          // bit-identical to the producer's forge; a named network uses the per-magic tables.
-          final EpochSchedule scheduleEpochs =
-              fromGenesisSeed
-                  ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
-                  : EpochSchedule.forNetwork(network);
-          final Ratio asc =
-              fromGenesisSeed
-                  ? Ratio.fromDouble(shelleyGenesis.get().activeSlotsCoeff())
-                  : Ratio.of(1, SLOT_COEFF_INVERSE);
-          final Instant start = sysStart.get();
-          // The next epoch's η is not final until the chain passes the randomness-stabilisation
-          // window (⌈4k/f⌉ slots before the boundary); gate the next-epoch emit on it (#110).
-          final long stabilityWindow =
-              fromGenesisSeed
-                  ? 4
-                      * shelleyGenesis.get().securityParam()
-                      * shelleyGenesis.get().slotCoeffInverse()
-                  : HeaderMonitor.randomnessStabilisationWindow(
-                      HeaderMonitor.securityParam(target.magic()));
-          // The emit() calls below run the full-epoch VRF sweep (~690 s on preprod for 20 pools) —
-          // a CPU-bound loop with no yield point, so it must live on a platform thread; on the old
-          // virtual thread it pinned a carrier for the whole sweep (measured freezing block
-          // adoption 693 s during the epoch-302 emission, preprod 2026-07-18).
-          LeadershipScheduleEmitter.emitterLoopThread(
-                  () -> {
-                    long emittedCur =
-                        Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
-                    long emittedNext =
-                        Long.MIN_VALUE; // last epoch whose NEXT (cur+1) schedule went out
-                    long withheldNext =
-                        Long.MIN_VALUE; // last epoch we logged a "next withheld" for
-                    while (running.get()) {
-                      long cur = nonces.currentEpoch();
-                      byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
-                      byte[] nextEta = nonces.nextEpochNonce();
-                      long liveSlot = nonces.networkTipSlot();
-                      // emit() itself refuses to generate a schedule whose η is not yet frozen
-                      // (#111), so we just hand it the live slot + window and react to the result —
-                      // the current epoch always emits; the next one is withheld until it freezes.
-                      if (cur != Long.MIN_VALUE
-                          && curEta != null
-                          && cur != emittedCur
-                          && tracker.poolDistributionForEpoch(cur).isPresent()) {
-                        // Report the exact inputs so the schedule can be diffed against an
-                        // independent computation (cross-check): η, f, the epoch's slot range, tip.
-                        LOG.log(
-                            System.Logger.Level.INFO,
-                            String.format(
-                                "📅 epoch %d leadership inputs: η=%s f=%s slots [%d,%d)"
-                                    + " liveSlot=%d",
-                                cur,
-                                curEta.length == 0 ? "neutral" : HexFormat.of().formatHex(curEta),
-                                asc,
-                                scheduleEpochs.firstSlotOf(cur),
-                                scheduleEpochs.firstSlotOf(cur + 1),
-                                liveSlot));
-                        try {
-                          LeadershipScheduleEmitter.emit(
-                              icalOut.resolveSibling("leadership-" + cur + ".ics"),
-                              cur,
-                              curEta,
-                              keyDirs,
-                              tracker,
-                              scheduleEpochs,
-                              start,
-                              asc,
-                              liveSlot,
-                              stabilityWindow);
-                          emittedCur = cur;
-                        } catch (Exception e) {
-                          LOG.log(
-                              System.Logger.Level.WARNING,
-                              "⚠ leadership-ical emit failed: " + e.getMessage());
-                        }
-                      }
-                      if (cur != Long.MIN_VALUE
-                          && nextEta != null
-                          && cur != emittedNext
-                          && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
-                        try {
-                          LeadershipScheduleEmitter.Result r =
-                              LeadershipScheduleEmitter.emit(
-                                  icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
-                                  cur + 1,
-                                  nextEta,
-                                  keyDirs,
-                                  tracker,
-                                  scheduleEpochs,
-                                  start,
-                                  asc,
-                                  liveSlot,
-                                  stabilityWindow);
-                          if (r == LeadershipScheduleEmitter.Result.EMITTED) {
-                            emittedNext = cur;
-                          } else if (cur != withheldNext) {
-                            withheldNext =
-                                cur; // log the withholding once per epoch, not every poll
-                            LOG.log(
-                                System.Logger.Level.INFO,
-                                String.format(
-                                    "📅 next-epoch (%d) leadership schedule withheld: η not yet"
-                                        + " stable (live slot %d < freeze slot %d) — will emit once"
-                                        + " frozen (#110/#111)",
-                                    cur + 1,
-                                    liveSlot,
-                                    LeadershipScheduleEmitter.epochNonceStableFrom(
-                                        scheduleEpochs.firstSlotOf(cur + 1), stabilityWindow)));
-                          }
-                        } catch (Exception e) {
-                          LOG.log(
-                              System.Logger.Level.WARNING,
-                              "⚠ leadership-ical emit failed: " + e.getMessage());
-                        }
-                      }
-                      try {
-                        Thread.sleep(30_000);
-                      } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                      }
-                    }
-                  })
-              .start();
-          LOG.log(
-              System.Logger.Level.INFO,
-              String.format(
-                  "📅 --leadership-ical: emitting one schedule per epoch to"
-                      + " %s/leadership-<epoch>.ics (current + next, once caught up)",
-                  icalOut.toAbsolutePath().getParent()));
-        }
-      }
+      EpochNonceView nonceView =
+          resolveEpochNonceView(
+              fromGenesisEpochNonce,
+              liveEpochNonce,
+              headerMonitor,
+              fromGenesisSeed,
+              producerMode,
+              shelleyGenesis,
+              reader);
+      startLeadershipScheduleEmitter(
+          leadershipIcal,
+          producerMode,
+          nonceView,
+          target,
+          network,
+          shelleyGenesis,
+          ledgerStateTracker,
+          poolKeysDirs,
+          fromGenesisSeed,
+          running);
 
-      // Relay self-health check (producer only): periodically probe each forged pool's REGISTERED
-      // relays (from the live ledger) — reachable? carries our chain? N2N is pull-based, so if the
-      // address a pool advertises on-chain is unreachable or the inbound path doesn't terminate at
-      // this node, every forged block orphans silently. Dialing our own registered address round-
-      // trips the public relay back to our RelayServer, so a found intersect is an end-to-end proof
-      // the inbound path reaches us. Runs on a virtual thread once caught up, then every ~10 min.
-      if (producerMode && ledgerStateTracker != null) {
-        final LedgerStateTracker selfCheckTracker = ledgerStateTracker;
-        final ChainDbChainReader selfCheckReader = reader;
-        final long selfCheckMagic = target.magic();
-        final List<Path> selfCheckDirs =
-            poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-        Thread.ofVirtual()
-            .name("relay-selfcheck")
-            .start(
-                () -> {
-                  try {
-                    Thread.sleep(60_000); // let the initial catch-up settle
-                  } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return;
-                  }
-                  while (running.get()) {
-                    Point tip = selfCheckReader.tip().point();
-                    if (!tip.isOrigin()) {
-                      for (Path dir : selfCheckDirs) {
-                        if (!Files.isDirectory(dir)) {
-                          continue;
-                        }
-                        String pool = dir.getFileName().toString();
-                        String poolId;
-                        try {
-                          poolId =
-                              HexFormat.of()
-                                  .formatHex(
-                                      Blake2b.hash224(
-                                          PoolKeys.loadFrom(dir).coldVerificationKey()));
-                        } catch (Exception e) {
-                          continue; // not a pool-key dir
-                        }
-                        List<Relay> relays = selfCheckTracker.relaysOf(poolId);
-                        if (relays.isEmpty()) {
-                          LOG.log(
-                              System.Logger.Level.INFO,
-                              String.format(
-                                  "🩺 [relay] %s — no registered relay known yet (id %s…)",
-                                  pool, poolId.substring(0, 12)));
-                          continue;
-                        }
-                        for (Relay poolRelay : relays) {
-                          LOG.log(
-                              System.Logger.Level.INFO,
-                              RelayHealthCheck.probe(
-                                      pool,
-                                      poolId,
-                                      relayHealthEndpoint(poolRelay),
-                                      selfCheckMagic,
-                                      tip,
-                                      Duration.ofSeconds(8))
-                                  .describe());
-                        }
-                      }
-                    }
-                    try {
-                      Thread.sleep(600_000); // re-check every ~10 minutes
-                    } catch (InterruptedException e) {
-                      Thread.currentThread().interrupt();
-                      return;
-                    }
-                  }
-                });
-      }
+      startRelaySelfCheck(
+          producerMode, ledgerStateTracker, reader, target, poolKeysDirs, network, running);
 
-      // HE-A3 / HE-E2: print the honest per-layer × per-path enforcement posture before following,
-      // so an operator sees exactly what the node enforces vs only monitors (never an overclaim).
-      // A-HIGH-14: the posture is derived from the WIRED objects, never from the flag alone — a
-      // null HeaderMonitor / BlockValidator means that layer validates nothing, and the banner
-      // says so.
-      EnforcementPosture.print(
+      printEnforcementPosture(
           enforceValidation,
-          !peers.isEmpty(),
-          peers.size(),
-          EnforcementPosture.resolvePhase2Enforce(
-              enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
-          headerMonitor != null,
-          blockValidator != null);
-      LOG.log(
-          System.Logger.Level.INFO,
-          " raw-wire: "
-              + (StrictWireValidation.enforcementConfigured()
-                  ? "ENFORCE (owner-gated Conway admission/follow checks)"
-                  : "OFF (set -D"
-                      + StrictWireValidation.ENFORCE_PROPERTY
-                      + "=true only after reject-differential clearance)"));
-      LOG.log(
-          System.Logger.Level.INFO,
-          " bootstrap-witness: "
-              + (enforceBootstrapWitnesses
-                  ? "ENFORCE (global + owner-gated Byron input authorization)"
-                  : "OFF (requires global enforce and"
-                      + " -Dcardano.bean.bootstrap-witness.enforce=true)"));
-      LOG.log(
-          System.Logger.Level.INFO,
-          " chain-extension: "
-              + (enforceExactChainExtensions
-                  ? "ENFORCE (owner-gated exact parent/slot/block-number succession)"
-                  : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
-      LOG.log(
-          System.Logger.Level.INFO,
-          " script-plan: "
-              + (ScriptPurposePlan.enforcementConfigured()
-                  ? "ENFORCE (owner-gated script/reference/redeemer/datum checks)"
-                  : "OFF (set -D"
-                      + ScriptPurposePlan.ENFORCE_PROPERTY
-                      + "=true only after settled-history clearance)"));
-      // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
-      DeferredRules.print();
+          peers,
+          headerMonitor,
+          blockValidator,
+          enforceBootstrapWitnesses,
+          enforceExactChainExtensions);
 
-      // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
-      // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
-      // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
-      // re-fetched EVERY block in [snapshot, tip] over the NETWORK (~23 slots/s, ~28 min every
-      // restart) even though that settled residue is already on local disk (ChainDb's settler
-      // drains
-      // it to the ImmutableDb). Replay that local settled chain through the CORE state sink now —
-      // fold-only, idempotent per point, UTxO + σ in lockstep — so the sink advances to the settled
-      // tip at disk speed and the follow below resumes at the tip, fetching only the volatile tail.
-      // No-op for a pure relay (its overlay resumed near the tip) and for a fresh snapshot boot (an
-      // empty store — the follow / opt-in turbo then fetches the residue). The from-genesis path
-      // has
-      // its own analog (FromGenesisCertStateReplay, #117); this is the snapshot-path counterpart.
-      if (snapshotStateBytes != null
-          && settledReplayCoreSink != null
-          && snapshotUtxo != null
-          && snapshotUtxo.currentPoint() != null) {
-        // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
-        // chain
-        // in parallel across the cores while applying it in chain order — byte-identical to the
-        // serial
-        // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer
-        // single-threaded.
-        // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
-        if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
-          ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
-        } else {
-          SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
-        }
-      }
+      replaySettledChainIntoCoreSink(
+          snapshotStateBytes, settledReplayCoreSink, snapshotUtxo, chainDb, replaySink);
 
-      // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
-      // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
-      // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
-      // re-folds σ (FromGenesisCertStateReplay) and η (FromGenesisEpochNonce) from the whole local
-      // chain but leaves the off-heap UTxO overlay at its durable checkpoint, and the follow then
-      // seeds at the LOCAL chain tip and validates forward — so nothing ever re-applies the window
-      // (checkpoint, local-tip] into the UTxO. Since fix (1) bounded the fold to the durable tip
-      // (the window is no longer settled into the runs), every recent (< k deep) UTxO — that day's
-      // wallet funding — was dropped on every from-db resume until a genesis resync. Re-apply that
-      // window here into the UTxO sub-sink ONLY (foldedUtxoSink — NOT the composed followSink,
-      // whose
-      // σ/η/gov are already at the tip and must not be re-fed), reusing SettledSinkReplay. Bounded
-      // (< k blocks), idempotent per point, and fail-graceful (a per-block throw stops at the last
-      // good point). Off the SnapshotUtxoLsm path the corruption class cannot arise (no durable
-      // runs), so this is confined to it — the same guard as the DeepReanchorRederive wiring.
-      if (snapshotStateBytes == null
-          && snapshotUtxo instanceof SnapshotUtxoLsm lsmResume
-          && foldedUtxoSink != null
-          && lsmResume.currentPoint() != null) {
-        ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
-      }
+      replayFromGenesisUtxoWindow(snapshotStateBytes, snapshotUtxo, foldedUtxoSink, chainDb);
 
       // #204: every replay path above has now finished, so this is the first instant at which the
       // chain store and the derived state can legitimately agree. Seed the forge's
@@ -3633,6 +2494,1485 @@ public final class FullNodeMain {
                 .withDumpDir(dbDir)
                 .build());
       }
+    }
+  }
+
+  /**
+   * Boot stage: the #64 warm/hot split — the warm sample size the ledger-peer supplier targets.
+   * Extracted verbatim from {@link #run}; the hot ceiling stays the configured count.
+   */
+  private static int resolveLedgerPeerTarget(boolean warmPool, int hotTarget) {
+    int ledgerPeerTarget =
+        (warmPool && hotTarget > 0) ? MultiPeerFollower.warmTarget(hotTarget) : hotTarget;
+    if (warmPool && hotTarget > 0) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🌡️ warm/hot split ON (--warm-pool): oversampling to %d warm peer(s), %d hot"
+                  + " ceiling",
+              ledgerPeerTarget, hotTarget));
+    }
+    return ledgerPeerTarget;
+  }
+
+  /**
+   * Boot stage: the #75 startup health check for the no-gap invariant (overlay point never past
+   * the durable chain-store tip). Extracted verbatim from {@link #run}.
+   */
+  private static void logUtxoOverlayHealth(LiveUtxo snapshotUtxo, ChainDb chainDb) {
+    // #75 — startup health check for the no-gap invariant: the UTxO overlay point must never exceed
+    // the durable chain-store tip. After the alignment above this should hold; if it does NOT (the
+    // chain store lost the volatile blocks the overlay had persisted past), LOUDLY warn the
+    // operator
+    // — query utxo may be gapped until the follower realigns + re-applies the window (which
+    // NodeFollower now does, #74). Cheap: two slot reads, no scan.
+    if (snapshotUtxo != null) {
+      UtxoDiagnostics health =
+          UtxoDiagnostics.check(
+              snapshotUtxo.currentPoint() != null
+                  ? java.util.OptionalLong.of(snapshotUtxo.currentPoint().slot())
+                  : java.util.OptionalLong.empty(),
+              chainDb
+                  .tip()
+                  .map(b -> java.util.OptionalLong.of(b.slotNo()))
+                  .orElse(java.util.OptionalLong.empty()));
+      if (health.verdict() != UtxoDiagnostics.Verdict.OK) {
+        LOG.log(System.Logger.Level.WARNING, health.message());
+      } else {
+        LOG.log(System.Logger.Level.INFO, health.message());
+      }
+    }
+  }
+
+  /**
+   * Boot stage: the GetSystemStart millis the N2C dispatcher replies with — the genesis instant
+   * for exactly the magics SlotTime's table does not name. Extracted verbatim from {@link #run}.
+   */
+  private static Long n2cSystemStartMillis(
+      NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
+    // N2C GetSystemStart: SlotTime's magic table names only preprod/mainnet/preview and falls back
+    // to preview for anything else, so magic-164 (leios "musashi") used to report preview's
+    // 2022-10-25 while the node's own slot clock ran on the genesis instant. Hand the genesis
+    // systemStart to the dispatcher for exactly the magics that table does NOT name.
+    //
+    // Do NOT reuse networkSystemStart(magic, genesis) here: for the named networks it returns a
+    // VIRTUAL anchor back-dated by the Byron prefix for the 1s linear slot clock (mainnet
+    // 2020-06-07, not the true 2017-09-23 genesis). Correct for slot arithmetic, wrong for this
+    // reply, which must carry the real genesis instant a cardano-cli builds syncProgress from.
+    Long n2cSystemStartMs =
+        switch ((int) target.magic()) {
+          case 1, 2, 764_824_073 -> null;
+          default -> shelleyGenesis.map(g -> g.systemStartInstant().toEpochMilli()).orElse(null);
+        };
+    return n2cSystemStartMs;
+  }
+
+  /**
+   * Boot stage: the always-on 30s memory self-report, which also re-prints the σ-fold census
+   * alarm once a tracker is published. Extracted verbatim from {@link #run}.
+   */
+  private static void startMemoryReportLoop(
+      AtomicBoolean running,
+      java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport) {
+    // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
+    // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
+    // `📊 mem:` lines (scripts/mem-csv.sh) — heap_used is the figure the off-heap design keeps flat
+    // while the mmap'd UTxO (in rss) grows.
+    Thread.ofVirtual()
+        .name("mem-report")
+        .start(
+            () -> {
+              while (running.get()) {
+                LOG.log(System.Logger.Level.INFO, "📊 mem: " + ProcessMemory.snapshot());
+                LedgerStateTracker sigmaTracker = sigmaFoldReport.get();
+                if (sigmaTracker != null) {
+                  String alarm = sigmaTracker.sigmaFoldCensus().alarmLine();
+                  if (alarm != null) {
+                    LOG.log(System.Logger.Level.INFO, alarm);
+                  }
+                }
+                try {
+                  Thread.sleep(30_000);
+                } catch (InterruptedException e) {
+                  return;
+                }
+              }
+            });
+  }
+
+  /**
+   * Boot stage: the 60s periodic UTxO-overlay + #157 settled-ledger checkpoint loop. Extracted
+   * verbatim from {@link #run}; skipped when there is no overlay.
+   */
+  private static void startOverlayCheckpointLoop(
+      LiveUtxo snapshotUtxo,
+      ChainDb chainDb,
+      java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
+      java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
+      AtomicBoolean running) {
+    final LiveUtxo overlayForCheckpoint = snapshotUtxo;
+    if (overlayForCheckpoint != null) {
+      Thread.ofVirtual()
+          .name("overlay-checkpoint")
+          .start(
+              () -> {
+                while (running.get()) {
+                  try {
+                    Thread.sleep(60_000);
+                  } catch (InterruptedException e) {
+                    return;
+                  }
+                  if (!running.get()) {
+                    return; // a shutdown raced in; the shutdown hook does the final persist
+                  }
+                  try {
+                    // Option C: bound the durable checkpoint to the chain store's DURABLE
+                    // (immutable) tip, never the live tip. The ChainDb volatile fragment (< k) is
+                    // in-memory only, so its durable tip is structurally live_tip − k; persisting
+                    // the overlay at the live tip left the checkpoint ~k blocks AHEAD of the
+                    // recoverable chain tip and forced a deep REALIGN_TO_TIP on every restart
+                    // (#131).
+                    long durableSlot = chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
+                    MultiForkUtxoSink sink = multiForkSinkRef.get();
+                    if (sink != null) {
+                      sink.persistUpTo(durableSlot);
+                    } else {
+                      overlayForCheckpoint.persistUpTo(durableSlot);
+                    }
+                    // #157 WP-D: the UTxO overlay is now flushed to the settled tip — advance the
+                    // settled σ+gov checkpointer and (re)write the LedgerCheckpoint at that same
+                    // settled tip (it self-gates on the #78 η checkpoint keying to the same point,
+                    // so the set is always consistent, never torn). Best-effort inside the sink.
+                    SettledLedgerCheckpointer ledgerCk = ledgerCheckpointerRef.get();
+                    if (ledgerCk != null) {
+                      ledgerCk.advance(chainDb);
+                    }
+                  } catch (RuntimeException e) {
+                    // Defensive: a transient flush failure must never kill the follow — log + retry
+                    // on the next tick. The shutdown hook persists again on exit as a backstop.
+                    LOG.log(
+                        System.Logger.Level.WARNING,
+                        "periodic UTxO-overlay checkpoint failed: " + e);
+                  }
+                }
+              });
+    }
+  }
+
+  /**
+   * Boot stage: #119 — rebuild the real network epoch nonce η from η₀ + the local chain when
+   * producing from genesis. Extracted verbatim from {@link #run}; null off that path.
+   */
+  private static FromGenesisEpochNonce buildFromGenesisEpochNonce(
+      boolean producerMode,
+      byte[] snapshotStateBytes,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      Path shelleyGenesisFile,
+      ChainDb chainDb)
+      throws IOException {
+    // #119 from-genesis network epoch nonce η. Without a snapshot there is no HeaderMonitor, so a
+    // from-genesis PRODUCER used to forge with the genesis NEUTRAL nonce (and the leadership
+    // schedule used the same neutral seed via SeedEpochNonceView). But the network's epoch-N η is
+    // the accumulated Praos chain nonce — η₀ evolved each epoch from the blocks' VRF outputs —
+    // which is not neutral past epoch 0, so a block forged over the wrong η is REJECTED (the last
+    // blocker for ADOPTED magic-164 production). This engine reconstructs the real η by folding
+    // η₀
+    // + the local chain (the proven GenesisVrfReplay fold, fold-only over the trusted store).
+    // Like
+    // #117's CertState replay it must rebuild on boot, because the durable UTxO overlay makes the
+    // live follow resume from the tip (so without the rebuild the nonce would miss all historical
+    // VRF contributions). Built only when PRODUCING from genesis (the rebuild scans the chain).
+    // It
+    // is added to the follow sink below (stays current) and feeds both the producer + the
+    // emitter.
+    FromGenesisEpochNonce fromGenesisEpochNonce = null;
+    if (producerMode && snapshotStateBytes == null && shelleyGenesis.isPresent()) {
+      ShelleyGenesis sg = shelleyGenesis.get();
+      byte[] eta0 = TPraosVrf.initialNonce(Files.readAllBytes(shelleyGenesisFile));
+      fromGenesisEpochNonce =
+          new FromGenesisEpochNonce(
+              eta0,
+              EpochSchedule.fromGenesis(sg.epochLength()),
+              sg.securityParam(),
+              sg.activeSlotsCoeff(),
+              () -> chainDb.tip().map(b -> b.slotNo()).orElse(-1L));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🎲 from-genesis: deriving the network epoch nonce η from the local chain (η₀=%s…,"
+                  + " k=%d, f=%s) — the producer + leadership schedule forge with the real Praos"
+                  + " nonce, not the genesis neutral seed (#119)",
+              HexFormat.of().formatHex(eta0).substring(0, 16),
+              sg.securityParam(),
+              sg.activeSlotsCoeff()));
+      fromGenesisEpochNonce.rebuild(chainDb);
+    }
+    return fromGenesisEpochNonce;
+  }
+
+  /**
+   * Boot stage: the bean-native Mithril signer (--mithril-sign, default OFF), started once the
+   * σ source and the settled store are ready. Extracted verbatim from {@link #run}.
+   */
+  private static void startMithrilSigner(
+      NodeConfig cfg,
+      NetworkTarget target,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      ChainDb chainDb,
+      LedgerStateTracker ledgerStateTracker,
+      List<Path> poolKeysDirs,
+      Path dbDir,
+      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {
+    // ── Bean-native Mithril signer (--mithril-sign, default OFF;
+    // lode/plan/bean-native-mithril.md)
+    // ─ Retires the external mithril-signer binary: reuses the forge KES/opcert (never a separate
+    // key), bean's own σ, and the settled ImmutableDb to register the pool's per-epoch BLS key
+    // and
+    // sign CardanoDatabase beacons. The durable per-epoch keystore lives under <db-dir>/mithril-
+    // signer so the two-epoch warm-up survives restarts. A σ-equivalence gate refuses
+    // registration
+    // when bean's stake distribution does not credit the pool. Fail-safe by construction: any
+    // startup/config problem logs and skips (the node runs normally), and the loop runs on its
+    // own
+    // virtual thread so a signer error never disturbs forging/follow. Started here, once the σ
+    // source (LedgerStateTracker) and the settled store are ready.
+    {
+      java.util.function.LongSupplier mithrilCurrentSlot;
+      Optional<Instant> mithrilStart = networkSystemStart(target.magic(), shelleyGenesis);
+      if (mithrilStart.isPresent()) {
+        SlotClock mithrilClock = new SlotClock(mithrilStart.get(), Duration.ofSeconds(1));
+        mithrilCurrentSlot = () -> mithrilClock.currentSlot(Clock.systemUTC());
+      } else {
+        mithrilCurrentSlot = () -> chainDb.immutable().tipSlot().orElse(-1L);
+      }
+      Optional<MithrilSignerLoop> mithrilSigner =
+          MithrilSignerService.startIfEnabled(
+              cfg.mithrilSign(),
+              cfg.mithrilAggregator(),
+              cfg.mithrilPartyId(),
+              ledgerStateTracker,
+              chainDb.immutable(),
+              target.magic(),
+              poolKeysDirs,
+              mithrilCurrentSlot,
+              dbDir);
+      // A-MED-22 (related Low): hand the signer's stop to the ORDERED node-shutdown hook instead
+      // of registering a second hook. Independent hooks run concurrently, so a
+      // "mithril-signer-shutdown" thread could still be reading the ImmutableDb while
+      // node-shutdown closes it; sequenced here, the signer stops before any store is touched.
+      // stopAndJoin, not a bare interrupt: an interrupt only ASKS the loop to stop, so an
+      // in-flight tick would keep reading the ImmutableDb while the later steps checkpoint and
+      // close it. Bounded (SHUTDOWN_JOIN_TIMEOUT) so a wedged tick cannot hold up the rest.
+      mithrilSigner.ifPresent(
+          loop ->
+              mithrilSignerStop.set(
+                  () -> loop.stopAndJoin(MithrilSignerLoop.SHUTDOWN_JOIN_TIMEOUT)));
+    }
+  }
+
+  /**
+   * Boot stage: the #159 σ-exactness diagnostic loop (off by default). Extracted verbatim from
+   * {@link #run}.
+   */
+  private static void startStakeConsistencyCheck(
+      LedgerStateTracker ledgerStateTracker, LiveUtxo snapshotUtxo, AtomicBoolean running) {
+    // #159 σ-exactness diagnostic (-Dcardano.bean.stake.check=true): every 60s, diff the live
+    // incremental per-credential UTxO stake against a fresh UTxO re-scan and log any divergence —
+    // the σ residual that false-rejects razor-thin marginal leadership blocks (#158). Read-only
+    // (a defensive copy under the fold monitor), off by default, never touches the forge path.
+    if (ledgerStateTracker != null
+        && snapshotUtxo != null
+        && Boolean.getBoolean("cardano.bean.stake.check")) {
+      final LedgerStateTracker lstForCheck = ledgerStateTracker;
+      final LiveUtxo utxoForCheck = snapshotUtxo;
+      Thread.ofVirtual()
+          .name("stake-consistency-check")
+          .start(
+              () -> {
+                // Also keyed on the shutdown flag (TRANCHE-3 note): nothing ever interrupts this
+                // detached diagnostic vthread, so isInterrupted() alone kept it alive past
+                // shutdown; now it exits within one sleep of running.set(false).
+                while (running.get() && !Thread.currentThread().isInterrupted()) {
+                  try {
+                    Thread.sleep(java.time.Duration.ofSeconds(60));
+                    var result =
+                        StakeConsistencyCheck.check(
+                            utxoForCheck, lstForCheck.incrementalStakeByCredential());
+                    long epoch = lstForCheck.currentEpoch();
+                    if (result.exact()) {
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "[stake-check] epoch %d: σ UTxO-stake EXACT (incremental == UTxO"
+                                  + " re-scan)",
+                              epoch));
+                    } else {
+                      String top =
+                          result.divergences().stream()
+                              .sorted(
+                                  (a, b) ->
+                                      Long.compare(Math.abs(b.delta()), Math.abs(a.delta())))
+                              .limit(8)
+                              .map(d -> d.credential() + " Δ=" + d.delta())
+                              .collect(java.util.stream.Collectors.joining(", "));
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "[stake-check] epoch %d: σ UTxO-stake DRIFT netDelta=%d absDelta=%d"
+                                  + " over %d credential(s); top: %s",
+                              epoch,
+                              result.netDelta(),
+                              result.absDelta(),
+                              result.divergences().size(),
+                              top));
+                    }
+                    // #166: when a credential is watched, diff its incremental-tracked outRefs
+                    // against the off-heap UTxO's. off-heap-only = a missing produce (σ under);
+                    // incremental-only = a stale/extra consume (σ over). Names the exact output.
+                    String watch = System.getProperty("cardano.bean.stake.watchcred", "");
+                    if (!watch.isEmpty()) {
+                      java.util.Map<String, Long> off = new java.util.HashMap<>();
+                      utxoForCheck.forEachLiveOutput(
+                          (in, addr, coin) -> {
+                            var c =
+                                com.zw3rk.bean.ledger.conway.Addresses.stakeCredentialOf(
+                                    addr);
+                            if (c != null
+                                && java.util.HexFormat.of().formatHex(c.hash()).equals(watch)) {
+                              off.put(
+                                  java.util.HexFormat.of().formatHex(in.txId())
+                                      + "#"
+                                      + in.index(),
+                                  coin);
+                            }
+                          });
+                      java.util.Map<String, Long> inc = new java.util.HashMap<>();
+                      lstForCheck
+                          .incrementalStakeIndex()
+                          .forEach(
+                              (in, ref) -> {
+                                if (java.util.HexFormat.of()
+                                    .formatHex(ref.credential().hash())
+                                    .equals(watch)) {
+                                  inc.put(
+                                      java.util.HexFormat.of().formatHex(in.txId())
+                                          + "#"
+                                          + in.index(),
+                                      ref.coin());
+                                }
+                              });
+                      var missing =
+                          off.entrySet().stream()
+                              .filter(e -> !inc.containsKey(e.getKey()))
+                              .toList();
+                      var extra =
+                          inc.entrySet().stream()
+                              .filter(e -> !off.containsKey(e.getKey()))
+                              .toList();
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "[outref-diff] epoch %d cred %s: offheap=%d incr=%d MISSING=%d"
+                                  + " EXTRA=%d",
+                              epoch,
+                              watch,
+                              off.size(),
+                              inc.size(),
+                              missing.size(),
+                              extra.size()));
+                      missing.stream()
+                          .limit(12)
+                          .forEach(
+                              e ->
+                                  LOG.log(
+                                      System.Logger.Level.INFO,
+                                      String.format(
+                                          "[outref-diff]   MISSING %s coin=%d",
+                                          e.getKey(), e.getValue())));
+                      extra.stream()
+                          .limit(12)
+                          .forEach(
+                              e ->
+                                  LOG.log(
+                                      System.Logger.Level.INFO,
+                                      String.format(
+                                          "[outref-diff]   EXTRA %s coin=%d",
+                                          e.getKey(), e.getValue())));
+                    }
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                  } catch (RuntimeException e) {
+                    LOG.log(System.Logger.Level.WARNING, "[stake-check] error: " + e);
+                  }
+                }
+              });
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🔬 σ-exactness check armed (-Dcardano.bean.stake.check): incremental stake vs UTxO"
+              + " re-scan every 60s");
+    }
+  }
+
+  /**
+   * Boot stage: #100 — blend PeerSharing-discovered newcomers into the sticky ledger-peer
+   * supplier (opt-in). Extracted verbatim from {@link #run}; returns the sticky supplier
+   * unchanged when the flag is off.
+   */
+  private static java.util.function.Supplier<List<String>> resolveDynamicPeers(
+      NodeConfig cfg,
+      java.util.function.Supplier<List<String>> ledgerStickyPeers,
+      List<String> peers,
+      NetworkTarget target,
+      int ledgerPeerTarget) {
+    // #100: live PeerSharing client discovery (opt-in, --peer-sharing-discovery). Ask the peers
+    // we
+    // currently follow for the peers THEY know (the PeerSharing mini-protocol, id 10), and blend
+    // the routable, novel results into the follow set — so the outbound set grows by gossip
+    // beyond
+    // the on-chain-registered relays --ledger-peers sees (eclipse resistance; finds hidden
+    // relays).
+    // Default-safe: only when both --ledger-peers (a churnable follow set to blend into) and the
+    // flag are on; otherwise dynamicPeers is exactly the prior sticky-ledger supplier.
+    java.util.function.Supplier<List<String>> dynamicPeers = ledgerStickyPeers;
+    if (cfg.peerSharingDiscovery() && ledgerStickyPeers != null) {
+      // Self-exclusion: our own advertised public relays (a peer may share OUR address back).
+      final java.util.Set<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> selfSet =
+          new java.util.LinkedHashSet<>();
+      for (String hp : peers) {
+        var pa = parsePeerAddress(hp);
+        if (pa != null
+            && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter.isPublic(
+                pa)) {
+          selfSet.add(pa);
+        }
+      }
+      final java.util.function.Supplier<List<String>> establishedSrc = ledgerStickyPeers;
+      final com.zw3rk.bean.network.protocols.peerselection.PeerSharingDiscovery discovery =
+          com.zw3rk.bean.network.protocols.peerselection.PeerSharingDiscovery.builder(
+                  new com.zw3rk.bean.node.p2p.MuxPeerSharingQuerier(target.magic(), 10_000))
+              // The peers we currently follow are who we ask (parsed to PeerAddress, public
+              // only).
+              .established(() -> parseAddressSet(establishedSrc.get()))
+              // Don't re-discover peers already in the follow set.
+              .known(() -> parseAddressSet(ledgerStickyPeers.get()))
+              .self(selfSet)
+              .maxPool(Math.max(64, ledgerPeerTarget * 4))
+              .build();
+      // A bounded discovery cadence on a virtual thread (cf. policyPeerShareRetryTime ~900s; we
+      // probe more often early to bootstrap the pool). Each round asks one followed peer.
+      Thread.ofVirtual()
+          .name("peer-sharing-discovery")
+          .start(
+              () -> {
+                try {
+                  while (true) {
+                    Thread.sleep(60_000L);
+                    discovery.discoverOnce(Math.min(255, Math.max(8, ledgerPeerTarget)));
+                  }
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                } catch (RuntimeException e) {
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      "[peer-sharing] discovery loop ended: " + e.getMessage());
+                }
+              });
+      // Blend: reserve up to a quarter of the target as audition slots for discovered newcomers,
+      // fill the rest from the sticky-ledger set, deduped + capped at the target
+      // (SharedPeerBlend).
+      final int maxShared = Math.max(1, ledgerPeerTarget / 4);
+      dynamicPeers =
+          () ->
+              com.zw3rk.bean.node.p2p.SharedPeerBlend.blend(
+                  ledgerStickyPeers.get(),
+                  discovery.poolSupplier().get(),
+                  ledgerPeerTarget,
+                  maxShared);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔭 PeerSharing discovery ON: asking followed peers for more, blending up to %d"
+                  + " auditioned newcomers into the %d-peer follow set",
+              maxShared, ledgerPeerTarget));
+    }
+    return dynamicPeers;
+  }
+
+  /**
+   * Boot stage: #131 — advertise PeerSharing and serve the responder on the inbound relay.
+   * Extracted verbatim from {@link #run}.
+   */
+  private static void serveInboundPeerSharing(
+      RelayServer relay, java.util.function.Supplier<List<String>> dynamicPeersFinal) {
+    // #131: advertise PeerSharingEnabled + serve the responder on the inbound relay, sharing up
+    // to
+    // n of our resolved public ledger peers (PS-1: never loopback / the reverse-SSH tunnel). This
+    // makes peers willing to share OUR address, so more nodes discover and follow us → our forged
+    // blocks reach more peers (the diffusion-reach lever; the outbound duplex advertises to
+    // match).
+    // Setter on the running relay (volatile) — new connections pick it up.
+    if (relay != null && dynamicPeersFinal != null) {
+      final java.util.function.Supplier<List<String>> shareSrc = dynamicPeersFinal;
+      relay.servePeerSharing(
+          n -> {
+            List<com.zw3rk.bean.network.protocols.peersharing.PeerAddress> out =
+                new java.util.ArrayList<>();
+            for (String hp : shareSrc.get()) {
+              if (out.size() >= n) {
+                break;
+              }
+              var pa = parsePeerAddress(hp);
+              if (pa != null
+                  && com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter
+                      .isPublic(pa)) {
+                out.add(pa);
+              }
+            }
+            return out;
+          });
+    }
+  }
+
+  /**
+   * Boot stage: the HE-B1 recurring-RATIFY monitor (and, behind its flag, the enact sink).
+   * Extracted verbatim from {@link #run}.
+   */
+  private static RatifyMonitor buildRatifyMonitor(
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      GovernanceTracker governanceTracker,
+      LedgerStateTracker ledgerStateTracker,
+      SnapshotNodeQueryState snapshotQueryState,
+      BlockValidator blockValidatorForEnact,
+      Mempool mempoolForEnact) {
+    // HE-B1: the recurring-RATIFY MONITOR — run RATIFY each epoch boundary on the LIVE
+    // ratification distributions (vs the one-shot GovernanceEnactor on the snapshot's frozen
+    // ones)
+    // and LOG the candidate enacted pparams for the cardano-node cross-check soak. Monitor-only:
+    // it
+    // never applies them or removes the ProposalDepositIncorrect carve-out — that flip is gated
+    // on
+    // the soak (enacting wrong pparams forks the node). See RatifyMonitor / the
+    // conway-governance-
+    // pparam-enactment sub-plan. The live DRep-stake + SPO inputs come from the governance/ledger
+    // trackers; the committee/expiry inputs are the snapshot-seeded best-effort (buildInputs).
+    RatifyMonitor ratifyMonitor = null;
+    if (govSeed != null
+        && governanceTracker != null
+        && ledgerStateTracker != null
+        && snapshotQueryState != null) {
+      final LedgerStateTracker lst = ledgerStateTracker;
+      final SnapshotLedgerStateFactory.GovernanceSeed seed = govSeed;
+      // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
+      // the
+      // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
+      // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
+      // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-
+      // for-byte first — enacting wrong pparams forks the node); off by default → monitor-only.
+      boolean ratifyEnact = Boolean.getBoolean("cardano.bean.ratify.enact");
+      // In lock-step: with recurring enactment applying, enforce ProposalDepositIncorrect on the
+      // follow path (the served govActionDeposit now tracks the network — carve-out removed).
+      if (blockValidatorForEnact != null) {
+        blockValidatorForEnact.setRatifyEnact(ratifyEnact);
+        // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather
+        // than
+        // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
+        // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
+        // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
+        // (bean's CONS-10 note records that trusting it already produced a false positive on
+        // Preview signalling PV12 over enacted PV11).
+        final SnapshotNodeQueryState pvSource = snapshotQueryState;
+        if (pvSource != null) {
+          blockValidatorForEnact.setEnactedProtocolMajor(
+              () -> {
+                try {
+                  byte[] served = pvSource.protocolParametersCbor();
+                  return served == null
+                      ? null
+                      : Math.toIntExact(Enact.protocolVersionOf(served).major());
+                } catch (RuntimeException unreadable) {
+                  return null; // fall back to the compiled-in default rather than guess
+                }
+              });
+        }
+      }
+      final SnapshotNodeQueryState sqs = snapshotQueryState;
+      java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
+          ratifyEnact
+              ? (effectiveEpoch, pp) -> {
+                sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
+                ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
+                if (blockValidatorForEnact != null) {
+                  blockValidatorForEnact.refreshProtocolParams(
+                      effectiveEpoch, en); // phase-1 validation + fork history
+                }
+                if (mempoolForEnact != null) {
+                  mempoolForEnact.setProtocolParams(en); // mempool admission
+                  // BEAN-AR2-26: and the enacted MAJOR, not just the scalars. -41 threaded it
+                  // through the block path only, so the mempool kept costing phase-2 scripts at
+                  // the compiled-in constant — admitting (or refusing) on different terms than
+                  // the block path would then apply. Same source as the pparams beside it.
+                  try {
+                    mempoolForEnact.setProtocolMajor(
+                        Math.toIntExact(Enact.protocolVersionOf(pp).major()));
+                  } catch (RuntimeException unreadable) {
+                    // Leave the previous major in place rather than guess; the block path's own
+                    // supplier falls back the same way.
+                  }
+                }
+              }
+              : (effectiveEpoch, pp) -> {
+                /* monitor-only (default): apply nothing */
+              };
+      ratifyMonitor =
+          RatifyMonitor.pointAware(
+              seed.epochs(),
+              seed.bootstrapEpoch(),
+              seed.seed().govRelation(),
+              governanceTracker::govState,
+              governanceTracker::delegationState,
+              c -> lst.ledgerState().utxoStakeOf(c) + lst.ledgerState().rewardBalanceOf(c),
+              () -> livePoolStakes(lst),
+              snapshotQueryState::protocolParametersCbor,
+              epoch ->
+                  SnapshotGovStateLoader.buildInputs(
+                      seed.seed(),
+                      seed.committeeHotAuthorizations(),
+                      epoch,
+                      seed.committeeMinSize()),
+              ratifyEnactSink);
+      {
+        // sigma-8a (#31): return the deposits of the actions enacted each boundary
+        // UNCONDITIONALLY — credited to each return account's reward balance inside the
+        // boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze), the enact
+        // counterpart of tickEpoch's expiry return. This is NOT the pparam-application flip
+        // (which stays behind -Dcardano.bean.ratify.enact): upstream returns a removed action's
+        // deposit at the removal boundary regardless of anything (Epoch.hs:314-335), and the old
+        // "returned later when the action expires" consolation was DOUBLY false — an enacted
+        // action is REMOVED, so the expiry pass never reaches it, and the from-genesis path
+        // never tracked the deposit at all (sigma-8b). Measured on musashi: the two enacted
+        // actions' 2e11 in never-returned deposits deflated bean's total active stake 0.24%,
+        // under-paying EVERY pool's rewards every epoch until weight-adjacent seats transposed.
+        // Double-return-safe: returnEnactedProposalDeposits removes the tracked entry, so the
+        // expiry pass finds nothing.
+        final RatifyMonitor rm = ratifyMonitor;
+        lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
+      }
+      LOG.log(
+          System.Logger.Level.WARNING,
+          ratifyEnact
+              ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"
+                  + " candidate pparams each boundary"
+              : "🔬 recurring-RATIFY monitor armed (HE-B1, monitor-only — logs candidate pparams"
+                  + " for the cardano-node soak)");
+    }
+    return ratifyMonitor;
+  }
+
+  /**
+   * Boot stage: --tip-sink-api-key discovery of the optional external tip-event sinks.
+   * Extracted verbatim from {@link #run}.
+   */
+  private static void startTipEventSinks(
+      NodeConfig cfg,
+      boolean producerMode,
+      List<Path> poolKeysDirs,
+      String network,
+      TipEvents tipEvents,
+      AtomicBoolean running) {
+    // --tip-sink-api-key: ask an optional, separately distributed tip-event provider for sinks.
+    // The retained node knows only this versioned seam (TipEventSinkProviderV1); no sink
+    // implementation is a declared production dependency. Producer-only, best-effort, and off by
+    // default (no flag means no discovery and no traffic).
+    if (cfg.tipSinkApiKey() != null && !cfg.tipSinkApiKey().isBlank()) {
+      if (!producerMode) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "--tip-sink-api-key ignored: requires --producer (no pool id to report)");
+      } else {
+        java.util.Set<String> poolIds = NodeBootstrap.ownPoolIds(poolKeysDirs, network);
+        if (poolIds.isEmpty()) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "--tip-sink-api-key: no loadable pool id found — reporting disabled");
+        } else {
+          TipEventSinkContextV1 context =
+              new TipEventSinkContextV1(
+                  Map.of(
+                      "tip-sink.api-key",
+                      cfg.tipSinkApiKey(),
+                      "tip-sink.node-id",
+                      cfg.tipSinkNodeId() == null ? "" : cfg.tipSinkNodeId(),
+                      "tip-sink.platform",
+                      cfg.tipSinkPlatform() == null ? "bean" : cfg.tipSinkPlatform()),
+                  List.copyOf(poolIds),
+                  BuildVersion.gitShort());
+          List<TipEventSinkV1> sinks = loadTipEventSinks("tip-sink", context);
+          TipEventSinkWiring.start(tipEvents, sinks, running::get);
+          if (sinks.isEmpty()) {
+            LOG.log(
+                System.Logger.Level.WARNING,
+                "--tip-sink-api-key: no tip-event sink provider found — reporting disabled");
+          } else {
+            LOG.log(
+                System.Logger.Level.INFO,
+                String.format(
+                    "📡 tip-sink: reporting tip health through %d external sink(s)",
+                    sinks.size()));
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Boot stage: WP1 run provenance — record which bundle/protocol/era/flags actually forged.
+   * Extracted verbatim from {@link #run}.
+   */
+  private static void recordForgeRunProvenance(
+      NodeConfig cfg,
+      boolean producerMode,
+      String network,
+      byte[] snapshotStateBytes,
+      List<Path> poolKeysDirs,
+      int listenPort,
+      List<String> peers) {
+    // WP1: record this run's provenance to forge-run-<network>.csv (a NEW sibling of
+    // forge-metrics — never widening it), so the forge PDF is self-describing about which
+    // bundle/protocol/era/flags actually forged (e.g. Leios major 11, Conway, no
+    // --leios-produce).
+    // Resolve the forge major exactly as startBlockProducer does; the era + forge-dijkstra flag
+    // follow from it. Gated on producer mode inside recordRun; best effort (never breaks
+    // startup).
+    if (producerMode) {
+      int runMajor =
+          ProducerWiring.resolveForgeProtocolMajor(
+              cfg.producerProtocolMajor(), snapshotStateBytes);
+      Optional<Era> runEra = Era.forProtocolMajor(runMajor);
+      ProducerService.recordRun(
+          producerMode,
+          network,
+          BuildVersion.bundleSha(),
+          BuildVersion.gitShort(),
+          runMajor,
+          runEra.map(Era::displayName).orElse("unknown"),
+          cfg.leiosWire().name().toLowerCase(java.util.Locale.ROOT),
+          cfg.leiosProduce(),
+          runEra.map(e -> e == Era.DIJKSTRA).orElse(false),
+          cfg.forgeVetoMode().name().toLowerCase(java.util.Locale.ROOT),
+          poolKeysDirs.isEmpty() ? 1 : poolKeysDirs.size(),
+          listenPort,
+          ProducerService.peerMode(
+              !cfg.relays().isEmpty(), !peers.isEmpty() || cfg.ledgerPeerTarget() > 0),
+          cfg.peerRank().name().toLowerCase(java.util.Locale.ROOT),
+          cfg.followPipelineDepth());
+    }
+  }
+
+  /**
+   * Boot stage: vote-time EB closure validation, wired onto the producer through Gate B's
+   * memo-free entry point. Extracted verbatim from {@link #run}.
+   */
+  private static void wireVoteClosureCheck(
+      LeiosProducerService leiosProducer, LeiosEbValidatingGate concreteEbGate) {
+    // Vote-time closure validation (prototype-2026w35: validate before voting). Default
+    // MONITOR — measures what ENFORCE would have refused, strictly AFTER the vote has already
+    // left (LeiosVoteClosureCheck's class doc carries the participation guarantee); ENFORCE is
+    // owner-gated via -Dcardano.bean.leios.vote.validate=enforce; "off" leaves the producer
+    // entirely unwired. Reuses Gate B's OWN phase-1 rules through its memo-free entry point
+    // (validateForVote never touches foldMemo — see that method's javadoc), so this is never a
+    // second, differently-tuned validator. Requires both a live producer and the concrete Gate
+    // B instance — i.e. a Leios wire — never the gate itself is handed to the producer.
+    LeiosVoteClosureCheck.Mode resolvedVoteValidateMode =
+        voteValidateMode(System.getProperty(VOTE_VALIDATE_PROP));
+    if (leiosProducer != null && concreteEbGate != null && resolvedVoteValidateMode != null) {
+      final LeiosEbValidatingGate voteGate = concreteEbGate;
+      final LeiosVoteClosureCheck.Mode mode = resolvedVoteValidateMode;
+      leiosProducer.setVoteClosureCheck(
+          new LeiosVoteClosureCheck() {
+            @Override
+            public Mode mode() {
+              return mode;
+            }
+
+            @Override
+            public Outcome check(long announceSlot, byte[] ebHash, List<byte[]> closure) {
+              EbFoldingBlockSink.Verdict verdict =
+                  voteGate.validateForVote(announceSlot, ebHash, closure);
+              return verdict.decision() == EbFoldingBlockSink.Verdict.Decision.FOLD
+                  ? Outcome.VALID_OUTCOME
+                  // Carry Gate B's measurement through verbatim — the failing entry's index and
+                  // the spent-vs-never-seen classification of the missing inputs, which is what
+                  // tells a bean-side false-reject from a genuinely invalid closure.
+                  : Outcome.invalid(verdict.reason(), verdict.detail());
+            }
+          });
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🗳 vote-validate: vote-time EB closure check %s",
+              mode == LeiosVoteClosureCheck.Mode.ENFORCE
+                  ? "ENFORCE — withholds a vote on an invalid closure (owner-gated, post-soak)"
+                  : "MONITOR — measures what ENFORCE would refuse (default; never gates a"
+                      + " vote)"));
+    }
+  }
+
+  /**
+   * Boot stage: the EB tx-body observers — the #193 durable sidecar persist and the vote-ledger
+   * closure-arrival tap — attached to both populate points. Extracted verbatim from
+   * {@link #run}.
+   */
+  private static void wireEbTxObservers(
+      EbTxStore ebTxStore,
+      com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger,
+      LeiosRelayStore demoLeiosStore,
+      LeiosProducerService leiosProducer) {
+    // #193 (RCA #189): persist every observed EB's tx bodies durably at their POPULATE point —
+    // the
+    // demo EB fetch (LeiosRelayStore.putTxs, line ~167 of LeiosEbFollower) and the CIP fetch
+    // (LeiosProducerService.sink().ebFetched) — so a from-genesis restart's boot re-fold replays
+    // EB-carried delegations regardless of RB-adoption fold timing. The EB layer is fetched on a
+    // DEDICATED connection, so an EB routinely lands in memory AFTER its RB was already adopted
+    // RB-only; the resolve-at-fold-time persist (ebTxsForSlot wrap) therefore missed those EBs,
+    // leaving eb-txs.dat empty despite thousands of live folds. Observing at the populate point
+    // captures every fetched EB. First-writer-wins per (slot, EB hash); a persist error is
+    // swallowed so it
+    // can
+    // never wedge the fetch loop. Inert when the sidecar is off (ebTxStore == null / non-Leios).
+    com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebPersist =
+        ebTxStore == null
+            ? null
+            : (slot, ebHash, txs) -> {
+              try {
+                if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                  ebTxStore.put(slot, ebHash, txs);
+                }
+              } catch (RuntimeException persistFailed) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);
+              }
+            };
+    // Vote-ledger closure-arrival tap: putTxs is the single populate point EVERY acquired
+    // closure passes (standing pulls, ladder rungs, the targeted CertRB fetch, self-forged
+    // mirrors — and the CIP sink via the producer's observer), so stamping the row's
+    // closure_at_slot here covers all paths; the WHICH-path attribution rides the puller's
+    // AcquisitionListener separately. Defensive: accounting must never wedge the fetch loop.
+    com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ledgerTap =
+        voteLedger == null
+            ? null
+            : (slot, ebHash, txs) -> {
+              try {
+                voteLedger.onClosureLanded(slot);
+              } catch (RuntimeException accountingFailed) {
+                LOG.log(
+                    System.Logger.Level.WARNING,
+                    "🗳 vote-ledger closure tap failed at slot "
+                        + slot
+                        + ": "
+                        + accountingFailed);
+              }
+            };
+    final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver persistTap = ebPersist;
+    final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver closureTap = ledgerTap;
+    com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver ebObserver =
+        closureTap == null
+            ? persistTap
+            : persistTap == null
+                ? closureTap
+                : (slot, ebHash, txs) -> {
+                  closureTap.onEbTxs(slot, ebHash, txs);
+                  persistTap.onEbTxs(slot, ebHash, txs);
+                };
+    if (ebObserver != null) {
+      if (demoLeiosStore != null) {
+        demoLeiosStore.setEbTxObserver(ebObserver);
+      }
+      if (leiosProducer != null) {
+        leiosProducer.setEbTxObserver(ebObserver);
+      }
+    }
+  }
+
+  /**
+   * Boot stage: the --leios-wire demo layer — the offer graph, the dedicated EB fetch, the
+   * notify-only ring intakes and the inbound serve. Extracted verbatim from {@link #run}.
+   */
+  private static void startDemoLeiosWire(
+      LeiosRelayStore demoLeiosStore,
+      LeiosProducerService leiosProducer,
+      com.zw3rk.bean.node.leios.LeiosVoteLedger voteLedger,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources,
+      com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal,
+      NetworkTarget target,
+      RelayServer relay,
+      int listenPort,
+      AtomicBoolean running) {
+    if (demoLeiosStore != null) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 --leios-wire demo: diffusing forged EBs over the demo wire (mux 18/19)");
+      // ANNOUNCEMENT-TRIGGERED ACQUISITION (the no-offer hole fix): the dedicated EB-fetch
+      // thread owns its LeiosClosurePuller for its whole lifetime and never returns it — so a
+      // handle is captured here, published once the follow loop constructs it (pullerReady),
+      // and read (never written) from the announcement-intake path below. A reconnect rebuilds
+      // the puller with the SAME sources/store/running, so a stale reference here would only
+      // ever point at an equally-valid puller — never null after the first publish.
+      final java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller>
+          closurePullerRef = new java.util.concurrent.atomic.AtomicReference<>();
+
+      // THE OFFER GRAPH (default OFF). Armed, bean subscribes to the LeiosNotify stream of every
+      // ring peer instead of just the one it fetches on, records who offered what in a bounded
+      // book, leads each in-window wave with those peers, and dials a closure-offerer the moment
+      // it volunteers. Unarmed, the book is null and the gate is the pass-through, so every path
+      // below is exactly what it was: same wave composition, same LADDER_<n> labels, same
+      // putVotes deposits, same announce+0 first dial.
+      final boolean offerIntakeArmed =
+          Boolean.getBoolean(
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.INTAKE_PROPERTY);
+      final com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook offerBook =
+          offerIntakeArmed
+              ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook(
+                  Integer.getInteger(
+                      "cardano.bean.leios.offer.book.points",
+                      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferBook
+                          .DEFAULT_MAX_TRACKED_POINTS))
+              : null;
+      // MANDATORY with intake, inert without it: N links carry the SAME network votes, and every
+      // putVotes batch is re-broadcast to every downstream subscriber. See LeiosVoteDedupGate.
+      final com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate voteDedupGate =
+          offerIntakeArmed
+              ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate(
+                  Integer.getInteger(
+                      "cardano.bean.leios.vote.dedup.size",
+                      com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate
+                          .DEFAULT_CAPACITY))
+              : com.zw3rk.bean.network.protocols.leios.demo.LeiosVoteDedupGate.DISABLED;
+      final long announceClosureDeferMillis =
+          announceClosureDeferMillis(
+              System.getProperty(ANNOUNCE_CLOSURE_DEFER_PROPERTY), offerIntakeArmed);
+      if (offerBook != null) {
+        // Every journalled dial is stamped policy=OFFERED|BLIND, so the blind fallback's yield
+        // is read off the record instead of assumed (acceptance predicate: EB_ABSENT collapses
+        // on OFFERED dials and survives on BLIND ones).
+        closureFetchJournal.setOfferProvenance(offerBook::hasOffered);
+      }
+      if (leiosProducer != null) {
+        leiosProducer.setOfferBook(offerBook); // status-line gauge; null ⇒ fragment omitted
+        leiosProducer.setVoteDedupGate(voteDedupGate); // ditto: DISABLED renders seen=0 dropped=0
+        leiosProducer.setAnnouncedClosureAcquirer(
+            point -> {
+              var puller = closurePullerRef.get();
+              if (puller != null) {
+                // An announcement is not a consumed offer: the EB may not exist at any peer yet.
+                // The defer keeps this first dial off the measured dead zone (0.3-12.8% SERVED at
+                // announce+0..1s vs 76-91% at +2..4s). 0 unless the offer graph is armed to cover
+                // that window with something better than a guess — see announceClosureDeferMillis.
+                puller.escalateAfter(point, announceClosureDeferMillis);
+              }
+            });
+      }
+      // EB1 (#131): fetch the live EB layer on a DEDICATED connection to the target relay — the
+      // relay withholds LeiosNotify on the chain-syncing link (testnet-wire.md), so the EB layer
+      // must dial its own. Populates demoLeiosStore ⇒ EbFoldingBlockSink folds each RB's EB tx
+      // bodies into the UTxO (closing the from-genesis EB-gap), decoupled from --leios-produce.
+      // The shared loop reconnects with backoff and stops with the node (running::get).
+      Thread.ofVirtual()
+          .name("leios-eb-fetch")
+          .start(
+              () ->
+                  com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
+                      target.host(),
+                      target.port(),
+                      target.magic(),
+                      // The standing notify link stays on --target; only the throwaway closure
+                      // ladder fans out — in-window rungs RACE every source at once, salvage
+                      // rungs rotate one per rung (see LeiosClosureSources).
+                      closureSources,
+                      demoLeiosStore,
+                      running::get,
+                      // Vote-ledger path attribution: OFFER / LADDER_n / ladder give-up per EB
+                      // (the ledger implements the puller's AcquisitionListener; NONE when off).
+                      voteLedger != null
+                          ? voteLedger
+                          : com.zw3rk.bean.network.protocols.leios.demo.LeiosClosurePuller
+                              .AcquisitionListener.NONE,
+                      // SELF-DIAGNOSING FETCH: the same journal the targeted CertRB backstop
+                      // sweep reports into (above) — now the in-window ladder's dials are ALSO
+                      // forensic (source, outcome, elapsed) instead of only the backstop's.
+                      closureFetchJournal,
+                      closurePullerRef::set,
+                      // OFF unless -Dcardano.bean.leios.offer.intake=true (book null, gate
+                      // DISABLED) — byte-identical to the pre-offer-graph follow.
+                      new com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                          .OfferGraph(offerBook, voteDedupGate)));
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🌿 --leios-wire demo: fetching the EB layer on a dedicated connection to "
+              + target.host()
+              + ":"
+              + target.port());
+      if (offerBook != null) {
+        // IN-DEGREE > 1. The standing link already consumes --target's offers; every OTHER ring
+        // peer gets a notify-only intake, so an EB held anywhere in the ring reaches the book
+        // instead of being invisible until a blind rung happens to guess that peer.
+        com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource standing =
+            new com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource(
+                target.host(), target.port(), target.magic());
+        int intakes = 0;
+        for (com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource source :
+            closureSources.all()) {
+          if (source.equals(standing)) {
+            continue; // already subscribed, on the standing link
+          }
+          final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSource intakeSource =
+              source;
+          Thread.ofVirtual()
+              .name("leios-offer-intake-" + intakeSource.host() + ":" + intakeSource.port())
+              .start(
+                  () ->
+                      com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.run(
+                          intakeSource, demoLeiosStore, offerBook, voteDedupGate, running::get));
+          intakes++;
+        }
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 Leios offer intake ARMED: notify-only subscriptions to "
+                + intakes
+                + " ring peer(s) beside the standing link; announcement defer "
+                + announceClosureDeferMillis
+                + " ms");
+        if (intakes == 0) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 Leios offer intake is armed but every closure source IS --target — there is"
+                  + " nobody else to subscribe to, so the offer book can only ever hold what the"
+                  + " standing link already sees. Name independent peers with"
+                  + " -Dcardano.bean.leios.closure.peers=host:port,...");
+        }
+      }
+      // EB3 (#131): also serve the demo Leios layer (mux 18/19) to INBOUND peers on the --listen
+      // path, so peers dialing us pull our forged EBs — announce (BlockOffer) + body/txs. The
+      // producer mirrors each forged EB into demoLeiosStore (mirrorForgedEbToDemo); the outbound
+      // follow only loopback-serves, so without this the network can't fetch our EBs. leiosStore
+      // is volatile (read live per connection), so attaching it after relay.start() is safe.
+      if (relay != null) {
+        relay.leiosRelay(demoLeiosStore);
+        LOG.log(
+            System.Logger.Level.INFO,
+            "🌿 --leios-wire demo: serving the EB layer to inbound peers on :" + listenPort);
+      }
+    }
+  }
+
+  /**
+   * Boot stage: pick the η source the leadership-schedule emitter reads, by follow topology.
+   * Extracted verbatim from {@link #run}; see the comment at the call site for the ordering.
+   */
+  private static EpochNonceView resolveEpochNonceView(
+      FromGenesisEpochNonce fromGenesisEpochNonce,
+      LiveEpochNonce liveEpochNonce,
+      HeaderMonitor headerMonitor,
+      boolean fromGenesisSeed,
+      boolean producerMode,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      ChainDbChainReader reader) {
+    EpochNonceView nonceView = null;
+    if (fromGenesisEpochNonce != null) {
+      nonceView = fromGenesisEpochNonce; // #119: the folded network η, shared with the producer
+    } else if (liveEpochNonce != null) {
+      nonceView = liveEpochNonce;
+    } else if (headerMonitor != null) {
+      nonceView =
+          new HeaderMonitorEpochNonceView(headerMonitor, () -> reader.tip().point().slotNo());
+    } else if (fromGenesisSeed && producerMode) {
+      nonceView =
+          new SeedEpochNonceView(
+              com.zw3rk.bean.ledger.conway.Nonce.NEUTRAL.value(),
+              EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength()),
+              () -> reader.tip().point().slotNo());
+    }
+    return nonceView;
+  }
+
+  /**
+   * Boot stage: the --leadership-ical per-epoch schedule emitter. Extracted verbatim from
+   * {@link #run}; the η source it runs on is resolved by the caller.
+   */
+  private static void startLeadershipScheduleEmitter(
+      Path leadershipIcal,
+      boolean producerMode,
+      EpochNonceView nonceView,
+      NetworkTarget target,
+      String network,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      LedgerStateTracker ledgerStateTracker,
+      List<Path> poolKeysDirs,
+      boolean fromGenesisSeed,
+      AtomicBoolean running) {
+    if (leadershipIcal != null && producerMode && nonceView != null) {
+      Optional<Instant> sysStart = networkSystemStart(target.magic(), shelleyGenesis);
+      if (sysStart.isEmpty()) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "--leadership-ical disabled: no system start configured for " + network);
+      } else {
+        final Path icalOut = leadershipIcal;
+        final EpochNonceView nonces = nonceView;
+        final LedgerStateTracker tracker = ledgerStateTracker;
+        final java.util.List<Path> keyDirs =
+            poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+        // From-genesis: derive the schedule / f / randomness window from the shelley-genesis —
+        // the
+        // SAME values ProducerWiring's from-genesis seed uses — so the emitter's leader test is
+        // bit-identical to the producer's forge; a named network uses the per-magic tables.
+        final EpochSchedule scheduleEpochs =
+            fromGenesisSeed
+                ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
+                : EpochSchedule.forNetwork(network);
+        final Ratio asc =
+            fromGenesisSeed
+                ? Ratio.fromDouble(shelleyGenesis.get().activeSlotsCoeff())
+                : Ratio.of(1, SLOT_COEFF_INVERSE);
+        final Instant start = sysStart.get();
+        // The next epoch's η is not final until the chain passes the randomness-stabilisation
+        // window (⌈4k/f⌉ slots before the boundary); gate the next-epoch emit on it (#110).
+        final long stabilityWindow =
+            fromGenesisSeed
+                ? 4
+                    * shelleyGenesis.get().securityParam()
+                    * shelleyGenesis.get().slotCoeffInverse()
+                : HeaderMonitor.randomnessStabilisationWindow(
+                    HeaderMonitor.securityParam(target.magic()));
+        // The emit() calls below run the full-epoch VRF sweep (~690 s on preprod for 20 pools) —
+        // a CPU-bound loop with no yield point, so it must live on a platform thread; on the old
+        // virtual thread it pinned a carrier for the whole sweep (measured freezing block
+        // adoption 693 s during the epoch-302 emission, preprod 2026-07-18).
+        LeadershipScheduleEmitter.emitterLoopThread(
+                () -> {
+                  long emittedCur =
+                      Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
+                  long emittedNext =
+                      Long.MIN_VALUE; // last epoch whose NEXT (cur+1) schedule went out
+                  long withheldNext =
+                      Long.MIN_VALUE; // last epoch we logged a "next withheld" for
+                  while (running.get()) {
+                    long cur = nonces.currentEpoch();
+                    byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
+                    byte[] nextEta = nonces.nextEpochNonce();
+                    long liveSlot = nonces.networkTipSlot();
+                    // emit() itself refuses to generate a schedule whose η is not yet frozen
+                    // (#111), so we just hand it the live slot + window and react to the result —
+                    // the current epoch always emits; the next one is withheld until it freezes.
+                    if (cur != Long.MIN_VALUE
+                        && curEta != null
+                        && cur != emittedCur
+                        && tracker.poolDistributionForEpoch(cur).isPresent()) {
+                      // Report the exact inputs so the schedule can be diffed against an
+                      // independent computation (cross-check): η, f, the epoch's slot range, tip.
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "📅 epoch %d leadership inputs: η=%s f=%s slots [%d,%d)"
+                                  + " liveSlot=%d",
+                              cur,
+                              curEta.length == 0 ? "neutral" : HexFormat.of().formatHex(curEta),
+                              asc,
+                              scheduleEpochs.firstSlotOf(cur),
+                              scheduleEpochs.firstSlotOf(cur + 1),
+                              liveSlot));
+                      try {
+                        LeadershipScheduleEmitter.emit(
+                            icalOut.resolveSibling("leadership-" + cur + ".ics"),
+                            cur,
+                            curEta,
+                            keyDirs,
+                            tracker,
+                            scheduleEpochs,
+                            start,
+                            asc,
+                            liveSlot,
+                            stabilityWindow);
+                        emittedCur = cur;
+                      } catch (Exception e) {
+                        LOG.log(
+                            System.Logger.Level.WARNING,
+                            "⚠ leadership-ical emit failed: " + e.getMessage());
+                      }
+                    }
+                    if (cur != Long.MIN_VALUE
+                        && nextEta != null
+                        && cur != emittedNext
+                        && tracker.poolDistributionForEpoch(cur + 1).isPresent()) {
+                      try {
+                        LeadershipScheduleEmitter.Result r =
+                            LeadershipScheduleEmitter.emit(
+                                icalOut.resolveSibling("leadership-" + (cur + 1) + ".ics"),
+                                cur + 1,
+                                nextEta,
+                                keyDirs,
+                                tracker,
+                                scheduleEpochs,
+                                start,
+                                asc,
+                                liveSlot,
+                                stabilityWindow);
+                        if (r == LeadershipScheduleEmitter.Result.EMITTED) {
+                          emittedNext = cur;
+                        } else if (cur != withheldNext) {
+                          withheldNext =
+                              cur; // log the withholding once per epoch, not every poll
+                          LOG.log(
+                              System.Logger.Level.INFO,
+                              String.format(
+                                  "📅 next-epoch (%d) leadership schedule withheld: η not yet"
+                                      + " stable (live slot %d < freeze slot %d) — will emit once"
+                                      + " frozen (#110/#111)",
+                                  cur + 1,
+                                  liveSlot,
+                                  LeadershipScheduleEmitter.epochNonceStableFrom(
+                                      scheduleEpochs.firstSlotOf(cur + 1), stabilityWindow)));
+                        }
+                      } catch (Exception e) {
+                        LOG.log(
+                            System.Logger.Level.WARNING,
+                            "⚠ leadership-ical emit failed: " + e.getMessage());
+                      }
+                    }
+                    try {
+                      Thread.sleep(30_000);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                      return;
+                    }
+                  }
+                })
+            .start();
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "📅 --leadership-ical: emitting one schedule per epoch to"
+                    + " %s/leadership-<epoch>.ics (current + next, once caught up)",
+                icalOut.toAbsolutePath().getParent()));
+      }
+    }
+  }
+
+  /**
+   * Boot stage: the producer's periodic registered-relay self-health probe. Extracted verbatim
+   * from {@link #run}.
+   */
+  private static void startRelaySelfCheck(
+      boolean producerMode,
+      LedgerStateTracker ledgerStateTracker,
+      ChainDbChainReader reader,
+      NetworkTarget target,
+      List<Path> poolKeysDirs,
+      String network,
+      AtomicBoolean running) {
+    // Relay self-health check (producer only): periodically probe each forged pool's REGISTERED
+    // relays (from the live ledger) — reachable? carries our chain? N2N is pull-based, so if the
+    // address a pool advertises on-chain is unreachable or the inbound path doesn't terminate at
+    // this node, every forged block orphans silently. Dialing our own registered address round-
+    // trips the public relay back to our RelayServer, so a found intersect is an end-to-end proof
+    // the inbound path reaches us. Runs on a virtual thread once caught up, then every ~10 min.
+    if (producerMode && ledgerStateTracker != null) {
+      final LedgerStateTracker selfCheckTracker = ledgerStateTracker;
+      final ChainDbChainReader selfCheckReader = reader;
+      final long selfCheckMagic = target.magic();
+      final List<Path> selfCheckDirs =
+          poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
+      Thread.ofVirtual()
+          .name("relay-selfcheck")
+          .start(
+              () -> {
+                try {
+                  Thread.sleep(60_000); // let the initial catch-up settle
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                  return;
+                }
+                while (running.get()) {
+                  Point tip = selfCheckReader.tip().point();
+                  if (!tip.isOrigin()) {
+                    for (Path dir : selfCheckDirs) {
+                      if (!Files.isDirectory(dir)) {
+                        continue;
+                      }
+                      String pool = dir.getFileName().toString();
+                      String poolId;
+                      try {
+                        poolId =
+                            HexFormat.of()
+                                .formatHex(
+                                    Blake2b.hash224(
+                                        PoolKeys.loadFrom(dir).coldVerificationKey()));
+                      } catch (Exception e) {
+                        continue; // not a pool-key dir
+                      }
+                      List<Relay> relays = selfCheckTracker.relaysOf(poolId);
+                      if (relays.isEmpty()) {
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            String.format(
+                                "🩺 [relay] %s — no registered relay known yet (id %s…)",
+                                pool, poolId.substring(0, 12)));
+                        continue;
+                      }
+                      for (Relay poolRelay : relays) {
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            RelayHealthCheck.probe(
+                                    pool,
+                                    poolId,
+                                    relayHealthEndpoint(poolRelay),
+                                    selfCheckMagic,
+                                    tip,
+                                    Duration.ofSeconds(8))
+                                .describe());
+                      }
+                    }
+                  }
+                  try {
+                    Thread.sleep(600_000); // re-check every ~10 minutes
+                  } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                  }
+                }
+              });
+    }
+  }
+
+  /**
+   * Boot stage: the pre-follow enforcement-posture banner (HE-A3 / HE-E2) and the deferred-rule
+   * list. Extracted verbatim from {@link #run}.
+   */
+  private static void printEnforcementPosture(
+      boolean enforceValidation,
+      List<String> peers,
+      HeaderMonitor headerMonitor,
+      BlockValidator blockValidator,
+      boolean enforceBootstrapWitnesses,
+      boolean enforceExactChainExtensions) {
+    // HE-A3 / HE-E2: print the honest per-layer × per-path enforcement posture before following,
+    // so an operator sees exactly what the node enforces vs only monitors (never an overclaim).
+    // A-HIGH-14: the posture is derived from the WIRED objects, never from the flag alone — a
+    // null HeaderMonitor / BlockValidator means that layer validates nothing, and the banner
+    // says so.
+    EnforcementPosture.print(
+        enforceValidation,
+        !peers.isEmpty(),
+        peers.size(),
+        EnforcementPosture.resolvePhase2Enforce(
+            enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
+        headerMonitor != null,
+        blockValidator != null);
+    LOG.log(
+        System.Logger.Level.INFO,
+        " raw-wire: "
+            + (StrictWireValidation.enforcementConfigured()
+                ? "ENFORCE (owner-gated Conway admission/follow checks)"
+                : "OFF (set -D"
+                    + StrictWireValidation.ENFORCE_PROPERTY
+                    + "=true only after reject-differential clearance)"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        " bootstrap-witness: "
+            + (enforceBootstrapWitnesses
+                ? "ENFORCE (global + owner-gated Byron input authorization)"
+                : "OFF (requires global enforce and"
+                    + " -Dcardano.bean.bootstrap-witness.enforce=true)"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        " chain-extension: "
+            + (enforceExactChainExtensions
+                ? "ENFORCE (owner-gated exact parent/slot/block-number succession)"
+                : "OFF (set -Dcardano.bean.chain-extension.enforce=true under enforce mode)"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        " script-plan: "
+            + (ScriptPurposePlan.enforcementConfigured()
+                ? "ENFORCE (owner-gated script/reference/redeemer/datum checks)"
+                : "OFF (set -D"
+                    + ScriptPurposePlan.ENFORCE_PROPERTY
+                    + "=true only after settled-history clearance)"));
+    // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
+    DeferredRules.print();
+  }
+
+  /**
+   * Boot stage: the fast-restart local settled replay on the snapshot path. Extracted verbatim
+   * from {@link #run}.
+   */
+  private static void replaySettledChainIntoCoreSink(
+      byte[] snapshotStateBytes,
+      BlockSink settledReplayCoreSink,
+      LiveUtxo snapshotUtxo,
+      ChainDb chainDb,
+      BlockSink replaySink) {
+    // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
+    // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
+    // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
+    // re-fetched EVERY block in [snapshot, tip] over the NETWORK (~23 slots/s, ~28 min every
+    // restart) even though that settled residue is already on local disk (ChainDb's settler
+    // drains
+    // it to the ImmutableDb). Replay that local settled chain through the CORE state sink now —
+    // fold-only, idempotent per point, UTxO + σ in lockstep — so the sink advances to the settled
+    // tip at disk speed and the follow below resumes at the tip, fetching only the volatile tail.
+    // No-op for a pure relay (its overlay resumed near the tip) and for a fresh snapshot boot (an
+    // empty store — the follow / opt-in turbo then fetches the residue). The from-genesis path
+    // has
+    // its own analog (FromGenesisCertStateReplay, #117); this is the snapshot-path counterpart.
+    if (snapshotStateBytes != null
+        && settledReplayCoreSink != null
+        && snapshotUtxo != null
+        && snapshotUtxo.currentPoint() != null) {
+      // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
+      // chain
+      // in parallel across the cores while applying it in chain order — byte-identical to the
+      // serial
+      // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer
+      // single-threaded.
+      // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
+      if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
+        ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
+      } else {
+        SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
+      }
+    }
+  }
+
+  /**
+   * Boot stage: the from-genesis (snapshot-less) UTxO volatile-window resume. Extracted
+   * verbatim from {@link #run}; see the comment inside for why it is confined to the LSM path.
+   */
+  private static void replayFromGenesisUtxoWindow(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      BlockSink foldedUtxoSink,
+      ChainDb chainDb) {
+    // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
+    // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
+    // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
+    // re-folds σ (FromGenesisCertStateReplay) and η (FromGenesisEpochNonce) from the whole local
+    // chain but leaves the off-heap UTxO overlay at its durable checkpoint, and the follow then
+    // seeds at the LOCAL chain tip and validates forward — so nothing ever re-applies the window
+    // (checkpoint, local-tip] into the UTxO. Since fix (1) bounded the fold to the durable tip
+    // (the window is no longer settled into the runs), every recent (< k deep) UTxO — that day's
+    // wallet funding — was dropped on every from-db resume until a genesis resync. Re-apply that
+    // window here into the UTxO sub-sink ONLY (foldedUtxoSink — NOT the composed followSink,
+    // whose
+    // σ/η/gov are already at the tip and must not be re-fed), reusing SettledSinkReplay. Bounded
+    // (< k blocks), idempotent per point, and fail-graceful (a per-block throw stops at the last
+    // good point). Off the SnapshotUtxoLsm path the corruption class cannot arise (no durable
+    // runs), so this is confined to it — the same guard as the DeepReanchorRederive wiring.
+    if (snapshotStateBytes == null
+        && snapshotUtxo instanceof SnapshotUtxoLsm lsmResume
+        && foldedUtxoSink != null
+        && lsmResume.currentPoint() != null) {
+      ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
     }
   }
 
