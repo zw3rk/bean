@@ -61,6 +61,21 @@ import java.util.Optional;
  */
 public final class Enact {
 
+  private static final System.Logger LOG = System.getLogger(Enact.class.getName());
+
+  /**
+   * How many {@code protocol_param_update} entries were tolerated-but-skipped because their index
+   * exceeded the served pparams array. Non-zero means bean's enacted parameters have diverged from
+   * the network's; exposed so a monitor can alarm on it rather than waiting for the symptom.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong skippedUpdateKeys =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** Total {@code protocol_param_update} entries dropped for want of a wide enough served array. */
+  public static long skippedUpdateKeyCount() {
+    return skippedUpdateKeys.get();
+  }
+
   private Enact() {}
 
   /** The positional index of {@code protocolVersion} in the Conway PParams array. */
@@ -120,6 +135,24 @@ public final class Enact {
       }
       if (idx < fields.size()) {
         fields.set(idx, value);
+      } else {
+        // Tolerated, but never SILENT. The skip itself is deliberate (see the javadoc above): a
+        // valid key whose index exceeds a shorter served array must not reject the whole update.
+        // But a dropped enactment diverges bean's parameters from the network's permanently and
+        // with no other signal — exactly the failure the sigma census and the sub-level fold guard
+        // exist to make loud. Upstream (post-9edd1c66) added update keys 38-48, so this is now
+        // reachable in practice whenever bean serves a shorter array than the enacted era's, and
+        // the operator needs to see it the first time rather than infer it from drifting pparams.
+        skippedUpdateKeys.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            () ->
+                String.format(
+                    "[enact] protocol_param_update key %d maps to array index %d, but the served"
+                        + " pparams array holds only %d entries — the change is NOT enacted."
+                        + " bean's parameters will differ from the network's until the served"
+                        + " array is widened to the enacted era's shape (skipped so far: %d)",
+                    key, idx, fields.size(), skippedUpdateKeys.get()));
       }
     }
     return encodeArray(fields);

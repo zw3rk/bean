@@ -131,6 +131,34 @@ final class EnactTest {
   }
 
   @Test
+  void anUpdateKeyPastTheServedArrayIsSkippedButCounted() {
+    // The skip itself is deliberate and stays: a valid key whose index exceeds a SHORTER served
+    // array must not reject the whole update (a pre-Conway-length array would otherwise refuse a
+    // Conway-era change). What must not happen is that it is silent. Upstream added update keys
+    // 38-48 after bean's pinned revision, so a real ParameterChange on one of them, applied
+    // against a 31-entry Conway array, is dropped — and bean's enacted parameters then differ from
+    // the network's for the rest of the chain with no other signal. The counter is how an operator
+    // learns that the first time instead of inferring it from drifting parameters.
+    long before = Enact.skippedUpdateKeyCount();
+    byte[] base = pparams(9);
+
+    // key 48 -> index 45, well past the 31 entries this array holds.
+    byte[] out = Enact.applyParameterChange(base, update(48, 7));
+
+    assertArrayEquals(base, out, "a skipped key must leave the served array byte-identical");
+    assertEquals(
+        before + 1,
+        Enact.skippedUpdateKeyCount(),
+        "the dropped enactment must be counted, not silently swallowed");
+
+    // And an in-range key alongside it still applies — the skip is per-entry, not per-update.
+    byte[] mixed = Enact.applyParameterChange(base, update(0, 123, 48, 7));
+    assertEquals(123, uintAt(mixed, 0), "the in-range half of the update still enacts");
+    assertEquals(
+        before + 2, Enact.skippedUpdateKeyCount(), "and the out-of-range half is counted again");
+  }
+
+  @Test
   void updateKeyToArrayIndexMapping() {
     // The 3-key gap (12–15, the non-updatable protocolVersion) shifts later keys down by 3.
     assertEquals(0, Enact.arrayIndexForUpdateKey(0));
