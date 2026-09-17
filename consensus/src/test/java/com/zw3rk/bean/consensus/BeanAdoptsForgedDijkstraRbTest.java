@@ -26,7 +26,7 @@ import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.storage.ChainDb;
@@ -70,15 +70,23 @@ final class BeanAdoptsForgedDijkstraRbTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     return new ForgeLoop(
-        chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD,
-        Era.DIJKSTRA.protocolMajorLow(), 0);
+        chainDb,
+        vrf,
+        coldVkey,
+        opcert,
+        kes,
+        SLOTS_PER_KES_PERIOD,
+        Era.DIJKSTRA.protocolMajorLow(),
+        0);
   }
 
-  /** The header_body prev_hash of a raw {@code [header_body, kes_signature]} — empty for genesis. */
+  /**
+   * The header_body prev_hash of a raw {@code [header_body, kes_signature]} — empty for genesis.
+   */
   private static byte[] prevHashOf(byte[] header) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader();
@@ -94,9 +102,9 @@ final class BeanAdoptsForgedDijkstraRbTest {
   }
 
   /**
-   * Bean B adopts one of bean A's forged blocks: validate the header (the peer's adoption decision),
-   * verify the body-hash binding, check the parent links to B's tip, then extend B's chain. Returns
-   * {@code true} iff B adopted it.
+   * Bean B adopts one of bean A's forged blocks: validate the header (the peer's adoption
+   * decision), verify the body-hash binding, check the parent links to B's tip, then extend B's
+   * chain. Returns {@code true} iff B adopted it.
    */
   private static boolean adopt(ChainDb beanB, ForgeLoop.Forged forged, byte[] nonce, Ratio one) {
     if (!HeaderValidator.verify(forged.header(), nonce, one, one, SLOTS_PER_KES_PERIOD)) {
@@ -136,7 +144,8 @@ final class BeanAdoptsForgedDijkstraRbTest {
           forged.hash(), b.tip().orElseThrow().hash(), "B's tip is A's forged block at " + slot);
       assertEquals(slot, b.tip().orElseThrow().slotNo());
     }
-    assertEquals(2, b.tip().orElseThrow().blockNo(), "B adopted the full 3-block chain (blocks 0-2)");
+    assertEquals(
+        2, b.tip().orElseThrow().blockNo(), "B adopted the full 3-block chain (blocks 0-2)");
     assertArrayEquals(
         a.chainDb().tip().orElseThrow().hash(),
         b.tip().orElseThrow().hash(),

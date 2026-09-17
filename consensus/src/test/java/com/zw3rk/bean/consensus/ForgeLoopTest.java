@@ -29,7 +29,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
@@ -152,7 +152,7 @@ final class ForgeLoopTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     return new ForgeLoop(
@@ -336,7 +336,7 @@ final class ForgeLoopTest {
 
   /** freshLoop's VRF secret key (same seed), so a test can recompute the expected leader cert. */
   private static byte[] freshLoopVrfSecretKey() {
-    return SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE)).secretKey();
+    return Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE)).secretKey();
   }
 
   /** The vrf_cert = [output, proof] out of a forged {@code [header_body, kes_signature]} header. */

@@ -26,7 +26,7 @@ import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.LeadershipSchedule;
 import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
@@ -67,14 +67,14 @@ final class Regression_75_leader_vrf_cert_reused_not_reproved {
   }
 
   /** Deterministic, shared-across-both-loops pool keys, so identical inputs ⇒ identical headers. */
-  private record Keys(SodiumVrf.KeyPair vrf, byte[] coldVkey, OperationalCert opcert, byte[] seed) {
+  private record Keys(Vrf.KeyPair vrf, byte[] coldVkey, OperationalCert opcert, byte[] seed) {
     static Keys make() {
       byte[] kesSeed = bytes(1, Sum6Kes.SEED_SIZE);
       Sum6Kes.SignKey kes = Sum6Kes.genKey(kesSeed);
       byte[] kesVkey = Sum6Kes.verificationKey(kes);
       byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
       byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-      SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+      Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
       OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
       return new Keys(vrf, coldVkey, opcert, kesSeed);
     }

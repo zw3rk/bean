@@ -19,7 +19,7 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.testkit.RejectCorpus;
 import org.junit.jupiter.api.Test;
@@ -87,7 +87,7 @@ final class HeaderRejectCorpusTest {
       Sum6Kes.SignKey signingKey,
       byte[] certKesVkey,
       byte[] coldSecret,
-      SodiumVrf.KeyPair vrf,
+      Vrf.KeyPair vrf,
       long slot,
       byte[] nonce) {
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
@@ -119,7 +119,7 @@ final class HeaderRejectCorpusTest {
     Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     byte[] nonce = bytes(4, 32);
     int maxKes = Sum6Kes.PERIODS; // generous window: only the deliberate corruption causes a reject
 

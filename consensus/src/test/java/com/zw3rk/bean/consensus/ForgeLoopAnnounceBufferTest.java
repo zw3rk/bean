@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
@@ -59,7 +59,7 @@ final class ForgeLoopAnnounceBufferTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     return new ForgeLoop(chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD, 10, 0);

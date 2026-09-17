@@ -19,7 +19,7 @@ package com.zw3rk.bean.node.forge;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
 import java.util.List;
@@ -41,7 +41,7 @@ final class LeadershipScheduleParallelBoundTest {
   private static final Ratio F = Ratio.of(1, 20);
 
   private static byte[] seed(int b) {
-    byte[] s = new byte[SodiumVrf.SEED_SIZE];
+    byte[] s = new byte[Vrf.SEED_SIZE];
     for (int i = 0; i < s.length; i++) {
       s[i] = (byte) (b + i);
     }
@@ -58,8 +58,8 @@ final class LeadershipScheduleParallelBoundTest {
 
   private static List<PoolLeadershipInputs> pools() {
     return List.of(
-        new PoolLeadershipInputs(SodiumVrf.keypairFromSeed(seed(10)).secretKey(), Ratio.of(1, 2)),
-        new PoolLeadershipInputs(SodiumVrf.keypairFromSeed(seed(90)).secretKey(), Ratio.of(1, 3)));
+        new PoolLeadershipInputs(Vrf.keypairFromSeed(seed(10)).secretKey(), Ratio.of(1, 2)),
+        new PoolLeadershipInputs(Vrf.keypairFromSeed(seed(90)).secretKey(), Ratio.of(1, 3)));
   }
 
   @Test

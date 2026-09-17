@@ -29,7 +29,7 @@ import com.zw3rk.bean.consensus.HeaderValidator;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -44,8 +44,8 @@ import org.junit.jupiter.api.Test;
  * <p>{@code HeaderValidator.verify} built an {@code OperationalCert} straight from the decoded wire
  * bytes, and that record's compact constructor throws {@link IllegalArgumentException} for anything
  * other than 32 bytes. Every other crypto input on the same path was already length-guarded to
- * {@code false} ({@code Ed25519.verify}, {@code SodiumVrf.verify}, {@code Sum6Kes.verify}), so this
- * one field was the only way an unauthenticated peer could make the header path raise instead of
+ * {@code false} ({@code Ed25519.verify}, {@code Vrf.verify}, {@code Sum6Kes.verify}), so this one
+ * field was the only way an unauthenticated peer could make the header path raise instead of
  * decide. An escaping exception is not a stricter verdict — it is <em>no</em> verdict, and both
  * production callers are written around a boolean:
  *
@@ -75,6 +75,7 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
   private static final long SLOTS_PER_KES_PERIOD = 129_600L; // Preview
   private static final long SLOT = 5_000L;
   private static final Ratio ALWAYS_LEADS = Ratio.of(1, 1);
+
   /** The parent this header links to — a real hash, so the fragment vector exercises admission. */
   private static final byte[] PREV_HASH = bytes(0x70, 32);
 
@@ -88,19 +89,22 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
 
   /**
    * The forge fixture {@code HeaderValidatorTest} uses, with the operational cert written field by
-   * field so a vector can name a hot KES key of any size — or of the wrong CBOR type — which
-   * {@code BlockForge.headerBody} cannot express (it takes an {@code OperationalCert}, whose own
-   * invariant rejects those). Everything else stays a genuinely valid header.
+   * field so a vector can name a hot KES key of any size — or of the wrong CBOR type — which {@code
+   * BlockForge.headerBody} cannot express (it takes an {@code OperationalCert}, whose own invariant
+   * rejects those). Everything else stays a genuinely valid header.
    */
   private static final class Fixture {
     final Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
     final byte[] kesVkey = Sum6Kes.verificationKey(kes);
     final byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     final byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    final SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    final Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     final byte[] nonce = bytes(4, 32);
     final BlockForge.VrfCert vrfCert = BlockForge.evaluateVrf(SLOT, nonce, vrf.secretKey());
-    /** The cold key's authorization of the real 32-byte hot key, reused verbatim by every vector. */
+
+    /**
+     * The cold key's authorization of the real 32-byte hot key, reused verbatim by every vector.
+     */
     final byte[] coldSignature = OperationalCert.issue(coldSecret, kesVkey, 0, 0).coldSignature();
 
     /** A header whose ocert names a {@code size}-byte hot KES key. {@code size == 32} is valid. */
@@ -108,7 +112,9 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
       return header(w -> w.writeBytes(bytes(0x40, size)), w -> w.writeBytes(vrf.verificationKey()));
     }
 
-    /** A header whose ocert hot key is a CBOR {@code uint} — a type {@code readPraosFields} skips. */
+    /**
+     * A header whose ocert hot key is a CBOR {@code uint} — a type {@code readPraosFields} skips.
+     */
     byte[] headerWithHotVkeyAsUint() {
       return header(w -> w.writeUInt(42), w -> w.writeBytes(vrf.verificationKey()));
     }
@@ -188,7 +194,9 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
             + " rule");
   }
 
-  /** Every wrong size yields a verdict. Before the fix each of these raised out of the validator. */
+  /**
+   * Every wrong size yields a verdict. Before the fix each of these raised out of the validator.
+   */
   @Test
   void aWrongSizedHotKesKeyIsRejectedRatherThanRaised() {
     Fixture f = new Fixture();
@@ -202,9 +210,9 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
   /**
    * The same escape through the fields the network decode skips rather than types. {@code
    * BlockHeader.readPraosFields} — which runs first, and whose success is why the validator is
-   * reached at all — uses {@code skipValue()} for {@code vrf_vkey}, the VRF proof, {@code hot_vkey},
-   * {@code kes_period} and {@code sigma}, so a wrong CBOR major type in any of them survives the
-   * network layer and reaches the header decode.
+   * reached at all — uses {@code skipValue()} for {@code vrf_vkey}, the VRF proof, {@code
+   * hot_vkey}, {@code kes_period} and {@code sigma}, so a wrong CBOR major type in any of them
+   * survives the network layer and reaches the header decode.
    */
   @Test
   void aWrongCborTypeInASkippedHeaderFieldIsRejectedRatherThanRaised() {
@@ -232,7 +240,8 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
     Fixture f = new Fixture();
     byte[] malformed = f.headerWithHotVkeyOfSize(31);
     BlockHeader header = BlockHeader.decodeConway(malformed);
-    assertTrue(header.isParsed(), "the network layer parses it — the validator is genuinely reached");
+    assertTrue(
+        header.isParsed(), "the network layer parses it — the validator is genuinely reached");
 
     AtomicInteger verifierCalls = new AtomicInteger();
     CandidateFragment fragment =
@@ -246,7 +255,8 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
             100);
 
     assertFalse(fragment.extend(header), "the fragment must REFUSE the header, not raise past it");
-    assertEquals(1, verifierCalls.get(), "the verifier was entered — this is a verdict, not a skip");
+    assertEquals(
+        1, verifierCalls.get(), "the verifier was entered — this is a verdict, not a skip");
     assertTrue(fragment.isEmpty(), "nothing was admitted");
   }
 
@@ -255,12 +265,12 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
    * epoch must be exactly what they were before it arrived.
    *
    * <p>The body below is the shape both node-app validators share — snapshot, evolve to the
-   * header's epoch, run the crypto chain, and on a rejection put the snapshot back
-   * ({@code PeerHeaderValidator.verify}: {@code tickTo} at :391, {@code nonces = prevNonces;
-   * currentEpoch = prevEpoch;} at :493-494; {@code HeaderMonitor.check} ticks at :423-426 ahead of
-   * the crypto at :534/:552). The restore is the only thing standing between a peer-chosen slot and
-   * a permanently skewed η, and an exception thrown by the crypto step walks straight past it. So
-   * the discriminating assertion is not the verdict's type but that η and the epoch are untouched.
+   * header's epoch, run the crypto chain, and on a rejection put the snapshot back ({@code
+   * PeerHeaderValidator.verify}: {@code tickTo} at :391, {@code nonces = prevNonces; currentEpoch =
+   * prevEpoch;} at :493-494; {@code HeaderMonitor.check} ticks at :423-426 ahead of the crypto at
+   * :534/:552). The restore is the only thing standing between a peer-chosen slot and a permanently
+   * skewed η, and an exception thrown by the crypto step walks straight past it. So the
+   * discriminating assertion is not the verdict's type but that η and the epoch are untouched.
    */
   @Test
   void aMalformedOcertKeyLeavesTheMaintainedNonceAndEpochUntouched() {
@@ -297,7 +307,8 @@ final class Regression_ar2_09_malformed_ocert_hot_kes_vkey {
     }
 
     assertFalse(ok, "the malformed header is rejected");
-    assertEquals(beforeEpoch, epoch, "a header that was never validated must not advance the epoch");
+    assertEquals(
+        beforeEpoch, epoch, "a header that was never validated must not advance the epoch");
     assertArrayEquals(
         beforeNonces.epoch().value(),
         nonces.epoch().value(),

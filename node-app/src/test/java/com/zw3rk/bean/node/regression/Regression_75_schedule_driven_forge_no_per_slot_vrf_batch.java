@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.node.forge.LeadershipSchedule;
@@ -152,11 +152,11 @@ final class Regression_75_schedule_driven_forge_no_per_slot_vrf_batch {
     List<byte[]> keys = new ArrayList<>();
     List<LeadershipSchedule.PoolLeadershipInputs> inputs = new ArrayList<>();
     for (int p = 0; p < 3; p++) {
-      byte[] seed = new byte[SodiumVrf.SEED_SIZE];
+      byte[] seed = new byte[Vrf.SEED_SIZE];
       for (int i = 0; i < seed.length; i++) {
         seed[i] = (byte) (10 * (p + 1) + i);
       }
-      byte[] sk = SodiumVrf.keypairFromSeed(seed).secretKey();
+      byte[] sk = Vrf.keypairFromSeed(seed).secretKey();
       keys.add(sk);
       inputs.add(new LeadershipSchedule.PoolLeadershipInputs(sk, Ratio.of(1, 3)));
     }

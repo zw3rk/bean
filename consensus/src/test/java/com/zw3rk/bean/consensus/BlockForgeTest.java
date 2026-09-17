@@ -25,7 +25,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
@@ -52,19 +52,19 @@ final class BlockForgeTest {
 
   @Test
   void sanityVrfRoundTripInThisModule() {
-    SodiumVrf.KeyPair k = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair k = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     byte[] msg = "praos vrf input".getBytes();
-    byte[] proof = SodiumVrf.prove(k.secretKey(), msg);
+    byte[] proof = Vrf.prove(k.secretKey(), msg);
     assertTrue(
-        SodiumVrf.verify(k.verificationKey(), msg, proof).isPresent(),
+        Vrf.verify(k.verificationKey(), msg, proof).isPresent(),
         "a basic VRF round-trip must work in ledger-conway too");
 
     // The exact 32-byte VRF input the forge uses, round-tripped directly.
     byte[] input = LeaderElection.vrfInput(1000, bytes(4, 32));
     assertEquals(32, input.length);
-    byte[] proof32 = SodiumVrf.prove(k.secretKey(), input);
+    byte[] proof32 = Vrf.prove(k.secretKey(), input);
     assertTrue(
-        SodiumVrf.verify(k.verificationKey(), input, proof32).isPresent(),
+        Vrf.verify(k.verificationKey(), input, proof32).isPresent(),
         "the 32-byte VRF-input round-trip must verify");
   }
 
@@ -75,7 +75,7 @@ final class BlockForgeTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
 
     // The cold key authorizes the hot KES key from period 0.
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
@@ -108,7 +108,7 @@ final class BlockForgeTest {
     byte[] input = LeaderElection.vrfInput(slot, nonce);
     assertArrayEquals(
         cert.output(),
-        SodiumVrf.verify(vrf.verificationKey(), input, cert.proof()).orElseThrow(),
+        Vrf.verify(vrf.verificationKey(), input, cert.proof()).orElseThrow(),
         "the VRF cert verifies and yields its output");
   }
 
@@ -157,7 +157,7 @@ final class BlockForgeTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
 
     long slot = 2000;
@@ -269,7 +269,7 @@ final class BlockForgeTest {
   @Test
   void slotVrfIsDeterministicAndLeadershipDecides() {
     byte[] nonce = bytes(8, 32);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(9, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(9, Vrf.SEED_SIZE));
     BlockForge.VrfCert a = BlockForge.evaluateVrf(55, nonce, vrf.secretKey());
     BlockForge.VrfCert b = BlockForge.evaluateVrf(55, nonce, vrf.secretKey());
     assertArrayEquals(a.output(), b.output(), "the slot VRF is deterministic");
@@ -288,7 +288,7 @@ final class BlockForgeTest {
   @Test
   void leadsSlotIsExactlyTheForgeSlotLeadershipDecision() {
     byte[] nonce = bytes(11, 32);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(12, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(12, Vrf.SEED_SIZE));
     byte[] sk = vrf.secretKey();
     Ratio f = Ratio.of(1, 20); // realistic active-slot coefficient (sparse leadership)
     Ratio sigma = Ratio.of(1, 3); // moderate stake ⇒ a mix of led and non-led slots
@@ -321,7 +321,7 @@ final class BlockForgeTest {
   @Test
   void evaluateLeadershipReturnsTheSameVerdictPlusTheProvedCert() {
     byte[] nonce = bytes(13, 32);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(14, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(14, Vrf.SEED_SIZE));
     byte[] sk = vrf.secretKey();
     Ratio f = Ratio.of(1, 20);
     Ratio sigma = Ratio.of(1, 3);

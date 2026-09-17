@@ -17,7 +17,6 @@
 package com.zw3rk.bean.consensus.regression;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -25,13 +24,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.leios.DijkstraBlock;
-import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.era.Era;
+import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
@@ -47,34 +46,35 @@ import org.junit.jupiter.api.io.TempDir;
  * leios_certificate} body segment as the <b>canonical {@code nil} ({@code 0xf6})</b>, NOT the empty
  * CBOR array {@code []} ({@code 0x80}).
  *
- * <p><b>Root cause.</b> On the live magic-164 Leios testnet the Dijkstra block body's
- * {@code leios_certificate} field is, per the authoritative {@code dijkstra.cddl}
- * ({@code cardano-ledger@leios-prototype}), {@code leios_certificate : leios_certificate/ nil}.
- * The stock node encodes it with cborg's {@code encodeNullStrictMaybe encodeLeiosCert} — so a
+ * <p><b>Root cause.</b> On the live magic-164 Leios testnet the Dijkstra block body's {@code
+ * leios_certificate} field is, per the authoritative {@code dijkstra.cddl} ({@code
+ * cardano-ledger@leios-prototype}), {@code leios_certificate : leios_certificate/ nil}. The stock
+ * node encodes it with cborg's {@code encodeNullStrictMaybe encodeLeiosCert} — so a
  * <em>no-cert</em> ranking block serializes the field as CBOR {@code null} ({@code 0xf6}), and a
  * real {@code leios_certificate} is a populated {@code [signers, aggregated_signature]} array. bean
- * instead emitted the empty array {@code []} ({@code 0x80}) — a placeholder that only existed on the
- * <em>superseded</em> {@code leios-node.play.dev.cardano.org} prototype (the {@code leios_cert = []}
- * form of #125). Consequences of the {@code []} divergence on the Leios testnet:
+ * instead emitted the empty array {@code []} ({@code 0x80}) — a placeholder that only existed on
+ * the <em>superseded</em> {@code leios-node.play.dev.cardano.org} prototype (the {@code leios_cert
+ * = []} form of #125). Consequences of the {@code []} divergence on the Leios testnet:
  *
  * <ul>
- *   <li><b>Explorer mis-flag.</b> An explorer (and any decoder that treats only {@code nil} as absent)
- *       reads bean's {@code []} as a <em>present</em> certificate, so it marks bean's RBs {@code
- *       has_leios_cert=true} while real-SPO no-cert RBs (which emit {@code nil}) are {@code false}.
- *       Verified live (2026-07-05, the testnet explorer's block API): real-SPO no-cert RB #134985
- *       ({@code Pool-563b55bc…}) ⇒ {@code has_leios_cert=false}; bean's no-cert RB #134982
+ *   <li><b>Explorer mis-flag.</b> An explorer (and any decoder that treats only {@code nil} as
+ *       absent) reads bean's {@code []} as a <em>present</em> certificate, so it marks bean's RBs
+ *       {@code has_leios_cert=true} while real-SPO no-cert RBs (which emit {@code nil}) are {@code
+ *       false}. Verified live (2026-07-05, the testnet explorer's block API): real-SPO no-cert RB
+ *       #134985 ({@code Pool-563b55bc…}) ⇒ {@code has_leios_cert=false}; bean's no-cert RB #134982
  *       ({@code Pool-49ce724c…} = BEAN1) ⇒ {@code has_leios_cert=true}.
  *   <li><b>Latent adoption hazard.</b> A canonical node decoding {@code leios_certificate} with
- *       {@code decodeNullStrictMaybe decodeLeiosCert} routes a non-{@code nil} value to
- *       {@code decodeLeiosCert}, which requires a populated array; the empty array {@code []} is not
- *       a valid certificate and is rejected. Emitting {@code nil} is byte-identical to every
- *       real-SPO no-cert RB and can never be misread as a certificate.
+ *       {@code decodeNullStrictMaybe decodeLeiosCert} routes a non-{@code nil} value to {@code
+ *       decodeLeiosCert}, which requires a populated array; the empty array {@code []} is not a
+ *       valid certificate and is rejected. Emitting {@code nil} is byte-identical to every real-SPO
+ *       no-cert RB and can never be misread as a certificate.
  * </ul>
  *
- * <p>This pins that a bean-forged no-cert arm-8 ranking block emits {@code leios_cert = nil} ({@code
- * 0xf6}) and {@code peras_cert = nil} ({@code 0xf6}), that the value round-trips as "no cert" with a
- * valid body hash, and (negative) that the old {@code []} form is both mis-flagged as present and
- * unparseable as a {@code leios_certificate}. See {@code lode/research/leios/testnet-wire.md}.
+ * <p>This pins that a bean-forged no-cert arm-8 ranking block emits {@code leios_cert = nil}
+ * ({@code 0xf6}) and {@code peras_cert = nil} ({@code 0xf6}), that the value round-trips as "no
+ * cert" with a valid body hash, and (negative) that the old {@code []} form is both mis-flagged as
+ * present and unparseable as a {@code leios_certificate}. See {@code
+ * lode/research/leios/testnet-wire.md}.
  */
 final class Regression_158_leios_nil_cert {
 
@@ -95,7 +95,7 @@ final class Regression_158_leios_nil_cert {
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     return new ForgeLoop(
@@ -148,7 +148,8 @@ final class Regression_158_leios_nil_cert {
 
     // An explorer-style decoder now reads bean's RB as NO cert (clearing the #158 false-positive).
     assertFalse(
-        readsAsPresentCert(leiosCert), "nil leios_cert reads as has_leios_cert=false (like real SPOs)");
+        readsAsPresentCert(leiosCert),
+        "nil leios_cert reads as has_leios_cert=false (like real SPOs)");
 
     // Round-trips: decode sees no cert and the forged header's block_body_hash binds these bytes.
     DijkstraBlock rb = DijkstraBlock.decode(cardanoBlock);
@@ -165,11 +166,13 @@ final class Regression_158_leios_nil_cert {
 
     // (1) An explorer-style decoder mis-reads [] as a PRESENT certificate (has_leios_cert=true),
     // while nil is correctly absent — the exact divergence #158 fixes.
-    assertTrue(readsAsPresentCert(emptyArray), "[] is mis-flagged as a present cert (the #158 bug)");
+    assertTrue(
+        readsAsPresentCert(emptyArray), "[] is mis-flagged as a present cert (the #158 bug)");
     assertFalse(readsAsPresentCert(nil), "nil is correctly read as no cert");
 
     // (2) A stock node routes a non-nil leios_certificate to the cert decoder; the empty array is
-    // not a valid certificate (a real cert is a populated array), so it is rejected — whereas nil is
+    // not a valid certificate (a real cert is a populated array), so it is rejected — whereas nil
+    // is
     // cleanly "no cert". This is the latent adoption hazard of the [] form.
     assertThrows(
         RuntimeException.class,

@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.HashMap;
 import java.util.List;
@@ -48,7 +48,7 @@ final class LeadershipScheduleProviderTest {
       Ratio.ONE; // f=1 ⇒ any staked pool leads every slot (deterministic)
 
   private static byte[] seed(int b) {
-    byte[] s = new byte[SodiumVrf.SEED_SIZE];
+    byte[] s = new byte[Vrf.SEED_SIZE];
     for (int i = 0; i < s.length; i++) {
       s[i] = (byte) (b + i);
     }
@@ -83,8 +83,8 @@ final class LeadershipScheduleProviderTest {
             STABILITY_WINDOW,
             fromMap(etaByEpoch),
             List.of(
-                SodiumVrf.keypairFromSeed(seed(10)).secretKey(),
-                SodiumVrf.keypairFromSeed(seed(20)).secretKey()),
+                Vrf.keypairFromSeed(seed(10)).secretKey(),
+                Vrf.keypairFromSeed(seed(20)).secretKey()),
             List.of(fromMap(s0), fromMap(s1)));
 
     long liveSlot = 155; // epoch 3 (slots 150..199)
@@ -108,7 +108,7 @@ final class LeadershipScheduleProviderTest {
             F,
             STABILITY_WINDOW,
             fromMap(new HashMap<>()), // η never available
-            List.of(SodiumVrf.keypairFromSeed(seed(10)).secretKey()),
+            List.of(Vrf.keypairFromSeed(seed(10)).secretKey()),
             List.of(fromMap(s0)));
     assertFalse(p.etaReady(3, 155), "η unavailable ⇒ not ready");
     assertTrue(p.buildFor(3, 155).isEmpty(), "η unavailable ⇒ defer (no schedule)");
@@ -126,7 +126,7 @@ final class LeadershipScheduleProviderTest {
             F,
             STABILITY_WINDOW,
             fromMap(etaByEpoch),
-            List.of(SodiumVrf.keypairFromSeed(seed(10)).secretKey()),
+            List.of(Vrf.keypairFromSeed(seed(10)).secretKey()),
             List.of(fromMap(s0)));
     // liveSlot 155 (epoch 3); epoch 4 starts at slot 200. 155 + 10 < 200 ⇒ η not frozen yet.
     assertFalse(p.etaReady(4, 155), "a future epoch's η is not frozen until within the window");
@@ -152,8 +152,8 @@ final class LeadershipScheduleProviderTest {
             STABILITY_WINDOW,
             fromMap(etaByEpoch),
             List.of(
-                SodiumVrf.keypairFromSeed(seed(10)).secretKey(),
-                SodiumVrf.keypairFromSeed(seed(20)).secretKey()),
+                Vrf.keypairFromSeed(seed(10)).secretKey(),
+                Vrf.keypairFromSeed(seed(20)).secretKey()),
             List.of(fromMap(s0), fromMap(s1)));
     assertTrue(p.etaReady(3, 155), "η is ready…");
     assertTrue(p.buildFor(3, 155).isEmpty(), "…but a pool's unsettled σ defers the build");
@@ -180,8 +180,8 @@ final class LeadershipScheduleProviderTest {
             STABILITY_WINDOW,
             fromMap(etaByEpoch),
             List.of(
-                SodiumVrf.keypairFromSeed(seed(10)).secretKey(),
-                SodiumVrf.keypairFromSeed(seed(20)).secretKey()),
+                Vrf.keypairFromSeed(seed(10)).secretKey(),
+                Vrf.keypairFromSeed(seed(20)).secretKey()),
             List.of(fromMap(s0), fromMap(s1)));
     LeadershipSchedule e3 = p.buildFor(3, 155).orElseThrow();
     LeadershipSchedule e4 = p.buildFor(4, 195).orElseThrow();
@@ -202,7 +202,7 @@ final class LeadershipScheduleProviderTest {
             F,
             STABILITY_WINDOW,
             fromMap(etaByEpoch),
-            List.of(SodiumVrf.keypairFromSeed(seed(10)).secretKey()),
+            List.of(Vrf.keypairFromSeed(seed(10)).secretKey()),
             List.of(fromMap(s0)));
     long slot = 160; // epoch 3
     assertTrue(p.leadersAt(slot).isEmpty(), "no schedule yet ⇒ fall back to the live check");
@@ -223,7 +223,7 @@ final class LeadershipScheduleProviderTest {
             F,
             STABILITY_WINDOW,
             e -> eta(1),
-            List.of(SodiumVrf.keypairFromSeed(seed(10)).secretKey()),
+            List.of(Vrf.keypairFromSeed(seed(10)).secretKey()),
             List.of(e -> Ratio.of(1, 1)));
     p.install(5, p.buildFor(5, 255).orElseThrow());
     p.install(6, p.buildFor(6, 305).orElseThrow());
@@ -243,7 +243,7 @@ final class LeadershipScheduleProviderTest {
             F,
             STABILITY_WINDOW,
             e -> e == 3 ? eta(1) : null, // only epoch 3's η is available
-            List.of(SodiumVrf.keypairFromSeed(seed(10)).secretKey()),
+            List.of(Vrf.keypairFromSeed(seed(10)).secretKey()),
             List.of(e -> Ratio.of(1, 1)));
     assertTrue(p.etaReady(3, 150), "the current epoch's η is always frozen (we are inside it)");
     assertTrue(p.etaReady(3, 199), "…at every slot of it");
@@ -259,7 +259,7 @@ final class LeadershipScheduleProviderTest {
     etaByEpoch.put(3L, eta(1));
     Map<Long, Ratio> s0 = new HashMap<>();
     s0.put(3L, Ratio.of(1, 1));
-    byte[] key = SodiumVrf.keypairFromSeed(seed(10)).secretKey();
+    byte[] key = Vrf.keypairFromSeed(seed(10)).secretKey();
     LeadershipScheduleProvider p =
         new LeadershipScheduleProvider(
             EPOCHS, F, STABILITY_WINDOW, fromMap(etaByEpoch), List.of(key), List.of(fromMap(s0)));
@@ -284,8 +284,8 @@ final class LeadershipScheduleProviderTest {
     etaByEpoch.put(3L, eta(1));
     Map<Long, Ratio> s0 = new HashMap<>();
     s0.put(3L, Ratio.of(1, 1));
-    byte[] key = SodiumVrf.keypairFromSeed(seed(10)).secretKey();
-    byte[] wrongKey = SodiumVrf.keypairFromSeed(seed(20)).secretKey();
+    byte[] key = Vrf.keypairFromSeed(seed(10)).secretKey();
+    byte[] wrongKey = Vrf.keypairFromSeed(seed(20)).secretKey();
     LeadershipScheduleProvider p =
         new LeadershipScheduleProvider(
             EPOCHS, F, STABILITY_WINDOW, fromMap(etaByEpoch), List.of(key), List.of(fromMap(s0)));

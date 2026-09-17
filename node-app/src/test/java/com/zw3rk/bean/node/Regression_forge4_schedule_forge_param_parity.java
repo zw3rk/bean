@@ -22,10 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
 import com.zw3rk.bean.node.forge.LeadershipSchedule;
+import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
 import com.zw3rk.bean.node.forge.LeadershipScheduleProvider;
 import java.util.HashMap;
 import java.util.List;
@@ -65,7 +65,7 @@ final class Regression_forge4_schedule_forge_param_parity {
   private static final long TO = 200;
 
   private static byte[] seed(int b) {
-    byte[] s = new byte[SodiumVrf.SEED_SIZE];
+    byte[] s = new byte[Vrf.SEED_SIZE];
     for (int i = 0; i < s.length; i++) {
       s[i] = (byte) (b + i);
     }
@@ -86,8 +86,7 @@ final class Regression_forge4_schedule_forge_param_parity {
 
   /** The one staked pool, whose leader count under a given f is what we compare. */
   private static PoolLeadershipInputs pool() {
-    return new PoolLeadershipInputs(
-        SodiumVrf.keypairFromSeed(seed(10)).secretKey(), Ratio.of(1, 1));
+    return new PoolLeadershipInputs(Vrf.keypairFromSeed(seed(10)).secretKey(), Ratio.of(1, 1));
   }
 
   private static LeadershipScheduleProvider providerWithF(Ratio f) {
@@ -100,7 +99,7 @@ final class Regression_forge4_schedule_forge_param_parity {
         f,
         STABILITY_WINDOW,
         fromMap(etaByEpoch),
-        List.of(SodiumVrf.keypairFromSeed(seed(10)).secretKey()),
+        List.of(Vrf.keypairFromSeed(seed(10)).secretKey()),
         List.of(fromMap(sigma)));
   }
 

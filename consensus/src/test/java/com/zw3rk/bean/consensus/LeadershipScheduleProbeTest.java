@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +33,7 @@ final class LeadershipScheduleProbeTest {
   void matchesBlockForgeExactlyAcrossDeterministicFixtures() {
     for (int fixture = 1; fixture <= 3; fixture++) {
       byte[] eta = bytes(fixture, 32);
-      byte[] sk = SodiumVrf.keypairFromSeed(bytes(10 + fixture, SodiumVrf.SEED_SIZE)).secretKey();
+      byte[] sk = Vrf.keypairFromSeed(bytes(10 + fixture, Vrf.SEED_SIZE)).secretKey();
       Ratio sigma = Ratio.of(fixture, 5);
       Ratio f = Ratio.of(1, 20);
       long from = 1_000L * fixture;
@@ -56,7 +56,7 @@ final class LeadershipScheduleProbeTest {
   @Test
   void rangeIsHalfOpenAndAnEmptyRangeDoesNoWork() {
     byte[] eta = bytes(1, 32);
-    byte[] sk = SodiumVrf.keypairFromSeed(bytes(2, SodiumVrf.SEED_SIZE)).secretKey();
+    byte[] sk = Vrf.keypairFromSeed(bytes(2, Vrf.SEED_SIZE)).secretKey();
     LeadershipScheduleProbe.Result one =
         LeadershipScheduleProbe.probe(
             new LeadershipScheduleProbe.Request(77, 78, eta, sk, Ratio.ONE, Ratio.ONE));
@@ -71,7 +71,7 @@ final class LeadershipScheduleProbeTest {
   @Test
   void requestAndResultAreImmutableAndDefensivelyCopied() {
     byte[] eta = bytes(1, 32);
-    byte[] sk = SodiumVrf.keypairFromSeed(bytes(2, SodiumVrf.SEED_SIZE)).secretKey();
+    byte[] sk = Vrf.keypairFromSeed(bytes(2, Vrf.SEED_SIZE)).secretKey();
     byte[] expectedEta = eta.clone();
     byte[] expectedSk = sk.clone();
     LeadershipScheduleProbe.Request request =
@@ -90,7 +90,7 @@ final class LeadershipScheduleProbeTest {
   @Test
   void requestUsesArrayContentValueSemantics() {
     byte[] eta = bytes(1, 32);
-    byte[] sk = SodiumVrf.keypairFromSeed(bytes(2, SodiumVrf.SEED_SIZE)).secretKey();
+    byte[] sk = Vrf.keypairFromSeed(bytes(2, Vrf.SEED_SIZE)).secretKey();
     LeadershipScheduleProbe.Request left =
         new LeadershipScheduleProbe.Request(
             1, 2, eta.clone(), sk.clone(), Ratio.ONE, Ratio.of(1, 20));
@@ -109,7 +109,7 @@ final class LeadershipScheduleProbeTest {
   @Test
   void rejectsInvalidRangesKeyMaterialAndProbabilities() {
     byte[] eta = bytes(1, 32);
-    byte[] sk = SodiumVrf.keypairFromSeed(bytes(2, SodiumVrf.SEED_SIZE)).secretKey();
+    byte[] sk = Vrf.keypairFromSeed(bytes(2, Vrf.SEED_SIZE)).secretKey();
     assertThrows(
         IllegalArgumentException.class,
         () -> new LeadershipScheduleProbe.Request(-1, 0, eta, sk, Ratio.ONE, Ratio.ONE));

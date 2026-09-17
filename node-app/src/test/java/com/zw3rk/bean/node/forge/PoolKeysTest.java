@@ -25,7 +25,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -42,7 +42,7 @@ import org.junit.jupiter.api.io.TempDir;
  * load error rather than a silent divergence.
  *
  * <p>A synthetic, internally-consistent key bundle drives every case (KES via {@code
- * Sum6Kes.genKey}, VRF via {@code SodiumVrf.keypairFromSeed}, an Ed25519 cold key, and a real
+ * Sum6Kes.genKey}, VRF via {@code Vrf.keypairFromSeed}, an Ed25519 cold key, and a real
  * {@code OperationalCert}) — the same construction {@code
  * consensus.BlockForgeTest#forgesASelfConsistentSignedHeader} uses — encoded into TextEnvelope
  * files exactly as {@link PoolKeys#loadFrom} decodes them (mirroring the {@code opcert.cert} shape
@@ -63,7 +63,7 @@ final class PoolKeysTest {
   private record Bundle(
       Sum6Kes.SignKey kesKey,
       byte[] kesSkeyBytes,
-      SodiumVrf.KeyPair vrf,
+      Vrf.KeyPair vrf,
       byte[] coldVkey,
       OperationalCert opcert) {}
 
@@ -73,7 +73,7 @@ final class PoolKeysTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
     byte[] coldSecret = bytes(seedBase + 1, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(seedBase + 2, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(seedBase + 2, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 7, 3);
     return new Bundle(kesKey, kesSkeyBytes, vrf, coldVkey, opcert);
   }

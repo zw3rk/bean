@@ -45,7 +45,7 @@ final class LeadershipScheduleTelemetryTest {
   private static final Ratio F = Ratio.ONE;
 
   private static byte[] seed(int b) {
-    byte[] s = new byte[com.zw3rk.bean.crypto.sodium.SodiumVrf.SEED_SIZE];
+    byte[] s = new byte[com.zw3rk.bean.crypto.Vrf.SEED_SIZE];
     for (int i = 0; i < s.length; i++) {
       s[i] = (byte) (b + i);
     }
@@ -53,7 +53,7 @@ final class LeadershipScheduleTelemetryTest {
   }
 
   private static byte[] key(int b) {
-    return com.zw3rk.bean.crypto.sodium.SodiumVrf.keypairFromSeed(seed(b)).secretKey();
+    return com.zw3rk.bean.crypto.Vrf.keypairFromSeed(seed(b)).secretKey();
   }
 
   private static byte[] eta(int b) {

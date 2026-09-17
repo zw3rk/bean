@@ -26,7 +26,7 @@ import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
@@ -66,7 +66,7 @@ final class DijkstraBlockTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
 
     long blockNo = 105_682L;
@@ -128,7 +128,7 @@ final class DijkstraBlockTest {
     byte[] kesVkey = Sum6Kes.verificationKey(kesKey);
     byte[] coldSecret = bytes(8, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(9, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(9, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     BlockForge.VrfCert cert = BlockForge.evaluateVrf(3000, bytes(4, 32), vrf.secretKey());
 
@@ -157,8 +157,10 @@ final class DijkstraBlockTest {
     assertEquals(81117, rb.header().blockNo(), "block_no from the Praos header");
     assertEquals(1689116, rb.header().slot(), "slot from the Praos header");
     assertEquals(0, rb.transactionCount(), "block 81117 carries no transactions");
-    // This golden is a real capture from the *superseded* play.dev prototype, whose no-cert form was
-    // `leios_cert = []` (0x80): seg4 here is 0x80, seg5 (peras_cert) is nil (0xf6). (The testnet later
+    // This golden is a real capture from the *superseded* play.dev prototype, whose no-cert form
+    // was
+    // `leios_cert = []` (0x80): seg4 here is 0x80, seg5 (peras_cert) is nil (0xf6). (The testnet
+    // later
     // moved to the canonical `leios_certificate/ nil`, so bean now forges nil — #158.) The lenient
     // strictMaybe decoder maps both `[]` and nil to "no cert", so carriesLeiosCert() is false for
     // this legacy [] too. (The EB announcement is in the Praos header, not the body — see

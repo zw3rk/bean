@@ -25,7 +25,7 @@ import com.zw3rk.bean.consensus.LeaderElection;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.math.BigInteger;
 import org.junit.jupiter.api.Test;
@@ -100,7 +100,7 @@ final class Regression_114_leios_sigma_undercount_leadership_false_reject {
     Sum6Kes.SignKey kes = Sum6Kes.genKey(bytes(1, Sum6Kes.SEED_SIZE));
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     byte[] nonce = bytes(4, 32);
 
     // Search for a slot whose real VRF leader value clears SIGMA_TRUE's threshold but not

@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.BlockForge;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
 import java.util.ArrayList;
@@ -42,7 +42,7 @@ final class LeadershipScheduleTest {
   private static final Ratio F = Ratio.of(1, 20); // realistic active-slot coefficient
 
   private static byte[] seed(int b) {
-    byte[] s = new byte[SodiumVrf.SEED_SIZE];
+    byte[] s = new byte[Vrf.SEED_SIZE];
     for (int i = 0; i < s.length; i++) {
       s[i] = (byte) (b + i);
     }
@@ -80,9 +80,9 @@ final class LeadershipScheduleTest {
     // no-leader slots, single-leader slots, and (occasionally) two-leader slots.
     List<byte[]> vrfKeys =
         List.of(
-            SodiumVrf.keypairFromSeed(seed(10)).secretKey(),
-            SodiumVrf.keypairFromSeed(seed(40)).secretKey(),
-            SodiumVrf.keypairFromSeed(seed(90)).secretKey());
+            Vrf.keypairFromSeed(seed(10)).secretKey(),
+            Vrf.keypairFromSeed(seed(40)).secretKey(),
+            Vrf.keypairFromSeed(seed(90)).secretKey());
     List<Ratio> sigmas = List.of(Ratio.of(1, 3), Ratio.ZERO, Ratio.of(1, 4));
     List<PoolLeadershipInputs> inputs = new ArrayList<>();
     for (int p = 0; p < vrfKeys.size(); p++) {
@@ -118,8 +118,8 @@ final class LeadershipScheduleTest {
     byte[] eta = nonce(9);
     List<byte[]> keys =
         List.of(
-            SodiumVrf.keypairFromSeed(seed(1)).secretKey(),
-            SodiumVrf.keypairFromSeed(seed(2)).secretKey());
+            Vrf.keypairFromSeed(seed(1)).secretKey(),
+            Vrf.keypairFromSeed(seed(2)).secretKey());
     List<PoolLeadershipInputs> inputs =
         List.of(
             new PoolLeadershipInputs(keys.get(0), Ratio.of(1, 1)),
@@ -134,7 +134,7 @@ final class LeadershipScheduleTest {
   @Test
   void aZeroStakePoolProducesAnEmptySchedule() {
     byte[] eta = nonce(5);
-    byte[] key = SodiumVrf.keypairFromSeed(seed(3)).secretKey();
+    byte[] key = Vrf.keypairFromSeed(seed(3)).secretKey();
     LeadershipSchedule schedule =
         LeadershipSchedule.compute(
             2, 200, 260, eta, F, List.of(new PoolLeadershipInputs(key, Ratio.ZERO)));
@@ -148,7 +148,7 @@ final class LeadershipScheduleTest {
   @Test
   void coversDelimitsTheEpochRangeAndSlotsOutsideItReturnEmpty() {
     byte[] eta = nonce(2);
-    byte[] key = SodiumVrf.keypairFromSeed(seed(4)).secretKey();
+    byte[] key = Vrf.keypairFromSeed(seed(4)).secretKey();
     LeadershipSchedule schedule =
         LeadershipSchedule.compute(
             1, 100, 200, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.of(1, 1))));
@@ -171,7 +171,7 @@ final class LeadershipScheduleTest {
     // exactly
     // what the forge needs, so certFor must return a cert byte-identical to a fresh evaluateVrf.
     byte[] eta = nonce(9);
-    byte[] key = SodiumVrf.keypairFromSeed(seed(1)).secretKey();
+    byte[] key = Vrf.keypairFromSeed(seed(1)).secretKey();
     LeadershipSchedule schedule =
         LeadershipSchedule.compute(
             0, 0, 50, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.of(1, 1))));
@@ -190,7 +190,7 @@ final class LeadershipScheduleTest {
     // forge (it shouldn't — η is frozen for the epoch), certFor must miss so the forge recomputes.
     byte[] eta = nonce(9);
     byte[] staleEta = nonce(11);
-    byte[] key = SodiumVrf.keypairFromSeed(seed(1)).secretKey();
+    byte[] key = Vrf.keypairFromSeed(seed(1)).secretKey();
     LeadershipSchedule schedule =
         LeadershipSchedule.compute(
             0, 0, 50, eta, Ratio.ONE, List.of(new PoolLeadershipInputs(key, Ratio.of(1, 1))));
@@ -203,8 +203,8 @@ final class LeadershipScheduleTest {
   @Test
   void certForIsEmptyForNonLedUncoveredAndZeroStakePools() {
     byte[] eta = nonce(3);
-    byte[] k0 = SodiumVrf.keypairFromSeed(seed(10)).secretKey(); // sparse leader
-    byte[] k1 = SodiumVrf.keypairFromSeed(seed(40)).secretKey(); // σ=0 ⇒ leads nothing
+    byte[] k0 = Vrf.keypairFromSeed(seed(10)).secretKey(); // sparse leader
+    byte[] k1 = Vrf.keypairFromSeed(seed(40)).secretKey(); // σ=0 ⇒ leads nothing
     LeadershipSchedule schedule =
         LeadershipSchedule.compute(
             7,

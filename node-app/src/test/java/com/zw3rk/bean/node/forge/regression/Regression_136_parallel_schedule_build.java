@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.BlockForge;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.forge.LeadershipSchedule;
 import com.zw3rk.bean.node.forge.LeadershipSchedule.PoolLeadershipInputs;
@@ -50,7 +50,7 @@ final class Regression_136_parallel_schedule_build {
   private static final long EPOCH = 7;
 
   private static byte[] seed(int b) {
-    byte[] s = new byte[SodiumVrf.SEED_SIZE];
+    byte[] s = new byte[Vrf.SEED_SIZE];
     for (int i = 0; i < s.length; i++) {
       s[i] = (byte) (b + i);
     }
@@ -71,10 +71,10 @@ final class Regression_136_parallel_schedule_build {
   private static List<PoolLeadershipInputs> syntheticPools() {
     List<byte[]> keys =
         List.of(
-            SodiumVrf.keypairFromSeed(seed(10)).secretKey(),
-            SodiumVrf.keypairFromSeed(seed(40)).secretKey(),
-            SodiumVrf.keypairFromSeed(seed(90)).secretKey(),
-            SodiumVrf.keypairFromSeed(seed(120)).secretKey());
+            Vrf.keypairFromSeed(seed(10)).secretKey(),
+            Vrf.keypairFromSeed(seed(40)).secretKey(),
+            Vrf.keypairFromSeed(seed(90)).secretKey(),
+            Vrf.keypairFromSeed(seed(120)).secretKey());
     List<Ratio> sigmas = List.of(Ratio.of(1, 2), Ratio.ZERO, Ratio.of(1, 3), Ratio.of(1, 4));
     List<PoolLeadershipInputs> inputs = new ArrayList<>();
     for (int p = 0; p < keys.size(); p++) {
