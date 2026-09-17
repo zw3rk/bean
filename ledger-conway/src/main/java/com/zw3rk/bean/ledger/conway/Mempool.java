@@ -569,143 +569,58 @@ public final class Mempool {
    * new one. A <b>local-origin</b> transaction (the operator's own N2C {@code cardano-cli}
    * submission, {@link #localOriginIds}) is <b>never</b> shed to make room: if only local
    * transactions remain at the cap, a new non-local admit is rejected rather than evicting one —
-   * unless the opt-in I1 total shed order is armed ({@link #localShedReserve}), which bounds that
-   * protection to a reserve so an all-local pool cannot wedge admission for the whole node. 0 (the
-   * default, set via {@link #setMaxTxCount}) disables the cap — unbounded by count, the unchanged
-   * legacy behaviour, bounded only by {@link #maxBytes}.
+   * unless the opt-in I1 total shed order is armed ({@link CapacityPolicy.ShedOrder}), which bounds
+   * that protection to a reserve so an all-local pool cannot wedge admission for the whole node. 0
+   * (the default, set via {@link #setMaxTxCount}) disables the cap — unbounded by count, the
+   * unchanged legacy behaviour, bounded only by {@link #maxBytes}.
    */
   private long maxTxCount = 0;
 
   /**
-   * I1 (total shed order; {@code lode/plan/mempool-flood-ingest-and-diffusion.md} §3): the bounded
-   * <b>local reserve</b> — how many local-origin transactions are unconditionally protected from
-   * the count-cap shed. 0 (the default) keeps the absolute "never shed local" rule, byte-for-byte
-   * today's behaviour — under which an all-local pool at the cap has no victim and the node refuses
-   * everything, relayed traffic included (measured live 2026-08-29: 181,330 rejects, 0 accepts).
-   * When positive, the binary rule becomes a strict priority order, oldest-first within each tier:
-   * (1) non-local (relayed) transactions — unchanged; (2) local transactions already served to at
-   * least one peer ({@link #markDiffused} — the network can re-request those); (3) local
-   * transactions beyond this reserve; (4) within the reserve a local transaction is truly
-   * unsheddable and the candidate is rejected exactly as today. Above the reserve the wedge is
-   * impossible by construction. Read from {@code -Dcardano.bean.mempool.localShedReserve} (the
-   * {@code cardano.bean.mempool.txcount} naming style); {@link #setLocalShedReserve} overrides.
+   * The tx-count-cap <b>capacity policy</b>: the four coexisting generations (I1 total shed order,
+   * I3 no-victim fast exit, I5 at-cap reject, I6 at-cap incremental shed — plus I6's I8 leaf
+   * fallback and I9 root-probe budget) composed as one SUPERSEDES chain. Every at-cap question the
+   * admit path asks — the action, the eligibility predicate, the local shed budget, the victim
+   * order, the reject reason — resolves through that single order. See {@link CapacityPolicy}.
+   *
+   * <p>Held as the composed {@link CapacityPolicy.Chain} so the knobs a single generation owns stay
+   * typed — I6's lock-free armed read ({@link #atCapShedOldestArmed()}), its leaf fallback and
+   * root-probe budget, I5's arm bit, I1's reserve — without re-stating the order here. Built once
+   * per mempool; only the armed flags inside it mutate, so consulting it allocates nothing.
    */
-  private long localShedReserve = Long.getLong("cardano.bean.mempool.localShedReserve", 0L);
+  private final CapacityPolicy.Chain capacityPolicy = CapacityPolicy.chain();
 
   /**
-   * I5 (the at-cap admission convoy; magic-164 stress producer, 2026-08-29): when armed, a NEW
-   * transaction arriving while the pool sits at the tx-count cap (and the byte budget would fit) is
-   * <b>rejected in O(candidate)</b> instead of shedding held transactions for it — stock
-   * cardano-node semantics (a full mempool hard-rejects).
-   *
-   * <p>Why: at the cap every <em>accepted</em> admission takes {@link #admitWithEviction} — an
-   * O(pool) scratch replay (each held input re-resolved through the live base), an O(pool)
-   * accounts-pass scan, and an O(pool) commit rebuild. Measured at 10&nbsp;k depth: 60&nbsp;ms per
-   * admission on an idle dev box (410&times; the 0.15&nbsp;ms below-cap cost, 89&nbsp;MB
-   * allocated), the same cost as the whole reconciliation pass — and seconds each on the loaded
-   * producer, where such admissions hold this monitor and barge ahead of the adopt-path reconcile,
-   * stretching forge-readiness windows from ~2.2&nbsp;s (the pass alone) to 51&ndash;55&nbsp;s. On
-   * a chained pool one admission also cascade-evicted 1,993 held transactions in a single commit.
-   *
-   * <p>Scope: governs only the pure count-cap case, exactly like the I3 O(1) no-victim exit — a
-   * candidate that does not fit the BYTE budget still takes the eviction path (the #135 anti-wedge
-   * is untouched), a duplicate of a held tx is still accepted idempotently, and below the cap
-   * nothing changes. Default OFF (today's shed-oldest behaviour byte-for-byte); arm with {@code
-   * -Dcardano.bean.mempool.atCapReject} or {@link #setAtCapReject}.
+   * The held-set facts {@link #capacityPolicy} reads, bound to this mempool once so that no policy
+   * consultation allocates. Every accessor is called with this monitor held.
    */
-  private boolean atCapReject = Boolean.getBoolean("cardano.bean.mempool.atCapReject");
+  private final CapacityPolicy.Pool poolView =
+      new CapacityPolicy.Pool() {
+        @Override
+        public long maxTxCount() {
+          return maxTxCount;
+        }
 
-  /**
-   * I6 (the at-cap INCREMENTAL shed; magic-164 stress producer, 2026-08-30): when armed, a NEW
-   * transaction arriving while the pool sits at the tx-count cap (byte budget fitting) is admitted
-   * by evicting the <b>oldest</b> shed-eligible transaction — plus its dependent closure — in time
-   * bounded by that closure, not by the pool.
-   *
-   * <p>Why: I5's {@link #atCapReject} fixed the at-cap admission convoy but stops the pool churning
-   * entirely — on magic-164 confirmations run ~5&nbsp;tx/s, so a full pool never drains on its own,
-   * and the TTL backstop expires whole arrival cohorts at once (measured live at {@code
-   * maxAgeSlots=30}: {@code kept=2465} &rarr; {@code kept=0 dropped=2498} 62&nbsp;ms later), making
-   * outbound diffusion bursty by construction. Continuous oldest-first churn keeps a steady stream
-   * of fresh txids to announce — the quantity outbound diffusion is bounded by.
-   *
-   * <p>How it stays bounded AND sound: removing a held transaction can only invalidate its
-   * <em>dependents</em> — the held transactions that transitively read its outputs — because the
-   * working overlay layers exactly the held set's tombstones and outputs, and the account/cert/gov
-   * pass state is position-independent of any transaction that carries none of it. So the shed (i)
-   * picks the oldest root whose removal is policy-permitted AND pass-state-free ({@link
-   * #touchesPassState}), (ii) collects its dependent closure through the R1 watched-input index
-   * ({@link #watchedInputRefs} — set members are the readers), (iii) undoes exactly the closure's
-   * overlay contributions in place, journaling each touched key for a bit-for-bit restore if the
-   * candidate is then rejected (POOL-01 hazard i), and (iv) commits through the store funnels.
-   * Measured at 10&nbsp;k depth this replaces the legacy 60&nbsp;ms / 89&nbsp;MB O(pool) scratch
-   * replay per admission with O(closure) work.
-   *
-   * <p>Policy narrowings vs the legacy shed, deliberate and bounded: victims are strictly
-   * oldest-first among shed-eligible transactions (no diffused-local tiering — continuous arrival-
-   * order churn is the point); a transaction touching pass-replayed state (withdrawals,
-   * certificates, governance) is never a shed <em>root</em> (the walk skips it), and a closure that
-   * contains one aborts to the same O(1) reject I5 produces — never to the O(pool) legacy shed.
-   * Byte-budget pressure still takes the legacy eviction path (the #135 anti-wedge), a duplicate is
-   * still accepted idempotently, and below the cap nothing changes.
-   *
-   * <p><b>Composition: when both this and {@link #atCapReject} are armed, this policy wins</b> —
-   * the pure count-cap case sheds incrementally, and wherever it cannot (no eligible root, a
-   * pass-state-coupled closure, a closure past {@link #MAX_EVICTIONS}) it degrades to exactly the
-   * I5-style bounded reject. Default OFF ({@code -Dcardano.bean.mempool.atCapShedOldest} / {@link
-   * #setAtCapShedOldest}): today's behaviour byte-for-byte.
-   */
-  private volatile boolean atCapShedOldest =
-      Boolean.getBoolean("cardano.bean.mempool.atCapShedOldest");
+        @Override
+        public int heldCount() {
+          return accepted.size();
+        }
 
-  /**
-   * I8 ({@code -Dcardano.bean.mempool.atCapShedLeafFallback}, default off): when the armed I6
-   * at-cap shed cannot shed the OLDEST root within its bounds — its dependent closure exceeds
-   * {@link #MAX_EVICTIONS} or is coupled to pass state — fall back to evicting the newest
-   * shed-eligible <b>leaf</b> instead of rejecting the candidate: a held transaction none of whose
-   * outputs is read by another held transaction, i.e. a dependent closure of exactly one, undone
-   * with the same journal mechanics in O(1).
-   *
-   * <p><b>Why.</b> The 2026-08-29 magic-164 flood wove the whole pool into one dependency closure
-   * (each 45 s wave chains onto the previous; braid transactions merge the per-wallet chains), so
-   * the oldest root's closure spanned most of the 10,000-tx pool. The I6 shed then found "no
-   * victim sheddable within its bounds" for EVERY admission — 262,144+ live refusals at ~600/s
-   * while armed — which severed the flood generator's tx chains ("input not found in UTxO"
-   * refusals for every descendant of a refused parent) and stalled the whole run. In a woven pool
-   * the only bounded victims are leaves; the newest-first scan finds one in O(1) probes because
-   * the most recently admitted transaction is a leaf until something chains onto it.
-   *
-   * <p><b>Semantics.</b> Freshest-wins stays intact: the candidate is fresher than the newest
-   * leaf, so the leaf loses. Steady state (exactly one missing slot) only — a runtime cap decrease
-   * keeps the I6 bounded closure-only decision. Off keeps the I6 bounded reject byte for byte.
-   */
-  private volatile boolean atCapShedLeafFallback =
-      Boolean.getBoolean("cardano.bean.mempool.atCapShedLeafFallback");
+        @Override
+        public int localHeldCount() {
+          return localOriginIds.size();
+        }
 
-  /**
-   * I9 ({@code -Dcardano.bean.mempool.shedRootProbeBudget}, default {@code 0} = unbounded =
-   * today's behaviour byte-for-byte): how many held entries the I6 root walk ({@link
-   * #selectShedRoots}) may probe before giving up to the bounded outcome.
-   *
-   * <p>Why: the walk is advertised as O(1) "when the head is eligible", but the entries it skips
-   * are the ones that are <em>permanently</em> ineligible as roots — a local-origin transaction
-   * (protected outright while {@link #localShedReserve} is 0, the default) and one that {@link
-   * #touchesPassState}. Neither is ever shed by this policy, so neither leaves the head of the
-   * arrival order on its own; only a confirming block or the TTL backstop removes it. Every
-   * subsequent at-cap admit therefore re-walks the whole protected prefix. The O(1) {@link
-   * #hasSheddableVictim} pre-check does not stop this: it is satisfied by any relayed entry
-   * anywhere in the pool. So a producer holding a few thousand unconfirmed local submissions pays
-   * O(prefix) per admit — at the cap, under the monitor, at the inflow rate — which is the
-   * O(pool)-per-admit cost the whole I5/I6 line of work exists to remove.
-   *
-   * <p>Armed, the walk gives up after the budget and returns "no shed within bounds", which is an
-   * outcome the caller already handles: with {@link #atCapShedLeafFallback} armed it sheds a fresh
-   * leaf instead (bounded by {@link #LEAF_PROBE_BUDGET} from the NEWEST end, so it never touches
-   * the prefix), otherwise it takes the I5-style O(1) reject. Both degrade the pool correctly — a
-   * pool whose head is entirely unsheddable SHOULD backpressure rather than rescan itself once per
-   * admit.
-   */
-  private volatile int shedRootProbeBudget =
-      Integer.getInteger("cardano.bean.mempool.shedRootProbeBudget", 0);
+        @Override
+        public boolean localOrigin(String idHex) {
+          return localOriginIds.contains(idHex);
+        }
+
+        @Override
+        public boolean diffused(String idHex) {
+          return diffusedIds.contains(idHex);
+        }
+      };
 
   /**
    * I1 diffusion ledger: tx-id hexes served at least once to at least one peer over TxSubmission2 —
@@ -744,9 +659,9 @@ public final class Mempool {
    * (a spend is unique by the progressive-overlay admission, but the index deliberately does not
    * rely on that). A block spend hitting this map means some held tx's input-resolution verdict may
    * flip (R1 consults only {@code containsKey}; the set size is the former refcount). The reader
-   * identities exist for I6 ({@link #atCapShedOldest}): the dependent closure of an eviction victim
-   * is exactly the transitive readers of its produced outputs, found here in O(closure) instead of
-   * an O(pool) scan.
+   * identities exist for I6 ({@link CapacityPolicy.AtCapIncrementalShed}): the dependent closure of
+   * an eviction victim is exactly the transitive readers of its produced outputs, found here in
+   * O(closure) instead of an O(pool) scan.
    */
   private final Map<Transaction.Input, Set<String>> watchedInputRefs = new HashMap<>();
 
@@ -1885,39 +1800,40 @@ public final class Mempool {
       store(tx, txId, localOrigin);
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
+    // The "pure count-cap" case every CapacityPolicy generation governs: at the tx-count cap with
+    // the byte budget still fitting. Byte-budget pressure is the #135 anti-wedge's business and
+    // never reaches the policy.
+    boolean pureCountCap = overCountCap && bytes + tx.size() <= maxBytes;
     // Either the byte budget or the tx-count cap (or both) requires making room. Full-validation
     // mode must rebuild the working overlay from the surviving set, so it decides on a scratch
     // overlay and commits only once the candidate has passed (failure modes i and ii); the whole
     // decision — including the count-cap shed — is in admitWithEviction.
     if (fullValidation && validationBase != null) {
-      // I3 (PERF-15's full-mode twin; lode/plan/mempool-flood-ingest-and-diffusion.md §2.2): at
-      // the tx-count cap with no sheddable victim the rejection is decidable in O(1), BEFORE
-      // admitWithEviction copies the pool and hex-scans every held txid under this monitor
-      // (~420/s during the 2026-08-29 all-local flood — the lock convoy against the revalidate
-      // holds). Byte-identical to the slow path: when the candidate fits the byte budget the byte
-      // step evicts nothing (byteSurvivors == held), step 1b then needs >= 1 count-victim and an
-      // all-local pool provably has none, so it rejects with exactly this reason — before any
-      // validation, so skipping validation cannot flip an outcome. The rare byte-and-count case
-      // (candidate does not fit the byte budget) still takes the full path, whose origin-blind
-      // byte eviction can change what survives the count shed. With the I1 reserve armed the
-      // no-victim predicate widens the same way selectVictims does, so the exit still fires only
-      // when the slow path would reject.
-      // I6: with the incremental shed armed, the pure count-cap case is decided by
-      // admitAtCapShedOldest — evict the oldest shed-eligible tx plus its dependent closure in
-      // O(closure), or degrade to the I5-style bounded reject. It deliberately precedes (and so
-      // SUPERSEDES) the I5 exit below: when both policies are armed, shed-oldest governs, and it
-      // NEVER falls through to admitWithEviction's O(pool) shed for this case.
-      if (overCountCap && bytes + tx.size() <= maxBytes && atCapShedOldest) {
-        return admitAtCapShedOldest(tx, txId, localOrigin, standaloneTxCbor);
-      }
-      // I5: with the at-cap reject policy armed, the pure count-cap case is decided here in
-      // O(candidate) — like the I3 no-victim exit, BEFORE admitWithEviction copies the pool,
-      // replays every held tx against the live base, and rebuilds the commit. At the cap each
-      // such accepted admission costs a full reconciliation pass and holds this monitor for it
-      // (the 2026-08-29 forge-readiness convoy); the policy trades shed-oldest for stock
-      // cardano-node hard-reject semantics. Byte-budget pressure still takes the eviction path.
-      if (overCountCap && bytes + tx.size() <= maxBytes && (atCapReject || !hasSheddableVictim())) {
-        return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+      // The pure count-cap case is decided by the CapacityPolicy chain (I6 → I5 → I3 → I1) BEFORE
+      // admitWithEviction copies the pool, hex-scans every held txid, replays each held input
+      // against the live base and rebuilds the commit — all under this monitor (~420 rejections/s
+      // during the 2026-08-29 all-local flood, convoying against the revalidate holds). Only the
+      // PURE count-cap case reaches the policy: a candidate that does not fit the BYTE budget
+      // still takes the eviction path below (the #135 anti-wedge), whose origin-blind byte
+      // eviction can change what survives the count shed. See CapacityPolicy for each
+      // generation's rationale, its SUPERSEDES order, and why the I3 exit is byte-identical to
+      // the slow path it shortcuts.
+      if (pureCountCap) {
+        switch (capacityPolicy.decide(poolView, CapacityPolicy.Path.FULL)) {
+          case SHED_INCREMENTAL -> {
+            // I6: evict the oldest shed-eligible tx plus its dependent closure in O(closure), or
+            // degrade to the I5-style bounded reject — never to the O(pool) legacy shed.
+            return admitAtCapShedOldest(tx, txId, localOrigin, standaloneTxCbor);
+          }
+          case REJECT -> {
+            // I5 armed, or I3: nothing is shed-eligible, so the slow path would reject too.
+            return observed(
+                standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+          }
+          case EVICT_LEGACY -> {
+            // No generation claims the case — fall through to the O(pool) shed below.
+          }
+        }
       }
       return admitWithEviction(tx, txId, localOrigin, standaloneTxCbor);
     }
@@ -1935,45 +1851,28 @@ public final class Mempool {
           new Rejected("mempool byte budget exceeded (" + maxBytes + ")"),
           TxObserver.Verdict.RESOURCE);
     }
-    // I6: the incremental shed's relaxed-mode twin — pick the oldest shed-eligible roots first
-    // (read-only; null means the bounded reject), validate the candidate (a rejection sheds
-    // nothing, POOL-01 hazard i), then drop the roots through the funnels and store. No UTxO
-    // overlay and no dependent cascade exist in relaxed mode — mirroring the legacy relaxed shed,
-    // which likewise removes victims without cascading. Precedes (supersedes) the I5 exit below.
-    if (overCountCap && bytes + tx.size() <= maxBytes && atCapShedOldest) {
-      LinkedHashSet<String> roots = selectShedRoots(false);
-      if (roots == null) {
-        return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+    // The pure count-cap case, relaxed-mode twin of the full-mode decision above: the same
+    // CapacityPolicy chain, asked on the RELAXED path. I3 deliberately defers there — relaxed mode
+    // runs its no-victim test AFTER validation (in the legacy shed below), so an invalid candidate
+    // is still rejected as INVALID rather than RESOURCE — leaving I6, then I5, to claim the case.
+    if (pureCountCap) {
+      switch (capacityPolicy.decide(poolView, CapacityPolicy.Path.RELAXED)) {
+        case SHED_INCREMENTAL -> {
+          return admitAtCapShedRelaxed(tx, txId, localOrigin, standaloneTxCbor);
+        }
+        case REJECT -> {
+          return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+        }
+        case EVICT_LEGACY -> {
+          // No generation claims the case — validate, then shed/evict below, exactly as before.
+        }
       }
-      Optional<Result> vetoed = rejectionOf(tx, txId, standaloneTxCbor);
-      if (vetoed.isPresent()) {
-        return vetoed.get();
-      }
-      for (String idHex : roots) {
-        Tx evicted = removeAccepted(idHex);
-        localOriginIds.remove(idHex);
-        diffusedIds.remove(idHex);
-        unstampAdmitted(idHex);
-        bytes -= evicted.size();
-      }
-      if (TRACE && atCapEvictTraces.due()) {
-        trace("EVICT(at-cap-oldest) evicted=" + roots.size() + " size→" + accepted.size());
-      }
-      store(tx, txId, localOrigin);
-      return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
-    }
-    // I5: the at-cap reject policy's relaxed-mode twin — the pure count-cap case rejects in
-    // O(candidate), before validation and before any victim selection (mirrors the full-mode exit
-    // above). Byte-budget pressure still validates and evicts below.
-    if (overCountCap && bytes + tx.size() <= maxBytes && atCapReject) {
-      return observed(standaloneTxCbor, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
     }
     Optional<Result> rejected = rejectionOf(tx, txId, standaloneTxCbor);
     if (rejected.isPresent()) {
       return rejected.get();
     }
-    // Fix 2: shed for the tx-count cap FIRST — a pure decide-then-commit step
-    // (selectNonLocalVictims
+    // Fix 2: shed for the tx-count cap FIRST — a pure decide-then-commit step (selectVictims
     // only reads; the removal loop runs only once feasibility is confirmed), so an infeasible shed
     // (only local-origin txs held) rejects the candidate with nothing evicted yet. Runs before the
     // byte-cap evictToFit below so a partial count-shed never happens for a doomed candidate.
@@ -2222,9 +2121,44 @@ public final class Mempool {
   }
 
   /**
-   * I6 full-validation admission at the pure tx-count cap ({@link #atCapShedOldest}): evict the
-   * oldest shed-eligible transaction(s) plus their dependent closures and admit the candidate, in
-   * time bounded by the closure — never an O(pool) replay or rebuild.
+   * I6 <b>relaxed-mode</b> admission at the pure tx-count cap ({@link CapacityPolicy
+   * .AtCapIncrementalShed}) — the incremental shed's witness-only twin: pick the oldest
+   * shed-eligible roots first (read-only; {@code null} means the bounded reject), validate the
+   * candidate (a rejection sheds nothing — POOL-01 hazard i), then drop the roots through the
+   * funnels and store.
+   *
+   * <p>No UTxO overlay and no dependent cascade exist in relaxed mode, so there is nothing to undo
+   * and no closure to collect — this mirrors the legacy relaxed shed, which likewise removes
+   * victims without cascading. Runs under the caller's monitor (invoked only from {@link #admit}).
+   */
+  private Result admitAtCapShedRelaxed(Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx) {
+    LinkedHashSet<String> roots = selectShedRoots(false);
+    if (roots == null) {
+      return observed(rawTx, txId, countCapRejected(), TxObserver.Verdict.RESOURCE);
+    }
+    Optional<Result> vetoed = rejectionOf(tx, txId, rawTx);
+    if (vetoed.isPresent()) {
+      return vetoed.get();
+    }
+    for (String idHex : roots) {
+      Tx evicted = removeAccepted(idHex);
+      localOriginIds.remove(idHex);
+      diffusedIds.remove(idHex);
+      unstampAdmitted(idHex);
+      bytes -= evicted.size();
+    }
+    if (TRACE && atCapEvictTraces.due()) {
+      trace("EVICT(at-cap-oldest) evicted=" + roots.size() + " size→" + accepted.size());
+    }
+    store(tx, txId, localOrigin);
+    return observed(rawTx, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
+  }
+
+  /**
+   * I6 full-validation admission at the pure tx-count cap ({@link
+   * CapacityPolicy.AtCapIncrementalShed}): evict the oldest shed-eligible transaction(s) plus their
+   * dependent closures and admit the candidate, in time bounded by the closure — never an O(pool)
+   * replay or rebuild.
    *
    * <p><b>Soundness argument.</b> The working overlay layers exactly the held transactions'
    * tombstones (their spends) and entries (their outputs) over the live base, so removing a set S
@@ -2260,12 +2194,12 @@ public final class Mempool {
     //    O(1) reject with the pool bit-for-bit unchanged.
     LinkedHashSet<String> removal = selectShedRoots(true);
     boolean leafFallback = false;
-    if (removal == null && atCapShedLeafFallback) {
+    if (removal == null && capacityPolicy.atCapShed().leafFallbackArmed()) {
       // I8: the oldest root could not be shed within the I6 bounds (a woven pool: its closure
       // exceeds MAX_EVICTIONS, or is pass-state-coupled). Shed the newest shed-eligible LEAF
       // instead — a closure of exactly one, sound under the identical journal/undo below because a
       // leaf has no held readers (condition (a) trivially) and touchesPassState members are never
-      // selected (condition (b)). See atCapShedLeafFallback.
+      // selected (condition (b)). See CapacityPolicy.AtCapIncrementalShed.
       removal = selectShedLeafVictim();
       leafFallback = removal != null;
     }
@@ -2371,7 +2305,7 @@ public final class Mempool {
     if (!hasSheddableVictim()) {
       return null; // provably nothing eligible — the O(1) reject stands
     }
-    boolean localsEligible = localShedReserve > 0 && localOriginIds.size() > localShedReserve;
+    boolean localsEligible = capacityPolicy.localShedBudget(poolView) > 0;
     int probes = LEAF_PROBE_BUDGET;
     for (Map.Entry<String, Tx> entry : accepted.reversed().entrySet()) {
       if (probes-- <= 0) {
@@ -2423,21 +2357,21 @@ public final class Mempool {
    *
    * <p>That prefix is <em>permanently</em> ineligible, though — protected locals and pass-state
    * transactions are never shed by this policy, so they never leave the head on their own and the
-   * skip is repeated on every at-cap admit. {@link #shedRootProbeBudget} (I9, default unbounded)
-   * bounds it; the probe tally is published for the regression that measures the cost.
+   * skip is repeated on every at-cap admit. {@link CapacityPolicy.AtCapIncrementalShed}'s I9 budget
+   * (default unbounded) bounds it; the probe tally is published for the regression that measures
+   * the cost.
    */
   private LinkedHashSet<String> selectShedRoots(boolean withDependentClosure) {
     if (!hasSheddableVictim()) {
       return null;
     }
     LinkedHashSet<String> removal = new LinkedHashSet<>();
-    int localRootBudget =
-        localShedReserve > 0 ? (int) Math.max(0, localOriginIds.size() - localShedReserve) : 0;
+    int localRootBudget = capacityPolicy.localShedBudget(poolView);
     Iterator<Map.Entry<String, Tx>> arrival = accepted.entrySet().iterator();
     // I9: probes are tallied locally and published once, so the accounting costs one atomic add
     // per call rather than one per entry. `probeBudget == 0` (the default) is unbounded — the walk
     // then behaves exactly as it always has.
-    int probeBudget = shedRootProbeBudget;
+    int probeBudget = capacityPolicy.atCapShed().rootProbeBudget();
     int probes = 0;
     try {
       // One root per missing slot: steady-state (size == cap) needs exactly one; a runtime cap
@@ -2670,51 +2604,53 @@ public final class Mempool {
 
   /**
    * Arm (or, with 0, disarm) the I1 total shed order by setting the local reserve — see {@link
-   * #localShedReserve}. 0 or negative (the default) keeps today's absolute never-shed-local rule.
-   * Takes effect on the next {@link #admit} (mirrors {@link #setMaxTxCount}).
+   * CapacityPolicy.ShedOrder}. 0 or negative (the default) keeps today's absolute never-shed-local
+   * rule. Takes effect on the next {@link #admit} (mirrors {@link #setMaxTxCount}).
    */
   public synchronized void setLocalShedReserve(long reserve) {
-    this.localShedReserve = Math.max(0, reserve);
+    capacityPolicy.shedOrder().setReserve(reserve);
   }
 
   /**
-   * Arm (or disarm) the I5 at-cap reject policy — see {@link #atCapReject}. Armed, a new
-   * transaction at the tx-count cap is rejected in O(candidate) instead of paying the O(pool) shed;
-   * disarmed (the default) keeps today's shed-oldest behaviour byte-for-byte. Takes effect on the
-   * next {@link #admit} (mirrors {@link #setMaxTxCount}).
+   * Arm (or disarm) the I5 at-cap reject policy — see {@link CapacityPolicy.AtCapReject}. Armed, a
+   * new transaction at the tx-count cap is rejected in O(candidate) instead of paying the O(pool)
+   * shed; disarmed (the default) keeps today's shed-oldest behaviour byte-for-byte. Takes effect on
+   * the next {@link #admit} (mirrors {@link #setMaxTxCount}).
    */
   public synchronized void setAtCapReject(boolean reject) {
-    this.atCapReject = reject;
+    capacityPolicy.atCapReject().arm(reject);
   }
 
   /**
-   * Arm (or disarm) the I6 at-cap incremental shed — see {@link #atCapShedOldest}. Armed, a new
-   * transaction at the tx-count cap is admitted by evicting the oldest shed-eligible transaction
-   * plus its dependent closure in O(closure); it supersedes {@link #setAtCapReject} when both are
-   * armed and degrades to that policy's bounded reject wherever it cannot shed within its bounds.
-   * Disarmed (the default) keeps today's behaviour byte-for-byte. Takes effect on the next {@link
-   * #admit} (mirrors {@link #setMaxTxCount}).
+   * Arm (or disarm) the I6 at-cap incremental shed — see {@link
+   * CapacityPolicy.AtCapIncrementalShed}. Armed, a new transaction at the tx-count cap is admitted
+   * by evicting the oldest shed-eligible transaction plus its dependent closure in O(closure); it
+   * supersedes {@link #setAtCapReject} when both are armed and degrades to that policy's bounded
+   * reject wherever it cannot shed within its bounds. Disarmed (the default) keeps today's
+   * behaviour byte-for-byte. Takes effect on the next {@link #admit} (mirrors {@link
+   * #setMaxTxCount}).
    */
   public synchronized void setAtCapShedOldest(boolean shed) {
-    this.atCapShedOldest = shed;
+    capacityPolicy.atCapShed().arm(shed);
   }
 
   /**
    * Arm (or disarm) the I8 leaf fallback for the I6 at-cap shed — see {@link
-   * #atCapShedLeafFallback}. Armed, an at-cap admission whose oldest-root closure is out of bounds
-   * (past {@link #MAX_EVICTIONS}, or pass-state-coupled) evicts the newest shed-eligible leaf
-   * instead of rejecting. Only meaningful together with {@link #setAtCapShedOldest}. Disarmed (the
-   * default) keeps the I6 bounded reject byte-for-byte.
+   * CapacityPolicy.AtCapIncrementalShed}. Armed, an at-cap admission whose oldest-root closure is
+   * out of bounds (past {@link #MAX_EVICTIONS}, or pass-state-coupled) evicts the newest
+   * shed-eligible leaf instead of rejecting. Only meaningful together with {@link
+   * #setAtCapShedOldest}. Disarmed (the default) keeps the I6 bounded reject byte-for-byte.
    */
   public synchronized void setAtCapShedLeafFallback(boolean enabled) {
-    this.atCapShedLeafFallback = enabled;
+    capacityPolicy.atCapShed().armLeafFallback(enabled);
   }
 
   /**
-   * Bound (or unbound, with {@code 0}) the I6 shed-root walk — see {@link #shedRootProbeBudget}.
+   * Bound (or unbound, with {@code 0}) the I6 shed-root walk — see {@link
+   * CapacityPolicy.AtCapIncrementalShed}.
    */
   public synchronized void setShedRootProbeBudget(int budget) {
-    this.shedRootProbeBudget = Math.max(0, budget);
+    capacityPolicy.atCapShed().setRootProbeBudget(budget);
   }
 
   /**
@@ -2728,7 +2664,7 @@ public final class Mempool {
    * offered).
    */
   public boolean atCapShedOldestArmed() {
-    return atCapShedOldest;
+    return capacityPolicy.atCapShed().armed();
   }
 
   /**
@@ -2779,7 +2715,8 @@ public final class Mempool {
   /**
    * How many held entries the I6 shed-root walk ({@link #selectShedRoots}) has probed in total. The
    * walk skips entries that are permanently ineligible as roots, so this is the cost that grows
-   * with a protected prefix rather than with the closure — see {@link #shedRootProbeBudget}.
+   * with a protected prefix rather than with the closure — see {@link
+   * CapacityPolicy.AtCapIncrementalShed}.
    */
   public long shedRootProbeCount() {
     return shedRootProbes.get();
@@ -2787,11 +2724,11 @@ public final class Mempool {
 
   /**
    * I1 diffusion ledger: record that the transaction with this id has been served to at least one
-   * peer over TxSubmission2, making it a tier-2 shed candidate (see {@link #localShedReserve}).
-   * Called by the N2N provider on the first serve of a tx to a peer. <b>Lock-free</b> — the serve
-   * path must never queue behind this monitor (PERF-13); a mark racing a concurrent removal leaves
-   * at worst one stray entry, swept by {@link #revalidateIncremental}'s retain. Marking an unheld
-   * id is harmless for the same reason.
+   * peer over TxSubmission2, making it a tier-2 shed candidate (see {@link
+   * CapacityPolicy.ShedOrder}). Called by the N2N provider on the first serve of a tx to a peer.
+   * <b>Lock-free</b> — the serve path must never queue behind this monitor (PERF-13); a mark racing
+   * a concurrent removal leaves at worst one stray entry, swept by {@link #revalidateIncremental}'s
+   * retain. Marking an unheld id is harmless for the same reason.
    */
   public void markDiffused(byte[] txId) {
     diffusedIds.add(HEX.formatHex(txId));
@@ -4475,110 +4412,38 @@ public final class Mempool {
   /**
    * The count-cap infeasible-shed rejection — ONE construction site so every reject path (the
    * relaxed branch, {@link #admitWithEviction} step 1b, and the I3 O(1) full-path exit) emits the
-   * byte-identical reason string. With the I1 reserve armed the reason names the reserve instead
-   * ("non-local" would be a lie — locals beyond the reserve ARE sheddable then).
+   * byte-identical reason string. The text names whichever generation governed the refusal: the
+   * {@link CapacityPolicy} chain resolves it in the same SUPERSEDES order as the decision itself
+   * (I6's out-of-bounds shed, then I5's armed reject, then I1's reserve — "non-local" would be a
+   * lie there, since locals beyond the reserve ARE sheddable — then the base non-local order).
    */
   private Rejected countCapRejected() {
-    if (atCapShedOldest) {
-      // I6 wins the reason too: it governs the at-cap case when armed (superseding I5), so the
-      // reject names the -D whose bounds could not be met — no eligible root under the shed
-      // policy, or a dependent closure coupled to pass state / past MAX_EVICTIONS.
-      return new Rejected(
-          "mempool tx-count budget exceeded ("
-              + maxTxCount
-              + "); at-cap shed-oldest policy armed (-Dcardano.bean.mempool.atCapShedOldest) but"
-              + " no victim is sheddable within its bounds");
-    }
-    if (atCapReject) {
-      // I5: the policy reason names its own switch, so an operator reading the reject knows both
-      // why the tx was refused and which -D to disarm to restore the shed behaviour.
-      return new Rejected(
-          "mempool tx-count budget exceeded ("
-              + maxTxCount
-              + "); at-cap reject policy armed (-Dcardano.bean.mempool.atCapReject)");
-    }
-    if (localShedReserve > 0) {
-      return new Rejected(
-          "mempool tx-count budget exceeded ("
-              + maxTxCount
-              + "); no sheddable transaction (local-shed reserve "
-              + localShedReserve
-              + ")");
-    }
-    return new Rejected(
-        "mempool tx-count budget exceeded ("
-            + maxTxCount
-            + "); no non-local transaction available to shed");
+    return new Rejected(capacityPolicy.countCapReason(poolView));
   }
 
   /**
    * I1: is ANY held transaction shed-eligible under the current policy? With the reserve disarmed
    * this is exactly {@link #hasSheddableNonLocal} (today's behaviour); armed, a local transaction
    * beyond the reserve is also a victim, so an all-local pool above the reserve always has one. As
-   * O(1) as its PERF-15 ancestor — two size reads.
+   * O(1) as its PERF-15 ancestor — two size reads. Resolved by {@link CapacityPolicy}.
    */
   private boolean hasSheddableVictim() {
-    return hasSheddableNonLocal()
-        || (localShedReserve > 0 && localOriginIds.size() > localShedReserve);
+    return capacityPolicy.anySheddable(poolView);
   }
 
   /**
    * I1: select up to {@code needed} victim tx-id hexes from {@code candidates} (oldest-first,
-   * arrival order) under the total shed order — tier 1 non-local (exactly {@link
-   * #selectNonLocalVictims}, so the disarmed policy is byte-identical), then, only when the reserve
-   * is armed and relayed victims alone do not suffice, tier 2 (diffused locals, oldest-first) and
-   * tier 3 (undiffused locals, oldest-first), never selecting more locals than {@code localCount -
-   * reserve} — the reserve is a floor, and inside it a local transaction is unsheddable regardless
-   * of diffusion. Returns fewer than {@code needed} when infeasible; the caller must then reject
-   * the candidate with nothing evicted (decide-then-commit, POOL-01). Purely a read — no mutation.
+   * arrival order) under the total shed order — tier 1 non-local (so the disarmed policy is
+   * byte-identical to the pre-I1 one), then, only when the reserve is armed and relayed victims
+   * alone do not suffice, tier 2 (diffused locals, oldest-first) and tier 3 (undiffused locals,
+   * oldest-first), never selecting more locals than {@code localCount - reserve} — the reserve is a
+   * floor, and inside it a local transaction is unsheddable regardless of diffusion. Returns fewer
+   * than {@code needed} when infeasible; the caller must then reject the candidate with nothing
+   * evicted (decide-then-commit, POOL-01). Purely a read — no mutation. Resolved by {@link
+   * CapacityPolicy}.
    */
   private List<String> selectVictims(List<Tx> candidates, int needed) {
-    List<String> victims = selectNonLocalVictims(candidates, needed);
-    if (localShedReserve <= 0 || victims.size() >= needed) {
-      return victims; // policy disarmed (unchanged behaviour), or relayed victims suffice
-    }
-    victims = new ArrayList<>(victims);
-    List<String> diffusedLocal = new ArrayList<>();
-    List<String> undiffusedLocal = new ArrayList<>();
-    for (Tx candidate : candidates) {
-      String idHex = HEX.formatHex(candidate.transaction().txId());
-      if (localOriginIds.contains(idHex)) {
-        (diffusedIds.contains(idHex) ? diffusedLocal : undiffusedLocal).add(idHex);
-      }
-    }
-    long localBudget = (long) diffusedLocal.size() + undiffusedLocal.size() - localShedReserve;
-    for (String idHex : diffusedLocal) {
-      if (victims.size() >= needed || localBudget <= 0) {
-        break;
-      }
-      victims.add(idHex);
-      localBudget--;
-    }
-    for (String idHex : undiffusedLocal) {
-      if (victims.size() >= needed || localBudget <= 0) {
-        break;
-      }
-      victims.add(idHex);
-      localBudget--;
-    }
-    return victims;
-  }
-
-  private List<String> selectNonLocalVictims(List<Tx> candidates, int needed) {
-    if (needed <= 0) {
-      return List.of();
-    }
-    List<String> victims = new ArrayList<>(needed);
-    for (Tx candidate : candidates) {
-      if (victims.size() >= needed) {
-        break;
-      }
-      String idHex = HEX.formatHex(candidate.transaction().txId());
-      if (!localOriginIds.contains(idHex)) {
-        victims.add(idHex);
-      }
-    }
-    return victims;
+    return capacityPolicy.selectVictims(poolView, candidates, needed);
   }
 
   /**
