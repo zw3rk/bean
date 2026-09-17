@@ -42,11 +42,11 @@ import org.junit.jupiter.api.Test;
  *
  * <p><b>(B) A SELF-forged announcing RB was unvotable by bean's own seats.</b> The forge appends
  * the block to the ChainDb only (WP11); the announcement observer ({@link
- * LeiosAnnouncementBlockSink}) sits on the follow/adoption path and sees the self-forged block
- * only via the WP11 reorg heal at the NEXT adoption — routinely after the {@code [announce+3,
- * announce+7]} window. Live: bean announced EB {@code 7d70cc05…} in rb {@code 66a45931…}
- * (canonical block 52304, slot 1236567) and cast ZERO votes on it, despite its own tip being the
- * announcer the entire time and the closure being held locally. Fix: {@link
+ * LeiosAnnouncementBlockSink}) sits on the follow/adoption path and sees the self-forged block only
+ * via the WP11 reorg heal at the NEXT adoption — routinely after the {@code [announce+3,
+ * announce+7]} window. Live: bean announced EB {@code 7d70cc05…} in rb {@code 66a45931…} (canonical
+ * block 52304, slot 1236567) and cast ZERO votes on it, despite its own tip being the announcer the
+ * entire time and the closure being held locally. Fix: {@link
  * LeiosAnnouncementBlockSink#observeForged} registers the announcement AT FORGE TIME
  * (ProducerWiring onForged), idempotent with the heal's later re-delivery.
  *
@@ -54,9 +54,9 @@ import org.junit.jupiter.api.Test;
  * announcements were counted tip-not-announcer and the first-3 diagnostics were exhausted by
  * historical RBs whose windows had closed ~70,000 slots earlier — masking the fresh-miss signal.
  * The sweep now classifies a window already {@code >}{@link
- * LeiosProducerService#FRESH_SKIP_HORIZON_SLOTS} slots past at classification as
- * {@code expired-backlog}, keeping the per-gate counters (and the diagnostics budget) for
- * actionable misses. The 🌿 status line is also periodic now (~60 s), not refresh-only.
+ * LeiosProducerService#FRESH_SKIP_HORIZON_SLOTS} slots past at classification as {@code
+ * expired-backlog}, keeping the per-gate counters (and the diagnostics budget) for actionable
+ * misses. The 🌿 status line is also periodic now (~60 s), not refresh-only.
  */
 final class Regression_wp14_self_forged_announcement_unvotable {
 
@@ -67,9 +67,9 @@ final class Regression_wp14_self_forged_announcement_unvotable {
   /**
    * The epoch the live slots this regression replays (≈1.24 M, under {@link
    * LeiosTestStake#DEVNET_EPOCHS}) fall in. A committee may only vote for slots inside the epoch it
-   * was derived for, so the fixture is built for the epoch its own slots belong to — otherwise every
-   * assertion below would pass or fail for the epoch binding rather than for the closure gate it is
-   * about.
+   * was derived for, so the fixture is built for the epoch its own slots belong to — otherwise
+   * every assertion below would pass or fail for the epoch binding rather than for the closure gate
+   * it is about.
    */
   private static final long LIVE_EPOCH = LeiosTestStake.DEVNET_EPOCHS.applyAsLong(1_240_486L);
 
@@ -176,26 +176,27 @@ final class Regression_wp14_self_forged_announcement_unvotable {
   /**
    * (WP15) The REAL closure check: bean forges its own EB through the PRODUCTION announce path
    * ({@code announceOverflow} — packing from an armed mempool, publishing into the producer store,
-   * mirroring into the demo store), the forge-time observation registers the announcing RB, and
-   * the pulse inside the window must cast — through {@code closureHeld} as production evaluates
-   * it. Live (be06f3736): our own announcing block 52427 (rb {@code 41ec2710…}, EB
-   * {@code fd800ac8…}, 12 refs) classified <b>no-closure</b> despite the producer having forged
-   * and persisted the EB itself — a self-forged EB's closure is held BY CONSTRUCTION. (The WP14
-   * test above populated the closure via the FETCH sink, so it never exercised the self-forge
-   * deposit path.)
+   * mirroring into the demo store), the forge-time observation registers the announcing RB, and the
+   * pulse inside the window must cast — through {@code closureHeld} as production evaluates it.
+   * Live (be06f3736): our own announcing block 52427 (rb {@code 41ec2710…}, EB {@code fd800ac8…},
+   * 12 refs) classified <b>no-closure</b> despite the producer having forged and persisted the EB
+   * itself — a self-forged EB's closure is held BY CONSTRUCTION. (The WP14 test above populated the
+   * closure via the FETCH sink, so it never exercised the self-forge deposit path.)
    */
   @Test
   void selfForgedEbClosureIsHeldByConstructionThroughTheRealAnnouncePath() {
     // An ARMED mempool holding one forgeable tx — announceOverflow must really forge the EB.
     byte[] inputId = hash32(50);
-    java.util.Map<com.zw3rk.bean.ledger.conway.Transaction.Input,
+    java.util.Map<
+            com.zw3rk.bean.ledger.conway.Transaction.Input,
             com.zw3rk.bean.ledger.conway.UtxoEntry>
         tipUtxo = new HashMap<>();
     tipUtxo.put(
         new com.zw3rk.bean.ledger.conway.Transaction.Input(inputId, 0),
         com.zw3rk.bean.ledger.conway.UtxoEntry.ofCoin(10_000_000));
     Mempool mempool =
-        new Mempool(tipUtxo, new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0), 0, 1 << 20);
+        new Mempool(
+            tipUtxo, new com.zw3rk.bean.ledger.conway.ProtocolParams(0, 0), 0, 1 << 20);
     byte[] rawBody =
         new com.zw3rk.bean.cbor.CborWriter()
             .writeMapHeader(3)
@@ -222,8 +223,7 @@ final class Regression_wp14_self_forged_announcement_unvotable {
             .writeBool(true)
             .writeNull()
             .toByteArray();
-    assertTrue(
-        mempool.admit(txCbor) instanceof Mempool.Accepted, "the forgeable tx is admitted");
+    assertTrue(mempool.admit(txCbor) instanceof Mempool.Accepted, "the forgeable tx is admitted");
 
     List<PoolStake> dist = List.of(new PoolStake(pool(0), 100), new PoolStake(pool(40), 300));
     LeiosProducerService svc =
@@ -231,11 +231,11 @@ final class Regression_wp14_self_forged_announcement_unvotable {
                 LIVE_EPOCH,
                 LeiosTestStake.DEVNET_EPOCHS,
                 LeiosTestStake.keyed(dist),
-                  LeiosTestStake.operators(List.of(pool(0))),
-                  List.of(pool(0)),
-                  PARAMS,
-                  mempool,
-                  new LeiosProducerStore())
+                LeiosTestStake.operators(List.of(pool(0))),
+                List.of(pool(0)),
+                PARAMS,
+                mempool,
+                new LeiosProducerStore())
             .orElseThrow();
     List<DemoLeiosNotify.Vote> diffused = new CopyOnWriteArrayList<>();
     svc.enableDemoWire().setVoteObserver(diffused::addAll);
@@ -266,13 +266,13 @@ final class Regression_wp14_self_forged_announcement_unvotable {
 
   private static byte[] addr29() {
     byte[] a = new byte[29];
-    java.util.Arrays.fill(a, (byte) 0x10);
+    java.util.Arrays.fill(a, (byte) 0x60);
     return a;
   }
 
   /**
-   * (A) Backlog classification: a window already long past at classification is counted
-   * {@code expired-backlog}, NOT {@code tip-not-announcer}; a fresh miss keeps the real per-gate
+   * (A) Backlog classification: a window already long past at classification is counted {@code
+   * expired-backlog}, NOT {@code tip-not-announcer}; a fresh miss keeps the real per-gate
    * classification. This is what un-drowns the live counters (1327/1327 catch-up pollution).
    */
   @Test

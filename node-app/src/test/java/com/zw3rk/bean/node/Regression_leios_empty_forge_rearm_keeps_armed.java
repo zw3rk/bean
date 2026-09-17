@@ -57,7 +57,7 @@ final class Regression_leios_empty_forge_rearm_keeps_armed {
   }
 
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(coin));
   }
 
   private static Mempool.Tx tx(byte[] id, List<Transaction.Input> inputs, long coin) {
