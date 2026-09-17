@@ -1,0 +1,759 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.crypto;
+
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.ServiceLoader;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * The <b>BLS signature scheme</b> Ouroboros Leios (CIP-0164) uses for committee votes and
+ * aggregated certificates, behind a pluggable {@link Backend} — the same latched "crypto provider"
+ * seam {@link Ed25519}, {@link Blake2b} and {@link Vrf} use.
+ *
+ * <p><b>Variant — min-sig.</b> Signatures live in <b>G1</b> (48-byte compressed) and public keys in
+ * <b>G2</b> (96-byte compressed); the message is hashed to G1. This keeps the certificate's
+ * aggregated signature small (48 bytes) — the size that matters when many votes aggregate — at the
+ * cost of a larger per-pool registered key. Verification checks the pairing equality {@code e(H(m),
+ * pk) == e(sig, g2)}.
+ *
+ * <p>Aggregation is the homomorphism that makes Leios certificates compact: a set of signatures
+ * over the same message adds to one G1 point, and the corresponding keys add to one G2 point.
+ *
+ * <p><b>What lives here and what lives in the backend.</b> Everything in this type that needs no
+ * curve arithmetic — the sizes, the {@link PopDst} tag selection, the seed/pool-id scalar
+ * derivations, the Fait-Accompli index scalar — is implemented here in pure JVM, so the ledger and
+ * consensus modules can decode, size-check and reason about Leios keys with no native library in
+ * sight. Everything that touches BLS12-381 goes through {@link Backend}, whose only production
+ * implementation is blst-backed and lives in the {@code crypto-ffi-sodium} module, as {@code
+ * SodiumBlsVote}.
+ *
+ * <p>Before this split the whole scheme lived in {@code crypto-ffi-sodium} under <em>this</em>
+ * package, which split-packaged the native leaf with {@code :crypto} and put a native-reaching type
+ * outside the prefix the ADR-0008 consumer manifest scans (ADR-0008 deviation / ADR-0037
+ * ADR8-DEV-1). The implementation now sits under {@code ….crypto.sodium} where the ADR puts it, and
+ * the scheme's API sits here, where a pure-JVM consumer can name it.
+ *
+ * <p>Like {@link Vrf}, the default is a <em>discovery</em> rather than an implementation (there is
+ * no pure-JVM BLS12-381 and rule 10 forbids hand-rolling one): the first curve operation resolves a
+ * provider from the classpath with {@link ServiceLoader}. An explicit {@link #setBackend} before
+ * first use pre-empts it, and after first use the backend is latched.
+ *
+ * <p>See {@code lode/research/leios/bls-vote.md}.
+ */
+public final class BlsVote {
+
+  private BlsVote() {}
+
+  /** Compressed G1 signature size (bytes). */
+  public static final int SIGNATURE_SIZE = 48;
+
+  /** Compressed G2 public-key size (bytes). */
+  public static final int PUBLIC_KEY_SIZE = 96;
+
+  /** The registered-key proof-of-possession size (bytes): one compressed G1 point. */
+  public static final int POSSESSION_PROOF_SIZE = SIGNATURE_SIZE;
+
+  /**
+   * Order of the prime-order subgroups (the BLS12-381 scalar field). Public because the backend
+   * reduces secret scalars against exactly this modulus and a second copy of a consensus constant
+   * is precisely the kind of drift this seam must not introduce.
+   */
+  public static final BigInteger GROUP_ORDER =
+      new BigInteger("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001", 16);
+
+  /** Empty bytestring — the message of a Leios eligibility signature ({@code sigma_eid}). */
+  private static final byte[] EMPTY = new byte[0];
+
+  // ---- the backend seam -------------------------------------------------------------------
+
+  /**
+   * The BLS12-381 half of the scheme: every operation that needs curve arithmetic. Verification
+   * methods must return {@code false} — never throw — on malformed input, because they judge data
+   * that arrives from the chain and from the network.
+   */
+  public interface Backend {
+
+    /** IETF {@code KeyGen} over {@code ikm}, yielding the canonical secret scalar. */
+    BigInteger secretKeyFromIetfKeygen(byte[] ikm);
+
+    /** The 96-byte compressed G2 public key for a secret key: {@code pk = sk · g2}. */
+    byte[] publicKey(BigInteger secretKey);
+
+    /** {@code sigma = sk · H_{"Leios"}(aug ‖ message)} (48-byte G1). */
+    byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message);
+
+    /** The pairing check for {@link #signLeios}. */
+    boolean verifyLeios(byte[] publicKey, byte[] aug, byte[] message, byte[] signature);
+
+    /** The demo-wire (magic-164 prototype) vote signature — IETF POP ciphersuite, no aug. */
+    byte[] signDemoVote(BigInteger secretKey, byte[] message);
+
+    /** The pairing check for {@link #signDemoVote}. */
+    boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature);
+
+    /** cardano-base {@code createPossessionProofDSIGN} under an explicit PoP tag. */
+    byte[] possessionProof(BigInteger secretKey, PopDst dst);
+
+    /** cardano-base {@code verifyPossessionProofDSIGN} under an explicit PoP tag. */
+    boolean verifyPossessionProof(byte[] publicKey, byte[] proof, PopDst dst);
+
+    /** Reference {@code verify_cert_fa_pure}: the aggregate check under {@code Σ pk}. */
+    boolean fastAggregateVerifyLeios(
+        List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature);
+
+    /** Reference {@code hash_sigs}: SHA-256 over the serialized eligibility signatures. */
+    byte[] hashSigs(List<byte[]> sigmaEids);
+
+    /** Reference {@code gen_cert_fa}: {@code {sigma_tilde_eid, sigma_tilde_m}}. */
+    byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs);
+
+    /** Reference {@code verify_cert_fa}: both the eligibility and the message pairing. */
+    boolean verifyCertFa(
+        List<byte[]> allPublicKeys,
+        List<byte[]> nonPersistentKeys,
+        List<byte[]> nonPersistentSigmaEids,
+        byte[] eid,
+        byte[] ebHash,
+        byte[] sigmaTildeM);
+
+    /** Reference {@code make_pop}: the 96-byte CIP-0164 {@code mu1 ‖ mu2} proof. */
+    byte[] makeLeiosPop(BigInteger secretKey, byte[] publicKey);
+
+    /** Reference {@code check_pop}. */
+    boolean verifyLeiosPop(byte[] publicKey, byte[] pop);
+
+    /** Aggregate signatures by point addition in G1. */
+    byte[] aggregateSignatures(List<byte[]> signatures);
+
+    /** Aggregate public keys by point addition in G2. */
+    byte[] aggregatePublicKeys(List<byte[]> publicKeys);
+  }
+
+  /** Installed backend; {@code null} until the first curve operation resolves one. */
+  private static volatile Backend backend;
+
+  /** Latch: set the first time a real backend serves a curve operation (see {@link Vrf}). */
+  private static final AtomicBoolean blsUsed = new AtomicBoolean(false);
+
+  /**
+   * Install the BLS backend. Call once at startup, before any curve operation. Re-installing the
+   * same implementation is an idempotent no-op; swapping to a different implementation after first
+   * use throws {@link IllegalStateException} (the backend is latched) — a mid-run swap of the type
+   * that judges committee votes and certificates is a consensus hazard, not a configuration knob.
+   */
+  public static synchronized void setBackend(Backend newBackend) {
+    Objects.requireNonNull(newBackend, "backend must not be null");
+    Backend current = backend;
+    boolean relied = blsUsed.get() && current != null && !(current instanceof Unavailable);
+    if (relied && newBackend.getClass() != current.getClass()) {
+      throw new IllegalStateException(
+          "BLS backend is latched after first use: install once at startup, before any vote or"
+              + " certificate is signed or verified. Refusing to swap "
+              + current.getClass().getName()
+              + " for "
+              + newBackend.getClass().getName()
+              + " mid-run.");
+    }
+    backend = newBackend;
+  }
+
+  /** Reset to "not resolved" and release the latch. Package-private: tests only. */
+  static void resetBackendForTesting() {
+    backend = null;
+    blsUsed.set(false);
+  }
+
+  /** The class name of the backend currently in force — for diagnostics and seam assertions. */
+  public static String backendName() {
+    return resolve().getClass().getName();
+  }
+
+  private static Backend use() {
+    Backend b = resolve();
+    if (!(b instanceof Unavailable) && !blsUsed.get()) {
+      blsUsed.compareAndSet(false, true);
+    }
+    return b;
+  }
+
+  private static Backend resolve() {
+    Backend b = backend;
+    return b != null ? b : discover();
+  }
+
+  private static synchronized Backend discover() {
+    Backend already = backend;
+    if (already != null) {
+      return already;
+    }
+    Backend found;
+    try {
+      found =
+          ServiceLoader.load(Backend.class, BlsVote.class.getClassLoader())
+              .findFirst()
+              .orElseGet(() -> new Unavailable(null));
+    } catch (Throwable t) {
+      found = new Unavailable(t);
+    }
+    backend = found;
+    return found;
+  }
+
+  /**
+   * The backend in force when no provider could be resolved: every curve operation fails loudly.
+   */
+  private record Unavailable(Throwable cause) implements Backend {
+
+    private IllegalStateException missing() {
+      return new IllegalStateException(
+          "no BLS12-381 backend is installed. The :crypto module is pure-JVM (ADR-0008) and has no"
+              + " pairing implementation to fall back on; put the crypto-ffi-sodium module on"
+              + " the classpath (its SodiumBlsVote registers itself as a ServiceLoader provider),"
+              + " or install one explicitly with BlsVote.setBackend(...) before first use.",
+          cause);
+    }
+
+    @Override
+    public BigInteger secretKeyFromIetfKeygen(byte[] ikm) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] publicKey(BigInteger secretKey) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message) {
+      throw missing();
+    }
+
+    @Override
+    public boolean verifyLeios(byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] signDemoVote(BigInteger secretKey, byte[] message) {
+      throw missing();
+    }
+
+    @Override
+    public boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] possessionProof(BigInteger secretKey, PopDst dst) {
+      throw missing();
+    }
+
+    @Override
+    public boolean verifyPossessionProof(byte[] publicKey, byte[] proof, PopDst dst) {
+      throw missing();
+    }
+
+    @Override
+    public boolean fastAggregateVerifyLeios(
+        List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] hashSigs(List<byte[]> sigmaEids) {
+      throw missing();
+    }
+
+    @Override
+    public byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs) {
+      throw missing();
+    }
+
+    @Override
+    public boolean verifyCertFa(
+        List<byte[]> allPublicKeys,
+        List<byte[]> nonPersistentKeys,
+        List<byte[]> nonPersistentSigmaEids,
+        byte[] eid,
+        byte[] ebHash,
+        byte[] sigmaTildeM) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] makeLeiosPop(BigInteger secretKey, byte[] publicKey) {
+      throw missing();
+    }
+
+    @Override
+    public boolean verifyLeiosPop(byte[] publicKey, byte[] pop) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] aggregateSignatures(List<byte[]> signatures) {
+      throw missing();
+    }
+
+    @Override
+    public byte[] aggregatePublicKeys(List<byte[]> publicKeys) {
+      throw missing();
+    }
+  }
+
+  // ---- key derivation -----------------------------------------------------------------------
+
+  /**
+   * Derive a non-zero scalar secret key from a seed (Blake2b-256 of the seed, reduced mod the group
+   * order). A convenience for tests + deterministic devnet keys; the production key generation must
+   * follow the pinned IETF KeyGen. PIN-AT-BUILD.
+   */
+  public static BigInteger secretKeyFromSeed(byte[] seed) {
+    BigInteger sk = new BigInteger(1, Blake2b.hash256(seed)).mod(GROUP_ORDER);
+    return sk.signum() == 0 ? BigInteger.ONE : sk;
+  }
+
+  /**
+   * Derive a production BLS secret scalar with the IETF {@code KeyGen} operation.
+   *
+   * <p>This delegates to blst's pinned HKDF-SHA256 implementation; it does not reimplement the
+   * primitive. See {@code lode/research/mithril/bean-native-signer.md}.
+   */
+  public static BigInteger secretKeyFromIetfKeygen(byte[] ikm) {
+    return use().secretKeyFromIetfKeygen(ikm);
+  }
+
+  /** The public key (96-byte compressed G2) for a secret key: {@code pk = sk · g2}. */
+  public static byte[] publicKey(BigInteger secretKey) {
+    return use().publicKey(secretKey);
+  }
+
+  // ---- Leios vote scheme (CIP-0164 §5; ouroboros-leios crypto-benchmarks.rs/src/bls_vote.rs) ----
+  //
+  // A vote signs under DST "Leios" with the election id (eid) as the hash-to-curve AUGMENTATION:
+  //   sign(sk, eid, m) = sk · H_{"Leios"}(eid ‖ m)
+  // A non-persistent vote is the pair (sigma_eid, sigma_m):
+  //   sigma_eid = sign(sk, eid, "")        — the eligibility/sortition proof (gen_sigma_eid)
+  //   sigma_m   = sign(sk, eid, eb_hash)   — the message signature (gen_sig)
+  // A persistent committee member casts sigma_m alone. eb_hash is the hash of the RB header that
+  // announces the EB (CIP-0164), not the EB body. Sigs are 48-byte G1 (min-sig); keys 96-byte G2.
+
+  /**
+   * The core Leios signature {@code sigma = sk · H_{"Leios"}(aug ‖ message)} (48-byte G1) — the
+   * reference {@code bls_vote::sign(m, DST, aug=eid)}.
+   */
+  public static byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message) {
+    return use().signLeios(secretKey, aug, message);
+  }
+
+  /**
+   * Verify a Leios signature — the pairing equality {@code e(sig, g2) == e(H_{"Leios"}(aug ‖
+   * message), pk)}. Both points are full-validated (encoding, on-curve, prime-order subgroup,
+   * non-identity) before the pairing. Returns {@code false} (never throws) on malformed input.
+   */
+  public static boolean verifyLeios(
+      byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
+    return use().verifyLeios(publicKey, aug, message, signature);
+  }
+
+  /**
+   * The eligibility / sortition signature {@code sigma_eid = sign(sk, eid, "")} (reference {@code
+   * gen_sigma_eid}).
+   */
+  public static byte[] signEligibility(BigInteger secretKey, byte[] eid) {
+    return signLeios(secretKey, eid, EMPTY);
+  }
+
+  /**
+   * A vote's message signature {@code sigma_m = sign(sk, eid, eb_hash)} (reference {@code gen_sig})
+   * — the whole signature of a <b>persistent</b> vote, and the second half of a non-persistent one.
+   */
+  public static byte[] signVoteMessage(BigInteger secretKey, byte[] eid, byte[] ebHash) {
+    return signLeios(secretKey, eid, ebHash);
+  }
+
+  /**
+   * A full <b>non-persistent</b> vote {@code (sigma_eid, sigma_m)} (reference {@code gen_vote}).
+   */
+  public static byte[][] genVote(BigInteger secretKey, byte[] eid, byte[] ebHash) {
+    return new byte[][] {signEligibility(secretKey, eid), signVoteMessage(secretKey, eid, ebHash)};
+  }
+
+  /**
+   * Verify a <b>persistent</b> vote: {@code sigma_m} over election {@code eid} and {@code ebHash}.
+   */
+  public static boolean verifyPersistentVote(
+      byte[] publicKey, byte[] eid, byte[] ebHash, byte[] sigmaM) {
+    return verifyLeios(publicKey, eid, ebHash, sigmaM);
+  }
+
+  /**
+   * Verify a <b>non-persistent</b> vote (reference {@code verify_vote}): the eligibility signature
+   * {@code sigma_eid} over {@code (eid, "")} AND the message signature {@code sigma_m} over {@code
+   * (eid, ebHash)} — both must hold.
+   */
+  public static boolean verifyNonpersistentVote(
+      byte[] publicKey, byte[] eid, byte[] ebHash, byte[] sigmaEid, byte[] sigmaM) {
+    return verifyLeios(publicKey, eid, EMPTY, sigmaEid)
+        && verifyLeios(publicKey, eid, ebHash, sigmaM);
+  }
+
+  // ---- Demo-wire prototype vote scheme (the LIVE Leios testnet, not the CIP) --------------------
+  //
+  // The deployed magic-164 prototype signs committee votes with cardano-base's
+  // `BLS12381MinSigDSIGN`
+  // under the IETF "POP" ciphersuite as the DST and NO augmentation. The vote key is NOT a
+  // registered key: the prototype DERIVES each pool's signing key from its pool id (cold-key hash),
+  // flagged "FIXME: REMOVE THIS" upstream. See lode/research/leios/testnet-wire.md §CONFIRMED.
+
+  /**
+   * Derive a pool's <b>demo-wire</b> BLS voting secret key from its pool id (cold-key hash),
+   * matching the prototype's {@code rawDeserialiseSignKeyDSIGN(poolId ‖ 0x00…)}: the 28-byte (or
+   * shorter) pool id is zero-padded on the right to 32 bytes, read as a <b>big-endian</b> integer,
+   * and reduced <b>mod the group order</b>. The zero scalar is rejected, as in cardano-base.
+   * <b>NOTE</b> this key is derived from <em>public</em> data — the prototype's deliberate demo
+   * hack, not a secret; the CIP end state uses a real registered key.
+   */
+  public static BigInteger demoVoteSecretKeyFromPoolId(byte[] poolId) {
+    if (poolId.length > 32) {
+      throw new IllegalArgumentException("pool id must be ≤ 32 bytes, got " + poolId.length);
+    }
+    byte[] seed = new byte[32];
+    System.arraycopy(poolId, 0, seed, 0, poolId.length); // high-order bytes; rest zero-padded
+    BigInteger sk = new BigInteger(1, seed).mod(GROUP_ORDER);
+    if (sk.signum() == 0) {
+      throw new IllegalArgumentException("derived demo vote key is the zero scalar");
+    }
+    return sk;
+  }
+
+  /**
+   * Sign a <b>demo-wire</b> committee vote: {@code sk · H_DST(message)} in G1 (48-byte compressed)
+   * under the IETF min-sig POP ciphersuite, no augmentation.
+   */
+  public static byte[] signDemoVote(BigInteger secretKey, byte[] message) {
+    return use().signDemoVote(secretKey, message);
+  }
+
+  /**
+   * Verify a <b>demo-wire</b> committee vote — the pairing {@code e(sig, g2) == e(H_DST(message),
+   * pk)}. Returns {@code false} (never throws) on malformed input.
+   */
+  public static boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
+    return use().verifyDemoVote(publicKey, message, signature);
+  }
+
+  // ---- Registered-key proof of possession (cardano-base DSIGNAggregatable) ----------------------
+  //
+  // Distinct from `makeLeiosPop`/`verifyLeiosPop` below, which implement the CIP-0164 reference
+  // `make_pop`/`check_pop` (the 96-byte `mu1 ‖ mu2` pair under the "Leios" DST). What travels
+  // on-chain in `pool_params.leios_key` — and what `mkLeiosCommittee` verifies before it will key a
+  // committee seat — is cardano-base's single 48-byte compressed-G1 proof:
+  //
+  //   createPossessionProofDSIGN ctx sk = signDSIGN ctx (rawEncodeFixedSized vk) sk
+  //   verifyPossessionProofDSIGN ctx vk pop = verifyDSIGN ctx vk (rawEncodeFixedSized vk) pop
+  //
+  // with `rawEncodeFixedSized vk` the 96-byte COMPRESSED G2 key. Only `ctx` — the
+  // domain-separation tag — is in motion; see `PopDst` below.
+
+  /**
+   * The domain-separation tag a <b>proof of possession</b> is created and verified under.
+   *
+   * <p>cardano-base <a href="https://github.com/IntersectMBO/cardano-base/pull/695">#695</a> is a
+   * domain-separation fix, not a cosmetic one: the pre-#695 code created and verified PoPs under
+   * the <em>signing</em> ciphersuite DST (the removed {@code minSigPoPDST}), where
+   * draft-irtf-cfrg-bls-signature-06 §4.2.3 mandates a distinct PoP ciphersuite. Every proof made
+   * under one tag fails verification under the other, in both directions — there is no overlap
+   * window.
+   *
+   * <p><b>#695 is still OPEN.</b> Flipping the tag changes the bytes bean puts on chain, so the
+   * choice is a flag whose default is <em>today's</em> behaviour ({@link #SIGNING_SUITE}). The flip
+   * at the respin is a one-line configuration change: {@code -Dcardano.bean.leios.pop.dst=pop}.
+   * Flipping early would make bean register proofs the <em>current</em> network rejects, and judge
+   * the current network's proofs invalid — the exact failure the flag exists to avoid.
+   */
+  public enum PopDst {
+    /**
+     * Pre-#695 (and today's magic-164): the min-sig <em>signing</em> ciphersuite DST, reused for
+     * PoPs. cardano-base {@code 9c6078d9…} {@code Internal.hs} {@code minSigPoPDST}. Byte-identical
+     * to the demo-wire vote DST, which is why {@code possessionProof} was originally just {@code
+     * signDemoVote(sk, pk)}.
+     */
+    SIGNING_SUITE("BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_"),
+
+    /**
+     * Post-#695: the dedicated PoP ciphersuite of draft-irtf-cfrg-bls-signature-06 §4.2.3. Leios is
+     * the min-sig variant (signatures in G1, keys in G2), so upstream's {@code popDST} resolves to
+     * the {@code G1} spelling — cardano-base {@code de557081…} {@code Internal.hs:255-259}.
+     */
+    POP_SUITE("BLS_POP_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_");
+
+    private final byte[] dst;
+
+    PopDst(String tag) {
+      this.dst = tag.getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** The tag's ASCII bytes, as passed to hash-to-curve. <b>Returns a copy.</b> */
+    public byte[] tag() {
+      return dst.clone();
+    }
+  }
+
+  /**
+   * The system property selecting the PoP domain-separation tag: {@code sig} (default, pre-#695) or
+   * {@code pop} (post-#695). Anything else is a hard error rather than a silent fallback — a typo
+   * here decides whether our registrations are accepted, and the failure is otherwise invisible
+   * until a seat sits keyless on chain.
+   */
+  public static final String POP_DST_PROPERTY = "cardano.bean.leios.pop.dst";
+
+  /**
+   * The PoP tag the no-argument {@link #possessionProof(BigInteger)} / {@link
+   * #verifyPossessionProof(byte[], byte[])} use. Read once at class initialisation from {@link
+   * #POP_DST_PROPERTY}; defaults to {@link PopDst#SIGNING_SUITE}.
+   */
+  private static final PopDst ACTIVE_POP_DST = resolvePopDst(System.getProperty(POP_DST_PROPERTY));
+
+  /**
+   * Parse the {@link #POP_DST_PROPERTY} value; {@code null}/empty selects the current default.
+   *
+   * <p>Public because the generation-driven resolution lives one module up ({@code
+   * com.zw3rk.bean.consensus.leios.LeiosPopDst} — this module cannot see the Leios prototype
+   * generation, and should not): the operator override is parsed here, the generation default is
+   * chosen there.
+   */
+  public static PopDst resolvePopDst(String value) {
+    if (value == null || value.isBlank()) {
+      return PopDst.SIGNING_SUITE;
+    }
+    return switch (value.trim().toLowerCase(Locale.ROOT)) {
+      case "sig", "signing", "bls_sig" -> PopDst.SIGNING_SUITE;
+      case "pop", "bls_pop" -> PopDst.POP_SUITE;
+      default ->
+          throw new IllegalArgumentException(
+              "-D"
+                  + POP_DST_PROPERTY
+                  + " must be \"sig\" (pre-cardano-base#695, the default) or \"pop\""
+                  + " (post-#695), but was \""
+                  + value
+                  + "\"");
+    };
+  }
+
+  /** The PoP domain-separation tag this JVM creates and verifies proofs of possession under. */
+  public static PopDst activePopDst() {
+    return ACTIVE_POP_DST;
+  }
+
+  /**
+   * The <b>registered-key</b> proof of possession for {@code secretKey} under the {@linkplain
+   * #activePopDst() active} PoP tag: {@code sk · H_DST(pk96)} in G1, 48 bytes compressed. This is
+   * cardano-base's {@code createPossessionProofDSIGN}, i.e. the exact value a pool registers.
+   *
+   * <p>NOT {@link #makeLeiosPop}, which is the 96-byte CIP-0164 {@code mu1 ‖ mu2} form.
+   */
+  public static byte[] possessionProof(BigInteger secretKey) {
+    return possessionProof(secretKey, ACTIVE_POP_DST);
+  }
+
+  /**
+   * The registered-key proof of possession for {@code secretKey} under an explicit PoP tag — the
+   * seam that lets both arms of the #695 flip be tested against fixed vectors without touching
+   * global state.
+   */
+  public static byte[] possessionProof(BigInteger secretKey, PopDst dst) {
+    return use().possessionProof(secretKey, dst);
+  }
+
+  /**
+   * Verify a <b>registered-key</b> proof of possession under the {@linkplain #activePopDst()
+   * active} PoP tag — cardano-base's {@code verifyPossessionProofDSIGN}. Returns {@code false}
+   * (never throws) on malformed input, so one bad registration cannot take a committee down — the
+   * upstream {@code mkLeiosCommittee} contract, which drops such a seat to keyless.
+   */
+  public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof) {
+    return verifyPossessionProof(publicKey, proof, ACTIVE_POP_DST);
+  }
+
+  /** Verify a registered-key proof of possession under an explicit PoP tag. */
+  public static boolean verifyPossessionProof(byte[] publicKey, byte[] proof, PopDst dst) {
+    if (publicKey == null
+        || proof == null
+        || publicKey.length != PUBLIC_KEY_SIZE
+        || proof.length != POSSESSION_PROOF_SIZE) {
+      return false;
+    }
+    return use().verifyPossessionProof(publicKey, proof, dst);
+  }
+
+  /**
+   * Verify a certificate's aggregated message signature {@code Σ sigma_m} under the aggregate of
+   * the signers' public keys over {@code (eid, message)} — the reference {@code
+   * verify_cert_fa_pure}. Returns {@code false} on malformed input or an empty key set.
+   */
+  public static boolean fastAggregateVerifyLeios(
+      List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
+    if (publicKeys.isEmpty()) {
+      return false;
+    }
+    return use().fastAggregateVerifyLeios(publicKeys, eid, message, aggregateSignature);
+  }
+
+  // ---- Fait-Accompli certificate aggregation (reference gen_cert_fa / verify_cert_fa) -----------
+  //
+  // A certificate over a mixed committee carries TWO logical signatures, but only one on the wire:
+  //   sigma_tilde_m   = Σ sigma_m_i           — plain G1 sum over ALL signers' message sigs
+  //                                             (= the CDDL `aggregated_vote_sig`, stored).
+  //   sigma_tilde_eid = Σ (h_i · sigma_eid_i) — rogue-key-hardened sum over the NON-persistent
+  //                                             voters' eligibility sigs; NOT stored — the verifier
+  //                                             rebuilds it from the per-pool sigma_eids.
+  // The per-signer scalar h_i = hashIndex(i, hashSigs(sigma_eids)) binds each contribution to the
+  // exact multiset of eligibility sigs, so an attacker cannot substitute a rogue (key, sig) pair.
+  // The non-persistent voters MUST be processed in the same canonical order on both sides.
+
+  /**
+   * {@code h = SHA256(‖ serialize(sigma_eid_i))} over the non-persistent eligibility signatures, in
+   * the given order (reference {@code hash_sigs(sigma_eids, &[])}). Each signature is hashed in its
+   * <b>96-byte uncompressed</b> form, the form blst-rust's {@code Signature::serialize()} produces
+   * — not the 48-byte compressed wire bytes. Needs the curve (the serialization is blst's), so it
+   * goes through the backend.
+   */
+  public static byte[] hashSigs(List<byte[]> sigmaEids) {
+    return use().hashSigs(sigmaEids);
+  }
+
+  /**
+   * The per-signer scalar {@code h_i = SHA256(h ‖ i_le4)} (reference {@code hash_index}). The index
+   * is 4 bytes <b>little-endian</b> ({@code i32::to_ne_bytes} on x86_64/aarch64). The 32 SHA-256
+   * bytes are blst's scalar, read <b>little-endian</b> by {@code blst_p{1,2}_mult}; we return its
+   * integer value reduced {@code mod r}. Pure arithmetic — no curve operation, so no backend.
+   */
+  public static BigInteger hashIndexScalar(int i, byte[] h) {
+    byte[] msg = new byte[h.length + 4];
+    System.arraycopy(h, 0, msg, 0, h.length);
+    msg[h.length] = (byte) i; // little-endian i32
+    msg[h.length + 1] = (byte) (i >>> 8);
+    msg[h.length + 2] = (byte) (i >>> 16);
+    msg[h.length + 3] = (byte) (i >>> 24);
+    byte[] out = newSha256().digest(msg);
+    // blst reads the 32 bytes little-endian; reverse to big-endian for BigInteger, then reduce.
+    byte[] be = new byte[out.length];
+    for (int k = 0; k < out.length; k++) {
+      be[k] = out[out.length - 1 - k];
+    }
+    return new BigInteger(1, be).mod(GROUP_ORDER);
+  }
+
+  /** SHA-256, the digest {@link #hashIndexScalar} is defined over. */
+  private static MessageDigest newSha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e); // JDK guarantees it
+    }
+  }
+
+  /**
+   * Build a Fait-Accompli certificate's two aggregate signatures (reference {@code gen_cert_fa}):
+   * {@code {sigma_tilde_eid, sigma_tilde_m}}. Only {@code sigma_tilde_m} (index 1) goes on the
+   * wire; {@code sigma_tilde_eid} (index 0) is returned for testing/symmetry.
+   */
+  public static byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs) {
+    return use().genCertFa(sigmaEids, sigmaMs);
+  }
+
+  /**
+   * Verify a Fait-Accompli certificate (reference {@code verify_cert_fa}). Both pairings must hold:
+   *
+   * <ol>
+   *   <li><b>eligibility:</b> the recomputed {@code sigma_tilde_eid = Σ h_i·sigma_eid_i} verifies
+   *       over {@code (eid, "")} under {@code pk1 = Σ h_i·pk_i};
+   *   <li><b>message:</b> {@code sigma_tilde_m} verifies over {@code (eid, eb)} under {@code Σ pk}.
+   * </ol>
+   *
+   * @param allPublicKeys every signer's key (persistent + non-persistent), in any order
+   * @param nonPersistentKeys the non-persistent voters' keys, in the SAME canonical order as {@code
+   *     nonPersistentSigmaEids}
+   * @param nonPersistentSigmaEids the non-persistent voters' eligibility sigs, canonical order
+   * @param eid the election id (the signatures' augmentation)
+   * @param ebHash the endorser-block hash the certificate certifies
+   * @param sigmaTildeM the wire {@code aggregated_vote_sig}
+   * @return {@code false} (never throws) on any malformed point or empty key set
+   */
+  public static boolean verifyCertFa(
+      List<byte[]> allPublicKeys,
+      List<byte[]> nonPersistentKeys,
+      List<byte[]> nonPersistentSigmaEids,
+      byte[] eid,
+      byte[] ebHash,
+      byte[] sigmaTildeM) {
+    if (allPublicKeys.isEmpty()
+        || nonPersistentKeys.isEmpty()
+        || nonPersistentKeys.size() != nonPersistentSigmaEids.size()) {
+      return false;
+    }
+    return use()
+        .verifyCertFa(
+            allPublicKeys, nonPersistentKeys, nonPersistentSigmaEids, eid, ebHash, sigmaTildeM);
+  }
+
+  // ---- Proof of possession (reference make_pop / check_pop) -------------------------------------
+
+  /**
+   * The Leios proof of possession {@code mu1 ‖ mu2} (96 bytes; reference {@code make_pop}): {@code
+   * mu1 = sign(sk, pk.serialize()[192B], aug="PoP")} binds the key to itself, {@code mu2 = sign(sk,
+   * "", aug="")} proves knowledge of {@code sk}.
+   */
+  public static byte[] makeLeiosPop(BigInteger secretKey, byte[] publicKey) {
+    return use().makeLeiosPop(secretKey, publicKey);
+  }
+
+  /**
+   * Verify a Leios proof of possession (reference {@code check_pop}): both {@code mu1} (over the
+   * 192-byte serialized key, aug {@code "PoP"}) and {@code mu2} (over empty, aug empty) must verify
+   * under {@code publicKey}. Returns {@code false} (never throws) on malformed input — registration
+   * data reaches it from the chain, where a decode that yields no proof is a rejected registration,
+   * not a crashed caller.
+   */
+  public static boolean verifyLeiosPop(byte[] publicKey, byte[] pop) {
+    if (publicKey == null
+        || pop == null
+        || publicKey.length != PUBLIC_KEY_SIZE
+        || pop.length != 2 * SIGNATURE_SIZE) {
+      return false;
+    }
+    return use().verifyLeiosPop(publicKey, pop);
+  }
+
+  /** Aggregate signatures (same message) by point addition in G1. The list must be non-empty. */
+  public static byte[] aggregateSignatures(List<byte[]> signatures) {
+    return use().aggregateSignatures(signatures);
+  }
+
+  /** Aggregate public keys by point addition in G2. The list must be non-empty. */
+  public static byte[] aggregatePublicKeys(List<byte[]> publicKeys) {
+    return use().aggregatePublicKeys(publicKeys);
+  }
+}

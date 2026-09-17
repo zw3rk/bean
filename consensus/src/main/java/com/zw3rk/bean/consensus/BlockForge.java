@@ -20,7 +20,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.RawTx;
@@ -28,7 +28,7 @@ import java.util.List;
 
 /**
  * Forges a Conway block header: decide slot leadership with the VRF, then assemble and KES-sign the
- * {@code header_body}. The block-producer's core, tying together the VRF ({@link SodiumVrf} /
+ * {@code header_body}. The block-producer's core, tying together the VRF ({@link Vrf} /
  * {@link LeaderElection}), the operational certificate ({@link OperationalCert}) and the KES key
  * ({@link Sum6Kes}). (Placed with the Praos pieces in ledger-conway; a consensus module is the
  * eventual home. The mempool-fed block body and network diffusion are the surrounding forge loop.)
@@ -124,8 +124,8 @@ public final class BlockForge {
    */
   public static VrfCert evaluateVrf(long slot, byte[] epochNonce, byte[] vrfSecretKey) {
     byte[] input = LeaderElection.vrfInput(slot, epochNonce);
-    byte[] proof = SodiumVrf.prove(vrfSecretKey, input);
-    return new VrfCert(SodiumVrf.proofToHash(proof), proof);
+    byte[] proof = Vrf.prove(vrfSecretKey, input);
+    return new VrfCert(Vrf.proofToHash(proof), proof);
   }
 
   /**

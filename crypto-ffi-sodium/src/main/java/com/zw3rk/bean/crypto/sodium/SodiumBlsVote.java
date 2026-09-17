@@ -1,0 +1,413 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.crypto.sodium;
+
+import com.zw3rk.bean.crypto.BlsVote;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+
+/**
+ * The blst-backed implementation of the Leios BLS vote scheme — {@link BlsVote.Backend}, composed
+ * <em>over</em> the {@link Bls12381} primitives (G1/G2 ops, hash-to-curve, the optimal-ate
+ * pairing). This is the rule-10-sanctioned pattern: we never roll our own primitive, only
+ * orchestrate a vetted one, exactly as {@code Sum6Kes} composes over Ed25519.
+ *
+ * <p>This type is the whole of the scheme's curve arithmetic. Its pure-JVM half — sizes, the {@code
+ * PopDst} tag selection, the seed/pool-id scalar derivations, the Fait-Accompli index scalar —
+ * lives in {@link BlsVote} in {@code :crypto}, so the ledger and consensus modules can name the
+ * scheme with no native library present. Before that split the entire class lived here under
+ * package {@code com.zw3rk.bean.crypto}, split-packaging the native leaf with {@code :crypto}
+ * and hiding a native-reaching type from the ADR-0008 consumer manifest (ADR-0037 ADR8-DEV-1).
+ *
+ * <p>Registered as a {@link java.util.ServiceLoader} provider ({@code
+ * META-INF/services/com.zw3rk.bean.crypto.BlsVote$Backend}), so putting this module on the
+ * classpath is enough to arm the facade; the composition root may also install it explicitly
+ * ({@code NativeCrypto.installLibsodiumBls()}), which pre-empts discovery.
+ *
+ * <p>See {@code lode/research/leios/bls-vote.md}.
+ */
+public final class SodiumBlsVote implements BlsVote.Backend {
+
+  /** Public no-arg constructor: required by {@link java.util.ServiceLoader}. */
+  public SodiumBlsVote() {}
+
+  /**
+   * The <b>Leios domain-separation tag</b> used by the live protocol — {@code const DST: &[u8;5] =
+   * b"Leios"} in ouroboros-leios {@code crypto-benchmarks.rs/src/bls_vote.rs} (the reference
+   * CIP-0164 §5 vote/cert scheme). The whole scheme — votes, aggregation, and proof of possession —
+   * signs under this single tag, distinguishing roles by the augmentation (the election id, or
+   * {@code "PoP"}), not by separate DSTs.
+   */
+  private static final byte[] LEIOS_DST = "Leios".getBytes(StandardCharsets.US_ASCII);
+
+  /** Empty bytestring — the message of a Leios eligibility signature ({@code sigma_eid}). */
+  private static final byte[] EMPTY = new byte[0];
+
+  /** Augmentation for the first proof-of-possession signature ({@code make_pop}). */
+  private static final byte[] POP_AUG = "PoP".getBytes(StandardCharsets.US_ASCII);
+
+  /** Compressed G2 generator (96 bytes) — the base point public keys are derived from. */
+  private static final byte[] G2_GENERATOR = Bls12381.g2Generator();
+
+  /** Order of the prime-order subgroups (scalar field) — the one copy lives in {@link BlsVote}. */
+  private static final BigInteger R = BlsVote.GROUP_ORDER;
+
+  private static final int SIGNATURE_SIZE = BlsVote.SIGNATURE_SIZE;
+  private static final int PUBLIC_KEY_SIZE = BlsVote.PUBLIC_KEY_SIZE;
+  private static final int POSSESSION_PROOF_SIZE = BlsVote.POSSESSION_PROOF_SIZE;
+
+  /**
+   * The prototype's vote DST — the IETF min-sig POP ciphersuite (NOT the CIP {@code "Leios"} DST).
+   * The deployed magic-164 prototype signs committee votes with cardano-base's {@code
+   * BLS12381MinSigDSIGN} under this DST and NO augmentation; see {@code
+   * lode/research/leios/testnet-wire.md §CONFIRMED}.
+   */
+  private static final byte[] DEMO_VOTE_DST =
+      "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_POP_".getBytes(StandardCharsets.US_ASCII);
+
+  @Override
+  public BigInteger secretKeyFromIetfKeygen(byte[] ikm) {
+    return new BigInteger(1, Bls12381.blstKeygen(ikm));
+  }
+
+  @Override
+  public byte[] publicKey(BigInteger secretKey) {
+    return Bls12381.g2ScalarMul(G2_GENERATOR, reduce(secretKey));
+  }
+
+  // ---- Leios vote scheme (CIP-0164 §5; ouroboros-leios crypto-benchmarks.rs/src/bls_vote.rs) ----
+  //
+  // A vote signs under DST "Leios" with the election id (eid) as the hash-to-curve AUGMENTATION:
+  //   sign(sk, eid, m) = sk · H_{"Leios"}(eid ‖ m)
+  // blst's `aug` argument is literally prepended to the message before hash-to-curve, so passing
+  // (eid ‖ m) to g1HashToGroup yields the identical preimage — i.e. byte-exact with the reference's
+  // `sk.sign(m, DST, eid)`.
+
+  @Override
+  public byte[] signLeios(BigInteger secretKey, byte[] aug, byte[] message) {
+    byte[] h = Bls12381.g1HashToGroup(concat(aug, message), LEIOS_DST);
+    return Bls12381.g1ScalarMul(h, reduce(secretKey));
+  }
+
+  /**
+   * The pairing equality {@code e(sig, g2) == e(H_{"Leios"}(aug ‖ message), pk)}. The public key
+   * (G2) and signature (G1) are full-validated (encoding, on-curve, prime-order subgroup,
+   * non-identity) via {@link #validG1}/{@link #validG2} before the pairing, so a rogue/small-
+   * subgroup point cannot bypass it. Returns {@code false} (never throws) on malformed input.
+   */
+  @Override
+  public boolean verifyLeios(byte[] publicKey, byte[] aug, byte[] message, byte[] signature) {
+    try {
+      byte[] pk = validG2(publicKey);
+      byte[] sig = validG1(signature);
+      byte[] h = Bls12381.g1HashToGroup(concat(aug, message), LEIOS_DST);
+      byte[] lhs = Bls12381.millerLoop(h, pk);
+      byte[] rhs = Bls12381.millerLoop(sig, G2_GENERATOR);
+      return Bls12381.finalVerify(lhs, rhs);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  @Override
+  public byte[] signDemoVote(BigInteger secretKey, byte[] message) {
+    return signUnderDst(secretKey, message, DEMO_VOTE_DST);
+  }
+
+  @Override
+  public boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
+    return verifyUnderDst(publicKey, message, signature, DEMO_VOTE_DST);
+  }
+
+  /** {@code signDSIGN dst message sk} — {@code sk · H_dst(message)} in G1, 48 bytes compressed. */
+  private static byte[] signUnderDst(BigInteger secretKey, byte[] message, byte[] dst) {
+    byte[] h = Bls12381.g1HashToGroup(message, dst);
+    return Bls12381.g1ScalarMul(h, reduce(secretKey));
+  }
+
+  /**
+   * {@code verifyDSIGN dst vk message sig} — the pairing check; false (never throws) on garbage.
+   */
+  private static boolean verifyUnderDst(
+      byte[] publicKey, byte[] message, byte[] signature, byte[] dst) {
+    try {
+      byte[] pk = validG2(publicKey);
+      byte[] sig = validG1(signature);
+      byte[] h = Bls12381.g1HashToGroup(message, dst);
+      return Bls12381.finalVerify(
+          Bls12381.millerLoop(h, pk), Bls12381.millerLoop(sig, G2_GENERATOR));
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  // ---- Registered-key proof of possession (cardano-base DSIGNAggregatable) ----------------------
+  //
+  //   createPossessionProofDSIGN ctx sk = signDSIGN ctx (rawEncodeFixedSized vk) sk
+  //   verifyPossessionProofDSIGN ctx vk pop = verifyDSIGN ctx vk (rawEncodeFixedSized vk) pop
+  //
+  // with `rawEncodeFixedSized vk` the 96-byte COMPRESSED G2 key. Only `ctx` — the
+  // domain-separation tag — is in motion; BlsVote.PopDst carries the cardano-base#695 flip.
+
+  @Override
+  public byte[] possessionProof(BigInteger secretKey, BlsVote.PopDst dst) {
+    return signUnderDst(secretKey, publicKey(secretKey), dst.tag());
+  }
+
+  @Override
+  public boolean verifyPossessionProof(byte[] publicKey, byte[] proof, BlsVote.PopDst dst) {
+    if (publicKey == null
+        || proof == null
+        || publicKey.length != PUBLIC_KEY_SIZE
+        || proof.length != POSSESSION_PROOF_SIZE) {
+      return false;
+    }
+    return verifyUnderDst(publicKey, publicKey, proof, dst.tag());
+  }
+
+  @Override
+  public boolean fastAggregateVerifyLeios(
+      List<byte[]> publicKeys, byte[] eid, byte[] message, byte[] aggregateSignature) {
+    if (publicKeys.isEmpty()) {
+      return false;
+    }
+    try {
+      return verifyLeios(aggregatePublicKeys(publicKeys), eid, message, aggregateSignature);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  // ---- Fait-Accompli certificate aggregation (reference gen_cert_fa / verify_cert_fa) -----------
+  //
+  //   sigma_tilde_m   = Σ sigma_m_i           — plain G1 sum over ALL signers' message sigs
+  //   sigma_tilde_eid = Σ (h_i · sigma_eid_i) — rogue-key-hardened sum over the NON-persistent
+  //                                             voters' eligibility sigs; rebuilt by the verifier.
+  // The per-signer scalar h_i = hashIndex(i, hashSigs(sigma_eids)) binds each contribution to the
+  // exact multiset of eligibility sigs, so an attacker cannot substitute a rogue (key, sig) pair.
+
+  /**
+   * {@code h = SHA256(‖ serialize(sigma_eid_i))} in the given order (reference {@code
+   * hash_sigs(sigma_eids, &[])}). Each signature is hashed in its <b>96-byte uncompressed</b> form
+   * ({@link Bls12381#g1Serialize}), the form blst-rust's {@code Signature::serialize()} produces —
+   * not the 48-byte compressed wire bytes.
+   */
+  @Override
+  public byte[] hashSigs(List<byte[]> sigmaEids) {
+    MessageDigest sha = newSha256();
+    for (byte[] sig : sigmaEids) {
+      sha.update(Bls12381.g1Serialize(validG1(sig)));
+    }
+    return sha.digest();
+  }
+
+  @Override
+  public byte[][] genCertFa(List<byte[]> sigmaEids, List<byte[]> sigmaMs) {
+    byte[] h = hashSigs(sigmaEids);
+    byte[] sigmaTildeEid = transformedSumG1(sigmaEids, h);
+    byte[] sigmaTildeM = aggregateSignatures(sigmaMs);
+    return new byte[][] {sigmaTildeEid, sigmaTildeM};
+  }
+
+  @Override
+  public boolean verifyCertFa(
+      List<byte[]> allPublicKeys,
+      List<byte[]> nonPersistentKeys,
+      List<byte[]> nonPersistentSigmaEids,
+      byte[] eid,
+      byte[] ebHash,
+      byte[] sigmaTildeM) {
+    if (allPublicKeys.isEmpty()
+        || nonPersistentKeys.isEmpty()
+        || nonPersistentKeys.size() != nonPersistentSigmaEids.size()) {
+      return false;
+    }
+    try {
+      byte[] h = hashSigs(nonPersistentSigmaEids);
+      byte[] sigmaTildeEid = transformedSumG1(nonPersistentSigmaEids, h);
+      byte[] pk1 = transformedSumG2(nonPersistentKeys, h);
+      byte[] pk = aggregatePublicKeys(allPublicKeys);
+      return verifyLeios(pk1, eid, EMPTY, sigmaTildeEid)
+          && verifyLeios(pk, eid, ebHash, sigmaTildeM);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  // ---- Proof of possession (reference make_pop / check_pop) -------------------------------------
+
+  /**
+   * {@code mu1 = sign(sk, pk.serialize()[192B], aug="PoP")} binds the key to itself, {@code mu2 =
+   * sign(sk, "", aug="")} proves knowledge of {@code sk}. {@code publicKey} is the 96-byte
+   * compressed G2 key; it is serialized to its 192-byte uncompressed form ({@link
+   * Bls12381#g2Serialize}) as the {@code mu1} message, exactly as blst-rust's {@code
+   * PublicKey::serialize()}.
+   */
+  @Override
+  public byte[] makeLeiosPop(BigInteger secretKey, byte[] publicKey) {
+    byte[] mu1 = signLeios(secretKey, POP_AUG, Bls12381.g2Serialize(publicKey));
+    byte[] mu2 = signLeios(secretKey, EMPTY, EMPTY);
+    return concat(mu1, mu2);
+  }
+
+  /**
+   * Both {@code mu1} (over the 192-byte serialized key, aug {@code "PoP"}) and {@code mu2} (over
+   * empty, aug empty) must verify under {@code publicKey}. Returns {@code false} (never throws) on
+   * malformed input: registration data reaches it from the chain, where a decode that yields no
+   * proof is a rejected registration, not a crashed caller.
+   */
+  @Override
+  public boolean verifyLeiosPop(byte[] publicKey, byte[] pop) {
+    if (publicKey == null
+        || pop == null
+        || publicKey.length != PUBLIC_KEY_SIZE
+        || pop.length != 2 * SIGNATURE_SIZE) {
+      return false;
+    }
+    try {
+      byte[] mu1 = new byte[SIGNATURE_SIZE];
+      byte[] mu2 = new byte[SIGNATURE_SIZE];
+      System.arraycopy(pop, 0, mu1, 0, SIGNATURE_SIZE);
+      System.arraycopy(pop, SIGNATURE_SIZE, mu2, 0, SIGNATURE_SIZE);
+      return verifyLeios(publicKey, POP_AUG, Bls12381.g2Serialize(publicKey), mu1)
+          && verifyLeios(publicKey, EMPTY, EMPTY, mu2);
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  /** Aggregate signatures (same message) by point addition in G1. The list must be non-empty. */
+  @Override
+  public byte[] aggregateSignatures(List<byte[]> signatures) {
+    return foldG1(signatures, "signatures");
+  }
+
+  /** Aggregate public keys by point addition in G2. The list must be non-empty. */
+  @Override
+  public byte[] aggregatePublicKeys(List<byte[]> publicKeys) {
+    return foldG2(publicKeys, "public keys");
+  }
+
+  // ---- internals ------------------------------------------------------------
+
+  private static byte[] concat(byte[] a, byte[] b) {
+    byte[] out = new byte[a.length + b.length];
+    System.arraycopy(a, 0, out, 0, a.length);
+    System.arraycopy(b, 0, out, a.length, b.length);
+    return out;
+  }
+
+  /** {@code Σ hashIndex(i,h) · points[i]} in G1 — each point validated (subgroup) before use. */
+  private static byte[] transformedSumG1(List<byte[]> points, byte[] h) {
+    byte[] acc = null;
+    for (int i = 0; i < points.size(); i++) {
+      byte[] term = Bls12381.g1ScalarMul(validG1(points.get(i)), BlsVote.hashIndexScalar(i, h));
+      acc = (acc == null) ? term : Bls12381.g1Add(acc, term);
+    }
+    return acc;
+  }
+
+  /** {@code Σ hashIndex(i,h) · points[i]} in G2 — each point validated (subgroup) before use. */
+  private static byte[] transformedSumG2(List<byte[]> points, byte[] h) {
+    byte[] acc = null;
+    for (int i = 0; i < points.size(); i++) {
+      byte[] term = Bls12381.g2ScalarMul(validG2(points.get(i)), BlsVote.hashIndexScalar(i, h));
+      acc = (acc == null) ? term : Bls12381.g2Add(acc, term);
+    }
+    return acc;
+  }
+
+  private static MessageDigest newSha256() {
+    try {
+      return MessageDigest.getInstance("SHA-256");
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e); // JDK guarantees it
+    }
+  }
+
+  private static BigInteger reduce(BigInteger sk) {
+    BigInteger m = sk.mod(R);
+    if (m.signum() == 0) {
+      throw new IllegalArgumentException("secret key reduces to zero mod the group order");
+    }
+    return m;
+  }
+
+  /**
+   * CBOR/ZCash compressed-point encoding: bit 6 (0x40) of the first byte flags the point at
+   * infinity.
+   */
+  private static final int INFINITY_FLAG = 0x40;
+
+  /**
+   * Validate an attacker-supplied compressed G1 point and return its canonical bytes: correct
+   * length, canonical encoding, on-curve, in the prime-order subgroup, and not the identity. {@link
+   * Bls12381#g1Uncompress} performs the encoding/on-curve/subgroup checks (throwing otherwise); the
+   * identity (which <em>is</em> in the subgroup) is rejected explicitly so a rogue identity element
+   * cannot be smuggled into a pairing.
+   */
+  private static byte[] validG1(byte[] point) {
+    if (point.length != SIGNATURE_SIZE) {
+      throw new IllegalArgumentException("G1 point must be " + SIGNATURE_SIZE + " bytes");
+    }
+    if ((point[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G1 point is the identity (point at infinity)");
+    }
+    return Bls12381.g1Uncompress(point); // on-curve + prime-order subgroup, else throws
+  }
+
+  /**
+   * Validate an attacker-supplied compressed G2 point and return its canonical bytes; see {@link
+   * #validG1}.
+   */
+  private static byte[] validG2(byte[] point) {
+    if (point.length != PUBLIC_KEY_SIZE) {
+      throw new IllegalArgumentException("G2 point must be " + PUBLIC_KEY_SIZE + " bytes");
+    }
+    if ((point[0] & INFINITY_FLAG) != 0) {
+      throw new IllegalArgumentException("G2 point is the identity (point at infinity)");
+    }
+    return Bls12381.g2Uncompress(point); // on-curve + prime-order subgroup, else throws
+  }
+
+  // Aggregation validates every input point (subgroup + non-identity) before adding it, so an
+  // off-subgroup or identity component cannot be folded into an aggregate signature / public key.
+  private static byte[] foldG1(List<byte[]> points, String what) {
+    if (points.isEmpty()) {
+      throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
+    }
+    byte[] acc = validG1(points.get(0));
+    for (int i = 1; i < points.size(); i++) {
+      acc = Bls12381.g1Add(acc, validG1(points.get(i)));
+    }
+    return acc;
+  }
+
+  private static byte[] foldG2(List<byte[]> points, String what) {
+    if (points.isEmpty()) {
+      throw new IllegalArgumentException("cannot aggregate an empty set of " + what);
+    }
+    byte[] acc = validG2(points.get(0));
+    for (int i = 1; i < points.size(); i++) {
+      acc = Bls12381.g2Add(acc, validG2(points.get(i)));
+    }
+    return acc;
+  }
+}

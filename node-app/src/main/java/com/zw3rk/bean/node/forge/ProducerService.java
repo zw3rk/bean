@@ -22,7 +22,7 @@ import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.ForgeTelemetrySink;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.node.ForgeAdoptionLedger;
@@ -442,10 +442,10 @@ public final class ProducerService {
   }
 
   /**
-   * Append a preformatted row to a CSV, writing {@code header} first to a fresh/empty file.
-   * DRY-9: the sole open-append-close body every {@code appendXCsv} helper shares; {@code label}
-   * carries each call site's own failed-append warning text (so the collapse is byte-identical to
-   * every inline copy it replaces).
+   * Append a preformatted row to a CSV, writing {@code header} first to a fresh/empty file. DRY-9:
+   * the sole open-append-close body every {@code appendXCsv} helper shares; {@code label} carries
+   * each call site's own failed-append warning text (so the collapse is byte-identical to every
+   * inline copy it replaces).
    */
   private static void appendCsv(Path csv, String header, String row, Object lock, String label) {
     synchronized (lock) {
@@ -779,8 +779,10 @@ public final class ProducerService {
                 leiosCertSource,
                 () -> protocolMajor,
                 () -> com.zw3rk.bean.ledger.conway.ConwayProtocolParams.MAX_BLOCK_BODY_SIZE,
-                // #168 (LX2): this single-pool convenience wrapper always forges the 10-field header
-                // (V1, no detector) — the multi-pool live node threads the auto-detect mode + detector
+                // #168 (LX2): this single-pool convenience wrapper always forges the 10-field
+                // header
+                // (V1, no detector) — the multi-pool live node threads the auto-detect mode +
+                // detector
                 // via ProducerWiring instead.
                 com.zw3rk.bean.consensus.LeiosHeaderMode.V1,
                 null));
@@ -845,10 +847,10 @@ public final class ProducerService {
    * shared platform thread (#104).
    */
   /**
-   * Parameter object for {@link #buildPoolProducer}. Its components are {@code
-   * buildPoolProducer}'s former positional parameters, in the same order (their per-component
-   * comments carried verbatim); {@code buildPoolProducer} destructures them straight back into
-   * identically named locals at the top of the method, so its body is byte-for-byte unchanged.
+   * Parameter object for {@link #buildPoolProducer}. Its components are {@code buildPoolProducer}'s
+   * former positional parameters, in the same order (their per-component comments carried
+   * verbatim); {@code buildPoolProducer} destructures them straight back into identically named
+   * locals at the top of the method, so its body is byte-for-byte unchanged.
    */
   public record PoolProducerSpec(
       ChainDb chainDb,
@@ -900,7 +902,7 @@ public final class ProducerService {
     var leiosHeaderMode = spec.leiosHeaderMode();
     var leiosHeaderDetector = spec.leiosHeaderDetector();
 
-    SodiumVrf.KeyPair vrf = new SodiumVrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
+    Vrf.KeyPair vrf = new Vrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
     ForgeLoop loop =
         new ForgeLoop(
             chainDb,
@@ -1157,7 +1159,8 @@ public final class ProducerService {
         // unsupervisable zombie: if anything escapes the follow loops, main ends, and a non-daemon
         // producer keeps the JVM alive — forging on a tip that will never advance again, with no
         // sockets, while the supervisor waits for an exit that cannot come because the supervisor
-        // restarts only on JVM exit. As a daemon the JVM exits with main and the supervisor does its
+        // restarts only on JVM exit. As a daemon the JVM exits with main and the supervisor does
+        // its
         // job. Nothing legitimate wants a producer outliving the follow loop that feeds it a tip:
         // that state produces only blocks on a frozen chain.
         .daemon()

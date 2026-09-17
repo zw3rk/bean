@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.consensus;
 
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -42,7 +42,7 @@ import java.util.Optional;
  * <ul>
  *   <li><b>VRF</b>: TPraos (Shelley–Alonzo) carries two certs (nonce + leader), verified by {@link
  *       TPraosVrf}; Praos (Babbage onward) carries one, verified via {@link
- *       LeaderElection#vrfInput} + {@link SodiumVrf}.
+ *       LeaderElection#vrfInput} + {@link Vrf}.
  *   <li><b>Nonce contribution</b>: TPraos folds {@link Nonce#fromTPraosNonceVrf} (the nonce VRF
  *       output, single hash); Praos folds {@link Nonce#fromVrfOutput} (the leader VRF output, "N"
  *       double hash).
@@ -181,7 +181,7 @@ public final class GenesisVrfReplay {
       ok = TPraosVrf.verify(tHeader, epochNonce).isPresent();
     } else {
       Optional<byte[]> out =
-          SodiumVrf.verify(
+          Vrf.verify(
               vrfVkey, LeaderElection.vrfInput(slot, epochNonce), pHeader.vrfResult().proof());
       ok = out.isPresent() && Arrays.equals(out.get(), pHeader.vrfResult().output());
     }

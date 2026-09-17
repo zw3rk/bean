@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -25,7 +26,6 @@ import com.zw3rk.bean.ledger.conway.PoolParameters;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.nio.channels.SeekableByteChannel;
@@ -277,7 +277,7 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
     final byte[] scalar;
     try {
       CborReader reader = new CborReader(MemorySegment.ofArray(cbor));
-      scalar = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      scalar = CborSegments.bytes(reader.readByteString());
       if (reader.hasRemaining()) {
         throw new IOException("trailing CBOR in Leios BLS key envelope " + file);
       }

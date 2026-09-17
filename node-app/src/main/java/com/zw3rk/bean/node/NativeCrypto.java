@@ -17,9 +17,13 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.Ed25519;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.crypto.sodium.SodiumBlake2b;
+import com.zw3rk.bean.crypto.sodium.SodiumBlsVote;
 import com.zw3rk.bean.crypto.sodium.SodiumEd25519;
+import com.zw3rk.bean.crypto.sodium.SodiumVrfBackend;
 
 /**
  * Startup wiring for the native crypto backends a node uses. Kept in node-app (the composition
@@ -91,6 +95,55 @@ public final class NativeCrypto {
       LOG.log(
           System.Logger.Level.WARNING,
           "Blake2b: libsodium unavailable, using BouncyCastle (" + t + ")");
+      return false;
+    }
+  }
+
+  /**
+   * Install the libsodium VRF backend. Unlike Ed25519 and Blake2b, {@link Vrf} has no pure-JVM
+   * default to fall back on, so this is not "choose the faster/stricter of two implementations" —
+   * it is the only implementation there is. Calling it here, at the composition root, makes the
+   * choice explicit and pre-empts the {@link java.util.ServiceLoader} discovery {@code Vrf}
+   * otherwise performs on first use; the outcome is the same backend either way.
+   *
+   * @return {@code true} if installed, {@code false} if libsodium could not be loaded.
+   */
+  public static boolean installLibsodiumVrf() {
+    try {
+      Vrf.setBackend(new SodiumVrfBackend());
+      return true;
+    } catch (Throwable t) {
+      LOG.log(System.Logger.Level.WARNING, "VRF: libsodium unavailable (" + t + ")");
+      return false;
+    }
+  }
+
+  /**
+   * Install the libsodium VRF backend, aborting startup if it cannot be loaded. A node that
+   * validates headers or forges blocks cannot proceed without a VRF, and the failure would
+   * otherwise surface at the first header — mid-sync, as an unexplained validation error.
+   */
+  public static void requireLibsodiumVrf() {
+    if (!installLibsodiumVrf()) {
+      throw new IllegalStateException(
+          "the libsodium Praos VRF is required to validate headers and to forge (ADR-0003) but "
+              + "could not be loaded; there is no pure-JVM fallback. Ensure libsodium is on the "
+              + "native library path (the nix dev shell provides it).");
+    }
+  }
+
+  /**
+   * Install the blst-backed Leios BLS backend. Same shape as {@link #installLibsodiumVrf()}: the
+   * pure-JVM {@link BlsVote} facade carries the scheme, this supplies its curve arithmetic.
+   *
+   * @return {@code true} if installed, {@code false} if blst could not be loaded.
+   */
+  public static boolean installLibsodiumBls() {
+    try {
+      BlsVote.setBackend(new SodiumBlsVote());
+      return true;
+    } catch (Throwable t) {
+      LOG.log(System.Logger.Level.WARNING, "BLS12-381: blst unavailable (" + t + ")");
       return false;
     }
   }

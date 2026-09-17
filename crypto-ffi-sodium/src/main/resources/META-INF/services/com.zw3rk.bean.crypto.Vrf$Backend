@@ -1,0 +1,4 @@
+# ADR-0008: the pure-JVM :crypto facade has no ECVRF to default to, so crypto-ffi-sodium
+# registers the libsodium one here. Putting this module on the classpath arms com.zw3rk
+# .bean.crypto.Vrf; an explicit Vrf.setBackend(...) before first use pre-empts this discovery.
+com.zw3rk.bean.crypto.sodium.SodiumVrfBackend

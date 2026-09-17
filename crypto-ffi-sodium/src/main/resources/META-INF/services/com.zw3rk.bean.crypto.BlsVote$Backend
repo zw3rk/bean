@@ -1,0 +1,4 @@
+# ADR-0008: the pure-JVM :crypto facade has no BLS12-381 pairing to default to, so
+# crypto-ffi-sodium registers the blst-backed one here. Putting this module on the classpath
+# arms com.zw3rk.bean.crypto.BlsVote; an explicit BlsVote.setBackend(...) pre-empts it.
+com.zw3rk.bean.crypto.sodium.SodiumBlsVote

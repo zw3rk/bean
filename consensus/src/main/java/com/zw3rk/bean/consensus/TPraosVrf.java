@@ -17,7 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -39,7 +39,7 @@ import java.util.Optional;
  * 0} for the nonce VRF and {@code seedL = mkNonceFromNumber 1} for the leader VRF, and {@code
  * mkNonceFromNumber n = Blake2b256(word64BE(n))} (cardano-ledger {@code BaseTypes}). A neutral
  * {@code eNonce} omits its bytes; a neutral {@code uc} skips the xor (never the case here — both
- * seeds are 32-byte hashes). The VRF is the same ietf draft-03 ECVRF as Praos ({@link SodiumVrf}).
+ * seeds are 32-byte hashes). The VRF is the same ietf draft-03 ECVRF as Praos ({@link Vrf}).
  *
  * <p><b>Initial nonce η₀.</b> For a from-genesis verification the epoch nonce of the first epoch is
  * the chain's initial nonce, which ouroboros-consensus derives ({@code
@@ -98,13 +98,13 @@ public final class TPraosVrf {
     byte[] vrfVkey = header.vrfVkey();
 
     byte[] nonceSeed = mkSeed(SEED_ETA, header.slot(), epochNonce);
-    Optional<byte[]> nonceOut = SodiumVrf.verify(vrfVkey, nonceSeed, header.nonceVrf().proof());
+    Optional<byte[]> nonceOut = Vrf.verify(vrfVkey, nonceSeed, header.nonceVrf().proof());
     if (nonceOut.isEmpty() || !Arrays.equals(nonceOut.get(), header.nonceVrf().output())) {
       return Optional.empty();
     }
 
     byte[] leaderSeed = mkSeed(SEED_L, header.slot(), epochNonce);
-    Optional<byte[]> leaderOut = SodiumVrf.verify(vrfVkey, leaderSeed, header.leaderVrf().proof());
+    Optional<byte[]> leaderOut = Vrf.verify(vrfVkey, leaderSeed, header.leaderVrf().proof());
     if (leaderOut.isEmpty() || !Arrays.equals(leaderOut.get(), header.leaderVrf().output())) {
       return Optional.empty();
     }

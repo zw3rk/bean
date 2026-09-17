@@ -18,13 +18,16 @@
 # source-level scan is a genuine substitute for THIS rule, because a Java source cannot reference a
 # type without naming it — by import or by fully-qualified use, both of which are audited.
 #
+# `consensus` used to be on this list and is deliberately NOT any more (T9, 2026-09-16): its main
+# sources now reach the VRF and the Leios BLS scheme through the pure-JVM `com.zw3rk.bean
+# .crypto.Vrf` / `.BlsVote` facades in `:crypto`, and its build file declares the native module
+# `runtimeOnly` (plus `testImplementation` for LeiosVoteBlsTest, which this rule does not scan).
+# Re-adding it means a main source started naming the binding again.
+#
 # One module per line; `#` comments and blank lines ignored.
 
 # The module that owns the binding. Its own sources obviously reference it.
 crypto-ffi-sodium
-
-# Ed25519/VRF verification on the header-validation path.
-consensus
 
 # Wires the node's crypto providers at boot and runs the forge/KES paths.
 node-app

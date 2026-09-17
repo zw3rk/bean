@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.consensus;
 
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -59,9 +59,9 @@ public final class LeadershipScheduleProbe {
       if (epochNonce.length != 32) {
         throw new IllegalArgumentException("epoch nonce must be 32 bytes");
       }
-      if (vrfSecretKey.length != SodiumVrf.SECRET_KEY_SIZE) {
+      if (vrfSecretKey.length != Vrf.SECRET_KEY_SIZE) {
         throw new IllegalArgumentException(
-            "VRF secret key must be " + SodiumVrf.SECRET_KEY_SIZE + " bytes");
+            "VRF secret key must be " + Vrf.SECRET_KEY_SIZE + " bytes");
       }
       if (sigma.compareTo(Ratio.ZERO) < 0 || sigma.compareTo(Ratio.ONE) > 0) {
         throw new IllegalArgumentException("sigma must be in [0,1]");

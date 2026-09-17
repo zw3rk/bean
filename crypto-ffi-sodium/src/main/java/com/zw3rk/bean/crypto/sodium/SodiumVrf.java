@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.crypto.sodium;
 
+import com.zw3rk.bean.crypto.Vrf;
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
@@ -35,6 +36,10 @@ import java.util.Optional;
  * vrf_cert} carries an <strong>80-byte proof</strong> + 64-byte output (verified against a live
  * node, 2026-06; <em>not</em> the 128-byte batch-compat variant, which is a separate type). Sizes
  * are queried from the library at load.
+ *
+ * <p>This is the raw binding. Consensus does not call it directly — it goes through {@link Vrf},
+ * whose {@link Vrf.Backend} this module implements in {@link SodiumVrfBackend} — so that a
+ * VRF-dependent path can be exercised with a fake backend and no native library present.
  *
  * <p>The native library is loaded and {@code sodium_init()} is run once in a static initializer;
  * the resolved downcall handles are process-global (loading the library per call would be absurd —
@@ -82,11 +87,13 @@ public final class SodiumVrf {
     // (equal to draft-03's today) while prove/verify below are draft-03; a libsodium-vrf whose
     // sizes differed would otherwise feed mis-sized buffers to the native ops. Pin the draft-03
     // contract (proof 80B / output 64B — the 128B draft-13 batch-compat is not on the wire).
-    requireSize("public key", PUBLIC_KEY_SIZE, 32);
-    requireSize("secret key", SECRET_KEY_SIZE, 64);
-    requireSize("seed", SEED_SIZE, 32);
-    requireSize("proof", PROOF_SIZE, 80);
-    requireSize("output", OUTPUT_SIZE, 64);
+    // Pinned against the facade's constants rather than against literals, so the sizes :crypto
+    // publishes to consensus and the sizes this binding queries from libsodium cannot drift apart.
+    requireSize("public key", PUBLIC_KEY_SIZE, Vrf.PUBLIC_KEY_SIZE);
+    requireSize("secret key", SECRET_KEY_SIZE, Vrf.SECRET_KEY_SIZE);
+    requireSize("seed", SEED_SIZE, Vrf.SEED_SIZE);
+    requireSize("proof", PROOF_SIZE, Vrf.PROOF_SIZE);
+    requireSize("output", OUTPUT_SIZE, Vrf.OUTPUT_SIZE);
     var ptr = ValueLayout.ADDRESS;
     var i32 = ValueLayout.JAVA_INT;
     var i64 = ValueLayout.JAVA_LONG;
@@ -118,11 +125,8 @@ public final class SodiumVrf {
 
   private SodiumVrf() {}
 
-  /** A VRF key pair: the 32-byte verification key and the 64-byte secret key. */
-  public record KeyPair(byte[] verificationKey, byte[] secretKey) {}
-
   /** Deterministically derive a VRF key pair from a 32-byte seed. */
-  public static KeyPair keypairFromSeed(byte[] seed) {
+  public static Vrf.KeyPair keypairFromSeed(byte[] seed) {
     Objects.requireNonNull(seed, "seed must not be null");
     require(seed.length == SEED_SIZE, "seed must be " + SEED_SIZE + " bytes");
     try (Arena arena = Arena.ofConfined()) {
@@ -134,7 +138,8 @@ public final class SodiumVrf {
         if (rc != 0) {
           throw new IllegalStateException("crypto_vrf_ietfdraft03_keypair_from_seed failed: " + rc);
         }
-        return new KeyPair(pk.toArray(ValueLayout.JAVA_BYTE), sk.toArray(ValueLayout.JAVA_BYTE));
+        return new Vrf.KeyPair(
+            pk.toArray(ValueLayout.JAVA_BYTE), sk.toArray(ValueLayout.JAVA_BYTE));
       } finally {
         // Wipe the native secret buffers (the 64-byte secret key + the copied-in 32-byte seed)
         // before the confined arena frees them, so freed native pages retain no live VRF key

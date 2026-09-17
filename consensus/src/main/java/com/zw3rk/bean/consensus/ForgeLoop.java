@@ -21,7 +21,7 @@ import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.BlockBody;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -252,7 +252,7 @@ public final class ForgeLoop {
   }
 
   private final ChainDb chainDb;
-  private final SodiumVrf.KeyPair vrf;
+  private final Vrf.KeyPair vrf;
   private final byte[]
       issuerColdVkey; // the header's issuer_vkey; also the opcert's authorizing key
   private final OperationalCert opcert;
@@ -601,7 +601,7 @@ public final class ForgeLoop {
    */
   public ForgeLoop(
       ChainDb chainDb,
-      SodiumVrf.KeyPair vrf,
+      Vrf.KeyPair vrf,
       byte[] issuerColdVkey,
       OperationalCert opcert,
       Sum6Kes.SignKey initialKesKey,
@@ -631,7 +631,7 @@ public final class ForgeLoop {
    */
   public ForgeLoop(
       ChainDb chainDb,
-      SodiumVrf.KeyPair vrf,
+      Vrf.KeyPair vrf,
       byte[] issuerColdVkey,
       OperationalCert opcert,
       Sum6Kes.SignKey initialKesKey,

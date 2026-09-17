@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.crypto.Vrf;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
@@ -54,7 +55,7 @@ final class SodiumVrfTest {
 
   @Test
   void provesVerifiesAndHashesRoundTrip() {
-    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
+    Vrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
     assertEquals(SodiumVrf.PUBLIC_KEY_SIZE, keys.verificationKey().length);
     assertEquals(SodiumVrf.SECRET_KEY_SIZE, keys.secretKey().length);
 
@@ -105,7 +106,7 @@ final class SodiumVrfTest {
 
   @Test
   void verifyRejectsWrongSizeProof() {
-    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
+    Vrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(3));
     byte[] msg = "test".getBytes();
     assertTrue(
         SodiumVrf.verify(keys.verificationKey(), msg, new byte[79]).isEmpty(),
@@ -126,7 +127,7 @@ final class SodiumVrfTest {
 
   @Test
   void verifyAcceptsEmptyMessage() {
-    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(7));
+    Vrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(7));
     byte[] proof = SodiumVrf.prove(keys.secretKey(), new byte[0]);
     Optional<byte[]> output = SodiumVrf.verify(keys.verificationKey(), new byte[0], proof);
     assertTrue(output.isPresent(), "empty message proof verifies");
@@ -140,10 +141,10 @@ final class SodiumVrfTest {
     // from independent heap copies read out before the wipe. Hammer both across many iterations so
     // the fill() runs every time, and assert byte-for-byte determinism + a still-valid proof.
     byte[] message = "leader-value input".getBytes();
-    SodiumVrf.KeyPair first = SodiumVrf.keypairFromSeed(seed(21));
+    Vrf.KeyPair first = SodiumVrf.keypairFromSeed(seed(21));
     byte[] firstProof = SodiumVrf.prove(first.secretKey(), message);
     for (int i = 0; i < 64; i++) {
-      SodiumVrf.KeyPair k = SodiumVrf.keypairFromSeed(seed(21));
+      Vrf.KeyPair k = SodiumVrf.keypairFromSeed(seed(21));
       assertArrayEquals(first.verificationKey(), k.verificationKey(), "vk deterministic at " + i);
       assertArrayEquals(first.secretKey(), k.secretKey(), "sk deterministic at " + i);
       byte[] proof = SodiumVrf.prove(k.secretKey(), message);
@@ -161,7 +162,7 @@ final class SodiumVrfTest {
     for (int i = 0; i < largeMsg.length; i++) {
       largeMsg[i] = (byte) (i & 0xFF);
     }
-    SodiumVrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(9));
+    Vrf.KeyPair keys = SodiumVrf.keypairFromSeed(seed(9));
     byte[] proof = SodiumVrf.prove(keys.secretKey(), largeMsg);
     assertEquals(SodiumVrf.PROOF_SIZE, proof.length);
     assertTrue(SodiumVrf.verify(keys.verificationKey(), largeMsg, proof).isPresent());

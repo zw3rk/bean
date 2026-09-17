@@ -18,9 +18,10 @@ package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -164,7 +165,7 @@ public final class HeaderValidator {
     }
     // 3. The VRF certificate is valid for this slot and yields the carried output.
     Optional<byte[]> output =
-        SodiumVrf.verify(d.vrfVkey(), LeaderElection.vrfInput(d.slot(), epochNonce), d.vrfProof());
+        Vrf.verify(d.vrfVkey(), LeaderElection.vrfInput(d.slot(), epochNonce), d.vrfProof());
     if (output.isEmpty() || !Arrays.equals(output.get(), d.vrfOutput())) {
       if (DIAG) {
         LOG.log(
@@ -234,20 +235,18 @@ public final class HeaderValidator {
    * <p><b>This method must be TOTAL over peer-supplied bytes</b> (BEAN-AR-20260818-09 / AR2-09).
    * Every other input {@link #verify} hands to a cryptographic primitive is already length-guarded
    * to a {@code false} verdict — {@code Ed25519.verify} (issuer cold key, ocert signature), {@code
-   * SodiumVrf.verify} (VRF key, proof) and {@code Sum6Kes.verify} (hot KES key, KES signature) all
-   * return false rather than throw. The ocert hot KES key was the exception: {@code
-   * OperationalCert}'s compact constructor throws {@link IllegalArgumentException} for anything
-   * other than 32 bytes, and {@code verify} built one straight from the wire. An escaping exception
-   * is not a stricter verdict, it is <em>no</em> verdict, and both callers are written around a
-   * boolean:
+   * Vrf.verify} (VRF key, proof) and {@code Sum6Kes.verify} (hot KES key, KES signature) all return
+   * false rather than throw. The ocert hot KES key was the exception: {@code OperationalCert}'s
+   * compact constructor throws {@link IllegalArgumentException} for anything other than 32 bytes,
+   * and {@code verify} built one straight from the wire. An escaping exception is not a stricter
+   * verdict, it is <em>no</em> verdict, and both callers are written around a boolean:
    *
    * <ul>
    *   <li>multi-peer — {@code CandidateFragment.extend} → {@code MultiPeerFollower}'s {@code
    *       failOpenOrBan}: a {@code false} bans a lone adversary (or trips the #77 quorum fail-open
-   *       for a likely bean bug), while a throw unwinds past both, all the way to {@code
-   *       runPeer}'s {@code catch (RuntimeException disconnect)} — no ban entry, no reject
-   *       evidence, just a reconnect. One registered peer could replay the same header forever at
-   *       backoff rate;
+   *       for a likely bean bug), while a throw unwinds past both, all the way to {@code runPeer}'s
+   *       {@code catch (RuntimeException disconnect)} — no ban entry, no reject evidence, just a
+   *       reconnect. One registered peer could replay the same header forever at backoff rate;
    *   <li>single-peer — {@code PeerHeaderValidator.verify} evolves its epoch nonce to the header's
    *       epoch <em>before</em> the crypto chain and restores it on a rejection ("a rejected header
    *       must not advance the nonce"); {@code HeaderMonitor.check} evolves the same way. A throw
@@ -266,15 +265,15 @@ public final class HeaderValidator {
    *
    * <p>The {@link CborException} catch covers the same defect for the fields the network decoder
    * skipped rather than typed. {@code BlockHeader.readPraosFields} — which runs first, and whose
-   * success is why {@code verify} is reached at all — uses {@code skipValue()} for {@code vrf_vkey},
-   * the VRF proof, {@code hot_vkey}, {@code kes_period} and {@code sigma}, so a header carrying, say,
-   * a {@code uint} where the VRF key belongs reaches this decode and raises out of {@code
-   * readByteString}. That is the identical escape with the identical consequences. It is caught here
-   * and nowhere else: the scope is this decode, never the crypto chain, so a fault inside a
-   * cryptographic primitive still propagates. A header the network accepts is by construction a
-   * well-formed Conway header and cannot reach the catch; were bean's own decoder ever wrong about
-   * one, the resulting {@code false} is what the follow path's fail-open machinery is built to
-   * detect and alert on, whereas today's escaping throw is silent.
+   * success is why {@code verify} is reached at all — uses {@code skipValue()} for {@code
+   * vrf_vkey}, the VRF proof, {@code hot_vkey}, {@code kes_period} and {@code sigma}, so a header
+   * carrying, say, a {@code uint} where the VRF key belongs reaches this decode and raises out of
+   * {@code readByteString}. That is the identical escape with the identical consequences. It is
+   * caught here and nowhere else: the scope is this decode, never the crypto chain, so a fault
+   * inside a cryptographic primitive still propagates. A header the network accepts is by
+   * construction a well-formed Conway header and cannot reach the catch; were bean's own decoder
+   * ever wrong about one, the resulting {@code false} is what the follow path's fail-open machinery
+   * is built to detect and alert on, whereas today's escaping throw is silent.
    */
   private static Optional<DecodedHeader> decodeHeader(byte[] header) {
     try {
@@ -289,7 +288,7 @@ public final class HeaderValidator {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader(); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    byte[] kesSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] kesSignature = CborSegments.bytes(r.readByteString());
 
     CborReader h = new CborReader(MemorySegment.ofArray(headerBody));
     h.readArrayHeader(); // 10-field header_body
@@ -303,15 +302,15 @@ public final class HeaderValidator {
     } else {
       h.readByteString(); // 2 prev_hash
     }
-    byte[] issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 (cold vkey)
-    byte[] vrfVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 4
+    byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 (cold vkey)
+    byte[] vrfVkey = CborSegments.bytes(h.readByteString()); // 4
     h.readArrayHeader(); // 5 vrf_cert = [output, proof]
-    byte[] vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    byte[] vrfProof = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] vrfOutput = CborSegments.bytes(h.readByteString());
+    byte[] vrfProof = CborSegments.bytes(h.readByteString());
     h.readUInt(); // 6 block_body_size
     h.readByteString(); // 7 block_body_hash
     h.readArrayHeader(); // 8 operational_cert
-    byte[] hotKesVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hotKesVkey = CborSegments.bytes(h.readByteString());
     if (hotKesVkey.length != Sum6Kes.VERIFICATION_KEY_SIZE) {
       // `kes_vkey = bytes .size 32` — a structural rule, not a cryptographic judgement. Refused
       // here so the OperationalCert built below (which throws on any other size) never sees a size
@@ -320,7 +319,7 @@ public final class HeaderValidator {
     }
     long counter = h.readUInt();
     long ocertKesPeriod = h.readUInt();
-    byte[] ocertSigma = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] ocertSigma = CborSegments.bytes(h.readByteString());
     // field 9 (protocol_version) is not needed here.
     return Optional.of(
         new DecodedHeader(
