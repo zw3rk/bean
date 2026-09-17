@@ -191,13 +191,13 @@ public final class LedgerState implements RewardAccountView {
    *
    * <p>cardano-ledger's Conway UTXO rule accrues a <em>valid</em> transaction's donation here
    * ({@code updateTreasuryDonation}: {@code utxosDonationL <>~ treasuryDonation}) and the EPOCH
-   * rule
-   * moves the accumulated total into the treasury and clears it ({@code Conway/Rules/Epoch.hs}:
-   * {@code casTreasuryL <>~ (utxosDonationL <> fold unclaimed)}, then {@code utxosDonationL .~
-   * zero}) — a donation therefore reaches the treasury at the <b>boundary</b>, never at the
-   * transaction. The live fold used to drop the field entirely, so its treasury drifted permanently
-   * low by Σ donations while {@code requireValueConservation} still charged it (A-MED-17a); {@code
-   * api/LedgerAccountingProvider} has always done it correctly with the same pending accumulator.
+   * rule moves the accumulated total into the treasury and clears it ({@code
+   * Conway/Rules/Epoch.hs}: {@code casTreasuryL <>~ (utxosDonationL <> fold unclaimed)}, then
+   * {@code utxosDonationL .~ zero}) — a donation therefore reaches the treasury at the
+   * <b>boundary</b>, never at the transaction. The live fold used to drop the field entirely, so
+   * its treasury drifted permanently low by Σ donations while {@code requireValueConservation}
+   * still charged it (A-MED-17a); {@code api/LedgerAccountingProvider} has always done it correctly
+   * with the same pending accumulator.
    *
    * <p>Fed by {@link #accrueTreasuryDonation} — a caller-wired accrual, like {@link #accrueFees} —
    * and drained by {@link #tickEpoch}. Journaled like every other pot mutation, so a reorg that
@@ -218,9 +218,9 @@ public final class LedgerState implements RewardAccountView {
    * with {@code psDeposits} here (a per-pool refinement would only matter on a chain that changed
    * it).
    *
-   * <p><b>BEAN-AR-20260818-25 proposed reading {@link CertState#poolDeposits()} here instead. Do not
-   * — it would refund ZERO.</b> That map exists, but nothing populates it with real deposits: the
-   * projection at {@code #validationCertState} fills it with {@code 0L} markers (see the {@code
+   * <p><b>BEAN-AR-20260818-25 proposed reading {@link CertState#poolDeposits()} here instead. Do
+   * not — it would refund ZERO.</b> That map exists, but nothing populates it with real deposits:
+   * the projection at {@code #validationCertState} fills it with {@code 0L} markers (see the {@code
    * poolDepositsAtPoint.put(poolId, 0L)} below), exactly as it does for stake deposits. Switching
    * the refund to it would credit every retiring pool's reward account 0 instead of 500 ADA, which
    * is a monotone reward divergence in the direction the finding is trying to prevent — and unlike
@@ -334,8 +334,9 @@ public final class LedgerState implements RewardAccountView {
    * <ul>
    *   <li>{@code [dereg C, reg C]} — grouped ran the (no-op) registration first and the
    *       de-registration last, leaving C unregistered; the chain ends with C registered.
-   *   <li>{@code [pool_retirement P, pool_registration P]} — grouped cancelled the (not-yet-present)
-   *       retirement first and scheduled it afterwards, so P was reaped; the chain keeps P.
+   *   <li>{@code [pool_retirement P, pool_registration P]} — grouped cancelled the
+   *       (not-yet-present) retirement first and scheduled it afterwards, so P was reaped; the
+   *       chain keeps P.
    * </ul>
    *
    * <p>Each per-certificate effect is unchanged from before — only the order is now honoured.
@@ -875,9 +876,9 @@ public final class LedgerState implements RewardAccountView {
    *
    * <p>Bumping on the reverse transition matters because the counter's job is <b>provenance</b>: it
    * names the ledger instant a snapshot was taken at, so two verdicts can be told apart. A rollback
-   * genuinely produces a new instant — the balances afterwards are not the balances before the block
-   * — and leaving the version untouched would let a post-rollback snapshot claim the identity of a
-   * pre-rollback one, in diagnostics and in any future consumer.
+   * genuinely produces a new instant — the balances afterwards are not the balances before the
+   * block — and leaving the version untouched would let a post-rollback snapshot claim the identity
+   * of a pre-rollback one, in diagnostics and in any future consumer.
    *
    * <p>It is <b>not</b> a revalidation gate, and must never become one: the held set is account
    * state too, so a held transaction can be dropped with this counter untouched, invalidating a
@@ -966,6 +967,17 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The {@code treasury_donation} accrued since the last epoch boundary and not yet moved into the
+   * treasury — the pot {@link #accrueTreasuryDonation} feeds and {@code
+   * transferPendingTreasuryDonation} drains. Read-only; exposed so a fold test can observe a
+   * donation without driving a whole epoch boundary, and so a diagnostic can report the amount in
+   * flight.
+   */
+  public long pendingTreasuryDonation() {
+    return pendingTreasuryDonation;
+  }
+
+  /**
    * EPOCH rule: move the donations accrued since the last boundary into the treasury and clear the
    * pending total (cardano-ledger {@code Conway/Rules/Epoch.hs}: {@code casTreasuryL <>~
    * utxosDonationL} then {@code utxosDonationL .~ zero}). Runs after SNAP, like the expired-deposit
@@ -979,9 +991,7 @@ public final class LedgerState implements RewardAccountView {
     }
     setPots(
         new Pots(
-            Math.addExact(pots.treasury(), pendingTreasuryDonation),
-            pots.reserves(),
-            pots.fees()));
+            Math.addExact(pots.treasury(), pendingTreasuryDonation), pots.reserves(), pots.fees()));
     long prior = pendingTreasuryDonation;
     recordUndo(() -> pendingTreasuryDonation = prior);
     pendingTreasuryDonation = 0;
@@ -1425,10 +1435,10 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * sigma-7b: the fee pot FROZEN at the last epoch boundary -- upstream's {@code ssFee}, recorded
-   * by SNAP ({@code Snap.hs:96-102}) and the only fee value the reward update may consume
-   * ({@code rPot = ssFee <> deltaR1}, {@code PulsingReward.hs:139}). The live {@code pots.fees()}
-   * keeps accruing the CURRENT epoch's fees on top; consuming it instead pays each epoch's reward
-   * pot one epoch of fees too early, which is a permanent, per-epoch divergence from the chain.
+   * by SNAP ({@code Snap.hs:96-102}) and the only fee value the reward update may consume ({@code
+   * rPot = ssFee <> deltaR1}, {@code PulsingReward.hs:139}). The live {@code pots.fees()} keeps
+   * accruing the CURRENT epoch's fees on top; consuming it instead pays each epoch's reward pot one
+   * epoch of fees too early, which is a permanent, per-epoch divergence from the chain.
    */
   private long rewardFeeSnapshot;
 
@@ -1457,8 +1467,8 @@ public final class LedgerState implements RewardAccountView {
    * from-genesis reward calculation needs (plan {@code staking-ledger-from-genesis.md} #42's 🔴
    * {@code d}-parameter/overlay item; wired here so an accounting projection can thread the
    * effective {@code d} for each pre-Conway epoch into {@link RewardsCalculator} via {@link
-   * #computeRewardUpdate}). The reward <em>formula</em> already applies {@code (1 − d)}
-   * ({@link Rewards#efficiency}); this only changes which {@code d} it sees.
+   * #computeRewardUpdate}). The reward <em>formula</em> already applies {@code (1 − d)} ({@link
+   * Rewards#efficiency}); this only changes which {@code d} it sees.
    *
    * <p>A no-op when the reward params are not seeded ({@code d} is meaningless without them — the
    * reward calc is inert in that state anyway). Journaled: if a block frame is open the prior
@@ -1511,8 +1521,8 @@ public final class LedgerState implements RewardAccountView {
    * block 4,411,744 at epoch 1337).
    *
    * @param tabled proposals tabled at bootstrap (deposit + return reward account), by action id
-   * @param expiresAfter each action's expiry epoch (it is removed entering {@code expiresAfter +
-   *     2} — the removal test {@code gasExpiresAfter < reCurrentEpoch} runs against the epoch that
+   * @param expiresAfter each action's expiry epoch (it is removed entering {@code expiresAfter + 2}
+   *     — the removal test {@code gasExpiresAfter < reCurrentEpoch} runs against the epoch that
    *     just COMPLETED; see {@link #refundExpiredProposalDeposits})
    */
   public void seedProposalDeposits(
@@ -1578,18 +1588,18 @@ public final class LedgerState implements RewardAccountView {
    *
    * <p>{@link #seedDelegations} was the only bootstrap writer of {@code registeredStake}, so bean's
    * registered population was silently the DELEGATED population. That was tolerable while nothing
-   * enforced membership; the #204 withdrawal-drain work then began enforcing it
-   * ({@code requireWithdrawalsDrainAccounts} throws {@code WithdrawalsMissingAccounts} when {@link
-   * #lookup} reports a credential unregistered, and {@code lookup} resolves a credential only when
-   * {@code registeredStake.contains(c)} while marking it {@code queried} regardless — so the
-   * {@code covers} guard passes and the membership verdict fires). A credential registered on chain
-   * but not delegating therefore false-rejects a chain-valid withdrawal, and the same seed drives
+   * enforced membership; the #204 withdrawal-drain work then began enforcing it ({@code
+   * requireWithdrawalsDrainAccounts} throws {@code WithdrawalsMissingAccounts} when {@link #lookup}
+   * reports a credential unregistered, and {@code lookup} resolves a credential only when {@code
+   * registeredStake.contains(c)} while marking it {@code queried} regardless — so the {@code
+   * covers} guard passes and the membership verdict fires). A credential registered on chain but
+   * not delegating therefore false-rejects a chain-valid withdrawal, and the same seed drives
    * {@code ProposalReturnAccountDoesNotExist}.
    *
-   * <p>The population is real rather than theoretical: bean's own POOLREAP path
-   * ({@code clearDelegationsTo}) manufactures registered-undelegated credentials at every pool
-   * retirement, and re-registering an already-registered credential is itself invalid, so such a
-   * credential can never re-enter the set once missed.
+   * <p>The population is real rather than theoretical: bean's own POOLREAP path ({@code
+   * clearDelegationsTo}) manufactures registered-undelegated credentials at every pool retirement,
+   * and re-registering an already-registered credential is itself invalid, so such a credential can
+   * never re-enter the set once missed.
    *
    * <p>In a Cardano snapshot the DState accounts map IS the registered set — an account exists iff
    * the stake credential is registered — so its key set is exactly this input, and both seed sites
@@ -1990,7 +2000,8 @@ public final class LedgerState implements RewardAccountView {
     // BEAN-AR2-20260818-10: the COMPLETED epoch, not the entering one. Upstream compares against
     // `reCurrentEpoch`, which is one behind the epoch being entered: the RATIFY inputs come from a
     // pulser created by `setFreshDRepPulsingState eNo` at the boundary INTO eNo (Conway/Rules/
-    // Epoch.hs:372, `dpCurrentEpoch = epochNo`) and consumed at the NEXT boundary, where it supplies
+    // Epoch.hs:372, `dpCurrentEpoch = epochNo`) and consumed at the NEXT boundary, where it
+    // supplies
     // `reCurrentEpoch = dpCurrentEpoch` (DRepPulser.hs:404). Passing the entering epoch expired
     // every action, and returned every deposit, exactly one boundary early.
     refundExpiredProposalDeposits(snapshots.currentEpoch() - 1);
@@ -2002,18 +2013,18 @@ public final class LedgerState implements RewardAccountView {
   /**
    * #158 — return the deposits of gov actions that have expired to their return accounts' reward
    * balances, and drop them from tracking. Called from {@link #tickEpoch} after SNAP/POOLREAP —
-   * mirroring the EPOCH-rule order so the return is reflected in the next frozen mark, never the one
-   * frozen at this same boundary. Reversible.
+   * mirroring the EPOCH-rule order so the return is reflected in the next frozen mark, never the
+   * one frozen at this same boundary. Reversible.
    *
    * <p><b>{@code completedEpoch} is the epoch that just ENDED, not the one being entered</b>
-   * (BEAN-AR2-20260818-10). Upstream's rule is {@code gasExpiresAfter < reCurrentEpoch}
-   * ({@code Conway/Rules/Ratify.hs:357}), and {@code reCurrentEpoch} lags the entering epoch by one
-   * — see the citation at the call site. Upstream's own end-to-end test pins both directions: with
-   * {@code govActionLifetime = 4} a proposal submitted in epoch P is still present after
-   * {@code passNEpochs 5} and gone only after one more ({@code Imp/EpochSpec.hs}, "Proposals survive
+   * (BEAN-AR2-20260818-10). Upstream's rule is {@code gasExpiresAfter < reCurrentEpoch} ({@code
+   * Conway/Rules/Ratify.hs:357}), and {@code reCurrentEpoch} lags the entering epoch by one — see
+   * the citation at the call site. Upstream's own end-to-end test pins both directions: with {@code
+   * govActionLifetime = 4} a proposal submitted in epoch P is still present after {@code
+   * passNEpochs 5} and gone only after one more ({@code Imp/EpochSpec.hs}, "Proposals survive
    * multiple epochs without any activity", whose comment reads {@code -- + 2 epochs to pass to get
-   * the desired effect}). Removal is therefore at P + lifetime + 2, and bean previously did it at
-   * P + lifetime + 1 — returning real deposits an epoch early, which moves σ.
+   * the desired effect}). Removal is therefore at P + lifetime + 2, and bean previously did it at P
+   * + lifetime + 1 — returning real deposits an epoch early, which moves σ.
    */
   private void refundExpiredProposalDeposits(long completedEpoch) {
     if (proposalDeposits.isEmpty()) {
@@ -2080,8 +2091,8 @@ public final class LedgerState implements RewardAccountView {
    * balances, so the tracked treasury overstated by every enacted withdrawal, permanently, and the
    * withdrawn ADA never reached anyone.
    *
-   * <p>Upstream at bean's pinned rev {@code 9edd1c66}
-   * ({@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Enact.hs:97-103}):
+   * <p>Upstream at bean's pinned rev {@code 9edd1c66} ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Enact.hs:97-103}):
    *
    * <pre>
    * TreasuryWithdrawals wdrls _ ->
@@ -2092,10 +2103,11 @@ public final class LedgerState implements RewardAccountView {
    * </pre>
    *
    * <p>So the treasury is debited by the TOTAL, and the withdrawals are keyed by the account's
-   * CREDENTIAL with the network id stripped — which is what {@code Addresses.rewardAccountCredential}
-   * produces. Upstream accumulates them for payout rather than crediting inline; both happen within
-   * the same boundary sequence, so the end state is the same and this applies them directly, the way
-   * {@link #returnEnactedProposalDeposits} already applies an enacted deposit return.
+   * CREDENTIAL with the network id stripped — which is what {@code
+   * Addresses.rewardAccountCredential} produces. Upstream accumulates them for payout rather than
+   * crediting inline; both happen within the same boundary sequence, so the end state is the same
+   * and this applies them directly, the way {@link #returnEnactedProposalDeposits} already applies
+   * an enacted deposit return.
    *
    * <p>Routing an unregistered target through {@link #creditRewardOrTreasury} is what keeps ADA
    * conserved in bean's own books: the coin is debited from the treasury with the total and then
@@ -2103,8 +2115,8 @@ public final class LedgerState implements RewardAccountView {
    * crediting would have been the worse half-fix — a correct treasury with the withdrawn ADA gone
    * from the ledger entirely.
    *
-   * <p>Reversible: the pots write and each reward credit record their inverse, so a reorg across the
-   * boundary restores both.
+   * <p>Reversible: the pots write and each reward credit record their inverse, so a reorg across
+   * the boundary restores both.
    */
   public void applyEnactedTreasuryWithdrawals(List<byte[]> rewardAccounts, List<Long> coins) {
     if (rewardAccounts == null || coins == null || rewardAccounts.size() != coins.size()) {
@@ -2124,6 +2136,13 @@ public final class LedgerState implements RewardAccountView {
     }
     long totalLong = total.longValueExact();
     if (pots != null) {
+      if (pots.treasury() < totalLong) {
+        throw new IllegalStateException(
+            "enacted treasury withdrawal exceeds available treasury: "
+                + totalLong
+                + " > "
+                + pots.treasury());
+      }
       setPots(new Pots(pots.treasury() - totalLong, pots.reserves(), pots.fees()));
     }
     for (int i = 0; i < rewardAccounts.size(); i++) {
@@ -2180,8 +2199,8 @@ public final class LedgerState implements RewardAccountView {
   /**
    * sigma-7 residual chase: print each boundary's reward update — the pot deltas, the inputs the
    * calculator consumed, and the full per-pool reward split — so an offline refold can be diffed
-   * per epoch per pool against an external oracle (KleioScan {@code stake_history.op_rewards} /
-   * a node's {@code possibleRewardUpdate}). Off by default; refold-time diagnostic only.
+   * per epoch per pool against an external oracle (KleioScan {@code stake_history.op_rewards} / a
+   * node's {@code possibleRewardUpdate}). Off by default; refold-time diagnostic only.
    */
   private static final boolean RU_DIAG = Boolean.getBoolean("cardano.bean.ru.diag");
 
@@ -2273,8 +2292,7 @@ public final class LedgerState implements RewardAccountView {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s", epoch, POOL_WATCH, n, tot,
-              sb));
+              "[pool-watch] epoch %d pool %s delegators=%d σ=%d%s", epoch, POOL_WATCH, n, tot, sb));
     }
     // WP12: freeze the pool set (pool id → VRF) WITH the stake — cardano-ledger's per-snapshot
     // ssStakePoolsSnapShot. nesPd (and thus the Leios committee) filters by THIS set, never by the
@@ -2408,8 +2426,8 @@ public final class LedgerState implements RewardAccountView {
   /**
    * An immutable, self-contained capture of the ledger-accounting state that CANNOT be re-derived
    * from the current UTxO — the settled checkpoint a persistent index backend restores on restart
-   * instead of re-folding the σ / rewards / pots from genesis. Mirrors the {@code seedX}
-   * seeding seam in reverse: {@link #snapshot()} bulk-reads it, {@link #restore} bulk-seeds it.
+   * instead of re-folding the σ / rewards / pots from genesis. Mirrors the {@code seedX} seeding
+   * seam in reverse: {@link #snapshot()} bulk-reads it, {@link #restore} bulk-seeds it.
    *
    * <p><b>What is captured</b> (and why): the frozen mark/set/go {@link Snapshots} + operating
    * epoch (the σ <em>bulk</em> — irreducible, frozen at past boundaries), the per-credential {@code
@@ -2676,11 +2694,11 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * Unwind the open block frame back to {@code mark} (LIFO, exactly as {@link #rollbackTo} unwinds a
-   * whole block), discarding the reversed closures so the frame stays a faithful inverse of what
+   * Unwind the open block frame back to {@code mark} (LIFO, exactly as {@link #rollbackTo} unwinds
+   * a whole block), discarding the reversed closures so the frame stays a faithful inverse of what
    * remains applied. Returns {@code true} when the unwind happened, {@code false} when it could not
-   * (no open frame, or a {@code mark} that does not belong to the open frame) — the caller must then
-   * treat the mutations as permanent and report them as such.
+   * (no open frame, or a {@code mark} that does not belong to the open frame) — the caller must
+   * then treat the mutations as permanent and report them as such.
    */
   public boolean undoToMark(int mark) {
     if (current == null || mark < 0 || mark > current.undos.size()) {

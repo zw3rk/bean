@@ -25,8 +25,10 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
@@ -53,6 +55,18 @@ import java.util.Set;
  *
  * <p>Operates on the caller's <b>mutable</b> {@link LedgerState} (the documented exception to the
  * immutable default, for replay throughput).
+ *
+ * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisStakingReplay}, itself driven only by {@code main()} drivers. Its output is
+ * a replayed ledger state for those drivers — a <b>harness result, not consensus evidence</b>: the node never consults it to
+ * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
+ * state.
+ *
+ * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
+ * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
+ * wiring it into a follow or resume path puts a shadow ledger on the consensus path — the exact
+ * hazard F3 names. If a production path needs this rule, take it from {@code ledger-conway} (or
+ * {@code ledger-dijkstra}) instead of reaching in here.
  */
 public final class MultiEraStakingReplay {
 
@@ -120,6 +134,22 @@ public final class MultiEraStakingReplay {
    */
   public static void applyBlock(
       LedgerState ls, byte[] rawBlock, CommitteeAuthSink committeeSink) {
+    applyBlock(ls, rawBlock, committeeSink, TxLevelProjection.active());
+  }
+
+  /**
+   * As {@link #applyBlock(LedgerState, byte[], CommitteeAuthSink)} under an explicit {@link
+   * TxLevelProjection} — the from-genesis half of the Dijkstra {@code sub_transactions} fold.
+   *
+   * <p><b>This must move together with the live fold</b> ({@code
+   * LedgerStateTracker.applyTxBody}/{@code applyHierarchy}). They are the two halves {@code
+   * MultiEraReplayPathEquivalenceTest} compares, and σ drives the leadership threshold: a producer
+   * whose boot-time replay folds a hierarchy differently from its live follow forges at the wrong
+   * rate and cannot tell. Shipping one without the other is the single failure mode {@code
+   * lode/plan/dijkstra-sub-transaction-fold.md} §5 names as "must never ship half-done".
+   */
+  public static void applyBlock(
+      LedgerState ls, byte[] rawBlock, CommitteeAuthSink committeeSink, TxLevelProjection levels) {
     SegwitBlock block = SegwitBlock.decode(rawBlock);
     Era era =
         block
@@ -155,11 +185,14 @@ public final class MultiEraStakingReplay {
         segments.size() > INVALID_TX_SEGMENT
             ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))
             : Set.of();
+    // A pre-Conway body cannot carry sub_transactions (body key 23 arrived with Dijkstra), so the
+    // projection is not consulted at all there — the pre-Conway path stays exactly as it is.
+    TxLevelProjection levelsHere = preConway ? TxLevelProjection.CONWAY : levels;
     for (int i = 0; i < bodies.size(); i++) {
       if (invalid.contains(i)) {
-        applyInvalidTxCollateral(ls, bodies.get(i), preConway);
+        applyInvalidTxCollateral(ls, bodies.get(i), preConway, levelsHere);
       } else {
-        applyTxBody(ls, bodies.get(i), preConway, committeeSink);
+        applyTxBody(ls, bodies.get(i), preConway, committeeSink, levelsHere);
       }
     }
   }
@@ -187,25 +220,34 @@ public final class MultiEraStakingReplay {
    * (clean drop vs PARTIAL) so a boot-time σ hole stays visible, never swallowed.
    */
   private static void applyInvalidTxCollateral(
-      LedgerState ls, byte[] bodyBytes, boolean preConway) {
+      LedgerState ls, byte[] bodyBytes, boolean preConway, TxLevelProjection levels) {
     final int mark = ls.undoMark();
     boolean mutated = false;
     try {
-      Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
+      Transaction tx;
+      if (levels.isHierarchy(bodyBytes)) {
+        // A phase-2-invalid Dijkstra hierarchy: the parent's is_valid suppresses every level's UTxO
+        // effect and a sub_transaction_body cannot carry collateral, so the parent's collateral is
+        // the whole of it (cardano-ledger Rules/Ledger.hs:384 → SubLedger.hs:291 →
+        // SubUtxo.hs:265-278). The parent is last in fold order. Mirrors the live tracker's
+        // applyInvalidCollateral.
+        List<TxLevelProjection.TxLevel> hierarchy = levels.levelsOf(bodyBytes);
+        tx = hierarchy.get(hierarchy.size() - 1).tx();
+      } else {
+        tx = ConwayTx.decodeBody(bodyBytes, preConway);
+      }
       mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
       ls.applyInvalidTransactionCollateral(tx);
       ls.accrueCollateralFees(tx);
     } catch (RuntimeException e) {
-      boolean clean = !mutated || ls.undoToMark(mark);
-      long total =
-          clean
-              ? ls.sigmaFoldCensus().recordDropped("staking-replay invalid-tx collateral: " + e)
-              : ls.sigmaFoldCensus().recordPartial("staking-replay invalid-tx collateral: " + e);
-      System.err.printf(
-          "⚠️ σ DIVERGENCE: staking-replay dropped a phase-2-invalid transaction's collateral%s."
-              + " Its collateral consumption / return is missing from σ and is never retried."
-              + " σ-fold drops so far: %d. Cause: %s%n",
-          clean ? "" : " AFTER PARTIALLY APPLYING IT (σ is now internally inconsistent)", total, e);
+      recordDrop(
+          ls,
+          "invalid-tx collateral",
+          "a phase-2-invalid transaction's collateral",
+          "Its collateral consumption / return is",
+          mark,
+          mutated,
+          e);
     }
   }
 
@@ -238,7 +280,15 @@ public final class MultiEraStakingReplay {
    * {@code PARTIAL} rather than as a clean skip.
    */
   private static void applyTxBody(
-      LedgerState ls, byte[] bodyBytes, boolean preConway, CommitteeAuthSink committeeSink) {
+      LedgerState ls,
+      byte[] bodyBytes,
+      boolean preConway,
+      CommitteeAuthSink committeeSink,
+      TxLevelProjection levels) {
+    if (levels.isHierarchy(bodyBytes)) {
+      applyHierarchy(ls, bodyBytes, committeeSink, levels);
+      return;
+    }
     final int mark = ls.undoMark();
     boolean mutated = false;
     try {
@@ -253,17 +303,107 @@ public final class MultiEraStakingReplay {
       // Fold the committee hot-key authorizations from the already-decoded certs (no extra decode).
       foldCommitteeCerts(tx.certificates().certs(), committeeSink);
     } catch (RuntimeException e) {
-      boolean clean = !mutated || ls.undoToMark(mark);
-      long total =
-          clean
-              ? ls.sigmaFoldCensus().recordDropped("staking-replay tx: " + e)
-              : ls.sigmaFoldCensus().recordPartial("staking-replay tx: " + e);
-      System.err.printf(
-          "⚠️ σ DIVERGENCE: staking-replay dropped a transaction it could not fold%s."
-              + " Its stake certificates and UTxO flow are missing from σ and are never retried."
-              + " σ-fold drops so far: %d. Cause: %s%n",
-          clean ? "" : " AFTER PARTIALLY APPLYING IT (σ is now internally inconsistent)", total, e);
+      recordDrop(
+          ls,
+          "tx",
+          "a transaction it could not fold",
+          "Its stake certificates and UTxO flow are",
+          mark,
+          mutated,
+          e);
     }
+  }
+
+  /**
+   * Fold one Dijkstra {@code sub_transactions} hierarchy — the from-genesis twin of {@code
+   * LedgerStateTracker.applyHierarchy}, and it must stay its twin: these two are the halves {@code
+   * MultiEraReplayPathEquivalenceTest} compares, and a boot replay that folds a hierarchy
+   * differently from the live follow gives the producer a σ its own catch-up disagrees with.
+   *
+   * <p>Sub levels first in wire order, then the parent ({@code Rules/Ledger.hs:373-387},
+   * {@code Rules/SubLedgers.hs:128-135}). Per level: the input/output flow, the treasury donation
+   * ({@code Rules/SubUtxo.hs:276}), the stake certificates ({@code Rules/SubLedger.hs:259}) and the
+   * committee certificates. The fee is taken once, from the fee-bearing (parent) level — a {@code
+   * sub_transaction_body} cannot carry key 2 and its UTXO rule is fee-free ({@code
+   * Shelley/Rules/Utxo.hs:602}). Sub-level withdrawals are never drained; the projection refuses a
+   * hierarchy that carries one (#204), and the refusal lands in the census below. It refuses a
+   * hierarchy whose sub levels carry certificates (key 4) or governance (keys 19/20) too — the pin
+   * discards those on a valid parent and upstream HEAD applies them, so folding either way would be
+   * a silent σ divergence (see {@code DijkstraLedgerValidator#requireNoUnadjudicatedSubLevelEffects}
+   * for the coordinates). In production only the PARENT level's certificates reach the fold below.
+   *
+   * <p>Decode-then-mutate and counted-not-swallowed, exactly like {@link #applyTxBody}. The replay
+   * runs unjournalled, so a mutation-phase failure is honestly recorded as {@code PARTIAL}.
+   */
+  private static void applyHierarchy(
+      LedgerState ls, byte[] bodyBytes, CommitteeAuthSink committeeSink, TxLevelProjection levels) {
+    final int mark = ls.undoMark();
+    boolean mutated = false;
+    try {
+      List<TxLevelProjection.TxLevel> hierarchy = levels.levelsOf(bodyBytes);
+      List<StakeDelegationCerts.TxStakeCerts> certsPerLevel = new ArrayList<>(hierarchy.size());
+      for (TxLevelProjection.TxLevel level : hierarchy) {
+        certsPerLevel.add(StakeDelegationCerts.fromTxBody(level.rawBody()));
+      }
+      mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
+      for (int i = 0; i < hierarchy.size(); i++) {
+        TxLevelProjection.TxLevel level = hierarchy.get(i);
+        ls.applyTransaction(level.tx());
+        if (level.feeBearing()) {
+          ls.accrueFees(level.tx().fee());
+        }
+        ls.accrueTreasuryDonation(level.tx());
+        StakeDelegationCerts.TxStakeCerts certs = certsPerLevel.get(i);
+        if (!certs.isEmpty()) {
+          ls.applyStakeCerts(certs);
+        }
+        foldCommitteeCerts(level.tx().certificates().certs(), committeeSink);
+      }
+    } catch (RuntimeException e) {
+      recordDrop(
+          ls,
+          "sub-transaction hierarchy",
+          "a sub-transaction hierarchy it could not fold",
+          "Its stake certificates and UTxO flow, at EVERY level, are",
+          mark,
+          mutated,
+          e);
+    }
+  }
+
+  /**
+   * The single exit for anything the replay could not fold — the twin of {@code
+   * LedgerStateTracker.recordFoldFailure}, and the one place this class writes to stderr.
+   *
+   * <p>Unwinds to {@code mark} when the failure came after a mutation began (the replay runs
+   * unjournalled, so that may not be possible — then the drop is honestly recorded as {@code
+   * PARTIAL} rather than as a clean skip), counts it into the {@link
+   * com.zw3rk.bean.ledger.conway.SigmaFoldCensus} the node's periodic status lines report, and
+   * says so once. {@code what} is the census label, {@code subject} names what was dropped and
+   * {@code missing} what is therefore absent from σ.
+   */
+  private static void recordDrop(
+      LedgerState ls,
+      String what,
+      String subject,
+      String missing,
+      int mark,
+      boolean mutated,
+      RuntimeException e) {
+    boolean clean = !mutated || ls.undoToMark(mark);
+    String reason = "staking-replay " + what + ": " + e;
+    long total =
+        clean
+            ? ls.sigmaFoldCensus().recordDropped(reason)
+            : ls.sigmaFoldCensus().recordPartial(reason);
+    System.err.printf(
+        "⚠️ σ DIVERGENCE: staking-replay dropped %s%s. %s missing from σ and is never retried."
+            + " σ-fold drops so far: %d. Cause: %s%n",
+        subject,
+        clean ? "" : " AFTER PARTIALLY APPLYING IT (σ is now internally inconsistent)",
+        missing,
+        total,
+        e);
   }
 
   /**

@@ -29,9 +29,11 @@ import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.SigmaFoldCensus;
 import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.List;
@@ -114,6 +116,31 @@ public final class LedgerStateTracker
    * #applyCertifiedBlock}) — there it would wedge the follow on a block a network quorum certified.
    */
   private boolean foldFailureEnforce = Boolean.getBoolean("cardano.bean.sigma.fold.enforce");
+
+  /**
+   * The transaction-level projection this fold uses, or {@code null} for the process-wide
+   * {@linkplain TxLevelProjection#active() armed} one (the normal case — {@code node-app} arms the
+   * Dijkstra projection at boot, and nothing armed means the inert Conway identity). Set explicitly
+   * only by a test that wants one tracker to fold differently from the process.
+   *
+   * <p>Resolved lazily rather than captured at construction, so a tracker built before the boot
+   * sequence arms still folds with the armed projection.
+   */
+  private TxLevelProjection txLevels;
+
+  /**
+   * Fold this tracker's transactions through {@code levels} instead of the process-wide armed
+   * projection. {@code null} restores the armed one. Tests only; production arms once, at boot.
+   */
+  public synchronized void setTxLevelProjection(TxLevelProjection levels) {
+    this.txLevels = levels;
+  }
+
+  /** The projection in force for this tracker — the explicit one, else the process's. */
+  private TxLevelProjection txLevels() {
+    TxLevelProjection explicit = txLevels;
+    return explicit != null ? explicit : TxLevelProjection.active();
+  }
 
   /**
    * How often the σ-fold failure banner repeats once the first ones have been printed (mirrors
@@ -363,8 +390,11 @@ public final class LedgerStateTracker
       // parallel replay already decoded off the fold thread, else derive it here (byte-identical).
       ConwayBlockBody body = providedBody != null ? providedBody : ConwayShapedBody.of(block);
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-        if (!bt.decoded()) {
-          // The block carried a transaction this era's decoder refused. ConwayBlockBody CONTAINS
+        if (!bt.decoded() && !txLevels().isHierarchy(bt.bodyBytes())) {
+          // The block carried a transaction this era's decoder refused, and it is NOT a transaction
+          // the level projection can read either (a Dijkstra sub_transactions hierarchy is refused
+          // by the Conway decoder but folded, level by level, by applyTxBody below).
+          // ConwayBlockBody CONTAINS
           // that refusal so chain adoption does not wedge on it (magic-164, 2026-09-16: a Dijkstra
           // sub_transactions body in a ranking block froze the tip behind 490+ reorg retries), and
           // the containment deliberately stops short of hiding it. σ must know: nothing of this
@@ -474,9 +504,17 @@ public final class LedgerStateTracker
     final int mark = ledgerState.undoMark();
     boolean mutated = false;
     try {
-      byte[] rawBody;
+      // A Dijkstra sub_transactions hierarchy cannot go through ConwayTx.decodeTransaction — the
+      // Conway decoder refuses body key 23 — so the standalone envelope is opened STRUCTURALLY
+      // first. On magic-164 the key-23 payload arrived on the EB route (a standalone transaction)
+      // two hours before it arrived in a ranking block, so without this the σ fold would still
+      // count a drop for exactly the shape the UTxO sink now folds, and the two halves would
+      // disagree. Mirrors UtxoBlockDiff.openEnvelope, as isCborArray already mirrors its twin.
+      byte[] rawBody = standaloneBody(bodyBytes);
       boolean valid;
-      if (isCborArray(bodyBytes)) {
+      if (rawBody != null && txLevels().isHierarchy(rawBody)) {
+        valid = standaloneIsValid(bodyBytes);
+      } else if (isCborArray(bodyBytes)) {
         // Standalone transaction wire form [body, witness_set, valid, aux] — recover the body bytes
         // and its is_valid flag (Dijkstra drops the flag ⇒ decodeTransaction defaults valid=true).
         ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(bodyBytes);
@@ -487,7 +525,18 @@ public final class LedgerStateTracker
         rawBody = bodyBytes;
         valid = true;
       }
-      if (valid) {
+      if (valid && txLevels().isHierarchy(rawBody)) {
+        // A Dijkstra sub_transactions hierarchy — decode every level and every level's stake
+        // certificates BEFORE touching the state (the same decode-then-mutate discipline the
+        // single-level branch below uses), then fold them. See #applyHierarchy for the rules.
+        List<TxLevelProjection.TxLevel> levels = txLevels().levelsOf(rawBody);
+        List<StakeDelegationCerts.TxStakeCerts> certsPerLevel = new ArrayList<>(levels.size());
+        for (TxLevelProjection.TxLevel level : levels) {
+          certsPerLevel.add(StakeDelegationCerts.fromTxBody(level.rawBody()));
+        }
+        mutated = true; // everything below mutates; a throw past here needs the undo unwind
+        applyHierarchy(levels, certsPerLevel);
+      } else if (valid) {
         Transaction tx = ConwayTx.decodeBody(rawBody);
         StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(rawBody);
         mutated = true; // everything below mutates; a throw past here needs the undo unwind
@@ -513,6 +562,63 @@ public final class LedgerStateTracker
       }
     } catch (RuntimeException e) {
       recordFoldFailure(source, mark, mutated, e, authority);
+    }
+  }
+
+  /**
+   * Fold one Dijkstra {@code sub_transactions} hierarchy into the stake state — the σ half of the
+   * D-series apply increment, measured against cardano-ledger @ {@code 9edd1c664…} (the deployed
+   * Musashi pin; {@code lode/plan/dijkstra-sub-transaction-fold.md}).
+   *
+   * <p><b>Every level, in fold order.</b> Sub levels first, in CBOR wire order, then the parent
+   * ({@code Rules/Ledger.hs:373-387} + {@code Rules/SubLedgers.hs:128-135}, a sequential {@code
+   * foldM} over the whole {@code LedgerState}). Order matters here in a way it does not for the
+   * UTxO half: the certificate state is threaded level to level.
+   *
+   * <p><b>Per level:</b> the input/output flow into the incremental stake, the treasury donation
+   * ({@code Rules/SubUtxo.hs:276} — a sub level may carry key 22), and the stake-side certificates
+   * ({@code Rules/SubLedger.hs:259}, SUBCERTS). Governance proposal deposits come along inside
+   * {@code LedgerState.applyTransaction}, keyed by {@code tx.txId()} — which for a sub level is the
+   * SUB body's id, exactly as {@code Rules/SubLedger.hs:270} builds its {@code GovEnv}.
+   *
+   * <p><b>The fee is the parent's, once.</b> A {@code sub_transaction_body} cannot carry key 2 at
+   * all and its UTXO rule is the fee-free {@code updateUTxOStateNoFees} ({@code
+   * Shelley/Rules/Utxo.hs:602}), so the fee is taken from the fee-bearing level rather than summed
+   * — a zero default would be right today and a silent double-count the day a projection changed.
+   *
+   * <p><b>What this deliberately does NOT do:</b> it never drains a sub level's withdrawal. At the
+   * pin {@code drainAccounts} occurs exactly once in the Dijkstra era, at the parent ({@code
+   * Rules/Ledger.hs:417}), with no compensating debit for a sub level's — so the projection refuses
+   * such a hierarchy outright (#204) and this fold never sees one. The armed Dijkstra projection
+   * refuses a sub level carrying certificates (key 4) or governance (keys 19/20) for the same
+   * fail-closed reason — the pin discards those effects on a valid parent and upstream HEAD applies
+   * them, and bean does not know which rev the network runs — so the per-level certificate
+   * application below is reached, in production, only for the PARENT level, which is unambiguous.
+   * The loop stays level-generic because a test projection may legitimately project such levels,
+   * and because lifting the refusal must not then require changing the fold. And it does not reproduce the
+   * upstream survival of SUBCERTS/SUBGOV past an {@code is_valid=false} parent: that arm is
+   * unreachable in bean (a hierarchy needing phase-2 is deferred wholesale) and reads like an
+   * upstream defect, so it stays deferred rather than being implemented from a reading.
+   *
+   * <p>Mutation only: the caller decodes the levels and their certificates first and raises its
+   * {@code mutated} flag immediately before calling, so a decode failure leaves the state untouched
+   * and a mutation failure unwinds to the caller's mark rather than being mis-reported as a clean
+   * skip.
+   */
+  private void applyHierarchy(
+      List<TxLevelProjection.TxLevel> levels,
+      List<StakeDelegationCerts.TxStakeCerts> certsPerLevel) {
+    for (int i = 0; i < levels.size(); i++) {
+      TxLevelProjection.TxLevel level = levels.get(i);
+      ledgerState.applyTransaction(level.tx());
+      if (level.feeBearing()) {
+        ledgerState.accrueFees(level.tx().fee());
+      }
+      ledgerState.accrueTreasuryDonation(level.tx());
+      StakeDelegationCerts.TxStakeCerts certs = certsPerLevel.get(i);
+      if (!certs.isEmpty()) {
+        ledgerState.applyStakeCerts(certs);
+      }
     }
   }
 
@@ -616,17 +722,69 @@ public final class LedgerStateTracker
   }
 
   /**
+   * The transaction body bytes of {@code payload}, read <b>without decoding the body</b>: the whole
+   * payload when it is a bare body map, element 0 when it is a standalone {@code [body,
+   * witness_set, (is_valid,) aux]} array, and {@code null} when it is neither (or is malformed —
+   * the refusal belongs to the decode below, which reports it with its own message).
+   *
+   * <p>It exists so a body this era's Conway decoder refuses — a Dijkstra {@code sub_transactions}
+   * hierarchy — can still be recognised and folded level by level. Mirrors {@code
+   * UtxoBlockDiff.openEnvelope}.
+   */
+  private static byte[] standaloneBody(byte[] payload) {
+    if (!isCborArray(payload)) {
+      return payload.length > 0 ? payload : null;
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(payload));
+      r.readArrayHeader();
+      return r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    } catch (RuntimeException notAWellFormedEnvelope) {
+      return null;
+    }
+  }
+
+  /**
+   * The {@code is_valid} of a standalone transaction, read structurally: a 4-element envelope
+   * carries the deprecated flag, a 3-element one does not (Dijkstra moved it to block level), and a
+   * bare body map is always valid. Same arithmetic as {@code ConwayTx.decodeTransaction}.
+   */
+  private static boolean standaloneIsValid(byte[] payload) {
+    if (!isCborArray(payload)) {
+      return true;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(payload));
+    long n = r.readArrayHeader();
+    r.readRawItem(); // body
+    r.readRawItem(); // witness_set
+    return n < 4 || r.readBool();
+  }
+
+  /**
    * #159: fold a phase-2-invalid tx's collateral into the incremental stake (the off-heap UTxO sink
    * applies it; σ must mirror it). Only the collateral moves — no regular outputs, no certificates.
    * Defensive (best-effort, like {@link #applyTxBody}): a decode failure must never stall the
    * follow — but it is counted, not swallowed. Dropping a collateral fold desynchronises σ's UTxO
    * half from the off-heap UTxO sink, which DOES apply it: the exact #159 drift class.
+   *
+   * <p>For a Dijkstra {@code sub_transactions} hierarchy the collateral is the
+   * <b>parent's alone</b> and there is nothing else to fold: the parent's {@code is_valid} reaches every sub level
+   * through {@code SubLedgerEnv} ({@code Rules/Ledger.hs:384} → {@code Rules/SubLedger.hs:291}) and
+   * {@code dijkstraSubUtxoTransition} returns the state unchanged when it is false ({@code
+   * Rules/SubUtxo.hs:265-278}), while a {@code sub_transaction_body} cannot carry collateral at all
+   * (keys 13/16/17 are refused at decode). Mirrors {@code UtxoBlockDiff.applyLevels}'s invalid arm.
    */
   private synchronized void applyInvalidCollateral(byte[] bodyBytes, FoldAuthority authority) {
     final int mark = ledgerState.undoMark();
     boolean mutated = false;
     try {
-      Transaction tx = ConwayTx.decodeBody(bodyBytes);
+      Transaction tx;
+      if (txLevels().isHierarchy(bodyBytes)) {
+        List<TxLevelProjection.TxLevel> levels = txLevels().levelsOf(bodyBytes);
+        tx = levels.get(levels.size() - 1).tx(); // the parent is last in fold order
+      } else {
+        tx = ConwayTx.decodeBody(bodyBytes);
+      }
       mutated = true;
       ledgerState.applyInvalidTransactionCollateral(tx);
       // A-MED-17b: the forfeited collateral is fee income and must reach the fees pot (see

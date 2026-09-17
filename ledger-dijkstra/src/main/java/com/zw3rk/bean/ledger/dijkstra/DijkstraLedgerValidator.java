@@ -16,22 +16,24 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
-import com.zw3rk.bean.ledger.conway.Addresses;
+import com.zw3rk.bean.ledger.conway.AdmissionRules;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.CertState;
-import com.zw3rk.bean.ledger.conway.ConwayApplyTxErr;
+import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
-import com.zw3rk.bean.ledger.conway.MaryValueEncoder;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.ValueConservation;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -349,6 +351,81 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
+   * The <b>fold-ordered levels</b> of {@code decoded} — the D-series apply counterpart of {@link
+   * #conwayProjection}, and the {@code ledger-dijkstra} half of the {@link TxLevelProjection} seam.
+   * Sub levels first, in wire order, then the parent; a transaction with no {@code
+   * sub_transactions} projects to exactly one level, itself.
+   *
+   * <p><b>Each level carries its own id.</b> {@link #withGuards} already rebuilds the Conway
+   * transaction with {@code body.txId()} — Blake2b-256 over that body's own original bytes —
+   * because the vkey witnesses of a level sign that id. Applied to {@code sub.body()} it therefore
+   * yields exactly the id cardano-ledger keys a sub level's outputs under ({@code
+   * Rules/SubUtxo.hs:268} → {@code Shelley/Rules/Utxo.hs:621} → {@code State/UTxO.hs:158} →
+   * {@code Core.hs:656}: {@code txouts} hashes the level's own annotated body, never the parent's).
+   * Sub-level {@code GovActionId}s key under the same id ({@code Rules/SubLedger.hs:270}), which
+   * falls out for free because {@code LedgerState.applyTransaction} keys them off {@code
+   * tx.txId()}.
+   *
+   * <p><b>Only the parent is fee-bearing</b> ({@code Shelley/Rules/Utxo.hs:602},
+   * {@code updateUTxOStateNoFees}); a {@code sub_transaction_body} cannot carry key 2 at all, so
+   * this is stated rather than inferred from a zero.
+   *
+   * <p><b>A sub-level withdrawal is refused, not folded.</b> At the pin, {@code drainAccounts}
+   * occurs exactly once in the whole Dijkstra era — at the parent ({@code Rules/Ledger.hs:417}) —
+   * while a sub level's withdrawal still counts toward aggregate {@code consumed}. No compensating
+   * debit was found, upstream or at HEAD. Folding one would credit an account upstream never
+   * debits, so this projection refuses the hierarchy exactly as {@code
+   * requireNoUncheckedWithdrawals} refuses it on the decide side ({@code #204},
+   * {@code Regression_204_subtx_withdrawal_fails_closed}). The refusal reaches a fold site as the
+   * same counted, quarantining drop an undecodable body already takes — loud, never a silent
+   * partial apply.
+   *
+   * <p><b>Sub-level certificates (key 4) and governance (keys 19/20) are refused the same way</b>,
+   * because the pin and upstream HEAD disagree about whether a valid parent keeps or discards them
+   * and bean does not know which rev magic-164 runs. See {@link
+   * #requireNoUnadjudicatedSubLevelEffects} for the coordinates and for what has to happen before
+   * the refusal can be lifted. A <em>parent</em>-level certificate or governance action is not
+   * ambiguous and folds unchanged.
+   */
+  public static List<TxLevelProjection.TxLevel> conwayLevels(
+      DijkstraTx.DecodedTransaction decoded) {
+    return conwayLevels(decoded.rawBody(), decoded.body());
+  }
+
+  /**
+   * {@link #conwayLevels(DijkstraTx.DecodedTransaction)} over a body the caller holds only as bytes
+   * plus its decode — the shape {@link DijkstraTxLevels} needs, since a fold site is handed a
+   * transaction <em>body</em>, not a whole transaction. {@code rawParentBody} must be the very
+   * bytes {@code parent} was decoded from: it is what the parent level's id is the hash of, and
+   * what its raw outputs are read back from.
+   */
+  static List<TxLevelProjection.TxLevel> conwayLevels(
+      byte[] rawParentBody, DijkstraTransaction parent) {
+    List<SubTransaction> subs = parent.subTransactionsDecoded().orElse(List.of());
+    List<TxLevelProjection.TxLevel> levels = new ArrayList<>(subs.size() + 1);
+    for (SubTransaction sub : subs) {
+      Transaction subConway = withGuards(sub.body());
+      requireNoUncheckedWithdrawals(subConway, "sub-transaction");
+      requireNoUnadjudicatedSubLevelEffects(sub.rawBody());
+      levels.add(
+          new TxLevelProjection.TxLevel(
+              sub.body().txId(),
+              sub.rawBody(),
+              subConway,
+              ConwayTx.rawOutputs(sub.rawBody()),
+              false));
+    }
+    levels.add(
+        new TxLevelProjection.TxLevel(
+            parent.txId(),
+            rawParentBody,
+            withGuards(parent),
+            ConwayTx.rawOutputs(rawParentBody),
+            true));
+    return List.copyOf(levels);
+  }
+
+  /**
    * Validate a decoded Dijkstra transaction's Conway-shaped phase-1 rules against the view. Throws
    * {@link ValidationException} on the first failure (UTXO / UTXOW / conservation / fee / network /
    * governance) and returns normally when the transaction is phase-1 valid. Rejects a transaction
@@ -453,6 +530,99 @@ public final class DijkstraLedgerValidator {
               + " with sub-transactions: the drain rule's parent/sub ordering is not implemented,"
               + " so this cannot be validated and is refused rather than admitted unchecked"
               + " (#204)");
+    }
+  }
+
+  /** {@code certificates} — the sub-level body key this projection refuses. */
+  private static final int SUB_BODY_KEY_CERTIFICATES = 4;
+
+  /** {@code voting_procedures} — the sub-level body key this projection refuses. */
+  private static final int SUB_BODY_KEY_VOTING_PROCEDURES = 19;
+
+  /** {@code proposal_procedures} — the sub-level body key this projection refuses. */
+  private static final int SUB_BODY_KEY_PROPOSAL_PROCEDURES = 20;
+
+  /**
+   * <b>Refuse a sub level that carries certificates (key 4) or governance (keys 19/20)</b> — the
+   * same fail-closed move {@link #requireNoUncheckedWithdrawals} makes, for the same reason, at the
+   * same place: {@link #conwayLevels} throws, the fold site counts the hierarchy into the σ census
+   * and quarantines forging, and nothing is applied in part.
+   *
+   * <h2>Why: bean does not know which semantics the deployed network runs</h2>
+   *
+   * <p>The two candidate readings disagree about whether a sub level's certificate effects survive
+   * at all, and both are real revisions of the same upstream file:
+   *
+   * <ul>
+   *   <li><b>The pin — discard.</b> cardano-ledger {@code
+   *       9edd1c664054803348e5f9edfa13529e4e844284}, {@code
+   *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs}
+   *       {@code dijkstraLedgerTransition}: {@code :390} destructures the <em>original</em> state
+   *       ({@code let LedgerState _ certState = ledgerState}), {@code :414} seeds the parent's
+   *       CERTS from that original {@code certState}, and {@code :455} returns {@code
+   *       certStateAfterCERTS}. {@code certStateAfterSubLedgers} is read only by the {@code
+   *       IsValid False} arm at {@code :445}. SUBCERTS does thread the state ({@code
+   *       Rules/SubLedger.hs:259-267}), but on a <em>valid</em> parent the result is dropped. So at
+   *       the pin a sub level's certificates have no effect on the ledger the next transaction
+   *       meets.
+   *   <li><b>Upstream HEAD — apply.</b> Commit {@code b5ebf702c} changed that seed to {@code
+   *       certStateAfterSubLedgers}, so sub-level certificate effects survive into the parent's
+   *       CERTS and into the returned state. {@code b5ebf702c} is <em>not</em> an ancestor of the
+   *       pin.
+   * </ul>
+   *
+   * <p>bean's fold applies them ({@code LedgerStateTracker.applyHierarchy} / {@code
+   * MultiEraStakingReplay.applyHierarchy} call {@code applyStakeCerts} per level) — i.e. it matches
+   * HEAD. The repository says magic-164 runs the pin. Nobody has established which rev the deployed
+   * network actually runs, and guessing wrong is a <b>silent</b> divergence: applying effects the
+   * network discards (or discarding effects it applies) moves the registered/delegated set, which
+   * moves σ per pool, with no census entry, no log line and a fold that "succeeds". Refusing is the
+   * loud alternative — counted, quarantining, never wrong-but-quiet.
+   *
+   * <p>Governance (keys 19/20) rides the same ambiguity: a sub level's proposals and votes are
+   * carried by {@code Rules/SubLedger.hs}'s GOV in the same {@code certStateAfterSubLedgers} the
+   * valid arm drops at the pin, and bean's fold keys them off the level's own id inside {@code
+   * LedgerState.applyTransaction}. Same unknown, same refusal.
+   *
+   * <p><b>This is deliberately temporary.</b> It must be revisited the moment the rev magic-164
+   * actually runs is established: if that rev is at or past {@code b5ebf702c}, delete this refusal
+   * (the fold is already right); if it is at or before the pin, the fold must be changed to discard
+   * sub-level certificate and governance effects on a valid parent — and only then. Implementing
+   * either semantics now would be a guess with a silent failure mode, which is the one thing this
+   * refusal exists to prevent.
+   *
+   * <p><b>Presence, not content.</b> The keys are read straight off the sub body's top-level map,
+   * exactly as {@code DijkstraTx.decodeBody} enforces the sub level's fee/collateral asymmetry "by
+   * PRESENCE". An empty {@code certificates} set is still a refusal — over-refusing costs a
+   * counted, recoverable drop, while under-refusing is the silent divergence. A body this scan
+   * cannot walk throws too, which is the same refusal by a different route.
+   *
+   * <p>Only <em>sub</em> levels are ambiguous. The parent's CERTS runs and is returned under BOTH
+   * readings ({@code :414}/{@code :455}), so a parent-level certificate or governance action folds
+   * unchanged — {@link #conwayLevels} never calls this for the parent level.
+   */
+  private static void requireNoUnadjudicatedSubLevelEffects(byte[] rawSubBody) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawSubBody));
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    long i = 0;
+    while (indefinite ? !r.tryReadBreak() : i < n) {
+      i++;
+      long key = r.readUInt();
+      if (key == SUB_BODY_KEY_CERTIFICATES
+          || key == SUB_BODY_KEY_VOTING_PROCEDURES
+          || key == SUB_BODY_KEY_PROPOSAL_PROCEDURES) {
+        throw new ValidationException(
+            "certificates/governance (body key "
+                + key
+                + ") on a Dijkstra sub-transaction: at the pinned cardano-ledger rev"
+                + " (9edd1c66, Rules/Ledger.hs:390/414/455) a VALID parent discards the"
+                + " sub levels' certificate state, while upstream b5ebf702c applies it, and bean"
+                + " cannot tell which of the two the deployed network runs. Either choice would be"
+                + " a SILENT sigma divergence, so the hierarchy is refused rather than folded on a"
+                + " guess (#204)");
+      }
+      r.skipValue();
     }
   }
 
@@ -830,195 +1000,47 @@ public final class DijkstraLedgerValidator {
    *       subject, exactly as the reference has none.
    * </ul>
    *
-   * <p>{@code validateWrongNetworkWithdrawal} is mirrored inside {@link #requireNetwork} (DRY-6).
-   * It was previously skipped as "covered for free" because every withdrawal was refused outright
-   * by {@link #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code
-   * 43fa6139d}) admitted a <em>parent</em>-level withdrawal via the network-blind drain rule; see
-   * the {@code requireNetwork} javadoc. Sub levels still refuse withdrawals outright (#204).
+   * <p>{@code validateWrongNetworkWithdrawal} is part of Conway's {@code requireNetwork}, so it
+   * arrives with {@link AdmissionRules#requireOutputRules} (DRY-6). It was once skipped as "covered
+   * for free" because every withdrawal was refused outright by {@link
+   * #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code 43fa6139d}) admitted a
+   * <em>parent</em>-level withdrawal via the network-blind drain rule. Sub levels still refuse
+   * withdrawals outright (#204), so for them the withdrawal half is vacuous.
    * {@code validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
    * validateBatchCollateral} / {@code validateNoPtrInCollateralReturn} are not implemented on
    * <em>either</em> bean path (the single-level Conway path does not run them either), so they stay
    * out of scope here rather than becoming a sub-tx-only divergence.
    *
-   * <p>The output / network / collateral-count rules are enforced here rather than delegated because
-   * Conway keeps them private inside {@code applyTransaction}, which this path must not call — doing
-   * so would impose <em>per-level</em> value conservation, while Dijkstra conserves in the aggregate.
-   * They are deliberate mirrors of {@code LedgerValidator.requireMinUtxo} / {@code requireValueSize}
-   * / {@code requireNetwork} / {@code requireBodyNetworkId} / {@code requireCollateralInputs},
-   * including their structured {@link ConwayApplyTxErr} payloads and their message text.
+   * <p><strong>The duplication is gone (F7 / T12).</strong> Five of these rules — {@code
+   * requireMinUtxo}, {@code requireValueSize}, {@code requireNetwork}, {@code requireBodyNetworkId}
+   * and {@code requireCollateralInputs} — used to be <em>mirrored</em> here: copied bodies, kept in
+   * step by the 494-line {@code Phase1RuleMirrorAgreementTest}, because the Conway originals were
+   * private and this path must not call {@code applyTransaction} (that would impose per-level value
+   * conservation, which aggregate conservation replaces). The mirrors are now DELETED: ledger-conway
+   * exposes exactly that set as {@link AdmissionRules}, which {@link LedgerValidator} implements, so
+   * every level runs the Conway code itself and the two eras cannot drift. Merging also closed two
+   * gaps the mirror had opened — Conway's {@code requireNetwork} also checks the <em>collateral
+   * return</em> output's network, and its admission set also runs the structural output-address
+   * check (DEF-03 / W-2); neither reached a hierarchy level before.
    *
-   * <p><strong>Known duplication.</strong> These checks mirror Conway's rather than calling it,
-   * because {@code requireMinUtxo} / {@code requireValueSize} / {@code requireNetwork} / {@code
-   * requireBodyNetworkId} / {@code requireCollateralInputs} are private in {@link LedgerValidator}
-   * and the sub-transaction path must not call {@code applyTransaction} (that would impose per-level
-   * value conservation, which aggregate conservation replaces). The two eras can therefore drift
-   * apart. Collapsing them needs a public admission-rules seam in {@code ledger-conway} covering the
-   * same set {@code applyTransaction} runs between conservation and apply; once that exists these
-   * mirrors should be deleted in favour of it. {@code
-   * Regression_dijkstra_subtx_path_runs_utxo_rules} pins the behaviour either way, so the collapse
-   * is a refactor, not a behaviour change.
+   * <p>{@code Regression_dijkstra_subtx_path_runs_utxo_rules} pins the per-level behaviour and
+   * {@code Regression_dry6_wrong_network_withdrawal} the withdrawal half, so the collapse is
+   * checkable as the refactor it is.
    */
   private void requireLevelAdmissionRules(
       LedgerValidator levelValidator, Transaction level, WitnessSet levelWits, boolean topLevel) {
-    requireMinUtxo(level);
-    requireValueSize(level);
-    requireNetwork(level);
-    requireBodyNetworkId(level);
+    // The Conway originals, not copies of them: min-UTxO, maxValueSize, output/withdrawal/
+    // collateral-return network, the structural address check and the body's network_id.
+    levelValidator.requireOutputRules(level);
     // CERT / SUBCERT: upstream registers a Leios voting key through BOTH paths (#6048 adds the
     // rule to Rules/Cert.hs and repeats it in Rules/SubCert.hs), so every level is checked.
     requireLeiosKeyRegistrations(level);
     if (topLevel) {
-      levelValidator.requireExUnits(level, levelWits);
-      requireCollateralInputs(level);
+      // The whole-transaction caps: ex-units + the collateral-input count. SubUtxo.hs runs neither
+      // at a sub level, and a sub_transaction_body cannot carry collateral at all.
+      levelValidator.requireTransactionCaps(level, levelWits);
     }
     requireStatelessGovernance(levelValidator, level);
-  }
-
-  /**
-   * Mirror of Conway's {@code requireMinUtxo} ({@code Babbage.validateOutputTooSmallUTxO}): each
-   * output must hold at least {@code (160 + serializedSize) * coinsPerUtxoByte}. A no-op without
-   * protocol parameters (the bare test path).
-   */
-  private void requireMinUtxo(Transaction level) {
-    if (pparams == null || pparams.coinsPerUtxoByte() <= 0) {
-      return;
-    }
-    for (Transaction.Output output : level.outputs()) {
-      long minCoin = pparams.minUtxo(output.serializedSize());
-      if (output.value().coin() < minCoin) {
-        throw new ValidationException(
-            "output below min-UTxO ("
-                + output.value().coin()
-                + " < "
-                + minCoin
-                + ") in tx "
-                + idHex(level.txId()),
-            new ConwayApplyTxErr.BabbageOutputTooSmall(
-                List.of(
-                    new ConwayApplyTxErr.BabbageOutputTooSmall.Entry(
-                        structuredOutput(output), minCoin))));
-      }
-    }
-  }
-
-  /**
-   * Mirror of Conway's {@code requireValueSize} ({@code Alonzo.validateOutputTooBigUTxO}): no
-   * output's <em>value</em> may serialize to more than {@code maxValSize} bytes. The recorded wire
-   * size is a lower bound on the canonical size, so only a wire form over the limit is re-encoded
-   * exactly ({@link MaryValueEncoder}) — a padded-but-canonically-small value is still accepted, as
-   * upstream does.
-   */
-  private void requireValueSize(Transaction level) {
-    if (pparams == null || pparams.maxValSize() <= 0) {
-      return;
-    }
-    for (Transaction.Output output : level.outputs()) {
-      if (output.valueSize() <= pparams.maxValSize()) {
-        continue;
-      }
-      int canonical = MaryValueEncoder.encodedSize(output.value());
-      if (canonical > pparams.maxValSize()) {
-        throw new ValidationException(
-            "output value "
-                + canonical
-                + " bytes (canonical) exceeds maxValueSize "
-                + pparams.maxValSize()
-                + " (OutputTooBigUTxO) in tx "
-                + idHex(level.txId()),
-            new ConwayApplyTxErr.OutputTooBig(List.of(structuredOutput(output))));
-      }
-    }
-  }
-
-  /**
-   * Mirror of Conway's {@code requireNetwork} ({@code Shelley.validateWrongNetwork} + the {@code
-   * validateWrongNetworkWithdrawal} half): every output address — and every withdrawal reward
-   * account — must be on the configured network. Skipped when no network is configured.
-   *
-   * <p><b>The withdrawal half is live here (DRY-6).</b> It used to be omitted on the grounds that
-   * a withdrawal at any level was refused outright by {@link #requireNoUncheckedWithdrawals} — but
-   * BEAN-AR-20260818-28 ({@code 43fa6139d}) started ADMITTING a <em>parent</em>-level withdrawal
-   * via the drain rule, and the drain rule is network-blind ({@code
-   * Addresses.rewardAccountCredential} reads only the type nibble). Without this loop a parent
-   * withdrawal from a wrong-network reward account (registered credential, exact drain) was
-   * accepted the moment body key 23 was attached, while the identical single-level transaction was
-   * rejected — an accept-what-the-node-rejects divergence (the reference runs {@code
-   * validateWrongNetworkWithdrawal} in the Dijkstra UTXO family too). A sub level still never
-   * carries a withdrawal ({@code requireNoUncheckedWithdrawals} refuses it before this rule runs),
-   * so for sub levels the loop is vacuous. Pinned by {@code
-   * Regression_dry6_wrong_network_withdrawal} and the {@code Phase1RuleMirrorAgreementTest}
-   * withdrawal axis.
-   */
-  private void requireNetwork(Transaction level) {
-    if (networkId < 0) {
-      return;
-    }
-    for (Transaction.Output output : level.outputs()) {
-      int net = Addresses.networkId(output.address());
-      if (net >= 0 && net != networkId) {
-        throw new ValidationException(
-            "output on wrong network ("
-                + net
-                + " != "
-                + networkId
-                + ") in tx "
-                + idHex(level.txId()),
-            new ConwayApplyTxErr.WrongNetwork(networkId, List.of(output.address())));
-      }
-    }
-    for (byte[] account : level.withdrawalRewardAccounts()) {
-      if (account.length > 0 && (account[0] & 0x0F) != networkId) {
-        throw new ValidationException(
-            "withdrawal reward account on wrong network ("
-                + (account[0] & 0x0F)
-                + " != "
-                + networkId
-                + ") in tx "
-                + idHex(level.txId()));
-      }
-    }
-  }
-
-  /**
-   * Mirror of Conway's {@code requireBodyNetworkId} ({@code Alonzo.validateWrongNetworkInTxBody}):
-   * the body's declared {@code network_id} (key 15 — permitted in a {@code sub_transaction_body}
-   * too), when present, must equal the configured network.
-   */
-  private void requireBodyNetworkId(Transaction level) {
-    if (networkId < 0 || level.networkId() < 0) {
-      return;
-    }
-    if (level.networkId() != networkId) {
-      throw new ValidationException(
-          "tx body on wrong network ("
-              + level.networkId()
-              + " != "
-              + networkId
-              + ") in tx "
-              + idHex(level.txId()));
-    }
-  }
-
-  /**
-   * Mirror of Conway's {@code requireCollateralInputs} ({@code
-   * Alonzo.validateTooManyCollateralInputs}) — top level only, since a {@code sub_transaction_body}
-   * cannot carry collateral at all.
-   */
-  private void requireCollateralInputs(Transaction level) {
-    if (pparams == null || pparams.maxCollateralInputs() <= 0) {
-      return;
-    }
-    int n = level.collateral().inputs().size();
-    if (n > pparams.maxCollateralInputs()) {
-      throw new ValidationException(
-          "too many collateral inputs ("
-              + n
-              + " > "
-              + pparams.maxCollateralInputs()
-              + ", TooManyCollateralInputs) in tx "
-              + idHex(level.txId()),
-          new ConwayApplyTxErr.TooManyCollateralInputs(pparams.maxCollateralInputs(), n));
-    }
   }
 
   /**
@@ -1042,12 +1064,6 @@ public final class DijkstraLedgerValidator {
       return;
     }
     levelValidator.requireParentStateRules(level);
-  }
-
-  /** The structured-error projection of an output (mirrors Conway's {@code structuredOutput}). */
-  private static ConwayApplyTxErr.OutputTooBig.Output structuredOutput(Transaction.Output output) {
-    return new ConwayApplyTxErr.OutputTooBig.Output(
-        output.address(), output.value().coin(), output.value().multiAsset());
   }
 
   private static List<Transaction> allLevels(Transaction parent, List<Transaction> subs) {

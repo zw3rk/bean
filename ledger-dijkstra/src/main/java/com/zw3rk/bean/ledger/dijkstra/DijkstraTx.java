@@ -220,6 +220,39 @@ public final class DijkstraTx {
   }
 
   /**
+   * Does {@code body} carry {@code sub_transactions} (top-level body key 23) — i.e. is it a
+   * multi-level hierarchy whose fold differs from a single Conway transaction's?
+   *
+   * <p>A top-level map-key scan and nothing more: it reads each key and skips its value, so it is
+   * cheap enough for a fold site to ask on every transaction, and it is indifferent to every other
+   * key the body carries (Dijkstra's 14/24/25/26/27 included).
+   *
+   * <p><b>Never throws.</b> This is the predicate half of {@link
+   * com.zw3rk.bean.ledger.conway.TxLevelProjection}, whose contract reserves refusal for
+   * {@code levelsOf} — the one place a caller has a containment path for it. A body that is not a
+   * well-formed CBOR map is simply "not a hierarchy", and takes whatever path the caller already
+   * has for a body it cannot decode.
+   */
+  public static boolean hasSubTransactions(byte[] body) {
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(body));
+      long n = r.readMapHeader();
+      boolean indef = n < 0;
+      long i = 0;
+      while (indef ? !r.tryReadBreak() : i < n) {
+        i++;
+        if (r.readUInt() == KEY_SUB_TRANSACTIONS) {
+          return true;
+        }
+        r.skipValue();
+      }
+      return false;
+    } catch (RuntimeException notAWellFormedBody) {
+      return false;
+    }
+  }
+
+  /**
    * Decode one top-level Dijkstra {@code transaction_body}. Splits the Dijkstra-specific keys
    * (14/23/25/26) off, rejects certificate tags 0/1, rejects the sub-tx-only key 24 ({@code
    * required_top_level_guards}, valid only in a {@code sub_transaction_body}), and delegates the

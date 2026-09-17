@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
@@ -59,8 +60,10 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
@@ -485,6 +488,15 @@ public final class FullNodeMain {
                         .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
                         .orElse(LeiosPrototype.W35));
     LeiosPrototype.arm(leiosPrototype);
+    // HOW THIS NODE FOLDS A TRANSACTION'S LEVELS. `consensus` and `ledger-dijkstra` are both
+    // ADR-0009 layer 4, so a consensus fold may not call the Dijkstra decoder; it calls the
+    // ledger-conway TxLevelProjection seam instead, and this is where the composition root supplies
+    // the Dijkstra implementation. Armed unconditionally and for every network: the projection
+    // claims ONLY bodies that actually carry sub_transactions (body key 23), which exist on no
+    // pre-Dijkstra chain, so a Conway/preprod/preview follow is byte-identical either way. Without
+    // this line a Dijkstra hierarchy is contained rather than folded — the follow survives, but σ
+    // carries a counted hole and forging stays quarantined (the 2026-09-16 magic-164 posture).
+    TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
     // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
@@ -2099,8 +2111,7 @@ public final class FullNodeMain {
                                         r.readArrayHeader();
                                         return new EbFoldingBlockSink.Announced(
                                             b.slotNo(),
-                                            r.readByteString()
-                                                .toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+                                            CborSegments.bytes(r.readByteString()));
                                       });
                             } catch (RuntimeException undecodable) {
                               return java.util.Optional.empty();
@@ -4407,6 +4418,13 @@ public final class FullNodeMain {
                     : e.toString()));
     NativeCrypto
         .requireLibsodiumEd25519(); // match cardano-node's Ed25519 accept set (CRY-1/POOLCRY-1)
+    // Arm the VRF and Leios BLS seams from the composition root (ADR-0008), the way Ed25519 and
+    // Blake2b are armed. Best-effort on purpose: the facades would otherwise discover the same
+    // backends on first use, so this only makes the choice explicit and moves any load failure to
+    // startup instead of the first header. Neither has a pure-JVM fallback, so a failure here is
+    // logged and then surfaces as an actionable error at the first VRF/BLS operation.
+    NativeCrypto.installLibsodiumVrf();
+    NativeCrypto.installLibsodiumBls();
   }
 
   /**

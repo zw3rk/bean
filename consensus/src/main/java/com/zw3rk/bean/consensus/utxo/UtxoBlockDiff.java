@@ -20,9 +20,11 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +71,15 @@ public final class UtxoBlockDiff {
   }
 
   /**
+   * {@link #of(ConwayBlockBody)} under an explicit {@link TxLevelProjection} — the per-level form
+   * the Dijkstra {@code sub_transactions} fold needs. Pure; for tests and callers that would rather
+   * pass the projection than rely on the process-wide armed one.
+   */
+  public static Map<UtxoKey, UtxoLookup> of(ConwayBlockBody body, TxLevelProjection levels) {
+    return of(body, List.of(), levels);
+  }
+
+  /**
    * The net forward diff of a Leios <b>Ranking Block</b> ({@code rbBody}, its four Conway-shaped
    * body segments) <b>together with the transactions of the Endorser Block it applies</b> ({@code
    * endorserBlockTxBodies} — the raw Conway-shaped tx bodies the RB's announced/certified {@link
@@ -103,13 +114,25 @@ public final class UtxoBlockDiff {
    */
   public static Map<UtxoKey, UtxoLookup> of(
       ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies) {
+    return of(rbBody, endorserBlockTxBodies, TxLevelProjection.active());
+  }
+
+  /**
+   * {@link #of(ConwayBlockBody, List)} under an explicit {@link TxLevelProjection}. Every
+   * transaction the projection calls a hierarchy ({@code sub_transactions}, Dijkstra body key 23)
+   * is folded <b>level by level, sub levels first in wire order, then the parent</b>, each level's
+   * outputs filed under <b>that level's own</b> TxId; every other transaction takes the
+   * single-level path below unchanged.
+   */
+  public static Map<UtxoKey, UtxoLookup> of(
+      ConwayBlockBody rbBody, List<byte[]> endorserBlockTxBodies, TxLevelProjection levels) {
     Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
     for (ConwayBlockBody.BlockTransaction bt : rbBody.transactions()) {
-      applyTx(bt, diff);
+      applyTx(bt, diff, levels);
     }
     for (byte[] ebTx : endorserBlockTxBodies) {
       try {
-        applyEndorserTx(ebTx, diff);
+        applyEndorserTx(ebTx, diff, levels);
       } catch (RuntimeException notApplicable) {
         // #172-B: a synthetic / non-Conway EB payload (the magic-164 Leios prototype injects
         // load transactions that hash-verify against the EB references but never parse as Conway)
@@ -154,6 +177,32 @@ public final class UtxoBlockDiff {
    * lode/research/leios/eb-park-cascade.md} hole 1. Package-visible for the diff test.
    */
   static void applyEndorserTx(byte[] ebTx, Map<UtxoKey, UtxoLookup> diff) {
+    applyEndorserTx(ebTx, diff, TxLevelProjection.active());
+  }
+
+  /**
+   * {@link #applyEndorserTx(byte[], Map)} under an explicit {@link TxLevelProjection}. An EB
+   * closure entry carrying {@code sub_transactions} folds level by level; the magic-164 wedge of
+   * 2026-09-16 arrived on exactly this route two hours before it arrived in a ranking block.
+   */
+  static void applyEndorserTx(
+      byte[] ebTx, Map<UtxoKey, UtxoLookup> diff, TxLevelProjection levels) {
+    // A Dijkstra sub_transactions hierarchy cannot be routed through ConwayTx.decodeTransaction /
+    // decodeBody at all — the Conway decoder refuses body key 23 — so the envelope is opened
+    // STRUCTURALLY first and the hierarchy branch taken before any Conway body decode. On
+    // magic-164 this payload class arrived on the EB route (2026-09-16T19:04:35Z) two hours before
+    // it arrived in a ranking block, so this is not the hypothetical half of the fold.
+    Envelope envelope = openEnvelope(ebTx);
+    if (levels.isHierarchy(envelope.rawBody())) {
+      if (!envelope.valid()) {
+        throw new IllegalStateException(
+            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
+                + " rule admits (phase-2 invalidity is a block-level invalid_transactions index"
+                + " set)");
+      }
+      applyLevels(levels.levelsOf(envelope.rawBody()), true, diff);
+      return;
+    }
     Transaction tx;
     byte[] rawBody;
     if (isCborArray(ebTx)) {
@@ -187,6 +236,28 @@ public final class UtxoBlockDiff {
    */
   private static boolean isCborArray(byte[] cbor) {
     return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
+  }
+
+  /** An EB closure entry's transaction body bytes and its declared validity. */
+  private record Envelope(byte[] rawBody, boolean valid) {}
+
+  /**
+   * Open an EB closure entry far enough to name its body bytes and its {@code is_valid}, <b>without
+   * decoding the body</b> — the only way to see a body this era's Conway decoder refuses. Mirrors
+   * {@code ConwayTx.decodeTransaction}'s envelope arithmetic exactly: an array is the standalone
+   * form (4 elements carry the deprecated {@code is_valid}, 3 do not — Dijkstra moved it to block
+   * level), a map is a bare body and is always valid. A malformed envelope throws, and the caller's
+   * #172-B best-effort skip logs it, exactly as it would have logged the decode failure.
+   */
+  private static Envelope openEnvelope(byte[] ebTx) {
+    if (!isCborArray(ebTx)) {
+      return new Envelope(ebTx, true);
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(ebTx));
+    long n = r.readArrayHeader();
+    byte[] rawBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    r.readRawItem(); // witness_set
+    return new Envelope(rawBody, n < 4 || r.readBool());
   }
 
   /**
@@ -229,6 +300,44 @@ public final class UtxoBlockDiff {
    * block nets to a {@code Tombstone}.
    */
   static void applyTx(ConwayBlockBody.BlockTransaction bt, Map<UtxoKey, UtxoLookup> diff) {
+    applyTx(bt, diff, TxLevelProjection.active());
+  }
+
+  /**
+   * {@link #applyTx(ConwayBlockBody.BlockTransaction, Map)} under an explicit {@link
+   * TxLevelProjection}: a transaction the projection calls a hierarchy is folded level by level,
+   * everything else exactly as before.
+   */
+  static void applyTx(
+      ConwayBlockBody.BlockTransaction bt,
+      Map<UtxoKey, UtxoLookup> diff,
+      TxLevelProjection levels) {
+    if (levels.isHierarchy(bt.bodyBytes())) {
+      // A Dijkstra sub_transactions hierarchy (body key 23). The Conway decoder refuses this body
+      // whole — ConwayBlockBody CONTAINS that refusal, so bt.decoded() is false and bt.tx() is an
+      // inert placeholder — but the projection can read every level off the verbatim bytes. Fold
+      // them; the branch below is unreachable for this transaction.
+      List<TxLevelProjection.TxLevel> hierarchy;
+      try {
+        hierarchy = levels.levelsOf(bt.bodyBytes());
+      } catch (RuntimeException refused) {
+        // The projection refuses this hierarchy (a malformed body, or a fail-closed sub-level
+        // refusal: a withdrawal, or certificates/governance whose pin-vs-HEAD semantics bean cannot
+        // adjudicate — see DijkstraLedgerValidator#conwayLevels). Skip it whole, exactly as
+        // the contained-transaction branch below does, and for the same reason: half-applying a
+        // hierarchy drifts this sink away from the σ fold, which counts and quarantines on the very
+        // same refusal.
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "utxo-fold: skipping a multi-level transaction bean refuses to fold (its inputs stay"
+                + " unspent and its outputs uncreated at every level; the σ-fold census counts the"
+                + " same transaction): "
+                + refused);
+        return;
+      }
+      applyLevels(hierarchy, bt.valid(), diff);
+      return;
+    }
     if (!bt.decoded()) {
       // A transaction ConwayBlockBody CONTAINED because this era's decoder refused its body (see
       // ConwayBlockBody#pair). Skip it whole — the same all-or-nothing drop LedgerStateTracker's σ
@@ -267,6 +376,62 @@ public final class UtxoBlockDiff {
           diff.put(new UtxoKey(txId, bt.tx().outputs().size()), new UtxoLookup.Present(ret));
         }
       }
+    }
+  }
+
+  /**
+   * Fold one transaction's <b>levels</b> into {@code diff} — the Dijkstra {@code sub_transactions}
+   * rule, measured against cardano-ledger @ {@code 9edd1c664…} (the deployed Musashi pin; see
+   * {@code lode/plan/dijkstra-sub-transaction-fold.md}).
+   *
+   * <p><b>Each level's outputs are filed under THAT level's own TxId</b>, never the parent's. This
+   * is the whole point of the increment and the one thing that must not be got wrong: {@code
+   * Rules/SubUtxo.hs:268} calls {@code updateUTxOStateNoFees} with the <em>sub</em> body, which
+   * reaches {@code txouts} ({@code Shelley/Rules/Utxo.hs:621} → {@code State/UTxO.hs:158}) whose
+   * {@code transId = txIdTxBody txBody} is {@code hashAnnotated} of that body alone ({@code
+   * Core.hs:656}). A fold that attributed a sub output to the parent id would produce a UTxO that
+   * is internally consistent and wrong, and would only surface when somebody spent a sub output —
+   * by which point the node has built on a divergent state for an unknown number of blocks.
+   *
+   * <p><b>{@code is_valid = false} suppresses every level.</b> The parent's flag reaches each sub
+   * level through {@code SubLedgerEnv} ({@code Rules/Ledger.hs:384} → {@code
+   * Rules/SubLedger.hs:291}) and {@code dijkstraSubUtxoTransition} returns the state unchanged when
+   * it is false ({@code Rules/SubUtxo.hs:265-278}). So an invalid hierarchy produces no UTxO effect
+   * at any level; only the <b>parent's</b> collateral moves, under the same Babbage
+   * collateral-return rule a single-level transaction uses (a sub body cannot carry collateral at
+   * all — keys 13/16/17 are refused at decode).
+   *
+   * <p>Order is the wire order the projection returns — sub levels first, parent last. For the UTxO
+   * half it happens not to matter (DECIDE has already rejected both intra-parent chaining and
+   * cross-level double-spend, so the levels' key sets are disjoint), but it is what the σ and
+   * certificate halves genuinely require, so the two folds stay in step.
+   */
+  private static void applyLevels(
+      List<TxLevelProjection.TxLevel> levels, boolean valid, Map<UtxoKey, UtxoLookup> diff) {
+    if (valid) {
+      for (TxLevelProjection.TxLevel level : levels) {
+        for (Transaction.Input in : level.tx().inputs()) {
+          diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+        }
+        List<byte[]> outs = level.rawOutputs();
+        for (int i = 0; i < outs.size(); i++) {
+          diff.put(new UtxoKey(level.txId(), i), new UtxoLookup.Present(outs.get(i)));
+        }
+      }
+      return;
+    }
+    TxLevelProjection.TxLevel parent = levels.get(levels.size() - 1);
+    Transaction.Collateral col = parent.tx().collateral();
+    if (col == null || col.isEmpty()) {
+      return;
+    }
+    for (Transaction.Input in : col.inputs()) {
+      diff.put(new UtxoKey(in.txId(), in.index()), UtxoLookup.TOMBSTONE);
+    }
+    byte[] ret = ConwayTx.rawCollateralReturn(parent.rawBody());
+    if (ret != null) {
+      diff.put(
+          new UtxoKey(parent.txId(), parent.tx().outputs().size()), new UtxoLookup.Present(ret));
     }
   }
 }
