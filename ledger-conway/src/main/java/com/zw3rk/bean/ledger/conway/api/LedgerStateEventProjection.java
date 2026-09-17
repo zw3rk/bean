@@ -46,6 +46,13 @@ public final class LedgerStateEventProjection {
    */
   static Events fromBlockTransaction(BlockTransaction transaction) {
     Objects.requireNonNull(transaction, "transaction");
+    if (!transaction.decoded()) {
+      // "Trusted decoded" is this method's contract. A transaction the block-body decoder CONTAINED
+      // (ConwayBlockBody#pair) has no decoded content, and an empty event set is not the truth about
+      // it — it would read as "this transaction changed no ledger state". Fail closed, as the sister
+      // projections do; the follow path's containment is a follow-path posture, not a projection one.
+      throw transaction.decodeFailure();
+    }
     return transaction.valid() ? fromTransaction(transaction.tx()) : Events.EMPTY;
   }
 

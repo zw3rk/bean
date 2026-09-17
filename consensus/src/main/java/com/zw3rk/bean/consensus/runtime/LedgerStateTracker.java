@@ -363,6 +363,25 @@ public final class LedgerStateTracker
       // parallel replay already decoded off the fold thread, else derive it here (byte-identical).
       ConwayBlockBody body = providedBody != null ? providedBody : ConwayShapedBody.of(block);
       for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+        if (!bt.decoded()) {
+          // The block carried a transaction this era's decoder refused. ConwayBlockBody CONTAINS
+          // that refusal so chain adoption does not wedge on it (magic-164, 2026-09-16: a Dijkstra
+          // sub_transactions body in a ranking block froze the tip behind 490+ reorg retries), and
+          // the containment deliberately stops short of hiding it. σ must know: nothing of this
+          // transaction — its certificates, registrations, pool params, withdrawals, fee or
+          // input/output flow — is in the stake state, and the fold never revisits it. Count it
+          // here, with mutated=false (nothing was touched: the refusal happened during decode, and
+          // this fold has not run a single mutation for this transaction). The census is monotone,
+          // so sigmaDependentStateReady() stays false and leadership stays vetoed until a clean
+          // refold — which is the correct posture, because σ really is wrong.
+          recordFoldFailure(
+              "RB tx (body bean cannot decode)",
+              ledgerState.undoMark(),
+              false,
+              bt.decodeFailure(),
+              authority);
+          continue;
+        }
         if (bt.valid()) {
           applyTxBody(bt.bodyBytes(), "RB tx", authority);
         } else {

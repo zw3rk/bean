@@ -159,6 +159,18 @@ import java.util.concurrent.atomic.LongAdder;
  * per-eval instance; {@code DeepStack.run} spawns a fresh thread; the CEK stepper allocates a fresh
  * stack per call), and the native crypto (blst / libsodium) allocates a per-call {@code
  * Arena.ofConfined()} over a read-only {@code Arena.global()} symbol lookup — no shared scratch.
+ *
+ * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain} (a {@code main()} driver). Its output is
+ * a soak report — a <b>harness result, not consensus evidence</b>: the node never consults it to
+ * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
+ * state.
+ *
+ * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
+ * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
+ * wiring it into a follow or resume path puts a shadow ledger on the consensus path — the exact
+ * hazard F3 names. If a production path needs this rule, take it from {@code ledger-conway} (or
+ * {@code ledger-dijkstra}) instead of reaching in here.
  */
 public final class Phase2GenesisSoak {
 
@@ -736,6 +748,9 @@ public final class Phase2GenesisSoak {
     Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(utxo);
     boolean printed = false;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.decoded()) {
+        continue; // nothing decoded to evaluate (ConwayBlockBody#pair)
+      }
       if (bt.witnessSet().hasPlutus()) {
         phase2ScriptTxs.increment();
         redeemersEvaluated.add(bt.witnessSet().redeemers().size());
@@ -915,7 +930,7 @@ public final class Phase2GenesisSoak {
    */
   private void applyOutputsAndConsume(ConwayBlockBody body) {
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (!bt.valid()) {
+      if (!bt.valid() || !bt.decoded()) {
         continue; // an is_valid=false tx produces only its collateral return — not script-spendable
       }
       consumeInputs(bt.tx());

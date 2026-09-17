@@ -86,7 +86,10 @@ public final class CertStateTracker implements BlockSink {
     }
     ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
-      if (bt.valid()) {
+      // An undecodable transaction (ConwayBlockBody#pair) carries a placeholder with no
+      // certificates; fold nothing rather than fold an empty set as if that were its content. The
+      // σ-fold census records the same transaction and quarantines every σ-dependent decision.
+      if (bt.valid() && bt.decoded()) {
         foldCerts(bt.tx().certificates());
       }
     }

@@ -73,16 +73,26 @@ import org.junit.jupiter.api.Test;
  * all-or-nothing rather than a committed half-application, and (b) counted into the {@link
  * SigmaFoldCensus} that the node's periodic status lines re-report for as long as it runs.
  *
- * <p><b>Reachability, established rather than assumed.</b> {@code ConwayBlockBody.decode} already
- * calls {@code ConwayTx.decodeBody} on every ranking-block transaction, so an RB body that cannot
- * be decoded fails the <em>block</em> decode and {@code applyDecodedBlock} refuses the whole block
- * — that path is already fail-closed, and {@link #anUndecodableRankingBlockBodyStillFailsClosed}
- * pins it so nobody widens it. The swallow is reached (a) by every <b>Endorser-Block</b> body,
- * whose raw bytes are <em>not</em> pre-decoded — the #173 defect above, live on magic-164 — and (b)
- * on the RB path by a failure in {@code StakeDelegationCerts.fromTxBody} (a σ-only certificate
- * decoder, independent of the transaction decoder) or in the mutation itself. Both remaining
- * classes are σ-pipeline-specific defects, which is exactly the σ-6 class: a divergence only the
- * stake pipeline can produce, and previously the only one nothing could see.
+ * <p><b>Reachability, established rather than assumed.</b> {@code ConwayBlockBody.decode} calls
+ * {@code ConwayTx.decodeBody} on every ranking-block transaction. This file used to pin that path
+ * as <em>fail-closed</em> — an RB body bean could not decode failed the whole block decode, {@code
+ * applyDecodedBlock} rolled its frame back and rethrew, and the block was refused outright — on the
+ * reasoning that fail-closed is correct for a ranking block. <b>That reasoning was wrong, and it
+ * cost a live network.</b> On 2026-09-16 at 21:06:45Z the magic-164 producer met a ranking block at
+ * slot 853600 carrying a Dijkstra {@code sub_transactions} body (key 23); the refusal escaped to
+ * the reorg coordinator, which rolled the chain and every sink back to the parent and refetched the
+ * same block — 490+ times, with the tip frozen at 853590 and the node out of consensus. The
+ * identical payload had arrived two hours earlier inside an Endorser Block and cost nothing,
+ * because that path had this catch. A bean-side decoder gap does not stop being a bean-side decoder
+ * gap because the transaction arrived in a ranking block: refusing the block refuses a chain the
+ * whole network accepted, and no amount of retrying changes bean's decoder. So {@code
+ * ConwayBlockBody} now CONTAINS a refused transaction to that one transaction, the fold counts it
+ * here, and {@link #anUndecodableRankingBlockBodyIsContainedAndCounted} pins the new posture. The
+ * swallow is additionally reached by every <b>Endorser-Block</b> body, whose raw bytes are not
+ * pre-decoded (the #173 defect above, live on magic-164), and on the RB path by a failure in {@code
+ * StakeDelegationCerts.fromTxBody} (a σ-only certificate decoder, independent of the transaction
+ * decoder) or in the mutation itself — the σ-6 class: a divergence only the stake pipeline can
+ * produce, and previously the only one nothing could see.
  *
  * <p>Everything below drives the <b>production path</b> ({@code applyBlock}), because the defect is
  * precisely that a block commits with a hole in it.
@@ -167,24 +177,57 @@ final class Regression_sigma_fold_swallowed_tx_body_is_counted {
   }
 
   /**
-   * The other half of the boundary: an RB body that cannot be decoded is <b>not</b> swallowed at
-   * all — {@code ConwayBlockBody.decode} decodes every transaction eagerly, so the failure happens
-   * during the block decode, {@code applyDecodedBlock} rolls its frame back and rethrows, and the
-   * block is refused outright. Pinned so the fold's best-effort posture is never widened to cover
-   * ranking-block transactions, where fail-closed is both correct and already in force.
+   * The other half of the boundary, <b>inverted by the magic-164 wedge of 2026-09-16</b>. This test
+   * used to assert that an undecodable RANKING-block body failed closed: the block decode threw,
+   * {@code applyDecodedBlock} rolled back and rethrew, and the block was refused. That is precisely
+   * what took the producer out of consensus — the refusal escaped to {@code ReorgCoordinator},
+   * which rolled the chain and every sink back and refetched the same block 490+ times while the
+   * tip stayed frozen at slot 853590. Retrying cannot fix a bean-side decoder gap, and the network
+   * had already accepted the block.
+   *
+   * <p>So the posture is now the EB path's: {@code ConwayBlockBody} contains the refusal to the one
+   * transaction, the block <b>commits</b>, and the fold <b>counts</b> the transaction — which is
+   * the honest report, because σ really is missing that transaction's effects. The count is what
+   * keeps this from being a silent acceptance: it is monotone, so {@code
+   * sigmaDependentStateReady()} stays false and every σ-dependent decision — leadership above all —
+   * stays quarantined until a clean refold.
    */
   @Test
-  void anUndecodableRankingBlockBodyStillFailsClosed() {
+  void anUndecodableRankingBlockBodyIsContainedAndCounted() {
     LedgerStateTracker t = new LedgerStateTracker();
+
+    t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0), undecodableBody()));
+
+    assertEquals(
+        Optional.of(100L),
+        t.trackerPoint().map(LedgerPoint::slot),
+        "the block must ADOPT — wedging the follow on one transaction is the outcome we refuse");
+    SigmaFoldCensus census = t.sigmaFoldCensus();
+    assertEquals(1, census.total(), "the transaction bean cannot read must be counted");
+    assertEquals(1, census.dropped(), "a decode-phase failure mutated nothing — a clean drop");
+    assertEquals(0, census.partial(), "nothing was half-applied");
+    assertTrue(census.lastReason().startsWith("RB tx"), census.lastReason());
+    assertFalse(
+        t.sigmaDependentStateReady(),
+        "σ is missing this transaction, so leadership must stay vetoed");
+  }
+
+  /**
+   * The ENFORCE posture still applies to a contained ranking-block transaction: a soak that would
+   * rather stop at the first divergence than measure it gets the rollback-and-rethrow it asked for.
+   * Default-off, so the live producer keeps the monitor behaviour pinned above.
+   */
+  @Test
+  void enforcePostureStillRefusesAContainedRankingBlockTransaction() {
+    LedgerStateTracker t = new LedgerStateTracker();
+    t.setFoldFailureEnforce(true);
 
     assertThrows(
         RuntimeException.class,
         () -> t.applyBlock(point(100L), dijkstraBlock(100L, filled(32, 0xC0), undecodableBody())));
 
-    assertTrue(t.trackerPoint().isEmpty(), "a block we cannot decode must not commit");
-    assertTrue(
-        t.sigmaFoldCensus().clean(),
-        "the block was refused, not folded with a hole — nothing to count");
+    assertEquals(1, t.sigmaFoldCensus().total(), "enforce must count before it throws");
+    assertTrue(t.trackerPoint().isEmpty(), "an enforced block must not commit");
   }
 
   /**

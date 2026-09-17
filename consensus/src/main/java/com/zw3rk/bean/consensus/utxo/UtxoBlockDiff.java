@@ -229,6 +229,22 @@ public final class UtxoBlockDiff {
    * block nets to a {@code Tombstone}.
    */
   static void applyTx(ConwayBlockBody.BlockTransaction bt, Map<UtxoKey, UtxoLookup> diff) {
+    if (!bt.decoded()) {
+      // A transaction ConwayBlockBody CONTAINED because this era's decoder refused its body (see
+      // ConwayBlockBody#pair). Skip it whole — the same all-or-nothing drop LedgerStateTracker's σ
+      // fold takes for the same transaction, and the same one the EB path above already takes for a
+      // payload it cannot parse. Half-applying it (its raw outputs are readable without a decode,
+      // its inputs are not) would create the outputs while leaving the inputs unspent, which drifts
+      // this sink AWAY from σ — the #159 class — on top of the divergence already counted. The
+      // census quarantines forging either way; matching the σ fold at least keeps the two halves
+      // telling the same story.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "utxo-fold: skipping a block transaction bean cannot decode (its inputs stay unspent and"
+              + " its outputs uncreated; the σ-fold census counts the same transaction): "
+              + bt.decodeFailure());
+      return;
+    }
     byte[] txId = ConwayTx.txId(bt.bodyBytes());
     if (bt.valid()) {
       for (Transaction.Input in : bt.tx().inputs()) {

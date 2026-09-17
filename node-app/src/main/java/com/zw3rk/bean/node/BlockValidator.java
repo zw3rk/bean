@@ -382,7 +382,7 @@ public final class BlockValidator {
       validator.setGovState(gov);
     }
     if (validationCertStateSource != null) {
-      List<Transaction> transactions = body.transactions().stream().map(bt -> bt.tx()).toList();
+      List<Transaction> transactions = decodedTransactions(body);
       validator.setCertState(
           validationCertStateSource.snapshot(
               CertStateSource.credentialsFor(transactions),
@@ -395,7 +395,7 @@ public final class BlockValidator {
     // which can cascade a genuine divergence onto a later dependent transaction, exactly as the
     // UTxO
     // side already cascades when a rejected transaction produces no outputs.
-    validator.beginAccountsPass(body.transactions().stream().map(bt -> bt.tx()).toList());
+    validator.beginAccountsPass(decodedTransactions(body));
     try {
       return divergencesInAccountsPass(validator, body, slot);
     } finally {
@@ -445,6 +445,49 @@ public final class BlockValidator {
     return branchDivergences(liveView, branch);
   }
 
+  /**
+   * The decoded transactions of {@code body}, in block order — the ones there is anything to
+   * validate about. See {@link #undecodableSkipped}.
+   */
+  private static List<Transaction> decodedTransactions(ConwayBlockBody body) {
+    return body.transactions().stream()
+        .filter(ConwayBlockBody.BlockTransaction::decoded)
+        .map(ConwayBlockBody.BlockTransaction::tx)
+        .toList();
+  }
+
+  /**
+   * Whether {@code bt} is a transaction {@link ConwayBlockBody} contained because this era's
+   * decoder refused it — in which case every check in this validator must SKIP it, loudly.
+   *
+   * <p><b>Skip, not reject.</b> This validator is the accept/reject authority for an adopted block:
+   * in enforce mode a divergence it reports throws, and the follower refuses the block. An
+   * undecodable transaction has no decoded content, so the placeholder {@code tx()} would fail
+   * essentially every rule (no inputs, no witnesses, no fee) and manufacture a divergence — which
+   * in enforce mode would reject a block the whole network accepted, re-creating the very wedge the
+   * containment exists to end (magic-164, 2026-09-16). bean cannot judge what it cannot read, so it
+   * says so and judges the rest of the block normally.
+   *
+   * <p>Skipping here is not a licence to forge: the σ fold counts the same transaction into the
+   * {@code SigmaFoldCensus}, which keeps {@code sigmaDependentStateReady()} false and leadership
+   * vetoed for as long as the node runs.
+   */
+  private static boolean undecodableSkipped(ConwayBlockBody.BlockTransaction bt, long slot) {
+    if (bt.decoded()) {
+      return false;
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "⚠ slot "
+            + slot
+            + ": NOT validating transaction "
+            + HEX.formatHex(bt.tx().txId())
+            + " — bean cannot decode its body/witness set, so it is neither approved nor rejected"
+            + " here; the σ-fold census counts it and quarantines forging. Cause: "
+            + bt.decodeFailure());
+    return true;
+  }
+
   /** The per-transaction divergence loop, inside the block's reward-account pass. */
   private List<String> divergencesInAccountsPass(
       LedgerValidator validator, ConwayBlockBody body, long slot) {
@@ -457,11 +500,17 @@ public final class BlockValidator {
     // verify itself, recording exactly which transaction diverged — so behaviour is unchanged.
     List<Witnessing.TxWitnesses> witnessBatch = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.decoded()) {
+        continue; // no decoded transaction to witness-check — see #undecodableSkipped
+      }
       witnessBatch.add(new Witnessing.TxWitnesses(bt.tx(), bt.witnessSet()));
     }
     validator.setVkeyWitnessesPreVerified(Witnessing.allVkeyWitnessesValid(witnessBatch));
     List<String> out = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (undecodableSkipped(bt, slot)) {
+        continue;
+      }
       try {
         validator.applyBlockTransaction(bt, slot);
       } catch (ValidationException rejected) {
@@ -491,6 +540,9 @@ public final class BlockValidator {
     // (tag=SPEND)". OverlayUtxoMap overlays liveView without mutating it.
     Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(liveView);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.decoded()) {
+        continue; // nothing decoded to evaluate — see #undecodableSkipped
+      }
       if (bt.witnessSet().hasPlutus()) {
         String id = HEX.formatHex(bt.tx().txId());
         try {
@@ -555,6 +607,9 @@ public final class BlockValidator {
         gov == null ? java.util.Set.of() : gov.tabledProposals().keySet();
     List<String> out = new ArrayList<>();
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.decoded()) {
+        continue; // its governance content is unknown, not empty — see #undecodableSkipped
+      }
       Governance.TxGovernance txGov = bt.tx().governance();
       if (txGov.isEmpty()) {
         continue;
@@ -605,6 +660,9 @@ public final class BlockValidator {
     int proposals = 0;
     int votes = 0;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (!bt.decoded()) {
+        continue; // see #undecodableSkipped
+      }
       Governance.TxGovernance gov = bt.tx().governance();
       proposals += gov.proposals().size();
       votes += gov.votes().size();

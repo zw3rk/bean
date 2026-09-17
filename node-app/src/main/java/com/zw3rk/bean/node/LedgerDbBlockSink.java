@@ -54,7 +54,9 @@ public final class LedgerDbBlockSink implements BlockSink {
 
     for (var bt : body.transactions()) {
       byte[] txId = ConwayTx.txId(bt.bodyBytes());
-      if (bt.valid()) {
+      // An undecodable transaction (ConwayBlockBody#pair) has no readable inputs or outputs; index
+      // neither rather than index the placeholder's empty ones.
+      if (bt.valid() && bt.decoded()) {
         for (Transaction.Input in : bt.tx().inputs()) {
           UtxoEntry entry = db.get(in);
           if (entry != null) consumed.put(in, entry);

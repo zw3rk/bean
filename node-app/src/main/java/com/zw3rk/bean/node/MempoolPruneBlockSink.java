@@ -184,6 +184,13 @@ public final class MempoolPruneBlockSink implements BlockSink {
       if (!bt.valid()) {
         return null;
       }
+      if (!bt.decoded()) {
+        // ConwayBlockBody contained a transaction whose body this era's decoder refused, so its
+        // inputs are unknown — NOT empty. Returning a set that silently omits them would license
+        // the fast path to skip the full pass while a mempool transaction spending one of those
+        // inputs stays admitted. Defer to the full pass, exactly as the is_valid=false case does.
+        return null;
+      }
       spent.addAll(bt.tx().inputs());
     }
     return spent;

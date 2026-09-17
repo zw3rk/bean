@@ -204,40 +204,67 @@ final class Regression_state01_single_peer_block_apply_atomic {
 
   /**
    * Build a Dijkstra (arm-8) ranking block with a valid 10-field Praos header (so {@code
-   * issuerPoolId} / {@code recordBlock} succeed) wrapping the given raw transaction bodies. Passing
-   * a bogus body (e.g. a bare CBOR uint) makes {@code ConwayShapedBody.of} throw <em>after</em>
-   * {@code beginBlock}+{@code advanceEpochTo}+{@code recordBlock} have already mutated — the exact
-   * mid-apply boundary A1 must unwind. Mirrors {@code LedgerStateTrackerTest.dijkstraBlock}.
+   * issuerPoolId} / {@code recordBlock} succeed) wrapping the given raw transaction bodies.
+   * Mirrors {@code LedgerStateTrackerTest.dijkstraBlock}.
+   *
+   * <p><b>Note on fault injection.</b> A bogus transaction <em>body</em> is no longer a usable
+   * fault here: {@code ConwayBlockBody} contains a transaction it cannot decode to that one
+   * transaction, so the block decodes and adopts (the magic-164 wedge fix of 2026-09-16 — see
+   * {@code Regression_undecodable_tx_body_contained_not_wedging}). A malformed {@code
+   * transaction_bodies} SEGMENT still fails the block outright, which is the right fault for this
+   * test: it is a block bean cannot read at all, not one poisoned transaction. Use {@link
+   * #dijkstraBlockWithRawBodySegment}.
    */
   private static byte[] dijkstraBlock(long slot, byte[] issuerVkey, byte[]... txBodies) {
-    byte[] header =
-        new CborWriter()
-            .writeArrayHeader(2)
-            .writeArrayHeader(10)
-            .writeUInt(1) // 0 block_number
-            .writeUInt(slot) // 1 slot
-            .writeNull() // 2 prev_hash
-            .writeBytes(issuerVkey) // 3 issuer_vkey
-            .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
-            .writeArrayHeader(2)
-            .writeBytes(filled(32, 0x33)) // 5 vrf_cert = [output, proof]
-            .writeBytes(filled(80, 0x44))
-            .writeUInt(0) // 6 block_body_size
-            .writeBytes(filled(32, 0x00)) // 7 block_body_hash
-            .writeArrayHeader(4)
-            .writeBytes(filled(32, 0x55))
-            .writeUInt(0) // 8 operational_cert
-            .writeUInt(0)
-            .writeBytes(filled(64, 0x66))
-            .writeArrayHeader(2)
-            .writeUInt(9)
-            .writeUInt(0) // 9 protocol_version
-            .writeBytes(filled(448, 0x77)) // body_signature (kes)
-            .toByteArray();
+    byte[] header = praosHeader(slot, issuerVkey);
     CborWriter txSeg = new CborWriter().writeArrayHeader(txBodies.length);
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    return dijkstraBlockWithHeaderAndBodySegment(header, txSeg.toByteArray());
+  }
+
+  /** The valid 10-field Praos header these blocks share. */
+  private static byte[] praosHeader(long slot, byte[] issuerVkey) {
+    return new CborWriter()
+        .writeArrayHeader(2)
+        .writeArrayHeader(10)
+        .writeUInt(1) // 0 block_number
+        .writeUInt(slot) // 1 slot
+        .writeNull() // 2 prev_hash
+        .writeBytes(issuerVkey) // 3 issuer_vkey
+        .writeBytes(filled(32, 0x22)) // 4 vrf_vkey
+        .writeArrayHeader(2)
+        .writeBytes(filled(32, 0x33)) // 5 vrf_cert = [output, proof]
+        .writeBytes(filled(80, 0x44))
+        .writeUInt(0) // 6 block_body_size
+        .writeBytes(filled(32, 0x00)) // 7 block_body_hash
+        .writeArrayHeader(4)
+        .writeBytes(filled(32, 0x55))
+        .writeUInt(0) // 8 operational_cert
+        .writeUInt(0)
+        .writeBytes(filled(64, 0x66))
+        .writeArrayHeader(2)
+        .writeUInt(9)
+        .writeUInt(0) // 9 protocol_version
+        .writeBytes(filled(448, 0x77)) // body_signature (kes)
+        .toByteArray();
+  }
+
+  /**
+   * As {@link #dijkstraBlock}, but with an arbitrary raw {@code transaction_bodies} segment — the
+   * block-level shape fault this test needs. A bare CBOR uint there makes {@code
+   * ConwayShapedBody.of} throw <em>after</em> {@code beginBlock}+{@code advanceEpochTo}+{@code
+   * recordBlock} have already mutated: the exact mid-apply boundary A1 must unwind.
+   */
+  private static byte[] dijkstraBlockWithRawBodySegment(
+      long slot, byte[] issuerVkey, byte[] bodiesSegment) {
+    byte[] header = praosHeader(slot, issuerVkey);
+    return dijkstraBlockWithHeaderAndBodySegment(header, bodiesSegment);
+  }
+
+  private static byte[] dijkstraBlockWithHeaderAndBodySegment(
+      byte[] header, byte[] bodiesSegment) {
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -245,7 +272,7 @@ final class Regression_state01_single_peer_block_apply_atomic {
         .writeUInt(8) // Dijkstra cardanoBlock union arm
         .writeArrayHeader(7)
         .writeEncoded(header)
-        .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
+        .writeEncoded(bodiesSegment) // 0 transaction_bodies
         .writeEncoded(emptyArray) // 1 transaction_witness_sets
         .writeEncoded(emptyMap) // 2 auxiliary_data_set
         .writeEncoded(emptyArray) // 3 invalid_transactions
@@ -273,10 +300,11 @@ final class Regression_state01_single_peer_block_apply_atomic {
     String issuerPool = HexFormat.of().formatHex(Blake2b.hash224(issuerVkey));
 
     // A block whose header parses (recordBlock runs, counting a block for the issuer) but whose
-    // body
-    // is a bare uint where a transaction_body is expected — ConwayShapedBody.of throws AFTER the
-    // recordBlock mutation, inside the open undo frame.
-    byte[] faultBlock = dijkstraBlock(100L, issuerVkey, new byte[] {0x00});
+    // transaction_bodies SEGMENT is a bare uint where an array of bodies is expected —
+    // ConwayShapedBody.of throws AFTER the recordBlock mutation, inside the open undo frame.
+    // (A single bogus transaction body is deliberately NOT a fault any more: ConwayBlockBody
+    // contains it to that one transaction so chain adoption cannot wedge — the magic-164 fix.)
+    byte[] faultBlock = dijkstraBlockWithRawBodySegment(100L, issuerVkey, new byte[] {0x00});
     LedgerStateTracker t = seededTracker();
 
     assertThrows(

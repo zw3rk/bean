@@ -168,6 +168,15 @@ public final class LedgerTransactionProjection {
 
   static TransactionView projectBlockTransaction(ConwayBlockBody.BlockTransaction transaction) {
     Objects.requireNonNull(transaction, "transaction");
+    if (!transaction.decoded()) {
+      // This projection is a FAIL-CLOSED boundary: its contract is an exact view of a decoded
+      // transaction, and there is no honest exact view of one the decoder refused. The block-body
+      // decoders now CONTAIN such a transaction so chain adoption cannot wedge on it (see
+      // ConwayBlockBody#pair), which is a follow-path posture — it must not silently become an
+      // empty projection here. Rethrow the decoder's own refusal, so this API behaves exactly as it
+      // did before containment existed.
+      throw transaction.decodeFailure();
+    }
     byte[] standalone =
         standalone(
             transaction.bodyBytes(),

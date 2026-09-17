@@ -186,6 +186,20 @@ public final class SettledLedgerCheckpointer {
       if (cursorBlockNo != settledNo) {
         return result(Optional.empty(), budget);
       }
+      // σ-integrity gate (#157 / key-23 containment, 2026-09-17). Until RB decode refusals were
+      // CONTAINED, this could not happen: a body bean could not fold THREW out of applyBlock, the
+      // cursor fell short of the settled tip, and the `cursorBlockNo != settledNo` test above
+      // refused the write by construction. Containment removed that accident — the fold now
+      // "succeeds" (counted, not applied), the cursor reaches the tip, and without this guard a
+      // checkpoint carrying a KNOWN σ HOLE would be persisted. That artifact is durable and the
+      // codec stores no census, so a later TRUST-mode resume would load the holey σ with a FRESH,
+      // CLEAN census, `sigmaDependentStateReady()` would return true, and the node would arm
+      // forging on a σ it knows is wrong — defeating ProducerWiring's "a tracker that has skipped a
+      // body can never silently become forgeable again" invariant across the restart boundary.
+      // A checkpoint is only ever as trustworthy as the fold that produced it.
+      if (!settledTracker.sigmaFoldCensus().clean()) {
+        return result(Optional.empty(), budget);
+      }
       Point settledPoint = Point.at(cursorSlot, cursorHash);
 
       // Consistency gate: the #78 η checkpoint must key to the SAME settled point (else a resume

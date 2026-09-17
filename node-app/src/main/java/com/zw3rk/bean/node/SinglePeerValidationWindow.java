@@ -134,7 +134,7 @@ public final class SinglePeerValidationWindow {
     boolean touchesGovernance =
         bodies.stream()
             .flatMap(body -> body.transactions().stream())
-            .anyMatch(bt -> bt.valid() && !bt.tx().governance().isEmpty());
+            .anyMatch(bt -> bt.valid() && bt.decoded() && !bt.tx().governance().isEmpty());
     Optional<GovState> candidateGov =
         governance == null ? Optional.empty() : governance.govStateAt(anchor);
     if (touchesGovernance && candidateGov.isEmpty()) {
@@ -177,6 +177,14 @@ public final class SinglePeerValidationWindow {
       }
       for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
         if (!transaction.valid()) {
+          continue;
+        }
+        if (!transaction.decoded()) {
+          // ConwayBlockBody contained a transaction this era's decoder refused. There is no decoded
+          // content to fold into the candidate accounts/gov/cert overlays, and refusing the whole
+          // branch here would stop the node following a chain the network accepted — the wedge the
+          // containment exists to end. Skip it; BlockValidator above already declined to judge it,
+          // and the σ fold counts it so leadership stays vetoed.
           continue;
         }
         candidateAccounts.apply(transaction.tx());
@@ -228,8 +236,8 @@ public final class SinglePeerValidationWindow {
     Set<Credential> credentials = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid()) {
-          continue;
+        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
+          continue; // an undecodable transaction declares no reward accounts we can read
         }
         Transaction transaction = blockTransaction.tx();
         for (Transaction.Withdrawal withdrawal : transaction.withdrawalEntries()) {
@@ -264,8 +272,8 @@ public final class SinglePeerValidationWindow {
     Set<String> pools = new LinkedHashSet<>();
     for (ConwayBlockBody body : bodies) {
       for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid()) {
-          continue;
+        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
+          continue; // an undecodable transaction declares no pool registrations we can read
         }
         for (Cert cert : blockTransaction.tx().certificates().certs()) {
           if (cert instanceof Cert.PoolRegister registration) {

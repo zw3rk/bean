@@ -209,12 +209,7 @@ final class SinglePeerValidationWindowTest {
               db,
               sink,
               true,
-              new SinglePeerValidationWindow(
-                  monitor,
-                  sink,
-                  candidateValidator,
-                  ledger,
-                  null));
+              new SinglePeerValidationWindow(monitor, sink, candidateValidator, ledger, null));
 
       assertEquals(
           SinglePeerForkReorg.Result.SWITCHED,
@@ -264,8 +259,7 @@ final class SinglePeerValidationWindowTest {
               db,
               sink,
               true,
-              new SinglePeerValidationWindow(
-                  monitor, sink, candidateValidator, ledger, null));
+              new SinglePeerValidationWindow(monitor, sink, candidateValidator, ledger, null));
 
       assertEquals(
           SinglePeerForkReorg.Result.REJECTED_INVALID,
@@ -453,8 +447,7 @@ final class SinglePeerValidationWindowTest {
   }
 
   @Test
-  void candidateHeaderCommitsBeforeBatchReadinessAndRemainsCoherentIfCloseFails(
-      @TempDir Path dir) {
+  void candidateHeaderCommitsBeforeBatchReadinessAndRemainsCoherentIfCloseFails(@TempDir Path dir) {
     try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 8)) {
       HeaderMonitor monitor = acceptingMonitor();
       HeaderMonitor candidateExpected = acceptingMonitor();
@@ -700,7 +693,7 @@ final class SinglePeerValidationWindowTest {
     return new CborWriter()
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(SyntheticConwayChain.filled(29, 0x10))
+        .writeBytes(SyntheticConwayChain.filled(29, 0x60))
         .writeUInt(1)
         .writeUInt(coin)
         .toByteArray();

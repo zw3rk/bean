@@ -167,7 +167,7 @@ final class BlockValidatorTest {
         txWithVotes(
             Blake2b.hash256(new byte[] {9}),
             List.of(spent),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(999_900))),
+            List.of(new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(999_900))),
             100,
             Map.of(drep, Map.of(unknownId, Governance.Vote.YES)));
     ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
@@ -228,7 +228,7 @@ final class BlockValidatorTest {
         txWithProposals(
             Blake2b.hash256(new byte[] {7}),
             List.of(spent),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(999_900))),
+            List.of(new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(999_900))),
             0,
             List.of(proposal));
     ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));
@@ -266,7 +266,7 @@ final class BlockValidatorTest {
         txWithProposals(
             Blake2b.hash256(new byte[] {7}),
             List.of(spent),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(999_900))),
+            List.of(new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(999_900))),
             0,
             List.of(proposal));
     ConwayBlockBody body = new ConwayBlockBody(List.of(blockTx(tx)));

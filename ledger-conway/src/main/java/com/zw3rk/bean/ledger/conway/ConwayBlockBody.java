@@ -43,15 +43,49 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    */
   static final int MAX_NON_SEGREGATED_TRANSACTIONS = 13_888;
 
-  /** One transaction within a block, with its raw parts and validity flag. */
+  /**
+   * One transaction within a block, with its raw parts and validity flag.
+   *
+   * <p>{@code decodeFailure} is {@code null} for every transaction bean could decode — the only
+   * shape a well-formed block produces. It is non-null for a transaction whose {@code
+   * transaction_body} or {@code transaction_witness_set} this era's decoder refused, which the
+   * block-body decoders <b>contain</b> rather than propagate (see {@link #undecodable}). Test it
+   * through {@link #decoded()}.
+   */
   public record BlockTransaction(
       Transaction tx,
       byte[] bodyBytes,
       WitnessSet witnessSet,
       byte[] witnessBytes,
       byte[] auxBytes, // null when the transaction has no auxiliary data
-      boolean valid)
+      boolean valid,
+      RuntimeException decodeFailure) // null ⇒ the transaction decoded
       implements LedgerIndexingProjection.ProjectableTransaction {
+
+    /**
+     * A transaction that decoded — the canonical six-component form every existing caller builds.
+     * Delegates with no {@code decodeFailure}, so nothing outside the containment path has to know
+     * this component exists.
+     */
+    public BlockTransaction(
+        Transaction tx,
+        byte[] bodyBytes,
+        WitnessSet witnessSet,
+        byte[] witnessBytes,
+        byte[] auxBytes,
+        boolean valid) {
+      this(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid, null);
+    }
+
+    /**
+     * Whether {@link #tx()} and {@link #witnessSet()} are this transaction's real decoded content.
+     * When {@code false} they are inert placeholders and only {@link #bodyBytes()}, {@link
+     * #witnessBytes()}, {@link #auxBytes()}, {@link #valid()} and the transaction id are
+     * trustworthy — see {@link ConwayBlockBody#undecodable}.
+     */
+    public boolean decoded() {
+      return decodeFailure == null;
+    }
 
     /** Adapt this provider-owned decoded value to the supported owner-neutral indexing boundary. */
     @Override
@@ -155,6 +189,80 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     return snapshot;
   }
 
+  /**
+   * Decode one transaction's body and witness set into a {@link BlockTransaction} —
+   * <b>containing</b> a decoder refusal to that one transaction instead of failing the block.
+   *
+   * <p><b>Why this is not "swallowing".</b> Both eager block-body decoders used to call {@link
+   * ConwayTx#decodeBody(byte[], boolean)} bare, so one transaction bean cannot read tore the whole
+   * block down. On the live follow path that throw escapes to the reorg coordinator, which rolls
+   * the chain and every sink back to the parent and refetches the same block — forever. magic-164
+   * went out of consensus that way on 2026-09-16 at 21:06:45Z: a ranking block at slot 853600
+   * carried a {@code transaction_body} declaring the Dijkstra {@code sub_transactions} key (23),
+   * which Conway's strict decoder refuses, and the tip froze at 853590 behind 490+ {@code [reorg]
+   * sink apply FAILED} retries. The identical payload had arrived two hours earlier inside an
+   * Endorser Block and cost nothing, because {@code LedgerStateTracker.applyTxBody} has a
+   * per-transaction catch: the transaction was dropped, counted in the {@code SigmaFoldCensus}, and
+   * forging was quarantined while the node kept following. This gives the block-body decoders the
+   * same posture — <b>one undecodable transaction must never wedge chain adoption</b>.
+   *
+   * <p>It is containment, not tolerance. Nothing here decodes, folds or approves the refused shape:
+   * {@link ConwayTx} still rejects it, the entry is marked {@code !decoded()} carrying the
+   * decoder's own exception, and the σ fold records a σ divergence from that stored exception —
+   * which keeps leadership vetoed for as long as the node runs. It does NOT re-attempt the body:
+   * a witness-only refusal would decode successfully on a second try and silently mask the gap.
+   * A block-level shape error (a bad arity, an impossible transaction count, a malformed {@code
+   * invalid_transactions} set) is <b>not</b> contained: that is not one poisoned transaction, it is
+   * a block bean cannot read at all, and it still fails loudly.
+   */
+  private static BlockTransaction pair(
+      byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, boolean preConway) {
+    try {
+      Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
+      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
+      return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
+    } catch (RuntimeException refused) {
+      return undecodable(bodyBytes, witnessBytes, auxBytes, valid, refused);
+    }
+  }
+
+  /**
+   * The contained form of a transaction this era's decoder refused: every <b>raw</b> part verbatim
+   * (so {@link BlockTransaction#size()} and any re-serialisation stay byte-exact, and the σ fold
+   * can retry the real bytes), the refusal itself retained, and <b>inert placeholders</b> where the
+   * decoded value would be.
+   *
+   * <p><b>Why a placeholder and not {@code null}.</b> {@code tx()} is dereferenced at ~25 call
+   * sites across the fold, the validators and the sinks. A null there converts a wedge — bad but
+   * recoverable — into a NullPointerException storm, which is worse. Every one of those consumers
+   * is audited and skips a {@code !decoded()} entry explicitly; the placeholder is the second line
+   * of defence, so a consumer added later that forgets the check contributes <em>nothing</em>
+   * rather than crashing. It cannot be mistaken for a real transaction: {@link
+   * BlockTransaction#decoded()} is the authoritative test, and this value spends nothing, creates
+   * nothing, pays no fee and carries no certificates, withdrawals or governance.
+   *
+   * <p>The one field that <b>is</b> exact is the transaction id: it is Blake2b-256 of the verbatim
+   * body bytes ({@link ConwayTx#txId}) and needs no decode, which is the same id Dijkstra computes.
+   * That keeps identity-only consumers — mempool pruning, log lines — correct rather than
+   * degraded.
+   */
+  static BlockTransaction undecodable(
+      byte[] bodyBytes,
+      byte[] witnessBytes,
+      byte[] auxBytes,
+      boolean valid,
+      RuntimeException refused) {
+    Transaction placeholder = new Transaction(ConwayTx.txId(bodyBytes), List.of(), List.of(), 0L);
+    return new BlockTransaction(
+        placeholder,
+        bodyBytes,
+        ConwayTx.decodeWitnessSet(EMPTY_WITNESS_SET_BYTES),
+        witnessBytes,
+        auxBytes,
+        valid,
+        refused);
+  }
+
   /** Decode the four body segments into paired, validity-tagged transactions. */
   public static ConwayBlockBody decode(List<byte[]> segments) {
     return decode(segments, false);
@@ -181,12 +289,12 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
 
     List<BlockTransaction> transactions = new ArrayList<>(bodies.size());
     for (int i = 0; i < bodies.size(); i++) {
-      Transaction tx = ConwayTx.decodeBody(bodies.get(i), preConway);
       byte[] rawWitness = i < witnessBytes.size() ? witnessBytes.get(i) : EMPTY_WITNESS_SET_BYTES;
-      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(rawWitness);
+      // One refused transaction is contained here, keeping its POSITION: invalid_transactions is a
+      // set of block-relative indices, so an entry dropped from this list would slide every later
+      // transaction's validity flag onto the wrong transaction. See #pair.
       transactions.add(
-          new BlockTransaction(
-              tx, bodies.get(i), witnessSet, rawWitness, auxByIndex.get(i), !invalid.contains(i)));
+          pair(bodies.get(i), rawWitness, auxByIndex.get(i), !invalid.contains(i), preConway));
     }
     return new ConwayBlockBody(transactions);
   }
@@ -358,10 +466,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
                 + (w36 ? "w36" : "w35")
                 + " defines");
       }
-      Transaction tx = ConwayTx.decodeBody(bodyBytes);
-      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
-      transactions.add(
-          new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid));
+      // One refused transaction is contained here rather than tearing the block down — and it keeps
+      // its POSITION, which w35 needs (its invalid_transactions indices are block-relative) and w36
+      // callers that index transactions by block position need just as much. See #pair.
+      transactions.add(pair(bodyBytes, witnessBytes, auxBytes, valid, false));
     }
     return new ConwayBlockBody(transactions);
   }
