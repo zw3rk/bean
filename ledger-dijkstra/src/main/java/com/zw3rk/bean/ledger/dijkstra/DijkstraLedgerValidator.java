@@ -601,6 +601,37 @@ public final class DijkstraLedgerValidator {
    * readings ({@code :414}/{@code :455}), so a parent-level certificate or governance action folds
    * unchanged — {@link #conwayLevels} never calls this for the parent level.
    */
+  /**
+   * Refuse a Dijkstra sub-transaction carrying certificate or governance effects (body keys 4, 19,
+   * 20) rather than fold them on a guess (#204).
+   *
+   * <p><b>Which upstream behaviour is correct is no longer open (resolved 2026-09-17).</b> The
+   * question was whether a VALID parent discards or applies its sub levels' certificate state,
+   * because the two candidate cardano-ledger revisions disagree:
+   *
+   * <ul>
+   *   <li>{@code 9edd1c664} — {@code Dijkstra/Rules/Ledger.hs} feeds CERTS from the ORIGINAL {@code
+   *       certState} on the valid branch and returns {@code certStateAfterCERTS}, so the sub
+   *       levels' certificate state is DISCARDED.
+   *   <li>{@code 1587f21a} — the same rule feeds ENTITIES from {@code certStateAfterSubLedgers} and
+   *       returns {@code certStateAfterENTITIES}, so it is APPLIED. The invalid branch carries it
+   *       in both revisions.
+   * </ul>
+   *
+   * <p>magic-164 runs the second. Evidence chain: {@code ouroboros-leios} {@code origin/main}
+   * (11be7159, 2026-09-16) pins {@code cardano-node-leios} at {@code 7e336741}, whose {@code
+   * cabal.project} pins {@code IntersectMBO/cardano-ledger} at {@code 1587f21a} — which has {@code
+   * b5ebf702c} (the "applies it" change) as an ancestor and does NOT have {@code 9edd1c664}. That
+   * is documentary evidence from the testnet's own configuration repository, not an observation of
+   * the running binary, so confirm against a node version trace before relying on it for a
+   * consensus-affecting flip.
+   *
+   * <p><b>The refusal stands anyway</b>, because bean has not implemented the sub-level certificate
+   * fold — knowing the target semantics is not the same as folding to them. What has changed is
+   * that this is now a missing FEATURE with a known specification, not an unanswerable question.
+   * Implementing it (apply the sub levels' certificate state on both branches, ENTITIES threaded
+   * from the sub-ledger result) is the work that removes this guard.
+   */
   private static void requireNoUnadjudicatedSubLevelEffects(byte[] rawSubBody) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawSubBody));
     long n = r.readMapHeader();
@@ -615,12 +646,9 @@ public final class DijkstraLedgerValidator {
         throw new ValidationException(
             "certificates/governance (body key "
                 + key
-                + ") on a Dijkstra sub-transaction: at the pinned cardano-ledger rev"
-                + " (9edd1c66, Rules/Ledger.hs:390/414/455) a VALID parent discards the"
-                + " sub levels' certificate state, while upstream b5ebf702c applies it, and bean"
-                + " cannot tell which of the two the deployed network runs. Either choice would be"
-                + " a SILENT sigma divergence, so the hierarchy is refused rather than folded on a"
-                + " guess (#204)");
+                + ") on a Dijkstra sub-transaction: bean does not yet fold sub-level certificate"
+                + " state, and folding it wrongly would be a SILENT sigma divergence, so the"
+                + " hierarchy is refused rather than folded on a guess (#204)");
       }
       r.skipValue();
     }
