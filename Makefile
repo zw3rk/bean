@@ -21,7 +21,7 @@ INTEGRATION_RESULT_DIRS := \
 .PHONY: help boundary-check policy-check cut-cold-preflight cut-cold-check \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
-  conformance-upstream file-size-trend println-trend-check \
+  conformance-upstream file-size-trend println-trend-check config-key-docs-check \
   leios-key-cert \
   install-hooks publish release deploy materialize
 
@@ -42,6 +42,7 @@ help:
 	  'conformance-upstream  Drift-check the vendored UPLC corpus against live upstream (NETWORK)' \
 	  'file-size-trend  Advisory: report main sources that grew past the size baseline (never fails)' \
 	  'println-trend-check  Ratchet: fails if main-source System.out/err sites exceed the baseline' \
+	  'config-key-docs-check  Ratchet: fails if undocumented cardano.bean.* keys exceed the baseline' \
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
@@ -95,6 +96,8 @@ boundary-check:
 	@scripts/check-dependency-direction.sh
 	@scripts/test/println-trend-test.sh
 	@scripts/check-println-trend.sh
+	@scripts/test/config-key-docs-test.sh
+	@scripts/check-config-key-docs.sh
 
 # The darwin-2 producer launchers and their supervisor guards moved to the operations repository
 # (ops/darwin-2/ and scripts/test/leios-supervisor-guard-test.sh, deleted here 2026-08-18) — they are
@@ -243,6 +246,13 @@ file-size-trend:
 # drift. Also run inside boundary-check. Ratchet with `scripts/check-println-trend.sh --update`.
 println-trend-check:
 	@scripts/check-println-trend.sh
+
+# Hygiene ratchet: `cardano.bean.*` keys read in main sources but missing from the system-properties
+# audit may only go DOWN from config/config-key-docs-baseline.txt. Every one is a `-D` an operator
+# can set, so an undocumented key is an ops interface only its author can use. Also run inside
+# boundary-check. Ratchet with `scripts/check-config-key-docs.sh --update`.
+config-key-docs-check:
+	@scripts/check-config-key-docs.sh
 
 # The vendored UPLC corpus under plutus-uplc/conformance/ is what `make check` judges the evaluator
 # against, offline. This checks that ORACLE for drift: clone current upstream, report what changed,

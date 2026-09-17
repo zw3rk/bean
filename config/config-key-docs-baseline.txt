@@ -1,0 +1,12 @@
+# Distinct `cardano.bean.*` keys read in tracked main Java sources that do NOT appear in
+# lode/research/multi-network/system-properties.md.
+#
+# Enforced by scripts/check-config-key-docs.sh, which fails when this number grows. Each of these
+# keys is a `-D` an operator can set, so an undocumented one is an operational interface only its
+# author can use. Lower it by adding audit rows, then ratchet with `--update`.
+#
+# Seeded 2026-09-17 at the measured value: 40 undocumented out of 116 keys read in TRACKED main
+# sources. Measure with `git ls-files`, never a filesystem walk — a walk descends into the nested
+# worktrees under .claude/worktrees/ and counts their sources too, which inflated a first reading of
+# this same number to 88/164.
+40
