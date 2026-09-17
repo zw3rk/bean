@@ -62,8 +62,13 @@ import java.util.Set;
  * Callers must either synchronize externally (e.g. the {@code synchronized} blocks in {@link
  * Mempool}) or provide a snapshot/copy of the UTxO when concurrent access is possible. This class
  * performs no internal synchronization.
+ *
+ * <p><b>The {@link AdmissionRules} seam.</b> This class <em>is</em> the Conway implementation of
+ * that interface: the body-only phase-1 predicates it runs inline are also reachable by name, so a
+ * sibling era can run the identical code on a body it validates itself rather than copying the
+ * rules. See {@link AdmissionRules} for what the set contains and what is deliberately outside it.
  */
-public final class LedgerValidator {
+public final class LedgerValidator implements AdmissionRules {
 
   private static final System.Logger LOG = System.getLogger(LedgerValidator.class.getName());
 
@@ -133,8 +138,8 @@ public final class LedgerValidator {
 
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
-   * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link Phase2Validator#DEFAULT_PROTOCOL_MAJOR}
-   * when no caller supplied one.
+   * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
+   * Phase2Validator#DEFAULT_PROTOCOL_MAJOR} when no caller supplied one.
    *
    * <p>Script costing depends on it: at PV10 a V3 script must be costed under cost-model variant C,
    * at PV11 under E, so a wrong value mis-costs scripts and false-rejects budget-marginal ones at
@@ -308,6 +313,42 @@ public final class LedgerValidator {
     if (!tx.governance().votes().isEmpty()) {
       requireDisallowedVoters(tx);
     }
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>The {@link AdmissionRules} seam over the rules this validator already runs inline — the same
+   * private methods, in the same era, reached by name instead of by copy. It exists so {@code
+   * DijkstraLedgerValidator}'s per-level path can bind the identical predicates to a {@code
+   * sub_transaction_body} without entering {@link #applyTransaction} (which would impose per-level
+   * value conservation, and Dijkstra conserves in the aggregate).
+   *
+   * <p>Adding a rule to this set is therefore a decision for <em>both</em> eras. That is the point:
+   * the five that used to be mirrored drifted once already, and the drift (the withdrawal half of
+   * {@link #requireNetwork}) was an over-acceptance — the hierarchy path admitted what the
+   * single-level path rejected.
+   */
+  @Override
+  public void requireOutputRules(Transaction tx) {
+    requireMinUtxo(tx);
+    requireValueSize(tx);
+    requireNetwork(tx);
+    requireOutputAddresses(tx);
+    requireBodyNetworkId(tx);
+  }
+
+  /**
+   * {@inheritDoc}
+   *
+   * <p>{@link #requireExUnits} stays separately public: the mempool calls it on its own, before
+   * phase-2 evaluation, and that ordering is a DoS guard rather than a rule-set membership (LED-1 /
+   * C2 / POOL-02).
+   */
+  @Override
+  public void requireTransactionCaps(Transaction tx, WitnessSet witnessSet) {
+    requireExUnits(tx, witnessSet);
+    requireCollateralInputs(tx);
   }
 
   /**
@@ -503,9 +544,14 @@ public final class LedgerValidator {
     requireMinFee(
         tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
+    //
+    // As on the admission path, the AdmissionRules members are spelled out here rather than
+    // routed through the seam, so this path's rejection order is untouched. Adding a rule to this
+    // sequence means adding it to the seam too, else the Dijkstra per-level path drops it.
     requireValueSize(tx); // OutputTooBigUTxO
     requireCollateralInputs(tx); // TooManyCollateralInputs
-    // A certificate declaring the wrong deposit/refund coin is a CERTS/DELEG failure — decided before
+    // A certificate declaring the wrong deposit/refund coin is a CERTS/DELEG failure — decided
+    // before
     // and independently of the phase-2 outcome, exactly like the min-fee rule above, so it binds on
     // the chain-invalid branch too (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
@@ -513,15 +559,20 @@ public final class LedgerValidator {
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
     // the is_valid split in UTXOS), but bean ran them only on the chain-VALID branch below — so a
     // chain-invalid tx skipped bad-inputs (spend∪ref existence), input-set-empty, wrong-network and
-    // output-too-small. A chain-invalid tx whose regular/reference inputs do not exist then consumed
+    // output-too-small. A chain-invalid tx whose regular/reference inputs do not exist then
+    // consumed
     // only its collateral in bean while invalidating the whole block upstream: a mempool
     // accept-divergence and a producer self-orphan. Hoisted here so both branches bind. No
-    // false-reject risk on a canonical followed block — the network already validated these, so they
-    // pass by construction; only adversarial/non-canonical txs are newly rejected. (Collateral-input
-    // existence is covered by requireCollateralRules on both branches; value size/too-big is already
+    // false-reject risk on a canonical followed block — the network already validated these, so
+    // they
+    // pass by construction; only adversarial/non-canonical txs are newly rejected.
+    // (Collateral-input
+    // existence is covered by requireCollateralRules on both branches; value size/too-big is
+    // already
     // pre-split above.)
     requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
     requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
+    requireOutputAddresses(tx);
     requireBodyNetworkId(tx); // tx-body network id
     requireMinUtxo(tx); // BabbageOutputTooSmallUTxO
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
@@ -609,9 +660,9 @@ public final class LedgerValidator {
    * <p>The note below is kept because its reasoning is what makes the chosen source the right one —
    * in particular why the block header's version is NOT it.
    *
-   * <p><b>Superseded framing: the protocol major here used to be a CONSTANT.</b> Script costing depends on it — at PV10 a V3 script must be costed under
-   * cost-model variant C, at PV11 under E — so a wrong value mis-costs scripts and false-rejects
-   * budget-marginal ones at admission.
+   * <p><b>Superseded framing: the protocol major here used to be a CONSTANT.</b> Script costing
+   * depends on it — at PV10 a V3 script must be costed under cost-model variant C, at PV11 under E
+   * — so a wrong value mis-costs scripts and false-rejects budget-marginal ones at admission.
    *
    * <p>Neither available source is the right one:
    *
@@ -621,15 +672,16 @@ public final class LedgerValidator {
    *   <li>The block header's {@code protocolMajor} is the <em>signalled</em> version, not the
    *       enacted one. Producers stamp the next version to vote a hard fork in while the network
    *       still runs the lower enacted rules — bean's own CONS-10 note in {@code HeaderMonitor}
-   *       records this, and records that treating the signalled value as authoritative was already a
-   *       false positive once, on Preview signalling PV12 over enacted PV11. Reading it here would
-   *       mis-cost every script for the whole signalling window, which is exactly when it matters.
+   *       records this, and records that treating the signalled value as authoritative was already
+   *       a false positive once, on Preview signalling PV12 over enacted PV11. Reading it here
+   *       would mis-cost every script for the whole signalling window, which is exactly when it
+   *       matters.
    * </ul>
    *
    * <p>The enacted version lives in the governance-enacted protocol parameters, which this
    * projection does not carry — the same missing prerequisite as BEAN-AR-20260818-04 and -25. Until
-   * it does, a constant that is correct on the deployed networks beats a plumbed value that is wrong
-   * during hard-fork signalling.
+   * it does, a constant that is correct on the deployed networks beats a plumbed value that is
+   * wrong during hard-fork signalling.
    */
   private Phase2Validator.Result evaluatePhase2(
       Transaction tx, WitnessSet witnessSet, ScriptPurposePlan.Plan plan) {
@@ -652,8 +704,9 @@ public final class LedgerValidator {
 
   /**
    * The collateral rule family — cardano-ledger {@code Babbage.Rules.Utxo.validateTotalCollateral}
-   * (rev {@code 9edd1c66}, {@code eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:226-242}),
-   * Parts 3-7 of {@code feesOK}:
+   * (rev {@code 9edd1c66}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:226-242}), Parts 3-7 of {@code
+   * feesOK}:
    *
    * <pre>
    * validateTotalCollateral pp txBody utxoCollateral =
@@ -671,8 +724,8 @@ public final class LedgerValidator {
    *     ]
    * </pre>
    *
-   * <p>Side-effect-free: it only validates, so it can run before {@code spendAndProduce} /
-   * {@link #applyInvalid} mutate the UTxO.
+   * <p>Side-effect-free: it only validates, so it can run before {@code spendAndProduce} / {@link
+   * #applyInvalid} mutate the UTxO.
    *
    * <p><b>BEAN-AR2-02.</b> This used to live inline in {@link #applyInvalid} — i.e. it bound only
    * on the chain-<em>invalid</em> branch of a followed block. Upstream runs it inside {@code
@@ -697,9 +750,9 @@ public final class LedgerValidator {
    * <em>absent</em> ({@code SNothing}); {@link Transaction.Collateral#total()} represents "absent"
    * as 0, so bean cannot tell the two apart. The residue is unreachable in practice: an explicit
    * {@code total_collateral = 0} needs {@code balance = 0}, which Part 5 already refuses for any
-   * non-zero fee at any non-zero {@code collateralPercentage}. Distinguishing them needs a
-   * presence flag threaded from the codec; tightening without one would false-reject every
-   * transaction that simply omits the field.
+   * non-zero fee at any non-zero {@code collateralPercentage}. Distinguishing them needs a presence
+   * flag threaded from the codec; tightening without one would false-reject every transaction that
+   * simply omits the field.
    */
   private void requireCollateralRules(Transaction tx) {
     Transaction.Collateral collateral = tx.collateral();
@@ -822,7 +875,8 @@ public final class LedgerValidator {
       BigInteger supplied =
           ExactCoinArithmetic.multiply(collected, 100, "collateral comparison multiplier");
       BigInteger requiredProduct =
-          ExactCoinArithmetic.multiply(fee, pparams.collateralPercentage(), "collateral percentage");
+          ExactCoinArithmetic.multiply(
+              fee, pparams.collateralPercentage(), "collateral percentage");
       if (supplied.compareTo(requiredProduct) < 0) {
         // ConwayUtxoPredFailure.InsufficientCollateral (UTXO Sum 12): DeltaCoin balanceComputed
         // (the collateral collected) then Coin required (fee * collateralPercentage / 100, rounded
@@ -1010,9 +1064,9 @@ public final class LedgerValidator {
    * re-serializing {@code mkSized} is used only by the {@code outputsTxBodyL} <em>setter</em>, i.e.
    * when Haskell code builds or edits a body — and {@code Sized.hs} says so explicitly: "CBOR
    * serialization is not canonical, therefore it is *NOT* a requirement that this property holds:
-   * {@code sizedSize (mkSized a) === sizedSize (unsafeDeserialize (serialize a) :: a)}". So
-   * {@link Transaction.Output#serializedSize()} — {@code raw.length} of the output's own wire item,
-   * see {@code ConwayOutputCodec.decodeSizedOutput} — is exactly what the node charges. Re-encoding
+   * {@code sizedSize (mkSized a) === sizedSize (unsafeDeserialize (serialize a) :: a)}". So {@link
+   * Transaction.Output#serializedSize()} — {@code raw.length} of the output's own wire item, see
+   * {@code ConwayOutputCodec.decodeSizedOutput} — is exactly what the node charges. Re-encoding
    * here would <em>introduce</em> the reject-valid window, not close one.
    */
   private void requireMinUtxo(Transaction tx) {
@@ -1208,6 +1262,46 @@ public final class LedgerValidator {
                 + networkId
                 + ") in tx "
                 + id(tx));
+      }
+    }
+    if (tx.collateral().returnOutput() != null) {
+      int net = Addresses.networkId(tx.collateral().returnOutput().address());
+      if (net >= 0 && net != networkId) {
+        throw new ValidationException(
+            "collateral return output on wrong network ("
+                + net
+                + " != "
+                + networkId
+                + ") in tx "
+                + id(tx),
+            new ConwayApplyTxErr.WrongNetwork(
+                networkId, List.of(tx.collateral().returnOutput().address())));
+      }
+    }
+  }
+
+  /**
+   * Reject malformed output addresses at output creation (admission and block validation).
+   * Historical snapshot-seeded UTxOs remain lenient, but newly created transaction outputs and
+   * collateral return outputs must have valid address shapes (DEF-03 / W-2).
+   */
+  private void requireOutputAddresses(Transaction tx) {
+    if (networkId < 0) {
+      return;
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      Addresses.PaymentAddress decoded = Addresses.decodePaymentAddress(output.address());
+      if (decoded instanceof Addresses.PaymentAddress.Malformed malformed) {
+        throw new ValidationException(
+            "malformed output address in tx " + id(tx) + ": " + malformed.reason());
+      }
+    }
+    if (tx.collateral().returnOutput() != null) {
+      Addresses.PaymentAddress decoded =
+          Addresses.decodePaymentAddress(tx.collateral().returnOutput().address());
+      if (decoded instanceof Addresses.PaymentAddress.Malformed malformed) {
+        throw new ValidationException(
+            "malformed collateral return address in tx " + id(tx) + ": " + malformed.reason());
       }
     }
   }
@@ -1461,7 +1555,15 @@ public final class LedgerValidator {
     }
     // Network checks bind in the mempool too, not only on the block path — the node rejects a
     // wrong-network output / withdrawal / body-network at admission (TX-6).
+    //
+    // The calls above and below — minUtxo, valueSize, collateralInputs, exUnits, network,
+    // outputAddresses, bodyNetworkId — ARE the AdmissionRules set. They stay spelled out here
+    // rather than routed through requireOutputRules/requireTransactionCaps so this path's
+    // rejection order is untouched (it is observable in reject reasons, even though the rules
+    // commute for the verdict). Adding one here means adding it to the seam as well, or the
+    // Dijkstra per-level path silently stops enforcing it.
     requireNetwork(tx);
+    requireOutputAddresses(tx);
     requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
@@ -1963,8 +2065,8 @@ public final class LedgerValidator {
    *
    * <p>Public for the Dijkstra hierarchical path (BEAN-AR-20260818-28), which validates each level
    * itself and never reaches {@link #applyTransaction}, so it has to invoke this rule explicitly.
-   * Fails closed with no reward-account view wired, so exposing it cannot be used to skip the rule —
-   * the worst a missing view does is refuse withdrawal-bearing transactions.
+   * Fails closed with no reward-account view wired, so exposing it cannot be used to skip the rule
+   * — the worst a missing view does is refuse withdrawal-bearing transactions.
    */
   public void requireWithdrawalsDrainAccounts(Transaction tx) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
@@ -2083,8 +2185,8 @@ public final class LedgerValidator {
    * Conway DELEG's declared-deposit/refund preconditions — the coins a certificate states on the
    * wire must be the coins the ledger will actually move. Without this, {@link
    * #requireValueConservation} credits whatever the transaction <em>declares</em> and a transaction
-   * the chain rejects balances exactly in bean, so bean's own mempool verdict admits it and its forge
-   * packs it (BEAN-AR-20260818-04).
+   * the chain rejects balances exactly in bean, so bean's own mempool verdict admits it and its
+   * forge packs it (BEAN-AR-20260818-04).
    *
    * <p>Upstream at bean's pinned cardano-ledger revision {@code
    * 9edd1c664054803348e5f9edfa13529e4e844284} ({@code LeiosSpecPin.LEDGER_COMMIT}), {@code
@@ -2097,12 +2199,12 @@ public final class LedgerValidator {
    *       ConwayRegDelegCert} ({@code :294}).
    *   <li>{@code :242-259} {@code checkInvalidRefund} compares a declared refund against {@code
    *       accountState ^. depositAccountStateL} — the deposit actually recorded — and fails {@code
-   *       RefundIncorrectDELEG}. For a credential registered by an <b>earlier certificate of the same
-   *       transaction</b> that recorded amount is {@code ppKeyDeposit} exactly ({@code :239}, {@code
-   *       :301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}), so that arm is
+   *       RefundIncorrectDELEG}. For a credential registered by an <b>earlier certificate of the
+   *       same transaction</b> that recorded amount is {@code ppKeyDeposit} exactly ({@code :239},
+   *       {@code :301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}), so that arm is
    *       decidable from the transaction alone. The pre-Shelley-8 gate {@code
-   *       hardforkConwayDELEGIncorrectDepositsAndRefunds} chooses the error <i>shape</i> only, never
-   *       whether the transaction is rejected.
+   *       hardforkConwayDELEGIncorrectDepositsAndRefunds} chooses the error <i>shape</i> only,
+   *       never whether the transaction is rejected.
    * </ul>
    *
    * <p>The produced side of upstream conservation is {@code numKeys <×> ppKeyDeposit} over every
@@ -2116,10 +2218,10 @@ public final class LedgerValidator {
    * Production supplies neither: the validation projection stores {@code 0L} membership markers and
    * an empty DRep map, and the registered set is provably incomplete after a snapshot bootstrap (it
    * is seeded only from accounts that were delegating — pinned by {@code
-   * Regression_156_sigma7_bootstrap_registration_set_incomplete}). Enforcing them on that state would
-   * reject chain-valid transactions, which on the follow path is a chain split; so they stay open
-   * until the projection carries the deposits, exactly as the pool-registration carve-out above stays
-   * open without a {@link CertState}.
+   * Regression_156_sigma7_bootstrap_registration_set_incomplete}). Enforcing them on that state
+   * would reject chain-valid transactions, which on the follow path is a chain split; so they stay
+   * open until the projection carries the deposits, exactly as the pool-registration carve-out
+   * above stays open without a {@link CertState}.
    *
    * <p>Gated on a positive {@code keyDeposit} for the same reason the governance-proposal deposit
    * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
@@ -2136,7 +2238,8 @@ public final class LedgerValidator {
     // DRep credentials this tx registered so far, with the deposit each recorded — mirrors
     // registeredInTx for stake keys (a same-tx unreg refunds the same-tx reg's deposit).
     Map<Credential, Long> drepRegisteredInTx = new HashMap<>();
-    // The credentials this transaction has itself registered so far, in certificate order — upstream
+    // The credentials this transaction has itself registered so far, in certificate order —
+    // upstream
     // CERTS applies certificates sequentially, so a later unreg in the same transaction refunds the
     // deposit the earlier reg recorded. Mirrors shelleyTotalRefundsTxCerts' regCreds set (insert on
     // registration, delete on the matching deregistration).
@@ -2197,7 +2300,8 @@ public final class LedgerValidator {
           // AR4-01: unreg_drep_cert (tag 17) refund must equal the deposit the matching
           // registration recorded (GovCert.hs checkRegistrationAndDepositAgainstPaidDeposit). Only
           // the SAME-TX registration is enforced here — the cross-transaction DRep deposit map is
-          // provably incomplete after a snapshot bootstrap, so enforcing it there would false-reject
+          // provably incomplete after a snapshot bootstrap, so enforcing it there would
+          // false-reject
           // chain-valid txs (a follow-path split), exactly the posture the UnRegStaking arm takes.
           Long recorded = drepRegisteredInTx.remove(u.drep());
           if (recorded != null && u.refund() != recorded) {
