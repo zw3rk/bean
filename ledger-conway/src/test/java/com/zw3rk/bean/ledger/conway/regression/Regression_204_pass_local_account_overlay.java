@@ -43,8 +43,8 @@ import org.junit.jupiter.api.Test;
  * not merely one atomic snapshot of the live chain.
  *
  * <p>The first part of #204 made the withdrawal drain rule enforceable and gave a pass one
- * consistent instant to judge against. That is necessary but not sufficient, and the gap is a way to
- * build an invalid block out of individually-valid transactions:
+ * consistent instant to judge against. That is necessary but not sufficient, and the gap is a way
+ * to build an invalid block out of individually-valid transactions:
  *
  * <ol>
  *   <li>held tx A and candidate tx B both withdraw the same funded reward account;
@@ -92,14 +92,20 @@ class Regression_204_pass_local_account_overlay {
    * declared} by construction — which is exactly why conservation cannot catch a short withdrawal.
    */
   private static Mempool.Tx withdrawTx(
-      int id, Transaction.Input input, byte[] account, long declared, OptionalLong invalidHereafter) {
+      int id,
+      Transaction.Input input,
+      byte[] account,
+      long declared,
+      OptionalLong invalidHereafter) {
+    byte[] outAddr = new byte[29];
+    outAddr[0] = 0x60;
     Transaction t =
         new Transaction(
             txId(id),
             List.of(input),
             List.of(
                 new Transaction.Output(
-                    new byte[29], Transaction.Value.ada(INPUT_COIN + declared - FEE))),
+                    outAddr, Transaction.Value.ada(INPUT_COIN + declared - FEE))),
             FEE,
             declared,
             0L,
@@ -116,7 +122,8 @@ class Regression_204_pass_local_account_overlay {
     return new Mempool.Tx(t, new WitnessSet(List.of()), 200);
   }
 
-  private static Mempool.Tx withdrawTx(int id, Transaction.Input in, byte[] account, long declared) {
+  private static Mempool.Tx withdrawTx(
+      int id, Transaction.Input in, byte[] account, long declared) {
     return withdrawTx(id, in, account, declared, OptionalLong.empty());
   }
 
@@ -195,7 +202,9 @@ class Regression_204_pass_local_account_overlay {
   // -----------------------------------------------------------------------------------------
 
   @Test
-  @DisplayName("(−) when A expires, B (valid only because A drained the account) drops too — with no chain account change")
+  @DisplayName(
+      "(−) when A expires, B (valid only because A drained the account) drops too — with no chain"
+          + " account change")
   void droppingTheDrainerCascadesOntoItsDependentWithoutAnAccountVersionChange() {
     LedgerState ls = stateWith(0xAC, FUNDED);
     Mempool mempool = armedMempool(ls, input(0x05), input(0x06));
@@ -270,7 +279,8 @@ class Regression_204_pass_local_account_overlay {
   // -----------------------------------------------------------------------------------------
 
   @Test
-  @DisplayName("(−) dropping the drainer from the packed subset drops its 0-withdrawal follower too")
+  @DisplayName(
+      "(−) dropping the drainer from the packed subset drops its 0-withdrawal follower too")
   void packedSubsetWithoutTheDrainerDropsTheFollower() {
     LedgerState ls = stateWith(0xAE, FUNDED);
     Mempool.Tx drainer = withdrawTx(0x18, input(0x08), rewardAccount(0xAE), FUNDED);
@@ -293,25 +303,29 @@ class Regression_204_pass_local_account_overlay {
   }
 
   @Test
-  @DisplayName("(−) dropping a packed ancestor drops the child that spends its output (BadInputsUTxO)")
+  @DisplayName(
+      "(−) dropping a packed ancestor drops the child that spends its output (BadInputsUTxO)")
   void packedSubsetWithoutTheAncestorDropsTheChild() {
     // The UTxO twin of the case above, on the same pre-sign path: BlockPacker preserves order but
     // skips over a transaction that exceeds a limit, so it can drop a parent and keep its child.
     // The child's input then exists neither on chain nor in the body.
     Mempool.Tx parent = withdrawTx(0x20, input(0x0F), rewardAccount(0xB6), 0L);
     // The child spends the parent's first output.
-    Mempool.Tx child = withdrawTx(0x21, new Transaction.Input(txId(0x20), 0), rewardAccount(0xB6), 0L);
+    Mempool.Tx child =
+        withdrawTx(0x21, new Transaction.Input(txId(0x20), 0), rewardAccount(0xB6), 0L);
     List<Mempool.Tx> held = List.of(parent, child);
     LedgerState ls = stateWith(0xB6, 0L); // registered, empty: both 0-withdrawals are valid
 
-    assertEquals(2, Mempool.retainForgeable(held, held, ls).size(), "the full body is self-contained");
+    assertEquals(
+        2, Mempool.retainForgeable(held, held, ls).size(), "the full body is self-contained");
     assertTrue(
         Mempool.retainForgeable(held, List.of(child), ls).isEmpty(),
         "a child whose parent was dropped for size must not be signed into the block");
   }
 
   @Test
-  @DisplayName("(+) an input from the chain (not the mempool) is not mistaken for a dropped ancestor")
+  @DisplayName(
+      "(+) an input from the chain (not the mempool) is not mistaken for a dropped ancestor")
   void chainSourcedInputsAreNotTreatedAsMissingAncestors() {
     LedgerState ls = stateWith(0xB7, 0L);
     Mempool.Tx tx = withdrawTx(0x22, input(0x10), rewardAccount(0xB7), 0L);
@@ -324,7 +338,8 @@ class Regression_204_pass_local_account_overlay {
   }
 
   @Test
-  @DisplayName("fail-closed: with no account view wired, a packed withdrawal is dropped, not signed")
+  @DisplayName(
+      "fail-closed: with no account view wired, a packed withdrawal is dropped, not signed")
   void packedWithdrawalWithoutAnAccountViewIsDropped() {
     Mempool.Tx withdrawal = withdrawTx(0x1A, input(0x0A), rewardAccount(0xAF), FUNDED);
     assertTrue(
@@ -377,7 +392,8 @@ class Regression_204_pass_local_account_overlay {
     RewardAccountView.Overlay overlay =
         new RewardAccountView.Overlay(ls.lookup(List.of(key(0xB2), key(0xB3))));
 
-    assertTrue(overlay.covers(key(0xB2)) && overlay.isRegistered(key(0xB2)), "resolved, registered");
+    assertTrue(
+        overlay.covers(key(0xB2)) && overlay.isRegistered(key(0xB2)), "resolved, registered");
     assertTrue(overlay.covers(key(0xB3)), "resolved");
     assertFalse(overlay.isRegistered(key(0xB3)), "…and genuinely unregistered");
     // Never asked about: answering "unregistered" here would be a wrong verdict dressed up as a

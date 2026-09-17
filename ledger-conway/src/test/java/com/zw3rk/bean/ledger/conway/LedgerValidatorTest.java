@@ -44,7 +44,7 @@ final class LedgerValidatorTest {
   }
 
   private static Transaction.Output output(long coin) {
-    return new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(coin));
+    return new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(coin));
   }
 
   private static WitnessSet witnessFor(byte[] txId) {
@@ -446,8 +446,7 @@ final class LedgerValidatorTest {
   void rejectsOutputOnWrongNetwork() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
-    byte[] mainnetAddr = filled(29, 0x00);
-    mainnetAddr[0] = 0x01; // header low nibble 1 => mainnet
+    byte[] mainnetAddr = filled(29, 0x61); // header type 6, low nibble 1 => mainnet
     Transaction tx =
         new Transaction(
             txId,
@@ -470,7 +469,7 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {8});
     byte[] testnetAddr =
-        filled(29, 0x00); // header low nibble 0 => testnet: the output itself is fine
+        filled(29, 0x60); // header low nibble 0 => testnet: the output itself is fine
     // Body declares network_id = mainnet (1) while the validator expects testnet (0); the
     // per-output network check passes, so this isolates the body-level network-id check (M-3).
     Transaction tx =
@@ -1270,7 +1269,7 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output mainnetOut =
-        new Transaction.Output(filled(29, 0x01), Transaction.Value.ada(1000)); // network nibble 1
+        new Transaction.Output(filled(29, 0x61), Transaction.Value.ada(1000)); // network nibble 1
     Governance.ProposalProcedure proposal =
         new Governance.ProposalProcedure(
             0, filled(29, 0xE0), new Governance.GovAction.InfoAction());
@@ -1320,7 +1319,7 @@ final class LedgerValidatorTest {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {7});
     Transaction.Output mainnetOut =
-        new Transaction.Output(filled(29, 0x01), Transaction.Value.ada(1000));
+        new Transaction.Output(filled(29, 0x61), Transaction.Value.ada(1000));
     Governance.ProposalProcedure proposal =
         new Governance.ProposalProcedure(
             0,

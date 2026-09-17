@@ -49,8 +49,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * Regression for #204 — the remaining contracts the drain rule rests on: the live eviction path, the
- * atomic batch lookup, the structured error encoding, and the dry-run facade's resolver.
+ * Regression for #204 — the remaining contracts the drain rule rests on: the live eviction path,
+ * the atomic batch lookup, the structured error encoding, and the dry-run facade's resolver.
  */
 class Regression_204_withdrawal_contracts {
 
@@ -82,13 +82,15 @@ class Regression_204_withdrawal_contracts {
     return new Transaction.Input(txId(b), 0);
   }
 
-  private static Transaction withdrawal(int id, Transaction.Input in, byte[] account, long declared) {
+  private static Transaction withdrawal(
+      int id, Transaction.Input in, byte[] account, long declared) {
+    byte[] outAddr = new byte[29];
+    outAddr[0] = 0x60;
     return new Transaction(
         txId(id),
         List.of(in),
         List.of(
-            new Transaction.Output(
-                new byte[29], Transaction.Value.ada(INPUT_COIN + declared - FEE))),
+            new Transaction.Output(outAddr, Transaction.Value.ada(INPUT_COIN + declared - FEE))),
         FEE,
         declared,
         0L,
@@ -130,7 +132,8 @@ class Regression_204_withdrawal_contracts {
   // -----------------------------------------------------------------------------------------
 
   @Test
-  @DisplayName("(−) a reward credit evicts the held withdrawal on the next revalidate — the incident")
+  @DisplayName(
+      "(−) a reward credit evicts the held withdrawal on the next revalidate — the incident")
   void rewardCreditEvictsTheHeldWithdrawalOnRevalidate() {
     LedgerState ls = stateWith(0xAA, FUNDED);
     Mempool mempool = new Mempool(baseWith(input(0x01)), new ProtocolParams(0, 0), 0, 1 << 20);
@@ -267,7 +270,9 @@ class Regression_204_withdrawal_contracts {
 
     Mempool.Result drainerResult = mempool.admit(drainer);
     assertInstanceOf(
-        Mempool.Accepted.class, drainerResult, "the drainer is admitted while funded: " + drainerResult);
+        Mempool.Accepted.class,
+        drainerResult,
+        "the drainer is admitted while funded: " + drainerResult);
     int lookupsAfterDrainer = view.lookups;
 
     // The follower withdraws 0, correct ONLY while the drainer is held. Admitting it evicts the
@@ -282,11 +287,13 @@ class Regression_204_withdrawal_contracts {
         view.lookups > lookupsAfterDrainer,
         "the eviction path must actually resolve accounts for the survivor set — without that this"
             + " test would be vacuous");
-    assertEquals(1, mempool.size(), "the held set is unchanged: the drainer stays, nothing replaces it");
+    assertEquals(
+        1, mempool.size(), "the held set is unchanged: the drainer stays, nothing replaces it");
   }
 
   @Test
-  @DisplayName("(\u2212) a reward-account view that throws mid-eviction leaves the mempool untouched")
+  @DisplayName(
+      "(\u2212) a reward-account view that throws mid-eviction leaves the mempool untouched")
   void throwingViewDuringEvictionPreservesState() {
     CountingView view = new CountingView(signerStateWith(FUNDED));
     byte[] first = signedWithdrawal(0x05, FUNDED);
@@ -307,7 +314,8 @@ class Regression_204_withdrawal_contracts {
     // The eviction path swaps in a scratch overlay BEFORE resolving accounts, so a throw here would
     // strand the mempool on that scratch state unless the failure path restores it.
     view.throwNext = true;
-    assertInstanceOf(Mempool.Rejected.class, mempool.admit(second), "an unresolvable candidate is rejected");
+    assertInstanceOf(
+        Mempool.Rejected.class, mempool.admit(second), "an unresolvable candidate is rejected");
 
     List<Mempool.Tx> heldAfter = mempool.snapshot();
     assertEquals(1, heldAfter.size(), "the held set is exactly as it was");
@@ -352,7 +360,8 @@ class Regression_204_withdrawal_contracts {
 
     // A later change does not retro-alter the snapshot: it is a value, not a view.
     ls.seedRewards(Map.of(key(0xB0), 1L));
-    assertEquals(FUNDED, snapshot.balanceOf(key(0xB0)), "an atomic snapshot never shifts underfoot");
+    assertEquals(
+        FUNDED, snapshot.balanceOf(key(0xB0)), "an atomic snapshot never shifts underfoot");
   }
 
   // -----------------------------------------------------------------------------------------
@@ -390,7 +399,8 @@ class Regression_204_withdrawal_contracts {
   }
 
   @Test
-  @DisplayName("WithdrawalsMissingAccounts round-trips through LEDGER tag 8 with its payload intact")
+  @DisplayName(
+      "WithdrawalsMissingAccounts round-trips through LEDGER tag 8 with its payload intact")
   void missingAccountsRoundTripsAtLedgerTag8() {
     ConwayApplyTxErr.WithdrawalsMissingAccounts original =
         new ConwayApplyTxErr.WithdrawalsMissingAccounts(
@@ -442,7 +452,9 @@ class Regression_204_withdrawal_contracts {
     }
   }
 
-  /** A standalone Conway tx CBOR spending one input and withdrawing 0 from each {@code accounts}. */
+  /**
+   * A standalone Conway tx CBOR spending one input and withdrawing 0 from each {@code accounts}.
+   */
   private static byte[] standaloneWithdrawing(byte[]... accounts) {
     return standaloneTx(0x40, 0L, accounts);
   }
@@ -470,12 +482,13 @@ class Regression_204_withdrawal_contracts {
         .writeArrayHeader(2)
         .writeBytes(txId(inputByte))
         .writeUInt(0);
-    byte[] bootstrapAddress = new byte[29];
+    byte[] outAddress = new byte[29];
+    outAddress[0] = 0x60;
     body.writeUInt(1)
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(bootstrapAddress)
+        .writeBytes(outAddress)
         .writeUInt(1)
         .writeUInt(INPUT_COIN + declared - FEE);
     body.writeUInt(2).writeUInt(FEE);
@@ -608,5 +621,4 @@ class Regression_204_withdrawal_contracts {
             .rejection(),
         "one account cannot hold two balances; picking one silently would be a guess");
   }
-
 }

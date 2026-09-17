@@ -215,7 +215,7 @@ final class MempoolTest {
             .writeArrayHeader(1)
             .writeMapHeader(2)
             .writeUInt(0)
-            .writeBytes(filled(29, 0x10))
+            .writeBytes(filled(29, 0x60))
             .writeUInt(1)
             .writeUInt(inputCoin - fee) // value conservation: input == output + fee
             .writeUInt(2)

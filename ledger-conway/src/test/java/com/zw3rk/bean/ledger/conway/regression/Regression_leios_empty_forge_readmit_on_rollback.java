@@ -32,11 +32,11 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Defect B (the leios empty-forge investigation, 2026-07-16): a transaction drained from the mempool
- * as "confirmed" by a block that is then <b>abandoned / orphaned</b> (never kept on bean's selected
- * chain) must <b>return to the mempool</b> — otherwise the operator's local pool-registration txs
- * (026cbbd3 / aaf69614 / 363e1a29 / 63614496) cycle {@code INSERT → REMOVE (drained/landed) →
- * re-INSERT} forever without ever landing.
+ * Defect B (the leios empty-forge investigation, 2026-07-16): a transaction drained from the
+ * mempool as "confirmed" by a block that is then <b>abandoned / orphaned</b> (never kept on bean's
+ * selected chain) must <b>return to the mempool</b> — otherwise the operator's local
+ * pool-registration txs (026cbbd3 / aaf69614 / 363e1a29 / 63614496) cycle {@code INSERT → REMOVE
+ * (drained/landed) → re-INSERT} forever without ever landing.
  *
  * <p><b>Live mechanism.</b> bean forges an RB carrying the 4 local txs; {@code
  * ProducerWiring.onForged} drains them ({@code mempool.remove}); the RB then loses the equal-height
@@ -49,9 +49,9 @@ import org.junit.jupiter.api.Test;
  * <p><b>Fix.</b> {@link Mempool#remove(java.util.Collection, long)} records each drained tx (with
  * the confirming block's slot) into a bounded re-admit buffer, and {@link
  * Mempool#reAdmitDrainedAbove(long)} — called by the mempool-prune sink on a rollback — restores
- * every buffered tx whose confirming block sits <em>above</em> the rolled-back-to point, re-checking
- * each against the now-restored live UTxO. A tx that genuinely landed (the winning fork spent its
- * input) fails that re-check and stays out; a tx whose block was truly abandoned returns.
+ * every buffered tx whose confirming block sits <em>above</em> the rolled-back-to point,
+ * re-checking each against the now-restored live UTxO. A tx that genuinely landed (the winning fork
+ * spent its input) fails that re-check and stays out; a tx whose block was truly abandoned returns.
  */
 final class Regression_leios_empty_forge_readmit_on_rollback {
 
@@ -61,9 +61,9 @@ final class Regression_leios_empty_forge_readmit_on_rollback {
     return a;
   }
 
-  /** A no-credential (bootstrap-header 0x80) output — spendable with no vkey witness. */
+  /** An enterprise-header 0x60 output (testnet). */
   private static Transaction.Output out(long coin) {
-    return new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(coin));
+    return new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(coin));
   }
 
   private static Mempool.Tx tx(byte[] id, List<Transaction.Input> inputs, long coin, int size) {

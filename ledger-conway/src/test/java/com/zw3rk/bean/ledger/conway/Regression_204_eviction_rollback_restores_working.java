@@ -42,8 +42,8 @@ import org.junit.jupiter.api.Test;
  * alternative turned out to be indistinguishable.
  *
  * <p><b>Why the obvious assertions do not work.</b> Asserting the held set is unchanged only covers
- * the held map. Retrying the candidate and checking the rejection <em>reason</em> looks decisive but
- * is not: a retry under capacity pressure builds a <em>fresh</em> scratch from {@code
+ * the held map. Retrying the candidate and checking the rejection <em>reason</em> looks decisive
+ * but is not: a retry under capacity pressure builds a <em>fresh</em> scratch from {@code
  * validationBase} before validating, so it reaches the same drain verdict whether or not {@code
  * working} was restored.
  *
@@ -189,11 +189,13 @@ final class Regression_204_eviction_rollback_restores_working {
         .writeArrayHeader(2)
         .writeBytes(txId(inputByte))
         .writeUInt(0);
+    byte[] outAddr = new byte[29];
+    outAddr[0] = 0x60;
     body.writeUInt(1)
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(new byte[29])
+        .writeBytes(outAddr)
         .writeUInt(1)
         .writeUInt(INPUT_COIN + declared - FEE);
     body.writeUInt(2).writeUInt(FEE);

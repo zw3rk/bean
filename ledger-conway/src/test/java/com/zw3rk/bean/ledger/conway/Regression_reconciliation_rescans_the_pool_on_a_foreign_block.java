@@ -37,13 +37,13 @@ import org.junit.jupiter.api.Test;
  * <b>R1 — every adopted block re-scanned the whole mempool for 0.01% useful work.</b> ({@code
  * lode/plan/mempool-flood-ingest-and-diffusion.md} §3 D3/R1.)
  *
- * <p>Measured live (magic-164 producer, 2026-08-29): 377,908 held txs re-validated across 40
- * {@code revalidateIncremental} passes → 30 drops; p50 3.4 s / max 7.5 s per pass at 10 k depth,
- * each an O(mempool) overlay rebuild plus per-tx re-checks under the global monitor, withdrawing
- * forge readiness ~17% of wall-clock. A block that touches nothing held changes no verdict: the
- * working overlay's base IS the live view (OverlayUtxoMap reads fall through to it), so the
- * block's spends and produces are already visible with no rebuild, and {@code working ==
- * replay(held over base')} still holds verbatim.
+ * <p>Measured live (magic-164 producer, 2026-08-29): 377,908 held txs re-validated across 40 {@code
+ * revalidateIncremental} passes → 30 drops; p50 3.4 s / max 7.5 s per pass at 10 k depth, each an
+ * O(mempool) overlay rebuild plus per-tx re-checks under the global monitor, withdrawing forge
+ * readiness ~17% of wall-clock. A block that touches nothing held changes no verdict: the working
+ * overlay's base IS the live view (OverlayUtxoMap reads fall through to it), so the block's spends
+ * and produces are already visible with no rebuild, and {@code working == replay(held over base')}
+ * still holds verbatim.
  *
  * <p>The no-op detector maintains O(1)-consultable indices under the monitor — the inputs held txs
  * read ({@code spend ∪ reference}, refcounted), the validity-interval bounds and first-admission
@@ -52,10 +52,10 @@ import org.junit.jupiter.api.Test;
  * Mempool#pruneConfirmed(java.util.Collection, java.util.Collection, long)} call whose confirmed
  * ids touch nothing held, whose block spends touch no watched input, and whose slot expires
  * nothing, short-circuits to advancing the slot — no overlay rebuild, no scan. Any hit falls back
- * to the byte-identical full pass. Gated behind {@code -Dcardano.bean.mempool.reval.noop} /
- * {@link Mempool#setRevalNoopDetector} — default OFF, today's behaviour byte-for-byte. The shadow
- * verify ({@code -Dcardano.bean.mempool.reval.shadow=N} / {@link Mempool#setRevalShadowEvery})
- * runs the full pass every Nth no-op verdict and counts any disagreement.
+ * to the byte-identical full pass. Gated behind {@code -Dcardano.bean.mempool.reval.noop} / {@link
+ * Mempool#setRevalNoopDetector} — default OFF, today's behaviour byte-for-byte. The shadow verify
+ * ({@code -Dcardano.bean.mempool.reval.shadow=N} / {@link Mempool#setRevalShadowEvery}) runs the
+ * full pass every Nth no-op verdict and counts any disagreement.
  */
 final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
 
@@ -172,8 +172,13 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
       assertEquals(
           1,
           passes + noops,
-          "round " + round + ": exactly one counter must advance (got passes=" + passes
-              + " noops=" + noops + ") — the reported hit ratio depends on this partition");
+          "round "
+              + round
+              + ": exactly one counter must advance (got passes="
+              + passes
+              + " noops="
+              + noops
+              + ") — the reported hit ratio depends on this partition");
     }
 
     assertEquals(
@@ -249,8 +254,7 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
     assertTrue(mempool.hasTx(txidOf(expiring)));
 
     mempool.pruneConfirmed(List.of(input(98)), List.of(), 100);
-    assertEquals(
-        before + 1, mempool.revalidationPasses(), "slot >= invalid_hereafter ⇒ full pass");
+    assertEquals(before + 1, mempool.revalidationPasses(), "slot >= invalid_hereafter ⇒ full pass");
     assertFalse(mempool.hasTx(txidOf(expiring)), "expired exactly as the full pass decides");
   }
 
@@ -313,7 +317,7 @@ final class Regression_reconciliation_rescans_the_pool_on_a_foreign_block {
         new Transaction(
             fill(32, 0x77),
             List.of(new Transaction.Input(input(0), 0)),
-            List.of(new Transaction.Output(new byte[29], Transaction.Value.ada(COIN + 5_000L))),
+            List.of(new Transaction.Output(fill(29, 0x60), Transaction.Value.ada(COIN + 5_000L))),
             0L,
             5_000L,
             0L,
