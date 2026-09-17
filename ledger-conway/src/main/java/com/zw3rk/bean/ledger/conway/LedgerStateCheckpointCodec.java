@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -422,8 +422,8 @@ public final class LedgerStateCheckpointCodec {
     for (long i = 0; i < n; i++) {
       String poolIdHex = r.readTextString();
       requireArray(r, 3, "leios key state");
-      byte[] pubKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-      byte[] pop = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] pubKey = CborSegments.bytes(r.readByteString());
+      byte[] pop = CborSegments.bytes(r.readByteString());
       long epoch = r.readInt();
       out.put(poolIdHex, new LedgerState.LeiosKeyState(pubKey, pop, epoch));
     }
@@ -639,7 +639,7 @@ public final class LedgerStateCheckpointCodec {
   }
 
   private static byte[] readBytes(CborReader r) {
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 
   private static boolean readNullIfPresent(CborReader r) {

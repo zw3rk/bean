@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.governance;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -34,7 +35,6 @@ import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -683,7 +683,7 @@ public final class GovStateCheckpointCodec {
   }
 
   private static byte[] readBytes(CborReader r) {
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 
   /**

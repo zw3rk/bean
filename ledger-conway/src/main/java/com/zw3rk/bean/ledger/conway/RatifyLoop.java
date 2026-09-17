@@ -22,6 +22,7 @@ import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.RatifyRules.Purpose;
 import com.zw3rk.bean.ledger.conway.RatifyThresholds.DRepVotingThresholds;
 import com.zw3rk.bean.ledger.conway.RatifyThresholds.PoolVotingThresholds;
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -51,13 +52,13 @@ import java.util.function.Predicate;
  * neither affects the served pparams. For the pparams-affecting actions ({@code ParameterChange},
  * {@code HardForkInitiation}) the fold is exact.
  *
- * <p>That sentence used to add "bean models those actions structurally (it does not decode committee
- * terms or withdrawal amounts)". The withdrawal half was false: {@code
+ * <p>That sentence used to add "bean models those actions structurally (it does not decode
+ * committee terms or withdrawal amounts)". The withdrawal half was false: {@code
  * Governance.GovAction.TreasuryWithdrawals} carries its reward accounts, its per-account coins and
  * the total. Believing it was the reason nothing ever moved the ADA — see BEAN-AR-20260818-26, now
  * applied at the boundary in {@code LedgerState.applyEnactedTreasuryWithdrawals}. An enacted
- * withdrawal still changes no pparam, so this loop remains the wrong place to apply it; the point is
- * that it is applied somewhere.
+ * withdrawal still changes no pparam, so this loop remains the wrong place to apply it; the point
+ * is that it is applied somewhere.
  */
 public final class RatifyLoop {
 
@@ -120,7 +121,8 @@ public final class RatifyLoop {
    *     phase — during it the DRep gate is waived and the committee min-size gate is bypassed (see
    *     {@link RatifyThresholds}). Re-evaluated from the evolving pparams like {@code dvtOf}/{@code
    *     pvtOf}, so an enacted {@code HardForkInitiation} that ends the bootstrap takes effect
-   *     immediately (it is a delaying action, so it also defers the rest of this epoch's proposals).
+   *     immediately (it is a delaying action, so it also defers the rest of this epoch's
+   *     proposals).
    */
   public static Outcome ratify(
       List<Proposal> ordered,
@@ -131,9 +133,37 @@ public final class RatifyLoop {
       Function<byte[], DRepVotingThresholds> dvtOf,
       Function<byte[], PoolVotingThresholds> pvtOf,
       Predicate<byte[]> bootstrapOf) {
+    return ratify(
+        ordered,
+        pparams,
+        enacted,
+        currentEpoch,
+        committee,
+        dvtOf,
+        pvtOf,
+        bootstrapOf,
+        Long.MAX_VALUE);
+  }
+
+  /**
+   * Ratify the ordered proposals, honouring the Conway bootstrap phase and treasury bound (RUL-72).
+   *
+   * @param initialTreasury the available treasury balance entering this epoch's ratification fold
+   */
+  public static Outcome ratify(
+      List<Proposal> ordered,
+      byte[] pparams,
+      GovRelation enacted,
+      long currentEpoch,
+      CommitteeStatus committee,
+      Function<byte[], DRepVotingThresholds> dvtOf,
+      Function<byte[], PoolVotingThresholds> pvtOf,
+      Predicate<byte[]> bootstrapOf,
+      long initialTreasury) {
     byte[] pp = pparams;
     GovRelation rel = enacted;
     boolean delayed = false;
+    long treasury = initialTreasury;
     List<GovActionId> enactedIds = new ArrayList<>();
     List<GovActionId> expiredIds = new ArrayList<>();
 
@@ -142,6 +172,7 @@ public final class RatifyLoop {
       boolean accept =
           !delayed
               && RatifyRules.prevActionAsExpected(action, rel)
+              && withdrawalCanWithdraw(action, treasury)
               && Ratify.acceptedByEveryone(
                   action,
                   p.dRepRatio(),
@@ -155,6 +186,12 @@ public final class RatifyLoop {
                   bootstrapOf.test(pp));
       if (accept) {
         pp = enactInto(pp, action);
+        if (action instanceof GovAction.TreasuryWithdrawals tw) {
+          BigInteger total = tw.totalWithdrawal();
+          if (total.signum() > 0 && total.bitLength() <= 63) {
+            treasury = Math.max(0, treasury - total.longValueExact());
+          }
+        }
         Optional<Purpose> purpose = RatifyRules.purposeOf(action);
         if (purpose.isPresent()) {
           rel = rel.withEnacted(purpose.get(), p.id());
@@ -167,6 +204,21 @@ public final class RatifyLoop {
       // otherwise the proposal is kept (carries to the next epoch).
     }
     return new Outcome(pp, rel, enactedIds, expiredIds);
+  }
+
+  /**
+   * RUL-72 / DEF-07: withdrawalCanWithdraw is sum <= treasury — inclusive, and it is the only
+   * treasury bound in RATIFY. True for every non-TreasuryWithdrawals action.
+   */
+  private static boolean withdrawalCanWithdraw(GovAction action, long treasury) {
+    if (action instanceof GovAction.TreasuryWithdrawals tw) {
+      BigInteger total = tw.totalWithdrawal();
+      if (total.signum() < 0) {
+        return false;
+      }
+      return total.compareTo(BigInteger.valueOf(treasury)) <= 0;
+    }
+    return true;
   }
 
   /**

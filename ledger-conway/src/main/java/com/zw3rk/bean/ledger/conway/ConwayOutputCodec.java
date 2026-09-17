@@ -17,10 +17,11 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.cbor.CborSegments.bytes;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachByteKey;
+import static com.zw3rk.bean.cbor.StrictCborReader.forEachByteKey;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.HashMap;
@@ -340,6 +341,7 @@ final class ConwayOutputCodec {
     Map<AssetId, BigInteger> quantities = new HashMap<>();
     forEachByteKey(
         r,
+        DuplicateKeyPolicy.ALLOW,
         policyId -> {
           // policy_id is a minting-policy script hash — hash28 (exactly 28 bytes). cardano-node's
           // Hash decoder rejects any other length; bean must too, or it admits a value the network
@@ -352,6 +354,7 @@ final class ConwayOutputCodec {
           long[] assetCount = {0};
           forEachByteKey(
               r,
+              DuplicateKeyPolicy.ALLOW,
               assetName -> {
                 // asset_name = bytes .size (0..32); a longer name is off-grammar (the ledger
                 // rejects it). Found by the tx-fuzzer (lode/research/fuzzing/).

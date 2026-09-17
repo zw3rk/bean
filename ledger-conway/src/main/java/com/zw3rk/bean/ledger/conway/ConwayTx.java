@@ -17,11 +17,11 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.cbor.CborSegments.bytes;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
+import static com.zw3rk.bean.cbor.StrictCborReader.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntryNoDuplicateKeys;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachSetItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.requireSetTag258;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
@@ -604,15 +604,12 @@ public final class ConwayTx {
    *
    * <p><b>Only the KEY form contributes.</b> A script credential is script-authorized, so it is no
    * more a vkey-witness need here than a script-locked input is — the same exclusion the
-   * certificate walk applies. Returning it would manufacture a witness requirement no signature
-   * can ever satisfy and false-reject the transaction.
+   * certificate walk applies. Returning it would manufacture a witness requirement no signature can
+   * ever satisfy and false-reject the transaction.
    */
   private static List<byte[]> decodeKeyHashes(CborReader r) {
     List<byte[]> hashes = new ArrayList<>();
-    if (r.peekMajorType() == 6) {
-      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
-    }
-    forEachItem(
+    forEachSetItem(
         r,
         () -> {
           if (r.peekMajorType() != 4) {
@@ -622,7 +619,8 @@ public final class ConwayTx {
           long items = r.readArrayHeader();
           if (items != 2) {
             throw new IllegalStateException(
-                "required_signers credential must be [type, hash] but declares " + items
+                "required_signers credential must be [type, hash] but declares "
+                    + items
                     + " items");
           }
           long kind = r.readUInt();
@@ -692,10 +690,7 @@ public final class ConwayTx {
    */
   private static void collectProposalScriptNeeds(byte[] raw, List<byte[]> scriptWitnesses) {
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
-    if (r.peekMajorType() == 6) {
-      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
-    }
-    forEachItem(
+    forEachSetItem(
         r,
         () -> {
           r.readArrayHeader(); // [deposit, reward_account, gov_action, anchor]
@@ -730,10 +725,7 @@ public final class ConwayTx {
     long[] deposits = {0};
     long[] refunds = {0};
     List<Cert> certs = new ArrayList<>();
-    if (r.peekMajorType() == 6) {
-      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
-    }
-    forEachItem(
+    forEachSetItem(
         r,
         () -> {
           long fields = r.readArrayHeader(); // [tag, ...]
@@ -797,11 +789,7 @@ public final class ConwayTx {
               double margin = readUnitIntervalAsDouble(r);
               byte[] rewardAccount = bytes(r.readByteString());
               List<byte[]> owners = new ArrayList<>();
-              if (r.peekMajorType() == 6) {
-                requireSetTag258(
-                    r); // optional set tag — if present must be 258 (F5) on pool_owners
-              }
-              forEachItem(
+              forEachSetItem(
                   r,
                   () -> {
                     byte[] owner = hashOfSize(r, 28, "pool owner key-hash");
@@ -969,8 +957,8 @@ public final class ConwayTx {
 
   /**
    * The largest certificate tag bean's cert decoder dispatches. 0..18 is the deployed Conway set;
-   * <b>19</b> is the speculative Dijkstra {@code bls_key_registration_cert} of
-   * cardano-ledger#6048. Tag 20 and up still throw — the alias guard (C-CRIT-01) is unchanged.
+   * <b>19</b> is the speculative Dijkstra {@code bls_key_registration_cert} of cardano-ledger#6048.
+   * Tag 20 and up still throw — the alias guard (C-CRIT-01) is unchanged.
    *
    * <p><b>CORRECTION (verified at the respin pins): tag 19 did NOT ship.</b> The earlier note here
    * said raising this bound was "the whole reason the follow survives the respin". That was written
@@ -1222,16 +1210,15 @@ public final class ConwayTx {
   /**
    * Read a governance/DRep {@code anchor = [anchor_url, anchor_data_hash] / nil} — the same shape
    * as a pool's metadata pointer. {@code nil} returns {@code null}.
+   *
+   * <p>{@link ConwayCbor.AnchorUrl#TEXT}, because this anchor rides a <em>certificate</em> on the
+   * wire: upstream's {@code Url} is a {@code Text} newtype, so a byte-string url fails the node's
+   * decode and admitting one here would make bean accept (and diffuse, and forge on) a transaction
+   * the network drops at deserialization. {@code Governance} decodes the same structure with the
+   * looser {@link ConwayCbor.AnchorUrl#TEXT_OR_BYTES} — see that enum for why the axis is explicit.
    */
   private static Cert.Anchor readAnchor(CborReader r) {
-    if (r.peekMajorType() == 7) { // null (major type 7 simple value)
-      r.readNull();
-      return null;
-    }
-    r.readArrayHeader(); // [url, hash]
-    String url = r.readTextString();
-    byte[] hash = bytes(r.readByteString());
-    return new Cert.Anchor(url, hash);
+    return ConwayCbor.readAnchorOrNil(r, ConwayCbor.AnchorUrl.TEXT);
   }
 
   /**
@@ -1373,13 +1360,10 @@ public final class ConwayTx {
       return List.of();
     }
     CborReader r = new CborReader(MemorySegment.ofArray(raw));
-    if (r.peekMajorType() == 6) {
-      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
-    }
     List<Transaction.Input> inputs = new ArrayList<>();
     Set<String> seen =
         new HashSet<>(); // Transaction.Input has reference equality; dedupe on content
-    forEachItem(
+    forEachSetItem(
         r,
         () -> {
           r.readArrayHeader(); // [tx_id, index]
@@ -1441,7 +1425,8 @@ public final class ConwayTx {
   public static Set<Integer> decodeInvalidTransactions(MemorySegment segment) {
     CborReader r = new CborReader(segment);
     Set<Integer> invalid = new HashSet<>();
-    forEachItem(r, () -> invalid.add((int) r.readUInt()));
+    StrictCborReader sr = new StrictCborReader(r);
+    forEachItem(r, () -> invalid.add(sr.readWord32()));
     return invalid;
   }
 
@@ -1465,9 +1450,6 @@ public final class ConwayTx {
 
   private static List<Transaction.Input> decodeInputs(CborReader r, boolean preConway) {
     List<Transaction.Input> inputs = new ArrayList<>();
-    if (r.peekMajorType() == 6) {
-      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
-    }
     // Conway (decoder version 9+) decodes these `set<transaction_input>` fields with
     // decodeSetEnforceNoDuplicates: a duplicate element FAILS to decode, so cardano-node rejects
     // the whole transaction at deserialization. We mirror that — collect into a List but throw on
@@ -1480,7 +1462,7 @@ public final class ConwayTx {
     // duplicate elements — real historical Babbage transactions carry duplicate input array
     // elements — so for a multi-era replay we dedupe (skip the repeat) instead of rejecting.
     Set<String> seen = new HashSet<>();
-    forEachItem(
+    forEachSetItem(
         r,
         () -> {
           r.readArrayHeader(); // [tx_id, index]
@@ -1539,8 +1521,7 @@ public final class ConwayTx {
         key -> {
           switch (key) {
             case 0 -> { // vkey witnesses
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(
+              forEachSetItem(
                   r,
                   () -> {
                     r.readArrayHeader();
@@ -1550,8 +1531,7 @@ public final class ConwayTx {
                   });
             }
             case 1 -> { // native_scripts
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(
+              forEachSetItem(
                   r,
                   () -> {
                     byte[] raw = bytes(r.readRawItem());
@@ -1562,13 +1542,11 @@ public final class ConwayTx {
             }
             case 2 -> { // bootstrap_witness (set) — preserve every typed/malformed key-2 item.
               bootstrapWitnessesPresent[0] = true;
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(
+              forEachSetItem(
                   r, () -> bootstrapWitnesses.add(decodeBootstrapWitness(bytes(r.readRawItem()))));
             }
             case 3 -> { // plutus_v1_script (set)
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(
+              forEachSetItem(
                   r,
                   () ->
                       plutusV1.add(
@@ -1576,13 +1554,11 @@ public final class ConwayTx {
                               WitnessSet.PlutusScript.Language.V1, bytes(r.readByteString()))));
             }
             case 4 -> { // plutus_data (set / list)
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
+              forEachSetItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
             }
             case 5 -> decodeRedeemers(r, redeemers); // Conway map form or legacy array form
             case 6 -> { // plutus_v2_script (set)
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(
+              forEachSetItem(
                   r,
                   () ->
                       plutusV2.add(
@@ -1590,8 +1566,7 @@ public final class ConwayTx {
                               WitnessSet.PlutusScript.Language.V2, bytes(r.readByteString()))));
             }
             case 7 -> { // plutus_v3_script (set)
-              if (r.peekMajorType() == 6) requireSetTag258(r);
-              forEachItem(
+              forEachSetItem(
                   r,
                   () ->
                       plutusV3.add(
@@ -1689,12 +1664,14 @@ public final class ConwayTx {
       boolean indef = n < 0;
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         r.readArrayHeader(); // key: [tag, index]
-        // redeemer_tag is 0..5 in Conway, 6 (guarding) in Dijkstra — the node decodes it as a Word8 enum —
+        // redeemer_tag is 0..5 in Conway, 6 (guarding) in Dijkstra — the node decodes it as a Word8
+        // enum —
         // validate the full 64-bit argument before narrowing, else a uint ≥ 2^32 whose low 32
         // bits land in 0..5 aliases a valid tag (C-CRIT-01). StrictRedeemerTagCheck remains the
         // independent default-off monitor for this domain.
-        int tag = new StrictCborReader(r).readSmallTag(6);
-        int index = (int) r.readUInt();
+        StrictCborReader sr = new StrictCborReader(r);
+        int tag = sr.readSmallTag(6);
+        int index = sr.readWord32();
         r.readArrayHeader(); // value: [data, ex_units]
         byte[] data = bytes(r.readRawItem());
         r.readArrayHeader(); // ex_units: [mem, steps]
@@ -1703,14 +1680,15 @@ public final class ConwayTx {
         byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
     } else { // legacy array form
-      if (r.peekMajorType() == 6) requireSetTag258(r);
-      forEachItem(
+      forEachSetItem(
           r,
           () -> {
             r.readArrayHeader(); // [tag, index, data, ex_units]
-            // Full-64-bit tag domain check, exactly as the map-form branch above (C-CRIT-01).
-            int tag = new StrictCborReader(r).readSmallTag(6);
-            int index = (int) r.readUInt();
+            // Full-64-bit tag and index domain check, exactly as the map-form branch above
+            // (C-CRIT-01, DEF-02).
+            StrictCborReader sr = new StrictCborReader(r);
+            int tag = sr.readSmallTag(6);
+            int index = sr.readWord32();
             byte[] data = bytes(r.readRawItem());
             r.readArrayHeader(); // ex_units: [mem, steps]
             long mem = readExecutionUnit(r, "memory");

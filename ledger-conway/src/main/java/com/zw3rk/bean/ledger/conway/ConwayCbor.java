@@ -18,64 +18,43 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
-import java.util.HashSet;
-import java.util.Set;
+import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
+import java.nio.charset.StandardCharsets;
 
 /**
- * Small CBOR-iteration combinators shared by the Conway codecs. The Conway wire format is full of
- * arrays and maps that may be definite- or indefinite-length; these fold the "definite count vs
- * read-until-break" branch into one place so each decoder reads as a flat {@code forEach…} over its
- * elements rather than re-implementing the length dance. Extracted from {@code ConwayTx} so the
- * transaction decoder and the {@code ConwayOutputCodec} can share one combinator library (principle
- * P4) without a class cycle.
+ * The <em>Conway-specific</em> half of the shared decode combinators: the era's set-tag rule, its
+ * {@code credential} / {@code unit_interval} / {@code anchor} value grammars, and the keyed-map
+ * adapters that give the era's {@code uint} key domain and its malformed-input signal.
+ *
+ * <p><b>What is deliberately not here.</b> The generic "definite count vs read-until-break" dance
+ * and the one duplicate-key policy live in {@link StrictCborReader} ({@code forEachItem}, {@code
+ * forEachMapEntry}, {@code forEachKeyedEntry}, {@code forEachByteKey}) — they are not era-specific,
+ * and a second copy of them is exactly how a set-tag policy drifted between {@code ConwayTx} and
+ * {@code Governance} (BEAN-AR2-23, finding F6). This class adds only what Conway decides: that a
+ * set tag must be 258 when present, that a map key is a {@code uint} in {@code int} range, and that
+ * a malformed item is signalled with {@link IllegalStateException} — the type this module's callers
+ * (including the Dijkstra witness-typing fallback) classify on.
+ *
+ * <p>Extracted from {@code ConwayTx} so the transaction decoder and the {@code ConwayOutputCodec}
+ * can share one combinator library (principle P4) without a class cycle.
  */
 final class ConwayCbor {
 
   private ConwayCbor() {}
 
   @FunctionalInterface
-  interface ItemReader {
-    void read();
-  }
-
-  @FunctionalInterface
   interface EntryReader {
     void read(int key);
   }
 
-  @FunctionalInterface
-  interface ByteKeyReader {
-    void read(byte[] key);
-  }
-
   /**
-   * Iterate an array (definite or indefinite), invoking {@code item} positioned at each element.
+   * Iterate a map with unsigned-int keys, invoking {@code entry} with each key at its value. The
+   * iteration is {@link StrictCborReader#forEachMapEntry}; what this adds is the era's key domain
+   * ({@link #readIntKey}).
    */
-  static void forEachItem(CborReader r, ItemReader item) {
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        item.read();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        item.read();
-      }
-    }
-  }
-
-  /** Iterate a map with unsigned-int keys, invoking {@code entry} with each key at its value. */
   static void forEachMapEntry(CborReader r, EntryReader entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.read(readIntKey(r));
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.read(readIntKey(r));
-      }
-    }
+    StrictCborReader.forEachMapEntry(r, () -> entry.read(readIntKey(r)));
   }
 
   private static int readIntKey(CborReader r) {
@@ -104,15 +83,29 @@ final class ConwayCbor {
    * the matching per-site {@code seen}-set check rather than assuming duplicates are tolerated.
    */
   static void forEachMapEntryNoDuplicateKeys(CborReader r, EntryReader entry) {
-    Set<Integer> seen = new HashSet<>();
-    forEachMapEntry(
+    StrictCborReader.forEachKeyedEntry(
         r,
-        key -> {
-          if (!seen.add(key)) {
-            throw new IllegalStateException("duplicate key " + key + " in a keyed transaction map");
-          }
-          entry.read(key);
-        });
+        () -> readIntKey(r),
+        DuplicateKeyPolicy.REJECT,
+        key -> new IllegalStateException("duplicate key " + key + " in a keyed transaction map"),
+        entry::read);
+  }
+
+  /**
+   * Iterate a Conway {@code set<…>}: consume the optional set tag — which, when present, must be
+   * 258 ({@link #requireSetTag258}) — and then the array itself, definite or indefinite.
+   *
+   * <p><b>This pairing is the F5 / BEAN-AR2-23 rule, and it exists once.</b> Every {@code set<…>}
+   * site used to spell it out as {@code if (peekMajorType() == 6) requireSetTag258(r);} immediately
+   * before its own iteration — fifteen times in {@code ConwayTx} alone — and {@code Governance}'s
+   * private copy of the same pairing kept {@code readTag()} instead, swallowing <em>any</em> tag,
+   * so bean admitted governance transactions the node rejects at decode. One combinator, one rule.
+   */
+  static void forEachSetItem(CborReader r, Runnable item) {
+    if (r.peekMajorType() == 6) {
+      requireSetTag258(r); // optional set tag — if present must be 258 (F5)
+    }
+    StrictCborReader.forEachItem(r, item);
   }
 
   /**
@@ -220,17 +213,50 @@ final class ConwayCbor {
     return value;
   }
 
-  /** Iterate a map whose keys are byte strings, leaving the reader at each value. */
-  static void forEachByteKey(CborReader r, ByteKeyReader entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.read(CborSegments.bytes(r.readByteString()));
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.read(CborSegments.bytes(r.readByteString()));
-      }
+  /**
+   * Read a governance/DRep {@code anchor = [anchor_url, anchor_data_hash]} — the pointer at the
+   * off-chain metadata document, shared by {@code ConwayTx}'s certificates and {@code
+   * Governance}'s proposals, votes and constitution.
+   *
+   * <p><b>The url encoding is a parameter because the two former copies genuinely disagreed.</b>
+   * Canonical acceptance is {@link AnchorUrl#TEXT}: upstream's {@code Anchor} decodes its url as a
+   * {@code Url}, a {@code Text} newtype (cardano-ledger {@code Core/Anchor.hs}, {@code
+   * BaseTypes.textToUrl}), so a byte-string url fails the decode and the transaction carrying it
+   * never reaches the chain. {@code Governance}'s copy nevertheless tolerated one, deliberately and
+   * with a comment — it decodes archive metadata, not consensus state, and its tolerance is pinned
+   * by committed fixtures. Keeping the axis explicit preserves both behaviours exactly while the
+   * array read, the url decode and the hash copy stop being written twice.
+   *
+   * <p>Neither copy checked the array arity (upstream's {@code decodeRecordNamed "Anchor"} does),
+   * and this one does not either: de-duplicating is not the place to change what bean accepts.
+   */
+  static Cert.Anchor readAnchor(CborReader r, AnchorUrl urlEncoding) {
+    r.readArrayHeader(); // [anchor_url, anchor_data_hash]
+    String url =
+        urlEncoding == AnchorUrl.TEXT_OR_BYTES && r.peekMajorType() != 3
+            ? new String(CborSegments.bytes(r.readByteString()), StandardCharsets.UTF_8)
+            : r.readTextString();
+    return new Cert.Anchor(url, CborSegments.bytes(r.readByteString()));
+  }
+
+  /** {@code anchor / nil} — {@code null} when nil. @see #readAnchor(CborReader, AnchorUrl) */
+  static Cert.Anchor readAnchorOrNil(CborReader r, AnchorUrl urlEncoding) {
+    if (r.peekMajorType() == 7) { // null (major type 7 simple value)
+      r.readNull();
+      return null;
     }
+    return readAnchor(r, urlEncoding);
+  }
+
+  /** How an {@code anchor_url} may be encoded — the one axis the anchor decoders differed on. */
+  enum AnchorUrl {
+    /** {@code tstr} only, as upstream's {@code Url = Text} requires. The certificate wire path. */
+    TEXT,
+    /**
+     * {@code tstr}, or a {@code bstr} decoded as UTF-8. The governance-metadata path's documented
+     * leniency: an anchor there is archive metadata, not consensus, and the fold must not crash on
+     * one (bean's decode-leniency policy).
+     */
+    TEXT_OR_BYTES
   }
 }

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Sha3;
@@ -504,7 +505,7 @@ final class LedgerAccountingGenesisSeed {
   }
 
   private static byte[] readBytes(CborReader reader) {
-    return reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(reader.readByteString());
   }
 
   private static void requireArray(CborReader reader, long expected, String what) {
@@ -604,7 +605,7 @@ final class LedgerAccountingGenesisSeed {
       if (decodedPayload.readArrayHeader() != 3L) {
         throw new IllegalArgumentException("Byron address payload must be a 3-element array");
       }
-      byte[] root = decodedPayload.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] root = CborSegments.bytes(decodedPayload.readByteString());
       if (root.length != 28) {
         throw new IllegalArgumentException(
             "Byron address root must be 28 bytes, got " + root.length);

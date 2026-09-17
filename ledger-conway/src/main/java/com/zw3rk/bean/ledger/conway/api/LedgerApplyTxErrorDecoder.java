@@ -622,6 +622,30 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /**
+   * The {@code is_valid} tag disagreed with phase-2 evaluation. An empty {@code failures} is
+   * upstream's {@code PassedUnexpectedly} (the transaction claimed invalid and every script
+   * passed); a non-empty one is {@code FailedUnexpectedly}, one entry per failing script.
+   */
+  public record ValidationTagMismatch(boolean declaredValid, List<PlutusFailure> failures)
+      implements Failure {
+    public ValidationTagMismatch {
+      failures = List.copyOf(failures);
+    }
+  }
+
+  /** One failing script: free-form diagnostic text plus the (possibly empty) replay blob. */
+  public record PlutusFailure(String description, byte[] reconstructionDetail) {
+    public PlutusFailure {
+      reconstructionDetail = copy(reconstructionDetail);
+    }
+
+    @Override
+    public byte[] reconstructionDetail() {
+      return copy(reconstructionDetail);
+    }
+  }
+
   public record ProposalCantFollow(
       LedgerTransactionProjection.Input prevAction,
       long proposedMajor,
@@ -797,6 +821,14 @@ public final class LedgerApplyTxErrorDecoder {
       case ConwayApplyTxErr.InvalidPrevGovActionId f ->
           new InvalidPrevGovActionId(f.govActionType(), f.anchorUrl(), f.anchorHash());
       case ConwayApplyTxErr.MissingCostModels f -> new MissingCostModels(f.languages());
+      case ConwayApplyTxErr.ValidationTagMismatch f ->
+          new ValidationTagMismatch(
+              f.declaredValid(),
+              f.failures().stream()
+                  .map(
+                      plutus ->
+                          new PlutusFailure(plutus.description(), plutus.reconstructionDetail()))
+                  .toList());
       case ConwayApplyTxErr.ProposalCantFollow f ->
           new ProposalCantFollow(
               f.prevAction() == null ? null : input(f.prevAction()),

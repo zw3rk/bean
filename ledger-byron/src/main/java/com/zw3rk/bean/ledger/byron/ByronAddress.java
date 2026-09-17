@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.byron;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -91,7 +92,7 @@ public record ByronAddress(byte[] raw, byte[] root, byte[] attributesCbor, int a
       if (p.readArrayHeader() != 3) {
         throw new IllegalArgumentException("Byron address payload must be a 3-element array");
       }
-      byte[] root = p.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] root = CborSegments.bytes(p.readByteString());
       if (root.length != 28) {
         throw new IllegalArgumentException(
             "Byron address root must be 28 bytes, got " + root.length);

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
@@ -153,7 +154,7 @@ public final class Addresses {
       if (inner.readArrayHeader() != 3) {
         throw new IllegalStateException("bootstrap address payload must contain three fields");
       }
-      byte[] root = inner.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] root = CborSegments.bytes(inner.readByteString());
       if (root.length != 28) {
         throw new IllegalStateException("bootstrap address root must be 28 bytes");
       }
@@ -184,7 +185,7 @@ public final class Addresses {
       if (Long.compareUnsigned(key, 0xffL) > 0 || !seen.add(key)) {
         throw new IllegalStateException("invalid bootstrap address attribute key");
       }
-      byte[] value = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] value = CborSegments.bytes(reader.readByteString());
       if (key == 2) {
         CborReader magic = new CborReader(MemorySegment.ofArray(value));
         long protocolMagic = magic.readUInt();

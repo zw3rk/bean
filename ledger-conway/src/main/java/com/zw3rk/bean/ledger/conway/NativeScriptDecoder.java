@@ -18,7 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborException;
-import java.lang.foreign.ValueLayout;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -112,7 +112,7 @@ final class NativeScriptDecoder {
       switch (tag) {
         case 0 ->
             justBuilt =
-                new NativeScript.Signature(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+                new NativeScript.Signature(CborSegments.bytes(r.readByteString()));
         case 1 -> stack.push(new Frame(ALL, 0, listHeader(r)));
         case 2 -> stack.push(new Frame(ANY, 0, listHeader(r)));
         case 3 -> {

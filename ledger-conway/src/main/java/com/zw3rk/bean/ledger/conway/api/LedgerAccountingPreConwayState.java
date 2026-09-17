@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Enact.PreConwayUpdateResult;
@@ -29,7 +30,6 @@ import com.zw3rk.bean.ledger.conway.UpdateProposals;
 import com.zw3rk.bean.ledger.conway.UpdateProposals.ParamsUpdate;
 import com.zw3rk.bean.ledger.conway.UpdateProposals.Update;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -475,7 +475,7 @@ final class LedgerAccountingPreConwayState {
   }
 
   private static byte[] readBytes(CborReader reader) {
-    return reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(reader.readByteString());
   }
 
   private static long requirePositive(long value, String what) {

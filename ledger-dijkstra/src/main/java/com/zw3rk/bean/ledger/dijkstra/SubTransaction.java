@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -172,7 +173,7 @@ public record SubTransaction(
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
-    } catch (IllegalStateException malformedOrNovel) {
+    } catch (IllegalStateException | CborException malformedOrNovel) {
       if (DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
         throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
       }

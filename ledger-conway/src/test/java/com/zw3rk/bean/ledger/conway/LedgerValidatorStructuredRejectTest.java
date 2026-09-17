@@ -209,6 +209,34 @@ final class LedgerValidatorStructuredRejectTest {
   }
 
   @Test
+  void valueNotConservedStaysStructuredForACoinSumAbove2Pow63() {
+    // T20 / F10 ("structured payloads drop when values exceed long range"). A Coin is uint64 on
+    // the wire (upstream's Coin is an unbounded Integer, and EncCBOR Integer emits a plain uint for
+    // everything below 2^64), and bean holds coins as UNSIGNED longs — the u64() convention. The
+    // guard that decides whether to attach the structured form must therefore admit the whole
+    // uint64 range: a one-bit-too-tight "fits a SIGNED long" test silently degrades every sum in
+    // [2^63, 2^64) to a text-only reject that cardano-cli cannot decode.
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
+    byte[] txId = Blake2b.hash256(new byte[] {21});
+    Transaction tx = new Transaction(txId, List.of(spent), List.of(output(1)), 0);
+    // -1L as an unsigned coin is 2^64-1: bitLength 64, the largest value the wire can carry.
+    LedgerValidator validator = new LedgerValidator(utxoWith(spent, -1L));
+    var v =
+        expectStructured(
+            ConwayApplyTxErr.ValueNotConserved.class,
+            () -> validator.applyTransaction(tx, witnessFor(txId)));
+    assertEquals(-1L, v.consumedCoin(), "2^64-1 consumed, held as an unsigned long");
+    assertEquals(1L, v.producedCoin());
+    // And the full uint64 survives the wire: encode -> decode is bit-exact, not saturated.
+    var back =
+        assertInstanceOf(
+            ConwayApplyTxErr.ValueNotConserved.class,
+            HardForkApplyTxErrCodec.decodeFirst(HardForkApplyTxErrCodec.encode(v)).orElseThrow());
+    assertEquals(-1L, back.consumedCoin(), "the top-half coin must not be lost on the wire");
+    assertEquals(1L, back.producedCoin());
+  }
+
+  @Test
   void outputBelowMinUtxoSurfacesBabbageOutputTooSmall() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x01), 0);
     byte[] txId = Blake2b.hash256(new byte[] {3});

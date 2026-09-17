@@ -16,20 +16,23 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static com.zw3rk.bean.cbor.StrictCborReader.forEachMapEntry;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachSetItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Conway on-chain governance — typed decoders for a transaction body's {@code proposal_procedures}
@@ -181,8 +184,7 @@ public final class Governance {
      * Integer}, so a coin ≥ 2^63 is legal to decode and the fold of two of them is 2^64, a
      * perfectly non-zero total the network accepts. Summed into a {@code long} the same map wraps
      * to exactly {@code 0}, which trips {@code LedgerValidator}'s {@code ZeroTreasuryWithdrawals}
-     * gate
-     * on the <em>block-apply</em> path — bean rejects a block the network accepts and the live
+     * gate on the <em>block-apply</em> path — bean rejects a block the network accepts and the live
      * producer forks off, for the price of one {@code govActionDeposit}. The {@code long}-total
      * convenience constructor is retained for callers that build an in-range total directly.
      */
@@ -339,7 +341,7 @@ public final class Governance {
   /** Decode {@code proposal_procedures = nonempty_oset<proposal_procedure>} (tx body key 20). */
   public static List<ProposalProcedure> decodeProposalProcedures(CborReader r) {
     List<ProposalProcedure> out = new ArrayList<>();
-    forEachItem(r, () -> out.add(decodeProposalProcedure(r)));
+    forEachSetItem(r, () -> out.add(decodeProposalProcedure(r)));
     return out;
   }
 
@@ -383,11 +385,11 @@ public final class Governance {
               // Capture each proposal_procedure verbatim AND its typed form, in one pass.
               List<ProposalProcedure> typed = new ArrayList<>();
               List<byte[]> raw = new ArrayList<>();
-              forEachItem(
+              forEachSetItem(
                   r,
                   () -> {
                     MemorySegment item = r.readRawItem();
-                    raw.add(item.toArray(ValueLayout.JAVA_BYTE));
+                    raw.add(CborSegments.bytes(item));
                     typed.add(
                         decodeProposalProcedure(
                             new CborReader(item))); // re-read the captured bytes
@@ -498,7 +500,7 @@ public final class Governance {
         // at decoder version >= 9 is `decodeSetEnforceNoDuplicates` — a repeated member fails the
         // whole decode (`decodeListLikeEnforceNoDuplicates` compares the decoded count against the
         // resulting Set's size; Decoder.hs:921-945). bean's plain list accepted duplicates.
-        forEachItem(
+        forEachSetItem(
             r,
             () -> {
               Credential cold = readCredential(r);
@@ -550,10 +552,21 @@ public final class Governance {
     // non-zero total that a `long` wraps to exactly 0, false-tripping ZeroTreasuryWithdrawals on
     // the block-apply path. Same u64() magnitude reconstruction requireValueConservation uses.
     BigInteger[] total = {BigInteger.ZERO};
+    Set<String> seen = new HashSet<>();
     forEachMapEntry(
         r,
         () -> {
-          accounts.add(CborSegments.bytes(r.readByteString())); // reward_account (key)
+          byte[] acct = CborSegments.bytes(r.readByteString()); // reward_account (key)
+          if (acct.length != 29) {
+            throw new IllegalStateException(
+                "treasury withdrawal reward_account must be 29 bytes, got " + acct.length);
+          }
+          if (!seen.add(HexFormat.of().formatHex(acct))) {
+            throw new IllegalStateException(
+                "duplicate reward account in treasury withdrawals map (Conway maps enforce no"
+                    + " duplicates)");
+          }
+          accounts.add(acct);
           long coin = r.readUInt(); // coin (value) — uint64, negative here when ≥ 2^63
           coins.add(coin);
           total[0] = total[0].add(ValueConservation.u64(coin));
@@ -563,9 +576,19 @@ public final class Governance {
   }
 
   private static Voter decodeVoter(CborReader r) {
-    r.readArrayHeader(); // [tag, hash]
+    long n = r.readArrayHeader(); // [tag, hash]
+    if (n >= 0 && n != 2) {
+      throw new IllegalStateException("voter must be a 2-element array, got " + n);
+    }
     Role role = Role.of(r.readUInt());
-    return new Voter(role, CborSegments.bytes(r.readByteString()));
+    byte[] hash = CborSegments.bytes(r.readByteString());
+    if (hash.length != 28) {
+      throw new IllegalStateException("voter hash must be 28 bytes, got " + hash.length);
+    }
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new IllegalStateException("voter array carries excess terms");
+    }
+    return new Voter(role, hash);
   }
 
   /**
@@ -575,11 +598,11 @@ public final class Governance {
    * <p>Optional-tag tolerance is <b>correct</b> here: cardano-ledger's {@code decodeRational} is
    * {@code allowTag 30 >> decodeRationalWithoutTag} at decoder version ≥ 9, so the node consumes
    * tag 30 only when present. What was missing is the rest of that decoder — a <em>different</em>
-   * tag,
-   * an arity other than 2, and a zero denominator ({@code fail "Denominator cannot be zero"}) all
-   * fail upstream. Enforced in place rather than through {@link ConwayCbor#readRational} because
-   * this keeps the <b>raw, unreduced</b> num/den pair: {@link Ratio} normalises by the gcd, and the
-   * committee quorum reaches the Plutus {@code txInfoProposalProcedures} encoding from here.
+   * tag, an arity other than 2, and a zero denominator ({@code fail "Denominator cannot be zero"})
+   * all fail upstream. Enforced in place rather than through {@link ConwayCbor#readRational}
+   * because this keeps the <b>raw, unreduced</b> num/den pair: {@link Ratio} normalises by the gcd,
+   * and the committee quorum reaches the Plutus {@code txInfoProposalProcedures} encoding from
+   * here.
    */
   private static UnitInterval readUnitInterval(CborReader r) {
     if (r.peekMajorType() == 6) {
@@ -613,11 +636,21 @@ public final class Governance {
   }
 
   private static GovActionId decodeGovActionId(CborReader r) {
-    r.readArrayHeader(); // [transaction_id, index]
+    long n = r.readArrayHeader(); // [transaction_id, index]
+    if (n >= 0 && n != 2) {
+      throw new IllegalStateException("gov_action_id must be a 2-element array, got " + n);
+    }
     byte[] txId = CborSegments.bytes(r.readByteString());
+    if (txId.length != 32) {
+      throw new IllegalStateException(
+          "governance action transaction id must be 32 bytes, got " + txId.length);
+    }
     long index = r.readUInt();
     if (index < 0 || index > 0xffff) {
       throw new IllegalStateException("governance action index exceeds uint16: " + index);
+    }
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new IllegalStateException("gov_action_id array carries excess terms");
     }
     return new GovActionId(txId, (int) index);
   }
@@ -641,75 +674,16 @@ public final class Governance {
   }
 
   /**
-   * {@code anchor = [anchor_url, anchor_data_hash]} — captured for the metadata archive. The url is
-   * a {@code tstr} on-chain; we tolerate a byte-string encoding (decode UTF-8) rather than crash
-   * the fold — the anchor is archive metadata, not consensus (bean's decode-leniency policy).
-   */
-  private static Cert.Anchor readAnchor(CborReader r) {
-    r.readArrayHeader(); // [url, data_hash]
-    String url =
-        r.peekMajorType() == 3
-            ? r.readTextString()
-            : new String(CborSegments.bytes(r.readByteString()), StandardCharsets.UTF_8);
-    byte[] hash = CborSegments.bytes(r.readByteString());
-    return new Cert.Anchor(url, hash);
-  }
-
-  /** {@code anchor / nil} — {@code null} when nil. */
-  private static Cert.Anchor readAnchorOrNil(CborReader r) {
-    if (r.peekMajorType() == 7) {
-      r.readNull();
-      return null;
-    }
-    return readAnchor(r);
-  }
-
-  // ---- small CBOR helpers (mirroring ConwayTx's private conventions) --------------------------
-
-  /**
-   * Iterate a CBOR array (definite or indefinite), tolerating an optional set tag — which, when
-   * present, must be exactly 258.
+   * {@code anchor / nil} — {@code null} when nil — captured for the metadata archive.
    *
-   * <p><b>BEAN-AR2-23.</b> This private copy used to swallow a tag of <em>any</em> value, while the
-   * F5 fix ({@link ConwayCbor#requireSetTag258}) had already tightened the 15+ {@code ConwayTx}
-   * sites. Upstream's set-like decoders are {@code allowTag setTag} with {@code setTag = 258}
-   * (cardano-ledger 9edd1c66, {@code
-   * libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:872-873, 1052-1055,
-   * 1357-1364}): the tag is optional, but a different tag fails the decode. Both callers here are
-   * reachable from a wire transaction body — {@code proposal_procedures} (key 20, an {@code OSet}
-   * decoded by {@code decodeOSet = decodeSetLikeEnforceNoDuplicates …}, {@code
-   * libs/cardano-data/src/Data/OSet/Strict.hs:109-110}) and {@code UpdateCommittee}'s {@code
-   * removed} ({@code Set (Credential ColdCommitteeRole)}, {@code
-   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance/Procedures.hs:844}) — so bean admitted
-   * governance transactions the node rejects at decode.
+   * <p>{@link ConwayCbor.AnchorUrl#TEXT_OR_BYTES}: the url is a {@code tstr} on-chain, but this
+   * decoder tolerates a byte-string encoding (decoded as UTF-8) rather than crash the fold, because
+   * a governance anchor is archive metadata rather than consensus state (bean's decode-leniency
+   * policy). The certificate path in {@code ConwayTx} uses the canonical {@link
+   * ConwayCbor.AnchorUrl#TEXT} instead — see {@link ConwayCbor#readAnchor} for why the two differ.
    */
-  private static void forEachItem(CborReader r, Runnable item) {
-    if (r.peekMajorType() == 6) {
-      ConwayCbor.requireSetTag258(r); // optional set tag — if present must be 258
-    }
-    long n = r.readArrayHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        item.run();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        item.run();
-      }
-    }
+  private static Cert.Anchor readAnchorOrNil(CborReader r) {
+    return ConwayCbor.readAnchorOrNil(r, ConwayCbor.AnchorUrl.TEXT_OR_BYTES);
   }
 
-  /** Iterate a CBOR map's entries (definite or indefinite); {@code entry} reads key then value. */
-  private static void forEachMapEntry(CborReader r, Runnable entry) {
-    long n = r.readMapHeader();
-    if (n < 0) {
-      while (!r.tryReadBreak()) {
-        entry.run();
-      }
-    } else {
-      for (long i = 0; i < n; i++) {
-        entry.run();
-      }
-    }
-  }
 }

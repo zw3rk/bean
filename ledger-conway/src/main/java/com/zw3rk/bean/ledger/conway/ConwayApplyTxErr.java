@@ -104,6 +104,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.MissingRedeemers,
         ConwayApplyTxErr.InvalidPrevGovActionId,
         ConwayApplyTxErr.MissingCostModels,
+        ConwayApplyTxErr.ValidationTagMismatch,
         ConwayApplyTxErr.ProposalCantFollow,
         ConwayApplyTxErr.InvalidGuardrailsScriptHash {
 
@@ -850,6 +851,60 @@ public sealed interface ConwayApplyTxErr
   record MissingCostModels(List<Integer> languages) implements ConwayApplyTxErr {
     public MissingCostModels {
       languages = List.copyOf(languages);
+    }
+  }
+
+  /**
+   * {@code AlonzoUtxosPredFailure.ValidationTagMismatch} (UTXOS Sum 0) — the transaction's {@code
+   * is_valid} tag disagrees with what phase-2 evaluation found. This is the <b>only</b> ledger
+   * verdict for "a Plutus script failed": the UTXOS rule does not reject scripts as such, it
+   * rejects the <em>claim</em> the submitter made about them. Nested UTXOW(1) → UtxoFailure(0) →
+   * UtxosFailure(0) → {@code [0, IsPhase2Valid, TagMismatchDescription]} (cardano-ledger a8202cd7,
+   * {@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Utxos.hs:118} and {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxos.hs:210-215, 259-301}).
+   *
+   * <p>{@code declaredValid} is the tag carried <em>on the transaction</em> ({@code tx ^.
+   * isPhase2ValidTxL}), encoded as a CBOR bool ({@code EncCBOR IsPhase2Valid = encCBOR .
+   * isPhase2Valid}).
+   *
+   * <p>{@code failures} is upstream's {@code TagMismatchDescription}, whose two constructors are in
+   * bijection with this list because upstream's is a {@code NonEmpty} and so can never be empty:
+   * <b>non-empty</b> ⇒ {@code FailedUnexpectedly} (Sum 1, the submitter claimed valid and a script
+   * failed — every mempool phase-2 rejection), <b>empty</b> ⇒ {@code PassedUnexpectedly} (Sum 0,
+   * the submitter claimed invalid and every script passed).
+   */
+  record ValidationTagMismatch(boolean declaredValid, List<PlutusFailure> failures)
+      implements ConwayApplyTxErr {
+    public ValidationTagMismatch {
+      failures = List.copyOf(failures);
+    }
+  }
+
+  /**
+   * {@code FailureDescription.PlutusFailure} — one failing script inside a {@link
+   * ValidationTagMismatch}. Wire {@code [1, description, reconstructionDetail]} (Sum tag 1, not 0:
+   * upstream preserved the numbering of a removed constructor to keep the node-to-client protocol
+   * stable).
+   *
+   * <p>{@code description} is free-form diagnostic text. Upstream builds it from the Haskell
+   * evaluator ({@code explainPlutusEvaluationError}: the base64 script, its hash, the Plutus error,
+   * the protocol version and the pretty-printed arguments); bean supplies its own evaluator's
+   * message for the same redeemer. The field is not a semantic payload — cardano-cli renders it
+   * verbatim and the ledger's own {@code ToJSON} drops {@code reconstructionDetail} entirely.
+   *
+   * <p>{@code reconstructionDetail} is upstream's base64 of a serialised {@code PlutusWithContext}
+   * — a Haskell-side replay blob. bean has no {@code PlutusWithContext} to serialise, so it emits
+   * an empty byte string: a well-formed, decodable "no replay blob supplied" rather than a
+   * fabricated one.
+   */
+  record PlutusFailure(String description, byte[] reconstructionDetail) {
+    public PlutusFailure {
+      reconstructionDetail = reconstructionDetail.clone();
+    }
+
+    @Override
+    public byte[] reconstructionDetail() {
+      return reconstructionDetail.clone();
     }
   }
 

@@ -17,8 +17,8 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.Blake2b;
-import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 import java.util.HexFormat;
 
@@ -109,7 +109,7 @@ public record Nonce(byte[] value) {
     if (tag == 0) {
       return NEUTRAL;
     }
-    return new Nonce(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+    return new Nonce(CborSegments.bytes(r.readByteString()));
   }
 
   @Override

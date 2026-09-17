@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.dijkstra;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -198,8 +199,9 @@ public final class DijkstraTx {
    * {@code guarding} redeemer tag 6). The raw bytes are preserved separately, so a Dijkstra witness
    * set is never lost — full typed decoding is the witnessing increment.
    *
-   * <p>The catch is narrowed twice over. {@link IllegalStateException} is the decoders'
-   * malformed-input signal, so a genuine programming error still surfaces; and a failure with
+   * <p>The catch is narrowed twice over. {@link IllegalStateException} and {@link CborException}
+   * are the decoders' two malformed-input signals, so a genuine programming error still surfaces;
+   * and a failure with
    * <em>no recognised Dijkstra novelty</em> ({@link DijkstraWitnessSet#recognise} returning {@link
    * DijkstraWitnessSet.Novelty#NONE}) is re-thrown rather than reported as "a Dijkstra novelty".
    * Otherwise a genuinely malformed witness set — an unknown witness-set key, a wrong-length vkey, a
@@ -211,7 +213,7 @@ public final class DijkstraTx {
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
-    } catch (IllegalStateException malformedOrNovel) {
+    } catch (IllegalStateException | CborException malformedOrNovel) {
       if (DijkstraWitnessSet.recognise(rawWitnessSet) == DijkstraWitnessSet.Novelty.NONE) {
         throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
       }

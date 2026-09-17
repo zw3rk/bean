@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
+import static com.zw3rk.bean.cbor.StrictCborReader.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborReader;
@@ -96,9 +96,10 @@ import java.lang.foreign.MemorySegment;
  *
  * <h2>Faithful navigation</h2>
  *
- * The check walks the {@code transaction_body} map and its outputs with the very same {@link
- * ConwayCbor} combinators the production decoder uses ({@link ConwayCbor#forEachMapEntry}, {@link
- * ConwayCbor#forEachItem}), inspecting the {@code script_ref} at the two places the production
+ * The check walks the {@code transaction_body} map and its outputs with the very same combinators
+ * the production decoder uses ({@link ConwayCbor#forEachMapEntry}, {@link
+ * StrictCborReader#forEachItem(com.zw3rk.bean.cbor.CborReader, Runnable)}), inspecting the
+ * {@code script_ref} at the two places the production
  * decoder reaches {@link ConwayOutputCodec#decodeReferenceScript}: every {@code outputs}
  * (key&nbsp;1) entry and the single {@code collateral_return} (key&nbsp;16) output. Every other
  * byte is navigated identically, so a body the lenient decoder accepts is navigated here without

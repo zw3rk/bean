@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
@@ -149,7 +150,10 @@ public final class SnapshotGovStateLoader {
     forEachMapEntry(r, () -> dRepExpiry.put(readCredential(r), decodeDRepStateExpiry(r)));
     Map<Credential, Long> poolStakes = new LinkedHashMap<>();
     forEachMapEntry(
-        r, () -> poolStakes.put(Credential.keyHash(CborSegments.bytes(r.readByteString())), r.readUInt()));
+        r,
+        () ->
+            poolStakes.put(
+                Credential.keyHash(CborSegments.bytes(r.readByteString())), r.readUInt()));
     // (RatifyState — dRepPulsingState's 2nd element — is not read; its inputs we recompute.)
 
     return new SnapshotGovState(
@@ -168,11 +172,11 @@ public final class SnapshotGovStateLoader {
    * snapshot's {@code ConwayGovState} proposals omap ({@code proposals = [roots, omap]}) — so the
    * N2C {@code GetProposals} (31) reply re-emits them <em>byte-identically</em> to a stock
    * cardano-node. cardano-ledger's {@code GetProposals} returns {@code proposalsActions =
-   * OMap.toStrictSeq omap}, i.e. <em>all</em> tabled {@code GovActionState}s in proposal (insertion)
-   * order; the snapshot's omap is exactly that sequence. Each element is captured raw (a 7-field
-   * {@code [gasId, gasCommitteeVotes, gasDRepVotes, gasStakePoolVotes, gasProposalProcedure,
-   * gasProposedIn, gasExpiresAfter]} array), so even the two fields bean does not otherwise track
-   * ({@code gasProposedIn}/{@code gasExpiresAfter}) round-trip exactly.
+   * OMap.toStrictSeq omap}, i.e. <em>all</em> tabled {@code GovActionState}s in proposal
+   * (insertion) order; the snapshot's omap is exactly that sequence. Each element is captured raw
+   * (a 7-field {@code [gasId, gasCommitteeVotes, gasDRepVotes, gasStakePoolVotes,
+   * gasProposalProcedure, gasProposedIn, gasExpiresAfter]} array), so even the two fields bean does
+   * not otherwise track ({@code gasProposedIn}/{@code gasExpiresAfter}) round-trip exactly.
    *
    * <p><b>Scope.</b> This captures the proposals present <em>at the snapshot point</em> verbatim. A
    * proposal tabled by a <em>followed</em> block after the snapshot is not captured here — it is
@@ -186,7 +190,8 @@ public final class SnapshotGovStateLoader {
     r.readArrayHeader(); // ConwayGovState = 7-element array
     r.readArrayHeader(); // proposals = [roots, omap]
     decodeRoots(r); // skip roots (consumes them; we only want the omap that follows)
-    // Insertion-ordered (LinkedHashMap) so the served Seq preserves proposalsActions order; keyed by
+    // Insertion-ordered (LinkedHashMap) so the served Seq preserves proposalsActions order; keyed
+    // by
     // gasId so a caller can drop a proposal the live fold has since enacted/expired.
     Map<GovActionId, byte[]> out = new LinkedHashMap<>();
     forEachItem(
@@ -211,8 +216,10 @@ public final class SnapshotGovStateLoader {
     int tag = (int) r.readUInt();
     DRep drep =
         switch (tag) {
-          case 0 -> new DRep.Credentialed(Credential.keyHash(CborSegments.bytes(r.readByteString())));
-          case 1 -> new DRep.Credentialed(Credential.scriptHash(CborSegments.bytes(r.readByteString())));
+          case 0 ->
+              new DRep.Credentialed(Credential.keyHash(CborSegments.bytes(r.readByteString())));
+          case 1 ->
+              new DRep.Credentialed(Credential.scriptHash(CborSegments.bytes(r.readByteString())));
           case 2 -> new DRep.Abstain();
           case 3 -> new DRep.NoConfidence();
           default -> throw new IllegalStateException("unknown drep tag " + tag);
@@ -307,7 +314,7 @@ public final class SnapshotGovStateLoader {
   private static GovActionId decodeGovActionId(CborReader r) {
     r.readArrayHeader();
     byte[] txId = CborSegments.bytes(r.readByteString());
-    int index = (int) r.readUInt();
+    int index = new StrictCborReader(r).readWord32();
     return new GovActionId(txId, index);
   }
 
@@ -362,9 +369,8 @@ public final class SnapshotGovStateLoader {
    *
    * <ul>
    *   <li>DRep stake distribution + expiry come straight from the pulser snapshot; a credentialed
-   *       DRep is expired iff {@code ratifyEpoch > drepExpiry} (upstream {@code
-   *       dRepAcceptedRatio}; an unknown credential is treated as expired/ignored, matching its
-   *       {@code Nothing} case).
+   *       DRep is expired iff {@code ratifyEpoch > drepExpiry} (upstream {@code dRepAcceptedRatio};
+   *       an unknown credential is treated as expired/ignored, matching its {@code Nothing} case).
    *   <li>SPO stake is the per-pool active stake ({@code psPoolDistr}); the total active stake is
    *       its sum (upstream's {@code PoolDistr} total equals the sum of the per-pool stakes). Each
    *       pool's default vote is {@code NO} — exact for a {@code HardForkInitiation} (where a
@@ -372,9 +378,9 @@ public final class SnapshotGovStateLoader {
    *       choice otherwise (it can only lower the SPO ratio, never wrongly accept an action). The
    *       per-pool default vote derived from each pool's reward-account DRep delegation is a
    *       follow-up for full {@code ParameterChange} fidelity.
-   *   <li>The committee is active iff its term has not expired ({@code ratifyEpoch <= term}) and
-   *       it holds a hot credential and has not resigned; the committee is "healthy" iff the count
-   *       of such active members is at least {@code committeeMinSize} (upstream {@code
+   *   <li>The committee is active iff its term has not expired ({@code ratifyEpoch <= term}) and it
+   *       holds a hot credential and has not resigned; the committee is "healthy" iff the count of
+   *       such active members is at least {@code committeeMinSize} (upstream {@code
    *       votingCommitteeThresholdInternal}).
    *   <li>A proposal's expiry epoch comes from the seed; a proposal tabled after the snapshot (not
    *       in the seed map) is given a far-future expiry, so it merely carries forward rather than
@@ -387,10 +393,12 @@ public final class SnapshotGovStateLoader {
       long enteringEpoch,
       long committeeMinSize) {
     // BEAN-AR2-20260818-10: every comparison below is one of upstream's `reCurrentEpoch` rules, and
-    // `reCurrentEpoch` is the epoch that just COMPLETED — one behind the boundary being entered. The
+    // `reCurrentEpoch` is the epoch that just COMPLETED — one behind the boundary being entered.
+    // The
     // RatifyEnv is supplied by a pulser created at the boundary INTO eNo with `dpCurrentEpoch =
     // epochNo` (Conway/Rules/Epoch.hs:372) and consumed one boundary later (DRepPulser.hs:404).
-    // Both callers pass the entering epoch, so the correction belongs here — at the single point all
+    // Both callers pass the entering epoch, so the correction belongs here — at the single point
+    // all
     // three rules read — rather than at each call site, where one could be missed.
     long ratifyEpoch = enteringEpoch - 1;
     Map<Credential, Long> dRepExpiry = seed.dRepExpiry();

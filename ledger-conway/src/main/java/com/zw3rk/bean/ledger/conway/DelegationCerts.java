@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -122,7 +123,7 @@ public final class DelegationCerts {
         r,
         () -> {
           long n = r.readArrayHeader(); // [tag, ...fields]
-          int tag = (int) r.readUInt();
+          int tag = new StrictCborReader(r).readWord32();
           int read = 1; // the discriminant
           switch (tag) {
             case 9 -> { // (9, stake_credential, drep)
@@ -174,17 +175,20 @@ public final class DelegationCerts {
   /** {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]}. */
   private static DRep decodeDRep(CborReader r) {
     long n = r.readArrayHeader();
-    int tag = (int) r.readUInt();
+    int tag = new StrictCborReader(r).readWord32();
     int read = 1;
     DRep drep =
         switch (tag) {
           case 0 -> {
-            DRep d = new DRep.Credentialed(Credential.keyHash(CborSegments.bytes(r.readByteString())));
+            DRep d =
+                new DRep.Credentialed(Credential.keyHash(CborSegments.bytes(r.readByteString())));
             read = 2;
             yield d;
           }
           case 1 -> {
-            DRep d = new DRep.Credentialed(Credential.scriptHash(CborSegments.bytes(r.readByteString())));
+            DRep d =
+                new DRep.Credentialed(
+                    Credential.scriptHash(CborSegments.bytes(r.readByteString())));
             read = 2;
             yield d;
           }

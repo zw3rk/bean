@@ -16,9 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.requireSetTag258;
+import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachSetItem;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
@@ -148,8 +147,7 @@ public final class StrictRedeemerTagCheck {
         r.skipValue(); // value: [data, ex_units]
       }
     } else { // legacy Alonzo array form: [ [tag, index, data, ex_units], ... ]
-      if (r.peekMajorType() == 6) requireSetTag258(r);
-      forEachItem(
+      forEachSetItem(
           r,
           () -> {
             r.readArrayHeader(); // [tag, index, data, ex_units]

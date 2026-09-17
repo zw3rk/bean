@@ -72,7 +72,25 @@ public final class GovernanceEnactment {
       List<SpoStake> spoStakes,
       long totalActiveStake,
       CommitteeState committee,
-      ToLongFunction<GovActionId> expiresAfter) {}
+      ToLongFunction<GovActionId> expiresAfter,
+      long treasury) {
+    public Inputs(
+        DRepStakeDistribution dRepDistribution,
+        Predicate<Credential> dRepExpired,
+        List<SpoStake> spoStakes,
+        long totalActiveStake,
+        CommitteeState committee,
+        ToLongFunction<GovActionId> expiresAfter) {
+      this(
+          dRepDistribution,
+          dRepExpired,
+          spoStakes,
+          totalActiveStake,
+          committee,
+          expiresAfter,
+          Long.MAX_VALUE);
+    }
+  }
 
   /**
    * Ratify + enact the tabled proposals for one epoch boundary.
@@ -128,10 +146,12 @@ public final class GovernanceEnactment {
     // rule, in exactly this seam (cardano-ledger 9edd1c66,
     // Conway/Governance/DRepPulser.hs:370-374):
     //   runConwayRatify globals ratifyEnv ratifyState (RatifySignal ratifySig) =
-    //     … applySTS @(RATIFY era) $ TRC (ratifyEnv, ratifyState, RatifySignal $ reorderActions ratifySig)
+    //     … applySTS @(RATIFY era) $ TRC (ratifyEnv, ratifyState, RatifySignal $ reorderActions
+    // ratifySig)
     // with (Conway/Governance/Internal.hs:534-544)
     //   actionPriority NoConfidence{} = 0; UpdateCommittee{} = 1; NewConstitution{} = 2;
-    //   HardForkInitiation{} = 3; ParameterChange{} = 4; TreasuryWithdrawals{} = 5; InfoAction{} = 6
+    //   HardForkInitiation{} = 3; ParameterChange{} = 4; TreasuryWithdrawals{} = 5; InfoAction{} =
+    // 6
     //   reorderActions = SS.fromList . sortOn (actionPriority . gasAction) . toList
     // `sortOn` is STABLE, so ties keep tabling order — which is what the -24 remediation pinned.
     // This matters for the enacted SET, not just its order: a higher-priority DELAYING action
@@ -165,7 +185,8 @@ public final class GovernanceEnactment {
         status,
         pp -> RatifyThresholds.decode(pp).dRep(),
         pp -> RatifyThresholds.decode(pp).pool(),
-        GovernanceEnactment::isBootstrap);
+        GovernanceEnactment::isBootstrap,
+        inputs.treasury());
   }
 
   /** Whether the served pparams is in the Conway bootstrap phase (protocol major 9). */
@@ -174,9 +195,9 @@ public final class GovernanceEnactment {
   }
 
   /**
-   * Upstream {@code actionPriority} (cardano-ledger 9edd1c66,
-   * {@code Conway/Governance/Internal.hs:534-541}) — the RATIFY sort key. Public so a test can pin
-   * the exact table.
+   * Upstream {@code actionPriority} (cardano-ledger 9edd1c66, {@code
+   * Conway/Governance/Internal.hs:534-541}) — the RATIFY sort key. Public so a test can pin the
+   * exact table.
    */
   public static int actionPriority(GovAction action) {
     return switch (action) {

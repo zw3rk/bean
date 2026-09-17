@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AssetId;
@@ -545,7 +546,7 @@ public final class LedgerIndexingProjection {
       byte[] cbor =
           type == 0
               ? script.readRawItem().toArray(ValueLayout.JAVA_BYTE)
-              : script.readByteString().toArray(ValueLayout.JAVA_BYTE);
+              : CborSegments.bytes(script.readByteString());
       if (script.hasRemaining() || outer.hasRemaining()) {
         return null;
       }

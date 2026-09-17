@@ -16,11 +16,12 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachByteKey;
+import static com.zw3rk.bean.cbor.StrictCborReader.forEachByteKey;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import java.lang.foreign.MemorySegment;
 
 /**
@@ -55,8 +56,10 @@ import java.lang.foreign.MemorySegment;
  * <h2>Faithful navigation</h2>
  *
  * The check walks the {@code transaction_body} map and the {@code mint} sub-maps with the very same
- * {@link ConwayCbor} combinators the production decoder uses ({@link ConwayCbor#forEachMapEntry},
- * {@link ConwayCbor#forEachByteKey}), swapping <em>only</em> the leaf amount read from {@code
+ * combinators the production decoder uses ({@link ConwayCbor#forEachMapEntry}, {@link
+ * StrictCborReader#forEachByteKey(com.zw3rk.bean.cbor.CborReader,
+ * StrictCborReader.DuplicateKeyPolicy, java.util.function.Consumer)}), swapping <em>only</em> the
+ * leaf amount read from {@code
  * readBigInteger} to {@link StrictCborReader#readNonZeroInt64()}. Every other byte is navigated
  * identically, so a body the lenient decoder accepts is navigated here without incident — the sole
  * point at which this check can throw is the mint amount domain. That focus is the template every
@@ -95,9 +98,11 @@ public final class StrictMintQuantityCheck {
             // mint = { policy_id => { asset_name => nonZeroInt64 } }
             forEachByteKey(
                 r,
+                DuplicateKeyPolicy.ALLOW,
                 policyId ->
                     forEachByteKey(
                         r,
+                        DuplicateKeyPolicy.ALLOW,
                         assetName ->
                             // STRICT: the node bounds this to signed Int64
                             // (decodeIntegerBounded64);

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -24,7 +25,6 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -185,7 +185,7 @@ final class LedgerAccountingSnapshotSeed {
     }
     requireArray(reader, 3, "snapshot annotated tip");
     long slot = reader.readUInt();
-    byte[] hash = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(reader.readByteString());
     long blockNo = reader.readUInt();
     return new SnapshotTip(
         LedgerAccountingProvider.Frontier.at(

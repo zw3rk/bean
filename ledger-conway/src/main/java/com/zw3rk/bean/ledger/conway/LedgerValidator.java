@@ -746,13 +746,12 @@ public final class LedgerValidator implements AdmissionRules {
    * txfee} ({@link #requireMinFee}), so this is the stricter of the two and cannot false-reject a
    * transaction the network accepts.
    *
-   * <p><b>Part 6 is skipped for a declared total of 0.</b> Upstream skips it only when the field is
-   * <em>absent</em> ({@code SNothing}); {@link Transaction.Collateral#total()} represents "absent"
-   * as 0, so bean cannot tell the two apart. The residue is unreachable in practice: an explicit
-   * {@code total_collateral = 0} needs {@code balance = 0}, which Part 5 already refuses for any
-   * non-zero fee at any non-zero {@code collateralPercentage}. Distinguishing them needs a presence
-   * flag threaded from the codec; tightening without one would false-reject every transaction that
-   * simply omits the field.
+   * <p><b>Part 6 is gated on PRESENCE, not on a non-zero value</b> (L2). Upstream skips the
+   * equality only for {@code SNothing}; an explicit {@code SJust 0} must still equal the collected
+   * balance. {@link Transaction.Collateral#totalPresent()} carries that bit straight from the
+   * decoder (body key 17 seen or not), so the two are distinguishable here and the check below
+   * tests {@code totalPresent()} rather than {@code total() != 0}. Regression: {@code
+   * Regression_l2_explicit_zero_total_collateral}.
    */
   private void requireCollateralRules(Transaction tx) {
     Transaction.Collateral collateral = tx.collateral();
@@ -892,9 +891,11 @@ public final class LedgerValidator implements AdmissionRules {
                 + pparams.collateralPercentage()
                 + "% in tx "
                 + id(tx),
-            collected.bitLength() <= 63 && required.bitLength() <= 63
+            // `collected` is a DeltaCoin — SIGNED on the wire (writeInt), so 63 bits is its true
+            // bound; `required` is a Coin — unsigned uint64, so it takes the full 64 (T20/F10).
+            collected.bitLength() <= 63 && required.bitLength() <= 64
                 ? new ConwayApplyTxErr.InsufficientCollateral(
-                    collected.longValueExact(), required.longValueExact())
+                    collected.longValueExact(), required.longValue())
                 : null);
       }
     }
@@ -2435,16 +2436,22 @@ public final class LedgerValidator implements AdmissionRules {
       // produced]. The structured form carries the full MaryValue on each side; here we only have
       // the *coin* sums (the asset bundles balance separately, by requireAssetConservation), so we
       // surface the structured error with coin-only values — correct for the common pure-ada
-      // conservation failure (a plain payment), which is the dominant cardano-cli submit case. When
-      // a coin sum overflows a signed long (only an adversarial 2^63+ aggregate) we fall back to
-      // the
-      // text reason rather than emit a wrong value (#102).
+      // conservation failure (a plain payment), which is the dominant cardano-cli submit case.
+      //
+      // T20/F10: the cut-off is the UINT64 range, not the signed-long one. Upstream's Coin is an
+      // unbounded Integer and `EncCBOR Integer` emits a plain uint for everything below 2^64; bean
+      // holds coins as UNSIGNED longs (the u64() convention above) and CborWriter.writeUInt emits
+      // the full unsigned argument, so a sum in [2^63, 2^64) encodes and decodes bit-exactly. The
+      // earlier `bitLength() < 64` test was one bit too tight and silently degraded that whole
+      // half of the range to a text-only reject. Only a sum of 2^64 or more — which upstream would
+      // emit as a CBOR bignum, a shape ValueNotConserved's long fields cannot hold — still falls
+      // back to the text reason rather than emit a wrong value (#102).
       ConwayApplyTxErr structured =
-          consumed.bitLength() < 64 && produced.bitLength() < 64
+          consumed.bitLength() <= 64 && produced.bitLength() <= 64
               ? new ConwayApplyTxErr.ValueNotConserved(
-                  consumed.longValueExact(),
+                  consumed.longValue(), // exact 64 bits; ≥ 2^63 reads back negative (unsigned)
                   MultiAsset.EMPTY,
-                  produced.longValueExact(),
+                  produced.longValue(),
                   MultiAsset.EMPTY)
               : null;
       throw new ValidationException(

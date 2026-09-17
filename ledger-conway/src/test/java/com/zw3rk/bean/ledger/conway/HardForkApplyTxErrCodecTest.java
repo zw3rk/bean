@@ -18,6 +18,8 @@ package com.zw3rk.bean.ledger.conway;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -181,6 +183,96 @@ final class HardForkApplyTxErrCodecTest {
     assertEquals(5, r.readUInt(), "ConwayUtxoPredFailure.FeeTooSmallUTxO tag 5");
     assertEquals(161_629, r.readUInt(), "minFee (expected) first");
     assertEquals(1_000, r.readUInt(), "supplied fee second");
+  }
+
+  @Test
+  void validationTagMismatchMatchesTheSourceDerivedUtxosGolden() {
+    // The ONLY ledger verdict for "a Plutus script failed" (T20). Derived from cardano-ledger
+    // a8202cd7:
+    //   ConwayLedgerPredFailure.ConwayUtxowFailure          (Ledger.hs)  Sum 1 -> [1, _]
+    //   ConwayUtxowPredFailure.UtxoFailure                  (Utxow.hs)   Sum 0 -> [0, _]
+    //   ConwayUtxoPredFailure.UtxosFailure                  (Utxo.hs)    Sum 0 -> [0, _]
+    //   ConwayUtxosPredFailure.ValidationTagMismatch        (Utxos.hs)   Sum 0 !> To v !> To d
+    //   IsPhase2Valid                                       (Tx.hs)      -> CBOR bool
+    //   TagMismatchDescription.FailedUnexpectedly           (Utxos.hs)   Sum 1 !> To fs
+    //   FailureDescription.PlutusFailure                    (Utxos.hs)   Sum 1 !> To s !> To b
+    byte[] cbor =
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ValidationTagMismatch(
+                true, List.of(new ConwayApplyTxErr.PlutusFailure("boom", new byte[0]))));
+    byte[] expected =
+        new byte[] {
+          (byte) 0x81, //             encodeEitherMismatch [Right]
+          (byte) 0x82, //             encodeNS [eraIndex, applyTxErr]
+          (byte) 0x06, //               era index 6 (Conway)
+          (byte) 0x81, //               ApplyTxError — 1 predicate failure
+          (byte) 0x82,
+          (byte) 0x01, //     ConwayUtxowFailure (tag 1)
+          (byte) 0x82,
+          (byte) 0x00, //       UtxoFailure (tag 0)
+          (byte) 0x82,
+          (byte) 0x00, //         UtxosFailure (tag 0)
+          (byte) 0x83,
+          (byte) 0x00, //           ValidationTagMismatch (tag 0) — 3-element Sum
+          (byte) 0xf5, //           IsPhase2Valid = true (CBOR bool)
+          (byte) 0x82,
+          (byte) 0x01, //           FailedUnexpectedly (tag 1)
+          (byte) 0x81, //             NonEmpty FailureDescription — 1 element
+          (byte) 0x83,
+          (byte) 0x01, //             PlutusFailure (tag 1 — NOT 0; upstream kept a removed
+          //                          constructor's numbering for N2C stability)
+          (byte) 0x64,
+          (byte) 0x62,
+          (byte) 0x6f,
+          (byte) 0x6f,
+          (byte) 0x6d, //             "boom"
+          (byte) 0x40 //              reconstructionDetail: empty byte string
+        };
+    assertArrayEquals(expected, cbor, "ValidationTagMismatch/FailedUnexpectedly wire form");
+
+    ConwayApplyTxErr decoded = HardForkApplyTxErrCodec.decodeFirst(cbor).orElseThrow();
+    ConwayApplyTxErr.ValidationTagMismatch back =
+        assertInstanceOf(ConwayApplyTxErr.ValidationTagMismatch.class, decoded);
+    assertTrue(back.declaredValid(), "the is_valid tag the transaction carried");
+    assertEquals(1, back.failures().size());
+    assertEquals("boom", back.failures().get(0).description());
+    assertArrayEquals(new byte[0], back.failures().get(0).reconstructionDetail());
+  }
+
+  @Test
+  void validationTagMismatchWithNoFailuresIsPassedUnexpectedly() {
+    // Upstream's TagMismatchDescription is PassedUnexpectedly | FailedUnexpectedly (NonEmpty …);
+    // the NonEmpty makes the empty list unrepresentable there, so bean's empty list IS Sum 0.
+    byte[] cbor =
+        HardForkApplyTxErrCodec.encode(
+            new ConwayApplyTxErr.ValidationTagMismatch(false, List.of()));
+    assertArrayEquals(
+        new byte[] {
+          (byte) 0x81,
+          (byte) 0x82,
+          (byte) 0x06,
+          (byte) 0x81,
+          (byte) 0x82,
+          (byte) 0x01, // ConwayUtxowFailure
+          (byte) 0x82,
+          (byte) 0x00, // UtxoFailure
+          (byte) 0x82,
+          (byte) 0x00, // UtxosFailure
+          (byte) 0x83,
+          (byte) 0x00, // ValidationTagMismatch
+          (byte) 0xf4, //             IsPhase2Valid = false
+          (byte) 0x81,
+          (byte) 0x00 // PassedUnexpectedly (Sum 0, no args)
+        },
+        cbor,
+        "ValidationTagMismatch/PassedUnexpectedly wire form");
+
+    ConwayApplyTxErr.ValidationTagMismatch back =
+        assertInstanceOf(
+            ConwayApplyTxErr.ValidationTagMismatch.class,
+            HardForkApplyTxErrCodec.decodeFirst(cbor).orElseThrow());
+    assertFalse(back.declaredValid());
+    assertTrue(back.failures().isEmpty(), "empty failures round-trips as PassedUnexpectedly");
   }
 
   @Test

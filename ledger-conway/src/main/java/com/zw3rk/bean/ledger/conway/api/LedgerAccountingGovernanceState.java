@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
@@ -53,7 +54,6 @@ import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.VoteDelegated
 import com.zw3rk.bean.ledger.conway.api.LedgerStateEventProjection.VoteDelegationCleared;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -1012,7 +1012,7 @@ final class LedgerAccountingGovernanceState {
   }
 
   private static byte[] readBytes(CborReader reader) {
-    return reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(reader.readByteString());
   }
 
   private static void requireArray(CborReader reader, long expected, String label) {

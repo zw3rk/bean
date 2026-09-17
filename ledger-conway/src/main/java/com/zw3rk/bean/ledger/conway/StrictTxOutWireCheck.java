@@ -17,7 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import static com.zw3rk.bean.cbor.CborSegments.bytes;
-import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachItem;
+import static com.zw3rk.bean.cbor.StrictCborReader.forEachItem;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborException;

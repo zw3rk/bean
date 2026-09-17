@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -390,7 +391,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       blocks.put(hex.formatHex(poolId), r.readUInt());
     }
     return blocks;
@@ -476,12 +477,12 @@ public final class SnapshotLoader {
     HexFormat hex = HexFormat.of();
     if (entries < 0) {
       while (!r.tryReadBreak()) {
-        byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] keyHash = CborSegments.bytes(r.readByteString());
         counters.put(hex.formatHex(keyHash), r.readUInt());
       }
     } else {
       for (long i = 0; i < entries; i++) {
-        byte[] keyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] keyHash = CborSegments.bytes(r.readByteString());
         counters.put(hex.formatHex(keyHash), r.readUInt());
       }
     }
@@ -545,7 +546,7 @@ public final class SnapshotLoader {
     }
     r.readArrayHeader(); // annTip = [slot, hash, blockNo]
     long slot = r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(r.readByteString());
     long blockNo = includeBlockNo ? r.readUInt() : Long.MIN_VALUE;
     return new ChainTip(new LedgerPoint(slot, hash), blockNo);
   }
@@ -722,10 +723,10 @@ public final class SnapshotLoader {
         switch (tag) {
           case 0 ->
               new DelegationCerts.DRep.Credentialed(
-                  Credential.keyHash(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+                  Credential.keyHash(CborSegments.bytes(r.readByteString())));
           case 1 ->
               new DelegationCerts.DRep.Credentialed(
-                  Credential.scriptHash(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+                  Credential.scriptHash(CborSegments.bytes(r.readByteString())));
           case 2 -> new DelegationCerts.DRep.Abstain();
           case 3 -> new DelegationCerts.DRep.NoConfidence();
           default -> throw new IllegalStateException("unknown account drep tag " + tag);
@@ -748,7 +749,7 @@ public final class SnapshotLoader {
       long rewards = r.readUInt();
       r.readUInt(); // deposit (unused here)
       byte[] pool =
-          r.peekMajorType() == 7 ? skipNull(r) : r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          r.peekMajorType() == 7 ? skipNull(r) : CborSegments.bytes(r.readByteString());
       r.skipValue(); // drep delegation (unused here)
       accounts.put(cred, new StakeAccount(rewards, pool));
     }
@@ -876,7 +877,7 @@ public final class SnapshotLoader {
       if (r.peekMajorType() == 7) {
         r.skipValue(); // no delegation
       } else {
-        delegations.put(cred, r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+        delegations.put(cred, CborSegments.bytes(r.readByteString()));
       }
     }
     // The reader is now positioned at field 1, the snapshot's own {poolId => PoolParams}. Read it
@@ -910,12 +911,12 @@ public final class SnapshotLoader {
     long n = r.readMapHeader(); // {poolId => PoolParams}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       long len = r.readArrayHeader();
       for (int field = 0; field < 4; field++) {
         r.skipValue(); // 0 pool stake, 1 relative stake, 2 owners, 3 other stake measure
       }
-      vrfs.put(hex.formatHex(poolId), r.readByteString().toArray(ValueLayout.JAVA_BYTE)); // 4 vrf
+      vrfs.put(hex.formatHex(poolId), CborSegments.bytes(r.readByteString())); // 4 vrf
       for (long field = 5; field < len; field++) {
         r.skipValue();
       }
@@ -940,7 +941,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader(); // {poolId => PoolParams}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       params.put(hex.formatHex(poolId), readPoolParams(r));
     }
     return params;
@@ -973,7 +974,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       relays.put(hex.formatHex(poolId), stakePoolStateRelays(r));
     }
     return relays;
@@ -1004,7 +1005,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       vrf.put(hex.formatHex(poolId), stakePoolStateVrf(r));
     }
     return vrf;
@@ -1015,7 +1016,7 @@ public final class SnapshotLoader {
    */
   static byte[] stakePoolStateVrf(CborReader r) {
     long len = r.readArrayHeader();
-    byte[] vrf = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // index 0 spsVrf
+    byte[] vrf = CborSegments.bytes(r.readByteString()); // index 0 spsVrf
     for (long i = 1; i < len; i++) {
       r.skipValue();
     }
@@ -1046,7 +1047,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       Cert.PoolRegister.MetadataRef m = stakePoolStateMetadata(r);
       if (m != null) {
         meta.put(hex.formatHex(poolId), m);
@@ -1091,7 +1092,7 @@ public final class SnapshotLoader {
     }
     if (r.peekMajorType() == 3) { // inline PoolMetadata: [url(text), hash(bytes)]
       String url = r.readTextString();
-      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] hash = CborSegments.bytes(r.readByteString());
       for (long i = 2; i < len; i++) {
         r.skipValue();
       }
@@ -1099,7 +1100,7 @@ public final class SnapshotLoader {
     }
     r.readArrayHeader(); // wrapper [[url, hash]] → the inner PoolMetadata
     String url = r.readTextString();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(r.readByteString());
     for (long i = 1; i < len; i++) {
       r.skipValue();
     }
@@ -1152,7 +1153,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       out.put(hex.formatHex(poolId), stakePoolStateRawWire(r));
     }
     return out;
@@ -1230,7 +1231,7 @@ public final class SnapshotLoader {
     long n = r.readMapHeader(); // psStakePools = {poolId => StakePoolState}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] poolId = CborSegments.bytes(r.readByteString());
       out.put(hex.formatHex(poolId), readStakePoolStateParams(r));
     }
     return out;
@@ -1292,7 +1293,7 @@ public final class SnapshotLoader {
     long n = r.readArrayHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      owners.add(new Credential(false, r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+      owners.add(new Credential(false, CborSegments.bytes(r.readByteString())));
     }
     return owners;
   }
@@ -1313,14 +1314,14 @@ public final class SnapshotLoader {
    * length), in which case the drain runs to the break marker.
    */
   private static PoolDistribution.PoolStake readPoolStake(CborReader r) {
-    byte[] poolId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] poolId = CborSegments.bytes(r.readByteString());
     long len = r.readArrayHeader(); // [relativeStake, totalStake, vrf, (bls)?]
     r.readTag(); // 30 (Rational)
     r.readArrayHeader(); // [numerator, denominator]
     long numerator = r.readUInt();
     long denominator = r.readUInt();
     long totalStake = r.readUInt();
-    byte[] vrf = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] vrf = CborSegments.bytes(r.readByteString());
     if (len < 0) {
       while (!r.tryReadBreak()) {
         r.skipValue();
@@ -1388,7 +1389,7 @@ public final class SnapshotLoader {
 
   private static void addEntry(
       CborReader r, Map<Transaction.Input, UtxoEntry> utxo, int networkId) {
-    byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+    byte[] key = CborSegments.bytes(r.readByteString()); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     // The full TxOut decode (coin + credential + value + datum + reference script), identical to
     // the live block path — a pre-snapshot reference script is no longer dropped (TX-10).
@@ -1457,7 +1458,7 @@ public final class SnapshotLoader {
   }
 
   private static void visitOne(CborReader r, int networkId, UtxoVisitor visitor) {
-    byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+    byte[] key = CborSegments.bytes(r.readByteString()); // MemPack TxIn
     MemorySegment value = r.readByteString(); // MemPack TxOut (zero-copy slice)
     visitor.accept(
         txIn(key),

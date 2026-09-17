@@ -456,16 +456,14 @@ public record Transaction(
   /**
    * The collateral a transaction pledges against phase-2 script failure: the collateral {@code
    * inputs} (tx_body key 13), an optional collateral {@code returnOutput} (key 16) for the change,
-   * and the declared {@code total} collateral coin to be collected (key 17, 0 if absent). These are
-   * consumed instead of the regular inputs/outputs only when the tx is marked invalid
-   * (phase-2-failed).
-   */
-  /**
-   * The collateral a phase-2 transaction pledges. {@code totalPresent} records whether {@code
-   * total_collateral} (body key 17) was actually on the wire, which is <b>not</b> recoverable from
-   * {@code total} alone: Babbage {@code Rules/Utxo.hs} skips the balance equality only for {@code
-   * SNothing}, so an explicit {@code SJust 0} must still be compared (L2). Collapsing the two into
-   * "total == 0" let a transaction declare zero while collecting a positive balance.
+   * and the declared {@code total} collateral coin to be collected (key 17). These are consumed
+   * instead of the regular inputs/outputs only when the tx is marked invalid (phase-2-failed).
+   *
+   * <p>{@code totalPresent} records whether {@code total_collateral} (body key 17) was actually on
+   * the wire, which is <b>not</b> recoverable from {@code total} alone: Babbage {@code
+   * Rules/Utxo.hs} skips the balance equality only for {@code SNothing}, so an explicit {@code
+   * SJust 0} must still be compared (L2). Collapsing the two into "total == 0" let a transaction
+   * declare zero while collecting a positive balance.
    */
   public record Collateral(
       List<Input> inputs, Output returnOutput, long total, boolean totalPresent) {

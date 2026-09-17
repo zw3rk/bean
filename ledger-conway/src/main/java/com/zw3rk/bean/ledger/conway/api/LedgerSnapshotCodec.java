@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -177,7 +178,7 @@ final class LedgerSnapshotCodec {
     requireUInt(reader, 6, "Conway era index");
     requireArray(reader, 3, "annotated tip");
     long slot = nonNegative(reader.readUInt(), "frontier slot");
-    byte[] hash = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(reader.readByteString());
     if (hash.length != 32) {
       throw new DecodeException("frontier hash must be 32 bytes, got " + hash.length);
     }
@@ -764,7 +765,7 @@ final class LedgerSnapshotCodec {
     return switch (major) {
       case 0, 1 -> writer.writeInteger(reader.readBigInteger()).toByteArray();
       case 2 ->
-          writer.writeBytes(reader.readByteString().toArray(ValueLayout.JAVA_BYTE)).toByteArray();
+          writer.writeBytes(CborSegments.bytes(reader.readByteString())).toByteArray();
       case 3 ->
           throw new DecodeException(
               "text strings are outside Plutus-data/native-script semantic CBOR");
@@ -815,7 +816,7 @@ final class LedgerSnapshotCodec {
       case 6 -> {
         long tag = reader.readTag();
         if (tag == 2 || tag == 3) {
-          byte[] magnitude = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] magnitude = CborSegments.bytes(reader.readByteString());
           if (magnitude.length == 0) {
             throw new DecodeException("bignum magnitude is empty");
           }

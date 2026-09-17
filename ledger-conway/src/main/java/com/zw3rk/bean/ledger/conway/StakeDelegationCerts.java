@@ -20,6 +20,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -445,7 +446,7 @@ public final class StakeDelegationCerts {
         r,
         () -> {
           long n = r.readArrayHeader(); // [tag, ...fields]
-          int tag = (int) r.readUInt();
+          int tag = new StrictCborReader(r).readWord32();
           int read = 1; // the discriminant
           switch (tag) {
             case 0 -> { // (0, stake_credential) — deprecated register, no deposit field
@@ -545,7 +546,8 @@ public final class StakeDelegationCerts {
               // field index 9 (after the discriminant + 7 params + relays = 9 items consumed), so
               // it
               // is present iff the cert array has more than 9 elements.
-              byte[] rawMetadata = (read + 8 + leiosKeyFields) < n ? CborSegments.bytes(r.readRawItem()) : null;
+              byte[] rawMetadata =
+                  (read + 8 + leiosKeyFields) < n ? CborSegments.bytes(r.readRawItem()) : null;
               PoolRegistration p =
                   new PoolRegistration(
                       poolId,

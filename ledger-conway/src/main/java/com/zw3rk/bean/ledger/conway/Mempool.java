@@ -4168,12 +4168,18 @@ public final class Mempool {
 
   /**
    * Evaluate a Plutus transaction's phase-2 scripts; empty = passed (continue to phase-1), present
-   * = the reject reason. Requires full-validation mode (a resolved working UTxO to build the {@code
+   * = the rejection. Requires full-validation mode (a resolved working UTxO to build the {@code
    * ScriptContext}); otherwise — or when enforcement is disabled — the transaction is unsupported.
+   *
+   * <p>The unsupported case is the one phase-2 rejection with <b>no</b> structured form (T20): a
+   * stock node never answers "I could not determine the outcome", so there is no Conway predicate
+   * failure to emit and the text reason stands. It is unreachable in the production posture
+   * (enforcement on, full validation).
    */
-  private Optional<String> validatePhase2(Tx tx) {
+  private Optional<Reject> validatePhase2(Tx tx) {
     if (!phase2Enforce || !fullValidation || working == null || pparams == null) {
-      return Optional.of("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)");
+      return Optional.of(
+          Reject.text("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)"));
     }
     return evaluatePhase2(tx, pparams, working, slotTime, protocolMajor, scriptPlanEnforce);
   }
@@ -4185,7 +4191,7 @@ public final class Mempool {
    * {@link #validatePhase2} under the monitor exactly as before. The field guard (enforcement,
    * full-validation mode, wired state) stays in {@link #validatePhase2}.
    */
-  private static Optional<String> evaluatePhase2(
+  private static Optional<Reject> evaluatePhase2(
       Tx tx,
       ProtocolParams pparams,
       Map<Transaction.Input, UtxoEntry> working,
@@ -4211,13 +4217,44 @@ public final class Mempool {
                   slotTime,
                   protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
                   null);
-      return r.valid()
-          ? Optional.empty()
-          : Optional.of("phase-2 script validation failed: " + String.join("; ", r.errors()));
+      if (r.valid()) {
+        return Optional.empty();
+      }
+      // T20 / #102: a failing script is NOT its own ledger failure — the UTXOS rule rejects the
+      // `is_valid` CLAIM the submitter made about it. With `is_valid = true` on the wire and the
+      // scripts failing, the node raises
+      //   UTXOW(1) → UtxoFailure(0) → UtxosFailure(0) → ValidationTagMismatch (tx ^. isValidTxL)
+      //                                                   (FailedUnexpectedly [PlutusFailure …])
+      // (cardano-ledger a8202cd7, Alonzo Rules/Utxos.hs:210-215). Carry exactly that, one
+      // FailureDescription per failing redeemer, so the N2C reject is a decodable
+      // HardForkApplyTxErr instead of a text string (#42(B)).
+      List<ConwayApplyTxErr.PlutusFailure> descriptions =
+          (r.errors().isEmpty() ? List.of("phase-2 script validation failed") : r.errors())
+              .stream()
+                  .map(
+                      error ->
+                          new ConwayApplyTxErr.PlutusFailure(
+                              error == null ? "" : error, EMPTY_RECONSTRUCTION_DETAIL))
+                  .toList();
+      return Optional.of(
+          new Reject(
+              "phase-2 script validation failed: " + String.join("; ", r.errors()),
+              Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(tx.valid(), descriptions))));
     } catch (RuntimeException e) {
-      return Optional.of("phase-2 evaluation error: " + e.getMessage());
+      // An internal failure of bean's evaluator, not a verdict on the scripts. Upstream's nearest
+      // neighbour is CollectErrors, which names a specific script-input collection failure; bean
+      // has established no such cause, so emitting one would assert something untrue (T20).
+      return Optional.of(Reject.text("phase-2 evaluation error: " + e.getMessage()));
     }
   }
+
+  /**
+   * The {@code reconstructionDetail} of a {@link ConwayApplyTxErr.PlutusFailure} bean emits.
+   * Upstream puts the base64 of a serialised {@code PlutusWithContext} here — a Haskell-side replay
+   * blob bean has no counterpart for — so bean emits the empty byte string rather than a fabricated
+   * one. The field is diagnostic: the ledger's own {@code ToJSON} drops it.
+   */
+  private static final byte[] EMPTY_RECONSTRUCTION_DETAIL = new byte[0];
 
   /**
    * Validate a candidate; empty = admissible, present = the reject reason.
@@ -4278,9 +4315,9 @@ public final class Mempool {
           return Optional.of(Reject.of(tooBig));
         }
       }
-      Optional<String> phase2 = validatePhase2(tx);
+      Optional<Reject> phase2 = validatePhase2(tx);
       if (phase2.isPresent()) {
-        return phase2.map(Reject::text);
+        return phase2;
       }
     }
     // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
@@ -4289,9 +4326,9 @@ public final class Mempool {
     }
     // TX-12: the auxiliary data must hash to the body's declared auxiliary_data_hash (and a body
     // with no declared hash must carry no auxiliary data) — a structural check, both modes.
-    Optional<String> auxError = checkAuxiliaryDataHash(tx);
+    Optional<Reject> auxError = checkAuxiliaryDataHash(tx);
     if (auxError.isPresent()) {
-      return auxError.map(Reject::text);
+      return auxError;
     }
     // TX-21: every transaction_metadatum text/byte-string leaf must be <= 64 bytes (the Conway
     // .size(0..64) rule); the node rejects oversized metadata, so we must not admit/diffuse it.
@@ -4340,20 +4377,44 @@ public final class Mempool {
   /**
    * TX-12: validate the body's {@code auxiliary_data_hash} against the carried auxiliary data — the
    * data must hash to the declared value, and a body declaring no hash must carry no data. Skipped
-   * for validation-only txs that have no raw body. Empty = OK, present = the reject reason.
+   * for validation-only txs that have no raw body. Empty = OK, present = the rejection.
+   *
+   * <p>Mirrors Shelley {@code Rules/Utxow.hs:438-454}'s {@code validateMetadata} case split
+   * (cardano-ledger a8202cd7), which is why the three outcomes are three <em>different</em> UTXOW
+   * predicate failures rather than one (T20):
+   *
+   * <pre>
+   *   (SJust mdh, SNothing) -> MissingTxMetadata mdh                    -- UTXOW Sum 6
+   *   (SNothing, SJust md') -> MissingTxBodyMetadataHash (hash md')     -- UTXOW Sum 5
+   *   (SJust mdh, SJust md') -> ConflictingMetadataHash
+   *                               Mismatch{supplied = mdh, expected = hash md'}  -- UTXOW Sum 7
+   * </pre>
    */
-  private Optional<String> checkAuxiliaryDataHash(Tx tx) {
+  private Optional<Reject> checkAuxiliaryDataHash(Tx tx) {
     if (tx.rawBody() == null) {
       return Optional.empty();
     }
     byte[] declared = ConwayTx.auxDataHash(tx.rawBody());
     byte[] rawAux = tx.rawAuxiliaryData();
     if (rawAux != null) {
-      if (declared == null || !Arrays.equals(Blake2b.hash256(rawAux), declared)) {
-        return Optional.of("auxiliary_data_hash does not match the auxiliary data");
+      byte[] computed = Blake2b.hash256(rawAux);
+      if (declared == null) {
+        return Optional.of(
+            new Reject(
+                "auxiliary data present but the tx body declares no auxiliary_data_hash",
+                Optional.of(new ConwayApplyTxErr.MissingMetadataHash(computed))));
+      }
+      if (!Arrays.equals(computed, declared)) {
+        return Optional.of(
+            new Reject(
+                "auxiliary_data_hash does not match the auxiliary data",
+                Optional.of(new ConwayApplyTxErr.ConflictingMetadataHash(declared, computed))));
       }
     } else if (declared != null) {
-      return Optional.of("auxiliary_data_hash present but the tx carries no auxiliary data");
+      return Optional.of(
+          new Reject(
+              "auxiliary_data_hash present but the tx carries no auxiliary data",
+              Optional.of(new ConwayApplyTxErr.MissingMetadata(declared))));
     }
     return Optional.empty();
   }

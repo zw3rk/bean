@@ -17,9 +17,9 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -111,7 +111,8 @@ public final class HardForkApplyTxErrCodec {
    * NoCollateralInputs}(19); UTXOW failures {@code MissingSignatories}(2), {@code
    * MissingScripts}(3), {@code FailingNativeScripts}(4), {@code MissingMetadataHash}(5), {@code
    * MissingMetadata}(6), {@code InvalidMetadata}(8), {@code ExtraneousScripts}(9), {@code
-   * MalformedScripts}(16). Returns {@link Optional#empty()} for any other shape (the long tail of
+   * MalformedScripts}(16); UTXOS failures {@code ValidationTagMismatch}(0) and {@code
+   * CollectErrors}(1). Returns {@link Optional#empty()} for any other shape (the long tail of
    * complex-argument failures, T1.9) so the caller falls back.
    */
   public static Optional<ConwayApplyTxErr> decodeFirst(byte[] bytes) {
@@ -143,7 +144,7 @@ public final class HardForkApplyTxErrCodec {
           Transaction.Input prevAction = null;
           if (r.readArrayHeader() != 0) { // StrictMaybe GovActionId
             r.readArrayHeader(); // GovActionId [txId, ix]
-            byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] txId = CborSegments.bytes(r.readByteString());
             prevAction = new Transaction.Input(txId, r.readUInt());
           }
           r.readArrayHeader(); // proposedVer [major, minor]
@@ -171,7 +172,7 @@ public final class HardForkApplyTxErrCodec {
           }
           r.readArrayHeader(); // anchor [url, dataHash]
           String url = r.readTextString();
-          byte[] anchorHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] anchorHash = CborSegments.bytes(r.readByteString());
           return Optional.of(new ConwayApplyTxErr.InvalidPrevGovActionId(type, url, anchorHash));
         }
         if (govTag == 15) { // ZeroTreasuryWithdrawals (GovAction arg unread — 3168 needs no data)
@@ -181,7 +182,7 @@ public final class HardForkApplyTxErrCodec {
           return Optional.of(new ConwayApplyTxErr.DisallowedProposalDuringBootstrap());
         }
         if (govTag == 2 && govLen == 3) { // ProposalProcedureNetworkIdMismatch [2, account, net]
-          byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] account = CborSegments.bytes(r.readByteString());
           long net = r.readUInt();
           return Optional.of(new ConwayApplyTxErr.ProposalNetworkMismatch(account, net));
         }
@@ -190,7 +191,7 @@ public final class HardForkApplyTxErrCodec {
           long n = r.readArrayHeader();
           List<byte[]> accounts = new ArrayList<>();
           for (long i = 0; i < n; i++) {
-            accounts.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+            accounts.add(CborSegments.bytes(r.readByteString()));
           }
           long net = r.readUInt();
           return Optional.of(new ConwayApplyTxErr.TreasuryWithdrawalNetworkMismatch(accounts, net));
@@ -200,7 +201,7 @@ public final class HardForkApplyTxErrCodec {
           List<Transaction.Input> ids = new ArrayList<>();
           for (long i = 0; i < n; i++) {
             r.readArrayHeader(); // GovActionId [txId, index]
-            byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] txId = CborSegments.bytes(r.readByteString());
             ids.add(new Transaction.Input(txId, r.readUInt()));
           }
           return Optional.of(new ConwayApplyTxErr.GovActionsDoNotExist(ids));
@@ -211,7 +212,7 @@ public final class HardForkApplyTxErrCodec {
           for (long i = 0; i < n; i++) {
             r.readArrayHeader(); // Voter [tag, hash]
             int tag = (int) r.readUInt();
-            byte[] h = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] h = CborSegments.bytes(r.readByteString());
             voters.add(new ConwayApplyTxErr.Voter(tag, h));
           }
           return Optional.of(new ConwayApplyTxErr.VotersDoNotExist(voters));
@@ -232,9 +233,8 @@ public final class HardForkApplyTxErrCodec {
         long n = r.readMapHeader();
         List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> entries = new ArrayList<>();
         for (long i = 0; i < n; i++) {
-          byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-          entries.add(
-              new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
+          byte[] account = CborSegments.bytes(r.readByteString());
+          entries.add(new ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry(account, r.readUInt()));
         }
         return Optional.of(new ConwayApplyTxErr.WithdrawalsMissingAccounts(entries));
       }
@@ -242,7 +242,7 @@ public final class HardForkApplyTxErrCodec {
         long n = r.readMapHeader();
         List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> entries = new ArrayList<>();
         for (long i = 0; i < n; i++) {
-          byte[] account = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] account = CborSegments.bytes(r.readByteString());
           r.readArrayHeader(); // Mismatch as a value = [supplied, expected]
           long supplied = r.readUInt();
           entries.add(
@@ -279,8 +279,7 @@ public final class HardForkApplyTxErrCodec {
           long poolTag = r.readUInt();
           if (poolTag == 0 && poolLen == 2) { // StakePoolNotRegisteredOnKeyPOOL [0, KeyHash]
             return Optional.of(
-                new ConwayApplyTxErr.PoolNotRegistered(
-                    r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+                new ConwayApplyTxErr.PoolNotRegistered(CborSegments.bytes(r.readByteString())));
           }
           if (poolTag == 3 && poolLen == 3) { // StakePoolCostTooLowPOOL [3, declared, minimum]
             long declared = r.readUInt();
@@ -297,7 +296,7 @@ public final class HardForkApplyTxErrCodec {
                     currentEpoch, declaredEpoch, firstInvalidEpoch));
           }
           if (poolTag == 5 && poolLen == 3) { // PoolMedataHashTooBig [5, poolKeyHash, size]
-            byte[] poolKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
             long size = r.readUInt();
             return Optional.of(new ConwayApplyTxErr.PoolMetadataHashTooBig(poolKeyHash, size));
           }
@@ -305,13 +304,13 @@ public final class HardForkApplyTxErrCodec {
               && poolLen == 4) { // WrongNetworkPOOL [4, expectedNet, suppliedNet, pool]
             long expectedNetId = r.readUInt();
             long suppliedNetId = r.readUInt();
-            byte[] poolKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
             return Optional.of(
                 new ConwayApplyTxErr.WrongNetworkPool(expectedNetId, suppliedNetId, poolKeyHash));
           }
           if (poolTag == 6 && poolLen == 3) { // VRFKeyHashAlreadyRegistered [6, poolId, vrfKeyHash]
-            byte[] poolKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-            byte[] vrfKeyHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+            byte[] poolKeyHash = CborSegments.bytes(r.readByteString());
+            byte[] vrfKeyHash = CborSegments.bytes(r.readByteString());
             return Optional.of(
                 new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(poolKeyHash, vrfKeyHash));
           }
@@ -363,15 +362,15 @@ public final class HardForkApplyTxErrCodec {
             });
       }
       if (utxowLen == 2 && (utxowTag == 5 || utxowTag == 6)) { // single TxAuxDataHash
-        byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] hash = CborSegments.bytes(r.readByteString());
         return Optional.of(
             utxowTag == 5
                 ? new ConwayApplyTxErr.MissingMetadataHash(hash)
                 : new ConwayApplyTxErr.MissingMetadata(hash));
       }
       if (utxowTag == 7 && utxowLen == 3) { // ConflictingMetadataHash [7, provided, computed]
-        byte[] provided = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        byte[] computed = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] provided = CborSegments.bytes(r.readByteString());
+        byte[] computed = CborSegments.bytes(r.readByteString());
         return Optional.of(new ConwayApplyTxErr.ConflictingMetadataHash(provided, computed));
       }
       if (utxowLen == 3 && (utxowTag == 11 || utxowTag == 12)) { // datum failures [tag, setA, setB]
@@ -397,9 +396,9 @@ public final class HardForkApplyTxErrCodec {
             return Optional.empty(); // only Spending modelled; fall back for cert/propose/…
           }
           r.readArrayHeader(); // TxIn [txId, index]
-          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] txId = CborSegments.bytes(r.readByteString());
           long ix = r.readUInt();
-          byte[] scriptHash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] scriptHash = CborSegments.bytes(r.readByteString());
           redeemers.add(
               new ConwayApplyTxErr.SpendRedeemer(new Transaction.Input(txId, ix), scriptHash));
         }
@@ -421,8 +420,35 @@ public final class HardForkApplyTxErrCodec {
       long predLen = r.readArrayHeader(); // the specific ConwayUtxoPredFailure array
       long predTag = r.readUInt();
       if (predTag == 0 && predLen == 2) { // UtxosFailure → ConwayUtxosPredFailure [utxosTag, …]
-        r.readArrayHeader();
-        if (r.readUInt() != 1) { // only CollectErrors(1) modelled
+        long utxosLen = r.readArrayHeader();
+        long utxosTag = r.readUInt();
+        if (utxosTag == 0 && utxosLen == 3) { // ValidationTagMismatch [0, IsValid, descr]
+          boolean declaredValid = r.readBool();
+          long descrLen = r.readArrayHeader(); // TagMismatchDescription [tag, …]
+          long descrTag = r.readUInt();
+          if (descrTag == 0 && descrLen == 1) { // PassedUnexpectedly (no args)
+            return Optional.of(
+                new ConwayApplyTxErr.ValidationTagMismatch(declaredValid, List.of()));
+          }
+          if (descrTag != 1 || descrLen != 2) {
+            return Optional.empty(); // an unmodelled TagMismatchDescription
+          }
+          long fails = r.readArrayHeader(); // NonEmpty FailureDescription
+          List<ConwayApplyTxErr.PlutusFailure> failures = new ArrayList<>();
+          for (long i = 0; i < fails; i++) {
+            if (r.readArrayHeader() != 3 || r.readUInt() != 1) {
+              return Optional.empty(); // only PlutusFailure(1) exists on the wire
+            }
+            String description = r.readTextString();
+            failures.add(
+                new ConwayApplyTxErr.PlutusFailure(
+                    description, CborSegments.bytes(r.readByteString())));
+          }
+          return failures.isEmpty() // NonEmpty on the wire; an empty list is PassedUnexpectedly
+              ? Optional.empty()
+              : Optional.of(new ConwayApplyTxErr.ValidationTagMismatch(declaredValid, failures));
+        }
+        if (utxosTag != 1) { // beyond ValidationTagMismatch(0) only CollectErrors(1) is modelled
           return Optional.empty();
         }
         long n = r.readArrayHeader(); // NonEmpty CollectError
@@ -450,7 +476,7 @@ public final class HardForkApplyTxErrCodec {
         List<Transaction.Input> inputs = new ArrayList<>();
         for (long i = 0; i < n; i++) {
           r.readArrayHeader(); // TxIn = [txId, index]
-          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] txId = CborSegments.bytes(r.readByteString());
           long index = r.readUInt();
           inputs.add(new Transaction.Input(txId, index));
         }
@@ -517,7 +543,7 @@ public final class HardForkApplyTxErrCodec {
         List<ConwayApplyTxErr.CollateralEntry> entries = new ArrayList<>();
         for (long i = 0; i < n; i++) {
           r.readArrayHeader(); // TxIn [txId, index]
-          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] txId = CborSegments.bytes(r.readByteString());
           long ix = r.readUInt();
           ConwayApplyTxErr.OutputTooBig.Output out = readBabbageOutput(r); // TxOut
           entries.add(new ConwayApplyTxErr.CollateralEntry(new Transaction.Input(txId, ix), out));
@@ -564,7 +590,7 @@ public final class HardForkApplyTxErrCodec {
         List<Transaction.Input> inputs = new ArrayList<>();
         for (long i = 0; i < n; i++) {
           r.readArrayHeader(); // TxIn = [txId, index]
-          byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          byte[] txId = CborSegments.bytes(r.readByteString());
           inputs.add(new Transaction.Input(txId, r.readUInt()));
         }
         if (!inputs.isEmpty()) {
@@ -634,6 +660,29 @@ public final class HardForkApplyTxErrCodec {
               .writeUInt(lang); // CollectError [2=NoCostModel, Language]
         }
         endColl(w, indef);
+      }
+      case ConwayApplyTxErr.ValidationTagMismatch vtm -> {
+        w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
+        w.writeArrayHeader(2).writeUInt(0); // UtxoFailure
+        w.writeArrayHeader(2).writeUInt(0); // UtxosFailure
+        // ValidationTagMismatch = Sum 0 !> To IsPhase2Valid !> To TagMismatchDescription.
+        // IsPhase2Valid encodes as a plain CBOR bool (EncCBOR = encCBOR . isPhase2Valid).
+        w.writeArrayHeader(3).writeUInt(0).writeBool(vtm.declaredValid());
+        if (vtm.failures().isEmpty()) {
+          w.writeArrayHeader(1).writeUInt(0); // TagMismatchDescription.PassedUnexpectedly (Sum 0)
+        } else {
+          w.writeArrayHeader(2).writeUInt(1); // FailedUnexpectedly (Sum 1) !> To (NonEmpty …)
+          boolean indef = beginColl(w, vtm.failures().size());
+          for (ConwayApplyTxErr.PlutusFailure pf : vtm.failures()) {
+            // FailureDescription.PlutusFailure = Sum 1 !> To Text !> To ByteString. Tag 1, not 0:
+            // upstream kept the numbering of a removed constructor for N2C stability.
+            w.writeArrayHeader(3)
+                .writeUInt(1)
+                .writeText(pf.description())
+                .writeBytes(pf.reconstructionDetail());
+          }
+          endColl(w, indef);
+        }
       }
       case ConwayApplyTxErr.MissingRedeemers mr -> {
         w.writeArrayHeader(2).writeUInt(1); // ConwayUtxowFailure
@@ -1086,7 +1135,7 @@ public final class HardForkApplyTxErrCodec {
     for (long i = 0; i < fields; i++) {
       long key = r.readUInt();
       if (key == 0) {
-        address = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        address = CborSegments.bytes(r.readByteString());
       } else if (key == 1) {
         MaryVal v = readMaryValue(r);
         coin = v.coin();
@@ -1111,10 +1160,10 @@ public final class HardForkApplyTxErrCodec {
     Map<AssetId, BigInteger> q = new LinkedHashMap<>();
     long policies = r.readMapHeader();
     for (long i = 0; i < policies; i++) {
-      byte[] policy = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] policy = CborSegments.bytes(r.readByteString());
       long names = r.readMapHeader();
       for (long j = 0; j < names; j++) {
-        byte[] name = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] name = CborSegments.bytes(r.readByteString());
         q.put(new AssetId(policy, name), r.readBigInteger());
       }
     }
@@ -1141,7 +1190,7 @@ public final class HardForkApplyTxErrCodec {
 
   /** Read a {@code StrictMaybe} byte string ({@code []} → null, {@code [bytes]} → the bytes). */
   private static byte[] readStrictMaybeBytes(CborReader r) {
-    return r.readArrayHeader() == 0 ? null : r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return r.readArrayHeader() == 0 ? null : CborSegments.bytes(r.readByteString());
   }
 
   /**
@@ -1247,9 +1296,9 @@ public final class HardForkApplyTxErrCodec {
       r.readArrayHeader(); // (Voter, GovActionId) tuple
       r.readArrayHeader(); // Voter [tag, hash]
       int tag = (int) r.readUInt();
-      byte[] vh = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] vh = CborSegments.bytes(r.readByteString());
       r.readArrayHeader(); // GovActionId [txId, index]
-      byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] txId = CborSegments.bytes(r.readByteString());
       long ix = r.readUInt();
       votes.add(
           new ConwayApplyTxErr.VoterVote(
@@ -1280,7 +1329,7 @@ public final class HardForkApplyTxErrCodec {
       case 6 -> // DelegateeStakePoolNotRegisteredDELEG (KeyHash StakePool)
           Optional.of(
               new ConwayApplyTxErr.DelegateeStakePoolNotRegistered(
-                  r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+                  CborSegments.bytes(r.readByteString())));
       default -> Optional.empty();
     };
   }
@@ -1289,7 +1338,7 @@ public final class HardForkApplyTxErrCodec {
   private static ConwayApplyTxErr.Cred readCredential(CborReader r) {
     r.readArrayHeader(); // [kind, hash]
     int kind = (int) r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(r.readByteString());
     return new ConwayApplyTxErr.Cred(kind, hash);
   }
 
@@ -1324,7 +1373,7 @@ public final class HardForkApplyTxErrCodec {
     long n = r.readArrayHeader();
     List<byte[]> items = new ArrayList<>();
     for (long i = 0; i < n; i++) {
-      items.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      items.add(CborSegments.bytes(r.readByteString()));
     }
     return items;
   }

@@ -17,7 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
-import java.lang.foreign.ValueLayout;
+import com.zw3rk.bean.cbor.CborSegments;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -152,6 +152,6 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
       r.readNull();
       return null;
     }
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 }
