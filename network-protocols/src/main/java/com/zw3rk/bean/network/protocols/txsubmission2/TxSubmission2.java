@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -202,7 +203,7 @@ public final class TxSubmission2 {
   private static byte[] readTxId(CborReader r) {
     r.readArrayHeader();
     requireDecodableEra(r.readUInt(), "txid");
-    byte[] txId = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] txId = CborSegments.bytes(r.readByteString());
     if (txId.length != 32) {
       throw new ProtocolException(
           "TxSubmission2 txid must be exactly 32 bytes, got " + txId.length);

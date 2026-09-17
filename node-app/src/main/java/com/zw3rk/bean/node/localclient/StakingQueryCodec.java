@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
@@ -24,7 +25,6 @@ import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -124,7 +124,7 @@ final class StakingQueryCodec {
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
       r.readArrayHeader(); // [credType, hash]
       long credType = r.readUInt(); // 0 = key hash, 1 = script hash
-      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] hash = CborSegments.bytes(r.readByteString());
       creds.add(new Credential(credType == 1, hash));
     }
     return creds;
@@ -148,7 +148,7 @@ final class StakingQueryCodec {
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
       ids.add(
-          java.util.HexFormat.of().formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+          java.util.HexFormat.of().formatHex(CborSegments.bytes(r.readByteString())));
     }
     return ids;
   }
@@ -194,7 +194,7 @@ final class StakingQueryCodec {
         for (long i = 0; indef ? !r.tryReadBreak() : i < m; i++) {
           ids.add(
               java.util.HexFormat.of()
-                  .formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+                  .formatHex(CborSegments.bytes(r.readByteString())));
         }
         return ids;
       }

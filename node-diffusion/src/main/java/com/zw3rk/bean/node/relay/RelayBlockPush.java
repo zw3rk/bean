@@ -17,9 +17,9 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import java.lang.foreign.ValueLayout;
 
 /**
  * Codec for the bean-custom <b>trusted block-push</b> mini-protocol (id {@code
@@ -117,8 +117,8 @@ public final class RelayBlockPush {
         if (n != 3) {
           throw new ProtocolException("MsgPushBlock expected arity 3, got " + n);
         }
-        byte[] header = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-        byte[] block = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+        byte[] header = CborSegments.bytes(r.readByteString());
+        byte[] block = CborSegments.bytes(r.readByteString());
         yield new Request.Push(header, block);
       }
       case 2 -> {

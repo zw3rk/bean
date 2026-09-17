@@ -18,10 +18,10 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -132,7 +132,7 @@ public sealed interface LeiosFetch {
               n,
               3,
               new BlockTxsRequest(
-                  r.readByteString().toArray(ValueLayout.JAVA_BYTE), readIntList(r)));
+                  CborSegments.bytes(r.readByteString()), readIntList(r)));
       case 4 -> requireArity(n, 2, new BlockTxs(readByteList(r)));
       case 5 -> requireArity(n, 1, new Done());
       default -> throw new ProtocolException("unexpected LeiosFetch tag " + tag);
@@ -150,7 +150,7 @@ public sealed interface LeiosFetch {
     long len = requireDeclaredCount(r.readArrayHeader(), "byte-string");
     List<byte[]> out = new ArrayList<>((int) len);
     for (long i = 0; i < len; i++) {
-      out.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      out.add(CborSegments.bytes(r.readByteString()));
     }
     return out;
   }

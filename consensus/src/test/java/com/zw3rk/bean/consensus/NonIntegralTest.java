@@ -17,15 +17,16 @@
 package com.zw3rk.bean.consensus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.math.BigInteger;
 import org.junit.jupiter.api.Test;
 
 /**
- * The Digits34 fixed-point ln / exp / taylorExpCmp substrate (a port of cardano-ledger's
- * {@code NonIntegral}) that decides Praos leadership (review M-5). Anchors and round-trips confirm
- * the ported continued fraction and Taylor series are correct in the {@link FixedPoint} substrate.
+ * The Digits34 fixed-point ln / exp / taylorExpCmp substrate (a port of cardano-ledger's {@code
+ * NonIntegral}) that decides Praos leadership (review M-5). Anchors and round-trips confirm the
+ * ported continued fraction and Taylor series are correct in the {@link FixedPoint} substrate.
  */
 final class NonIntegralTest {
 
@@ -50,7 +51,8 @@ final class NonIntegralTest {
   void lnExpRoundTrip() {
     FixedPoint five = FixedPoint.ofInteger(5);
     assertClose(five, NonIntegral.exp(NonIntegral.ln(five)), "exp(ln 5) = 5");
-    FixedPoint onePointSevenFive = FixedPoint.ofRational(BigInteger.valueOf(7), BigInteger.valueOf(4));
+    FixedPoint onePointSevenFive =
+        FixedPoint.ofRational(BigInteger.valueOf(7), BigInteger.valueOf(4));
     assertClose(
         onePointSevenFive,
         NonIntegral.ln(NonIntegral.exp(onePointSevenFive)),
@@ -66,5 +68,11 @@ final class NonIntegralTest {
     assertEquals(
         NonIntegral.CompareResult.ABOVE,
         NonIntegral.taylorExpCmp(THREE, FixedPoint.ofInteger(3), FixedPoint.ONE));
+  }
+
+  @Test
+  void ipowRejectsLongMinValue() {
+    assertThrows(
+        IllegalArgumentException.class, () -> FixedPoint.ofInteger(2).ipow(Long.MIN_VALUE));
   }
 }

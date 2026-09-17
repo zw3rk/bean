@@ -17,13 +17,13 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
@@ -194,7 +194,7 @@ public final class LeiosAnnouncementBlockSink implements BlockSink {
     // leios_announcement = [announced_eb(hash32), announced_eb_size(uint32)].
     CborReader ann = new CborReader(MemorySegment.ofArray(announcement.get()));
     ann.readArrayHeader();
-    byte[] announcedEb = ann.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] announcedEb = CborSegments.bytes(ann.readByteString());
     svc.onRbAnnouncement(hash, slot, announcedEb);
   }
 

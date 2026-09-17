@@ -17,10 +17,10 @@
 package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -140,7 +140,7 @@ public record EndorserBlock(List<TxRef> references) {
     }
     List<TxRef> refs = new ArrayList<>((int) pairs);
     for (long i = 0; i < pairs; i++) {
-      byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] hash = CborSegments.bytes(r.readByteString());
       if (hash.length != 32) {
         throw new com.zw3rk.bean.cbor.CborException(
             "EB transaction id must be exactly 32 bytes, got " + hash.length);

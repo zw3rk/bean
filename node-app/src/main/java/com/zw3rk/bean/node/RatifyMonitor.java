@@ -23,8 +23,8 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
@@ -86,6 +86,11 @@ public final class RatifyMonitor implements BlockSink {
 
   private GovRelation relation;
   private long lastMonitoredEpoch = Long.MIN_VALUE;
+  private long skippedEnactments;
+
+  public synchronized long skippedEnactments() {
+    return skippedEnactments;
+  }
 
   /** Monitor-only (the shipped default): computes + logs candidate pparams, applies nothing. */
   public RatifyMonitor(
@@ -252,6 +257,7 @@ public final class RatifyMonitor implements BlockSink {
       enact.accept(epoch, outcome.pparams());
     } catch (RuntimeException e) {
       // Monitor-only: never stall the follow loop. Log and move on.
+      skippedEnactments++;
       LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor skipped epoch " + epoch + ": " + e);
     }
     lastMonitoredEpoch = epoch;

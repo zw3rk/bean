@@ -20,8 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import com.zw3rk.bean.cbor.CborReader;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
 import com.zw3rk.bean.crypto.Sum6Kes;
+import com.zw3rk.bean.crypto.Vrf;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -93,6 +93,6 @@ final class DevnetKeyInteropIT {
 
     // The VRF signing key is the 64-byte libsodium (draft-03) secret key — usable as-is.
     byte[] vrfSkey = envelopeBytes(pool.resolve("vrf.skey"));
-    assertEquals(SodiumVrf.SECRET_KEY_SIZE, vrfSkey.length, "a cardano-node vrf.skey is 64 bytes");
+    assertEquals(Vrf.SECRET_KEY_SIZE, vrfSkey.length, "a cardano-node vrf.skey is 64 bytes");
   }
 }

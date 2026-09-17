@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
@@ -263,7 +264,7 @@ public record BlockHeader(
     h.readUInt(); // 0 block_number
     h.readUInt(); // 1 slot
     readPrevHash(h); // 2 prev_hash
-    byte[] issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
+    byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 issuer cold vkey
     return Blake2b.hash224(issuerVkey);
   }
 
@@ -277,16 +278,16 @@ public record BlockHeader(
     long blockNo = h.readUInt(); // 0 block_number
     long slot = h.readUInt(); // 1 slot
     byte[] prevHash = readPrevHash(h); // 2 prev_hash ($hash32 / nil at the genesis successor)
-    byte[] issuerVkey = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 3 issuer cold vkey
+    byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 issuer cold vkey
     byte[] issuerVkeyHash = Blake2b.hash224(issuerVkey); // the pool id / issuer identity
     h.skipValue(); // 4 vrf_vkey
     h.readArrayHeader(); // 5 vrf_cert = [output, proof]
     // The certified VRF output — element 0, the raw bytes (not the proof, not a hash). This is the
     // Praos chain-selection tiebreak value (lower is preferred); see consensus/SelectView.
-    byte[] vrfOutput = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] vrfOutput = CborSegments.bytes(h.readByteString());
     h.skipValue(); // the VRF proof (element 1)
     long bodySize = h.readUInt(); // 6 block_body_size
-    byte[] bodyHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 7 block_body_hash
+    byte[] bodyHash = CborSegments.bytes(h.readByteString()); // 7 block_body_hash
     h.readArrayHeader(); // 8 operational_cert = [hot_vkey, counter, kes_period, sigma]
     h.skipValue(); // hot_vkey
     long opcertCounter = h.readUInt(); // the operational-cert counter (issueNo)
@@ -316,6 +317,6 @@ public record BlockHeader(
       h.readNull();
       return EMPTY_HASH;
     }
-    return h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(h.readByteString());
   }
 }

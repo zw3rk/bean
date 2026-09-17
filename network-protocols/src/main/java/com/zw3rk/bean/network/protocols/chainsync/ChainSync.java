@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -245,7 +246,7 @@ public final class ChainSync {
       throw new ProtocolException("invalid point: expected an array of 0 or 2 elements, got " + n);
     }
     long slot = r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(r.readByteString());
     return Point.at(slot, hash);
   }
 

@@ -47,6 +47,18 @@ import java.util.Optional;
  * replay tracks), whereas {@link OverlayLeadership#expectedActiveOverlayDelegate} reads the genesis
  * {@code d} today. Threading per-epoch {@code d} through the overlay schedule is the next increment;
  * until then callers must restrict the window to a constant-{@code d} region.
+ *
+ * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
+ * reachable from {@code FullNodeMain} calls this class; it is driven by tests and integration tests only — it has no main-source caller at all. Its output is
+ * a leadership-schedule report — a <b>harness result, not consensus evidence</b>: the node never consults it to
+ * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
+ * state.
+ *
+ * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
+ * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
+ * wiring it into a follow or resume path puts a shadow ledger on the consensus path — the exact
+ * hazard F3 names. If a production path needs this rule, take it from {@code ledger-conway} (or
+ * {@code ledger-dijkstra}) instead of reaching in here.
  */
 public final class GenesisLeadership {
 

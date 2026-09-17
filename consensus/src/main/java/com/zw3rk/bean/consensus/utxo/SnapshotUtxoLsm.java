@@ -18,6 +18,7 @@ package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
@@ -40,7 +41,6 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
@@ -1405,7 +1405,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       long n = r.readMapHeader();
       boolean indef = n < 0;
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-        byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+        byte[] key = CborSegments.bytes(r.readByteString()); // MemPack TxIn
         MemorySegment value = r.readByteString(); // MemPack TxOut (mmap slice)
         visitor.visit(inputOf(key), value);
       }
@@ -1466,7 +1466,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
       r.readArrayHeader(); // [txid, ix]
-      byte[] txid = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      byte[] txid = CborSegments.bytes(r.readByteString());
       ins.add(new Transaction.Input(txid, r.readUInt()));
     }
     return ins;
@@ -1485,7 +1485,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     long n = r.readArrayHeader();
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      addrs.add(new AddrKey(r.readByteString().toArray(ValueLayout.JAVA_BYTE)));
+      addrs.add(new AddrKey(CborSegments.bytes(r.readByteString())));
     }
     return addrs;
   }
@@ -1501,14 +1501,14 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         long key = r.readUInt();
         if (key == 0) {
-          return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+          return CborSegments.bytes(r.readByteString());
         }
         r.skipValue();
       }
       return null;
     }
     r.readArrayHeader(); // legacy [address, value, …]
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 
   private static CborWriter writePoint(CborWriter w, LedgerPoint p) {
@@ -1520,7 +1520,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       throw new IllegalArgumentException("invalid checkpoint point arity");
     }
     long slot = r.readUInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(r.readByteString());
     if (slot < 0 || hash.length != POINT_HASH_BYTES) {
       throw new IllegalArgumentException("invalid checkpoint point identity");
     }

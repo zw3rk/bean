@@ -18,10 +18,10 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.leios.LeiosResourceLimits;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -376,7 +376,7 @@ public sealed interface DemoLeiosNotify {
       return Announcement.NONE;
     }
     h.readArrayHeader(); // [announced_eb, announced_eb_size]
-    byte[] ebHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] ebHash = CborSegments.bytes(h.readByteString());
     return new Announcement(ebHash, h.readUInt());
   }
 

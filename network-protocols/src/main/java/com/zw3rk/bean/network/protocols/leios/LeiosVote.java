@@ -18,9 +18,9 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
 
 /**
@@ -239,7 +239,7 @@ public sealed interface LeiosVote permits LeiosVote.Persistent, LeiosVote.NonPer
   }
 
   private static byte[] readBytes(CborReader r) {
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 
   private static byte[] requireSize(byte[] b, int size, String what) {

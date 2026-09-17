@@ -23,18 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.consensus.PraosHeader;
-import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
+import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
-import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -42,7 +41,6 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
-import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
 import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.storage.ChainDb;
@@ -61,13 +59,13 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * The <b>respin live-wiring gate</b> — proves the {@link LeiosProducerService} composition that
- * {@link FullNodeMain}'s {@code --leios-produce} path runs end to end on the respin rules:
- * the adoption path registers an announcing RB ({@link LeiosProducerService#onRbAnnouncement}),
- * each committee bean votes on its producer tick <em>only</em> when its selected tip IS the
- * announcing RB inside the {@code [announce+3, announce+7]} window with the EB closure held, the
- * votes ({@code [rbHash, voterId, sig48]}) tally to the real {@code [signers_bitfield, 48B
- * aggregate]} certificate at τ=3/4, and a real {@link ForgeLoop} (v2, 12-field header) embeds it
- * under the one-shot rule — parent-is-announcer ∧ gap > 10 ∧ EMPTY tx list ∧ header {@code
+ * {@link FullNodeMain}'s {@code --leios-produce} path runs end to end on the respin rules: the
+ * adoption path registers an announcing RB ({@link LeiosProducerService#onRbAnnouncement}), each
+ * committee bean votes on its producer tick <em>only</em> when its selected tip IS the announcing
+ * RB inside the {@code [announce+3, announce+7]} window with the EB closure held, the votes ({@code
+ * [rbHash, voterId, sig48]}) tally to the real {@code [signers_bitfield, 48B aggregate]}
+ * certificate at τ=3/4, and a real {@link ForgeLoop} (v2, 12-field header) embeds it under the
+ * one-shot rule — parent-is-announcer ∧ gap > 10 ∧ EMPTY tx list ∧ header {@code
  * leios_certified=true} — in the non-segwit body a peer then verifies.
  */
 final class LeiosLiveProduceIT {
@@ -76,13 +74,13 @@ final class LeiosLiveProduceIT {
 
   /**
    * The devnet slot→epoch mapping this gate runs under: 86 400-slot epochs from genesis (the
-   * magic-164 shape), supplied explicitly rather than derived from a network name — the same
-   * {@link EpochSchedule#fromGenesis} the from-genesis follow and forge paths use.
+   * magic-164 shape), supplied explicitly rather than derived from a network name — the same {@link
+   * EpochSchedule#fromGenesis} the from-genesis follow and forge paths use.
    *
    * <p>A committee is only valid for the epoch its distribution was read for, so a producer refuses
    * to vote or certify for a slot in any other epoch. This gate's slots are around 100, all inside
-   * epoch 0, and it builds its beans for {@link #BOOT_EPOCH} — so the invariant holds throughout and
-   * certification stays enabled with no committee refresh at all.
+   * epoch 0, and it builds its beans for {@link #BOOT_EPOCH} — so the invariant holds throughout
+   * and certification stays enabled with no committee refresh at all.
    */
   private static final java.util.function.LongUnaryOperator DEVNET_EPOCHS =
       EpochSchedule.fromGenesis(86_400)::epochOf;
@@ -161,7 +159,7 @@ final class LeiosLiveProduceIT {
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     ForgeLoop loop =
@@ -280,8 +278,7 @@ final class LeiosLiveProduceIT {
     //      [rbHash, voterId, sig48] vote; the demo store's vote observer cross-feeds them (the
     //      exact live wiring: putVotes → observer → every bean's onDemoVotes). ----
     for (LeiosProducerService bean : beans) {
-      bean.enableDemoWire()
-          .setVoteObserver(votes -> beans.forEach(b -> b.onDemoVotes(votes)));
+      bean.enableDemoWire().setVoteObserver(votes -> beans.forEach(b -> b.onDemoVotes(votes)));
     }
     long voteSlot = announceSlot + 3; // the window opens at announce+3 (lHdrWaitSlots)
     for (LeiosProducerService bean : beans) {

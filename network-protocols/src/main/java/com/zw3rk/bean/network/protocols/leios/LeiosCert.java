@@ -18,9 +18,9 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -150,8 +150,8 @@ public record LeiosCert(byte[] signers, byte[] aggregatedSignature) {
     if (n != 2) {
       throw new CborException("leios_certificate must have 2 elements, found " + n);
     }
-    byte[] signers = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    byte[] aggregate = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] signers = CborSegments.bytes(r.readByteString());
+    byte[] aggregate = CborSegments.bytes(r.readByteString());
     return new LeiosCert(signers, aggregate);
   }
 

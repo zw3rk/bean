@@ -21,15 +21,15 @@ import java.math.BigInteger;
 /**
  * A faithful port of cardano-ledger's {@code FixedPoint = Digits34} ({@code Data.Fixed.Fixed E34}):
  * a fixed-point number with a resolution of {@code 10^34}, represented as an integer {@code m}
- * standing for the value {@code m / 10^34}. The leader-election threshold math
- * ({@link NonIntegral#ln}, {@link NonIntegral#taylorExpCmp}) must use <em>exactly</em> this
- * substrate — same scale, same rounding — so our VRF leader check agrees with the ledger
- * bit-for-bit even in the razor-thin boundary band (review M-5).
+ * standing for the value {@code m / 10^34}. The leader-election threshold math ({@link
+ * NonIntegral#ln}, {@link NonIntegral#taylorExpCmp}) must use <em>exactly</em> this substrate —
+ * same scale, same rounding — so our VRF leader check agrees with the ledger bit-for-bit even in
+ * the razor-thin boundary band (review M-5).
  *
  * <p>Crucially, {@code Data.Fixed} rounds <em>toward negative infinity</em> (Haskell {@code div})
  * for multiplication, division and {@code fromRational}, and these operate on signed values here
- * (the log of {@code 1 − f} is negative), so {@link #floorDiv} is used throughout — never
- * {@link BigInteger#divide}, which truncates toward zero.
+ * (the log of {@code 1 − f} is negative), so {@link #floorDiv} is used throughout — never {@link
+ * BigInteger#divide}, which truncates toward zero.
  */
 public record FixedPoint(BigInteger raw) {
 
@@ -97,9 +97,15 @@ public record FixedPoint(BigInteger raw) {
     return floorDiv(raw.negate(), SCALE).negate();
   }
 
-  /** Integer power by squaring (cardano-ledger {@code ipow} / {@code ipow'}); negative {@code n} is a reciprocal. */
+  /**
+   * Integer power by squaring (cardano-ledger {@code ipow} / {@code ipow'}); negative {@code n} is
+   * a reciprocal.
+   */
   public FixedPoint ipow(long n) {
     if (n < 0) {
+      if (n == Long.MIN_VALUE) {
+        throw new IllegalArgumentException("exponent cannot be Long.MIN_VALUE");
+      }
       return ONE.divide(ipowNonNeg(-n));
     }
     return ipowNonNeg(n);
@@ -120,7 +126,8 @@ public record FixedPoint(BigInteger raw) {
   static BigInteger floorDiv(BigInteger a, BigInteger b) {
     BigInteger[] qr = a.divideAndRemainder(b);
     BigInteger q = qr[0];
-    // divideAndRemainder truncates toward zero; correct down when the remainder sign disagrees with b.
+    // divideAndRemainder truncates toward zero; correct down when the remainder sign disagrees with
+    // b.
     if (qr[1].signum() != 0 && qr[1].signum() != b.signum()) {
       q = q.subtract(BigInteger.ONE);
     }

@@ -17,11 +17,11 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
  * {@code kes.skey} / {@code vrf.skey} / {@code vrf.vkey} / {@code opcert.cert} / {@code cold.vkey}
  * format), so cardano-bean can forge as a pool the ledger already knows. The byte-exact interop of
  * each format is what makes this work — see {@code Sum6Kes.deserialize} (the 608-byte SumKES key)
- * and the draft-03 VRF secret key (64 bytes, used as-is by {@code SodiumVrf}).
+ * and the draft-03 VRF secret key (64 bytes, used as-is by {@code Vrf}).
  *
  * <p>A TextEnvelope is JSON {@code {"type":…,"description":…,"cborHex":HEX}}; the {@code cborHex}
  * is a CBOR item — a byte string for the keys, and for {@code opcert.cert} the array {@code
@@ -49,7 +49,7 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li>{@code vrf.vkey} ← the trailing 32 bytes of {@code vrf.skey} (the draft-03 VRF secret key
- *       is {@code seed(32) ‖ publicKey(32)}; see {@code SodiumVrf#keypairFromSeed}).
+ *       is {@code seed(32) ‖ publicKey(32)}; see {@code Vrf#keypairFromSeed}).
  *   <li>{@code cold.vkey} ← the trailing element of {@code opcert.cert}'s outer array (the CBOR
  *       shape above already carries it — it was previously parsed and discarded).
  * </ul>
@@ -90,12 +90,12 @@ public record PoolKeys(
     CborReader r = new CborReader(MemorySegment.ofArray(cbor(dir.resolve("opcert.cert"))));
     r.readArrayHeader();
     r.readArrayHeader();
-    byte[] hotKesVkey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hotKesVkey = CborSegments.bytes(r.readByteString());
     long counter = r.readUInt();
     long kesPeriod = r.readUInt();
-    byte[] coldSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] coldSignature = CborSegments.bytes(r.readByteString());
     OperationalCert opcert = new OperationalCert(hotKesVkey, counter, kesPeriod, coldSignature);
-    byte[] coldVerificationKeyFromOpcert = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] coldVerificationKeyFromOpcert = CborSegments.bytes(r.readByteString());
 
     byte[] coldVerificationKey =
         loadOrDerive(
@@ -131,7 +131,7 @@ public record PoolKeys(
   /**
    * Derive the VRF verification key from a draft-03 VRF secret key. {@code
    * crypto_vrf_ietfdraft03_keypair_from_seed} (cardano-base's {@code Cardano.Crypto.VRF.Praos},
-   * bound in-repo by {@code SodiumVrf}) lays the secret key out as {@code seed(32) ‖ publicKey(32)}
+   * bound in-repo by {@code Vrf}) lays the secret key out as {@code seed(32) ‖ publicKey(32)}
    * — the same convention libsodium uses for Ed25519 — so the trailing 32 bytes ARE the
    * verification key; no native call is needed to recover it.
    */
@@ -154,8 +154,6 @@ public record PoolKeys(
 
   /** The contents of an envelope whose {@code cborHex} is a single CBOR byte string. */
   private static byte[] byteString(Path file) throws IOException {
-    return new CborReader(MemorySegment.ofArray(cbor(file)))
-        .readByteString()
-        .toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(new CborReader(MemorySegment.ofArray(cbor(file))).readByteString());
   }
 }

@@ -17,11 +17,11 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -169,7 +169,7 @@ public final class RelayAuth {
 
     /** Decode from a mux {@code receive} reader (a {@code CborDecoder}). */
     public static Challenge decodeFrom(CborReader r) {
-      return new Challenge(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      return new Challenge(CborSegments.bytes(r.readByteString()));
     }
   }
 
@@ -203,8 +203,8 @@ public final class RelayAuth {
         throw new IllegalArgumentException(
             "relay-auth response: expected a 2-element array, got " + arity);
       }
-      RelayAuthCert cert = RelayAuthCert.decode(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
-      byte[] sig = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+      RelayAuthCert cert = RelayAuthCert.decode(CborSegments.bytes(r.readByteString()));
+      byte[] sig = CborSegments.bytes(r.readByteString());
       return new Response(cert, sig);
     }
   }

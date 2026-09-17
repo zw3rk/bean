@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -88,7 +89,7 @@ public record EraHeaderPoint(
       h.readNull();
       return EMPTY_HASH;
     }
-    return h.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(h.readByteString());
   }
 
   // ── from a live ChainSync ns8-tagged header ────────────────────────────────
@@ -144,7 +145,7 @@ public record EraHeaderPoint(
     CborReader h = new CborReader(MemorySegment.ofArray(byronHeader));
     h.readArrayHeader(); // 5-field header
     h.skipValue(); // 0 protocolMagic
-    byte[] prevHash = h.readByteString().toArray(ValueLayout.JAVA_BYTE); // 1 prevBlock
+    byte[] prevHash = CborSegments.bytes(h.readByteString()); // 1 prevBlock
     h.skipValue(); // 2 bodyProof
     h.readArrayHeader(); // 3 consensusData
     long epoch;

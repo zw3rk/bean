@@ -72,18 +72,16 @@ public record OperationalCert(
    * True iff a block at {@code blockKesPeriod} falls within this certificate's evolution window.
    */
   public boolean withinWindow(long blockKesPeriod, int maxEvolutions) {
-    if (blockKesPeriod < kesPeriod) {
+    if (Long.compareUnsigned(blockKesPeriod, kesPeriod) < 0) {
       return false;
     }
-    long end;
-    try {
-      end = Math.addExact(kesPeriod, maxEvolutions);
-    } catch (ArithmeticException overflow) {
-      // When kesPeriod + maxEvolutions overflows, the window extends past the
-      // representable long range; any period >= kesPeriod is in-window.
+    long end = kesPeriod + maxEvolutions;
+    if (Long.compareUnsigned(end, kesPeriod) < 0) {
+      // When kesPeriod + maxEvolutions overflows unsigned 64-bit, the window
+      // extends past the representable range; any period >= kesPeriod is in-window.
       return true;
     }
-    return blockKesPeriod < end;
+    return Long.compareUnsigned(blockKesPeriod, end) < 0;
   }
 
   /** Issue a certificate: the cold key signs the authorization of {@code hotKesVKey}. */

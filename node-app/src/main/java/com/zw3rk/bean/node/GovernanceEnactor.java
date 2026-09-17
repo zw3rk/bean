@@ -26,8 +26,8 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
@@ -73,8 +73,7 @@ import java.util.function.Supplier;
  */
 public final class GovernanceEnactor implements BlockSink {
 
-  private static final System.Logger LOG =
-      System.getLogger(GovernanceEnactor.class.getName());
+  private static final System.Logger LOG = System.getLogger(GovernanceEnactor.class.getName());
 
   private final EpochSchedule epochs;
   private final long targetEpoch; // the boundary we enact: bootstrapEpoch + 1
@@ -87,6 +86,11 @@ public final class GovernanceEnactor implements BlockSink {
 
   private GovRelation govRelation;
   private boolean enacted;
+  private long skippedEnactments;
+
+  public synchronized long skippedEnactments() {
+    return skippedEnactments;
+  }
 
   /**
    * @param epochs the per-network slot→epoch schedule (already self-checked vs the snapshot)
@@ -176,7 +180,9 @@ public final class GovernanceEnactor implements BlockSink {
       // degraded but recoverable, a wedged follower is not. Mark enacted so we do not retry every
       // block on a persistent failure.
       enacted = true;
-      LOG.log(System.Logger.Level.WARNING, "governance enactment skipped at the epoch boundary: " + e);
+      skippedEnactments++;
+      LOG.log(
+          System.Logger.Level.WARNING, "governance enactment skipped at the epoch boundary: " + e);
     }
   }
 

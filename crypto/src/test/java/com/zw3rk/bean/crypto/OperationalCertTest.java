@@ -106,8 +106,7 @@ final class OperationalCertTest {
   void counterNearLongMaxValue() {
     // Verify that counter values near Long.MAX_VALUE can be passed through without issue.
     // The counter is a word64BE on the wire; the cardano-ledger spec uses all 64 bits.
-    OperationalCert cert =
-        new OperationalCert(bytes(0, 32), Long.MAX_VALUE - 1, 10, new byte[0]);
+    OperationalCert cert = new OperationalCert(bytes(0, 32), Long.MAX_VALUE - 1, 10, new byte[0]);
     assertEquals(Long.MAX_VALUE - 1, cert.counter());
     byte[] signable = cert.signableBytes();
     assertEquals(48, signable.length);
@@ -120,16 +119,27 @@ final class OperationalCertTest {
     // When kesPeriod is near Long.MAX_VALUE, kesPeriod + maxEvolutions overflows long.
     // withinWindow uses Math.addExact with a fallback: overflow means the window extends
     // past the representable range, so any blockKesPeriod >= kesPeriod is in-window.
-    OperationalCert cert =
-        new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE, new byte[0]);
+    OperationalCert cert = new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE, new byte[0]);
     // Long.MAX_VALUE + 64 overflows — the overflow path returns true for any
     // blockKesPeriod >= kesPeriod.
-    assertTrue(cert.withinWindow(Long.MAX_VALUE, Sum6Kes.PERIODS),
+    assertTrue(
+        cert.withinWindow(Long.MAX_VALUE, Sum6Kes.PERIODS),
         "start period is in-window when overflow is saturated");
     // A slightly lower kesPeriod works fine without overflow.
-    OperationalCert cert2 =
-        new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE - 64, new byte[0]);
+    OperationalCert cert2 = new OperationalCert(bytes(0, 32), 0, Long.MAX_VALUE - 64, new byte[0]);
     assertTrue(cert2.withinWindow(Long.MAX_VALUE - 64, Sum6Kes.PERIODS));
+  }
+
+  @Test
+  void kesPeriodWithHighBitSetUsesUnsignedComparison() {
+    // DEF-10: kesPeriod with high bit set (>= 2^63) is compared unsigned.
+    long kesPeriod = 0x8000_0000_0000_0000L;
+    OperationalCert cert = new OperationalCert(bytes(0, 32), 0, kesPeriod, new byte[0]);
+    int max = Sum6Kes.PERIODS;
+    assertFalse(cert.withinWindow(kesPeriod - 1, max), "before kesPeriod in unsigned space");
+    assertTrue(cert.withinWindow(kesPeriod, max), "at kesPeriod");
+    assertTrue(cert.withinWindow(kesPeriod + 63, max), "at end of 64-period window");
+    assertFalse(cert.withinWindow(kesPeriod + 64, max), "past the window");
   }
 
   @Test

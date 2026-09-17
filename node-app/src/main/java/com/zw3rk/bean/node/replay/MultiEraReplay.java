@@ -61,6 +61,22 @@ import java.util.stream.IntStream;
  * confined here and is not thread-safe (drive from one replay thread). Pool-registration
  * transactions are excluded from the ADA conservation check (their deposit depends on untracked
  * pool state).
+ *
+ * <p><b>ON THE PRODUCTION PATH — unlike the rest of this package (Bean Hardening Plan T11, finding
+ * F3).</b> Every other ledger-semantics class under {@code .replay} is quarantined as harness-only;
+ * this one is not. {@code ChainStore.applyAndStore} drives it as the <b>fail-closed gate</b> on what
+ * enters the permanent {@code ImmutableDb} during a from-genesis sync, and {@code
+ * ResidueLedgerStore.batchVerifier} drives it for the settled-residue witness pass that {@code
+ * TurboResidueBoot} runs from {@code FullNodeMain} (opt-in, {@code BEAN_TURBO_RESIDUE=1}). A wrong
+ * verdict here therefore refuses good history or admits bad history.
+ *
+ * <p>Its UTxO transition is the same hand-maintained rule {@link UtxoProjection} embodies, and it
+ * carries that rule's <b>known gap</b>: it reads only the top-level body's inputs (key 0) and
+ * outputs (key 1), so a Dijkstra transaction's {@code sub_transactions} (body key 23) levels are
+ * folded by <em>no</em> UTxO transition in the tree — see {@code
+ * UtxoProjectionLedgerDifferentialTest}, which pins both the agreement with {@code LedgerValidator}
+ * on Conway/Alonzo/Babbage blocks and that Dijkstra divergence. Reconcile this fold with {@code
+ * ledger-conway} rather than extending it by hand.
  */
 public final class MultiEraReplay {
 

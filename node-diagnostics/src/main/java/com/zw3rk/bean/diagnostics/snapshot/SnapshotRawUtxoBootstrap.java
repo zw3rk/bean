@@ -17,12 +17,12 @@
 package com.zw3rk.bean.diagnostics.snapshot;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -78,7 +78,7 @@ final class SnapshotRawUtxoBootstrap {
               if (!hasNext()) {
                 throw new NoSuchElementException();
               }
-              byte[] key = reader.readByteString().toArray(ValueLayout.JAVA_BYTE);
+              byte[] key = CborSegments.bytes(reader.readByteString());
               MemorySegment value = reader.readByteString();
               if (key.length < 33 || key.length > 40) {
                 throw new IllegalArgumentException("invalid MemPack TxIn length: " + key.length);

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios;
 
+import com.zw3rk.bean.cbor.CborSegments;
 import java.util.Arrays;
 import java.util.Optional;
 
@@ -104,7 +105,7 @@ public record LeiosRbFields(
       r.readNull();
       eb = Optional.empty();
     } else {
-      eb = Optional.of(r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE));
+      eb = Optional.of(CborSegments.bytes(r.readByteString()));
     }
     long size = r.readUInt();
     boolean certified = r.readBool();

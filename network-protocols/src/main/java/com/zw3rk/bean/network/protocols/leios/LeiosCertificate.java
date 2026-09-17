@@ -18,9 +18,9 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -190,7 +190,7 @@ public record LeiosCertificate(
   }
 
   private static byte[] bytes(CborReader r) {
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 
   /**

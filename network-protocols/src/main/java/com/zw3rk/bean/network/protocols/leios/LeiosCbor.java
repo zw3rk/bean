@@ -18,9 +18,9 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -117,7 +117,7 @@ final class LeiosCbor {
     }
     List<byte[]> out = new ArrayList<>((int) n);
     for (long i = 0; i < n; i++) {
-      out.add(r.readByteString().toArray(ValueLayout.JAVA_BYTE));
+      out.add(CborSegments.bytes(r.readByteString()));
     }
     return List.copyOf(out);
   }
@@ -132,7 +132,7 @@ final class LeiosCbor {
     }
     List<byte[]> out = new ArrayList<>((int) n);
     for (long i = 0; i < n; i++) {
-      out.add(requireHash32(r.readByteString().toArray(ValueLayout.JAVA_BYTE), field + " hash"));
+      out.add(requireHash32(CborSegments.bytes(r.readByteString()), field + " hash"));
     }
     return List.copyOf(out);
   }

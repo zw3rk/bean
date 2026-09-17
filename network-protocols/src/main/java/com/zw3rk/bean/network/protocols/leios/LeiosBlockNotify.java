@@ -18,10 +18,10 @@ package com.zw3rk.bean.network.protocols.leios;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 
 /**
  * The <b>LeiosBlockNotify</b> mini-protocol (CIP-0164 §7): the producer signals when an EB body and
@@ -113,12 +113,12 @@ public sealed interface LeiosBlockNotify {
               n,
               4,
               new BlockOffer(
-                  r.readUInt(), r.readByteString().toArray(ValueLayout.JAVA_BYTE), r.readUInt()));
+                  r.readUInt(), CborSegments.bytes(r.readByteString()), r.readUInt()));
       case 2 ->
           requireArity(
               n,
               3,
-              new BlockTxsOffer(r.readByteString().toArray(ValueLayout.JAVA_BYTE), r.readUInt()));
+              new BlockTxsOffer(CborSegments.bytes(r.readByteString()), r.readUInt()));
       case 3 -> requireArity(n, 1, new Done());
       default -> throw new ProtocolException("unexpected LeiosBlockNotify tag " + tag);
     };

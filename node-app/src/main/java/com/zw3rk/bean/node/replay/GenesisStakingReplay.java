@@ -82,6 +82,18 @@ import java.util.function.Supplier;
  *
  * <p>Holds mutable {@link LedgerState} + {@link GovernanceTracker} (the documented replay exception
  * to the immutable default); not thread-safe — drive from a single replay thread.
+ *
+ * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisStakingReplayMain} and {@link Phase2CostModelTracker} — {@code main()} drivers both. Its output is
+ * a replayed ledger state for those drivers — a <b>harness result, not consensus evidence</b>: the node never consults it to
+ * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
+ * state.
+ *
+ * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
+ * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
+ * wiring it into a follow or resume path puts a shadow ledger on the consensus path — the exact
+ * hazard F3 names. If a production path needs this rule, take it from {@code ledger-conway} (or
+ * {@code ledger-dijkstra}) instead of reaching in here.
  */
 public final class GenesisStakingReplay {
 

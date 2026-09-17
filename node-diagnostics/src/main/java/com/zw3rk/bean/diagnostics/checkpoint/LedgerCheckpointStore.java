@@ -18,11 +18,11 @@ package com.zw3rk.bean.diagnostics.checkpoint;
 
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -253,9 +253,9 @@ public final class LedgerCheckpointStore {
       throw new IllegalStateException("unsupported ledger checkpoint version: " + version);
     }
     long slotNo = r.readInt();
-    byte[] hash = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    byte[] sigma = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
-    byte[] governance = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] hash = CborSegments.bytes(r.readByteString());
+    byte[] sigma = CborSegments.bytes(r.readByteString());
+    byte[] governance = CborSegments.bytes(r.readByteString());
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing data after ledger checkpoint body");
     }

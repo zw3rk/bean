@@ -33,7 +33,7 @@ import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
-import com.zw3rk.bean.crypto.sodium.SodiumVrf;
+import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -80,8 +80,8 @@ import org.junit.jupiter.api.io.TempDir;
  *       voting keys ({@link LeiosStakeLoader});
  *   <li><b>T2.1</b> bean A forges an EB from its mempool ({@link LeiosProducerNotifier}) and
  *       publishes it into a {@link LeiosProducerStore};
- *   <li><b>T2.3</b> beans B and C receive the EB announcement and fetch the EB body byte-identically
- *       over a real loopback mux (LeiosBlockNotify + LeiosFetch);
+ *   <li><b>T2.3</b> beans B and C receive the EB announcement and fetch the EB body
+ *       byte-identically over a real loopback mux (LeiosBlockNotify + LeiosFetch);
  *   <li><b>T2.4</b> every committee bean votes for the fetched EB after the equivocation window
  *       ({@link LeiosVotingLoop}); each vote verifies under {@link BlsVote};
  *   <li><b>T2.5</b> the votes are aggregated ({@link LeiosCertificateAggregator}); a quorum (τ=3/4)
@@ -172,17 +172,24 @@ final class LeiosT2ProductionIT {
     byte[] kesVkey = Sum6Kes.verificationKey(kes);
     byte[] coldSecret = bytes(2, Ed25519.SECRET_KEY_SIZE);
     byte[] coldVkey = Ed25519.derivePublicKey(coldSecret);
-    SodiumVrf.KeyPair vrf = SodiumVrf.keypairFromSeed(bytes(3, SodiumVrf.SEED_SIZE));
+    Vrf.KeyPair vrf = Vrf.keypairFromSeed(bytes(3, Vrf.SEED_SIZE));
     OperationalCert opcert = OperationalCert.issue(coldSecret, kesVkey, 0, 0);
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     return new ForgeLoop(
-        chainDb, vrf, coldVkey, opcert, kes, SLOTS_PER_KES_PERIOD,
-        Era.DIJKSTRA.protocolMajorLow(), 0);
+        chainDb,
+        vrf,
+        coldVkey,
+        opcert,
+        kes,
+        SLOTS_PER_KES_PERIOD,
+        Era.DIJKSTRA.protocolMajorLow(),
+        0);
   }
 
   @Test
   @Timeout(60)
-  void fullEbToVoteToCertToRankingBlockLoop(@TempDir Path dir) throws IOException, InterruptedException {
+  void fullEbToVoteToCertToRankingBlockLoop(@TempDir Path dir)
+      throws IOException, InterruptedException {
     // 3 simulated beans, equal stake — the whole committee (σ_c = 1, every bean is persistent).
     List<Bean> beans = List.of(bean(0, 100), bean(1, 100), bean(2, 100));
 
@@ -257,9 +264,10 @@ final class LeiosT2ProductionIT {
     ForgeLoop forge = dijkstraLoop(dir);
     // deadline-gate: supply the cert only within its inclusion window from the announcing slot.
     forge.setLeiosCertSource(
-        slot -> params.withinCertDeadline(announceSlot, slot)
-            ? Optional.of(cert.encode())
-            : Optional.empty());
+        slot ->
+            params.withinCertDeadline(announceSlot, slot)
+                ? Optional.of(cert.encode())
+                : Optional.empty());
     long forgeSlot = announceSlot + params.equivocationWindow() + 1; // within the deadline
     ForgeLoop.Forged forged =
         forge.forgeSlot(forgeSlot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
@@ -272,11 +280,18 @@ final class LeiosT2ProductionIT {
     LeiosCertificate onChain = LeiosCertificate.decode(rb.leiosCert().orElseThrow());
     EbCertVerifier.Result verdict =
         EbCertVerifier.verify(
-            committee, committeeKeys, onChain, ebHash, electionId, params.tauNum(), params.tauDen());
+            committee,
+            committeeKeys,
+            onChain,
+            ebHash,
+            electionId,
+            params.tauNum(),
+            params.tauDen());
     assertTrue(verdict.valid(), "the on-chain Leios cert verifies: " + verdict.reason());
 
     System.out.printf(
-        "[LeiosT2ProductionIT] EB %s: 3 beans voted, quorum cert landed in Dijkstra RB blockNo=%d slot=%d, verified%n",
+        "[LeiosT2ProductionIT] EB %s: 3 beans voted, quorum cert landed in Dijkstra RB blockNo=%d"
+            + " slot=%d, verified%n",
         java.util.HexFormat.of().formatHex(ebHash).substring(0, 12),
         forged.blockNo(),
         forged.slot());

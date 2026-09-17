@@ -99,8 +99,7 @@ import java.util.stream.Collectors;
  */
 public final class MultiPeerFollower {
 
-  private static final System.Logger LOG =
-      System.getLogger(MultiPeerFollower.class.getName());
+  private static final System.Logger LOG = System.getLogger(MultiPeerFollower.class.getName());
 
   /**
    * A1: the ledger gate installed on EVERY reorg executor this follower builds — the legacy
@@ -469,9 +468,8 @@ public final class MultiPeerFollower {
   /**
    * #69: how long the chain tip may stay frozen while peers are connected before the follow force-
    * reconnects to break a keepalive-masked ChainSync stall. Above the reconcile period (a single
-   * quiet cycle must not trip it) and the steady block gap, yet well below the 4400466 stall
-   * (~6 min frozen). A genuine network-wide quiet stretch longer than this costs one cheap
-   * reconnect.
+   * quiet cycle must not trip it) and the steady block gap, yet well below the 4400466 stall (~6
+   * min frozen). A genuine network-wide quiet stretch longer than this costs one cheap reconnect.
    */
   static final long STALL_RECOVERY_MILLIS = 150_000;
 
@@ -550,8 +548,8 @@ public final class MultiPeerFollower {
 
   /**
    * #23 the <b>liveness</b> watchdog window (see {@link LivenessWatchdog}): how long the adopted
-   * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before the
-   * follow loop LOOKS for a self-inflicted consensus stall. A ~57 tx/s flood froze a live leios
+   * tip may stay frozen WHILE the node is busy (a non-empty mempool driving tx-diffusion) before
+   * the follow loop LOOKS for a self-inflicted consensus stall. A ~57 tx/s flood froze a live leios
    * producer's follow ~305 s; this window sits well below that so the alarm can still be raised in
    * time. Overridable with {@code -Dcardano.bean.liveness.window.millis} for a deployment with an
    * unusual block cadence.
@@ -561,11 +559,11 @@ public final class MultiPeerFollower {
    * "comfortably above a normal inter-block gap". That is empirically FALSE. Block gaps are
    * exponential, not bounded: the live mainnet producer's 28 552 adopted-block runs have a 20.209 s
    * mean with {@code P(gap ≥ 75 s) = 0.02494} (modelled {@code e^(−75/20.209) = 0.02445} — a
-   * near-exact fit), so with a continuously non-empty mempool the window is crossed {@code
-   * Σ⌊gap/75 s⌋ = 738} times over 6.678 days: 110.5/day, and 442 fires were in fact recorded at a
-   * 93-102/day plateau. Nor can a larger window fix it — ~1 false positive/day needs {@code T ≈ 170
-   * s}. The fire is therefore gated on BLOCK evidence ({@link #livenessCorroborated}); this constant
-   * only decides when that evidence is first consulted.
+   * near-exact fit), so with a continuously non-empty mempool the window is crossed {@code Σ⌊gap/75
+   * s⌋ = 738} times over 6.678 days: 110.5/day, and 442 fires were in fact recorded at a 93-102/day
+   * plateau. Nor can a larger window fix it — ~1 false positive/day needs {@code T ≈ 170 s}. The
+   * fire is therefore gated on BLOCK evidence ({@link #livenessCorroborated}); this constant only
+   * decides when that evidence is first consulted.
    */
   static final long LIVENESS_STALL_WINDOW_MILLIS =
       Long.getLong("cardano.bean.liveness.window.millis", 75_000L);
@@ -633,13 +631,13 @@ public final class MultiPeerFollower {
   /**
    * The tx-ingest early warning (2026-08-05 mainnet incident). The producer took ZERO transactions
    * for 50.5 h because every peer's {@code tx.r} responder was parked in an unbounded receive, and
-   * <em>nothing on the node said so</em> — the wedge was only readable afterwards, from the mux drop
-   * log, once the peer had reset the connection. This prints the per-connection idle age of any
-   * ingest session that has gone quiet, on the same 60 s cadence as the tip-delivery summary.
+   * <em>nothing on the node said so</em> — the wedge was only readable afterwards, from the mux
+   * drop log, once the peer had reset the connection. This prints the per-connection idle age of
+   * any ingest session that has gone quiet, on the same 60 s cadence as the tip-delivery summary.
    *
-   * <p>Silent on a healthy node: the line appears only when some session has been silent longer than
-   * {@link #TX_INGEST_NOTICE_MILLIS}. The full gauge (every session, always) is on the Prometheus
-   * endpoint as {@code bean_txsub2_ingest_idle_seconds}.
+   * <p>Silent on a healthy node: the line appears only when some session has been silent longer
+   * than {@link #TX_INGEST_NOTICE_MILLIS}. The full gauge (every session, always) is on the
+   * Prometheus endpoint as {@code bean_txsub2_ingest_idle_seconds}.
    */
   private void warnOnStalledTxIngest() {
     String line = describeStalledIngest(ingest, TX_INGEST_NOTICE_MILLIS);
@@ -649,8 +647,8 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * The pure decision behind {@link #warnOnStalledTxIngest}: the warning line, or {@code null} on
-   * a healthy registry (no session silent past {@code noticeMillis}). Extracted so the logic is
+   * The pure decision behind {@link #warnOnStalledTxIngest}: the warning line, or {@code null} on a
+   * healthy registry (no session silent past {@code noticeMillis}). Extracted so the logic is
    * unit-testable over a virtual clock without wiring a live TxSubmission2 session.
    */
   static String describeStalledIngest(TxIngestActivity ingest, long noticeMillis) {
@@ -1055,8 +1053,7 @@ public final class MultiPeerFollower {
    * later applied — measured 4-6 slots behind on magic-164, against a vote window of {@code
    * [announce+3, announce+7]}. Defaults to absent so unwired paths and tests are unchanged.
    */
-  private volatile java.util.function.Supplier<
-          com.zw3rk.bean.node.leios.LeiosProducerService>
+  private volatile java.util.function.Supplier<com.zw3rk.bean.node.leios.LeiosProducerService>
       leiosAnnouncementSink = () -> null;
 
   /**
@@ -1271,11 +1268,11 @@ public final class MultiPeerFollower {
   /**
    * BEAN-ADR-20260817-07: the previous tick's RAW peer-ahead sample as seen by the #23 gate. The
    * corroboration gate must consume the peer-ahead signal FILTERED the way {@link
-   * #peerAheadPersisted} filters it for #177 (FOLLOW-4) — a lead that has held for at least one full
-   * {@code HEALTH_TICK_MILLIS} — because a lead does appear at the close of an ordinary block gap
-   * (the header arrived, adoption has not caught up: ~0.1-1 s) and that transient is not evidence of
-   * anything. Loop-thread-only (written/read only in {@link #livenessTick}), so a plain field is
-   * safe.
+   * #peerAheadPersisted} filters it for #177 (FOLLOW-4) — a lead that has held for at least one
+   * full {@code HEALTH_TICK_MILLIS} — because a lead does appear at the close of an ordinary block
+   * gap (the header arrived, adoption has not caught up: ~0.1-1 s) and that transient is not
+   * evidence of anything. Loop-thread-only (written/read only in {@link #livenessTick}), so a plain
+   * field is safe.
    */
   private boolean prevLivenessPeerAhead;
 
@@ -1465,6 +1462,8 @@ public final class MultiPeerFollower {
   // governor's forward map uses — so the metric overload resolves the governor's addresses
   // directly.
   private final MutablePeerMetrics peerMetrics = new MutablePeerMetrics();
+  private final ConcurrentHashMap<String, Integer> consecutiveCannotFetch =
+      new ConcurrentHashMap<>();
 
   // #59/#64: the current big-ledger backbone (top-90%-stake pools' relays) the FLAG/ENFORCE trim
   // must NEVER shed — they are the fast-propagating core a forged block must reach. Supplied by the
@@ -1635,6 +1634,22 @@ public final class MultiPeerFollower {
    */
   public long servedAtMillis(String peer) {
     return lastServedAtMillis.getOrDefault(peer, Long.MIN_VALUE);
+  }
+
+  /**
+   * Count of consecutive {@code CANNOT_FETCH} adoption failures for {@code peer} (cleared on {@code
+   * SWITCHED}).
+   */
+  public int consecutiveCannotFetch(String peer) {
+    return consecutiveCannotFetch.getOrDefault(peer, 0);
+  }
+
+  /**
+   * The canonical per-peer quality metric the FLAG/ENFORCE governor ranks by (package-visible for
+   * tests).
+   */
+  MutablePeerMetrics peerMetrics() {
+    return peerMetrics;
   }
 
   /**
@@ -1813,9 +1828,11 @@ public final class MultiPeerFollower {
       // Throttle to powers of two (1, 2, 4, 8, …) so a hot failure loop cannot flood stderr, while
       // the first failure — and a growing count — is always visible. A dead ticker is never silent.
       if ((n & (n - 1)) == 0) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠ [chain-select] selection tick failed (%d total) — ticker survives, retrying: %s",
-            n, ex));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ [chain-select] selection tick failed (%d total) — ticker survives, retrying: %s",
+                n, ex));
       }
       return true;
     }
@@ -1890,8 +1907,7 @@ public final class MultiPeerFollower {
     // #69: detect a keepalive-masked stall — the tip frozen while peers stay "connected" — and
     // force-reconnect to break it (the 4400466 wedge sat ~6 min frozen this way).
     FollowStallWatchdog watchdog =
-        new FollowStallWatchdog(
-            STALL_RECOVERY_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
+        new FollowStallWatchdog(STALL_RECOVERY_MILLIS, chainDb.tipVersion(), watchdogNowMillis());
     // #177 (recalibrated to peer-ahead-by-height): a SECOND, faster watchdog that fires only when
     // the frozen tip is ALSO behind a peer BY HEIGHT — a validated peer candidate is at a strictly
     // greater block number than our adopted tip, so blocks exist we are not fetching. This is the
@@ -1988,9 +2004,12 @@ public final class MultiPeerFollower {
         lastTipLagLogMillis = now;
         TipDeliveryTracker.Percentiles p = tipDelivery.percentiles();
         if (p.peers() > 0) {
-          LOG.log(System.Logger.Level.INFO, String.format(
-              "📊 [tip-delivery] %d peer(s) behind the field: p50=%.0f ms p95=%.0f ms (rank=%s)",
-              p.peers(), p.p50Millis(), p.p95Millis(), peerRank));
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "📊 [tip-delivery] %d peer(s) behind the field: p50=%.0f ms p95=%.0f ms"
+                      + " (rank=%s)",
+                  p.peers(), p.p50Millis(), p.p95Millis(), peerRank));
         }
         warnOnStalledTxIngest();
       }
@@ -2010,9 +2029,11 @@ public final class MultiPeerFollower {
         }
       }
       if (!evict.isEmpty()) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "[multipeer] fast-evict %d slow/silent peer(s) (behind the field): %s",
-            evict.size(), evict));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] fast-evict %d slow/silent peer(s) (behind the field): %s",
+                evict.size(), evict));
       }
       // Top up to target every reconcileMillis, or immediately after an eviction. Skip peers still
       // in their post-eviction cool-down so a just-dropped bad peer is not re-dialed at once.
@@ -2051,14 +2072,18 @@ public final class MultiPeerFollower {
         }
       }
       long stallTipVersion = chainDb.tipVersion();
-      // The validated cross-peer height picture for this tick, sampled ONCE and shared by every gate
-      // below (#69/#136, #177, #23, #28). It used to be read twice — once inside the #69 stall branch
-      // and once here — so the "the two never disagree" claim below held only approximately; one read
+      // The validated cross-peer height picture for this tick, sampled ONCE and shared by every
+      // gate
+      // below (#69/#136, #177, #23, #28). It used to be read twice — once inside the #69 stall
+      // branch
+      // and once here — so the "the two never disagree" claim below held only approximately; one
+      // read
       // makes it exact.
       long beanTipBlockNoNow = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
       long bestPeerBlockNoNow = maxBlockNo(registry.candidateTips());
       boolean peerAhead = peerAheadByHeight(beanTipBlockNoNow, bestPeerBlockNoNow);
-      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a one-tick
+      // FOLLOW-4: require the peer-ahead signal to PERSIST across two consecutive ticks — a
+      // one-tick
       // transient (a header arrived but is not yet adopted, ~0.1-1 s) must not fire the blunt
       // forceReconnectAll and tear down every follow + diffusion session during the height race.
       boolean peerAheadForAFullTick = peerAheadPersisted(peerAhead, prevFastPeerAhead);
@@ -2077,60 +2102,74 @@ public final class MultiPeerFollower {
         consecutiveQuietStalls++;
         // #197 (recalibrated 2026-08-12): how many blocks the network is EXPECTED to have produced
         // over the freeze we have ACTUALLY OBSERVED — one STALL_RECOVERY_MILLIS window per
-        // consecutive fire on the same frozen tip, so the evidence grows with the event. Feeding the
+        // consecutive fire on the same frozen tip, so the evidence grows with the event. Feeding
+        // the
         // FIXED window here made the value a per-network constant (0.05 × 150 = 7.5 on mainnet),
         // which sat above the old bar for ever: the escalation was unconditional and the #136
         // preserve-first path unreachable.
         double expectedBlocksInWindow =
             expectedBlocksInFrozenWindow(consecutiveQuietStalls, activeSlotsPerSecond);
         // BEAN-ADR-20260817-07 (extension): the peer-ahead ARM of this gate reads the SAME signal
-        // #177 filters, and its action is the far more expensive one — forceReconnectAll, which tears
-        // down every warm bearer including the block-egress duplexes. Feed it the FILTERED sample, so
-        // a header that arrived one tick before the 150 s fire (the adoption lag at a gap close) can
+        // #177 filters, and its action is the far more expensive one — forceReconnectAll, which
+        // tears
+        // down every warm bearer including the block-egress duplexes. Feed it the FILTERED sample,
+        // so
+        // a header that arrived one tick before the 150 s fire (the adoption lag at a gap close)
+        // can
         // no longer trigger a blunt reconnect at the exact moment that block is being adopted. A
-        // genuinely sustained lead is unaffected: it still reads RECONNECT_PEER_AHEAD here, and #177
+        // genuinely sustained lead is unaffected: it still reads RECONNECT_PEER_AHEAD here, and
+        // #177
         // has already reconnected on it 105 s earlier.
         StallResponse response =
             stallResponse(peerAheadForAFullTick, consecutiveQuietStalls, expectedBlocksInWindow);
         switch (response) {
           case RECONNECT_PEER_AHEAD ->
-              LOG.log(System.Logger.Level.WARNING, String.format(
-                  "[multipeer] STALL: tip frozen >%ds with %d peer(s), a peer is ahead — forcing"
-                      + " reconnect to break a keepalive-masked ChainSync fetch-stall",
-                  STALL_RECOVERY_MILLIS / 1000, threads.size()));
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[multipeer] STALL: tip frozen >%ds with %d peer(s), a peer is ahead —"
+                          + " forcing reconnect to break a keepalive-masked ChainSync fetch-stall",
+                      STALL_RECOVERY_MILLIS / 1000, threads.size()));
           case RECONNECT_ESCALATED ->
               // BEAN-ADR-20260817-17: name the arm that actually DECIDED, not merely the arm that
               // happened to be true. On f=0.05 the density arm never decides (see escalationCause),
-              // and the old wording credited it on every escalation while the one actionable reason —
+              // and the old wording credited it on every escalation while the one actionable reason
+              // —
               // "no fresh peers" — was unreachable.
-              LOG.log(System.Logger.Level.WARNING, String.format(
-                  "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s)%s —"
-                      + " escalating to reconnect (never-wedge fallback)",
-                  consecutiveQuietStalls,
-                  threads.size(),
-                  switch (escalationCause(consecutiveQuietStalls, expectedBlocksInWindow)) {
-                    case DENSITY_IMPLAUSIBLE ->
-                        String.format(
-                            ", quiet implausible (~%.1f blocks expected over the observed freeze, 0"
-                                + " seen — the density evidence decided this, the Cause-B all-peers"
-                                + " ChainSync wedge, #197)",
-                            expectedBlocksInWindow);
-                    case OVER_DETERMINED ->
-                        String.format(
-                            ", no fresh peers AND quiet implausible (~%.1f blocks expected over the"
-                                + " observed freeze, 0 seen) — the freeze count alone would have"
-                                + " escalated, so the #197 density evidence decided nothing here",
-                            expectedBlocksInWindow);
-                    case QUIET_WINDOWS_PERSISTED ->
-                        String.format(
-                            ", no fresh peers (density evidence below the bar: ~%.1f expected < %.1f)",
-                            expectedBlocksInWindow, BLIND_RECOVERY_EXPECTED_BLOCKS);
-                  }));
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[multipeer] STALL: tip frozen for %d quiet window(s) with %d peer(s)%s —"
+                          + " escalating to reconnect (never-wedge fallback)",
+                      consecutiveQuietStalls,
+                      threads.size(),
+                      switch (escalationCause(consecutiveQuietStalls, expectedBlocksInWindow)) {
+                        case DENSITY_IMPLAUSIBLE ->
+                            String.format(
+                                ", quiet implausible (~%.1f blocks expected over the observed"
+                                    + " freeze, 0 seen — the density evidence decided this, the"
+                                    + " Cause-B all-peers ChainSync wedge, #197)",
+                                expectedBlocksInWindow);
+                        case OVER_DETERMINED ->
+                            String.format(
+                                ", no fresh peers AND quiet implausible (~%.1f blocks expected over"
+                                    + " the observed freeze, 0 seen) — the freeze count alone would"
+                                    + " have escalated, so the #197 density evidence decided"
+                                    + " nothing here",
+                                expectedBlocksInWindow);
+                        case QUIET_WINDOWS_PERSISTED ->
+                            String.format(
+                                ", no fresh peers (density evidence below the bar: ~%.1f expected <"
+                                    + " %.1f)",
+                                expectedBlocksInWindow, BLIND_RECOVERY_EXPECTED_BLOCKS);
+                      }));
           case PRESERVE_DIFFUSION ->
-              LOG.log(System.Logger.Level.WARNING, String.format(
-                  "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
-                      + " preserving diffusion, awaiting fresh peers (no blanket reconnect)",
-                  STALL_RECOVERY_MILLIS / 1000, threads.size()));
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[multipeer] STALL: tip frozen >%ds but all %d peer(s) caught up to us —"
+                          + " preserving diffusion, awaiting fresh peers (no blanket reconnect)",
+                      STALL_RECOVERY_MILLIS / 1000, threads.size()));
         }
         if (response != StallResponse.PRESERVE_DIFFUSION) {
           forceReconnectAll(); // both RECONNECT_* responses take the blunt recovery
@@ -2155,11 +2194,13 @@ public final class MultiPeerFollower {
       // (its own frozen-window state), so a reconnect it takes advances the tip and resets both.
       if (fastPeerAheadWatchdog.stalled(
           stallTipVersion, !threads.isEmpty() && peerAheadForAFullTick, watchdogNow)) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
-                + " validated chain at block %d — the network moved past us; forcing reconnect to"
-                + " re-anchor a blind ChainSync",
-            beanTipBlockNoNow, STALL_PEER_AHEAD_RECOVERY_MILLIS / 1000, bestPeerBlockNoNow));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] STALL(peer-ahead): tip block %d frozen >=%ds while a peer holds a"
+                    + " validated chain at block %d — the network moved past us; forcing reconnect"
+                    + " to re-anchor a blind ChainSync",
+                beanTipBlockNoNow, STALL_PEER_AHEAD_RECOVERY_MILLIS / 1000, bestPeerBlockNoNow));
         forceReconnectAll();
         lastNetworkDelivery = null; // partition watch: fresh drought window after the recovery
       }
@@ -2223,22 +2264,24 @@ public final class MultiPeerFollower {
           boolean armedNow =
               partitionVetoArmed(
                   deliveryBaseline, true, consecutivePartitionFires, partitionConfirmFires);
-          LOG.log(System.Logger.Level.WARNING, String.format(
-              "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
-                  + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
-                  + " window, 0 seen — self-forges were masking the stall watchdogs' tip-advance"
-                  + " reset); fire #%d/%d%s, forcing reconnect to re-anchor before the solo fork"
-                  + " deepens",
-              droughtMillis / 1000,
-              selfForgedInDrought,
-              activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
-              consecutivePartitionFires,
-              partitionConfirmFires,
-              armedNow
-                  ? " (partition CONFIRMED — forge veto armed)"
-                  : !deliveryBaseline
-                      ? " (first-suspicion, no delivery baseline yet — forge veto not armed)"
-                      : " (first-suspicion — reconnecting, forge veto not yet armed)"));
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "[multipeer] PARTITION: no network-delivered block for %ds while our own forges"
+                      + " advanced the tip by %d block(s) (~%.1f network blocks expected over the"
+                      + " window, 0 seen — self-forges were masking the stall watchdogs'"
+                      + " tip-advance reset); fire #%d/%d%s, forcing reconnect to re-anchor before"
+                      + " the solo fork deepens",
+                  droughtMillis / 1000,
+                  selfForgedInDrought,
+                  activeSlotsPerSecond * (droughtMillis / 1000.0) - selfForgedInDrought,
+                  consecutivePartitionFires,
+                  partitionConfirmFires,
+                  armedNow
+                      ? " (partition CONFIRMED — forge veto armed)"
+                      : !deliveryBaseline
+                          ? " (first-suspicion, no delivery baseline yet — forge veto not armed)"
+                          : " (first-suspicion — reconnecting, forge veto not yet armed)"));
           forceReconnectAll();
           // One recovery per drought window: restart this window, and give the tipVersion-keyed
           // watchdogs a fresh window too so the blunt recoveries never stack within a few ticks.
@@ -2269,10 +2312,12 @@ public final class MultiPeerFollower {
       // the node is BUSY. This one does: when the adopted tip is frozen WHILE the mempool is
       // non-empty (wall-to-wall tx-diffusion), consensus is being starved by our own best-effort
       // serving — the ~57 tx/s flood that froze a leios follow ~305 s. #28 below reaches for fresh
-      // deliverers first, at 45 s; this is the later, cheaper-action backstop (ADR-20260817-08). It sheds
+      // deliverers first, at 45 s; this is the later, cheaper-action backstop (ADR-20260817-08). It
+      // sheds
       // that load (pauses TxSubmission2 serving via livenessShed) until the tip advances, then
       // resumes. On a quiet net (empty mempool) it can never fire — that case is the drought
-      // watchdogs' (§livenessTick). Gated on block evidence, not on elapsed time alone — a bare 75 s
+      // watchdogs' (§livenessTick). Gated on block evidence, not on elapsed time alone — a bare 75
+      // s
       // timer crosses ~110×/day on ordinary mainnet inter-block variance (§livenessCorroborated).
       livenessTick(
           livenessWatchdog,
@@ -2306,9 +2351,11 @@ public final class MultiPeerFollower {
           stallTipVersion,
           mempoolDepth.getAsInt() > 0,
           // Deliberately the RAW sample, not the FOLLOW-4-filtered one the two reconnect gates take
-          // (BEAN-ADR-20260817-07). Here peer-ahead appears NEGATED (`!peerAhead` is a precondition),
+          // (BEAN-ADR-20260817-07). Here peer-ahead appears NEGATED (`!peerAhead` is a
+          // precondition),
           // so the raw sample is the STRICTER input: a transient lead resets this window and
-          // suppresses a top-up, whereas filtering would let the gate hold more often and fire MORE.
+          // suppresses a top-up, whereas filtering would let the gate hold more often and fire
+          // MORE.
           peerAhead,
           connectedNow > 0,
           connectedNow,
@@ -2378,9 +2425,9 @@ public final class MultiPeerFollower {
    * <p><b>Scope (a follow-stall reconnect must never kill outbound diffusion).</b> This closes ONLY
    * the entries in {@link #sessions} — the inbound follow-peer ChainSync/BlockFetch sessions. The
    * producer's {@code --relay} EGRESS (the diffusion dial-in to the relay's upstream-listen port,
-   * e.g. 192.0.2.10:4003) is a separate {@code RelayUpstreamClient} connection started in
-   * {@code FullNodeMain.startRelayClients} on its own virtual thread; it is never registered in
-   * this follower, so a follow-stall reconnect leaves the egress untouched (verified by {@code
+   * e.g. 192.0.2.10:4003) is a separate {@code RelayUpstreamClient} connection started in {@code
+   * FullNodeMain.startRelayClients} on its own virtual thread; it is never registered in this
+   * follower, so a follow-stall reconnect leaves the egress untouched (verified by {@code
    * Regression_177_force_reconnect_preserves_egress}). Package-visible so that test can drive it.
    */
   void forceReconnectAll() {
@@ -2507,19 +2554,21 @@ public final class MultiPeerFollower {
     adoptStuckState =
         new AdoptStuckState(
             true, now, ourTipBlockNo, bestPeerBlockNo, stuckMillis, lastOutcome, lastPeer);
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "🚨 [multipeer] ADOPT-STUCK: tip FROZEN at block %d (slot %d) for %ds while %d peer(s)"
-            + " advertise a validated chain up to block %d (+%d ahead) that we CANNOT ADOPT (last"
-            + " outcome=%s via %s) — this needs INVESTIGATION (likely a validation/codec reject a"
-            + " reconnect cannot fix), NOT a reconnect",
-        ourTipBlockNo,
-        ourSlot,
-        stuckMillis / 1000,
-        peersAhead,
-        bestPeerBlockNo,
-        peerLead,
-        lastOutcome,
-        lastPeer));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "🚨 [multipeer] ADOPT-STUCK: tip FROZEN at block %d (slot %d) for %ds while %d peer(s)"
+                + " advertise a validated chain up to block %d (+%d ahead) that we CANNOT ADOPT"
+                + " (last outcome=%s via %s) — this needs INVESTIGATION (likely a validation/codec"
+                + " reject a reconnect cannot fix), NOT a reconnect",
+            ourTipBlockNo,
+            ourSlot,
+            stuckMillis / 1000,
+            peersAhead,
+            bestPeerBlockNo,
+            peerLead,
+            lastOutcome,
+            lastPeer));
   }
 
   /**
@@ -2550,9 +2599,10 @@ public final class MultiPeerFollower {
    * permanently non-empty mempool a 75 s timer crosses on ordinary mainnet inter-block variance
    * ~110×/day (the measured 93-102/day plateau). So a fire additionally requires {@link
    * #livenessCorroborated} — a peer provably ahead by height (blocks exist we have not adopted: the
-   * #23 shape, at the original 75 s latency), or a blockless freeze long enough to be implausible at
-   * this network's density (the never-wedge backstop, ≈240 s at f=0.05). An uncorroborated window is
-   * suppressed without spending the watchdog's re-arm, so evidence arriving later fires at once.
+   * #23 shape, at the original 75 s latency), or a blockless freeze long enough to be implausible
+   * at this network's density (the never-wedge backstop, ≈240 s at f=0.05). An uncorroborated
+   * window is suppressed without spending the watchdog's re-arm, so evidence arriving later fires
+   * at once.
    *
    * <p><b>The peer-ahead sample is filtered here (BEAN-ADR-20260817-07).</b> A lead of one tick or
    * less is the ordinary adoption lag at a gap close, not evidence, so this method applies the same
@@ -2577,11 +2627,14 @@ public final class MultiPeerFollower {
       long now) {
     boolean busy = mempoolDepthNow > 0;
     // BEAN-ADR-20260817-07: consume the peer-ahead signal FILTERED, exactly as #177 consumes it
-    // (FOLLOW-4). The raw sample goes true at the close of every ordinary block gap for the duration
-    // of the adoption lag (a header arrived, we have not adopted it yet: ~0.1-1 s), and a 4 s health
+    // (FOLLOW-4). The raw sample goes true at the close of every ordinary block gap for the
+    // duration
+    // of the adoption lag (a header arrived, we have not adopted it yet: ~0.1-1 s), and a 4 s
+    // health
     // tick lands inside that lag often enough to have cost ~3-27 spurious sheds/day. Requiring the
     // lead to hold across two consecutive ticks means it must persist ≥ one full tick period, which
-    // the adoption lag never does, while a genuinely sustained lead still corroborates one tick later.
+    // the adoption lag never does, while a genuinely sustained lead still corroborates one tick
+    // later.
     boolean peerAheadNow = peerAheadByHeight(ourTipBlockNo, bestPeerBlockNo);
     boolean peerAheadForAFullTick = peerAheadPersisted(peerAheadNow, prevLivenessPeerAhead);
     prevLivenessPeerAhead = peerAheadNow;
@@ -2605,10 +2658,12 @@ public final class MultiPeerFollower {
     if (livenessShed != null && livenessShed.shedding()) {
       boolean tipAdvanced = tipVersion != livenessShedTipVersion;
       if ((tipAdvanced || !busy) && livenessShed.release()) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "✅ [liveness] consensus recovered (tip advanced=%b, mempool depth=%d) — RESUMING"
-                + " tx-diffusion after %d shed engagement(s)",
-            tipAdvanced, mempoolDepthNow, livenessShed.engagements()));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "✅ [liveness] consensus recovered (tip advanced=%b, mempool depth=%d) — RESUMING"
+                    + " tx-diffusion after %d shed engagement(s)",
+                tipAdvanced, mempoolDepthNow, livenessShed.engagements()));
         livenessState = new LivenessState(false, false, now, tipVersion, mempoolDepthNow, 0L);
       }
     }
@@ -2625,13 +2680,15 @@ public final class MultiPeerFollower {
     boolean shedding = livenessShed != null && livenessShed.shedding();
     livenessState =
         new LivenessState(true, shedding, now, tipVersion, mempoolDepthNow, stalledMillis);
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "🚨 [liveness] consensus stalled %ds with a non-empty mempool (%d tx) — %s tx-diffusion"
-            + " (tip frozen, node busy diffusing; distinct from a delivery-drought or an"
-            + " adopt-stuck)",
-        stalledMillis / 1000,
-        mempoolDepthNow,
-        livenessShed == null ? "would SHED (no shed controller wired)" : "SHEDDING"));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "🚨 [liveness] consensus stalled %ds with a non-empty mempool (%d tx) — %s tx-diffusion"
+                + " (tip frozen, node busy diffusing; distinct from a delivery-drought or an"
+                + " adopt-stuck)",
+            stalledMillis / 1000,
+            mempoolDepthNow,
+            livenessShed == null ? "would SHED (no shed controller wired)" : "SHEDDING"));
     if (newlyShedding) {
       // One-time detail on the transition into shedding (subsequent re-fires keep the alarm above).
       LOG.log(
@@ -2715,12 +2772,14 @@ public final class MultiPeerFollower {
     if (fired) {
       deliveryDroughtState =
           new DeliveryDroughtState(true, now, tipVersion, connectedCount, spareCount);
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "🚨 [multipeer] DELIVERY-DROUGHT: tip frozen while busy with %d peer(s) connected, no"
-              + " peer ahead, and %d fresh spare(s) reachable — re-diversifying the follow set"
-              + " (reaching for the spares) rather than parking on silent bearers (the ingress-side"
-              + " complement of #23's shed of OUR outbound load)",
-          connectedCount, spareCount));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "🚨 [multipeer] DELIVERY-DROUGHT: tip frozen while busy with %d peer(s) connected, no"
+                  + " peer ahead, and %d fresh spare(s) reachable — re-diversifying the follow set"
+                  + " (reaching for the spares) rather than parking on silent bearers (the"
+                  + " ingress-side complement of #23's shed of OUR outbound load)",
+              connectedCount, spareCount));
       return true;
     }
     // Not firing this tick. If a prior drought was published, clear it the moment the gate no
@@ -2819,14 +2878,17 @@ public final class MultiPeerFollower {
               hotFlags.remove(e.getKey()); // #64: drop the hot flag on teardown
               lastServedAtMillis.remove(e.getKey()); // #76: drop the delivery stamp on teardown
               tipDelivery.forget(e.getKey()); // Incr 1: drop the tip-delivery reading on teardown
+              consecutiveCannotFetch.remove(e.getKey());
               return true;
             });
     // Observability: surface each rotation so the churn is visible in the node log (operators need
     // to see the followed set turning over). Quiet when a cycle is a no-op (steady state).
     if (!d.toStart().isEmpty() || !d.toStop().isEmpty()) {
-      LOG.log(System.Logger.Level.INFO, String.format(
-          "[multipeer] churn: +%d -%d → following %d peer(s); start=%s stop=%s",
-          d.toStart().size(), d.toStop().size(), threads.size(), d.toStart(), d.toStop()));
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[multipeer] churn: +%d -%d → following %d peer(s); start=%s stop=%s",
+              d.toStart().size(), d.toStop().size(), threads.size(), d.toStart(), d.toStop()));
     }
   }
 
@@ -2955,9 +3017,11 @@ public final class MultiPeerFollower {
 
   /** Log a swallowed shadow-compute failure (advisory + best-effort; never reaches the loop). */
   private static void logShadowFailure(RuntimeException shadowFailure) {
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "[peer-governor] shadow computation failed (swallowed, live selection unaffected): %s",
-        shadowFailure));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[peer-governor] shadow computation failed (swallowed, live selection unaffected): %s",
+            shadowFailure));
   }
 
   /**
@@ -3044,14 +3108,18 @@ public final class MultiPeerFollower {
       // Log every non-empty would-be action; throttle the quiescent ("nothing to do") summary so
       // SHADOW does not spam a line every ~60 s in steady state.
       if (hasAction) {
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "[peer-governor] shadow: would %s | live kept active=%d (evicted %d this window)",
-            d.describe(), liveActive, evictedThisWindow));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[peer-governor] shadow: would %s | live kept active=%d (evicted %d this window)",
+                d.describe(), liveActive, evictedThisWindow));
       } else if (nowMillis - lastQuiescentShadowLogMillis >= SHADOW_QUIESCENT_LOG_MILLIS) {
         lastQuiescentShadowLogMillis = nowMillis;
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "[peer-governor] shadow: quiescent (live path within governor targets) | active=%d",
-            liveActive));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[peer-governor] shadow: quiescent (live path within governor targets) | active=%d",
+                liveActive));
       }
     } catch (RuntimeException ignored) {
       // Belt-and-braces: shadowDecision already guards the compute; this guards the gather/log so a
@@ -3082,20 +3150,23 @@ public final class MultiPeerFollower {
       if (trimmed.size() != desired.size()) {
         int activeTarget =
             (warmPool ? warmPoolTargets(hotTarget) : shadowTargets(desired.size())).active();
-        LOG.log(System.Logger.Level.INFO, String.format(
-            "[peer-governor] %s: shed %d over-target peer(s) by quality → keeping %d (active target"
-                + " ~%d)",
-            peerGovernorMode == PeerGovernorMode.ENFORCE ? "enforce" : "flag",
-            desired.size() - trimmed.size(),
-            trimmed.size(),
-            activeTarget));
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[peer-governor] %s: shed %d over-target peer(s) by quality → keeping %d (active"
+                    + " target ~%d)",
+                peerGovernorMode == PeerGovernorMode.ENFORCE ? "enforce" : "flag",
+                desired.size() - trimmed.size(),
+                trimmed.size(),
+                activeTarget));
       }
       return trimmed;
     } catch (RuntimeException e) {
       // Defence in depth: shadowDecision already swallows compute failures, but the gather/log must
       // not strand the loop either — fall back to connect-all (the un-trimmed desired set).
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[peer-governor] act failed (swallowed, fell back to connect-all): %s", e));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format("[peer-governor] act failed (swallowed, fell back to connect-all): %s", e));
       return desired;
     }
   }
@@ -3171,9 +3242,11 @@ public final class MultiPeerFollower {
         }
       }
     } catch (RuntimeException recomputeFailure) {
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] warm/hot recompute failed (swallowed, flags unchanged): %s",
-          recomputeFailure));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] warm/hot recompute failed (swallowed, flags unchanged): %s",
+              recomputeFailure));
     }
   }
 
@@ -3364,14 +3437,15 @@ public final class MultiPeerFollower {
    * 6.1e-6} per window; against mainnet's ~4300 inter-block gaps/day that is ~0.03 chance fires/day
    * (one per ~34 days), versus the ~2/day the e⁻⁷ bar admits.
    *
-   * <p><b>Why higher than {@link #QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS} (2026-08-12 mainnet review).</b>
-   * The e⁻⁷ bar is calibrated for the partition watch, which is ALREADY gated on positive evidence
-   * (bean's own forges advanced the tip through the delivery drought) and so needs only to rule out
-   * a quiet net. A blind blunt reconnect / diffusion shed has no such gate: it is applied to a window
-   * SELECTED for being empty, where "0 blocks seen" carries no information, so it must clear the
-   * base rate on its own. It did not: on mainnet {@code f × 150 s = 7.5 ≥ 7.0} was a CONSTANT, the
-   * escalation was unconditional, and 26 of 27 fires over 8 days were ordinary 154-217 s gaps whose
-   * next block was minted 1-64 s after the reconnect had already torn down every warm bearer.
+   * <p><b>Why higher than {@link #QUIET_IMPLAUSIBLE_EXPECTED_BLOCKS} (2026-08-12 mainnet
+   * review).</b> The e⁻⁷ bar is calibrated for the partition watch, which is ALREADY gated on
+   * positive evidence (bean's own forges advanced the tip through the delivery drought) and so
+   * needs only to rule out a quiet net. A blind blunt reconnect / diffusion shed has no such gate:
+   * it is applied to a window SELECTED for being empty, where "0 blocks seen" carries no
+   * information, so it must clear the base rate on its own. It did not: on mainnet {@code f × 150 s
+   * = 7.5 ≥ 7.0} was a CONSTANT, the escalation was unconditional, and 26 of 27 fires over 8 days
+   * were ordinary 154-217 s gaps whose next block was minted 1-64 s after the reconnect had already
+   * torn down every warm bearer.
    */
   static final double BLIND_RECOVERY_EXPECTED_BLOCKS = 12.0;
 
@@ -3410,8 +3484,9 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * Which arm of {@link #stallResponse} actually decided a {@link StallResponse#RECONNECT_ESCALATED}
-   * — the answer an operator reading the escalation log needs (BEAN-ADR-20260817-17).
+   * Which arm of {@link #stallResponse} actually decided a {@link
+   * StallResponse#RECONNECT_ESCALATED} — the answer an operator reading the escalation log needs
+   * (BEAN-ADR-20260817-17).
    */
   enum EscalationCause {
     /**
@@ -3434,14 +3509,16 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * Attribute an escalation to the arm that decided it. Pure, so the log's honesty is unit-testable.
+   * Attribute an escalation to the arm that decided it. Pure, so the log's honesty is
+   * unit-testable.
    *
    * <p><b>Why this exists.</b> The escalation log used to select its wording with {@code
-   * blindRecoveryWarranted(expectedBlocksInWindow)} alone, so whenever the density arm happened to be
-   * true it printed "quiet implausible …" and credited the density evidence — even when the #136
-   * window count had already made the same decision. On the four bean networks that is <em>always</em>
-   * the case, and the consequence is worse than cosmetic: the {@code ", no fresh peers"} wording is
-   * unreachable at f=0.05, so the one reason an operator could act on is the one never printed.
+   * blindRecoveryWarranted(expectedBlocksInWindow)} alone, so whenever the density arm happened to
+   * be true it printed "quiet implausible …" and credited the density evidence — even when the #136
+   * window count had already made the same decision. On the four bean networks that is
+   * <em>always</em> the case, and the consequence is worse than cosmetic: the {@code ", no fresh
+   * peers"} wording is unreachable at f=0.05, so the one reason an operator could act on is the one
+   * never printed.
    *
    * <p><b>The density arm is inert on every bean network.</b> With {@link
    * #STALL_PRESERVE_QUIET_WINDOWS} = 1, {@link #BLIND_RECOVERY_EXPECTED_BLOCKS} = 12 and {@link
@@ -3453,10 +3530,11 @@ public final class MultiPeerFollower {
    * </ul>
    *
    * The arms therefore agree for every n, and diverge only at {@code n = 1} when {@code f ≥ 0.08},
-   * which no bean network uses (all four run f = 0.05). The arm is kept rather than deleted because it
-   * IS load-bearing on a denser net and the #197 regressions pin that behaviour; what is fixed is the
-   * claim the log made about it. Deleting it would have been the alternative, and would have required
-   * deleting those dense-net assertions — the wrong trade for a predicate that is dormant, not wrong.
+   * which no bean network uses (all four run f = 0.05). The arm is kept rather than deleted because
+   * it IS load-bearing on a denser net and the #197 regressions pin that behaviour; what is fixed
+   * is the claim the log made about it. Deleting it would have been the alternative, and would have
+   * required deleting those dense-net assertions — the wrong trade for a predicate that is dormant,
+   * not wrong.
    *
    * @param consecutiveQuietStalls consecutive watchdog fires on the current frozen tip
    * @param expectedBlocksInFrozenWindow see {@link #expectedBlocksInFrozenWindow}
@@ -3500,35 +3578,35 @@ public final class MultiPeerFollower {
    *
    * <ul>
    *   <li><b>Positive evidence</b> — a peer has been ahead BY HEIGHT ({@link #peerAheadByHeight})
-   *       for at least one full health tick ({@link #peerAheadPersisted}), so a block provably EXISTS
-   *       that we have not adopted. That is the #23 failure shape itself (consensus starved by our
-   *       own tx-serving while the network moves on) and it keeps the original 75 s latency. It is
-   *       also strictly stronger than a bare timer here, because #177 has already force-reconnected
-   *       on a sustained peer-ahead at 45 s — so a peer STILL ahead at 75 s while our tip is frozen
-   *       is anomalous by construction.
-   *       <p><b>The one-tick filter is load-bearing (BEAN-ADR-20260817-07).</b> This arm used to read
-   *       the RAW sample under the claim that it "cannot fire on an ordinary gap: during one there is
-   *       no block for any peer to be ahead with". That is false, and the correction is twelve lines
-   *       of the same loop away: at the CLOSE of an ordinary gap a peer IS ahead by height for the
-   *       duration of the adoption lag (~0.1-1 s), which is exactly why #177 filters the identical
-   *       signal. A 4 s tick landing inside that lag cost ~3-27 spurious sheds/day. The filter is
-   *       purely subtractive — {@code peerAheadPersisted(now, prev)} implies {@code now} — so it can
-   *       only ever remove fires, never add one.
+   *       for at least one full health tick ({@link #peerAheadPersisted}), so a block provably
+   *       EXISTS that we have not adopted. That is the #23 failure shape itself (consensus starved
+   *       by our own tx-serving while the network moves on) and it keeps the original 75 s latency.
+   *       It is also strictly stronger than a bare timer here, because #177 has already
+   *       force-reconnected on a sustained peer-ahead at 45 s — so a peer STILL ahead at 75 s while
+   *       our tip is frozen is anomalous by construction.
+   *       <p><b>The one-tick filter is load-bearing (BEAN-ADR-20260817-07).</b> This arm used to
+   *       read the RAW sample under the claim that it "cannot fire on an ordinary gap: during one
+   *       there is no block for any peer to be ahead with". That is false, and the correction is
+   *       twelve lines of the same loop away: at the CLOSE of an ordinary gap a peer IS ahead by
+   *       height for the duration of the adoption lag (~0.1-1 s), which is exactly why #177 filters
+   *       the identical signal. A 4 s tick landing inside that lag cost ~3-27 spurious sheds/day.
+   *       The filter is purely subtractive — {@code peerAheadPersisted(now, prev)} implies {@code
+   *       now} — so it can only ever remove fires, never add one.
    *   <li><b>Statistical evidence</b> — the blockless freeze has become implausible at this
-   *       network's density ({@link #blindRecoveryWarranted}: 12 expected blocks, ≈240 s at f=0.05).
-   *       This is the never-wedge backstop for a stall so total that the peers' candidate tips froze
-   *       with it, where no peer can ever look ahead. Density unknown ⇒ this path is off and only
-   *       positive evidence can fire, exactly as the other density-gated watchdogs behave.
+   *       network's density ({@link #blindRecoveryWarranted}: 12 expected blocks, ≈240 s at
+   *       f=0.05). This is the never-wedge backstop for a stall so total that the peers' candidate
+   *       tips froze with it, where no peer can ever look ahead. Density unknown ⇒ this path is off
+   *       and only positive evidence can fire, exactly as the other density-gated watchdogs behave.
    *       <p><b>This — not the positive arm — is what covers the recorded #23 incident
    *       (BEAN-ADR-20260817-08).</b> Its RCA ({@code
-   *       lode/research/performance/follow-stall-under-diffusion-load.md}) records zero RollForwards
-   *       on the 2 connected bearers, so no peer was ever ahead by height and the ~305 s freeze was
-   *       detected here, at ~240 s. The 75 s latency is deliberately NOT restored for that shape: it
-   *       would mean firing on the window alone whenever no peer is ahead, i.e. the 110/day rule this
-   *       gate exists to replace. The RCA's own remedy is the right one — #28's delivery-drought
-   *       watchdog covers that exact state (busy, no peer ahead, fresh spares reachable) at 45 s with
-   *       an ADDITIVE top-up, so the fast path belongs to the cheap action and #23 stays the late
-   *       backstop.
+   *       lode/research/performance/follow-stall-under-diffusion-load.md}) records zero
+   *       RollForwards on the 2 connected bearers, so no peer was ever ahead by height and the ~305
+   *       s freeze was detected here, at ~240 s. The 75 s latency is deliberately NOT restored for
+   *       that shape: it would mean firing on the window alone whenever no peer is ahead, i.e. the
+   *       110/day rule this gate exists to replace. The RCA's own remedy is the right one — #28's
+   *       delivery-drought watchdog covers that exact state (busy, no peer ahead, fresh spares
+   *       reachable) at 45 s with an ADDITIVE top-up, so the fast path belongs to the cheap action
+   *       and #23 stays the late backstop.
    * </ul>
    *
    * <p>Pure, so the gate is unit-testable ({@code Regression_23_liveness_requires_block_evidence}).
@@ -3545,11 +3623,12 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * As above, but taking the peer-ahead evidence as an already-FILTERED sample. This is the form the
-   * live loop must use: {@link #livenessTick} passes {@link #peerAheadPersisted}, so a lead that has
-   * not survived a full health tick is not evidence (BEAN-ADR-20260817-07). The 4-argument overload
-   * evaluates the RAW sample and is kept for the pure unit tests of the two arms — the same
-   * raw-vs-live split {@link LivenessWatchdog#stalled(long, boolean, long)} uses for its window.
+   * As above, but taking the peer-ahead evidence as an already-FILTERED sample. This is the form
+   * the live loop must use: {@link #livenessTick} passes {@link #peerAheadPersisted}, so a lead
+   * that has not survived a full health tick is not evidence (BEAN-ADR-20260817-07). The 4-argument
+   * overload evaluates the RAW sample and is kept for the pure unit tests of the two arms — the
+   * same raw-vs-live split {@link LivenessWatchdog#stalled(long, boolean, long)} uses for its
+   * window.
    *
    * @param peerAheadPersisted a peer has been ahead by height for at least one full health tick
    * @param frozenMillis how long the adopted tip has been continuously frozen while busy
@@ -3602,19 +3681,20 @@ public final class MultiPeerFollower {
 
   /**
    * As {@link #stallResponse(long, Collection, int)} but with the network-density evidence (#197):
-   * {@code expectedBlocksInFrozenWindow} is the block count the network was expected to produce over
-   * the freeze we have <b>observed so far</b> ({@link #expectedBlocksInFrozenWindow}). When that
-   * expectation clears the blind-recovery bar ({@link #blindRecoveryWarranted}), a no-peer-ahead
-   * stall is a WEDGE, not quiet — the live Cause-B shape: every followed peer's ChainSync silent
-   * from the same instant, keepalives alive, the candidate tips frozen WITH the stall so no peer can
-   * ever look "ahead" — and the response escalates to the (proven-effective) blunt reconnect at
-   * once. {@code 0.0} (unknown density) keeps the pre-#197 preserve-first behaviour bit-for-bit.
+   * {@code expectedBlocksInFrozenWindow} is the block count the network was expected to produce
+   * over the freeze we have <b>observed so far</b> ({@link #expectedBlocksInFrozenWindow}). When
+   * that expectation clears the blind-recovery bar ({@link #blindRecoveryWarranted}), a
+   * no-peer-ahead stall is a WEDGE, not quiet — the live Cause-B shape: every followed peer's
+   * ChainSync silent from the same instant, keepalives alive, the candidate tips frozen WITH the
+   * stall so no peer can ever look "ahead" — and the response escalates to the (proven-effective)
+   * blunt reconnect at once. {@code 0.0} (unknown density) keeps the pre-#197 preserve-first
+   * behaviour bit-for-bit.
    *
    * <p><b>2026-08-12 recalibration.</b> The caller used to pass {@code f × STALL_RECOVERY_MILLIS} —
    * a per-network constant, so on mainnet ({@code 0.05 × 150 = 7.5 ≥ 7.0}) this branch was taken on
-   * EVERY first fire and the #136 preserve-first path was unreachable. It cost ~3.4 blunt reconnects
-   * a day against ordinary 154-217 s inter-block gaps. Two changes fix it: the evidence now scales
-   * with the observed freeze, and a blind recovery must clear {@link
+   * EVERY first fire and the #136 preserve-first path was unreachable. It cost ~3.4 blunt
+   * reconnects a day against ordinary 154-217 s inter-block gaps. Two changes fix it: the evidence
+   * now scales with the observed freeze, and a blind recovery must clear {@link
    * #BLIND_RECOVERY_EXPECTED_BLOCKS} rather than the partition watch's e⁻⁷ bar.
    *
    * <p><b>And the arm is now DORMANT on every bean network (BEAN-ADR-20260817-17).</b> The
@@ -3645,24 +3725,24 @@ public final class MultiPeerFollower {
    * loop drives (BEAN-ADR-20260817-07). The loop passes {@link #peerAheadPersisted}, so a lead that
    * has not survived a full health tick cannot take {@link StallResponse#RECONNECT_PEER_AHEAD} and
    * with it the blunt {@link #forceReconnectAll()}. That matters more here than on the #23 path: at
-   * the close of an ordinary gap a header has arrived and is not yet adopted, and this gate's action
-   * tears down every warm bearer — including the outbound diffusion duplexes a forge needs —
+   * the close of an ordinary gap a header has arrived and is not yet adopted, and this gate's
+   * action tears down every warm bearer — including the outbound diffusion duplexes a forge needs —
    * precisely while that block is being fetched.
    *
    * <p><b>Rate, derived rather than asserted.</b> Mainnet crosses this 150 s window {@code 4 275 ×
    * P(gap ≥ 150 s) = 2.56×/day}, but a fire can only land inside the adoption lag when the window
-   * elapses DURING it — {@code P(150 s < gap ≤ 154 s) = 1.07e-4} — times the {@code lag/tick ≈ 0.125}
-   * chance the tick samples the lag at all: <b>~0.06 spurious blunt reconnects/day, one per ~17
-   * days</b>. Two orders of magnitude rarer than the #23 sheds the same raw signal cost (3-27/day),
-   * because #23's 75 s window re-arms repeatedly inside a long gap whereas this one fires once and
-   * then escalates on the count. Small — but the action is the expensive one: on a σ ≈ 0.0000855
-   * producer with ~1 elected slot per 5-day epoch, one torn-down diffusion set near an elected slot is
-   * a lost block.
+   * elapses DURING it — {@code P(150 s < gap ≤ 154 s) = 1.07e-4} — times the {@code lag/tick ≈
+   * 0.125} chance the tick samples the lag at all: <b>~0.06 spurious blunt reconnects/day, one per
+   * ~17 days</b>. Two orders of magnitude rarer than the #23 sheds the same raw signal cost
+   * (3-27/day), because #23's 75 s window re-arms repeatedly inside a long gap whereas this one
+   * fires once and then escalates on the count. Small — but the action is the expensive one: on a σ
+   * ≈ 0.0000855 producer with ~1 elected slot per 5-day epoch, one torn-down diffusion set near an
+   * elected slot is a lost block.
    *
    * <p>Detection of a genuine stall is untouched: a sustained lead still reads {@code
    * RECONNECT_PEER_AHEAD} here (and #177 has already reconnected on it at 45 s, 105 s earlier), and
-   * the quiet-stall arms below are unchanged. The collection-taking overload keeps evaluating the raw
-   * sample and is the pure form the #136/#197 unit tests drive.
+   * the quiet-stall arms below are unchanged. The collection-taking overload keeps evaluating the
+   * raw sample and is the pure form the #136/#197 unit tests drive.
    */
   static StallResponse stallResponse(
       boolean peerAheadEvidence, int consecutiveQuietStalls, double expectedBlocksInFrozenWindow) {
@@ -3686,30 +3766,31 @@ public final class MultiPeerFollower {
   }
 
   /**
-   * BEAN-ADR-20260817-20: the clock the tip-freeze watchdog WINDOWS are measured on — monotonic, so a
-   * window is a duration and not a difference between two wall-clock readings.
+   * BEAN-ADR-20260817-20: the clock the tip-freeze watchdog WINDOWS are measured on — monotonic, so
+   * a window is a duration and not a difference between two wall-clock readings.
    *
-   * <p><b>The hazard this closes.</b> Every watchdog window used {@code System.currentTimeMillis()}.
-   * That is tolerable for a bare timer and is not for {@link #livenessCorroborated}, which converts
-   * the elapsed value into a <em>statistical claim about the network</em>: a forward NTP step of
-   * ≥ 240 s with a non-empty mempool makes {@code f × frozenSeconds ≥ 12} true and logs a 240 s
-   * consensus stall that never happened, engaging the shed. A backward step is the mirror image — it
-   * disarms the 75 s #23 window and the 150 s stall watchdog for its duration. This repository has
-   * already lost an epoch's block to wall-clock gating (#201), and the txsub2 path is the in-repo model
-   * to copy ({@code TxIngestActivity} takes {@code System::nanoTime}).
+   * <p><b>The hazard this closes.</b> Every watchdog window used {@code
+   * System.currentTimeMillis()}. That is tolerable for a bare timer and is not for {@link
+   * #livenessCorroborated}, which converts the elapsed value into a <em>statistical claim about the
+   * network</em>: a forward NTP step of ≥ 240 s with a non-empty mempool makes {@code f ×
+   * frozenSeconds ≥ 12} true and logs a 240 s consensus stall that never happened, engaging the
+   * shed. A backward step is the mirror image — it disarms the 75 s #23 window and the 150 s stall
+   * watchdog for its duration. This repository has already lost an epoch's block to wall-clock
+   * gating (#201), and the txsub2 path is the in-repo model to copy ({@code TxIngestActivity} takes
+   * {@code System::nanoTime}).
    *
    * <p><b>Scope, and what deliberately still uses the wall clock.</b> The four tip-freeze windows
    * (#69/#136, #177, #23, #28) are driven entirely from the follow loop, so moving them is
    * self-contained. Two clocks are NOT moved here:
    *
    * <ul>
-   *   <li>the partition watch and its forge-veto anchor, because {@code NetworkDeliveryStamp.atMillis}
-   *       is written from the peer threads AND read by {@link ForgeSyncGate#aheadOnPrivateFork} against
-   *       a caller-supplied wall-clock now — a forge-veto contract that has to move in one piece, with
-   *       its own tests;
-   *   <li>{@link AdoptStuckWatchdog}, whose tick compares the same wall-clock {@code AdoptOutcomeStamp}
-   *       written by the peer threads. Its action is an alarm, never a reconnect, so a clock step
-   *       misreports rather than misacts.
+   *   <li>the partition watch and its forge-veto anchor, because {@code
+   *       NetworkDeliveryStamp.atMillis} is written from the peer threads AND read by {@link
+   *       ForgeSyncGate#aheadOnPrivateFork} against a caller-supplied wall-clock now — a forge-veto
+   *       contract that has to move in one piece, with its own tests;
+   *   <li>{@link AdoptStuckWatchdog}, whose tick compares the same wall-clock {@code
+   *       AdoptOutcomeStamp} written by the peer threads. Its action is an alarm, never a
+   *       reconnect, so a clock step misreports rather than misacts.
    * </ul>
    *
    * <p>Log stamps stay on the wall clock, which is what they are for. No expression mixes the two:
@@ -3791,9 +3872,11 @@ public final class MultiPeerFollower {
         // #130: a permanent wrong-network / version-data refusal — ban so the finally + loop guard
         // exit and ledger-peer churn (via reconcile) never re-dials it. NOT a routine reconnect.
         registry.ban(peer);
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "[multipeer] peer %s BANNED — wrong network / version, no reconnect: %s",
-            peer, wrongNet.reason()));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] peer %s BANNED — wrong network / version, no reconnect: %s",
+                peer, wrongNet.reason()));
       } catch (RuntimeException disconnect) {
         if (!running.getAsBoolean()) {
           return;
@@ -3802,8 +3885,10 @@ public final class MultiPeerFollower {
         // sink-apply failure rethrown by ReorgCoordinator (which now rolls chain+sinks back to stay
         // consistent, σ-drift #35) reaches here too — surface it so the trigger is never silent.
         if (disconnect.getClass() != com.zw3rk.bean.network.mux.MuxException.class) {
-          LOG.log(System.Logger.Level.WARNING, String.format(
-              "[multipeer] peer %s adoption error (reconnecting): %s", peer, disconnect));
+          LOG.log(
+              System.Logger.Level.WARNING,
+              String.format(
+                  "[multipeer] peer %s adoption error (reconnecting): %s", peer, disconnect));
         }
       } finally {
         sessions.remove(peer);
@@ -3964,11 +4049,13 @@ public final class MultiPeerFollower {
     // handshake or the Praos crypto check passing (both are defeated by cross-testnet key reuse).
     if (anchorPoint != null && !intersectPoints.contains(anchorPoint)) {
       registry.ban(peer);
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] peer %s BANNED — foreign/non-descending chain: returned intersection %s is"
-              + " not one of the %d points we offered (does not descend from our chain). Rejecting"
-              + " the fragment; no adopt.",
-          peer, anchorPoint, intersectPoints.size()));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] peer %s BANNED — foreign/non-descending chain: returned intersection %s"
+                  + " is not one of the %d points we offered (does not descend from our chain)."
+                  + " Rejecting the fragment; no adopt.",
+              peer, anchorPoint, intersectPoints.size()));
       return null;
     }
     byte[] anchor = anchorPoint != null ? anchorPoint.hash() : new byte[0];
@@ -3979,10 +4066,13 @@ public final class MultiPeerFollower {
     // the offered-points gate above (which the empty anchor / fallback-start bootstrap passes).
     if (!fastForwardToAnchor(validator, anchor)) {
       registry.ban(peer);
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] peer %s BANNED — intersection %s is not on our chain (not the fallback-start"
-              + " and absent from the chain store). Rejecting the fragment; no adopt.",
-          peer, anchorPoint));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] peer %s BANNED — intersection %s is not on our chain (not the"
+                  + " fallback-start and absent from the chain store). Rejecting the fragment; no"
+                  + " adopt.",
+              peer, anchorPoint));
       return null;
     }
     // #184: inject our committed-chain oracle so the k-bounded window HOLDS its anchor at our
@@ -4000,11 +4090,13 @@ public final class MultiPeerFollower {
     ChainExtension.Parent anchorParent =
         chainDb.extensionParent(anchor).orElseGet(() -> ChainExtension.Parent.hashOnly(anchor));
     if (chainDb.enforcesExactChainExtensions() && !anchorParent.positioned()) {
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] peer %s held — exact chain-extension enforcement has no authoritative"
-              + " local block number/slot for anchor %s; refusing to infer snapshot height"
-              + " (peer is not blamed)",
-          peer, anchorPoint));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] peer %s held — exact chain-extension enforcement has no authoritative"
+                  + " local block number/slot for anchor %s; refusing to infer snapshot height"
+                  + " (peer is not blamed)",
+              peer, anchorPoint));
       return null;
     }
     CandidateFragment fragment =
@@ -4017,9 +4109,11 @@ public final class MultiPeerFollower {
     if (!registry.register(peer, fragment)) {
       return null;
     }
-    LOG.log(System.Logger.Level.INFO, String.format(
-        "[multipeer] peer %s connected; following from %s",
-        peer, anchorPoint != null ? anchorPoint : "origin"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "[multipeer] peer %s connected; following from %s",
+            peer, anchorPoint != null ? anchorPoint : "origin"));
     return new PeerState(fragment, validator);
   }
 
@@ -4081,11 +4175,14 @@ public final class MultiPeerFollower {
     if (fallbackStart != null && earliest.isPresent()) {
       byte[] earliestPrev = BlockHeader.decode(earliest.get().header()).prevHash();
       if (!Arrays.equals(earliestPrev, fallbackStart.hash())) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "[multipeer] #78 SEED GAP: chain store's earliest block (slot %d) does not descend from"
-                + " the seed point %s — refusing to fast-forward a wrong η (stale db vs snapshot)."
-                + " Wipe the chain store, or resume with a nonce checkpoint at the tip.",
-            earliest.get().slotNo(), fallbackStart));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[multipeer] #78 SEED GAP: chain store's earliest block (slot %d) does not descend"
+                    + " from the seed point %s — refusing to fast-forward a wrong η (stale db vs"
+                    + " snapshot). Wipe the chain store, or resume with a nonce checkpoint at the"
+                    + " tip.",
+                earliest.get().slotNo(), fallbackStart));
         return false;
       }
     }
@@ -4109,13 +4206,17 @@ public final class MultiPeerFollower {
       return true; // an unparsed (pre-Conway) anchor: not foldable into η here — nothing to assert
     }
     if (validator.lastFoldedSlot() < anchor.slotNo()) {
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] #78 FOLD TRUNCATED (store gap): fast-forward from seed %s reached slot %d"
-              + " but the anchor is at slot %d — the settled chain is not gapless to the anchor;"
-              + " refusing to seed a partial η.",
-          seedHash == null || seedHash.length == 0 ? "<snapshot base>" : HEX.formatHex(seedHash),
-          validator.lastFoldedSlot(),
-          anchor.slotNo()));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] #78 FOLD TRUNCATED (store gap): fast-forward from seed %s reached slot"
+                  + " %d but the anchor is at slot %d — the settled chain is not gapless to the"
+                  + " anchor; refusing to seed a partial η.",
+              seedHash == null || seedHash.length == 0
+                  ? "<snapshot base>"
+                  : HEX.formatHex(seedHash),
+              validator.lastFoldedSlot(),
+              anchor.slotNo()));
       return false;
     }
     return true;
@@ -4294,17 +4395,22 @@ public final class MultiPeerFollower {
             // re-anchor happens in selectAndMaybeSwitch's REJECTED_TOO_DEEP path once the seed's
             // fragment out-scores our wrong-fork tip. Drop this peer's cursor so it re-intersects.
             if (TrustedPeerReanchorPolicy.isTrusted(peer, seedPeers)) {
-              LOG.log(System.Logger.Level.WARNING, String.format(
-                  "[multipeer] trusted seed %s requested a rollback to %s deeper than k=%d — NOT"
-                      + " banning (it is authoritative); re-intersecting to re-anchor (#183)",
-                  peer, rollBackward.point(), securityParamK));
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "[multipeer] trusted seed %s requested a rollback to %s deeper than k=%d —"
+                          + " NOT banning (it is authoritative); re-intersecting to re-anchor"
+                          + " (#183)",
+                      peer, rollBackward.point(), securityParamK));
               return false;
             }
             registry.ban(peer);
-            LOG.log(System.Logger.Level.WARNING, String.format(
-                "[multipeer] peer %s BANNED — rollback to %s is deeper than k=%d below our tip;"
-                    + " refusing to truncate settled history (#110)",
-                peer, rollBackward.point(), securityParamK));
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "[multipeer] peer %s BANNED — rollback to %s is deeper than k=%d below our tip;"
+                        + " refusing to truncate settled history (#110)",
+                    peer, rollBackward.point(), securityParamK));
             return false;
           }
           if (!state.fragment.rollback(rollBackward.point().hash())) {
@@ -4314,15 +4420,18 @@ public final class MultiPeerFollower {
           // BEAN-AR-20260818-15: false means the undo journal could not reach that point — it had
           // already dropped steps, which the #184 anchor-hold makes reachable because the fragment
           // retains far more headers than the journal keeps. The nonce is then still evolved past
-          // the rollback point, so every header of the re-anchored fork would false-reject against a
+          // the rollback point, so every header of the re-anchored fork would false-reject against
+          // a
           // wrong eta. Take the existing re-intersect path instead of continuing with state we
           // cannot vouch for.
           if (!state.validator.rollbackTo(rollBackward.point().slotNo())) {
-            LOG.log(System.Logger.Level.WARNING, String.format(
-                "[multipeer] peer %s: nonce undo journal does not reach %s — dropping this peer's"
-                    + " validator state to re-intersect rather than follow on a mis-evolved eta"
-                    + " (BEAN-AR-20260818-15)",
-                peer, rollBackward.point()));
+            LOG.log(
+                System.Logger.Level.WARNING,
+                String.format(
+                    "[multipeer] peer %s: nonce undo journal does not reach %s — dropping this"
+                        + " peer's validator state to re-intersect rather than follow on a"
+                        + " mis-evolved eta (BEAN-AR-20260818-15)",
+                    peer, rollBackward.point()));
             return false; // re-intersect on reconnect, same as a below-anchor fragment rollback
           }
           state.pending = 0; // the buffered run was truncated; re-buffer from the new tip
@@ -4374,27 +4483,33 @@ public final class MultiPeerFollower {
       // Alert only when a NEW distinct peer joins the rejector set — so the reconnect-poll re-offer
       // of the same header from the same peer never spams the log, but a growing agreement does.
       if (evidence.added()) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠ [follow-fail-open] %d peer(s)%s serve rejected header %s… at slot %d —"
-                + " likely a bean validation bug, not adversaries; NOT banning, holding + retrying"
-                + " (rejectors=%s)",
-            decision.distinctRejectors(),
-            decision.seedRejected() ? " incl. configured seed" : "",
-            hashHex.substring(0, Math.min(16, hashHex.length())),
-            header.slot(),
-            evidence.rejectors()));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ [follow-fail-open] %d peer(s)%s serve rejected header %s… at slot %d — likely a"
+                    + " bean validation bug, not adversaries; NOT banning, holding + retrying"
+                    + " (rejectors=%s)",
+                decision.distinctRejectors(),
+                decision.seedRejected() ? " incl. configured seed" : "",
+                hashHex.substring(0, Math.min(16, hashHex.length())),
+                header.slot(),
+                evidence.rejectors()));
       }
       if (!lifted.isEmpty()) {
-        LOG.log(System.Logger.Level.WARNING, String.format(
-            "⚠ [follow-fail-open] lifted %d earlier ban(s) on the now-fail-open header %s…: %s",
-            lifted.size(), hashHex.substring(0, Math.min(16, hashHex.length())), lifted));
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ [follow-fail-open] lifted %d earlier ban(s) on the now-fail-open header %s…: %s",
+                lifted.size(), hashHex.substring(0, Math.min(16, hashHex.length())), lifted));
       }
       return; // failed open — the peer is NOT banned; the follow does not wedge
     }
     registry.ban(peer); // single / sub-quorum adversary → still banned, as today
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "[multipeer] peer %s BANNED — invalid/non-linking header at slot %d",
-        peer, header.slot()));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[multipeer] peer %s BANNED — invalid/non-linking header at slot %d",
+            peer, header.slot()));
   }
 
   /** Adopt the buffered run (if any): run the cross-peer select, which fetches it in one batch. */
@@ -4434,7 +4549,8 @@ public final class MultiPeerFollower {
     // any fetch through budgetedSessionFetch (4s budget, abandon-on-expiry -> CANNOT_FETCH, retry
     // next tick). A bare fetch here lets one hung peer freeze the adopted tip for the full mux
     // timeout (forge-on-fork orphans, deep reorgs). Pinned by ArchitectureTest
-    // .everyMultiPeerFetchRangeIsBudgetedOrTheAdapterDelegation + Regression_125_reorg_fetch_budget.
+    // .everyMultiPeerFetchRangeIsBudgetedOrTheAdapterDelegation +
+    // Regression_125_reorg_fetch_budget.
     synchronized (selectionMonitor) {
       SelectView ourTip = chainDbTipView().orElse(GENESIS_FLOOR);
       Map<String, SelectView> tips = registry.candidateTips();
@@ -4446,99 +4562,153 @@ public final class MultiPeerFollower {
       // consistent snapshot, so the forge gate can VRF-tiebreak an equal-height fork (not just
       // compare heights). Read on this same follow path, off the forge thread.
       bestCandidateViewCache = bestCandidateSnapshot(tips);
-      Optional<String> winner = selection.bestPeer(ourTip, tips);
-      if (winner.isEmpty()) {
-        // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
-        // producer
-        // path a strictly-HIGHER stale own-fork has no other escape (clause-1 needs the network to
-        // out-grow us by block-number — unbounded), so actively re-anchor to a fresher network
-        // candidate when the far-behind + drought + fresher-slot gate holds. Default OFF (no-op).
+      if (tips.isEmpty()) {
         maybeReanchorStaleOwnFork(ourTip, tips);
-        return; // our chain is preferred (or the stale-fork re-anchor handled it)
+        return;
       }
-      // #184 (LF-3): prefer the operator-trusted seed's chain at an equal-height DIVERGENCE. When
-      // the
-      // strict-Praos winner is an UNTRUSTED peer whose tip is the same height as a trusted seed's
-      // but
-      // a DIFFERENT block (a genuine competing fork — e.g. an untrusted --ledger-peers peer that
-      // forked from the seed's canonical), adopt the TRUSTED seed's block instead: the seed is
-      // authoritative, so building on the untrusted sibling strands bean on a minority fork it must
-      // then reorg back off. This only redirects the knife-edge equal-height tie — a
-      // strictly-longer
-      // chain (from either) still wins by length, so an untrusted peer on the SAME chain as the
-      // seed
-      // keeps serving fast catch-up unchanged (the seed is not a throughput gate).
-      String peer = preferTrustedSeedAtEqualHeight(winner.get(), tips);
-      CandidateFragment fragment = registry.fragment(peer).orElse(null);
-      PeerSession session = sessions.get(peer);
-      if (fragment == null || session == null) {
-        return; // the peer vanished mid-decision
-      }
-      // FOLLOW-3 (2026-07-13 review §A): take the (anchorHash, headers) pair ATOMICALLY. Reading
-      // the
-      // two separately can straddle a concurrent extend() at maxLength — the window slides the
-      // anchor
-      // past the headers between the reads, the executor's linkage fails, and an honest catch-up
-      // peer
-      // is banned for the torn read. The snapshot guarantees the anchor links to headers[0]. Reused
-      // below for the header-format observation + fetch metric so the whole pass sees one view.
-      CandidateFragment.Snapshot fragSnap = fragment.snapshot();
-      ChainDbReorgExecutor executor =
-          gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
-      // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg re-checks
-      // it
-      // against the LIVE tip immediately before committing (stillPreferredAtCommit), so a forge
-      // that
-      // lands on our tip during the body fetch (ForgeLoop.addBlock runs off selectionMonitor) is
-      // not
-      // rolled off without the equal-height VRF tie-break.
-      List<BlockHeader> snapHeaders = fragSnap.headers();
-      SelectView candidateTip =
-          snapHeaders.isEmpty() ? ourTip : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
-      ChainDbReorgExecutor.ExecReport report =
-          executor.executeReport(
-              fragSnap.anchorHash(), snapHeaders, () -> stillPreferredAtCommit(peer, candidateTip));
-      ChainSelection.Outcome outcome = report.outcome();
-      if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
-        // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The ban
-        // here is a long-range-attack defense for UNTRUSTED peers — honest Praos never needs a >k
-        // fork. But when the peer is an operator-configured TRUSTED seed/bootstrap, that same
-        // divergence means BEAN adopted the wrong fork (a minority fork after a fast resync, or a
-        // testnet respin), NOT that the seed is attacking: the seed is authoritative. Banning it
-        // strands bean on its wrong fork with no path back to canonical and WEDGES the node (the
-        // live symptom: frozen at block N while the seed held a validated chain ahead). So a
-        // trusted
-        // peer is NEVER banned — instead we RE-ANCHOR onto its chain via a bounded deep rollback.
-        switch (TrustedPeerReanchorPolicy.onDeepFork(peer, seedPeers)) {
-          case BAN -> {
-            registry.ban(
-                peer); // a >k fork honest Praos never requires (untrusted → attack defense)
-            LOG.log(System.Logger.Level.WARNING, String.format("[multipeer] peer %s BANNED — fork deeper than k", peer));
+
+      Map<String, SelectView> remainingTips = new HashMap<>(tips);
+      while (!remainingTips.isEmpty()) {
+        Optional<String> winner = selection.bestPeer(ourTip, remainingTips);
+        if (winner.isEmpty()) {
+          // Fix 1 (adopt-side fork-lock escape): bestPeer kept bean's own chain. On the leios
+          // producer
+          // path a strictly-HIGHER stale own-fork has no other escape (clause-1 needs the network
+          // to
+          // out-grow us by block-number — unbounded), so actively re-anchor to a fresher network
+          // candidate when the far-behind + drought + fresher-slot gate holds. Default OFF (no-op).
+          if (remainingTips.size() == tips.size()) {
+            maybeReanchorStaleOwnFork(ourTip, tips);
           }
-          case REANCHOR ->
+          return; // our chain is preferred (or no remaining candidate beats our tip)
+        }
+        // #184 (LF-3): prefer the operator-trusted seed's chain at an equal-height DIVERGENCE. When
+        // the
+        // strict-Praos winner is an UNTRUSTED peer whose tip is the same height as a trusted seed's
+        // but
+        // a DIFFERENT block (a genuine competing fork — e.g. an untrusted --ledger-peers peer that
+        // forked from the seed's canonical), adopt the TRUSTED seed's block instead: the seed is
+        // authoritative, so building on the untrusted sibling strands bean on a minority fork it
+        // must
+        // then reorg back off. This only redirects the knife-edge equal-height tie — a
+        // strictly-longer
+        // chain (from either) still wins by length, so an untrusted peer on the SAME chain as the
+        // seed
+        // keeps serving fast catch-up unchanged (the seed is not a throughput gate).
+        String peer = preferTrustedSeedAtEqualHeight(winner.get(), remainingTips);
+        CandidateFragment fragment = registry.fragment(peer).orElse(null);
+        PeerSession session = sessions.get(peer);
+        if (fragment == null || session == null) {
+          remainingTips.remove(peer);
+          continue; // the peer vanished mid-decision
+        }
+        // FOLLOW-3 (2026-07-13 review §A): take the (anchorHash, headers) pair ATOMICALLY. Reading
+        // the
+        // two separately can straddle a concurrent extend() at maxLength — the window slides the
+        // anchor
+        // past the headers between the reads, the executor's linkage fails, and an honest catch-up
+        // peer
+        // is banned for the torn read. The snapshot guarantees the anchor links to headers[0].
+        // Reused
+        // below for the header-format observation + fetch metric so the whole pass sees one view.
+        CandidateFragment.Snapshot fragSnap = fragment.snapshot();
+        ChainDbReorgExecutor executor =
+            gated(new ChainDbReorgExecutor(chainDb, coordinator, branchBuilderFor(session)));
+        // FOLLOW-5 (2026-07-13 review §A): the candidate tip this switch adopts. The reorg
+        // re-checks
+        // it
+        // against the LIVE tip immediately before committing (stillPreferredAtCommit), so a forge
+        // that
+        // lands on our tip during the body fetch (ForgeLoop.addBlock runs off selectionMonitor) is
+        // not
+        // rolled off without the equal-height VRF tie-break.
+        List<BlockHeader> snapHeaders = fragSnap.headers();
+        SelectView candidateTip =
+            snapHeaders.isEmpty()
+                ? ourTip
+                : SelectView.from(snapHeaders.get(snapHeaders.size() - 1));
+        ChainDbReorgExecutor.ExecReport report =
+            executor.executeReport(
+                fragSnap.anchorHash(),
+                snapHeaders,
+                () -> stillPreferredAtCommit(peer, candidateTip));
+        ChainSelection.Outcome outcome = report.outcome();
+        boolean trustedSeedReanchorHeld = false;
+        if (outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
+          // #183 (LF-2): a candidate whose preferred chain forks DEEPER THAN k below our tip. The
+          // ban
+          // here is a long-range-attack defense for UNTRUSTED peers — honest Praos never needs a >k
+          // fork. But when the peer is an operator-configured TRUSTED seed/bootstrap, that same
+          // divergence means BEAN adopted the wrong fork (a minority fork after a fast resync, or a
+          // testnet respin), NOT that the seed is attacking: the seed is authoritative. Banning it
+          // strands bean on its wrong fork with no path back to canonical and WEDGES the node (the
+          // live symptom: frozen at block N while the seed held a validated chain ahead). So a
+          // trusted
+          // peer is NEVER banned — instead we RE-ANCHOR onto its chain via a bounded deep rollback.
+          switch (TrustedPeerReanchorPolicy.onDeepFork(peer, seedPeers)) {
+            case BAN -> {
+              registry.ban(
+                  peer); // a >k fork honest Praos never requires (untrusted → attack defense)
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format("[multipeer] peer %s BANNED — fork deeper than k", peer));
+            }
+            case REANCHOR -> {
               outcome =
                   reAnchorToTrustedPeer(peer, fragment, session, report); // never ban the seed
+              // A HELD re-anchor (the ancestor settled off the store) must end the tick — see the
+              // fall-through guard below.
+              trustedSeedReanchorHeld = outcome != ChainSelection.Outcome.SWITCHED;
+            }
+          }
         }
-      }
-      // #184b (LF-4): the tip did NOT advance this tick while a candidate out-scored us — pin WHY,
-      // precisely and throttled, so a live run says the death point (a forward catch-up whose byte-
-      // chunked body fetch still timed out vs a genuine deep fork the coordinator refused) instead
-      // of
-      // guessing. This is the instrumentation the prior LF passes lacked.
-      if (outcome != ChainSelection.Outcome.SWITCHED) {
-        logStuckAdopt(peer, report, outcome);
-        // Adopt-stuck watch: remember the last ATTEMPTED-but-not-adopted outcome so the follow
-        // loop's adopt-stuck watchdog can tell "peers ahead + we cannot fetch/verify their bodies"
-        // (CANNOT_FETCH — the alarming class) from a correctly-rejected >k deep fork
-        // (REJECTED_TOO_DEEP) or a benign KEPT (the candidate did not out-score us — NOT recorded,
-        // so a KEPT tick can never clobber a recent real failure).
-        if (outcome == ChainSelection.Outcome.CANNOT_FETCH
-            || outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
-          lastAdoptStuckOutcome =
-              new AdoptOutcomeStamp(System.currentTimeMillis(), outcome, report.tipBlockNo(), peer);
+        // #184b (LF-4): the tip did NOT advance this tick while a candidate out-scored us — pin
+        // WHY,
+        // precisely and throttled, so a live run says the death point (a forward catch-up whose
+        // byte-
+        // chunked body fetch still timed out vs a genuine deep fork the coordinator refused)
+        // instead
+        // of
+        // guessing. This is the instrumentation the prior LF passes lacked.
+        if (outcome != ChainSelection.Outcome.SWITCHED) {
+          logStuckAdopt(peer, report, outcome);
+          // Adopt-stuck watch: remember the last ATTEMPTED-but-not-adopted outcome so the follow
+          // loop's adopt-stuck watchdog can tell "peers ahead + we cannot fetch/verify their
+          // bodies"
+          // (CANNOT_FETCH — the alarming class) from a correctly-rejected >k deep fork
+          // (REJECTED_TOO_DEEP) or a benign KEPT (the candidate did not out-score us — NOT
+          // recorded,
+          // so a KEPT tick can never clobber a recent real failure).
+          if (outcome == ChainSelection.Outcome.CANNOT_FETCH
+              || outcome == ChainSelection.Outcome.REJECTED_TOO_DEEP) {
+            lastAdoptStuckOutcome =
+                new AdoptOutcomeStamp(
+                    System.currentTimeMillis(), outcome, report.tipBlockNo(), peer);
+          }
+          if (outcome == ChainSelection.Outcome.CANNOT_FETCH) {
+            consecutiveCannotFetch.merge(peer, 1, Integer::sum);
+            peerMetrics.recordFailure(ShadowGovernor.addressFor(peer));
+          }
+          // DEF-01 (R-M1b/c): fall through in the same tick to the next candidate whose tip beats
+          // ours
+          //
+          // EXCEPT after a HELD trusted-seed re-anchor. reAnchorToTrustedPeer's contract is to
+          // "hold without banning, letting the reconnect / multi-point re-intersect (#67)
+          // re-anchor the fragment shallower over the following ticks" — a deliberate WAIT. Falling
+          // through here would defeat it twice over: the seed has just been removed from
+          // remainingTips, so preferTrustedSeedAtEqualHeight can no longer redirect to it, and the
+          // next candidate may be an UNTRUSTED peer holding the equal-height sibling fork that
+          // #184 (LF-3) exists to refuse. Adopting it strands bean on the minority fork the seed
+          // was about to pull it off — the #183 wedge, re-entered through the fall-through. So a
+          // held re-anchor ends the tick, exactly as it did before DEF-01.
+          if (trustedSeedReanchorHeld) {
+            return;
+          }
+          remainingTips.remove(peer);
+          continue;
         }
-      }
-      if (outcome == ChainSelection.Outcome.SWITCHED) {
+        // outcome == ChainSelection.Outcome.SWITCHED:
+        consecutiveCannotFetch.remove(peer);
         adopted++;
         // Adopt-stuck watch: a successful adoption clears the failing state at once, so the
         // watchdog
@@ -4595,15 +4765,18 @@ public final class MultiPeerFollower {
                   // Partition forge-veto: bump the monotonic delivery epoch so the follow loop
                   // clears any partition-confirmation streak and lifts the forge veto at once.
                   networkDeliveryEpoch.incrementAndGet();
-                  LOG.log(System.Logger.Level.INFO, String.format(
-                      "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)",
-                      peer, t.blockNo(), t.slotNo(), adoptedRun));
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "[multipeer] adopted run via %s → tip block %d at slot %d (run #%d)",
+                          peer, t.blockNo(), t.slotNo(), adoptedRun));
                   if (tipEvents != null) {
                     tipEvents.publish(
                         new TipEvent(
                             t.slotNo(), t.blockNo(), t.hash(), System.currentTimeMillis()));
                   }
                 });
+        return;
       }
     }
   }
@@ -4659,18 +4832,20 @@ public final class MultiPeerFollower {
     }
     lastStaleForkReanchorFireMillis = now;
     boolean enforce = staleForkReanchorMode == MultiPeerSelection.StaleForkReanchorMode.ENFORCE;
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "🚨 [multipeer] stale-fork-reanchor %s %s bean tip block %d slot %d (private fork) → peer"
-            + " %s candidate block %d slot %d — behind wall-clock %d slots, drought %ds",
-        enforce ? "ENFORCE" : "MONITOR",
-        enforce ? "re-anchoring" : "would re-anchor",
-        ourTip.blockNo(),
-        ourTip.slot(),
-        d.peer(),
-        d.candidate().blockNo(),
-        d.candidate().slot(),
-        d.wallClockGap(),
-        d.droughtMillis() / 1000));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "🚨 [multipeer] stale-fork-reanchor %s %s bean tip block %d slot %d (private fork) →"
+                + " peer %s candidate block %d slot %d — behind wall-clock %d slots, drought %ds",
+            enforce ? "ENFORCE" : "MONITOR",
+            enforce ? "re-anchoring" : "would re-anchor",
+            ourTip.blockNo(),
+            ourTip.slot(),
+            d.peer(),
+            d.candidate().blockNo(),
+            d.candidate().slot(),
+            d.wallClockGap(),
+            d.droughtMillis() / 1000));
     if (enforce) {
       reanchorStaleOwnForkTo(d.peer());
     }
@@ -4701,10 +4876,12 @@ public final class MultiPeerFollower {
     ChainDbReorgExecutor.ExecReport report =
         executor.executeReport(fragSnap.anchorHash(), fragSnap.headers());
     if (report.outcome() != ChainSelection.Outcome.SWITCHED) {
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] stale-fork-reanchor ENFORCE could not adopt %s this tick (outcome=%s) —"
-              + " retrying next window",
-          peer, report.outcome()));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] stale-fork-reanchor ENFORCE could not adopt %s this tick (outcome=%s) —"
+                  + " retrying next window",
+              peer, report.outcome()));
       return;
     }
     adopted++;
@@ -4724,10 +4901,12 @@ public final class MultiPeerFollower {
               lastNetworkDelivery =
                   new NetworkDeliveryStamp(System.currentTimeMillis(), t.blockNo());
               networkDeliveryEpoch.incrementAndGet();
-              LOG.log(System.Logger.Level.INFO, String.format(
-                  "[multipeer] stale-fork-reanchor ENFORCE re-anchored via %s → tip block %d at"
-                      + " slot %d (run #%d)",
-                  peer, t.blockNo(), t.slotNo(), adoptedRun));
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "[multipeer] stale-fork-reanchor ENFORCE re-anchored via %s → tip block %d at"
+                          + " slot %d (run #%d)",
+                      peer, t.blockNo(), t.slotNo(), adoptedRun));
               if (tipEvents != null) {
                 tipEvents.publish(
                     new TipEvent(t.slotNo(), t.blockNo(), t.hash(), System.currentTimeMillis()));
@@ -4747,27 +4926,28 @@ public final class MultiPeerFollower {
 
   /**
    * FOLLOW-5 (2026-07-13 review §A): re-read the LIVE chain tip and decide whether the switch to
-   * {@code peer}'s {@code candidateTip} is still the one the selection would make — the commit guard
-   * the reorg executor evaluates immediately before switching. Between the selection snapshot and
-   * the commit, the forge (off {@code selectionMonitor}) can land a competing block on our tip; if
-   * the candidate is no longer selected against that fresher tip, the switch aborts (KEPT) rather
-   * than roll the fresh forge off.
+   * {@code peer}'s {@code candidateTip} is still the one the selection would make — the commit
+   * guard the reorg executor evaluates immediately before switching. Between the selection snapshot
+   * and the commit, the forge (off {@code selectionMonitor}) can land a competing block on our tip;
+   * if the candidate is no longer selected against that fresher tip, the switch aborts (KEPT)
+   * rather than roll the fresh forge off.
    *
-   * <p><b>A-HIGH-04 (2026-08-17 catalogue): re-run the SELECTION, not the raw strict order.</b> This
-   * used to evaluate {@code selection.order().preferCandidate(currentTip, candidateTip)} directly —
-   * but under the #171/#175 producer policy that predicate being FALSE is exactly what routes a
-   * decision through {@link MultiPeerSelection#bestPeer}'s equal-height self-abandon clause (our own
-   * forge wins the VRF tiebreak, which is why keeping it strands the producer on a 100%-orphan
-   * private fork). So the guard vetoed every abandoned switch by construction, the executor reported
-   * KEPT after fetching the bodies, and the deployed {@code --abandon-equal-height-fork} was inert.
-   * Re-folding {@code bestPeer} over the single decided candidate re-checks the SAME policy that
-   * selected it against the LIVE tip — which is byte-identical to the old strict predicate whenever
-   * the abandon policy is off (every follower / relayed producer), and on the abandon path
-   * re-validates that clause's own precondition (equal height, a different block, inside the {@link
-   * com.zw3rk.bean.consensus.ChainOrder} VRF window). The forge race FOLLOW-5 exists to catch
-   * is preserved on both paths: a forge that lands a strictly-HIGHER block during the fetch leaves
-   * the candidate neither strictly preferred nor equal-height, so the switch still aborts. Uses the
-   * selection itself, never a re-invented comparator. Called under {@code selectionMonitor}.
+   * <p><b>A-HIGH-04 (2026-08-17 catalogue): re-run the SELECTION, not the raw strict order.</b>
+   * This used to evaluate {@code selection.order().preferCandidate(currentTip, candidateTip)}
+   * directly — but under the #171/#175 producer policy that predicate being FALSE is exactly what
+   * routes a decision through {@link MultiPeerSelection#bestPeer}'s equal-height self-abandon
+   * clause (our own forge wins the VRF tiebreak, which is why keeping it strands the producer on a
+   * 100%-orphan private fork). So the guard vetoed every abandoned switch by construction, the
+   * executor reported KEPT after fetching the bodies, and the deployed {@code
+   * --abandon-equal-height-fork} was inert. Re-folding {@code bestPeer} over the single decided
+   * candidate re-checks the SAME policy that selected it against the LIVE tip — which is
+   * byte-identical to the old strict predicate whenever the abandon policy is off (every follower /
+   * relayed producer), and on the abandon path re-validates that clause's own precondition (equal
+   * height, a different block, inside the {@link com.zw3rk.bean.consensus.ChainOrder} VRF
+   * window). The forge race FOLLOW-5 exists to catch is preserved on both paths: a forge that lands
+   * a strictly-HIGHER block during the fetch leaves the candidate neither strictly preferred nor
+   * equal-height, so the switch still aborts. Uses the selection itself, never a re-invented
+   * comparator. Called under {@code selectionMonitor}.
    */
   private boolean stillPreferredAtCommit(String peer, SelectView candidateTip) {
     SelectView currentTip = chainDbTipView().orElse(GENESIS_FLOOR);
@@ -4788,10 +4968,12 @@ public final class MultiPeerFollower {
     String chosen =
         TrustedPeerReanchorPolicy.preferTrustedSeedAtEqualHeight(winner, tips, seedPeers);
     if (!chosen.equals(winner)) {
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] equal-height divergence at block %d: preferring trusted seed %s over"
-              + " untrusted %s (converge on canonical, not a minority fork; #184)",
-          tips.get(winner).blockNo(), chosen, winner));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] equal-height divergence at block %d: preferring trusted seed %s over"
+                  + " untrusted %s (converge on canonical, not a minority fork; #184)",
+              tips.get(winner).blockNo(), chosen, winner));
     }
     return chosen;
   }
@@ -4832,16 +5014,19 @@ public final class MultiPeerFollower {
     lastReanchorAttemptMillis.put(peer, now);
     long ourBlockNo = chainDbTipView().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
     long trustedBlockNo = fragment.tip().map(SelectView::blockNo).orElse(Long.MIN_VALUE);
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "[multipeer] trusted seed %s offers a chain forked deeper than k below our tip (our block"
-            + " %d, seed block %d, ancestor block %d depth %d vs k=%d) — RE-ANCHORING onto the"
-            + " trusted canonical chain instead of banning (bean was on the wrong fork; #183)",
-        peer,
-        ourBlockNo,
-        trustedBlockNo,
-        shallowReport.ancestorBlockNo(),
-        shallowReport.rollbackDepth(),
-        securityParamK));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[multipeer] trusted seed %s offers a chain forked deeper than k below our tip (our"
+                + " block %d, seed block %d, ancestor block %d depth %d vs k=%d) — RE-ANCHORING"
+                + " onto the trusted canonical chain instead of banning (bean was on the wrong"
+                + " fork; #183)",
+            peer,
+            ourBlockNo,
+            trustedBlockNo,
+            shallowReport.ancestorBlockNo(),
+            shallowReport.rollbackDepth(),
+            securityParamK));
     // Retry the reorg with the depth bound bypassed — trusted-only. #184b: the byte-bounded
     // chunking
     // (default, via the 4-arg ctor) also chunks THIS deep re-anchor's post-fork forward catch-up,
@@ -4867,13 +5052,15 @@ public final class MultiPeerFollower {
     ChainSelection.Outcome outcome = report.outcome();
     if (outcome == ChainSelection.Outcome.SWITCHED) {
       lastReanchorAttemptMillis.remove(peer); // converged (a chunk landed) — clear the backoff
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] RE-ANCHORED onto trusted seed %s → adopted a chunk of its chain (deep"
-              + " rollback past k; +%d blk / %.1f MB, %d ahead remaining)",
-          peer,
-          report.chunkBlocks(),
-          report.chunkBytes() / (1024.0 * 1024.0),
-          Math.max(0, report.suffixBlocks() - report.chunkBlocks())));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] RE-ANCHORED onto trusted seed %s → adopted a chunk of its chain (deep"
+                  + " rollback past k; +%d blk / %.1f MB, %d ahead remaining)",
+              peer,
+              report.chunkBlocks(),
+              report.chunkBytes() / (1024.0 * 1024.0),
+              Math.max(0, report.suffixBlocks() - report.chunkBlocks())));
     } else {
       // #184b: say the REAL reason precisely — the old blanket "common ancestor not yet a stored
       // block" lied (it printed for ANY non-switch, incl. a refused deep rollback or an unfetchable
@@ -4901,9 +5088,12 @@ public final class MultiPeerFollower {
                     + " re-sync)",
                 report.ancestorBlockNo(), report.rollbackDepth(), securityParamK);
       }
-      LOG.log(System.Logger.Level.WARNING, String.format(
-          "[multipeer] trusted seed %s re-anchor pending (outcome=%s): %s; holding (NOT banned)",
-          peer, outcome, reason));
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "[multipeer] trusted seed %s re-anchor pending (outcome=%s): %s; holding (NOT"
+                  + " banned)",
+              peer, outcome, reason));
       // Normalise a non-switch to REJECTED_TOO_DEEP so the caller neither adopts nor bans.
       outcome = ChainSelection.Outcome.REJECTED_TOO_DEEP;
     }
@@ -4944,23 +5134,25 @@ public final class MultiPeerFollower {
         r.rollbackDepth() == 0
             ? "forward-catch-up"
             : (r.rollbackDepth() > securityParamK ? "deep-fork(>k)" : "reorg");
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "[multipeer] adopt STUCK via %s (trusted=%b): outcome=%s shape=%s ourTip=%d ancestor=%d"
-            + " stored=%b rollbackDepth=%d vs k=%d ahead=%d blk chunk=%d blk / %.1f MB"
-            + " bodiesFetched=%b",
-        peer,
-        registry.isTrusted(peer),
-        outcome,
-        shape,
-        r.tipBlockNo(),
-        r.ancestorBlockNo(),
-        r.ancestorStored(),
-        r.rollbackDepth(),
-        securityParamK,
-        r.suffixBlocks(),
-        r.chunkBlocks(),
-        r.chunkBytes() / (1024.0 * 1024.0),
-        r.bodiesFetched()));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[multipeer] adopt STUCK via %s (trusted=%b): outcome=%s shape=%s ourTip=%d ancestor=%d"
+                + " stored=%b rollbackDepth=%d vs k=%d ahead=%d blk chunk=%d blk / %.1f MB"
+                + " bodiesFetched=%b",
+            peer,
+            registry.isTrusted(peer),
+            outcome,
+            shape,
+            r.tipBlockNo(),
+            r.ancestorBlockNo(),
+            r.ancestorStored(),
+            r.rollbackDepth(),
+            securityParamK,
+            r.suffixBlocks(),
+            r.chunkBlocks(),
+            r.chunkBytes() / (1024.0 * 1024.0),
+            r.bodiesFetched()));
   }
 
   /**
@@ -4980,9 +5172,11 @@ public final class MultiPeerFollower {
     lastFetchFailDiagMillis = now;
     long fromBlk = headers.get(0).blockNo();
     long toBlk = headers.get(headers.size() - 1).blockNo();
-    LOG.log(System.Logger.Level.WARNING, String.format(
-        "[multipeer] body-fetch FAILED for %d-block chunk (block %d..%d): %s",
-        headers.size(), fromBlk, toBlk, reason));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "[multipeer] body-fetch FAILED for %d-block chunk (block %d..%d): %s",
+            headers.size(), fromBlk, toBlk, reason));
   }
 
   /**
@@ -5006,9 +5200,10 @@ public final class MultiPeerFollower {
    * the branch it switched to. Each {@code observe} records one committed switch, so a rollback of
    * {@code droppedBlocks} canonical blocks invalidates at most that many observations — passing the
    * block count is therefore never an under-drop (the detector clamps it to its window, a full
-   * reset). Without this, {@code K} adopted-then-reorged 12-field headers keep {@code shouldForgeV2()}
-   * latched and the producer forges born-orphan v2 headers a still-10-field canonical chain rejects.
-   * Called under {@code selectionMonitor}, on the same path as {@link #observeAdoptedHeaderFormat}.
+   * reset). Without this, {@code K} adopted-then-reorged 12-field headers keep {@code
+   * shouldForgeV2()} latched and the producer forges born-orphan v2 headers a still-10-field
+   * canonical chain rejects. Called under {@code selectionMonitor}, on the same path as {@link
+   * #observeAdoptedHeaderFormat}.
    */
   private void rollbackAdoptedHeaderFormat(long droppedBlocks) {
     var detector = leiosHeaderDetector;

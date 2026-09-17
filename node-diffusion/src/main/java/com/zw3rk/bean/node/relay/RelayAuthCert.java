@@ -17,10 +17,10 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Ed25519;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
@@ -179,11 +179,11 @@ public record RelayAuthCert(
       throw new IllegalArgumentException(
           "relay-auth cert: expected a 5-element array, got " + arity);
     }
-    byte[] authVKey = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] authVKey = CborSegments.bytes(r.readByteString());
     long counter = r.readUInt();
     long networkMagic = r.readUInt();
     long expiresAtEpochSecond = r.readUInt();
-    byte[] coldSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] coldSignature = CborSegments.bytes(r.readByteString());
     return new RelayAuthCert(authVKey, counter, networkMagic, expiresAtEpochSecond, coldSignature);
   }
 }

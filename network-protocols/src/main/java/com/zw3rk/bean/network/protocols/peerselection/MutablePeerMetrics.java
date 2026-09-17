@@ -24,9 +24,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * The peer-selection layer's own observations of peer quality, feeding {@link
  * PeerSelectionPolicy#byQuality}: connection failures (a failing peer is worse), the tepid flag (a
- * peer just demoted hot→warm is a worse re-promotion/keep candidate), and — the realised cardano-node
- * hot-peer ranking ({@code upstreamyness + fetchynessBlocks}; ouroboros-network's {@code
- * policyPickHotPeersToDemote}) — two delivery signals:
+ * peer just demoted hot→warm is a worse re-promotion/keep candidate), and — the realised
+ * cardano-node hot-peer ranking ({@code upstreamyness + fetchynessBlocks}; ouroboros-network's
+ * {@code policyPickHotPeersToDemote}) — two delivery signals:
  *
  * <ul>
  *   <li><b>delivery recency</b> ({@code upstreamyness}, {@link #markServed}): a peer that recently
@@ -36,9 +36,9 @@ import java.util.concurrent.ConcurrentHashMap;
  *       keeping.
  * </ul>
  *
- * <p>Both are decaying <em>bonuses</em> windowed by {@link #DELIVER_WINDOW_NANOS}: they lapse unless
- * the peer keeps delivering/being-fetched-from, so a once-fast-then-quiet peer drifts back to
- * neutral and is eligible for churn. The fetch bonus is a flat {@link #FETCH_WEIGHT} (the block
+ * <p>Both are decaying <em>bonuses</em> windowed by {@link #DELIVER_WINDOW_NANOS}: they lapse
+ * unless the peer keeps delivering/being-fetched-from, so a once-fast-then-quiet peer drifts back
+ * to neutral and is eligible for churn. The fetch bonus is a flat {@link #FETCH_WEIGHT} (the block
  * count only gates whether a real fetch happened — {@code blocks <= 0} records nothing); it mirrors
  * {@link #markServed}'s flat recency bonus rather than accumulating per-block, keeping the combined
  * positive signal bounded.
@@ -89,6 +89,10 @@ public final class MutablePeerMetrics implements PeerMetrics {
 
   public void clearFailures(PeerAddress peer) {
     failures.remove(peer);
+  }
+
+  public int failures(PeerAddress peer) {
+    return failures.getOrDefault(peer, 0);
   }
 
   public void markTepid(PeerAddress peer) {

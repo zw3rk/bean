@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
@@ -26,7 +27,6 @@ import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -1203,7 +1203,7 @@ public final class EbFoldingBlockSink implements BlockSink {
                 MemorySegment.ofArray(header.leiosAnnouncement().get()));
         ann.readArrayHeader();
         announced =
-            new Announced(header.slot(), ann.readByteString().toArray(ValueLayout.JAVA_BYTE));
+            new Announced(header.slot(), CborSegments.bytes(ann.readByteString()));
       }
       return new LeiosHeaderFacts(
           announced, header.leiosCertified(), header.prevHash().orElse(null));

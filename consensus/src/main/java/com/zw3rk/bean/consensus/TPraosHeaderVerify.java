@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import java.lang.foreign.MemorySegment;
@@ -56,7 +57,7 @@ public final class TPraosHeaderVerify {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
     r.readArrayHeader(); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // the KES-signed message
-    byte[] kesSignature = r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    byte[] kesSignature = CborSegments.bytes(r.readByteString());
 
     TPraosHeader h = TPraosHeader.decode(header);
     OperationalCert ocert =

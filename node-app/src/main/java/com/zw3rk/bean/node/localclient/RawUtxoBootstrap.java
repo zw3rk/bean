@@ -17,13 +17,13 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -92,7 +92,7 @@ public final class RawUtxoBootstrap {
               if (!hasNext()) {
                 throw new NoSuchElementException();
               }
-              byte[] key = r.readByteString().toArray(ValueLayout.JAVA_BYTE); // MemPack TxIn
+              byte[] key = CborSegments.bytes(r.readByteString()); // MemPack TxIn
               MemorySegment value = r.readByteString(); // MemPack TxOut (mmap slice)
               i++;
               has = null;

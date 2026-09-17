@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.TPraosHeader.VrfCert;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -175,7 +176,7 @@ public record PraosHeader(
   }
 
   private static byte[] bytes(CborReader r) {
-    return r.readByteString().toArray(ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(r.readByteString());
   }
 
   private static Optional<byte[]> skipNull(CborReader r) {
