@@ -101,26 +101,25 @@ public final class UplcFlatDecoder {
 
   /**
    * The maximum bit width {@link FlatReader#readNatural()} accumulates before failing closed
-   * (C-HIGH-02). {@code readNaturalWord64}/{@code readNaturalLong} narrow further (64/63 bits),
-   * but {@code decodeZigzag} — the INTEGER constant path — calls {@code readNatural()} directly
-   * with no cap at all: a crafted run of continuation bits ({@code more=1}) previously forced an
-   * unbounded {@code BigInteger} allocation, with O(n) big-integer add/multiply work on every
-   * chunk, before any bound applied. 4096 is not an arbitrary "generous" pick: it is the widest
-   * signed integer literal any real on-chain builtin ever needs — {@code
-   * BuiltinBls.MSM_SCALAR_MAX}/{@code MSM_SCALAR_MIN} (CIP-133) admit exactly {@code
-   * [-2^4095, 2^4095-1]}, whose zigzag encoding tops out at a 4096-bit natural — so this cap
-   * cannot reject any value the ledger itself treats as legal, while still bounding decode work
-   * to a fixed, cheap amount for a hostile stream. The check runs INSIDE the accumulation loop,
-   * from the chunk count alone (no BigInteger inspection needed), so it fires before an
-   * over-cap chunk is even read, let alone added.
+   * (C-HIGH-02). {@code readNaturalWord64}/{@code readNaturalLong} narrow further (64/63 bits), but
+   * {@code decodeZigzag} — the INTEGER constant path — calls {@code readNatural()} directly with no
+   * cap at all: a crafted run of continuation bits ({@code more=1}) previously forced an unbounded
+   * {@code BigInteger} allocation, with O(n) big-integer add/multiply work on every chunk, before
+   * any bound applied. 4096 is not an arbitrary "generous" pick: it is the widest signed integer
+   * literal any real on-chain builtin ever needs — {@code BuiltinBls.MSM_SCALAR_MAX}/{@code
+   * MSM_SCALAR_MIN} (CIP-133) admit exactly {@code [-2^4095, 2^4095-1]}, whose zigzag encoding tops
+   * out at a 4096-bit natural — so this cap cannot reject any value the ledger itself treats as
+   * legal, while still bounding decode work to a fixed, cheap amount for a hostile stream. The
+   * check runs INSIDE the accumulation loop, from the chunk count alone (no BigInteger inspection
+   * needed), so it fires before an over-cap chunk is even read, let alone added.
    */
   static final int MAX_NATURAL_BITS = 4096;
 
   /**
    * {@link #MAX_NATURAL_BITS} in 7-bit flat chunks, rounded up so a natural of exactly {@code
    * MAX_NATURAL_BITS} bits (the CIP-133 MSM-scalar boundary) still decodes: 4096 bits needs 586
-   * chunks (585 chunks only cover 4095 bits), so the cap must be expressed in whole chunks, not
-   * a raw bit count that falls mid-chunk.
+   * chunks (585 chunks only cover 4095 bits), so the cap must be expressed in whole chunks, not a
+   * raw bit count that falls mid-chunk.
    */
   private static final int MAX_NATURAL_CHUNKS = (MAX_NATURAL_BITS + 6) / 7;
 
@@ -193,9 +192,9 @@ public final class UplcFlatDecoder {
 
     /**
      * Whether the declared version admits Constr/Case. The textual parser enforces the same rule
-     * (UplcParser.parseConstr); before this, the flat path — the ON-CHAIN path — did not, so a 1.0.0
-     * script carrying Constr decoded and evaluated here while cardano-node rejected it at script
-     * deserialization.
+     * (UplcParser.parseConstr); before this, the flat path — the ON-CHAIN path — did not, so a
+     * 1.0.0 script carrying Constr decoded and evaluated here while cardano-node rejected it at
+     * script deserialization.
      */
     boolean supportsSumsOfProducts() {
       return version != null
@@ -538,9 +537,20 @@ public final class UplcFlatDecoder {
               PlutusDataValidator.validateFlatConstant(d);
               yield new UplcAst.Const.DataValue(d); // CBOR bytes
             }
-            case G1 -> new UplcAst.Const.Bls12_381_G1_Element(readChunkedBytes(r));
-            case G2 -> new UplcAst.Const.Bls12_381_G2_Element(readChunkedBytes(r));
-            case MLRESULT -> new UplcAst.Const.Bls12_381_MlResult(readChunkedBytes(r));
+            // DEF-05 (CB-1): Upstream refuses to flat-decode BLS constants at all
+            // (PlutusCore/Crypto/BLS12_381/G1.hs:75-79: "decode = fail 'decoding BLS constants is
+            // not supported'").
+            // On-chain, BLS group elements and pairing results can only arise via builtins
+            // (e.g. bls12_381_G*_uncompress), never as flat-encoded literals.
+            case G1 ->
+                throw new IllegalArgumentException(
+                    "flat: decoding BLS12-381 G1 constants is not supported");
+            case G2 ->
+                throw new IllegalArgumentException(
+                    "flat: decoding BLS12-381 G2 constants is not supported");
+            case MLRESULT ->
+                throw new IllegalArgumentException(
+                    "flat: decoding BLS12-381 MlResult constants is not supported");
             case VALUE -> valueFromProtoList(decodeConstant(r)); // nested list-of-pairs constant
           };
       case ListT(var elem) -> new UplcAst.Const.ProtoList(decodeConstList(r, elem));
@@ -562,7 +572,8 @@ public final class UplcFlatDecoder {
   /**
    * Read a byte string: align to the next byte boundary, then a sequence of blocks — each a 1-byte
    * length (0–255) followed by that many bytes — terminated by a zero-length block. Used for
-   * bytestring / string / data / BLS-element values.
+   * bytestring / string / data values (BLS elements have no flat literal form — their decode
+   * refuses, matching upstream plutus).
    */
   private static byte[] readChunkedBytes(FlatReader r) {
     // Consume the byte-alignment filler. The flat filler is 0*1 to the next byte

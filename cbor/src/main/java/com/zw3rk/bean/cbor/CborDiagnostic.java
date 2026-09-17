@@ -47,7 +47,7 @@ public final class CborDiagnostic {
         return Long.toString(r.readUInt());
       }
       case 2 -> {
-        return "h'" + HEX.formatHex(r.readByteString().toArray(ValueLayout.JAVA_BYTE)) + "'";
+        return "h'" + HEX.formatHex(CborSegments.bytes(r.readByteString())) + "'";
       }
       case 3 -> {
         return '"' + escape(r.readTextString()) + '"';

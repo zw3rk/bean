@@ -48,6 +48,26 @@ import java.util.Arrays;
  * <p>The leniency is about <em>length form</em> only. Where {@code cborg} itself rejects, this
  * reader rejects: invalid UTF-8 in a text string fails the decode rather than being repaired into
  * U+FFFD replacement characters (see {@link #readTextString()}).
+ *
+ * <h2>Slice lifetime — the aliasing contract (AR4 L-03)</h2>
+ *
+ * <p>{@link #readByteString()} and {@link #readRawItem()} return a <em>view</em> of the source for
+ * the definite-length form and a <em>fresh copy</em> for the indefinite-length form. Callers must
+ * therefore not reason about lifetime from the returned segment alone: the same call returns an
+ * alias or a copy depending on what the wire happened to carry. <strong>A returned segment is only
+ * guaranteed valid for the duration of the decode call that produced it.</strong> To retain bytes
+ * beyond that, copy them with {@link CborSegments#bytes(MemorySegment)} — the module's single
+ * owning-copy entry point. This is a contract, not a discipline note: {@code :cbor} is a published
+ * artifact, so external consumers are bound by it.
+ *
+ * <p>Violating the contract fails <em>loudly</em>, not silently, for every backing this repository
+ * actually uses. The off-heap readers map their source through an {@link java.lang.foreign.Arena}
+ * scoped to a try-with-resources block (the snapshot-table and LSM scans), so a retained slice
+ * throws {@link IllegalStateException} once the arena closes and {@link
+ * java.lang.foreign.WrongThreadException} if touched from another thread — the JDK's foreign-memory
+ * safety net, which the L-03 note predates. Silent corruption would require a heap array that is
+ * <em>reused</em> under a live slice; no decode path in this repository reuses one, and adding a
+ * buffer pool in front of a decoder would reintroduce exactly that hazard.
  */
 public final class CborReader {
 

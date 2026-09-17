@@ -21,10 +21,14 @@ import java.math.BigInteger;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
 
 /**
  * A strict-decode facade over a {@link CborReader}. It adds the trust-boundary checks a
@@ -108,6 +112,15 @@ public final class StrictCborReader {
       throw outOfDomain("uint32", v);
     }
     return v;
+  }
+
+  /**
+   * Read an unsigned 32-bit integer (Word32, 0 .. 2<sup>32</sup>-1) and return its 32-bit bits as
+   * an {@code int}. Rejects any value whose full 64-bit argument exceeds 2<sup>32</sup>-1 (the
+   * alias-a-Word32-from-a-uint's-low-bits class) before narrowing.
+   */
+  public int readWord32() {
+    return (int) readUInt32Exact();
   }
 
   /**
@@ -275,6 +288,90 @@ public final class StrictCborReader {
     }
   }
 
+  // ──────────────────── generic iteration (definite or indefinite) ────────────────────
+
+  /**
+   * Iterate a CBOR array — definite- or indefinite-length — invoking {@code item} once positioned
+   * at each element. This is the single implementation of the "definite count vs read-until-break"
+   * dance every Cardano decoder needs, because the wire carries both forms for the same rule
+   * (Haskell {@code cborg} emits the indefinite form wherever its encoder streamed the list).
+   *
+   * <p>It takes a {@link CborReader} rather than a {@code StrictCborReader} because the combinator
+   * is about the container shape alone: each element reader decides for itself whether its values
+   * need the strict domain checks above. Hand-rolled copies of this loop are what let a set-tag or
+   * duplicate-key policy drift between two decoders of the same wire rule (finding F6; the
+   * governance copy that swallowed any set tag was BEAN-AR2-23).
+   */
+  public static void forEachItem(CborReader r, Runnable item) {
+    long n = r.readArrayHeader();
+    long i = 0;
+    while (n < 0 ? !r.tryReadBreak() : i < n) {
+      i++;
+      item.run();
+    }
+  }
+
+  /**
+   * Iterate a CBOR map — definite- or indefinite-length — invoking {@code entry} once per entry,
+   * positioned at the <em>key</em>; the handler reads both the key and the value. Use it where the
+   * key has no fixed domain, or is decoded as part of the value. Where the key does have a domain,
+   * prefer {@link #forEachKeyedEntry} / {@link #forEachByteKey}, which additionally apply a {@link
+   * DuplicateKeyPolicy}.
+   */
+  public static void forEachMapEntry(CborReader r, Runnable entry) {
+    iterateMap(r, false, entry);
+  }
+
+  /**
+   * Iterate a keyed CBOR map under one {@link DuplicateKeyPolicy}: {@code readKey} decodes each key
+   * (and so defines its domain), a repeat fails with {@code onDuplicate}'s exception under {@link
+   * DuplicateKeyPolicy#REJECT}, and {@code value} then runs positioned at the value. One seen-set,
+   * one loop, one policy enum — the three things the hand-rolled keyed-map copies each got
+   * slightly differently.
+   *
+   * <p>The key type is the caller's because duplicate detection is <em>content</em> equality: a
+   * byte-string key has to be wrapped ({@link #forEachByteKey} uses {@link ByteBuffer}) rather than
+   * compared by array identity. The exception <em>factory</em> is the caller's for a related
+   * reason: which {@code catch} sees a malformed-input signal is part of a decoder's contract with
+   * its callers (bean's ledger decoders signal with {@link IllegalStateException}, this package
+   * with {@link CborException}), and a shared combinator must not silently retype it.
+   */
+  public static <K> void forEachKeyedEntry(
+      CborReader r,
+      Supplier<K> readKey,
+      DuplicateKeyPolicy policy,
+      Function<K, RuntimeException> onDuplicate,
+      Consumer<K> value) {
+    Set<K> seen = policy == DuplicateKeyPolicy.REJECT ? new HashSet<>() : null;
+    iterateMap(
+        r,
+        false,
+        () -> {
+          K key = readKey.get();
+          if (seen != null && !seen.add(key)) {
+            throw onDuplicate.apply(key);
+          }
+          value.accept(key);
+        });
+  }
+
+  /**
+   * Read a map header — rejecting the indefinite form when {@code requireDefinite} — then run
+   * {@code entry} once per entry, positioned at its key. The one loop every map combinator here
+   * shares, {@link IntKeyedMapDecoder} included.
+   */
+  private static void iterateMap(CborReader r, boolean requireDefinite, Runnable entry) {
+    long n = r.readMapHeader();
+    if (n < 0 && requireDefinite) {
+      throw new CborException("expected a definite-length map but found an indefinite-length map");
+    }
+    long i = 0;
+    while (n < 0 ? !r.tryReadBreak() : i < n) {
+      i++;
+      entry.run();
+    }
+  }
+
   // ────────────────────────── strict keyed maps (int keys) ──────────────────────────
 
   /** Handler invoked positioned at a map value; reads (and validates) that value. */
@@ -379,30 +476,29 @@ public final class StrictCborReader {
     /** Decode the map per the registered schema and policies. */
     public void decode() {
       CborReader r = owner.reader;
-      long n = r.readMapHeader();
-      if (n < 0 && requireDefinite) {
-        throw new CborException(
-            "expected a definite-length map but found an indefinite-length map");
-      }
+      // `seen` does double duty here — the duplicate-key policy *and* the required-key presence
+      // check — so this decoder keeps its own set rather than going through forEachKeyedEntry; the
+      // header/definite/indefinite loop is still the shared one.
       Set<Integer> seen = new HashSet<>();
-      long i = 0;
-      while (n < 0 ? !r.tryReadBreak() : i < n) {
-        i++;
-        // Keys are read strictly: a small unsigned discriminant, full-argument validated. A
-        // duplicate is caught regardless of whether a handler is registered for the key.
-        int key = owner.readSmallTag(Integer.MAX_VALUE);
-        if (!seen.add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
-          throw new CborException("duplicate key " + key + " in a keyed map");
-        }
-        FieldHandler handler = handlers.get(key);
-        if (handler != null) {
-          handler.read(owner);
-        } else if (unknownKeys == UnknownKeyPolicy.SKIP) {
-          r.skipValue(); // discard the whole value subtree of the unknown key
-        } else {
-          throw new CborException("unknown key " + key + " in a keyed map");
-        }
-      }
+      iterateMap(
+          r,
+          requireDefinite,
+          () -> {
+            // Keys are read strictly: a small unsigned discriminant, full-argument validated. A
+            // duplicate is caught regardless of whether a handler is registered for the key.
+            int key = owner.readSmallTag(Integer.MAX_VALUE);
+            if (!seen.add(key) && duplicateKeys == DuplicateKeyPolicy.REJECT) {
+              throw new CborException("duplicate key " + key + " in a keyed map");
+            }
+            FieldHandler handler = handlers.get(key);
+            if (handler != null) {
+              handler.read(owner);
+            } else if (unknownKeys == UnknownKeyPolicy.SKIP) {
+              r.skipValue(); // discard the whole value subtree of the unknown key
+            } else {
+              throw new CborException("unknown key " + key + " in a keyed map");
+            }
+          });
       if (!seen.containsAll(required)) {
         List<Integer> missing = new ArrayList<>(required);
         missing.removeAll(seen);
@@ -422,20 +518,25 @@ public final class StrictCborReader {
    * policy-id / asset-name maps.
    */
   public void forEachByteKey(DuplicateKeyPolicy policy, ByteKeyHandler handler) {
-    Set<ByteBuffer> seen = policy == DuplicateKeyPolicy.REJECT ? new HashSet<>() : null;
-    long n = reader.readMapHeader();
-    long i = 0;
-    while (n < 0 ? !reader.tryReadBreak() : i < n) {
-      i++;
-      byte[] key = reader.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
-      if (seen != null && !seen.add(ByteBuffer.wrap(key))) {
-        throw new CborException(
-            "duplicate byte-string key 0x"
-                + java.util.HexFormat.of().formatHex(key)
-                + " in a keyed map");
-      }
-      handler.read(this, key);
-    }
+    forEachByteKey(reader, policy, key -> handler.read(this, key));
+  }
+
+  /**
+   * {@link #forEachByteKey(DuplicateKeyPolicy, ByteKeyHandler)} over a bare {@link CborReader}, for
+   * the decoders that hold one directly (a multiasset policy-id / asset-name map).
+   */
+  public static void forEachByteKey(
+      CborReader r, DuplicateKeyPolicy policy, Consumer<byte[]> handler) {
+    forEachKeyedEntry(
+        r,
+        () -> ByteBuffer.wrap(CborSegments.bytes(r.readByteString())),
+        policy,
+        key ->
+            new CborException(
+                "duplicate byte-string key 0x"
+                    + HexFormat.of().formatHex(key.array())
+                    + " in a keyed map"),
+        key -> handler.accept(key.array()));
   }
 
   // ────────────────────────── complete consumption ──────────────────────────
@@ -512,7 +613,7 @@ public final class StrictCborReader {
 
   /** A defensive {@code byte[]} copy of the next byte string. @see CborReader#readByteString() */
   public byte[] readByteStringBytes() {
-    return reader.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    return CborSegments.bytes(reader.readByteString());
   }
 
   /**

@@ -108,6 +108,26 @@ final class StrictCborReaderTest {
     assertThrows(CborException.class, () -> strict("20").readUInt32Exact()); // negative int
   }
 
+  // ─────────────────────────────── readWord32 ────────────────────────────────
+
+  @Test
+  void readWord32AcceptsInRangeValues() {
+    assertEquals(0, strict("00").readWord32());
+    assertEquals(65536, strict("1a00010000").readWord32());
+    assertEquals(-1, strict("1affffffff").readWord32()); // 2^32 - 1 bits as signed int
+  }
+
+  @Test
+  void readWord32RejectsAboveRangeAndAliasing() {
+    assertThrows(CborException.class, () -> strict("1b0000000100000000").readWord32()); // 2^32
+    assertThrows(CborException.class, () -> strict("1bffffffffffffffff").readWord32()); // huge
+  }
+
+  @Test
+  void readWord32RejectsWrongMajorType() {
+    assertThrows(CborException.class, () -> strict("20").readWord32()); // negative int
+  }
+
   // ─────────────────────────────── readUInt63 ────────────────────────────────
 
   @Test
