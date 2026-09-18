@@ -378,6 +378,12 @@ public final class LedgerDryRun {
       // #204: the withdrawal drain rule needs live account balances. Absent (the default), the
       // validator fails closed on withdrawal-bearing transactions — see Request's convenience ctor.
       validator.setRewardAccounts(adapt(request.rewardAccounts, transaction));
+      // Finding 2: a dry run has no decoded Dijkstra body to read the generation from, so — like
+      // the mempool and the phase-1 follow monitor — it falls back to the armed one. A caller
+      // asking "would the network accept this?" must be told the answer for the network the node
+      // is actually on.
+      validator.setWithdrawalPrototype(
+          com.zw3rk.bean.ledger.conway.LeiosPrototype.active());
       try {
         request.validationSlot.ifPresent(
             slot -> validator.requireValidityInterval(transaction, slot));

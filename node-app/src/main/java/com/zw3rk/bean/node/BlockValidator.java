@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -372,6 +373,15 @@ public final class BlockValidator {
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes nothing
     // on paths that have no served pparams to read.
     validator.setProtocolMajor(enactedProtocolMajorOrDefault());
+    // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE
+    // Conway validator — it has the decoded Conway projection, not the Dijkstra body, so there is
+    // no per-transaction prototype to thread and this is one of the composition roots that falls
+    // back to the armed generation (same fallback the decoders make in decode(byte[])). Without it
+    // a chain-valid prototype-2026w36 PARTIAL withdrawal is reported as a phase-1 divergence — a
+    // permanent false banner, and a false REJECT once phase-1 enforce is on. Safe on Conway-era
+    // history even in a w36-armed process: the relaxation only ever ACCEPTS more, and the network
+    // never produced a Conway block carrying a partial withdrawal for it to accept.
+    validator.setWithdrawalPrototype(LeiosPrototype.active());
     if (validationCertStateRequired) {
       validator.requireCertState();
     }

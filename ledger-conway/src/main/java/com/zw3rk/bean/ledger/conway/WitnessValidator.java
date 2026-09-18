@@ -288,7 +288,7 @@ final class WitnessValidator {
   }
 
   /** The distinct hex-encoded policy ids (minting script hashes) in the tx's mint/burn bundle. */
-  private Set<String> mintPolicyHashes(Transaction tx) {
+  private static Set<String> mintPolicyHashes(Transaction tx) {
     Set<String> policies = new HashSet<>();
     for (AssetId asset : tx.mint().quantities().keySet()) {
       policies.add(HEX.formatHex(asset.policyId()));
@@ -302,7 +302,7 @@ final class WitnessValidator {
    * {@code 0x10} is set (key-credentialled accounts are witnessed via {@code
    * requiredKeyWitnesses}).
    */
-  private Set<String> rewardScriptHashes(Transaction tx) {
+  private static Set<String> rewardScriptHashes(Transaction tx) {
     Set<String> hashes = new HashSet<>();
     for (byte[] account : tx.withdrawalRewardAccounts()) {
       if (account.length == 29 && (account[0] & 0x10) != 0) {
@@ -319,7 +319,7 @@ final class WitnessValidator {
    * cardano-ledger {@code getScriptsNeeded}'s certifying/voting/proposing terms, in {@link
    * Transaction#requiredScriptWitnesses()}.
    */
-  private Set<String> scriptCredentialNeeds(Transaction tx) {
+  private static Set<String> scriptCredentialNeeds(Transaction tx) {
     Set<String> hashes = new HashSet<>();
     for (byte[] hash : tx.requiredScriptWitnesses()) {
       hashes.add(HEX.formatHex(hash));
@@ -444,6 +444,19 @@ final class WitnessValidator {
    * successfully-decoded tx — which is what lets the extraneous check enforce for governance txs.
    */
   private Set<String> neededScriptHashes(Transaction tx, List<Transaction.Input> spentInputs) {
+    return neededScriptHashes(tx, spentInputs, utxo);
+  }
+
+  /**
+   * {@link #neededScriptHashes(Transaction, List)} against a caller-supplied resolved-input view.
+   *
+   * <p>Package-private and static because the Dijkstra {@code prototype-2026w36} withdrawal rule
+   * needs the same needed-set outside a UTXOW pass: {@code plutusLegacyMode} is defined over the
+   * needed ∧ resolved Plutus scripts, so computing it from anything other than THIS set would
+   * silently disagree with upstream (see {@link #plutusLegacyMode}).
+   */
+  static Set<String> neededScriptHashes(
+      Transaction tx, List<Transaction.Input> spentInputs, Map<Transaction.Input, UtxoEntry> utxo) {
     Set<String> needed = new HashSet<>();
     for (Transaction.Input input : spentInputs) {
       UtxoEntry entry = utxo.get(input);
@@ -457,6 +470,138 @@ final class WitnessValidator {
     needed.addAll(rewardScriptHashes(tx));
     needed.addAll(scriptCredentialNeeds(tx));
     return needed;
+  }
+
+  /**
+   * Whether this transaction is in the Dijkstra <b>Plutus legacy mode</b> — the predicate that
+   * decides whether {@code prototype-2026w36} judges its withdrawals by exact drain or by {@code
+   * declared <= balance}.
+   *
+   * <p>cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra.hs} (inside {@code mkDijkstraStAnnTopTx}):
+   *
+   * <pre>
+   *   :126  (newStAnnTxCache, plutusScriptsUsed) =
+   *   :127    resolveNeededPlutusScriptsWithPurpose protVer scriptsProvided scriptsNeeded stAnnTxCache
+   *   :149  languagesUsed =
+   *   :150    Set.fromList [plutusLanguage spr | (_, SupportedPlutusRunnable spr) &lt;- plutusScriptsUsed]
+   *   :156  dsattPlutusLegacyMode = not $ Set.null $ Set.filter (&lt;= PlutusV3) languagesUsed
+   * </pre>
+   *
+   * Read literally, that is: legacy iff at least one script the transaction <b>needs</b>
+   * <b>resolves</b> to a runnable Plutus script of language V1, V2 or V3. Each half matters.
+   *
+   * <ul>
+   *   <li><b>Needed</b> is {@code getScriptsNeeded utxo txBody} — bean's {@link
+   *       #neededScriptHashes}, which covers all six Conway purposes including <em>rewarding</em>
+   *       (a script-credential reward account, the classic trap: the withdrawal's own account is
+   *       what makes the transaction legacy). Intersecting with it is what makes the predicate
+   *       order-independent: an unneeded witness script must not force legacy mode, even though
+   *       {@code requireNoExtraneousScriptWitnesses} happens to run first at today's call sites.
+   *   <li><b>Resolved</b> is {@code getScriptsProvided utxo tx} — the witness set <em>and</em>
+   *       reference scripts on resolved spend/reference inputs ({@code Dijkstra/UTxO.hs:166-185}),
+   *       and for a {@code TopTx} it is <b>RECURSIVE</b>: it unions {@code
+   *       getBabbageScriptsProvided} over the top transaction AND every sub-transaction, each
+   *       contributing its own witness scripts and the reference scripts on its {@code
+   *       referenceInputs ∪ inputs}. {@code Dijkstra.hs:128-130} says so in as many words. A
+   *       hierarchical caller therefore passes one {@link LedgerValidator.ProvidedScripts} per
+   *       sub-transaction; {@code scriptsNeeded} stays the PARENT body's alone ({@code
+   *       UTxO.hs:187-197} does not recurse).
+   *       <p>Missing either provided source is the dangerous direction: it is a legacy-mode false
+   *       negative, so bean would apply the permissive rule to a transaction the network judges by
+   *       exact drain, then forge and vote for it. Note the converse is also a defect — refusing to
+   *       compute the provided set over a hierarchy at all and failing closed to exact drain would
+   *       falsely reject every network-valid non-legacy hierarchy partial withdrawal.
+   *   <li>A needed hash that resolves to <b>nothing</b> contributes nothing — upstream leaves the
+   *       missing-witness verdict to UTXOW, so this predicate must NOT fail closed on it.
+   *   <li>Native scripts contribute nothing (they are not Plutus), and a future PlutusV4 must not
+   *       either — hence the explicit language filter rather than "any Plutus script". Today a
+   *       V4-bearing or Plutus-guard Dijkstra witness set fails Conway typing and the transaction is
+   *       deferred before any withdrawal rule runs ({@code
+   *       DijkstraLedgerValidator.requireTypedWitnessSet}), so no V4 path can reach here yet.
+   *       <b>Marker:</b> when guard typing lands, a Plutus guard script becomes a seventh needed
+   *       purpose and must be added to {@link #neededScriptHashes}, or this predicate acquires a
+   *       false negative.
+   * </ul>
+   */
+  static boolean plutusLegacyMode(
+      Transaction tx, WitnessSet witnessSet, Map<Transaction.Input, UtxoEntry> utxo) {
+    return plutusLegacyMode(tx, witnessSet, utxo, List.of());
+  }
+
+  /**
+   * {@link #plutusLegacyMode(Transaction, WitnessSet, Map)} over a HIERARCHY: {@code subLevels}
+   * carries each sub-transaction's share of upstream's recursive {@code getScriptsProvided}, while
+   * the needed set stays {@code tx}'s own (upstream's {@code getScriptsNeeded} does not recurse).
+   */
+  static boolean plutusLegacyMode(
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<LedgerValidator.ProvidedScripts> subLevels) {
+    Set<String> needed = neededScriptHashes(tx, tx.inputs(), utxo);
+    if (needed.isEmpty()) {
+      return false; // nothing to resolve, so no language is used — upstream's Set.null case
+    }
+    if (providesLegacyScript(needed, witnessSet, tx.readInputs(), utxo)) {
+      return true;
+    }
+    for (LedgerValidator.ProvidedScripts sub : subLevels) {
+      if (providesLegacyScript(needed, sub.witnessSet(), sub.readInputs(), sub.resolved())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Whether ONE level's provided scripts — its witness set plus the reference scripts on its
+   * resolved {@code readInputs} — resolve any hash in {@code needed} to a V1/V2/V3 Plutus script.
+   * This is upstream's {@code getBabbageScriptsProvided} for that level, intersected with the
+   * needed set, and it is applied identically to the top transaction and to every sub.
+   */
+  private static boolean providesLegacyScript(
+      Set<String> needed,
+      WitnessSet witnessSet,
+      List<Transaction.Input> readInputs,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    for (List<WitnessSet.PlutusScript> provided :
+        List.of(
+            witnessSet.plutusV1Scripts(),
+            witnessSet.plutusV2Scripts(),
+            witnessSet.plutusV3Scripts())) {
+      for (WitnessSet.PlutusScript script : provided) {
+        if (isLegacyLanguage(script) && needed.contains(HEX.formatHex(script.scriptHash()))) {
+          return true;
+        }
+      }
+    }
+    // Reference scripts, on the resolved entries of the SPEND and REFERENCE inputs alike — both are
+    // "provided" upstream. referenceNativeScript never counts: it is not Plutus.
+    for (Transaction.Input input : readInputs) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null || entry.referenceScript() == null) {
+        continue;
+      }
+      if (!isLegacyLanguage(entry.referenceScript())) {
+        continue;
+      }
+      byte[] hash =
+          entry.referenceScriptHash() != null
+              ? entry.referenceScriptHash()
+              : entry.referenceScript().scriptHash();
+      if (needed.contains(HEX.formatHex(hash))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** {@code plutusLanguage spr <= PlutusV3} — V1/V2/V3 are legacy, anything later is not. */
+  private static boolean isLegacyLanguage(WitnessSet.PlutusScript script) {
+    return switch (script.language()) {
+      case V1, V2, V3 -> true;
+    };
   }
 
   /** The hex-encoded hashes of every script supplied in the witness set (native + Plutus). */

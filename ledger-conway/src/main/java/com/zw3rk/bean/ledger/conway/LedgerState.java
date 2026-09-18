@@ -240,6 +240,46 @@ public final class LedgerState implements RewardAccountView {
   private final Map<Credential, Long> rewardBalances = new HashMap<>();
 
   /**
+   * The Leios prototype generation whose withdrawal arithmetic this fold applies, or {@code null}
+   * for the process-wide {@linkplain LeiosPrototype#active() armed} one (the normal case — {@code
+   * node-app} arms it from the network's own genesis at boot, and nothing armed means {@link
+   * LeiosPrototype#W35}, today's deployed generation). Set explicitly only by a test that wants one
+   * state to fold differently from the process.
+   *
+   * <p>Resolved lazily rather than captured at construction, mirroring {@code
+   * LedgerStateTracker.txLevels}, so a state built before the boot sequence arms still folds with
+   * the armed generation.
+   */
+  private LeiosPrototype withdrawalPrototype;
+
+  /**
+   * Withdrawals this fold saw declare MORE than the account held — see {@link #applyTransaction}.
+   * Zero on a healthy node: the network validated everything this fold folds, so a positive count
+   * means bean's own reward balance for that credential has drifted below the chain's.
+   */
+  private long withdrawalOverdrawals;
+
+  /**
+   * Fold this state's withdrawals with {@code prototype}'s arithmetic instead of the process-wide
+   * armed generation. {@code null} restores the armed one. Tests only; production arms once, at
+   * boot.
+   */
+  public void setWithdrawalPrototype(LeiosPrototype prototype) {
+    this.withdrawalPrototype = prototype;
+  }
+
+  /** The generation in force for this fold — the explicit one, else the process's. */
+  private LeiosPrototype withdrawalPrototype() {
+    LeiosPrototype explicit = withdrawalPrototype;
+    return explicit != null ? explicit : LeiosPrototype.active();
+  }
+
+  /** See {@link #withdrawalOverdrawals} — the clamped-withdrawal count over this fold's lifetime. */
+  public long withdrawalOverdrawals() {
+    return withdrawalOverdrawals;
+  }
+
+  /**
    * Monotone version of the reward/registration state — see {@link #bumpAccountsVersion()}. Stamped
    * onto every {@link Accounts} snapshot so a recorded verdict names the ledger instant it was
    * computed at.
@@ -910,17 +950,69 @@ public final class LedgerState implements RewardAccountView {
       Transaction.Output o = outs.get(i);
       recordedProduce(new Transaction.Input(tx.txId(), i), o.address(), o.value().coin());
     }
-    // #160: a withdrawal empties a reward account — Cardano requires withdrawing the WHOLE balance,
-    // so the named credential's reward half of σ drops to 0 (the withdrawn coin re-enters the UTxO
-    // via the tx's outputs above, where it is already counted). Without this the reward balance
-    // went
-    // stale and σ over-counted withdrawn delegators. Recorded for reorg undo via mergeReward.
+    // #160: a withdrawal debits a reward account, so the named credential's reward half of σ drops
+    // (the withdrawn coin re-enters the UTxO via the tx's outputs above, where it is already
+    // counted). Without this the reward balance went stale and σ over-counted withdrawn delegators.
+    // Recorded for reorg undo via mergeReward, which journals the PRIOR value — so whatever delta
+    // is applied below, the undo restores exactly what was there.
+    //
+    // HOW MUCH is debited is the generation's choice:
+    //
+    //   Conway / prototype-2026w35 — upstream drainAccounts ZEROES the account (cardano-ledger
+    //     1587f21a7d1306dc590c2749a5c66232ef66aad0, libs/cardano-ledger-core/src/Cardano/Ledger/
+    //     State/Account.hs:273-281, still what Conway Rules/Ledger.hs:403 applies), because the
+    //     rule that just ran required the withdrawal to drain the account exactly.
+    //   prototype-2026w36 — Dijkstra's new ENTITIES rule applies applyWithdrawals instead
+    //     (Rules/Entities.hs:294 -> Account.hs:284-292), SUBTRACTING the declared amount, because
+    //     a non-legacy transaction may withdraw any amount up to the balance.
+    //
+    // No per-transaction legacy/non-legacy distinction is needed HERE, and there is no witness set
+    // at fold time to compute one from: every chain-valid legacy transaction has
+    // declared == balance, so subtract-declared is identical to zero-out for it. That is also why a
+    // w36-armed process folding CONWAY-era history (a from-genesis catch-up) cannot corrupt it —
+    // the two arithmetics agree on every transaction Conway ever accepted. The legacy distinction
+    // is a validation-side concern only.
+    //
+    // The clamp is NOT redundant. Upstream's subtractCompactCoin (Coin.hs:211-218) is an unguarded
+    // Word64 subtraction that wraps, and is safe only because upstream validated the same accounts
+    // first. This fold also folds certified Leios closures whose LOCAL verdict bean disputes (the
+    // certificate outranks a local verdict — it is reported, never acted on), so it genuinely can
+    // meet declared > held. Wrapping there would turn a 1-lovelace overdraw into a ~1.8e19 reward
+    // balance, hence a wrong σ, hence a wrong leader schedule and a wrong stake-selected Leios
+    // committee. Clamp and count it as the state-divergence signal it is.
+    boolean subtractDeclared = withdrawalPrototype() == LeiosPrototype.W36;
+    boolean overdrawLogged = false;
     for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
       Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
-      if (c != null) {
-        long prior = rewardBalances.getOrDefault(c, 0L);
+      if (c == null) {
+        continue;
+      }
+      long prior = rewardBalances.getOrDefault(c, 0L);
+      if (!subtractDeclared) {
         if (prior != 0L) {
           mergeReward(c, -prior); // empty the account (post-withdrawal balance is 0)
+        }
+        continue;
+      }
+      long declared = w.coin();
+      long applied = Math.min(declared, prior);
+      if (applied != 0L) {
+        mergeReward(c, -applied);
+      }
+      if (declared > prior) {
+        withdrawalOverdrawals++;
+        if (!overdrawLogged) {
+          overdrawLogged = true;
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "[ledger] ⚠ withdrawal of "
+                  + declared
+                  + " exceeds the locally-held reward balance "
+                  + prior
+                  + " in tx "
+                  + java.util.HexFormat.of().formatHex(tx.txId())
+                  + " — clamped to 0 (bean's reward state for this credential has drifted below"
+                  + " the chain's; this is a divergence signal, not a rule verdict)");
         }
       }
     }

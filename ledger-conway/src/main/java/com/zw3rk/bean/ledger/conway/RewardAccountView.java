@@ -147,10 +147,12 @@ public interface RewardAccountView {
    * <em>atomicity</em> (no followed block is seen half-applied); this overlay supplies
    * <em>sequencing</em> (transaction N+1 sees what transaction N did). Both are required.
    *
-   * <p>Only the state the drain rule reads is modelled: a validated withdrawal empties its account,
-   * and registration/de-registration change whether an account exists at all — which is the rule's
-   * membership test. Rewards are credited at epoch boundaries, never by a transaction, so nothing in
-   * a pass can raise a balance.
+   * <p>Only the state the drain rule reads is modelled: a validated withdrawal debits its account
+   * (emptying it under Conway/{@code prototype-2026w35}, subtracting the declared amount under
+   * {@code prototype-2026w36} — see {@link #applyValidated}), and registration/de-registration
+   * change whether an account exists at all, which is the rule's membership test. Rewards are
+   * credited at epoch boundaries, never by a transaction, and both withdrawal arithmetics only
+   * lower a balance, so nothing in a pass can raise one.
    *
    * <p>Mutable and <b>not</b> thread-safe: it belongs to one pass on one thread, over an immutable
    * base that was resolved atomically. Its {@link #version} stays the base snapshot's: the overlay's
@@ -164,8 +166,36 @@ public interface RewardAccountView {
     private final Set<Credential> registered = new java.util.HashSet<>();
     private final Set<Credential> deregistered = new java.util.HashSet<>();
 
+    /**
+     * The Leios prototype generation whose withdrawal arithmetic this overlay applies, or {@code
+     * null} for the process-wide {@linkplain LeiosPrototype#active() armed} one (the normal case —
+     * the boot sequence arms it from the network's own genesis, and nothing armed means {@link
+     * LeiosPrototype#W35}, today's deployed generation). Set explicitly only by a test that wants
+     * one overlay to fold differently from the process.
+     *
+     * <p>Resolved lazily rather than captured at construction, mirroring {@code
+     * LedgerStateTracker.txLevels}, so an overlay built before the boot sequence arms still folds
+     * with the armed generation.
+     */
+    private LeiosPrototype withdrawalPrototype;
+
     public Overlay(Accounts base) {
       this.base = java.util.Objects.requireNonNull(base, "base");
+    }
+
+    /**
+     * Fold this overlay's withdrawals with {@code prototype}'s arithmetic instead of the
+     * process-wide armed generation. {@code null} restores the armed one. Tests only; production
+     * arms once, at boot.
+     */
+    public void setWithdrawalPrototype(LeiosPrototype prototype) {
+      this.withdrawalPrototype = prototype;
+    }
+
+    /** The generation in force for this overlay — the explicit one, else the process's. */
+    private LeiosPrototype withdrawalPrototype() {
+      LeiosPrototype explicit = withdrawalPrototype;
+      return explicit != null ? explicit : LeiosPrototype.active();
     }
 
     /** The base snapshot's version — the chain instant this pass is judging against. */
@@ -211,10 +241,19 @@ public interface RewardAccountView {
      * from it in one go is judged against the pre-transaction (unregistered) state.
      */
     public void applyValidated(Transaction tx) {
+      boolean subtract = withdrawalPrototype() == LeiosPrototype.W36;
       for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
         Credential c = Addresses.rewardAccountCredential(w.rewardAccount());
         if (c != null) {
-          balances.put(c, 0L); // upstream drainAccounts: a valid withdrawal empties the account
+          // w36 applies upstream applyWithdrawals — SUBTRACT the declared amount
+          // (Account.hs:284-292) — where Conway and w35 apply drainAccounts and zero the account
+          // (Account.hs:273-281). Reading balanceOf (overlay-then-base) rather than
+          // base.balanceOf is load-bearing: two withdrawals from one account in the same pass must
+          // each see what the previous one left, or both subtract from the ORIGINAL balance and
+          // the pass builds a block the network invalidates. Clamped at 0 for the same reason the
+          // σ fold clamps — upstream's subtractCompactCoin is an unguarded Word64 that wraps, and
+          // is safe only behind the rule that just ran.
+          balances.put(c, subtract ? Math.max(0L, balanceOf(c) - w.coin()) : 0L);
         }
       }
       for (Cert cert : tx.certificates().certs()) {

@@ -151,7 +151,7 @@ final class ForgeRetention {
           continue;
         }
         try {
-          LedgerValidator.requireWithdrawalsDrainAccounts(tx.transaction(), overlay);
+          LedgerValidator.requireWithdrawals(tx.transaction(), overlay, tx.withdrawalRule());
         } catch (ValidationException doesNotDrain) {
           LOG.log(
               System.Logger.Level.WARNING,

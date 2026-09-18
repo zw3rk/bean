@@ -948,6 +948,32 @@ public final class HardForkApplyTxErrCodec {
           w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
         }
       }
+      case ConwayApplyTxErr.ExceededBalancesInWithdrawals ew -> {
+        // The Dijkstra w36 shape, NOT a Conway LEDGER tag: DijkstraLedgerPredFailure
+        // .DijkstraEntitiesFailure (Sum 2, Rules/Ledger.hs:251) wrapping
+        // EntitiesPredFailure.ExceededBalancesInWithdrawals (Sum 3, Rules/Entities.hs:161/:182),
+        // whose argument is a Map AccountAddress (Mismatch RelLTEQ Coin) — the same
+        // [supplied, expected] 2-element array the exact-drain failure uses. Keys sorted for
+        // canonical map ordering.
+        //
+        // The ENCLOSING era envelope is still the Conway one bean emits for every failure; making
+        // the whole Dijkstra-era reject encoding faithful is a separate, pre-existing fidelity gap
+        // (the withdrawal failures are simply the first place it becomes visible). What matters
+        // here is that the failure encodes at all, and that it does NOT masquerade as
+        // ConwayIncompleteWithdrawals (LEDGER Sum 9), which would tell a client the account must be
+        // drained exactly when the network says the opposite.
+        w.writeArrayHeader(2).writeUInt(2);
+        w.writeArrayHeader(2).writeUInt(3);
+        List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> exceeded =
+            ew.withdrawals().stream()
+                .sorted((a, b) -> Arrays.compareUnsigned(a.rewardAccount(), b.rewardAccount()))
+                .toList();
+        w.writeMapHeader(exceeded.size());
+        for (ConwayApplyTxErr.IncompleteWithdrawals.Mismatch m : exceeded) {
+          w.writeBytes(m.rewardAccount());
+          w.writeArrayHeader(2).writeUInt(m.supplied()).writeUInt(m.expected());
+        }
+      }
       case ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep wd -> {
         // ConwayLedgerPredFailure.ConwayWdrlNotDelegatedToDRep(4) [4, NonEmpty KeyHash] (plain
         // list).

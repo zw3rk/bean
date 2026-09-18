@@ -282,6 +282,19 @@ public final class LedgerApplyTxErrorDecoder {
     }
   }
 
+  /**
+   * A withdrawal that declares more than its reward account holds — the Dijkstra {@code
+   * prototype-2026w36} non-legacy verdict ({@code Rules/Entities.hs:114}). {@code supplied} is the
+   * declared withdrawal, {@code expected} the account's balance, as for {@link
+   * IncompleteWithdrawals}.
+   */
+  public record ExceededBalancesInWithdrawals(List<IncompleteWithdrawals.Mismatch> withdrawals)
+      implements Failure {
+    public ExceededBalancesInWithdrawals {
+      withdrawals = List.copyOf(withdrawals);
+    }
+  }
+
   public record WithdrawalsNotDelegatedToDRep(List<byte[]> stakeKeyHashes) implements Failure {
     public WithdrawalsNotDelegatedToDRep {
       stakeKeyHashes = copyBytes(stakeKeyHashes);
@@ -730,6 +743,14 @@ public final class LedgerApplyTxErrorDecoder {
                   .toList());
       case ConwayApplyTxErr.IncompleteWithdrawals f ->
           new IncompleteWithdrawals(
+              f.withdrawals().stream()
+                  .map(
+                      m ->
+                          new IncompleteWithdrawals.Mismatch(
+                              m.rewardAccount(), m.supplied(), m.expected()))
+                  .toList());
+      case ConwayApplyTxErr.ExceededBalancesInWithdrawals f ->
+          new ExceededBalancesInWithdrawals(
               f.withdrawals().stream()
                   .map(
                       m ->

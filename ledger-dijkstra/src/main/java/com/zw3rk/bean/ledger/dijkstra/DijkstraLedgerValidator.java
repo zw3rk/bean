@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -297,11 +298,21 @@ public final class DijkstraLedgerValidator {
    * (BEAN-AR-20260818-28). Built from the parent's own resolved inputs, exactly as the per-level
    * validation below does.
    */
-  private LedgerValidator parentValidatorFor(Transaction parentConway) {
-    return conwayValidator(resolveInputs(parentConway));
+  private LedgerValidator parentValidatorFor(Transaction parentConway, LeiosPrototype prototype) {
+    return conwayValidator(resolveInputs(parentConway), prototype);
   }
 
-  private LedgerValidator conwayValidator(Map<Transaction.Input, UtxoEntry> resolved) {
+  /**
+   * A Conway delegate for one level, armed with the generation the DECODED BODY was read under.
+   *
+   * <p>Threading {@code prototype} rather than reading {@code LeiosPrototype.active()} here is the
+   * gate: the withdrawal semantics then follow the transaction's own bytes, per transaction, so a
+   * w35 or Conway transaction can never be judged by the w36 rule even in a process armed for w36.
+   * It mirrors how the decoders themselves gate ({@code DijkstraTx} body keys 24/27, {@code
+   * AccountBalanceIntervals.decode}).
+   */
+  private LedgerValidator conwayValidator(
+      Map<Transaction.Input, UtxoEntry> resolved, LeiosPrototype prototype) {
     LedgerValidator validator =
         new LedgerValidator(
             resolved,
@@ -317,6 +328,7 @@ public final class DijkstraLedgerValidator {
       validator.setRewardAccounts(rewardAccounts);
     }
     validator.setCertState(certState);
+    validator.setWithdrawalPrototype(prototype);
     return validator;
   }
 
@@ -450,7 +462,7 @@ public final class DijkstraLedgerValidator {
       requireState(conway);
       requireLeiosKeyRegistrations(conway);
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
-      LedgerValidator conwayValidator = conwayValidator(resolved);
+      LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
       conwayValidator.requireFeeAndSize(conway, canonicalStandaloneSize(decoded));
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so
       // it
@@ -521,6 +533,17 @@ public final class DijkstraLedgerValidator {
    * BEAN-AR-20260818-29 narrowed the pool-registration carve-out is not available either: a
    * sub-transaction's certificates can deregister the very account a parent withdrawal drains, so
    * even the parent-only case is undecidable without the ordering.
+   *
+   * <p><b>Marker — a second rule becomes live the day this refusal lifts.</b> cardano-ledger {@code
+   * 1587f21a7d1306dc590c2749a5c66232ef66aad0}, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxo.hs:265-294} (invoked :400), adds
+   * {@code validateBatchWithdrawals}: the total withdrawn from an account across the parent AND
+   * every sub-transaction must not exceed that account's ORIGINAL balance ({@code
+   * WithdrawalsExceedAccountBalance}, unregistered treated as 0). For a sub-free transaction it is
+   * implied by either ENTITIES branch, and while sub-level withdrawals are refused it can never
+   * bind — so it is deliberately not implemented here. It is a genuinely independent rule once
+   * sub-level withdrawals are admitted, and the {@code prototype-2026w36} relaxation of the
+   * per-level amount test makes it the only thing bounding the aggregate.
    */
   private static void requireNoUncheckedWithdrawals(Transaction tx, String level) {
     if (!tx.withdrawalEntries().isEmpty()) {
@@ -719,7 +742,32 @@ public final class DijkstraLedgerValidator {
     //
     // Sub-transaction withdrawals stay refused: those DO need the sequenced overlay, because each
     // SUBLEDGER sees the state left by the preceding one.
-    parentValidatorFor(parentConway).requireWithdrawalsDrainAccounts(parentConway);
+    //
+    // The parent's MODE is computed over an ASYMMETRIC pair of sets, and getting either half wrong
+    // is a consensus defect in one direction or the other:
+    //
+    //   scriptsNeeded  is PER BODY — getDijkstraScriptsNeeded does not recurse into
+    //     sub-transactions (Dijkstra/UTxO.hs:187-197 at 1587f21a7d1306dc590c2749a5c66232ef66aad0),
+    //     so the needed set is the parent's own (its spends, mint, WITHDRAWAL accounts, certs,
+    //     votes, proposals).
+    //   scriptsProvided is RECURSIVE — getDijkstraScriptsProvided for a TopTx unions
+    //     getBabbageScriptsProvided over the top transaction AND every sub-transaction
+    //     (UTxO.hs:166-185; Dijkstra.hs:128-130 says so outright), each contributing its witness
+    //     scripts and the reference scripts on its referenceInputs ∪ inputs.
+    //
+    // So a V1-V3 script the PARENT needs but that is supplied only at SUB level still makes the top
+    // transaction legacy. Judging the parent on a parent-only provided set is a legacy-mode FALSE
+    // NEGATIVE: bean would apply declared <= balance to a transaction the network judges by exact
+    // drain, and then fold, vote for and possibly forge it — silently. Failing closed to exact
+    // drain whenever sub-transactions exist is not the answer either; that falsely rejects the
+    // network-valid non-legacy hierarchy partial withdrawal. The provided set is therefore actually
+    // computed over the hierarchy, against the parent's needed set.
+    LedgerValidator parentDrainValidator =
+        parentValidatorFor(parentConway, parent.prototype());
+    parentDrainValidator.requireWithdrawals(
+        parentConway,
+        parentDrainValidator.withdrawalRuleFor(
+            parentConway, parentWits, subProvidedScripts(parentConway, subs)));
     for (SubTransaction sub : subs) {
       requireNoUncheckedWithdrawals(withGuards(sub.body()), "sub-transaction");
     }
@@ -729,7 +777,7 @@ public final class DijkstraLedgerValidator {
     // Dijkstra sub-tx hierarchies but the parent may carry it, so resolve it as Conway does.
     Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
     requireState(parentConway);
-    LedgerValidator parentValidator = conwayValidator(parentResolved);
+    LedgerValidator parentValidator = conwayValidator(parentResolved, parent.prototype());
     parentValidator.requireFeeAndSize(parentConway, canonicalStandaloneSize(decoded));
     parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
     // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
@@ -754,7 +802,7 @@ public final class DijkstraLedgerValidator {
       Transaction subConway = withGuards(sub.body());
       requireState(subConway);
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
-      LedgerValidator subValidator = conwayValidator(subResolved);
+      LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype());
       subValidator.requireInputsAndWitnesses(subConway, subWits);
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
@@ -806,6 +854,33 @@ public final class DijkstraLedgerValidator {
     if (pinnedAccounts != null) {
       pinnedAccounts.applyValidated(tx);
     }
+  }
+
+  /**
+   * Each sub-transaction's share of upstream's recursive {@code getScriptsProvided} — the input to
+   * the parent's {@code plutusLegacyMode} (see the call site in {@link
+   * #validateWithSubTransactions} for why the provided set recurses while the needed set does not).
+   *
+   * <p>Empty when the parent withdraws nothing: the mode is then never consulted, so resolving
+   * every sub level's inputs for it would be work for a verdict nobody reads.
+   *
+   * <p>A sub whose witness set cannot be typed contributes its reference scripts only. That is
+   * sound rather than lenient: {@code requireTypedSubWitnessSet} defers the whole transaction a few
+   * rules below, so no verdict can rest on the scripts this skips.
+   */
+  private List<LedgerValidator.ProvidedScripts> subProvidedScripts(
+      Transaction parentConway, List<SubTransaction> subs) {
+    if (parentConway.withdrawalEntries().isEmpty()) {
+      return List.of();
+    }
+    List<LedgerValidator.ProvidedScripts> levels = new ArrayList<>(subs.size());
+    for (SubTransaction sub : subs) {
+      Transaction subConway = withGuards(sub.body());
+      levels.add(
+          new LedgerValidator.ProvidedScripts(
+              sub.witnessSet().orElse(null), subConway.readInputs(), resolveInputs(subConway)));
+    }
+    return List.copyOf(levels);
   }
 
   /**

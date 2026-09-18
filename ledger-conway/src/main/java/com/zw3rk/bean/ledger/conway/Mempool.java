@@ -187,7 +187,8 @@ public final class Mempool {
       byte[] rawAuxiliaryData,
       byte[] standalone,
       boolean valid,
-      int size) {
+      int size,
+      LedgerValidator.WithdrawalRule withdrawalRule) {
 
     /** Defensively copy the {@code byte[]} components so the record is effectively immutable. */
     public Tx {
@@ -195,6 +196,39 @@ public final class Mempool {
       rawWitnessSet = rawWitnessSet == null ? null : rawWitnessSet.clone();
       rawAuxiliaryData = rawAuxiliaryData == null ? null : rawAuxiliaryData.clone();
       standalone = standalone == null ? null : standalone.clone();
+      withdrawalRule =
+          withdrawalRule == null ? LedgerValidator.WithdrawalRule.EXACT_DRAIN : withdrawalRule;
+    }
+
+    /**
+     * The 8-component form — defaults {@link #withdrawalRule} to {@link
+     * LedgerValidator.WithdrawalRule#EXACT_DRAIN}, the Conway/{@code prototype-2026w35} rule and
+     * today's unconditional behaviour.
+     *
+     * <p>The default is deliberately the STRICT one. A construction site that forgets to compute
+     * the mode then refuses a withdrawal the network would accept — a liveness cost — rather than
+     * admitting one the network rejects, which would self-orphan a block. {@link
+     * Mempool#admitInternal} and {@link Mempool#add} are the two funnels that do compute it.
+     */
+    public Tx(
+        Transaction transaction,
+        WitnessSet witnessSet,
+        byte[] rawBody,
+        byte[] rawWitnessSet,
+        byte[] rawAuxiliaryData,
+        byte[] standalone,
+        boolean valid,
+        int size) {
+      this(
+          transaction,
+          witnessSet,
+          rawBody,
+          rawWitnessSet,
+          rawAuxiliaryData,
+          standalone,
+          valid,
+          size,
+          LedgerValidator.WithdrawalRule.EXACT_DRAIN);
     }
 
     /**
@@ -352,7 +386,8 @@ public final class Mempool {
                       rawAuxiliaryData,
                       d,
                       valid,
-                      d.length))
+                      d.length,
+                      withdrawalRule))
           .orElse(this);
     }
 
@@ -369,7 +404,31 @@ public final class Mempool {
           rawAuxiliaryData,
           standalone,
           derived,
-          size);
+          size,
+          withdrawalRule);
+    }
+
+    /**
+     * Carry the withdrawal amount test this transaction was ADMITTED under.
+     *
+     * <p>The mode is a pure function of the transaction and its resolved reference scripts (see
+     * {@link LedgerValidator#withdrawalRule}), and the resolution half is perishable: by the time a
+     * held transaction is re-checked — {@code incrementalDropReason}, {@code ForgeRetention} — its
+     * inputs may be spent and its reference scripts gone. Recomputing there would drop a legacy
+     * transaction onto the permissive branch, which is the consensus-unsafe direction. So it is
+     * computed once, at admission, where both halves are in hand, and carried.
+     */
+    public Tx withWithdrawalRule(LedgerValidator.WithdrawalRule rule) {
+      return new Tx(
+          transaction,
+          witnessSet,
+          rawBody,
+          rawWitnessSet,
+          rawAuxiliaryData,
+          standalone,
+          valid,
+          size,
+          rule);
     }
   }
 
@@ -1476,6 +1535,11 @@ public final class Mempool {
             ? new LedgerValidator(utxoView)
             : new LedgerValidator(utxoView, params, networkId, slotTime);
     v.setRewardAccounts(rewardAccounts);
+    // Finding 2: the mempool validates a SUBMITTED standalone transaction and never holds the
+    // decoded Dijkstra body, so it is one of the composition roots that falls back to the armed
+    // generation rather than threading a per-transaction one (same fallback the decoders make in
+    // decode(byte[])). Unarmed (a Conway network, or a test) this is W35 and nothing changes.
+    v.setWithdrawalPrototype(LeiosPrototype.active());
     v.setScriptPlanEnforce(scriptPlanEnforce);
     v.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     if (certStateRequired) {
@@ -1761,6 +1825,10 @@ public final class Mempool {
     if (dijkstra) {
       tx = tx.asDijkstraShape();
     }
+    // Finding 2: pin the withdrawal amount test NOW, while the reference scripts this transaction
+    // draws on are still resolvable. See Tx.withWithdrawalRule for why it cannot be recomputed at
+    // re-check time.
+    tx = tx.withWithdrawalRule(withdrawalRuleFor(tx));
     byte[] txId = tx.transaction().txId();
     if (accepted.containsKey(HEX.formatHex(txId))) {
       // already held — accept idempotently. A local re-submission upgrades a previously-relayed tx
@@ -2527,6 +2595,23 @@ public final class Mempool {
   }
 
   /**
+   * The withdrawal amount test {@code tx} is admitted under — computed once, here, against the
+   * working overlay, and carried on the held {@link Tx} for every later re-check.
+   *
+   * <p>{@code EXACT_DRAIN} for a transaction that withdraws nothing (the overwhelmingly common
+   * case, and the rule never runs for it), and for a relaxed-mode mempool with no UTxO overlay to
+   * resolve reference scripts against — failing to the strict side costs liveness, never
+   * consensus safety.
+   */
+  private LedgerValidator.WithdrawalRule withdrawalRuleFor(Tx tx) {
+    if (tx.transaction().withdrawalEntries().isEmpty() || working == null) {
+      return LedgerValidator.WithdrawalRule.EXACT_DRAIN;
+    }
+    return LedgerValidator.withdrawalRule(
+        LeiosPrototype.active(), tx.transaction(), tx.witnessSet(), working);
+  }
+
+  /**
    * A validation rejection: the human-readable {@code message} plus the structured Conway error
    * when one is modelled (currently {@code BadInputsUTxO}). Internal to the mempool; surfaced to
    * callers via {@link Rejected}.
@@ -2553,6 +2638,7 @@ public final class Mempool {
     if (validate(tx).isPresent()) {
       return false;
     }
+    tx = tx.withWithdrawalRule(withdrawalRuleFor(tx)); // finding 2 — see admitInternal
     store(tx, txId);
     refreshForgeSnapshot(); // T22: publish the grown held set to the lock-free forge reader
     return true;
@@ -3088,7 +3174,8 @@ public final class Mempool {
             + " be enforced";
       }
       try {
-        LedgerValidator.requireWithdrawalsDrainAccounts(tx.transaction(), accountsForPass);
+        LedgerValidator.requireWithdrawals(
+            tx.transaction(), accountsForPass, tx.withdrawalRule());
       } catch (ValidationException nolongerDrains) {
         return nolongerDrains.getMessage();
       }

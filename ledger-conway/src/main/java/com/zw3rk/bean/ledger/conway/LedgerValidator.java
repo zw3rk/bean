@@ -153,6 +153,134 @@ public final class LedgerValidator implements AdmissionRules {
     this.protocolMajor = enactedMajor;
   }
 
+  /**
+   * Which amount test the withdrawal rule applies. See {@link
+   * #requireWithdrawals(Transaction, RewardAccountView.AccountFacts, WithdrawalRule)}.
+   */
+  public enum WithdrawalRule {
+    /**
+     * {@code declared == balance} — Shelley's {@code withdrawalsThatDoNotDrainAccounts}, still the
+     * rule for Conway, for {@code prototype-2026w35}, and for a Dijkstra {@code
+     * prototype-2026w36} transaction in Plutus legacy mode.
+     */
+    EXACT_DRAIN,
+    /**
+     * {@code declared <= balance} — {@code withdrawalsThatExceedAccountBalance}, the Dijkstra
+     * {@code prototype-2026w36} rule for a NON-legacy transaction.
+     */
+    UP_TO_BALANCE
+  }
+
+  /**
+   * The Leios prototype generation whose WITHDRAWAL semantics this validator applies. Default
+   * {@link LeiosPrototype#W35} — i.e. Conway's unconditional exact drain — so every construction
+   * site that does not arm it stays byte-identical to before, and the Conway era can never acquire
+   * the Dijkstra rule by accident.
+   *
+   * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the authoritative
+   * source is the DECODED BODY's own generation ({@code DijkstraTransaction.prototype}) — per
+   * transaction, derived from the bytes, and therefore incapable of applying w36 semantics to a w35
+   * or Conway transaction. Only the composition roots that have no decoded Dijkstra body in hand
+   * (the mempool, the dry run, the phase-1 follow monitor) fall back to the armed value, exactly as
+   * the decoders do in {@code decode(byte[])}.
+   */
+  private LeiosPrototype withdrawalPrototype = LeiosPrototype.W35;
+
+  /** Arm this validator with {@code prototype}'s withdrawal semantics (see the field javadoc). */
+  public void setWithdrawalPrototype(LeiosPrototype prototype) {
+    this.withdrawalPrototype = prototype == null ? LeiosPrototype.W35 : prototype;
+  }
+
+  /**
+   * One transaction level's contribution to upstream's <b>recursive</b> {@code getScriptsProvided}
+   * — its witness set, the inputs whose resolved entries may carry a reference script ({@code
+   * referenceInputs ∪ inputs}, i.e. {@link Transaction#readInputs()}), and the view those inputs
+   * resolve against.
+   *
+   * <p>It exists because {@code getDijkstraScriptsProvided} for a {@code TopTx} unions {@code
+   * getBabbageScriptsProvided} over the top transaction AND every sub-transaction ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/UTxO.hs:166-185} at cardano-ledger {@code
+   * 1587f21a7d1306dc590c2749a5c66232ef66aad0}; {@code Dijkstra.hs:128-130} states it outright),
+   * while {@code getScriptsNeeded} stays per body ({@code UTxO.hs:187-197}). A hierarchical caller
+   * therefore hands one of these per sub-transaction, and the needed set remains the parent's.
+   *
+   * <p>A level whose witness set could not be typed passes {@code null} — it contributes only its
+   * reference scripts. That is sound here: an untypeable Dijkstra witness set defers the whole
+   * transaction a few rules later, so no verdict can rest on the difference.
+   */
+  public record ProvidedScripts(
+      WitnessSet witnessSet,
+      List<Transaction.Input> readInputs,
+      Map<Transaction.Input, UtxoEntry> resolved) {
+    public ProvidedScripts {
+      witnessSet = witnessSet == null ? new WitnessSet(List.of()) : witnessSet;
+      readInputs = List.copyOf(readInputs);
+      resolved = Map.copyOf(resolved);
+    }
+  }
+
+  /**
+   * The withdrawal rule this validator applies to {@code tx}: {@link WithdrawalRule#UP_TO_BALANCE}
+   * only under {@code prototype-2026w36} AND only for a non-legacy transaction; {@link
+   * WithdrawalRule#EXACT_DRAIN} otherwise.
+   *
+   * <p>Public because the mempool has to CACHE this verdict at admission: it is a function of the
+   * transaction's resolved reference scripts, and by the time a held transaction is re-checked those
+   * entries may be gone — recomputing then could silently drop to the permissive branch.
+   */
+  public WithdrawalRule withdrawalRuleFor(Transaction tx, WitnessSet witnessSet) {
+    return withdrawalRuleFor(tx, witnessSet, List.of());
+  }
+
+  /**
+   * As above, for a HIERARCHICAL transaction: {@code subLevels} carries each sub-transaction's
+   * share of upstream's recursive provided set (see {@link ProvidedScripts}). Pass {@link
+   * List#of()} for a standalone transaction.
+   */
+  public WithdrawalRule withdrawalRuleFor(
+      Transaction tx, WitnessSet witnessSet, List<ProvidedScripts> subLevels) {
+    return withdrawalRule(withdrawalPrototype, tx, witnessSet, utxo, subLevels);
+  }
+
+  /**
+   * {@link #withdrawalRuleFor} against an explicit generation and resolved-input view.
+   *
+   * <pre>
+   *   mode(tx) = EXACT_DRAIN    when not w36
+   *            = EXACT_DRAIN    when w36 and plutusLegacyMode(tx)
+   *            = UP_TO_BALANCE  when w36 and not plutusLegacyMode(tx)
+   * </pre>
+   *
+   * The comparison is {@code == W36}, never {@code != W35}: a later generation with different
+   * withdrawal semantics must arrive as a new {@link LeiosPrototype} value and fail closed onto the
+   * conservative branch until it has been read against its own upstream revision.
+   */
+  public static WithdrawalRule withdrawalRule(
+      LeiosPrototype prototype,
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo) {
+    return withdrawalRule(prototype, tx, witnessSet, utxo, List.of());
+  }
+
+  /** {@link #withdrawalRule(LeiosPrototype, Transaction, WitnessSet, Map)} over a hierarchy. */
+  public static WithdrawalRule withdrawalRule(
+      LeiosPrototype prototype,
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      List<ProvidedScripts> subLevels) {
+    // A transaction that withdraws nothing never reaches the amount test, so the needed-set scan
+    // behind plutusLegacyMode would be built for a verdict nobody reads. Answering the trivial case
+    // here keeps the mode a pure function of the transaction while leaving the common path alone.
+    if (tx.withdrawalEntries().isEmpty() || prototype != LeiosPrototype.W36) {
+      return WithdrawalRule.EXACT_DRAIN;
+    }
+    return WitnessValidator.plutusLegacyMode(tx, witnessSet, utxo, subLevels)
+        ? WithdrawalRule.EXACT_DRAIN
+        : WithdrawalRule.UP_TO_BALANCE;
+  }
+
   public void setScriptPlanEnforce(boolean enforce) {
     this.scriptPlanEnforce = enforce;
   }
@@ -632,7 +760,7 @@ public final class LedgerValidator implements AdmissionRules {
     // #204: upstream runs the withdrawal drain rule BEFORE DELEGS/UTXOW, so it sees pre-tx account
     // balances. Ahead of conservation here for the same reason — and because conservation adds the
     // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
-    requireWithdrawalsDrainAccounts(tx);
+    requireWithdrawals(tx, withdrawalRuleFor(tx, blockTx.witnessSet()));
     requireValueConservation(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
@@ -1528,7 +1656,7 @@ public final class LedgerValidator implements AdmissionRules {
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
-    requireWithdrawalsDrainAccounts(tx);
+    requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
@@ -1630,24 +1758,36 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * The withdrawal drain rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} /
-   * {@code withdrawalsThatDoNotDrainAccounts}. Every withdrawal must name a <b>registered</b>
-   * reward account and must withdraw that account's <b>entire</b> current balance.
+   * The withdrawal rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} /
+   * {@code validateWithdrawals}. Every withdrawal must name a <b>registered</b> reward account, and
+   * the amount it declares must satisfy the generation's amount test.
    *
    * <p>Classification follows upstream exactly:
    *
    * <ul>
    *   <li>the account is not registered (its credential is absent, or the account address is not a
    *       well-formed reward account) → {@code WithdrawalsMissingAccounts};
-   *   <li>the declared coin differs from the account's live balance → {@code IncompleteWithdrawals}
-   *       carrying {@code Mismatch(supplied, expected)};
-   *   <li>otherwise the withdrawal drains the account and is accepted — including a 0-lovelace
-   *       withdrawal from a registered account whose balance is 0, since <em>registration</em>, not
-   *       a non-zero balance, is the membership test.
+   *   <li>{@link WithdrawalRule#EXACT_DRAIN}: the declared coin differs from the account's live
+   *       balance → {@code IncompleteWithdrawals} carrying {@code Mismatch(supplied, expected)};
+   *   <li>{@link WithdrawalRule#UP_TO_BALANCE}: the declared coin EXCEEDS the live balance →
+   *       {@code ExceededBalancesInWithdrawals}, same {@code Mismatch} order;
+   *   <li>otherwise the withdrawal is accepted — including a 0-lovelace withdrawal from a
+   *       registered account whose balance is 0, since <em>registration</em>, not a non-zero
+   *       balance, is the membership test.
    * </ul>
    *
-   * <p>Both failures are reported in one pass so a multi-withdrawal transaction names every
-   * offender, matching upstream's two non-empty maps.
+   * <p><b>Which amount test.</b> Exact drain is the Conway rule and stays so ({@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398} at cardano-ledger {@code
+   * 1587f21a7d1306dc590c2749a5c66232ef66aad0}). Dijkstra {@code prototype-2026w36} moved its own
+   * check into the new ENTITIES rule and split it by {@code plutusLegacyMode} ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:288, :329-354}): a legacy
+   * (Plutus V1–V3) transaction keeps exact drain, everything else is judged {@code declared <=
+   * balance}. {@code prototype-2026w35} predates that commit and has no mode at all. {@link
+   * #withdrawalRuleFor} is the one place that decision is made; see {@link
+   * WitnessValidator#plutusLegacyMode} for the predicate and why both of its halves matter.
+   *
+   * <p>Failures are reported in one pass so a multi-withdrawal transaction names every offender,
+   * matching upstream's non-empty maps.
    *
    * <p><b>Fails closed.</b> A transaction carrying any withdrawal while no {@link
    * RewardAccountView} is wired is rejected rather than admitted unchecked: an unenforceable rule
@@ -1668,13 +1808,21 @@ public final class LedgerValidator implements AdmissionRules {
    * — the worst a missing view does is refuse withdrawal-bearing transactions.
    */
   public void requireWithdrawalsDrainAccounts(Transaction tx) {
+    requireWithdrawals(tx, WithdrawalRule.EXACT_DRAIN);
+  }
+
+  /**
+   * As {@link #requireWithdrawalsDrainAccounts(Transaction)}, under an explicit amount test —
+   * {@link #withdrawalRuleFor} computes the right one for a caller that holds the witness set.
+   */
+  public void requireWithdrawals(Transaction tx, WithdrawalRule rule) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
     if (withdrawals.isEmpty()) {
       return; // nothing to check — the overwhelmingly common case, and never needs the view
     }
     if (pinnedAccounts != null) {
       // Inside a pass: judge against the pass's single instant, never a fresh mid-pass resolution.
-      requireWithdrawalsDrainAccounts(tx, pinnedAccounts);
+      requireWithdrawals(tx, pinnedAccounts, rule);
       return;
     }
     if (rewardAccounts == null) {
@@ -1690,7 +1838,7 @@ public final class LedgerValidator implements AdmissionRules {
     for (Transaction.Withdrawal w : withdrawals) {
       credentials.add(Addresses.rewardAccountCredential(w.rewardAccount()));
     }
-    requireWithdrawalsDrainAccounts(tx, rewardAccounts.lookup(credentials));
+    requireWithdrawals(tx, rewardAccounts.lookup(credentials), rule);
   }
 
   /**
@@ -1712,12 +1860,34 @@ public final class LedgerValidator implements AdmissionRules {
    */
   static void requireWithdrawalsDrainAccounts(
       Transaction tx, RewardAccountView.AccountFacts accounts) {
+    requireWithdrawals(tx, accounts, WithdrawalRule.EXACT_DRAIN);
+  }
+
+  /**
+   * As {@link #requireWithdrawalsDrainAccounts(Transaction, RewardAccountView.AccountFacts)}, under
+   * an explicit amount test.
+   *
+   * <p>Only the amount test differs between the two modes. Membership ({@code
+   * WithdrawalsMissingAccounts}), the {@code covers} caller-bug guard, the malformed reward-account
+   * branch and the one-pass-all-offenders reporting are IDENTICAL, because upstream routes both
+   * branches through the same {@code categorizeWithdrawals} and only swaps the predicate applied to
+   * the accounts that survive it ({@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:329-354} at cardano-ledger
+   * {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0}). Forking them would be a way to drift.
+   *
+   * <p>Public because a pass driver that holds only the account facts — the mempool's held-set
+   * re-check and the forge's pre-signing re-check — has to apply the mode the transaction was
+   * ADMITTED under, which it carries rather than recomputes.
+   */
+  public static void requireWithdrawals(
+      Transaction tx, RewardAccountView.AccountFacts accounts, WithdrawalRule rule) {
     List<Transaction.Withdrawal> withdrawals = tx.withdrawalEntries();
     if (withdrawals.isEmpty()) {
       return;
     }
     List<ConwayApplyTxErr.WithdrawalsMissingAccounts.Entry> missing = new ArrayList<>();
     List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> incomplete = new ArrayList<>();
+    List<ConwayApplyTxErr.IncompleteWithdrawals.Mismatch> exceeded = new ArrayList<>();
     for (Transaction.Withdrawal w : withdrawals) {
       byte[] account = w.rewardAccount();
       Credential credential = Addresses.rewardAccountCredential(account);
@@ -1741,9 +1911,20 @@ public final class LedgerValidator implements AdmissionRules {
         continue;
       }
       long balance = accounts.balanceOf(credential);
-      if (w.coin() != balance) {
-        incomplete.add(
-            new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
+      switch (rule) {
+        case EXACT_DRAIN -> {
+          if (w.coin() != balance) {
+            incomplete.add(
+                new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
+          }
+        }
+        case UP_TO_BALANCE -> {
+          // declared <= balance, equality and zero included.
+          if (w.coin() > balance) {
+            exceeded.add(
+                new ConwayApplyTxErr.IncompleteWithdrawals.Mismatch(account, w.coin(), balance));
+          }
+        }
       }
     }
     if (!missing.isEmpty()) {
@@ -1765,6 +1946,18 @@ public final class LedgerValidator implements AdmissionRules {
               + " in tx "
               + id(tx),
           new ConwayApplyTxErr.IncompleteWithdrawals(incomplete));
+    }
+    if (!exceeded.isEmpty()) {
+      ConwayApplyTxErr.IncompleteWithdrawals.Mismatch first = exceeded.get(0);
+      throw new ValidationException(
+          "withdrawal exceeds its reward account balance (ExceededBalancesInWithdrawals): declared "
+              + first.supplied()
+              + " but the account holds "
+              + first.expected()
+              + (exceeded.size() > 1 ? " (+" + (exceeded.size() - 1) + " more)" : "")
+              + " in tx "
+              + id(tx),
+          new ConwayApplyTxErr.ExceededBalancesInWithdrawals(exceeded));
     }
   }
 

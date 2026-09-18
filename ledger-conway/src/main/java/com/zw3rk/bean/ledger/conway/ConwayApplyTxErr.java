@@ -66,6 +66,7 @@ public sealed interface ConwayApplyTxErr
         ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep,
         ConwayApplyTxErr.WithdrawalsMissingAccounts,
         ConwayApplyTxErr.IncompleteWithdrawals,
+        ConwayApplyTxErr.ExceededBalancesInWithdrawals,
         ConwayApplyTxErr.ConflictingCommitteeUpdate,
         ConwayApplyTxErr.DRepAlreadyRegistered,
         ConwayApplyTxErr.DRepNotRegistered,
@@ -352,6 +353,33 @@ public sealed interface ConwayApplyTxErr
       public byte[] rewardAccount() {
         return rewardAccount.clone();
       }
+    }
+  }
+
+  /**
+   * {@code ExceededBalancesInWithdrawals} — the Dijkstra {@code prototype-2026w36} sibling of {@link
+   * IncompleteWithdrawals}: a transaction withdraws <em>more</em> than its reward account holds.
+   *
+   * <p>cardano-ledger {@code 1587f21a7d1306dc590c2749a5c66232ef66aad0} moved the withdrawal check
+   * from Dijkstra's LEDGER rule to the new ENTITIES rule and split it by {@code plutusLegacyMode}
+   * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Entities.hs:329-354}): a legacy
+   * transaction still has to drain the account exactly ({@code IncompleteWithdrawals}), while every
+   * other transaction is judged by {@code withdrawalsThatExceedAccountBalance} — {@code declared <=
+   * balance} — and fails this way when it declares more ({@code Entities.hs:114}, sum tag 3).
+   *
+   * <p>Upstream's payload is a {@code NonEmptyMap AccountAddress (Mismatch RelLTEQ Coin)}; the
+   * {@code Mismatch} field order is the same as the exact-drain failure's ({@code supplied} = the
+   * declared withdrawal, {@code expected} = the account balance), so the component is reused rather
+   * than duplicated.
+   *
+   * <p>Dijkstra-only: Conway still runs {@code testIncompleteAndMissingWithdrawals} at the same
+   * upstream revision ({@code eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Ledger.hs:398}), so
+   * a Conway or {@code prototype-2026w35} transaction can never produce this failure.
+   */
+  record ExceededBalancesInWithdrawals(List<IncompleteWithdrawals.Mismatch> withdrawals)
+      implements ConwayApplyTxErr {
+    public ExceededBalancesInWithdrawals {
+      withdrawals = List.copyOf(withdrawals);
     }
   }
 
