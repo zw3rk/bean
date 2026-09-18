@@ -95,6 +95,8 @@ public final class LeiosClosureDivergence {
 
   private final AtomicLong disagreements = new AtomicLong();
   private final AtomicLong unobtainable = new AtomicLong();
+  private final AtomicLong reuseReducedClosures = new AtomicLong();
+  private final AtomicLong reuseSkippedReferences = new AtomicLong();
   private final AtomicReference<First> firstDisagreement = new AtomicReference<>();
   private final AtomicReference<First> firstUnobtainable = new AtomicReference<>();
 
@@ -142,6 +144,36 @@ public final class LeiosClosureDivergence {
     return n;
   }
 
+  /**
+   * Record that the CIP-0164 work-reuse set ({@link LeiosEbReuseSet}) reduced one certified
+   * closure by {@code skippedReferences} already-folded transactions.
+   *
+   * <p><b>Why a counter and not just the log line.</b> The reduction already logs, but a mitigation
+   * that has never fired is indistinguishable from one that is working until someone greps a
+   * multi-gigabyte log for the absence of a line — which is how {@code LeiosEbReuseSet} went
+   * unmeasured. A number on the periodic status answers "has it ever fired?" directly, and a
+   * standing zero is then a measurement rather than a silence.
+   *
+   * @param skippedReferences how many references the reduction dropped ({@code > 0})
+   */
+  public void reuseReduced(int skippedReferences) {
+    if (skippedReferences <= 0) {
+      return;
+    }
+    reuseReducedClosures.incrementAndGet();
+    reuseSkippedReferences.addAndGet(skippedReferences);
+  }
+
+  /** How many certified closures the work-reuse set has reduced (diagnostics / tests). */
+  public long reuseReducedClosures() {
+    return reuseReducedClosures.get();
+  }
+
+  /** How many references the work-reuse set has skipped in total (diagnostics / tests). */
+  public long reuseSkippedReferences() {
+    return reuseSkippedReferences.get();
+  }
+
   /** How many distinct certifying RBs have hit {@code kind}. */
   public long count(Kind kind) {
     return counter(kind).get();
@@ -160,6 +192,11 @@ public final class LeiosClosureDivergence {
   public String statusLine() {
     StringBuilder sb = new StringBuilder("eb-closure: folded-on-cert=");
     sb.append(disagreements.get()).append(" unobtainable=").append(unobtainable.get());
+    // Always printed, zero included: the work-reuse set's inertness is itself the finding.
+    sb.append(" reuse-reduced=")
+        .append(reuseReducedClosures.get())
+        .append(" reuse-skipped-refs=")
+        .append(reuseSkippedReferences.get());
     appendFirst(sb, firstDisagreement.get(), "since");
     appendFirst(sb, firstUnobtainable.get(), "since");
     return sb.toString();

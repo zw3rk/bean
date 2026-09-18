@@ -635,18 +635,24 @@ public final class EbFoldingBlockSink implements BlockSink {
       // first-time-correct-once for the σ sink (LedgerStateTracker's per-point idempotency guard).
       // Above the frontier Gate B runs UNCHANGED — the M9.2 monitor banner / enforce park is fully
       // preserved there (it is the genuine-divergence detector for freshly-followed EBs).
-      // P2a — CIP-0164 WORK REUSE. Linear Leios's ~30-slot announce→certify gap means consecutive
-      // EBs are built from overlapping mempools, so EB k+1 routinely re-references a transaction EB
-      // k already folded. Applying it twice is wrong in both directions: validation reads its input
-      // as an already-spent tombstone and false-rejects ("input not found in UTxO: …#0" — the
-      // observed park cascade), and the fold writes Present over an older Tombstone, resurrecting
-      // an
-      // already-spent output. Reduce the closure to the references this chain has NOT applied; the
-      // reduced list is what Gate B validates AND what the delegate folds, so the gate and
-      // UtxoBlockDiff share one source of truth. See LeiosEbReuseSet for the lifecycle.
+      // P2a — CIP-0164 WORK REUSE. Linear Leios's announce→certify gap means consecutive EBs are
+      // built from overlapping mempools, so EB k+1 CAN re-reference a transaction EB k already
+      // folded. Applying it twice is wrong in both directions: validation reads its input as an
+      // already-spent tombstone and false-rejects ("input not found in UTxO: …#0"), and the fold
+      // writes Present over an older Tombstone, resurrecting an already-spent output. Reduce the
+      // closure to the references this chain has NOT applied; the reduced list is what Gate B
+      // validates AND what the delegate folds, so the gate and UtxoBlockDiff share one source of
+      // truth. See LeiosEbReuseSet for the lifecycle AND for how rarely this actually fires on
+      // magic-164 — which is why the reduction is now counted (below) and not only logged. Do NOT
+      // read a live "input not found in UTxO: …#0" as this case without the spent/never
+      // classification the refusal now carries; the observed ones are "never".
       LeiosEbReuseSet.Unseen unseen = reuse.unseen(closure);
       List<byte[]> toApply = unseen.closure();
       if (toApply.size() != closure.size()) {
+        // Counted as well as logged. A mitigation that never fires reads exactly like one that
+        // works, and the only way to tell them apart was to grep a multi-gigabyte log for the
+        // ABSENCE of the line below — which is not a check anyone runs until something is wrong.
+        divergence.reuseReduced(closure.size() - toApply.size());
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -714,8 +720,17 @@ public final class EbFoldingBlockSink implements BlockSink {
         }
         case BODY_ONLY ->
             foldOnCertificate(
-                point, rawBlock, parent, toApply, unseen, verdict.reason(), "Gate B rejected it");
-        case PARK -> parkOrFallback(point, rawBlock, parent, verdict.reason(), toApply, unseen);
+                point,
+                rawBlock,
+                parent,
+                toApply,
+                unseen,
+                verdict.reason(),
+                verdict.detail(),
+                "Gate B rejected it");
+        case PARK ->
+            parkOrFallback(
+                point, rawBlock, parent, verdict.reason(), verdict.detail(), toApply, unseen);
       }
       return;
     }
@@ -1101,11 +1116,14 @@ public final class EbFoldingBlockSink implements BlockSink {
       List<byte[]> toApply,
       LeiosEbReuseSet.Unseen unseen,
       String reason,
+      String detail,
       String what) {
     delegate.applyCertifiedBlock(point, rawBlock, toApply);
     reuse.markFolded(point.slot(), unseen.referenceHashes());
+    String reported = withDetail(reason, detail);
     long n =
-        divergence.record(LeiosClosureDivergence.Kind.DISAGREEMENT, point, parent.ebHash(), reason);
+        divergence.record(
+            LeiosClosureDivergence.Kind.DISAGREEMENT, point, parent.ebHash(), reported);
     if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -1115,8 +1133,26 @@ public final class EbFoldingBlockSink implements BlockSink {
                   + " certificate's authority; bean's local verdict is recorded, not enforced."
                   + " Investigate bean's phase-1 — a real disagreement here is a bean bug or a"
                   + " hostile net.",
-              n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), what, reason));
+              n, shortHex(point.hash()), point.slot(), shortHex(parent.ebHash()), what, reported));
     }
+  }
+
+  /**
+   * Join Gate B's human-readable {@code reason} with its machine-greppable {@code detail} — the
+   * failing entry index and, for a {@code BadInputsUTxO}, the 3-state classification of the missing
+   * inputs ({@code spent} / {@code never} / {@code live}, see {@link
+   * com.zw3rk.bean.node.leios.MissingInputStates}).
+   *
+   * <p><b>Why this is not cosmetic.</b> The gate computes the classification on every refusal and
+   * the fold path used to throw it away, so the only thing an operator ever saw was {@code input
+   * not found in UTxO: <txid>#0} — a sentence that reads like "bean already spent it" and is
+   * equally consistent with "bean never had it". Those two have opposite causes: the first is a
+   * double-apply the work-reuse set exists to prevent, the second is a closure whose outputs never
+   * entered bean's UTxO. On magic-164 the observed refusals are the SECOND, and the missing word
+   * cost an RCA that chased the first.
+   */
+  private static String withDetail(String reason, String detail) {
+    return detail == null || detail.isEmpty() ? reason : reason + " {" + detail + "}";
   }
 
   /**
@@ -1141,15 +1177,17 @@ public final class EbFoldingBlockSink implements BlockSink {
       byte[] rawBlock,
       Announced parent,
       String reason,
+      String detail,
       List<byte[]> toApply,
       LeiosEbReuseSet.Unseen unseen) {
+    String reported = withDetail(reason, detail);
     String parkMessage =
         "LEIOS ENFORCE PARK: cert block "
             + shortHex(point.hash())
             + " (slot "
             + point.slot()
             + ") — Gate B rejected the certified EB closure and enforce is ON ["
-            + reason
+            + reported
             + "]";
     if (parkFallback == null) {
       // No guard wired (ACCEPT_ALL / monitor / registry-only / test compositions): park exactly as
@@ -1177,11 +1215,18 @@ public final class EbFoldingBlockSink implements BlockSink {
               shortHex(point.hash()),
               point.slot(),
               shortHex(parent.ebHash()),
-              reason));
+              reported));
     }
     // Degrade toward CONVERGENCE for this CertRB: fold the certified closure and continue.
     foldOnCertificate(
-        point, rawBlock, parent, toApply, unseen, reason, "the ENFORCE park window elapsed");
+        point,
+        rawBlock,
+        parent,
+        toApply,
+        unseen,
+        reason,
+        detail,
+        "the ENFORCE park window elapsed");
   }
 
   /** The Leios-relevant header facts of an adopted block, or {@code null} when not applicable. */

@@ -33,7 +33,8 @@ import java.util.TreeMap;
  * <h2>Why it must exist</h2>
  *
  * Linear Leios has a ~30-slot announce→certify gap, so consecutive EBs are built from overlapping
- * mempools and re-referencing a transaction is the <b>expected</b> case. Without a reuse set:
+ * mempools and re-referencing a transaction is a case the protocol must tolerate. Without a reuse
+ * set:
  *
  * <ul>
  *   <li>phase-1 validation of EB k+1 re-applies a transaction EB k already folded; its input is a
@@ -68,6 +69,31 @@ import java.util.TreeMap;
  * <p><b>Mutable, confined</b> (not thread-safe): the allowance applies because the accumulation is
  * inherently sequential and a single thread owns each instance — the follow loop is the single
  * writer through the composite sink, and each fold sink owns its own instance.
+ *
+ * <h2>Measured reach — read this before blaming a live refusal on work reuse</h2>
+ *
+ * This set only ever skips a reference an earlier <b>certified</b> EB on this chain already folded.
+ * On magic-164 that is rare to the point of absence. Measured over a 2160-block window (slots
+ * 938804–988502, 440 certifying RBs): every pair of consecutive <em>certified</em> closures shares
+ * <b>zero</b> transactions, at announce-slot gaps of 16–43 — certification drains the transactions
+ * from every mempool, so the next certified EB is built from what is left. Across the producer's
+ * whole retained log history the set has fired for exactly <b>four</b> distinct certified EBs, all
+ * on the pre-respin chain (announce slots 1742305, 1851472, 1860378, 1861413), each re-counted once
+ * per boot replay; on the current chain it has fired <b>zero</b> times.
+ *
+ * <p>The overlaps that do exist are with an EB bean never folded — because it was never certified
+ * ({@code 792ebd2c31b2}@979419 → {@code ce1573f12252}@979424, 343 of 1064 shared) or because it
+ * lost a fork ({@code 70b142e5f10d}@944103 → {@code af54d76a7647}@944123, 626 of 2777). Those must
+ * NOT be skipped: nothing applied them, so skipping them would silently drop transactions the
+ * certificate carries.
+ *
+ * <p>So a standing zero here is the correct behaviour, not a broken mitigation — and a live {@code
+ * input not found in UTxO: <txid>#0} is therefore <b>not</b> evidence of a double-apply. The vote
+ * path has always printed the classification, and across every retained producer log all 170
+ * sampled refusals read {@code spent=0}: not one of them was the case this set prevents. Read the
+ * refusal's {@code spent=}/{@code never=} classification ({@link MissingInputStates}) before
+ * reaching for this class. The reduction is counted on {@link LeiosClosureDivergence} so "has it
+ * ever fired?" is a number on the status line rather than a grep for a missing log line.
  */
 public final class LeiosEbReuseSet {
 
