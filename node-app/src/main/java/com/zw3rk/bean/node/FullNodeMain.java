@@ -1676,6 +1676,11 @@ public final class FullNodeMain {
       final long liveClosureStallMillis =
           Long.getLong("cardano.bean.leios.closure.stallMillis", DEFAULT_CLOSURE_STALL_MILLIS);
       BlockSink foldedLedgerStateSink = ledgerStateTracker;
+      // L-GOV: the governance fold needs the SAME certified closure the UTxO and σ folds get. Off
+      // the Leios path it stays the bare tracker; on it, the block below wraps it exactly as σ is
+      // wrapped, at its existing position in the fan-out, so the sink ORDER — and therefore what
+      // the two enactors and the RATIFY monitor read — is unchanged.
+      BlockSink foldedGovernanceSink = governanceTracker;
       // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
       // certified RB both of them see counts once, and read by the periodic Leios status line. A
       // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
@@ -1828,6 +1833,30 @@ public final class FullNodeMain {
           sigmaFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
           foldedLedgerStateSink = sigmaFoldSink;
         }
+        if (governanceTracker != null) {
+          // L-GOV: the third fold that must see a certified EB's transactions. Constructed
+          // identically to the σ sink — SAME gate (memoized, so it reports one verdict per
+          // certified EB, not three), SAME shared fetch budget (keyed by the certified EB, not by
+          // the sink, so this does not buy a third fetch campaign), SAME frontier, SAME divergence
+          // record (deduplicated per (certifying RB hash, kind), so it does not triple-count) and
+          // SAME park-fallback tracker. It deliberately does NOT set a closure stall: for the same
+          // reason σ does not, the UTxO fold is the one that holds, and this sink reads whatever
+          // the hold landed in the store.
+          EbFoldingBlockSink governanceFoldSink =
+              new EbFoldingBlockSink(
+                  governanceTracker,
+                  ebClosure,
+                  parentAnnouncement,
+                  10_000,
+                  closureFetcher,
+                  ebGate,
+                  durableSettledFrontier,
+                  parkFallback);
+          governanceFoldSink.setClosureDivergence(closureDivergence);
+          governanceFoldSink.setClosureRepairQueue(closureRepair);
+          governanceFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
+          foldedGovernanceSink = governanceFoldSink;
+        }
       }
 
       // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
@@ -1835,7 +1864,7 @@ public final class FullNodeMain {
           NodeBootstrap.composeFollowSink(
               snapshotUtxo,
               foldedUtxoSink,
-              governanceTracker,
+              foldedGovernanceSink,
               pvEnactor,
               govEnactor,
               foldedLedgerStateSink,

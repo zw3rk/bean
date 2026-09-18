@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
-import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -33,7 +32,6 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HexFormat;
@@ -511,11 +509,11 @@ public final class LedgerStateTracker
       // two hours before it arrived in a ranking block, so without this the σ fold would still
       // count a drop for exactly the shape the UTxO sink now folds, and the two halves would
       // disagree. Mirrors UtxoBlockDiff.openEnvelope, as isCborArray already mirrors its twin.
-      byte[] rawBody = standaloneBody(bodyBytes);
+      byte[] rawBody = StandaloneTxEnvelope.body(bodyBytes);
       boolean valid;
       if (rawBody != null && txLevels().isHierarchy(rawBody)) {
-        valid = standaloneIsValid(bodyBytes);
-      } else if (isCborArray(bodyBytes)) {
+        valid = StandaloneTxEnvelope.isValid(bodyBytes);
+      } else if (StandaloneTxEnvelope.isCborArray(bodyBytes)) {
         // Standalone transaction wire form [body, witness_set, valid, aux] — recover the body bytes
         // and its is_valid flag (Dijkstra drops the flag ⇒ decodeTransaction defaults valid=true).
         ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(bodyBytes);
@@ -713,53 +711,10 @@ public final class LedgerStateTracker
     this.foldFailureEnforce = enforce;
   }
 
-  /**
-   * True iff {@code cbor} begins with a CBOR array header (major type 4) — the standalone-tx wire
-   * form. A bare {@code transaction_body} is a map (major type 5). Mirrors {@code
-   * UtxoBlockDiff.isCborArray} (#172-B).
-   */
-  private static boolean isCborArray(byte[] cbor) {
-    return cbor.length > 0 && new CborReader(MemorySegment.ofArray(cbor)).peekMajorType() == 4;
-  }
-
-  /**
-   * The transaction body bytes of {@code payload}, read <b>without decoding the body</b>: the whole
-   * payload when it is a bare body map, element 0 when it is a standalone {@code [body,
-   * witness_set, (is_valid,) aux]} array, and {@code null} when it is neither (or is malformed —
-   * the refusal belongs to the decode below, which reports it with its own message).
-   *
-   * <p>It exists so a body this era's Conway decoder refuses — a Dijkstra {@code sub_transactions}
-   * hierarchy — can still be recognised and folded level by level. Mirrors {@code
-   * UtxoBlockDiff.openEnvelope}.
-   */
-  private static byte[] standaloneBody(byte[] payload) {
-    if (!isCborArray(payload)) {
-      return payload.length > 0 ? payload : null;
-    }
-    try {
-      CborReader r = new CborReader(MemorySegment.ofArray(payload));
-      r.readArrayHeader();
-      return r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
-    } catch (RuntimeException notAWellFormedEnvelope) {
-      return null;
-    }
-  }
-
-  /**
-   * The {@code is_valid} of a standalone transaction, read structurally: a 4-element envelope
-   * carries the deprecated flag, a 3-element one does not (Dijkstra moved it to block level), and a
-   * bare body map is always valid. Same arithmetic as {@code ConwayTx.decodeTransaction}.
-   */
-  private static boolean standaloneIsValid(byte[] payload) {
-    if (!isCborArray(payload)) {
-      return true;
-    }
-    CborReader r = new CborReader(MemorySegment.ofArray(payload));
-    long n = r.readArrayHeader();
-    r.readRawItem(); // body
-    r.readRawItem(); // witness_set
-    return n < 4 || r.readBool();
-  }
+  // The structural EB-payload seam (StandaloneTxEnvelope) — isCborArray / body / isValid used to
+  // live here as three private statics. They moved out unchanged when the governance fold needed
+  // exactly the same answers for exactly the same payloads: two copies of "what is the body, and is
+  // it valid?" is how the two folds would drift apart on one certified EB.
 
   /**
    * #159: fold a phase-2-invalid tx's collateral into the incremental stake (the off-heap UTxO sink

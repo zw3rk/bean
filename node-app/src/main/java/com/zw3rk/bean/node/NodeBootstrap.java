@@ -18,7 +18,6 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
-import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
@@ -189,10 +188,16 @@ final class NodeBootstrap {
   // EB-fold-wrapped tracker (EbFoldingBlockSink over the tracker) on a Leios net — the tracker's
   // EB-carried certs must count for σ, exactly like the UTxO sink's `utxoSink` slot. Off the Leios
   // path this is just the plain tracker.
+  //
+  // L-GOV: `governance` is a BlockSink for exactly the same reason, and it is the same slot in the
+  // fan-out order as before — a certified EB's proposals, votes and DRep certificates are as
+  // load-bearing for the served governance view as its stake certificates are for σ, and the
+  // governance tracker had no route to them at all. Off the Leios path this too is just the plain
+  // tracker.
   static BlockSink composeFollowSink(
       LiveUtxo utxo,
       BlockSink utxoSink,
-      GovernanceTracker governance,
+      BlockSink governance,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
       BlockSink ledgerState,

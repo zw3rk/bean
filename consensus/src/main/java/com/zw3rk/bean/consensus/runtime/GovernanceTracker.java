@@ -23,16 +23,26 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 
 /**
  * A {@link BlockSink} that keeps the on-chain governance state current with the followed chain —
  * the first live-wiring step (increment 6a) of the live-pparams enactment milestone ({@code
- * lode/plan/conway-governance-pparam-enactment.md}). As each Conway block is applied it folds every
+ * lode/plan/conway-governance-pparam-enactment.md}). As each block is applied it folds every
  * <em>valid</em> transaction's governance ({@link Governance#fromTxBody} → {@link GovState}) and
  * vote-delegation certificates ({@link DelegationCerts#fromTxBody} → {@link VoteDelegationState})
  * into the running state, so the (already unit-tested) RATIFY/ENACT engine has live inputs.
+ *
+ * <p><b>One fold, every route the transactions take</b> (L-GOV). "Each block" means every block
+ * bean parses — Conway <em>and</em> Dijkstra, whichever body shape it carries — and, on a Leios
+ * net, the transaction closure of the Endorser Block a ranking block anchors or certifies. A
+ * Conway-only era gate froze this view at the Conway tip while the UTxO and CertState folds kept
+ * advancing across the fork, and an EB closure that never reached this sink left certified-EB
+ * proposals and votes out of the view the node serves and ratifies from. See {@link
+ * #applyBlock(LedgerPoint, byte[], java.util.List)} for both halves and for why the era gate alone
+ * is not the fix.
  *
  * <p>Only {@code is_valid = true} transactions are folded: a phase-2-failed transaction has its
  * collateral consumed but its body's effects — including any proposals/votes/certificates — are not
@@ -231,15 +241,52 @@ public final class GovernanceTracker implements BlockSink {
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    applyBlock(point, rawBlock, java.util.List.of());
+  }
+
+  /**
+   * Fold a ranking block's governance <b>together with the transaction closure of the Endorser
+   * Block it anchors</b> (Linear Leios) — the governance twin of the UTxO and σ EB folds (#167).
+   * The EB entries are folded AFTER the RB's own transactions and INSIDE the same checkpoint, so
+   * {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled governance as one unit, exactly
+   * as the UTxO sink's undo frame does. Empty off the Leios path, so this is the RB-only fold
+   * there.
+   *
+   * <p>The default {@link BlockSink#applyCertifiedBlock} routes a quorum-certified closure here
+   * unchanged, which is right for this sink: the governance fold owns no local verdict that could
+   * refuse a certified block, so there is nothing to suppress (see {@code
+   * BlockSink#applyCertifiedBlock}).
+   *
+   * <p><b>Era (L-GOV).</b> The gate is {@link BlockView#isParsed()}, not {@code isConway()}: after
+   * the Conway→Dijkstra fork a Conway-only gate returns before folding anything, so every
+   * ranking-block proposal, vote and DRep certificate on magic-164 was skipped while the UTxO and
+   * CertState folds advanced — the served proposal/committee view froze at the Conway tip and
+   * {@link com.zw3rk.bean.consensus.runtime.GovernanceTracker#govState()} (which {@code
+   * GovernanceEnactor} ratifies from) could never see a post-fork ParameterChange or
+   * HardForkInitiation. The identical Conway-only gate in {@code LedgerStateTracker} froze
+   * CertState the same way, and was flipped for the same reason.
+   *
+   * <p><b>The flip alone is not the fix.</b> A CIP-176 Dijkstra body is ONE {@code block_body}
+   * element, so {@code ConwayBlockBody.decode(block.bodySegments())} indexes segment 1 and throws
+   * {@code IndexOutOfBounds} — a flipped gate over that decode either wedges the follow loop or,
+   * behind a catch, folds nothing while looking fixed. The body therefore goes through {@link
+   * ConwayShapedBody#of}, the one seam that dispatches all three shapes (Conway segregated, legacy
+   * six-segment Leios RB, CIP-176 non-segregated), exactly as the UTxO and σ folds already do.
+   */
+  @Override
+  public synchronized void applyBlock(
+      LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> endorserBlockTxBodies) {
     BlockView block = BlockView.decode(rawBlock);
-    if (!block.isConway()) {
-      return; // we follow only the Conway tip
+    if (!block.isParsed()) {
+      return; // skip eras bean does not parse; fold Conway AND Dijkstra (the Leios RB era)
     }
-    // Idempotent per point: ignore a block at or before the point we've already folded.
+    // Idempotent per point: ignore a block at or before the point we've already folded. This also
+    // guards the EB fold below — the EB governance of an already-folded RB must never be
+    // double-applied.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
       return;
     }
-    ConwayBlockBody body = ConwayBlockBody.decode(block.bodySegments());
+    ConwayBlockBody body = ConwayShapedBody.of(block);
     // Collect the block's valid-tx governance + delegations, then fold each in a SINGLE batched
     // copy
     // of its backing maps (GovState/VoteDelegationState.applyAll) rather than one copy per tx. The
@@ -261,30 +308,49 @@ public final class GovernanceTracker implements BlockSink {
       if (!bt.valid()) {
         continue;
       }
-      byte[] bodyBytes = bt.bodyBytes();
-      try {
-        // Capture the verbatim proposal_procedure CBOR too, so a post-snapshot proposal serialises
-        // byte-exactly over GetProposals (31). When meta capture is on, table it with proposedIn =
-        // this epoch and the raw procedures; otherwise fold meta-less (the legacy TxGov).
-        Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
-        Governance.TxGovernance gov = gw.gov();
-        if (!gov.isEmpty()) {
-          govs.add(
-              epoch >= 0
-                  ? new GovState.TxGov(
-                      ConwayTx.txId(bodyBytes), gov, gw.rawProcedures(), epoch, lifetime)
-                  : new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
-        }
-      } catch (RuntimeException e) {
-        recordDrop("proposals/votes", "slot " + point.slot(), e);
+      if (!bt.decoded() && !TxLevelProjection.active().isHierarchy(bt.bodyBytes())) {
+        // The block carried a transaction this era's decoder refused, and the level projection
+        // cannot read it either. ConwayBlockBody CONTAINS that refusal so chain adoption does not
+        // wedge on it, and the containment must stop short of hiding it here too: reading keys 19
+        // and 20 off a body bean could not decode would table governance out of bytes it does not
+        // understand. Count the hole instead — the same posture, and the same reasoning, as the σ
+        // fold's census. A Dijkstra sub_transactions hierarchy is NOT this case: the Conway
+        // decoder refuses it, but its governance is the PARENT level's alone (conwayLevels in
+        // DijkstraLedgerValidator refuses body keys 4/19/20 on a sub level), and the parent is
+        // exactly what Governance.fromTxBody reads.
+        recordDrop("RB tx (body bean cannot decode)", "slot " + point.slot(), bt.decodeFailure());
+        continue;
       }
-      try {
-        DelegationCerts.TxDelegations d = DelegationCerts.fromTxBody(bodyBytes);
-        if (!d.isEmpty()) {
-          dels.add(d);
+      collectTxGovernance(
+          govs, dels, bt.bodyBytes(), "RB tx at slot " + point.slot(), epoch, lifetime);
+    }
+    // #167 twin: the governance carried by this RB's anchored / certified Endorser Block(s), folded
+    // AFTER the RB's own transactions and BEFORE this block's checkpoint is sealed. An EB entry
+    // arrives either as a bare transaction_body map (bean's own forge, the #167 vectors) or as a
+    // standalone Conway transaction array — StandaloneTxEnvelope is the same structural opener the
+    // σ fold uses, so the two folds can never disagree about what an EB entry is.
+    if (endorserBlockTxBodies != null) {
+      for (byte[] payload : endorserBlockTxBodies) {
+        byte[] ebBody;
+        boolean valid;
+        try {
+          ebBody = StandaloneTxEnvelope.body(payload);
+          valid = ebBody != null && StandaloneTxEnvelope.isValid(payload);
+        } catch (RuntimeException e) {
+          recordDrop("EB tx envelope", "slot " + point.slot(), e);
+          continue;
         }
-      } catch (RuntimeException e) {
-        recordDrop("delegation certs", "slot " + point.slot(), e);
+        if (ebBody == null) {
+          recordDrop(
+              "EB tx envelope",
+              "slot " + point.slot(),
+              new IllegalStateException("payload is neither a transaction body nor a transaction"));
+          continue;
+        }
+        if (!valid) {
+          continue; // phase-2-invalid: collateral moves, the body's governance does not
+        }
+        collectTxGovernance(govs, dels, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
       }
     }
     // Capture the undo delta (#28) BEFORE folding — every touched id/staker/DRep's value as of
@@ -298,6 +364,46 @@ public final class GovernanceTracker implements BlockSink {
     govState = govState.applyAll(govs);
     delegationState = delegationState.applyAll(dels);
     commitCheckpoint(point);
+  }
+
+  /**
+   * Read one transaction body's governance (proposals + votes) and vote-delegation certificates
+   * into the block's pending batch. Identical for an RB transaction and an EB-carried one — the
+   * only difference is {@code where}, which names the fold a drop came from so the counter is
+   * actionable. A failure is caught and counted per side, never propagated: the governance view
+   * feeds future enactment, not block validity, so a counted hole beats a wedged follower.
+   */
+  private void collectTxGovernance(
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      byte[] bodyBytes,
+      String where,
+      long epoch,
+      long lifetime) {
+    try {
+      // Capture the verbatim proposal_procedure CBOR too, so a post-snapshot proposal serialises
+      // byte-exactly over GetProposals (31). When meta capture is on, table it with proposedIn =
+      // this epoch and the raw procedures; otherwise fold meta-less (the legacy TxGov).
+      Governance.TxGovernanceWithRaw gw = Governance.fromTxBodyWithRaw(bodyBytes);
+      Governance.TxGovernance gov = gw.gov();
+      if (!gov.isEmpty()) {
+        govs.add(
+            epoch >= 0
+                ? new GovState.TxGov(
+                    ConwayTx.txId(bodyBytes), gov, gw.rawProcedures(), epoch, lifetime)
+                : new GovState.TxGov(ConwayTx.txId(bodyBytes), gov));
+      }
+    } catch (RuntimeException e) {
+      recordDrop("proposals/votes", where, e);
+    }
+    try {
+      DelegationCerts.TxDelegations d = DelegationCerts.fromTxBody(bodyBytes);
+      if (!d.isEmpty()) {
+        dels.add(d);
+      }
+    } catch (RuntimeException e) {
+      recordDrop("delegation certs", where, e);
+    }
   }
 
   /**
