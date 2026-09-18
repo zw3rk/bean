@@ -23,6 +23,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
@@ -835,14 +836,35 @@ public final class LedgerStateTracker
                   .computeRewardUpdate(slotCoeffInverse, epochLength, maxSupply)
                   .orElse(null)
               : null;
-      ledgerState.tickEpoch(update);
       // #31: return the deposits of gov actions ENACTED entering this epoch — the ratification
-      // counterpart of tickEpoch's expiry return. Placed here it is inside this block's undo frame
-      // (reorg-reversible — advanceEpochTo runs between beginBlock and commitBlock) AND after the
-      // freeze (so it lands in the next mark, like the expiry return). enactedIdsForEpoch is empty
-      // unless the gated recurring enact is wired, so this is a no-op in the shipped monitor mode.
-      ledgerState.returnEnactedProposalDeposits(
-          enactedIdsForEpoch.apply(ledgerState.currentEpoch()));
+      // counterpart of tickEpoch's expiry return. Either way it is inside this block's undo frame
+      // (reorg-reversible — advanceEpochTo runs between beginBlock and commitBlock), and
+      // enactedIdsForEpoch is LIVE, not inert: FullNodeMain wires the supplier unconditionally
+      // (sigma-8a) and RatifyMonitor returns the candidate's real ids even in monitor mode. So the
+      // W36 pre-tick evaluation below is real behaviour on the deployed producer, not a no-op —
+      // an earlier draft of this comment claimed the opposite and was wrong.
+      //
+      // WHERE it sits relative to the freeze is the network's EPOCH rule (see LedgerState.tickEpoch
+      // for both revisions). The epoch ARGUMENT is the same in both arms — the epoch being entered
+      // — and only the evaluation TIME moves: under W36 the ids must be known BEFORE the tick,
+      // because the deposits have to be back in the accounts the freeze reads. That makes
+      // RatifyMonitor.enactedIdsForEpoch compute its candidate against pre-boundary balances rather
+      // than post-boundary ones; neither timing is upstream-exact (upstream RATIFY consumes a DRep
+      // pulser snapshotted a boundary earlier), and the pre-tick one is the only one consistent
+      // with returning those deposits before the freeze. The W35 arm's timing is left exactly as
+      // deployed.
+      //
+      // The generation is read off the ledger state, not off LeiosPrototype.active() directly, so
+      // the two halves of one boundary can never disagree: a state folding W36 while this call site
+      // read W35 would return the enacted deposits on the far side of the freeze from every other
+      // boundary effect. In production the state carries no override and the two are identical.
+      if (ledgerState.leiosPrototype() == LeiosPrototype.W36) {
+        ledgerState.tickEpoch(update, enactedIdsForEpoch.apply(ledgerState.currentEpoch() + 1));
+      } else {
+        ledgerState.tickEpoch(update);
+        ledgerState.returnEnactedProposalDeposits(
+            enactedIdsForEpoch.apply(ledgerState.currentEpoch()));
+      }
     }
   }
 
