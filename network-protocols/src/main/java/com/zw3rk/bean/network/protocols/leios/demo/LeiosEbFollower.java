@@ -1117,6 +1117,40 @@ public final class LeiosEbFollower {
   public static final long TARGETED_REPLY_TIMEOUT_NANOS = 10_000_000_000L;
 
   /**
+   * <b>Total</b> wall-clock budget for the on-offer closure pull that runs on the STANDING notify
+   * thread (N-TXS, adversarial review 2026-09-18).
+   *
+   * <p><b>Why a budget and not just a reply deadline.</b> The notify loop drains one item at a
+   * time, so an offer's closure pull and the {@code Votes} batch behind it share a thread. {@link
+   * #TARGETED_REPLY_TIMEOUT_NANOS} bounds ONE reply at 10 s — already more than twice the whole
+   * Leios vote window ({@code [announce+3, announce+7]}, ~4 s on 1 s slots) — and {@link
+   * #pullClosure} issues up to {@link #MAX_CLOSURE_ATTEMPTS} rounds of byte-budgeted batches, so a
+   * peer that answers each batch slowly-but-in-time blocks for the SUM of those deadlines. Either
+   * way every vote queued behind the pull arrives past usefulness: lost on-chain credit, and the
+   * own-vote seeding fix negated, because a reconnecting subscriber's seeded votes wait here too.
+   *
+   * <p><b>Why the pull stays on the standing link at all</b> (rather than moving to the puller the
+   * way a bare {@code BlockOffer} did). The reason {@code BlockOffer} moved is the upstream
+   * error-kill: naming a tx the peer does not hold raises a Haskell {@code error} that resets the
+   * connection. A {@code BlockTxsOffer} is the peer's completeness signal, so that hazard is absent
+   * — and the standing link is the cheapest route left inside the window: it is already open and
+   * handshaked to a peer that has just declared it holds these bytes, where a ladder rung must dial
+   * and handshake a throwaway connection first. The fetch channel is also a single sequential
+   * request/response channel shared with {@link #fetchBlockOrNull}, so the pull cannot simply be
+   * handed to another thread on this same link. Bounding it is what makes keeping it safe.
+   *
+   * <p><b>The value</b> is {@link LeiosClosurePuller#IN_WINDOW_REPLY_TIMEOUT_NANOS} — deliberately
+   * the same number the ladder already gives an attempt that can still make the vote window, rather
+   * than a second, independently-drifting notion of "in time". Anything the budget does not finish
+   * is escalated to the throwaway ladder, off this thread, exactly as a short reply always was.
+   */
+  public static final long STANDING_OFFER_PULL_BUDGET_NANOS =
+      LeiosClosurePuller.IN_WINDOW_REPLY_TIMEOUT_NANOS;
+
+  /** No total budget: {@link #pullClosure} is bounded only by its per-reply deadline. */
+  private static final long NO_PULL_BUDGET_NANOS = Long.MAX_VALUE;
+
+  /**
    * A block fetch that returns {@code null} instead of throwing OR hanging: the demo-fetch
    * responder legitimately sends NO reply for an EB body it does not hold (#126), so the reply wait
    * is bounded (WP15 — the standing follow loop is bounded too).
@@ -1179,8 +1213,9 @@ public final class LeiosEbFollower {
    * un-offered pull can hit the upstream connection-killing {@code error}); it is handed to the
    * puller (defer-then-pull, then a throwaway-connection retry ladder). A {@code BlockTxsOffer}
    * still pulls on the standing link — the offer implies the peer holds the closure, so that pull
-   * cannot hit the error — and a standing pull that still leaves the closure incomplete escalates
-   * to the puller's ladder.
+   * cannot hit the error — but only for {@link #STANDING_OFFER_PULL_BUDGET_NANOS}, because this
+   * thread also drains the votes; a standing pull that overruns that budget, or that still leaves
+   * the closure incomplete, escalates to the puller's ladder.
    */
   public static Stats followInto(
       MuxChannel notify,
@@ -1370,7 +1405,21 @@ public final class LeiosEbFollower {
             // WP4: the same complete-closure pull as the BlockOffer path (the old path fetched at
             // most the first 64 txs and stored a possibly-PARTIAL list — a silent truncation for
             // bigger EBs).
-            int pulled = pullClosure(fetch, txOffer.point(), eb, store, replyTimeoutNanos);
+            //
+            // N-TXS: capped at STANDING_OFFER_PULL_BUDGET_NANOS whenever there IS a ladder to hand
+            // the remainder to. This thread also drains the Votes items, and a vote is worth
+            // nothing outside its ~4s window, so the standing link gets ONE window-sized attempt
+            // and everything past it belongs to the throwaway ladder below. A puller-less caller
+            // (deep catch-up / loopback) has no ladder and no vote window, so it keeps the full
+            // per-reply deadline: budgeting it would only lose closures.
+            int pulled =
+                pullClosure(
+                    fetch,
+                    txOffer.point(),
+                    eb,
+                    store,
+                    replyTimeoutNanos,
+                    puller != null ? STANDING_OFFER_PULL_BUDGET_NANOS : NO_PULL_BUDGET_NANOS);
             verifiedTxs += pulled;
             if (pulled > 0 && store.hasTxs(txOffer.point())) {
               txBatches++;
@@ -1381,8 +1430,9 @@ public final class LeiosEbFollower {
               }
             }
             if (puller != null && !store.hasTxs(txOffer.point())) {
-              // The peer offered but the standing pull still came up short (partial replies /
-              // WP15 timeout) — salvage on throwaway connections, no defer.
+              // The peer offered but the standing pull still came up short (partial replies, a
+              // WP15 reply timeout, or the N-TXS budget) — salvage on throwaway connections, no
+              // defer. This is the half of the acquisition that is now OFF the notify thread.
               puller.escalate(txOffer.point());
             }
           }
@@ -1438,6 +1488,27 @@ public final class LeiosEbFollower {
       DemoLeiosFetch.Block eb,
       LeiosRelayStore store,
       long replyTimeoutNanos) {
+    return pullClosure(fetch, point, eb, store, replyTimeoutNanos, NO_PULL_BUDGET_NANOS);
+  }
+
+  /**
+   * As above with a TOTAL wall-clock budget across every round and batch of the pull ({@link
+   * #NO_PULL_BUDGET_NANOS} = unbounded, which is byte-for-byte the pre-budget behaviour).
+   *
+   * <p>Each reply waits {@code min(replyTimeoutNanos, whatever is left of the budget)}, and a pull
+   * that runs out between batches stops there. A budget-stopped pull is exactly a timed-out one:
+   * nothing is deposited (a partial closure must never reach {@code putTxs}), the caller sees the
+   * closure still absent, and the salvage path it already had takes over. See {@link
+   * #STANDING_OFFER_PULL_BUDGET_NANOS} for why the standing on-offer pull needs this and a
+   * per-reply deadline does not suffice.
+   */
+  static int pullClosure(
+      MuxChannel fetch,
+      DemoPoint point,
+      DemoLeiosFetch.Block eb,
+      LeiosRelayStore store,
+      long replyTimeoutNanos,
+      long budgetNanos) {
     int n = eb.references().size();
     if (n == 0 || store.hasTxs(point)) {
       return 0; // nothing to pull, or the closure is already complete — never re-request
@@ -1464,6 +1535,26 @@ public final class LeiosEbFollower {
       }
       rounds++;
       for (java.util.List<Integer> batch : byteBudgetBatches(want, eb)) {
+        // N-TXS: the TOTAL budget, checked between batches. WP15's per-reply deadline bounds one
+        // reply; this bounds the whole pull, which is what a caller on the vote-critical standing
+        // thread needs (MAX_CLOSURE_ATTEMPTS rounds x N batches x the deadline, otherwise).
+        long budgetLeftNanos = budgetNanos - (System.nanoTime() - pullStartNanos);
+        if (budgetLeftNanos <= 0) {
+          timedOut = true;
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "🌿 LeiosFetch: closure pull for "
+                  + point
+                  + " spent its "
+                  + (budgetNanos / 1_000_000)
+                  + "ms standing budget with "
+                  + (n - verified)
+                  + " of "
+                  + n
+                  + " txs missing — skipping, the ladder salvages it off this thread");
+          logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
+          return verified; // incomplete — nothing deposited; the vote drain resumes at once
+        }
         requested += batch.size();
         batchSeq++;
         long batchBytes = 0;
@@ -1479,7 +1570,7 @@ public final class LeiosEbFollower {
           // WP15: BOUNDED — a w27+ responder sends NO reply for a closure it does not hold (#126
           // skip semantics); an unbounded wait here wedged the whole standing follow loop (live:
           // one fetch round per reconnect, then AWAIT until the peer reset — votes froze).
-          replyItem = fetch.receiveItem(replyTimeoutNanos);
+          replyItem = fetch.receiveItem(Math.min(replyTimeoutNanos, budgetLeftNanos));
         } catch (com.zw3rk.bean.network.mux.MuxException timedOutOrClosed) {
           timedOut = true;
           logCloseShape(
@@ -1530,7 +1621,8 @@ public final class LeiosEbFollower {
 
   /**
    * One line per closure pull: {@code 🔬 pull} with refs / requested / verified / rounds / elapsed
-   * and whether the 10s reply deadline fired.
+   * and whether a clock stopped it — either the per-reply deadline or, on the standing link, {@link
+   * #STANDING_OFFER_PULL_BUDGET_NANOS} (the two are told apart by which WARNING the pull logged).
    *
    * <p><b>Why this exists.</b> {@code CLOSURE_INCOMPLETE} conflates a peer that answered SHORT with
    * a peer that went SILENT, and the two want opposite fixes. The vote window is 4s wide
