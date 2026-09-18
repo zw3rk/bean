@@ -42,15 +42,24 @@ import java.util.List;
  *
  * <ol>
  *   <li><b>decode</b> the standalone Dijkstra transaction ({@link DijkstraTx#decodeTransaction});
- *   <li><b>validate</b> it phase-1 against the handle's UTxO view — {@link DijkstraLedgerValidator}
+ *   <li><b>validate</b> it phase-1 against the handle's UTxO view, as of this applier's {@code
+ *       slot} — {@link DijkstraLedgerValidator}
  *       resolves each input through a {@link DijkstraLedgerValidator.UtxoView} adapted from {@link
  *       LedgerHandle#lookup} (raw Conway TxOut bytes → {@link UtxoEntry} via {@link
  *       ConwayTx#decodeTxOutEntry}, exactly as {@link RawUtxoEntryView} does for the off-heap
  *       base);
  *   <li>on success, <b>extend</b> the handle with the transaction's forward diff: {@code
- *       state.apply(UtxoBlockDiff.ofValidTx(txId, inputs, rawOutputs), slot)} — a new O(1)-forkable
- *       successor layer at this applier's {@code slot}.
+ *       state.apply(UtxoBlockDiff.ofValidLevels(DijkstraLedgerValidator.conwayLevels(decoded)),
+ *       slot)} — a new O(1)-forkable successor layer at this applier's {@code slot}.
  * </ol>
+ *
+ * <p><b>Decide and apply run one code path (L-GB).</b> Validation judges the whole transaction,
+ * including every {@code sub_transactions} level; the apply therefore folds every level too,
+ * through the same {@code UtxoBlockDiff.applyLevels} — each level's outputs filed under
+ * <em>that</em> level's own id — that the live UTxO fold uses. Applying the parent alone while
+ * validating the hierarchy made a speculative handle disagree with the chain in both directions at
+ * once: it accepted a later transaction re-spending an input a sub level had already spent, and
+ * rejected a later transaction spending a sub level's output.
  *
  * <p><b>No partial apply (reject ⇒ handle unchanged).</b> Validation runs to completion
  * <em>before</em> the handle is touched; {@link DijkstraLedgerValidator#validate} throws a {@code
@@ -67,6 +76,14 @@ import java.util.List;
  * keeps {@link LedgerHandle#foldThrough}/{@link LedgerHandle#truncateTo} (which partition by {@code
  * layer.slot()}) treating the whole EB as one settle/rollback unit, matching the protocol's
  * all-or-nothing certification of an EB. Construct a fresh applier per EB with that EB's slot.
+ *
+ * <p>That same slot is now also the one the <b>validity interval</b> rule is judged against (L-SLOT
+ * — {@code Dijkstra/Rules/Utxo.hs:374} and {@code Rules/SubUtxo.hs:232} both run {@code
+ * validateOutsideValidityIntervalUTxO slot txBody}). It used to be used for layer stamping alone,
+ * so {@link DijkstraLedgerValidator} never saw a slot and the rule never ran: an expired or
+ * not-yet-valid transaction passed. The EB's own (announce) slot is the right instant because it is
+ * the one a voter has — an EB is validated and voted on before any certificate exists, so its
+ * validity cannot depend on the later certifying RB's slot.
  *
  * <p><b>Pass-confined.</b> A ledger-bearing applier carries certificate/governance overlays across
  * one ordered EB closure. Construct one per EB and do not share it across concurrent forks. The
@@ -210,7 +227,13 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     } else {
       validator.setRewardAccounts(rewardAccounts);
     }
-    validator.validate(decoded);
+    // L-SLOT: the validity interval is a UTXO rule at EVERY level — cardano-ledger 1587f21a,
+    // Dijkstra/Rules/Utxo.hs:374 (`validateOutsideValidityIntervalUTxO slot txBody`, the first check
+    // of dijkstraUtxoTransition) and Dijkstra/Rules/SubUtxo.hs:232 for each sub level, both reading
+    // the one `slot` of their environment. The Dijkstra validator had no slot at all, so Gate B
+    // admitted expired and not-yet-valid transactions the network rejects. This applier has always
+    // had a slot (it stamps every handle layer with it); pass it, so the rule can run.
+    validator.validate(decoded, slot);
 
     // Carry certificate/governance effects through the closure just like UTxO and rewards. The
     // next transaction must validate against earlier accepted entries in the same EB.
@@ -225,11 +248,19 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     }
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
-    // always phase-1 valid, so it spends its inputs and creates all its outputs). The id is the
-    // canonical one over the original body bytes; the outputs are the verbatim raw TxOut CBOR.
-    var diff =
-        UtxoBlockDiff.ofValidTx(
-            decoded.body().txId(), decoded.body().inputs(), ConwayTx.rawOutputs(decoded.rawBody()));
+    // always phase-1 valid, so it spends its inputs and creates all its outputs) — LEVEL BY LEVEL,
+    // through the very UtxoBlockDiff.applyLevels the live fold uses.
+    //
+    // L-GB: this used to be UtxoBlockDiff.ofValidTx over decoded.body()'s id / inputs / raw outputs
+    // — the PARENT only — while the validation a few lines above judged the WHOLE hierarchy. On a
+    // closure carrying two Dijkstra transactions that is a decide/apply duality with teeth: a sub
+    // level's spends stayed unspent on the handle, so a later closure entry re-spending one was
+    // ACCEPTED (a double-spend the network rejects), and a sub level's outputs were never created,
+    // so a later entry spending one was FALSE-REJECTED. conwayLevels is the same projection
+    // DijkstraTxLevels (the armed TxLevelProjection) hands the live fold, so decide and apply now
+    // run one code path; a hierarchy that projection refuses (a sub-level withdrawal, or sub-level
+    // certificates/governance) throws here exactly as the live fold refuses to fold it.
+    var diff = UtxoBlockDiff.ofValidLevels(DijkstraLedgerValidator.conwayLevels(decoded));
     return state.apply(diff, slot);
   }
 

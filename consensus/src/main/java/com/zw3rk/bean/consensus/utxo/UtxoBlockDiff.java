@@ -293,6 +293,34 @@ public final class UtxoBlockDiff {
   }
 
   /**
+   * The forward diff of a single <b>phase-1-valid</b> transaction given as its {@linkplain
+   * TxLevelProjection.TxLevel levels} — {@link #ofValidTx}'s hierarchy-aware form, and the one a
+   * speculative applier must use.
+   *
+   * <p><b>Why this exists.</b> {@link #ofValidTx} takes one id, one input list and one output list,
+   * so a caller holding a Dijkstra {@code sub_transactions} hierarchy can only pass the
+   * <em>parent's</em>: the sub levels' spends stay unspent and their outputs uncreated. The live
+   * fold has never done that — it calls {@link #applyLevels}, which files each level's outputs under
+   * <b>that level's</b> id ({@code Rules/SubUtxo.hs:268} → {@code txouts}). A decide path that
+   * applies parent-only while validating the whole hierarchy accepts a double-spend the network
+   * rejects (a later transaction re-spends an input a sub level already spent) and false-rejects a
+   * valid chain (a later transaction spends a sub level's output). This factory routes both through
+   * the same {@link #applyLevels}, so decide and fold cannot drift.
+   *
+   * <p>A single-level transaction projects to exactly one level and the result is identical to
+   * {@link #ofValidTx} over the same body — spends first, then creates, in a deterministic-order
+   * {@link LinkedHashMap}.
+   *
+   * <p>Pure: it reads only its argument and returns a fresh map; the {@code Present} values
+   * reference the levels' {@code rawOutputs} entries (not copied) — treat them as read-only.
+   */
+  public static Map<UtxoKey, UtxoLookup> ofValidLevels(List<TxLevelProjection.TxLevel> levels) {
+    Map<UtxoKey, UtxoLookup> diff = new LinkedHashMap<>();
+    applyLevels(levels, true, diff);
+    return diff;
+  }
+
+  /**
    * Fold one transaction's UTxO changes into {@code diff} (in place), matching {@link
    * SnapshotUtxoLsm#apply}'s per-transaction handling of the {@code is_valid} flag. Spent inputs
    * become {@link UtxoLookup#TOMBSTONE}, created outputs become {@link UtxoLookup.Present}; later

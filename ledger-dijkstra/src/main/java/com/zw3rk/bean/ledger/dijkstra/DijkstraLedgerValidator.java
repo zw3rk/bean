@@ -438,12 +438,43 @@ public final class DijkstraLedgerValidator {
   }
 
   /**
-   * Validate a decoded Dijkstra transaction's Conway-shaped phase-1 rules against the view. Throws
-   * {@link ValidationException} on the first failure (UTXO / UTXOW / conservation / fee / network /
-   * governance) and returns normally when the transaction is phase-1 valid. Rejects a transaction
-   * carrying a deferred Dijkstra-only feature (assert-absent — see the class Javadoc).
+   * {@link #validate(DijkstraTx.DecodedTransaction, long)} with <b>no slot context</b> — the bare
+   * unit-test path, which cannot run the validity-interval rule because it has no "now".
+   *
+   * <p>Every production caller has a slot and must pass it; there is exactly one production
+   * construction site of this validator ({@code node-app}'s {@code LedgerHandleTxApplier}), and it
+   * has carried a slot since it was written. This overload stays for the ~40 fixture callers that
+   * judge a transaction with no notion of time.
    */
   public void validate(DijkstraTx.DecodedTransaction decoded) {
+    validate(decoded, SLOT_UNKNOWN);
+  }
+
+  /**
+   * A negative slot means "no slot context" for {@link LedgerValidator#requireValidityInterval},
+   * which is then a no-op. Production never passes it.
+   */
+  private static final long SLOT_UNKNOWN = -1L;
+
+  /**
+   * Validate a decoded Dijkstra transaction's Conway-shaped phase-1 rules against the view, as of
+   * {@code slot}. Throws {@link ValidationException} on the first failure (UTXO / UTXOW /
+   * conservation / fee / network / governance) and returns normally when the transaction is phase-1
+   * valid. Rejects a transaction carrying a deferred Dijkstra-only feature (assert-absent — see the
+   * class Javadoc).
+   *
+   * <p><b>{@code slot} is the ledger environment's slot</b> — the instant the validity-interval
+   * rule is judged against, at <em>every</em> level of the transaction. cardano-ledger {@code
+   * 1587f21a} runs {@code Allegra.validateOutsideValidityIntervalUTxO slot txBody} as the first
+   * check of both {@code Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} (:374) and {@code
+   * Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition} (:232), each reading the one slot
+   * of its environment ({@code UtxoEnv slot …} / {@code SubUtxoEnv slot …}); the same is true at the
+   * older {@code 9edd1c66} pin (SubUtxo.hs:238), so this is not generation-dependent and is not
+   * gated on {@link com.zw3rk.bean.ledger.conway.LeiosPrototype}. A negative {@code slot}
+   * means "unknown" and makes the rule a no-op — see {@link
+   * #validate(DijkstraTx.DecodedTransaction)}.
+   */
+  public void validate(DijkstraTx.DecodedTransaction decoded, long slot) {
     DijkstraTransaction body = decoded.body();
     validateDirectDepositsAndIntervals(body);
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
@@ -463,6 +494,11 @@ public final class DijkstraLedgerValidator {
       requireLeiosKeyRegistrations(conway);
       Map<Transaction.Input, UtxoEntry> resolved = resolveInputs(conway);
       LedgerValidator conwayValidator = conwayValidator(resolved, body.prototype());
+      // UTXO Sum 2 — inInterval (SlotOf Γ) (ValidIntervalOf tx). Ahead of the fee rule, as
+      // dijkstraUtxoTransition runs it (Utxo.hs:374, before validateFeeTooSmallUTxO at :396).
+      // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
+      // (applyBlockTransaction), which Dijkstra does not use.
+      conwayValidator.requireValidityInterval(conway, slot);
       conwayValidator.requireFeeAndSize(conway, canonicalStandaloneSize(decoded));
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so
       // it
@@ -476,7 +512,7 @@ public final class DijkstraLedgerValidator {
       return;
     }
 
-    validateWithSubTransactions(decoded, conway, witnessSet);
+    validateWithSubTransactions(decoded, conway, witnessSet, slot);
   }
 
   /**
@@ -703,7 +739,10 @@ public final class DijkstraLedgerValidator {
    * cross-module D-series increment.
    */
   private void validateWithSubTransactions(
-      DijkstraTx.DecodedTransaction decoded, Transaction parentConway, WitnessSet parentWits) {
+      DijkstraTx.DecodedTransaction decoded,
+      Transaction parentConway,
+      WitnessSet parentWits,
+      long slot) {
     DijkstraTransaction parent = decoded.body();
     List<SubTransaction> subs = parent.subTransactionsDecoded().orElseThrow();
 
@@ -778,6 +817,9 @@ public final class DijkstraLedgerValidator {
     Map<Transaction.Input, UtxoEntry> parentResolved = resolveInputs(parentConway);
     requireState(parentConway);
     LedgerValidator parentValidator = conwayValidator(parentResolved, parent.prototype());
+    // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
+    // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
+    parentValidator.requireValidityInterval(parentConway, slot);
     parentValidator.requireFeeAndSize(parentConway, canonicalStandaloneSize(decoded));
     parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
     // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
@@ -803,6 +845,12 @@ public final class DijkstraLedgerValidator {
       requireState(subConway);
       Map<Transaction.Input, UtxoEntry> subResolved = resolveInputs(subConway);
       LedgerValidator subValidator = conwayValidator(subResolved, parent.prototype());
+      // SUBUTXO Sum 2 — dijkstraSubUtxoTransition's FIRST check (SubUtxo.hs:232 @ 1587f21a, :238 @
+      // 9edd1c66): every sub level's own [invalid_before, invalid_hereafter) is judged against the
+      // SAME environment slot as the parent's, and a violation is SubOutsideValidityIntervalUTxO.
+      // A sub_transaction_body may carry keys 3 and 8 — only 2/13/16/17/23 are refused by presence
+      // — so this is a reachable rule, not a vacuous one.
+      subValidator.requireValidityInterval(subConway, slot);
       subValidator.requireInputsAndWitnesses(subConway, subWits);
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
@@ -1090,6 +1138,11 @@ public final class DijkstraLedgerValidator {
    * <p>Which rule belongs to which level is taken from the reference at {@link PinnedCddl#COMMIT}:
    *
    * <ul>
+   *   <li><b>every level, but not here</b> — {@code Allegra.validateOutsideValidityIntervalUTxO}.
+   *       It needs the environment slot, which this method is not given, so it is called directly
+   *       at each level's site in {@link #validateWithSubTransactions} (and on the single-level path
+   *       in {@link #validate(DijkstraTx.DecodedTransaction, long)}), first, where the reference
+   *       runs it. Listed here so this remains the complete per-level rule ledger;
    *   <li><b>every level</b> — {@code Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition}
    *       runs {@code Babbage.validateOutputTooSmallUTxO} (min-UTxO), {@code
    *       Alonzo.validateOutputTooBigUTxO} ({@code maxValSize}), {@code Shelley.validateWrongNetwork}

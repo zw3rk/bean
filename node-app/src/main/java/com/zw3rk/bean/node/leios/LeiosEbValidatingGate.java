@@ -58,10 +58,18 @@ import java.util.function.Supplier;
  * so an intra-EB chained tx sees its predecessor's outputs (the same {@link
  * com.zw3rk.bean.consensus.leios.LeiosEbApplicator#applyEb} sequential-apply the D5
  * equivalence gate pins). Each transaction is decoded and phase-1-validated (UTXO inputs-exist →
- * the double-spend check, UTXOW witnessing, value conservation, and the withdrawal drain rule); the
+ * the double-spend check, the validity interval against the EB's slot, UTXOW witnessing, value
+ * conservation, and the withdrawal drain rule); the
  * fork is thrown away — the gate only <b>decides</b>, it never publishes state (the existing
  * byte-exact fold does the folding on a FOLD verdict, so a valid EB folds byte-identically to the
  * pre-M9.2 path).
+ *
+ * <p><b>Decide and apply are one code path</b> (L-GB / L-SLOT). The speculative apply threading the
+ * closure is {@link LedgerHandleTxApplier}, and it folds each transaction exactly as the live UTxO
+ * fold does — level by level for a Dijkstra {@code sub_transactions} hierarchy, each level's
+ * outputs under that level's own id — at the same {@code announceSlot} the validity-interval rule
+ * is judged against. A speculative state that disagreed with the live fold would make the whole
+ * measurement below report on a chain neither bean nor the network has.
  *
  * <p><b>Reward accounts are threaded like the UTxO handle</b> (#204). The closure is a sequence, so
  * the gate opens one account pass over it: a single atomic resolution of every account the closure
