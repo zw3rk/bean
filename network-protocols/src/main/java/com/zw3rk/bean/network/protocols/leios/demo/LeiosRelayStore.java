@@ -41,7 +41,10 @@ import java.util.function.LongSupplier;
  * <p><b>THE PUBLICATION INVARIANT.</b> Every notification has ONE publication position, and every
  * consumer — each downstream subscriber AND the local delivery — processes notifications strictly
  * in that order. No store lock is acquired while a lifecycle lock is held, and no lifecycle lock is
- * acquired while the store monitor is held.
+ * acquired while the store monitor is held. The ONE lock a publisher may take under a lifecycle
+ * lock is {@link #votePublication}, which exists to be safe there: it is a leaf, held only across
+ * O(1) lock-free work, and it is what keeps a vote batch's seed entry and its log position one
+ * atomic step against {@link #notificationSource()}.
  *
  * <p><b>AND NO PUBLISHER'S LOCK PAYS FOR ANOTHER PUBLISHER'S WORK.</b> Fixing a notification's
  * position is lock-free and O(1), so it can sit inside a caller's critical section; running the
@@ -134,17 +137,58 @@ public final class LeiosRelayStore implements LeiosServable {
    * consumer reconnected with a p50 session lifetime of 280 ms and 73% of its sessions served zero
    * votes, so most batches were skipped permanently and earned no on-chain credit.
    *
-   * <p>Guarded by the store monitor, like {@link #ebOrder}.
+   * <p>Guarded by {@link #votePublication}, NOT by the store monitor.
    */
   private final ArrayDeque<SeededVotes> recentVotes = new ArrayDeque<>();
 
   /** A published batch with the time it was published, for {@link #VOTE_SEED_MAX_AGE_MILLIS}. */
   private record SeededVotes(long publishedAtMillis, DemoLeiosNotify.Votes notification) {}
 
-  private synchronized void rememberForSeeding(DemoLeiosNotify.Votes votes) {
-    recentVotes.addLast(new SeededVotes(clock.getAsLong(), votes));
-    while (recentVotes.size() > SEED_VOTE_BATCHES) {
-      recentVotes.removeFirst();
+  /**
+   * The monitor that makes a vote batch's SEED ENTRY and its LOG POSITION one atomic step against
+   * {@link #notificationSource()} — so a batch is either in a new subscription's seed or after its
+   * cursor, never both (a duplicate) and never neither (the loss this seed exists to stop). It is
+   * the vote-side twin of the invariant {@link #putEb} states for the EB offers.
+   *
+   * <p><b>Why a dedicated monitor and not the store monitor.</b> {@link #publishOwnVotes} is called
+   * by the vote caster from inside its committee-lifecycle READ lock, so whatever it acquires
+   * becomes an edge {committee lifecycle} → {that lock}. The store monitor cannot be that edge: it
+   * is held across {@link #putTxs}'s {@link EbTxSlotObserver} callback, which in the live wiring
+   * durably persists an EB's whole tx closure to disk. Putting the caster behind it would park a
+   * lifecycle reader on an I/O-bounded hold, and a FAIR writer — the epoch committee refresh —
+   * cannot preempt an existing reader, so an epoch boundary would wait on a disk write. It would
+   * also contradict this class's standing rule that no store lock is taken under a lifecycle lock,
+   * which the three failed shapes in {@link #putVotes(List, OwnVoteDelivery)} were the cost of
+   * learning.
+   *
+   * <p><b>It is a LEAF and must stay one.</b> Everything run under it is O(1) and lock-free: the
+   * clock read, the deque append and trim, and the log's tail swap. It calls no observer, runs no
+   * delivery, and acquires nothing — so it can never be the waiting end of a cycle, whichever lock
+   * a publisher already holds. {@link #notificationSource()} nests it INSIDE the store monitor
+   * (store → votePublication); nothing anywhere nests the two the other way.
+   */
+  private final Object votePublication = new Object();
+
+  /**
+   * Publish one vote batch: fix its position in the notification log and make it eligible to seed a
+   * subscription, as ONE step against {@link #notificationSource()}.
+   *
+   * <p>Returns the log node, which {@link #publishOwnVotes} needs to tell whether the batch is the
+   * immediate successor of the delivery cursor. Runs NO delivery — the caller drains outside this
+   * monitor, because a delivery re-enters the producer and takes its lifecycle lock.
+   */
+  private NotificationNode publishVotes(DemoLeiosNotify.Votes votes, Runnable delivery) {
+    synchronized (votePublication) {
+      // The append and the seed entry, in one critical section. Their ORDER within it is
+      // irrelevant — a subscriber takes both snapshots under this same monitor, so it can observe
+      // neither half separately — which is exactly the property the two split critical sections
+      // this replaces did not have.
+      NotificationNode node = append(votes, delivery);
+      recentVotes.addLast(new SeededVotes(clock.getAsLong(), votes));
+      while (recentVotes.size() > SEED_VOTE_BATCHES) {
+        recentVotes.removeFirst();
+      }
+      return node;
     }
   }
 
@@ -343,7 +387,8 @@ public final class LeiosRelayStore implements LeiosServable {
    *
    * <p>No store lock is taken here at all, so (1) cannot recur; the append is cheap enough to sit
    * inside the caster's read lock, so (2) cannot recur; and there is only one sequence, so (3)
-   * cannot recur.
+   * cannot recur. The publication does take {@link #votePublication} — a leaf that runs no observer
+   * and no delivery, so it reintroduces none of the three.
    *
    * <p>A fourth shape failed on the other side of the same trade. Publishing under the caster's
    * read lock also made the caster the log's DRAINER, so it ran every other publisher's pending
@@ -367,8 +412,7 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public void putVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
     Runnable notifyObserver = () -> voteObserver.accept(votes);
-    rememberForSeeding(new DemoLeiosNotify.Votes(votes));
-    append(
+    publishVotes(
         new DemoLeiosNotify.Votes(votes),
         own == null ? notifyObserver : () -> own.deliver(notifyObserver));
     driveDelivery();
@@ -406,8 +450,14 @@ public final class LeiosRelayStore implements LeiosServable {
    */
   public boolean publishOwnVotes(List<DemoLeiosNotify.Vote> votes, OwnVoteDelivery own) {
     Runnable notifyObserver = () -> voteObserver.accept(votes);
+    // Through publishVotes, so a batch this node ORIGINATED seeds a subscription that opens after
+    // the cast exactly as a peer-forwarded one does. It did not, and every vote bean cast was
+    // therefore invisible to a late or reconnecting subscriber — which on magic-164 was ALL of
+    // them: the sole vote-egress consumer reconnected with a p50 session of 280 ms, so the batch
+    // it needed was almost always published while no session was pulling. The seed was added for
+    // exactly that measurement and then wired only into the peer-forward path.
     NotificationNode node =
-        append(
+        publishVotes(
             new DemoLeiosNotify.Votes(votes),
             own == null ? notifyObserver : () -> own.deliver(notifyObserver));
     if (observerWip.getAndIncrement() != 0L) {
@@ -608,19 +658,6 @@ public final class LeiosRelayStore implements LeiosServable {
   }
 
   /**
-   * Register a new downstream subscriber and return its notification {@link
-   * DemoLeiosNotifyServer.Source}. The subscription is <b>seeded</b> with a {@code BlockOffer} (and
-   * a {@code BlockTxsOffer} where the txs are held) for every EB the relay already has, so a peer
-   * that connects late still learns the full set; thereafter it walks the shared notification log
-   * from the position it subscribed at, which is the same order every other consumer sees.
-   *
-   * <p>The seed and the starting cursor are taken under the monitor, together: that is the only
-   * reason the EB offers are appended under it, and it is what makes an EB either seeded or ahead
-   * of the cursor, never both and never neither. Votes are not seeded (a vote is only useful while
-   * its window is open), so a vote published concurrently with this call may or may not be seen —
-   * the same as any peer that connects a moment later.
-   */
-  /**
    * PRODUCER EGRESS instrumentation. Until now this store had no counters at all, so whether ANY
    * peer pulls votes directly from the producer — bypassing the relay hop entirely — was completely
    * unmeasured, and the fastest available path to a certifier was invisible.
@@ -662,6 +699,26 @@ public final class LeiosRelayStore implements LeiosServable {
     return subscriptionsOpened.get() - subscriptionsClosed.get();
   }
 
+  /**
+   * Register a new downstream subscriber and return its notification {@link
+   * DemoLeiosNotifyServer.Source}. The subscription is <b>seeded</b> with a {@code BlockOffer} (and
+   * a {@code BlockTxsOffer} where the txs are held) for every EB the relay already has, and with
+   * every vote batch published in the last {@link #VOTE_SEED_MAX_AGE_MILLIS} — peer-forwarded
+   * ({@link #putVotes}) and this node's own ({@link #publishOwnVotes}) alike — so a peer that
+   * connects late still learns both; thereafter it walks the shared notification log from the
+   * position it subscribed at, which is the same order every other consumer sees.
+   *
+   * <p><b>Each seed is taken together with the starting cursor</b>, so an item is either seeded or
+   * ahead of the cursor, never both (the subscriber would be sent it twice) and never neither (the
+   * subscriber would never be sent it at all). The two seeds are guarded by different locks and for
+   * different reasons — the EB offers by the store monitor, which is why {@link #putEb} appends
+   * under it; the votes by {@link #votePublication}, which a vote publisher can take while holding
+   * a lifecycle lock and the store monitor cannot. Both are held across the {@code logTail} read
+   * below, which is what makes the one cursor consistent with both.
+   *
+   * <p>Ageing bounds only the VOTE seed, because a vote is worthless once its window closes;
+   * {@link #SEED_OFFER_EBS} bounds the EB seed by count for the same reason.
+   */
   public synchronized DemoLeiosNotifyServer.Source notificationSource() {
     subscriptionsOpened.incrementAndGet();
     Queue<DemoLeiosNotify> seed = new ArrayDeque<>();
@@ -676,15 +733,19 @@ public final class LeiosRelayStore implements LeiosServable {
         }
       }
     }
-    // Votes published just before this subscription opened. A reconnecting consumer would
-    // otherwise never see them: the cursor below starts at the CURRENT tail.
-    long cutoff = clock.getAsLong() - VOTE_SEED_MAX_AGE_MILLIS;
-    for (SeededVotes v : recentVotes) {
-      if (v.publishedAtMillis() >= cutoff) {
-        seed.add(v.notification());
+    synchronized (votePublication) {
+      // Votes published just before this subscription opened. A reconnecting consumer would
+      // otherwise never see them: the cursor below starts at the CURRENT tail. Read under the
+      // publication monitor TOGETHER with that cursor, so a batch racing this call is on exactly
+      // one side of it — see publishVotes.
+      long cutoff = clock.getAsLong() - VOTE_SEED_MAX_AGE_MILLIS;
+      for (SeededVotes v : recentVotes) {
+        if (v.publishedAtMillis() >= cutoff) {
+          seed.add(v.notification());
+        }
       }
+      return new Subscription(seed, logTail.get());
     }
-    return new Subscription(seed, logTail.get());
   }
 
   /**

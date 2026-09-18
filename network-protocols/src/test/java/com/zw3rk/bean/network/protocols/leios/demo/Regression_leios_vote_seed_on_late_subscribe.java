@@ -38,6 +38,14 @@ import org.junit.jupiter.api.Timeout;
  * <p>The batch is a single notification, so seeding it costs one item and even a sub-second session
  * drains it. Votes age out: a stale vote is useless to a certifier, so the seed is bounded by age
  * as well as by count — this test pins both the delivery and the ageing.
+ *
+ * <p><b>Both publication entry points, because only one of them was wired.</b> The seed was added
+ * to {@link LeiosRelayStore#putVotes(java.util.List)} — the PEER-FORWARD path — and the tests
+ * covered only that, so the loss the measurement above describes survived the fix that was named
+ * for it: the production caster ({@code LeiosProducerService.tryVote}) publishes through {@link
+ * LeiosRelayStore#publishOwnVotes}, which seeded nothing. Every vote this node ORIGINATED — the
+ * only votes whose on-chain credit it can lose — stayed invisible to a late subscriber. Each case
+ * below therefore has a {@code publishOwnVotes} twin.
  */
 final class Regression_leios_vote_seed_on_late_subscribe {
 
@@ -62,6 +70,58 @@ final class Regression_leios_vote_seed_on_late_subscribe {
     DemoLeiosNotify first = votesOnly.next();
     assertInstanceOf(DemoLeiosNotify.Votes.class, first, "the late subscriber still sees the vote");
     assertEquals(List.of(vote), ((DemoLeiosNotify.Votes) first).votes());
+  }
+
+  @Test
+  @Timeout(30)
+  void aSubscriptionOpenedAfterOurOwnCastStillCarriesThatVote() throws InterruptedException {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosNotify.Vote own = new DemoLeiosNotify.Vote(h(11), 11, new byte[48]);
+
+    // THE PRODUCTION CASTER'S CALL. LeiosProducerService.tryVote publishes its own batch with
+    // publishOwnVotes (under the committee-lifecycle read lock) and drains the remainder after
+    // releasing it — never putVotes. Cast FIRST, subscribe SECOND: the reconnect that loses it.
+    if (store.publishOwnVotes(List.of(own), null)) {
+      store.drainRemainder();
+    }
+    DemoLeiosNotifyServer.Source votesOnly = store.voteNotificationSource();
+
+    DemoLeiosNotify first = votesOnly.next();
+    assertInstanceOf(DemoLeiosNotify.Votes.class, first, "the late subscriber still sees our vote");
+    assertEquals(
+        List.of(own),
+        ((DemoLeiosNotify.Votes) first).votes(),
+        "a batch this node cast must seed a late subscriber exactly as a forwarded one does");
+  }
+
+  @Test
+  @Timeout(30)
+  void everyBatchOfASplitOwnCastIsSeeded() throws InterruptedException {
+    LeiosRelayStore store = new LeiosRelayStore();
+    // The split-batch shape of LeiosProducerService.tryVote: one published batch per seat, six
+    // seats — the live magic-164 pool count. Drain ownership is sticky, so the loop drains once.
+    List<DemoLeiosNotify.Vote> seats = new java.util.ArrayList<>();
+    for (int seat = 0; seat < 6; seat++) {
+      seats.add(new DemoLeiosNotify.Vote(h(20 + seat), seat, new byte[48]));
+    }
+    boolean drainOwed = false;
+    for (DemoLeiosNotify.Vote single : seats) {
+      if (store.publishOwnVotes(List.of(single), null)) {
+        drainOwed = true;
+      }
+    }
+    if (drainOwed) {
+      store.drainRemainder();
+    }
+
+    DemoLeiosNotifyServer.Source votesOnly = store.voteNotificationSource();
+
+    for (DemoLeiosNotify.Vote expected : seats) {
+      assertEquals(
+          List.of(expected),
+          ((DemoLeiosNotify.Votes) votesOnly.next()).votes(),
+          "every split batch is seeded, in publication order — losing any one loses a seat");
+    }
   }
 
   @Test
@@ -103,6 +163,30 @@ final class Regression_leios_vote_seed_on_late_subscribe {
         List.of(second),
         ((DemoLeiosNotify.Votes) attached.next()).votes(),
         "the next item is the NEW batch, not a replay of the first");
+  }
+
+  @Test
+  @Timeout(30)
+  void anAlreadyAttachedSubscriberIsNotSeededACopyOfOurOwnBatch() throws InterruptedException {
+    LeiosRelayStore store = new LeiosRelayStore();
+    DemoLeiosNotifyServer.Source attached = store.voteNotificationSource();
+    DemoLeiosNotify.Vote own = new DemoLeiosNotify.Vote(h(13), 13, new byte[48]);
+
+    if (store.publishOwnVotes(List.of(own), null)) {
+      store.drainRemainder();
+    }
+
+    assertEquals(List.of(own), ((DemoLeiosNotify.Votes) attached.next()).votes());
+    // Seeding our own batch must not cost an attached subscriber a duplicate: it took this one
+    // from the log, so the next thing it sees is the NEXT batch.
+    DemoLeiosNotify.Vote next = new DemoLeiosNotify.Vote(h(14), 14, new byte[48]);
+    if (store.publishOwnVotes(List.of(next), null)) {
+      store.drainRemainder();
+    }
+    assertEquals(
+        List.of(next),
+        ((DemoLeiosNotify.Votes) attached.next()).votes(),
+        "the next item is the NEW batch, not a replay of our first");
   }
 
   @Test
