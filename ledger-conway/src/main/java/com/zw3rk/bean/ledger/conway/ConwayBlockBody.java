@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.lang.foreign.MemorySegment;
@@ -386,7 +387,7 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
 
     // w35 carries validity out of band, in a leading set of block-relative transaction indices;
     // w36 carries it per transaction and has no such field.
-    Set<Integer> invalid = Set.of();
+    Set<Long> invalid = Set.of();
     if (!w36) {
       byte[] invalidRaw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       invalid = isNull(invalidRaw) ? Set.of() : decodeInvalidTransactionIndices(invalidRaw);
@@ -452,7 +453,7 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
         // trailing item: discarding it is the silent UTxO fork described in the method doc.
         valid = r.readBool();
       } else {
-        valid = !invalid.contains(i);
+        valid = !invalid.contains((long) i);
       }
       if (partsIndefinite && !r.tryReadBreak()) {
         throw new IllegalStateException(
@@ -479,8 +480,22 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * encoding, so the CBOR tag 258 is optional around the array (unlike the Conway segwit segment of
    * the same name, which is a bare array; {@link ConwayTx#decodeInvalidTransactions} reads that
    * one). Strip the tag if present and read the block-relative indices.
+   *
+   * <p><b>Each index is read as a checked {@code uint .size 4}, never a narrowing cast</b> (review
+   * finding L-W35). A {@code transaction_index} is a block-relative position, so the node bounds it
+   * twice: the CDDL rule is {@code uint .size 2}, and the block decoder additionally fails the
+   * whole block unless every index lies in {@code 0 .. numTxs-1} (the {@code alignedValidFlags} /
+   * {@code inRange} check the Alonzo block-body decoder has carried since is_valid segregation).
+   * {@code 0x1_0000_0000} is therefore malformed to the network on both counts — but a bare {@code
+   * (int) readUInt()} kept only its low 32 bits and reported it as <b>index 0</b>, so a
+   * phase-2-invalid transaction 0 would be applied as valid, or a valid transaction 0 charged its
+   * collateral. That is a ledger fork with nothing on the wire to announce it. Validate the full
+   * 64-bit argument and keep the value as a {@code long}: the 32-bit domain does not fit a
+   * non-negative {@code int}, so even {@link com.zw3rk.bean.cbor.StrictCborReader#readWord32}
+   * would alias {@code 2^32-1} onto {@code -1} here. The same class is fixed on the Conway
+   * segregated segment ({@link ConwayTx#decodeInvalidTransactions}) and on the redeemer indices.
    */
-  private static Set<Integer> decodeInvalidTransactionIndices(byte[] rawSet) {
+  private static Set<Long> decodeInvalidTransactionIndices(byte[] rawSet) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawSet));
     if (r.peekMajorType() == 6) {
       long tag = r.readTag();
@@ -489,15 +504,16 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
             "invalid_transactions may only carry the set tag " + SET_TAG + ", got " + tag);
       }
     }
-    Set<Integer> invalid = new HashSet<>();
+    Set<Long> invalid = new HashSet<>();
+    StrictCborReader sr = new StrictCborReader(r);
     long n = r.readArrayHeader();
     if (n < 0) {
       while (!r.tryReadBreak()) {
-        invalid.add((int) r.readUInt());
+        invalid.add(sr.readUInt32Exact());
       }
     } else {
       for (long i = 0; i < n; i++) {
-        invalid.add((int) r.readUInt());
+        invalid.add(sr.readUInt32Exact());
       }
     }
     return invalid;

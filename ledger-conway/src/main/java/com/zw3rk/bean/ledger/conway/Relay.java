@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -96,11 +97,22 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
     return out;
   }
 
-  /** Decode one {@code relay} array, appending the dialable form(s) to {@code out}. */
+  /**
+   * Decode one {@code relay} array, appending the dialable form(s) to {@code out}.
+   *
+   * <p>The discriminant is read as a checked {@code uint32}, not a narrowing cast (review finding
+   * L-W35). It is a closed 0/1/2 sum — {@code decodeRecordSum "StakePoolRelay"} fails the whole
+   * certificate on anything else ({@code invalidKey}) — so a value above the 32-bit domain is
+   * malformed to the node; a bare {@code (int) readUInt()} kept only its low 32 bits, so {@code
+   * 0x1_0000_0000} aliased {@code single_host_addr} and this decoder would synthesise a dialable
+   * peer out of a certificate cardano-node refuses to deserialise. Unknown <em>in-domain</em> tags
+   * stay ignored rather than fatal (see the {@code default} arm): that leniency is deliberate and
+   * unchanged here, only the aliasing is removed.
+   */
   private static void decodeOne(CborReader r, List<Relay> out) {
     long len = r.readArrayHeader();
     int read = 1;
-    int tag = (int) r.readUInt();
+    int tag = new StrictCborReader(r).readWord32();
     switch (tag) {
       case 0 -> { // single_host_addr = [0, port/nil, ipv4/nil, ipv6/nil]
         int port = readOptPort(r);
@@ -137,13 +149,22 @@ public sealed interface Relay permits Relay.Address, Relay.Host, Relay.Srv {
     }
   }
 
-  /** {@code port / nil} → the port, or {@code -1} when nil (not dialable). */
+  /**
+   * {@code port / nil} → the port, or {@code -1} when nil (not dialable).
+   *
+   * <p>{@code port} is genuinely {@code uint .size 2}: cardano-ledger's {@code Port} is a {@code
+   * Word16} whose derived {@code DecCBOR} fails above 65535, so a wider value cannot reach the
+   * chain. Read it as a checked {@code uint16} rather than a narrowing cast (review finding
+   * L-W35): {@code (int) readUInt()} turned {@code 0x1_0000_0000} into port 0 and {@code
+   * 0xFFFF_FFFF} into {@code -1} — the <em>nil</em> sentinel this method returns — so a malformed
+   * port silently became "not dialable" instead of a reject.
+   */
   private static int readOptPort(CborReader r) {
     if (r.peekMajorType() == 7) {
       r.readNull();
       return -1;
     }
-    return (int) r.readUInt();
+    return new StrictCborReader(r).readUInt16Exact();
   }
 
   /** {@code ipvN / nil} → the address bytes, or {@code null} when nil. */

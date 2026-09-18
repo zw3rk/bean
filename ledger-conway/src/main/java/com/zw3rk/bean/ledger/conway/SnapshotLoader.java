@@ -21,6 +21,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
@@ -718,7 +719,12 @@ public final class SnapshotLoader {
     if (n == 0) {
       return null; // [] → no delegation (StrictMaybe SNothing wire form)
     }
-    int tag = (int) r.readUInt();
+    // Checked uint32, not a narrowing cast (review finding L-W35). `DRep` is a closed 0..3 sum —
+    // upstream's decodeRecordSum fails on anything else (invalidKey) — so a value outside the
+    // 32-bit domain is malformed. `(int) readUInt()` kept only the low 32 bits, so 0x1_0000_0000
+    // aliased tag 0 and a corrupt snapshot silently seeded a key-DRep delegation read out of the
+    // bytes that followed, skewing the DRep stake distribution the RATIFY rule consumes.
+    int tag = new StrictCborReader(r).readWord32();
     DelegationCerts.DRep drep =
         switch (tag) {
           case 0 ->
