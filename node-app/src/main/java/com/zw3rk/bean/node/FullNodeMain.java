@@ -3861,6 +3861,15 @@ public final class FullNodeMain {
     // A-HIGH-14: the posture is derived from the WIRED objects, never from the flag alone — a
     // null HeaderMonitor / BlockValidator means that layer validates nothing, and the banner
     // says so.
+    // L-A1: the same discipline for the multi-peer branch ledger gate. Its mode is a configured
+    // value, so the banner gets it rather than assuming one; and an explicit enforce request that
+    // cannot be installed (no BlockValidator) aborts the boot HERE, before any network I/O,
+    // instead of being dropped inside followMultiPeer.
+    MultiPeerBranchLedgerGate.Mode ledgerGateMode = MultiPeerBranchLedgerGate.configuredMode();
+    if (!peers.isEmpty()) {
+      MultiPeerBranchLedgerGate.requireValidatorUnderEnforce(
+          ledgerGateMode, blockValidator != null);
+    }
     EnforcementPosture.print(
         enforceValidation,
         !peers.isEmpty(),
@@ -3868,7 +3877,18 @@ public final class FullNodeMain {
         EnforcementPosture.resolvePhase2Enforce(
             enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
         headerMonitor != null,
-        blockValidator != null);
+        blockValidator != null,
+        ledgerGateMode);
+    if (!peers.isEmpty()) {
+      // Never silent: the "no validator ⇒ no gate" and "off ⇒ no gate" outcomes used to produce no
+      // log line at all, which is the same defect class as a monitor that reads as enforce.
+      LOG.log(
+          blockValidator == null || ledgerGateMode == MultiPeerBranchLedgerGate.Mode.OFF
+              ? System.Logger.Level.WARNING
+              : System.Logger.Level.INFO,
+          " "
+              + MultiPeerBranchLedgerGate.installReport(ledgerGateMode, blockValidator != null));
+    }
     LOG.log(
         System.Logger.Level.INFO,
         " raw-wire: "
@@ -5566,17 +5586,20 @@ public final class FullNodeMain {
     // MONITOR (-Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce): every live bean follower
     // runs this path, so enforcing by default would change consensus admission everywhere at once.
     // Monitor is persist-only and is deliberately NOT a claim that the branch was validated.
-    if (branchBlockValidator != null) {
-      MultiPeerBranchLedgerGate.Mode gateMode = MultiPeerBranchLedgerGate.configuredMode();
-      if (gateMode != MultiPeerBranchLedgerGate.Mode.OFF) {
-        follower.setBranchLedgerValidator(
-            new MultiPeerBranchLedgerGate(
-                branchBlockValidator, gateMode, StrictWireValidation.enforcementConfigured()));
-        LOG.log(
-            System.Logger.Level.INFO,
-            "🔒 multi-peer branch ledger gate: " + gateMode + " (A1)");
-      }
+    // L-A1: the decision lives in MultiPeerBranchLedgerGate.configure so a test drives the same
+    // code, and EVERY outcome is logged — including the two that used to be silent (no validator,
+    // and mode=off), because a safety gate that is quietly not installed reads exactly like one
+    // that is.
+    MultiPeerBranchLedgerGate.Mode gateMode = MultiPeerBranchLedgerGate.configuredMode();
+    MultiPeerBranchLedgerGate gate =
+        MultiPeerBranchLedgerGate.configure(
+            branchBlockValidator, gateMode, StrictWireValidation.enforcementConfigured());
+    if (gate != null) {
+      follower.setBranchLedgerValidator(gate);
     }
+    LOG.log(
+        gate == null ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
+        MultiPeerBranchLedgerGate.installReport(gateMode, branchBlockValidator != null));
     // Register an announcing RB from the ChainSync HEADER rather than waiting for its block to be
     // applied — the header is validated whole slots earlier, and on magic-164 that lag ran 4-6
     // slots against a [announce+3, announce+7] vote window. Gated OFF by default inside the

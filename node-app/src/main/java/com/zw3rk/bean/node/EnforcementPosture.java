@@ -28,13 +28,20 @@ package com.zw3rk.bean.node;
  *   <li><b>Header</b> — single-peer follow enforces only when {@code enforce} is on (the {@link
  *       HeaderMonitor} throws, HE-A1/A2); the multi-peer follow always enforces structurally (the
  *       per-peer {@code PeerHeaderValidator} excludes an invalid header from fork choice). So
- *       <b>multi-peer is the recommended enforcing topology</b> — a reject there means de-peer to a
- *       valid chain, not halt.
+ *       <b>multi-peer is the recommended enforcing topology for header structure</b> — a reject
+ *       there means de-peer to a valid chain, not halt. That recommendation is about headers and
+ *       nothing else: see the ledger row.
  *   <li><b>Phase-1</b> — the follow path enforces only when {@code enforce} is on ({@link
  *       BlockValidator}); the mempool always enforces.
  *   <li><b>Phase-2</b> — the follow path enforces when its resolved posture is on ({@link
  *       #resolvePhase2Enforce}; default-on under {@code enforce} since the HE-C6 flip, overridable
  *       per-layer via {@code -Dcardano.bean.phase2.enforce}); the mempool always enforces.
+ *   <li><b>Ledger admission on the multi-peer path</b> (L-A1, 2026-09-18) — {@code
+ *       BlockValidator.check}, the thing the phase-1/phase-2 rows describe, runs in {@code
+ *       NodeFollower} and {@code SinglePeerValidationWindow}: the <em>single-peer</em> sink. On
+ *       {@code --peers} the only ledger stage before canonical publication is {@link
+ *       MultiPeerBranchLedgerGate}, and it is MONITOR by default. The banner therefore gives it its
+ *       own row and, under the enforce posture, says plainly that the posture does not cover it.
  * </ul>
  *
  * <p>Pure and deterministic so it is unit-tested directly; {@link #print} is the I/O wrapper.
@@ -168,6 +175,41 @@ public final class EnforcementPosture {
       boolean phase2Enforce,
       boolean headerMonitorWired,
       boolean blockValidatorWired) {
+    // The shipped gate default. Prefer the 7-arg form at a real call site — the gate mode is a
+    // configured value, and this overload has to assume one.
+    return banner(
+        enforce,
+        multiPeer,
+        peerCount,
+        phase2Enforce,
+        headerMonitorWired,
+        blockValidatorWired,
+        MultiPeerBranchLedgerGate.Mode.MONITOR);
+  }
+
+  /**
+   * Render the banner including the <b>multi-peer ledger-admission</b> row (L-A1, 2026-09-18).
+   *
+   * <p>The row exists because the phase-1/phase-2 rows describe {@code BlockValidator.check}, which
+   * only the single-peer follow sink calls. On {@code --peers} the sole ledger stage before
+   * canonical publication is {@link MultiPeerBranchLedgerGate}, whose default is MONITOR: it judges
+   * a forward-extension branch, logs the verdict, and adopts it regardless. Reporting "phase-1:
+   * follow enforce (halts)" on that topology without saying so is an overclaim of exactly the kind
+   * A-HIGH-14 removed for unwired layers, so the enforce posture now carries an explicit
+   * not-covered line whenever the gate is anything other than installed-and-enforcing.
+   *
+   * @param ledgerGateMode the resolved {@link MultiPeerBranchLedgerGate.Mode} (never null; it is
+   *     only consulted on the multi-peer topology, and only meaningful when {@code
+   *     blockValidatorWired} — without a validator the gate is not installed at all)
+   */
+  public static String banner(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired,
+      MultiPeerBranchLedgerGate.Mode ledgerGateMode) {
     String unwired = "OFF (not wired — no validation)";
     String headerSingle = !headerMonitorWired ? unwired : enforce ? "enforce (halts)" : "monitor";
     String headerMulti = "enforce (de-peers)"; // PeerHeaderValidator is always enforce-mode
@@ -182,11 +224,24 @@ public final class EnforcementPosture {
         multiPeer
             ? ("multi-peer (" + peerCount + " peer" + (peerCount == 1 ? "" : "s") + ")")
             : "single-peer";
+    // L-A1: the multi-peer path's only ledger stage. Not installed at all without a validator.
+    boolean ledgerGateEnforcing =
+        blockValidatorWired && ledgerGateMode == MultiPeerBranchLedgerGate.Mode.ENFORCE;
+    String ledgerMulti =
+        !blockValidatorWired
+            ? unwired
+            : switch (ledgerGateMode) {
+              case OFF -> "OFF (-D" + MultiPeerBranchLedgerGate.MODE_PROPERTY + "=off)";
+              case MONITOR -> "MONITOR (judges, logs, ADOPTS ANYWAY)";
+              case ENFORCE -> "enforce (refuses a divergent OR unjudgeable branch)";
+            };
     StringBuilder b = new StringBuilder();
     b.append("══ enforcement posture ══════════════════════════════════════════\n");
     b.append(" topology : ").append(topology);
     if (!multiPeer) {
-      b.append("   (multi-peer --ledger-peers is the recommended enforcing topology)");
+      b.append(
+          "   (multi-peer --ledger-peers is the recommended enforcing topology for HEADER"
+              + " structure; it adds NO ledger admission)");
     }
     b.append('\n');
     b.append(" header   : single-peer ")
@@ -196,6 +251,12 @@ public final class EnforcementPosture {
         .append('\n');
     b.append(" phase-1  : follow ").append(phase1Follow).append("  |  mempool enforce\n");
     b.append(" phase-2  : follow ").append(phase2Follow).append("  |  mempool enforce\n");
+    if (multiPeer) {
+      // Only meaningful on --peers: off the multi-peer path this gate is never consulted.
+      b.append(" ledger   : multi-peer branch gate ")
+          .append(ledgerMulti)
+          .append("  |  mempool enforce\n");
+    }
     // A-HIGH-14: never let an unwired layer hide behind the flag. Name it, on its own line.
     if (!headerMonitorWired || !blockValidatorWired) {
       b.append(" ⚠ UNWIRED: ")
@@ -204,6 +265,21 @@ public final class EnforcementPosture {
           .append(blockValidatorWired ? "" : "no phase-1/phase-2 block validator")
           .append(" on the follow path — that layer validates NOTHING, whatever the flag asks for")
           .append(headerMonitorWired ? ".\n" : " (a producer also loses its follow-η source).\n");
+    }
+    // L-A1: never let the enforce posture imply ledger admission it does not provide on this
+    // topology. The phase-1/phase-2 rows are the single-peer sink; say so, on its own line, rather
+    // than leaving the operator to infer it from "follow enforce (halts)".
+    if (multiPeer && enforce && !ledgerGateEnforcing) {
+      b.append(" ⚠ LEDGER ADMISSION (multi-peer) is NOT covered by this posture: the phase-1 /")
+          .append(" phase-2 'follow' rows describe BlockValidator.check, which only the")
+          .append(" SINGLE-peer sink calls. On --peers the sole ledger stage before canonical")
+          .append(" publication is the branch gate above — ")
+          .append(ledgerMulti)
+          .append(" — so a header/body-consistent branch whose transactions break a ledger rule")
+          .append(" still becomes canonical. Arm it with -D")
+          .append(MultiPeerBranchLedgerGate.MODE_PROPERTY)
+          .append("=enforce, which then also refuses every branch it cannot judge (bootstrap, and")
+          .append(" any fork below our tip).\n");
     }
     if (enforce) {
       b.append(" note     : ")
@@ -252,5 +328,26 @@ public final class EnforcementPosture {
             phase2Enforce,
             headerMonitorWired,
             blockValidatorWired));
+  }
+
+  /** Print the wiring-derived {@link #banner} including the L-A1 ledger-admission row. */
+  public static void print(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired,
+      MultiPeerBranchLedgerGate.Mode ledgerGateMode) {
+    LOG.log(
+        System.Logger.Level.INFO,
+        banner(
+            enforce,
+            multiPeer,
+            peerCount,
+            phase2Enforce,
+            headerMonitorWired,
+            blockValidatorWired,
+            ledgerGateMode));
   }
 }

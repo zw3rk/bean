@@ -63,6 +63,31 @@ import java.util.concurrent.atomic.AtomicLong;
  * runs the multi-peer path, so enforcing by default would change consensus admission on every
  * deployment at once; the soak-then-flip discipline used for the header and phase-2 gates applies
  * here too.
+ *
+ * <p><b>Why the default is NOT tied to {@code --enforce-validation} (L-A1, 2026-09-18).</b> Two
+ * independent reasons, both load-bearing:
+ *
+ * <ol>
+ *   <li>{@code --enforce-validation} is <em>default-ON</em> ({@code NodeConfig}: {@code
+ *       enforceValidation = !isEnvFalse(BEAN_ENFORCE_VALIDATION)}; {@code --monitor} is the
+ *       kill-switch). Resolving this gate from that flag would therefore not be "enforce when the
+ *       operator asks for enforce" — it would be an unconditional default flip on every
+ *       deployment.
+ *   <li>{@link Mode#ENFORCE} is <em>not a shippable posture yet</em>, at any opt-in level. The
+ *       executor asks {@code validate(!bootstrap && rollbackDepth == 0, …)}, so <b>bootstrap</b>
+ *       (an empty chain store, i.e. every fresh snapshot boot) and <b>every genuine reorg</b>
+ *       (ancestor below our tip) arrive as non-forward-extensions, become {@link
+ *       Decision#STATE_UNAVAILABLE}, and are refused. An enforcing node would never adopt its
+ *       first branch and could never switch forks. Closing that needs ancestor-state
+ *       reconstruction, which does not exist at this seam — see the report.
+ * </ol>
+ *
+ * <p>So the honest fix for the flag/banner disagreement is on the <em>banner</em> side: {@link
+ * EnforcementPosture} now reports this gate as its own row and says, unmissably, that the
+ * "phase-1 follow enforce" line describes the single-peer sink and not multi-peer ledger
+ * admission. What is fail-closed here is the narrower promise: an operator who explicitly asks for
+ * {@code enforce} must never have that request silently dropped — see {@link
+ * #requireValidatorUnderEnforce}.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -112,6 +137,85 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /** The configured mode, read once from {@link #MODE_PROPERTY}. */
   public static Mode configuredMode() {
     return Mode.parse(System.getProperty(MODE_PROPERTY));
+  }
+
+  /**
+   * The fatal-boot message for an {@code enforce} request that cannot be installed. Mirrors {@link
+   * EnforcementPosture#unwiredUnderEnforceMessage}: a safety gate that is silently not installed is
+   * the same class of defect as a monitor that reads as enforce.
+   */
+  public static String enforceRequestedButUninstallableMessage() {
+    return "-D"
+        + MODE_PROPERTY
+        + "=enforce was requested, but no BlockValidator is wired on the follow path, so the"
+        + " multi-peer branch ledger gate cannot be installed at all and EVERY candidate branch"
+        + " would be adopted with no ledger stage whatsoever — refusing to boot rather than"
+        + " silently dropping an enforcement request. Boot without it on purpose with -D"
+        + MODE_PROPERTY
+        + "=monitor (or =off).";
+  }
+
+  /**
+   * Fail closed on an {@code enforce} request the wiring cannot honour. {@link Mode#MONITOR} and
+   * {@link Mode#OFF} degrade quietly (the boot log and the posture banner both report it); only an
+   * explicit {@code enforce} — which is never the default — aborts the boot.
+   *
+   * @param mode the resolved gate mode
+   * @param validatorWired whether a {@link BlockValidator} exists to judge branches with
+   */
+  public static void requireValidatorUnderEnforce(Mode mode, boolean validatorWired) {
+    if (mode == Mode.ENFORCE && !validatorWired) {
+      throw new IllegalStateException(enforceRequestedButUninstallableMessage());
+    }
+  }
+
+  /**
+   * The production install decision, factored out of {@code FullNodeMain} so that a test drives the
+   * same code the node boots with rather than a re-implementation of it. Returns the gate to
+   * install, or {@code null} when none is installed (no validator, or {@link Mode#OFF}).
+   *
+   * @throws IllegalStateException under an explicit {@code enforce} request with no validator
+   */
+  public static MultiPeerBranchLedgerGate configure(
+      BlockValidator validator, Mode mode, boolean strictWireEnforce) {
+    requireValidatorUnderEnforce(mode, validator != null);
+    if (validator == null || mode == Mode.OFF) {
+      return null;
+    }
+    return new MultiPeerBranchLedgerGate(validator, mode, strictWireEnforce);
+  }
+
+  /**
+   * The boot line for {@link #configure}'s outcome. Every outcome gets one, including the two that
+   * used to be silent (no validator ⇒ no gate; {@code off} ⇒ no gate): an operator must be able to
+   * see from the log alone whether any ledger stage stands between a fetched branch and canonical
+   * publication on this path.
+   */
+  public static String installReport(Mode mode, boolean validatorWired) {
+    if (!validatorWired) {
+      return "⚠ multi-peer branch ledger gate NOT INSTALLED (A1): no BlockValidator is wired on the"
+          + " follow path, so every candidate branch is adopted with NO ledger stage at all."
+          + " -D"
+          + MODE_PROPERTY
+          + "="
+          + mode.name().toLowerCase(Locale.ROOT)
+          + " is inert here.";
+    }
+    return switch (mode) {
+      case OFF ->
+          "⚠ multi-peer branch ledger gate OFF by -D"
+              + MODE_PROPERTY
+              + "=off (A1): candidate branches are adopted with no ledger stage.";
+      case MONITOR ->
+          "🔒 multi-peer branch ledger gate: MONITOR (A1) — judges each forward-extension branch"
+              + " and LOGS divergences, then ADOPTS it anyway. Persist-only; this is not a claim"
+              + " that the branch was validated. Arm with -D"
+              + MODE_PROPERTY
+              + "=enforce.";
+      case ENFORCE ->
+          "🔒 multi-peer branch ledger gate: ENFORCE (A1) — refuses a divergent branch, and also"
+              + " refuses every branch it cannot judge (bootstrap, and any fork below our tip).";
+    };
   }
 
   public Mode mode() {
