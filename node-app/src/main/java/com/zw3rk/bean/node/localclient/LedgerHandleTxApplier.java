@@ -141,6 +141,21 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     this.requireLiveState = requireLiveState;
   }
 
+  /**
+   * The certificate overlay this applier currently carries — the test seam for the class contract
+   * that "a rejection publishes no partial overlay or handle". Package-private: the invariant is
+   * only observable by reading the overlay, because no phase-1 rule reads a stake registration
+   * back, and widening this to the public API to prove it would be the wrong trade.
+   */
+  CertState certStateForTest() {
+    return certState;
+  }
+
+  /** The governance overlay this applier currently carries — see {@link #certStateForTest()}. */
+  GovState govStateForTest() {
+    return govState;
+  }
+
   /** Wire the live reward-account state the withdrawal drain rule needs (#204). */
   public void setRewardAccounts(RewardAccountView rewardAccounts) {
     this.rewardAccounts = rewardAccounts;
@@ -235,18 +250,6 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // had a slot (it stamps every handle layer with it); pass it, so the rule can run.
     validator.validate(decoded, slot);
 
-    // Carry certificate/governance effects through the closure just like UTxO and rewards. The
-    // next transaction must validate against earlier accepted entries in the same EB.
-    Transaction projected = DijkstraLedgerValidator.conwayProjection(decoded);
-    if (certState != null && pparams != null && !projected.certificates().isEmpty()) {
-      certState =
-          certState.applyCertificates(
-              projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
-    }
-    if (govState != null && !projected.governance().isEmpty()) {
-      govState = govState.applyTx(projected.txId(), projected.governance());
-    }
-
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
     // always phase-1 valid, so it spends its inputs and creates all its outputs) — LEVEL BY LEVEL,
     // through the very UtxoBlockDiff.applyLevels the live fold uses.
@@ -261,6 +264,28 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // run one code path; a hierarchy that projection refuses (a sub-level withdrawal, or sub-level
     // certificates/governance) throws here exactly as the live fold refuses to fold it.
     var diff = UtxoBlockDiff.ofValidLevels(DijkstraLedgerValidator.conwayLevels(decoded));
+
+    // Carry certificate/governance effects through the closure just like UTxO and rewards. The
+    // next transaction must validate against earlier accepted entries in the same EB.
+    //
+    // ORDER MATTERS, and it is the class contract: "a rejection publishes no partial overlay or
+    // handle". conwayLevels above runs requireNoUnadjudicatedSubLevelEffects, which validate() does
+    // NOT run (it is reached only from conwayLevels), so a hierarchy whose parent is valid but
+    // whose SUB level carries certificates or governance passes validation and is refused HERE. If
+    // these overlays advanced before that refusal, the applier would carry the refused
+    // transaction's parent-level certificates and proposals while its UTxO handle did not — every
+    // later closure entry would then be judged against effects of a transaction that was never
+    // applied. Computing the levels first makes the refusal land while both are still untouched.
+    Transaction projected = DijkstraLedgerValidator.conwayProjection(decoded);
+    if (certState != null && pparams != null && !projected.certificates().isEmpty()) {
+      certState =
+          certState.applyCertificates(
+              projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
+    }
+    if (govState != null && !projected.governance().isEmpty()) {
+      govState = govState.applyTx(projected.txId(), projected.governance());
+    }
+
     return state.apply(diff, slot);
   }
 
