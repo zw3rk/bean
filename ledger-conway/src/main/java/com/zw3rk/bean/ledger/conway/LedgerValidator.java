@@ -662,8 +662,9 @@ public final class LedgerValidator implements AdmissionRules {
     // These hold regardless of the phase-2 outcome (checked in UTXO, before scripts).
     requireValidityInterval(tx, slot);
     requireMaxTxSize(blockTx.size());
-    requireMinFee(
-        tx, blockTx.size()); // feesOK is unconditional — the min-fee binds even when invalid (M-4)
+    // feesOK is unconditional — the min-fee binds even when invalid (M-4). L-FEE: the witness set
+    // is passed so the execution-unit term (txscriptfee) is charged on the block path too.
+    requireMinFee(tx, blockTx.size(), blockTx.witnessSet());
     // TX-8: the UTXO-rule size/budget limits hold regardless of the phase-2 outcome.
     //
     // As on the admission path, the AdmissionRules members are spelled out here rather than
@@ -1083,7 +1084,18 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void requireFeeAndSize(Transaction tx, long size) {
     requireMaxTxSize(size);
-    requireMinFee(tx, size);
+    requireMinFee(tx, size, null);
+  }
+
+  /**
+   * As above, pricing the transaction's declared execution units into the minimum fee (L-FEE).
+   * <b>This is the overload an admission path must use.</b> The two-argument form above prices no
+   * script term, so on a redeemer-bearing transaction it charges the minimum of a non-script
+   * transaction of the same size — which the network does not accept.
+   */
+  public void requireFeeAndSize(Transaction tx, WitnessSet witnessSet, long size) {
+    requireMaxTxSize(size);
+    requireMinFee(tx, size, witnessSet);
   }
 
   /**
@@ -1101,7 +1113,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireValidityInterval(tx, OptionalLong.of(slot));
   }
 
-  private void requireMinFee(Transaction tx, long size) {
+  private void requireMinFee(Transaction tx, long size, WitnessSet witnessSet) {
     if (pparams == null) {
       return;
     }
@@ -1122,7 +1134,20 @@ public final class LedgerValidator implements AdmissionRules {
               + ") for tx "
               + id(tx));
     }
-    long minFee = pparams.minFee(size, totalReferenceScriptsSize(tx));
+    // L-FEE: totExUnits — the sum of the declared execution units over the transaction's
+    // redeemers — is the base for txscriptfee. Accumulated as BigInteger so no redeemer population
+    // can overflow the aggregate before it is priced, and left at zero when no witness set is
+    // supplied (a caller with no redeemers to price).
+    BigInteger exUnitsMem = BigInteger.ZERO;
+    BigInteger exUnitsSteps = BigInteger.ZERO;
+    if (witnessSet != null) {
+      for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+        exUnitsMem = exUnitsMem.add(BigInteger.valueOf(redeemer.exUnitsMem()));
+        exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
+      }
+    }
+    long minFee =
+        pparams.minFee(size, totalReferenceScriptsSize(tx), exUnitsMem, exUnitsSteps);
     if (tx.fee() < minFee) {
       // #42(B): carry the structured FeeTooSmallUTxO(minFee, theFee) so the N2C reject is a real
       // HardForkApplyTxErr the client can decode (the ledger order is expected-min then supplied).

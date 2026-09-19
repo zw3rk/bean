@@ -141,4 +141,28 @@ public record Ratio(BigInteger numerator, BigInteger denominator) {
   public long floorToLong() {
     return floor().longValueExact();
   }
+
+  /**
+   * Round up to the next integer — the rounding {@code txscriptfee} uses (cardano-ledger {@code
+   * txscriptfee prices exunits = Coin $ ceiling $ …}). Exact: the quotient is bumped only when the
+   * division leaves a positive remainder, so an integral ratio is returned unchanged.
+   *
+   * <p>Defined for non-negative ratios, which is what the fee terms are. {@code BigInteger}
+   * division truncates toward zero, so for a negative ratio this would return the truncation
+   * rather than the true ceiling; no fee path produces one.
+   */
+  public BigInteger ceiling() {
+    BigInteger[] quotientAndRemainder = numerator.divideAndRemainder(denominator);
+    return quotientAndRemainder[1].signum() > 0
+        ? quotientAndRemainder[0].add(BigInteger.ONE)
+        : quotientAndRemainder[0];
+  }
+
+  /**
+   * {@link #ceiling()} narrowed to a {@code long} lovelace. Throws {@link ArithmeticException} if
+   * the value exceeds {@code long} range — genuine fees fit (max supply {@code 45e15 < 2^63}).
+   */
+  public long ceilingToLong() {
+    return ceiling().longValueExact();
+  }
 }

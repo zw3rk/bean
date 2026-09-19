@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.math.BigInteger;
+
 /**
  * The protocol parameters M2 phase-1 validation needs, read positionally from the Conway PParams
  * array (order per cardano-ledger {@code EncCBOR (ConwayPParams Identity)}): the linear min-fee
@@ -353,9 +355,58 @@ public record ProtocolParams(
    * the tx's inputs ∪ reference-inputs, counted non-distinctly.
    */
   public long minFee(long txSizeBytes, long refScriptsSize) {
+    return minFee(txSizeBytes, refScriptsSize, BigInteger.ZERO, BigInteger.ZERO);
+  }
+
+  /**
+   * L-FEE: the full Conway minimum fee, including the execution-unit term the other overloads omit
+   * because they have no redeemers to price.
+   *
+   * <p>cardano-ledger: {@code getConwayMinFeeTx = alonzoMinFeeTx <+> tierRefScriptFee …}, and
+   * {@code alonzoMinFeeTx = shelleyMinFee <+> txscriptfee (prices pp) (totExUnits tx)}. Without the
+   * {@code txscriptfee} term a script transaction clears the minimum at the price of a non-script
+   * transaction of the same size — so a producer packs and forges it, and a mempool admits and
+   * diffuses it, while the network charges the script fee and rejects it.
+   *
+   * <p>{@code totExUnits} is the sum over the transaction's redeemers, taken as {@link BigInteger}
+   * so no redeemer population can overflow the aggregate before it is priced.
+   */
+  public long minFee(
+      long txSizeBytes, long refScriptsSize, BigInteger exUnitsMem, BigInteger exUnitsSteps) {
     return txSizeBytes * minFeeA
         + minFeeB
-        + tierRefScriptFee(minFeeRefScriptCostPerByte, refScriptsSize);
+        + tierRefScriptFee(minFeeRefScriptCostPerByte, refScriptsSize)
+        + txScriptFee(exUnitsMem, exUnitsSteps);
+  }
+
+  /**
+   * {@code txscriptfee}: {@code ceiling(mem * priceMem + steps * priceSteps)} — the ceiling of ONE
+   * exact rational sum (cardano-ledger {@code Alonzo/Tx.hs txscriptfee}; FEE-41).
+   *
+   * <p>The rounding is load-bearing in both directions. A <b>floor</b> would let a sub-lovelace
+   * script cost through for nothing. A <b>per-component ceiling</b> ({@code ceil(a) + ceil(b)})
+   * over-charges by up to 1 lovelace whenever both terms have fractional parts, which false-rejects
+   * a transaction the network accepts — the consensus-unsafe direction for a validating follower.
+   * The sum is therefore accumulated exactly and rounded exactly once.
+   *
+   * <p>Null prices (a tool/test {@code ProtocolParams} that never decoded key 16) price at zero,
+   * matching how the other optional scalars here treat "unset". Non-positive aggregates price at
+   * zero too: the dedicated {@code requireExUnits} rule is what rejects negative declared units,
+   * and the fee term must never be reduced by one.
+   */
+  public long txScriptFee(BigInteger exUnitsMem, BigInteger exUnitsSteps) {
+    BigInteger mem = exUnitsMem.signum() > 0 ? exUnitsMem : BigInteger.ZERO;
+    BigInteger steps = exUnitsSteps.signum() > 0 ? exUnitsSteps : BigInteger.ZERO;
+    if (mem.signum() == 0 && steps.signum() == 0) {
+      return 0;
+    }
+    Ratio memPrice = priceMem == null ? Ratio.ZERO : priceMem;
+    Ratio stepPrice = priceSteps == null ? Ratio.ZERO : priceSteps;
+    Ratio total =
+        new Ratio(mem, BigInteger.ONE)
+            .multiply(memPrice)
+            .add(new Ratio(steps, BigInteger.ONE).multiply(stepPrice));
+    return total.numerator().signum() <= 0 ? 0 : total.ceilingToLong();
   }
 
   /**

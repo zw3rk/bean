@@ -4387,7 +4387,10 @@ public final class Mempool {
                     tx.rawAuxiliaryData(),
                     tx.valid())
                 .size();
-        validator.requireFeeAndSize(tx.transaction(), minFeeSize);
+        // L-FEE: pass the witness set so the redeemers' execution units are priced into the
+        // minimum (txscriptfee). Without it the mempool admits an underpriced script transaction
+        // and diffuses it, and the producer packs it — the network charges the script fee.
+        validator.requireFeeAndSize(tx.transaction(), tx.witnessSet(), minFeeSize);
       }
       validator.applyTransaction(tx.transaction(), tx.witnessSet());
       return Optional.empty();
