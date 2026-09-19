@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -138,7 +139,8 @@ final class GovernanceEnactmentTest {
                 Ratio.of(1, 2),
                 true,
                 true),
-            actionId -> 1_000L);
+            actionId -> 1_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
 
     // Bootstrap (PV9): the DRep gate is waived → committee approval alone ratifies + enacts it.
     RatifyLoop.Outcome boot =
@@ -189,7 +191,8 @@ final class GovernanceEnactmentTest {
                 Ratio.of(1, 2),
                 true,
                 true),
-            actionId -> 1_000L); // expires well after the current epoch
+            actionId -> 1_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY); // expires well after the current epoch
 
     RatifyLoop.Outcome out =
         GovernanceEnactment.enactForEpoch(gov, pparams(), GovRelation.ROOT, 100, inputs);
@@ -225,7 +228,8 @@ final class GovernanceEnactmentTest {
             List.of(),
             0L,
             new CommitteeState(List.of(), Ratio.of(1, 2), true, true),
-            actionId -> 1_000L);
+            actionId -> 1_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
 
     RatifyLoop.Outcome out =
         GovernanceEnactment.enactForEpoch(gov, pparams(), GovRelation.ROOT, 100, inputs);

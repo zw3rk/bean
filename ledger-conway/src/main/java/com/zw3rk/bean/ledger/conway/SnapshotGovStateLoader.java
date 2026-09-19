@@ -391,7 +391,8 @@ public final class SnapshotGovStateLoader {
       SnapshotGovState seed,
       Map<Credential, Optional<Credential>> committeeHotAuthorizations,
       long enteringEpoch,
-      long committeeMinSize) {
+      long committeeMinSize,
+      long treasury) {
     // BEAN-AR2-20260818-10: every comparison below is one of upstream's `reCurrentEpoch` rules, and
     // `reCurrentEpoch` is the epoch that just COMPLETED — one behind the boundary being entered.
     // The
@@ -435,7 +436,13 @@ public final class SnapshotGovStateLoader {
         id -> expiresAfter.getOrDefault(id, ratifyEpoch + 1_000_000L);
 
     return new Inputs(
-        seed.dRepDistribution(), dRepExpired, spoStakes, totalActiveStake, committee, expiry);
+        seed.dRepDistribution(),
+        dRepExpired,
+        spoStakes,
+        totalActiveStake,
+        committee,
+        expiry,
+        treasury);
   }
 
   // ---- small CBOR helpers (mirroring Governance's conventions) --------------------------------

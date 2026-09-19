@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.node.replay.GenesisStakingReplay;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -59,7 +60,8 @@ final class RatifyMonitorTest {
             List.of(),
             0L,
             new CommitteeState(List.of(), Ratio.ZERO, false, false),
-            id -> 1_000_000L);
+            id -> 1_000_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
   }
 
   private static RatifyMonitor monitor(

@@ -88,6 +88,7 @@ final class GovernanceEnactorTest {
             () -> {
               throw new IllegalStateException("served pparams unavailable");
             },
+            () -> 0L, // L-RAT: no treasury pot in this fixture
             pp -> f.served[0] = pp);
     // Does not throw out of the follow loop.
     enactor.applyBlock(point(300), new byte[0]);
@@ -108,6 +109,7 @@ final class GovernanceEnactorTest {
             1,
             () -> GovState.EMPTY,
             () -> f.served[0],
+            () -> 0L, // L-RAT: no treasury pot in this fixture
             pp -> f.served[0] = pp);
     enactor.applyBlock(point(300), new byte[0]);
     assertEquals(10, Enact.protocolVersionOf(f.served[0]).major(), "no proposals -> no enactment");
@@ -165,6 +167,7 @@ final class GovernanceEnactorTest {
               1, // committee_min_size
               liveGovState,
               () -> served[0],
+              () -> 0L, // L-RAT: no treasury pot in this fixture
               pp -> served[0] = pp);
     }
   }

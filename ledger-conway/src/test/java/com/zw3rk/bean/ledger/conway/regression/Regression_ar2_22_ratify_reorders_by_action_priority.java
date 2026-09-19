@@ -148,7 +148,8 @@ final class Regression_ar2_22_ratify_reorders_by_action_priority {
             Ratio.of(1, 2),
             true,
             true),
-        actionId -> 1_000L);
+        actionId -> 1_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
   }
 
   private static Map<Voter, Map<GovActionId, Vote>> yesFrom(List<GovActionId> ids) {

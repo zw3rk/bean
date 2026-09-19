@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -576,6 +577,12 @@ final class LedgerAccountingGovernanceState {
         .forEach(pool -> poolStakes.put(Credential.keyHash(pool.poolId()), pool.totalStake()));
     CommitteeState committee = committeeState(ratifyEpoch, committeeMinSize(rawProtocol));
     ensureProposalExpiries();
+    // L-RAT: the treasury bound RATIFY enforces (withdrawalCanWithdraw) is only as good as the pot
+    // handed to it. Fail CLOSED when the ledger has no pots seeded yet: a 0 treasury stalls a
+    // withdrawal (recoverable, it is re-ratified next boundary), while the Long.MAX_VALUE this used
+    // to inherit enacted every withdrawal that cleared its thresholds — an over-draw the network
+    // does not make, which is a consensus divergence.
+    long treasury = ledger.pots().map(Pots::treasury).orElse(0L);
     if (seededDrepDistribution == null) {
       return Optional.of(
           LiveRatifyInputs.assemble(
@@ -584,7 +591,8 @@ final class LedgerAccountingGovernanceState {
               poolStakes,
               credential -> drepExpired(credential, ratifyEpoch),
               committee,
-              action -> proposalExpiry.get(action)));
+              action -> proposalExpiry.get(action),
+              treasury));
     }
 
     List<SpoStake> pools = new ArrayList<>(poolStakes.size());
@@ -600,7 +608,8 @@ final class LedgerAccountingGovernanceState {
             pools,
             totalActiveStake,
             committee,
-            action -> proposalExpiry.get(action)));
+            action -> proposalExpiry.get(action),
+            treasury));
   }
 
   private CommitteeState committeeState(long epoch, long minimumSize) {

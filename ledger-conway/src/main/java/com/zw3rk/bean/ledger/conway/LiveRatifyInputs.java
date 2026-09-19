@@ -80,7 +80,8 @@ public final class LiveRatifyInputs {
       Map<Credential, Long> poolStakes,
       Predicate<Credential> dRepExpired,
       CommitteeState committee,
-      ToLongFunction<GovActionId> expiresAfter) {
+      ToLongFunction<GovActionId> expiresAfter,
+      long treasury) {
     return assemble(
         delegationState,
         stakeOf,
@@ -88,7 +89,8 @@ public final class LiveRatifyInputs {
         poolId -> VoteTally.DefaultVote.NO,
         dRepExpired,
         committee,
-        expiresAfter);
+        expiresAfter,
+        treasury);
   }
 
   /**
@@ -106,7 +108,8 @@ public final class LiveRatifyInputs {
       java.util.function.Function<Credential, VoteTally.DefaultVote> poolDefaultVote,
       Predicate<Credential> dRepExpired,
       CommitteeState committee,
-      ToLongFunction<GovActionId> expiresAfter) {
+      ToLongFunction<GovActionId> expiresAfter,
+      long treasury) {
     DRepStakeDistribution dRepDistribution = DRepStakeDistribution.from(delegationState, stakeOf);
 
     List<SpoStake> spoStakes = new ArrayList<>(poolStakes.size());
@@ -117,6 +120,12 @@ public final class LiveRatifyInputs {
     }
 
     return new Inputs(
-        dRepDistribution, dRepExpired, spoStakes, totalActiveStake, committee, expiresAfter);
+        dRepDistribution,
+        dRepExpired,
+        spoStakes,
+        totalActiveStake,
+        committee,
+        expiresAfter,
+        treasury);
   }
 }

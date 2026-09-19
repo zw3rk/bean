@@ -52,6 +52,7 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
+import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
@@ -1065,6 +1066,12 @@ public final class FullNodeMain {
               servedSocket.toAbsolutePath(),
               servedSocket));
 
+      // L-RAT: the governance enactor needs the live treasury pot, but the LedgerStateTracker that
+      // owns it is built below. Hand the wiring a supplier over this holder and fill it once the
+      // tracker exists; until then it reads 0, which stalls a treasury withdrawal instead of
+      // enacting it against an unbounded pot.
+      java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> treasurySource =
+          new java.util.concurrent.atomic.AtomicReference<>();
       GovernanceWiring govWiring =
           buildGovernance(
               snapshotStateBytes,
@@ -1075,7 +1082,13 @@ public final class FullNodeMain {
               snapshotUtxo,
               ledgerResume,
               blockValidator,
-              mempool);
+              mempool,
+              () -> {
+                LedgerStateTracker tracker = treasurySource.get();
+                return tracker == null
+                    ? 0L
+                    : tracker.ledgerState().pots().map(Pots::treasury).orElse(0L);
+              });
       SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
       GovernanceTracker governanceTracker = govWiring.governanceTracker();
       ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
@@ -1132,6 +1145,7 @@ public final class FullNodeMain {
       // Publish the live σ tracker to the always-on status loop (see sigmaFoldReport above) so the
       // σ-fold census — including any drop the boot replay already recorded on this same
       // LedgerState — is re-reported every 30s instead of scrolling away.
+      treasurySource.set(ledgerStateTracker); // L-RAT: arm the governance enactor's treasury pot
       sigmaFoldReport.set(ledgerStateTracker);
       wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator);
 
@@ -3167,7 +3181,10 @@ public final class FullNodeMain {
                       seed.seed(),
                       seed.committeeHotAuthorizations(),
                       epoch,
-                      seed.committeeMinSize()),
+                      seed.committeeMinSize(),
+                      // L-RAT: the real treasury pot, fail-closed to 0 before pots are seeded — a
+                      // stalled withdrawal is re-ratified next boundary, an over-draw is not.
+                      lst.ledgerState().pots().map(Pots::treasury).orElse(0L)),
               ratifyEnactSink);
       {
         // sigma-8a (#31): return the deposits of the actions enacted each boundary
@@ -4319,7 +4336,8 @@ public final class FullNodeMain {
       LiveUtxo snapshotUtxo,
       Optional<LedgerCheckpointResume.Validated> ledgerResume,
       BlockValidator blockValidator,
-      Mempool mempool) {
+      Mempool mempool,
+      java.util.function.LongSupplier treasury) {
     // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
     // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
     // failure disables governance enactment but never stops the node following.
@@ -4431,6 +4449,11 @@ public final class FullNodeMain {
                 govSeed.committeeMinSize(),
                 governanceTracker::govState,
                 snapshotQueryState::protocolParametersCbor,
+                // L-RAT: the treasury pot RATIFY bounds a TreasuryWithdrawals against. Late-bound:
+                // the LedgerStateTracker that owns the pots is built after this wiring, and the
+                // supplier reads 0 until it exists — which stalls a withdrawal rather than
+                // over-drawing against Long.MAX_VALUE.
+                treasury,
                 (effectiveEpoch, pp) -> {
                   snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
                   ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);

@@ -28,6 +28,7 @@ import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.SnapshotGovState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -151,7 +152,8 @@ final class GovStateProbeTest {
     // (the term-372 members), exactly meeting committee_min_size = 3.
     long minSize = SnapshotLoader.loadCommitteeMinSize(SnapshotLoader.rawProtocolParams(state));
     assertEquals(3, minSize, "PreProd committee_min_size");
-    Inputs inputs = SnapshotGovStateLoader.buildInputs(gov, auths, 294, minSize);
+    Inputs inputs = SnapshotGovStateLoader.buildInputs(
+            gov, auths, 294, minSize, GovernanceEnactment.UNBOUNDED_TREASURY);
     assertEquals(14, inputs.committee().members().size(), "14 committee members");
     assertTrue(inputs.committee().elected(), "committee is elected");
     assertTrue(inputs.committee().healthy(), "committee is healthy (active >= committee_min_size)");
@@ -181,7 +183,8 @@ final class GovStateProbeTest {
     byte[] pparams = SnapshotLoader.rawProtocolParams(state);
     long minSize = SnapshotLoader.loadCommitteeMinSize(pparams);
     long epoch = 294;
-    Inputs inputs = SnapshotGovStateLoader.buildInputs(gov, auths, epoch, minSize);
+    Inputs inputs = SnapshotGovStateLoader.buildInputs(
+            gov, auths, epoch, minSize, GovernanceEnactment.UNBOUNDED_TREASURY);
 
     // Find the van Rossem HardForkInitiation (to PV11) among the tabled proposals.
     GovActionId hfId = null;

@@ -210,7 +210,11 @@ public final class RatifyMonitor implements BlockSink {
             livePoolStakes.get(),
             base.dRepExpired(),
             base.committee(),
-            base.expiresAfter());
+            base.expiresAfter(),
+            // L-RAT: the treasury bound travels with the per-epoch base inputs, exactly as the
+            // committee and expiry do. Dropping it here is what let a withdrawal ratify against
+            // Long.MAX_VALUE instead of the real pot.
+            base.treasury());
     return GovernanceEnactment.enactForEpoch(
         liveGovState.get(), currentPParams.get(), relation, epoch, live);
   }

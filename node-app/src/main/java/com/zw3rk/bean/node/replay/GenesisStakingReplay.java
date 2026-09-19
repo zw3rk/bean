@@ -449,7 +449,11 @@ public final class GenesisStakingReplay {
         List.of(), // spoStakes — placeholder, replaced by assemble
         0L, // totalActiveStake — placeholder, replaced by assemble
         committee,
-        id -> expiresAfter(id, govActionLifetime));
+        id -> expiresAfter(id, govActionLifetime),
+        // L-RAT: the real treasury pot travels on the base inputs (RatifyMonitor reads
+        // base.treasury() when it assembles the live inputs). Fail closed to 0 before pots are
+        // seeded: a stalled withdrawal is re-ratified next boundary, an over-draw is not.
+        ledgerState.pots().map(Pots::treasury).orElse(0L));
   }
 
   /**
@@ -734,7 +738,8 @@ public final class GenesisStakingReplay {
             this::poolDefaultVote,
             base.dRepExpired(),
             base.committee(),
-            base.expiresAfter());
+            base.expiresAfter(),
+            base.treasury());
     // Diagnostic (-Dcardano.bean.ratify.explain): print per-tabled-proposal which RATIFY gate fails
     // (DRep / SPO / committee ratio vs threshold, prev-action chain) — to pin down why a
     // chain-ratified

@@ -74,23 +74,25 @@ public final class GovernanceEnactment {
       CommitteeState committee,
       ToLongFunction<GovActionId> expiresAfter,
       long treasury) {
-    public Inputs(
-        DRepStakeDistribution dRepDistribution,
-        Predicate<Credential> dRepExpired,
-        List<SpoStake> spoStakes,
-        long totalActiveStake,
-        CommitteeState committee,
-        ToLongFunction<GovActionId> expiresAfter) {
-      this(
-          dRepDistribution,
-          dRepExpired,
-          spoStakes,
-          totalActiveStake,
-          committee,
-          expiresAfter,
-          Long.MAX_VALUE);
-    }
+
+    /**
+     * L-RAT: there is deliberately <b>no</b> treasury-defaulting overload. One used to exist and
+     * defaulted to {@code Long.MAX_VALUE}, which every production builder then picked up — making
+     * {@code RatifyLoop.withdrawalCanWithdraw}'s {@code total <= treasury} vacuously true, so any
+     * treasury withdrawal that cleared its voting thresholds was enacted regardless of the pot.
+     * Callers that genuinely have no pot pass {@link #UNBOUNDED_TREASURY} and say why; callers that
+     * cannot resolve one must pass {@code 0} and stall the withdrawal, which is the recoverable
+     * direction.
+     */
+    public Inputs {}
   }
+
+  /**
+   * An explicit "no treasury bound" for the few callers that ratify nothing withdrawal-shaped (unit
+   * fixtures and the parameter-change-only probes). Never use it on a path that can see a {@code
+   * TreasuryWithdrawals} — see the {@link Inputs} note.
+   */
+  public static final long UNBOUNDED_TREASURY = Long.MAX_VALUE;
 
   /**
    * Ratify + enact the tabled proposals for one epoch boundary.

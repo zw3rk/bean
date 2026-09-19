@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.DelegationCerts.VoteDelegation;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -74,7 +75,8 @@ final class LiveRatifyInputsTest {
             poolStakes,
             cred -> false, // best-effort: no DRep expired
             committee,
-            id -> 1_000_000L); // best-effort: far-future expiry
+            id -> 1_000_000L, // best-effort: far-future expiry
+            GovernanceEnactment.UNBOUNDED_TREASURY); // no withdrawal in this fixture
 
     // DRep distribution is the live keystone: s1 + s2 = 350 backing DRep A.
     assertEquals(350L, inputs.dRepDistribution().stakeOf(new DRep.Credentialed(drepA)));
@@ -117,7 +119,8 @@ final class LiveRatifyInputsTest {
             Map.of(),
             cred -> false,
             new CommitteeState(List.of(), Ratio.ZERO, false, false),
-            id -> 1_000_000L);
+            id -> 1_000_000L,
+            GovernanceEnactment.UNBOUNDED_TREASURY);
 
     // Stake behind the unregistered DRep is dropped; only the registered DRep's stake counts.
     assertEquals(100L, inputs.dRepDistribution().stakeOf(new DRep.Credentialed(drepReg)));

@@ -75,6 +75,16 @@ public final class GovernanceEnactor implements BlockSink {
 
   private static final System.Logger LOG = System.getLogger(GovernanceEnactor.class.getName());
 
+  /**
+   * L-RAT: how many blocks the boundary is retried before it is abandoned. A transient failure
+   * (a distribution not yet materialised, a momentary state gap) resolves within a block or two;
+   * anything that survives this many is persistent, and retrying every block forever would turn a
+   * degraded enactment into a hot loop.
+   */
+  private static final int MAX_ENACTMENT_ATTEMPTS = 8;
+
+  private int failedAttempts;
+
   private final EpochSchedule epochs;
   private final long targetEpoch; // the boundary we enact: bootstrapEpoch + 1
   private final SnapshotGovState seed;
@@ -82,6 +92,9 @@ public final class GovernanceEnactor implements BlockSink {
   private final long committeeMinSize;
   private final Supplier<GovState> liveGovState;
   private final Supplier<byte[]> currentPParams;
+
+  /** L-RAT: the live treasury pot RATIFY bounds treasury withdrawals against. */
+  private final java.util.function.LongSupplier treasury;
   private final BiConsumer<Long, byte[]> enact;
 
   private GovRelation govRelation;
@@ -101,6 +114,9 @@ public final class GovernanceEnactor implements BlockSink {
    * @param committeeMinSize the {@code committee_min_size} protocol parameter
    * @param liveGovState supplies the live {@link GovState} (seed folded with followed-block votes)
    * @param currentPParams reads the current served PParams CBOR
+   * @param treasury reads the live treasury pot (L-RAT: the bound RATIFY applies to a {@code
+   *     TreasuryWithdrawals}; supply {@code () -> 0} where no pot is available, which stalls a
+   *     withdrawal rather than over-drawing)
    * @param enact applies updated served PParams CBOR (e.g. {@code SnapshotNodeQueryState::enact})
    */
   public GovernanceEnactor(
@@ -111,6 +127,7 @@ public final class GovernanceEnactor implements BlockSink {
       long committeeMinSize,
       Supplier<GovState> liveGovState,
       Supplier<byte[]> currentPParams,
+      java.util.function.LongSupplier treasury,
       Consumer<byte[]> enact) {
     this(
         epochs,
@@ -120,6 +137,7 @@ public final class GovernanceEnactor implements BlockSink {
         committeeMinSize,
         liveGovState,
         currentPParams,
+        treasury,
         (epoch, pparams) -> enact.accept(pparams));
   }
 
@@ -132,6 +150,7 @@ public final class GovernanceEnactor implements BlockSink {
       long committeeMinSize,
       Supplier<GovState> liveGovState,
       Supplier<byte[]> currentPParams,
+      java.util.function.LongSupplier treasury,
       BiConsumer<Long, byte[]> enact) {
     return new GovernanceEnactor(
         epochs,
@@ -141,6 +160,7 @@ public final class GovernanceEnactor implements BlockSink {
         committeeMinSize,
         liveGovState,
         currentPParams,
+        treasury,
         enact);
   }
 
@@ -152,6 +172,7 @@ public final class GovernanceEnactor implements BlockSink {
       long committeeMinSize,
       Supplier<GovState> liveGovState,
       Supplier<byte[]> currentPParams,
+      java.util.function.LongSupplier treasury,
       BiConsumer<Long, byte[]> enact) {
     this.epochs = epochs;
     this.targetEpoch = bootstrapEpoch + 1;
@@ -160,6 +181,7 @@ public final class GovernanceEnactor implements BlockSink {
     this.committeeMinSize = committeeMinSize;
     this.liveGovState = liveGovState;
     this.currentPParams = currentPParams;
+    this.treasury = treasury;
     this.enact = enact;
     this.govRelation = seed.govRelation();
   }
@@ -177,12 +199,33 @@ public final class GovernanceEnactor implements BlockSink {
       enacted = true; // fire once; later boundaries' distributions are stale (see class note)
     } catch (RuntimeException e) {
       // Never stall the follow loop on an enactment failure; a stale served pparams blob is
-      // degraded but recoverable, a wedged follower is not. Mark enacted so we do not retry every
-      // block on a persistent failure.
+      // degraded but recoverable, a wedged follower is not.
+      //
+      // L-RAT: but do not burn the boundary on the FIRST failure either. runEnactment computes the
+      // outcome and then writes it through `enact`, so a throw can land after RATIFY decided to
+      // enact a ParameterChange and before that change reached the served pparams / validator /
+      // mempool. Marking `enacted` there dropped the change permanently — for the whole bootstrap,
+      // since this enactor fires once — and the only symptom was one WARNING line. Retry on the
+      // next block a bounded number of times, then give up loudly.
+      failedAttempts++;
+      if (failedAttempts < MAX_ENACTMENT_ATTEMPTS) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "governance enactment attempt %d of %d failed at the epoch boundary; retrying on"
+                    + " the next block: %s",
+                failedAttempts, MAX_ENACTMENT_ATTEMPTS, e));
+        return; // leave `enacted` false so the next block re-runs the boundary
+      }
       enacted = true;
       skippedEnactments++;
       LOG.log(
-          System.Logger.Level.WARNING, "governance enactment skipped at the epoch boundary: " + e);
+          System.Logger.Level.ERROR,
+          String.format(
+              "governance enactment ABANDONED after %d attempts at the epoch boundary — any"
+                  + " ParameterChange this boundary would have enacted is NOT applied, and the"
+                  + " served pparams stay at the snapshot's values: %s",
+              failedAttempts, e));
     }
   }
 
@@ -190,7 +233,7 @@ public final class GovernanceEnactor implements BlockSink {
   private void runEnactment() {
     GovernanceEnactment.Inputs inputs =
         SnapshotGovStateLoader.buildInputs(
-            seed, committeeHotAuthorizations, targetEpoch, committeeMinSize);
+            seed, committeeHotAuthorizations, targetEpoch, committeeMinSize, treasury.getAsLong());
     byte[] before = currentPParams.get();
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(
