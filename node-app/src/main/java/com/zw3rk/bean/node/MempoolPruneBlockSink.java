@@ -497,6 +497,16 @@ public final class MempoolPruneBlockSink implements BlockSink {
     batching = false;
     mempool.publishReorgInFlight(false);
     List<byte[]> ids = List.copyOf(pendingIds);
+    // R1 / M-BATCH: capture the accumulated spent-input union BEFORE the buffer is reset, exactly
+    // as the confirmed ids are captured above. This used to pass the field itself after
+    // reassigning it to a fresh empty list, which discarded every spend the chunk had
+    // accumulated — and, worse, turned the `null` poison into a TRUSTED empty set. An empty set
+    // tells the no-op detector the chunk touched nothing, licensing it to skip the very
+    // revalidation pass that drops a held transaction whose input the chunk spent; `null` is the
+    // fail-closed signal that makes it take the full pass instead. The null is therefore preserved
+    // here, not normalised away.
+    List<Transaction.Input> spentInputs =
+        pendingSpentInputs == null ? null : List.copyOf(pendingSpentInputs);
     long slot = pendingMaxSlot;
     LedgerPoint tip = pendingTip;
     pendingIds.clear();
@@ -512,7 +522,7 @@ public final class MempoolPruneBlockSink implements BlockSink {
       return;
     }
     try {
-      mempool.pruneConfirmed(ids, pendingSpentInputs, slot);
+      mempool.pruneConfirmed(ids, spentInputs, slot);
       // The chunk is now fully folded into the held set: re-arm the forge against its last block.
       publishReadiness(tip);
     } catch (RuntimeException e) {
