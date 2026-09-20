@@ -109,4 +109,31 @@ final class RttTrackerTest {
     assertEquals(Optional.of(Duration.ofMillis(20)), tracker.smoothed("shared"));
     assertFalse(tracker.smoothed("shared").get().isNegative(), "no corrupted negative value");
   }
+
+  @Test
+  void smoothedAllIsEmptyWhenNoPeerHasBeenRecorded() {
+    assertTrue(new RttTracker().smoothedAll().isEmpty());
+  }
+
+  @Test
+  void smoothedAllCopiesBothLastAndSmoothedForEveryPeer() {
+    RttTracker tracker = new RttTracker(0.25);
+    tracker.record("a", Duration.ofMillis(100));
+    tracker.record("a", Duration.ofMillis(200));
+    tracker.record("b", Duration.ofMillis(40));
+    var all = tracker.smoothedAll();
+    assertEquals(2, all.size());
+    assertEquals(Duration.ofMillis(200), all.get("a").last());
+    assertEquals(Duration.ofMillis(125), all.get("a").smoothed());
+    assertEquals(Duration.ofMillis(40), all.get("b").last());
+    assertEquals(Duration.ofMillis(40), all.get("b").smoothed());
+  }
+
+  @Test
+  void smoothedAllDoesNotRetainAForgottenPeer() {
+    RttTracker tracker = new RttTracker();
+    tracker.record("gone", Duration.ofMillis(10));
+    tracker.forget("gone");
+    assertTrue(tracker.smoothedAll().isEmpty());
+  }
 }

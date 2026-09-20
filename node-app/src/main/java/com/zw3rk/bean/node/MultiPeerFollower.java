@@ -1622,8 +1622,8 @@ public final class MultiPeerFollower {
     registry.setTrustedPeers(this.seedPeers);
   }
 
-  /** The peer/candidate registry (for inspection + tests). */
-  CandidateRegistry registry() {
+  /** The peer/candidate registry (for inspection, tests, and the {@code /peers} JSON). */
+  public CandidateRegistry registry() {
     return registry;
   }
 

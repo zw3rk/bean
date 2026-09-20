@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.keepalive;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -52,6 +53,18 @@ public final class RttTracker {
 
   /** A default smoothing factor: react to recent samples while damping single-probe jitter. */
   public static final double DEFAULT_ALPHA = 0.2;
+
+  /**
+   * One peer's RTT as of {@link #smoothedAll()}. Display-only: a concurrent {@link #record} may
+   * make the copy inconsistent across peers.
+   */
+  public record Sample(Duration last, Duration smoothed) {
+    public Sample {
+      if (last == null || smoothed == null) {
+        throw new IllegalArgumentException("last and smoothed are required");
+      }
+    }
+  }
 
   /** One peer's RTT state: the latest sample and the smoothed average, both in nanoseconds. */
   private record Reading(long lastNanos, double smoothedNanos) {}
@@ -105,5 +118,22 @@ public final class RttTracker {
   /** Drop a peer's reading — call when its connection is gone so stale entries do not accumulate. */
   public void forget(String peer) {
     readings.remove(peer);
+  }
+
+  /**
+   * Every peer with a reading, as an immutable point-in-time copy. Display-only: concurrent
+   * {@link #record} calls may make the copy inconsistent across peers. No production path ranks
+   * or decides from this map.
+   */
+  public Map<String, Sample> smoothedAll() {
+    Map<String, Sample> out = new LinkedHashMap<>();
+    readings.forEach(
+        (peer, reading) ->
+            out.put(
+                peer,
+                new Sample(
+                    Duration.ofNanos(reading.lastNanos()),
+                    Duration.ofNanos(Math.round(reading.smoothedNanos())))));
+    return Map.copyOf(out);
   }
 }
