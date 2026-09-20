@@ -901,7 +901,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       if (!running) {
         return; // close() raced us; serve()'s finally unregisters + closes this mux
       }
-      mux.peerLabel("in " + socket.getRemoteSocketAddress());
+      mux.peerLabel(muxInboundLabel(peer));
       mux.start();
       // We are the responder (server) on every mini-protocol: send M=1, receive the peer's M=0.
       // BEAN-AR-20260818-03: bound the handshake by a TOTAL deadline, not only the per-read
@@ -1177,6 +1177,26 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       releaseIp(peerIp); // free the per-IP slot
       connectionSlots.release(); // free the connection slot (MUX-7)
     }
+  }
+
+  /**
+   * Mux drop-log identity. Uses the (possibly PROXY-rewritten) {@code peer} label, not the socket
+   * address — otherwise teardown stays {@code 127.0.0.1} behind a reverse forward.
+   */
+  static String muxInboundLabel(String peer) {
+    if (peer != null && peer.startsWith("inbound:")) {
+      return "in " + peer.substring("inbound:".length());
+    }
+    return "in " + peer;
+  }
+
+  /** Live mux peer labels (drop-log identity) — for tests and {@code /peers}. */
+  public List<String> muxPeerLabels() {
+    java.util.ArrayList<String> out = new java.util.ArrayList<>();
+    for (Mux m : activeMuxes) {
+      out.add(m.peerLabel());
+    }
+    return List.copyOf(out);
   }
 
   /**

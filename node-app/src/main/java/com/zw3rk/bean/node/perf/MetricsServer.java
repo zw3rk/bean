@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.perf;
 
 import com.sun.net.httpserver.HttpServer;
+import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.observability.Cdf;
@@ -47,6 +48,30 @@ public final class MetricsServer implements AutoCloseable {
 
   /** The tx-ingest registry this server's {@code /metrics} handler renders from. */
   private final TxIngestActivity ingest;
+
+  private final Supplier<MempoolGauges> mempool;
+
+  private final Supplier<String> peersJson;
+
+  /**
+   * Lock-free mempool depth for {@code /metrics}. {@code txs} is {@link Mempool#sizeLockFree()};
+   * {@code bytes} is the sum of {@link Mempool.Tx#size()} on {@link Mempool#servedView()}, never
+   * {@link Mempool#byteSize()} (that method takes the ingest monitor).
+   */
+  public record MempoolGauges(long txs, long bytes) {
+    public static final MempoolGauges EMPTY = new MempoolGauges(0, 0);
+
+    public static MempoolGauges of(Mempool mempool) {
+      if (mempool == null) {
+        return EMPTY;
+      }
+      long bytes = 0;
+      for (Mempool.Tx tx : mempool.servedView().transactions()) {
+        bytes += tx.size();
+      }
+      return new MempoolGauges(mempool.sizeLockFree(), bytes);
+    }
+  }
 
   /**
    * Bind {@code /metrics} on <b>loopback only</b> — the safe default (A-MED-19). This endpoint is
@@ -84,7 +109,24 @@ public final class MetricsServer implements AutoCloseable {
   public MetricsServer(
       int port, String bindHost, Supplier<Snapshot> snapshot, TxIngestActivity ingest)
       throws IOException {
+    this(port, bindHost, snapshot, ingest, () -> MempoolGauges.EMPTY, () -> PeersJson.EMPTY);
+  }
+
+  /**
+   * Canonical constructor: {@code /metrics} plus {@code /peers} JSON on the same loopback-default
+   * server. {@code mempool} must be lock-free (see {@link MempoolGauges#of(Mempool)}).
+   */
+  public MetricsServer(
+      int port,
+      String bindHost,
+      Supplier<Snapshot> snapshot,
+      TxIngestActivity ingest,
+      Supplier<MempoolGauges> mempool,
+      Supplier<String> peersJson)
+      throws IOException {
     this.ingest = ingest;
+    this.mempool = mempool == null ? () -> MempoolGauges.EMPTY : mempool;
+    this.peersJson = peersJson == null ? () -> PeersJson.EMPTY : peersJson;
     server =
         HttpServer.create(
             bindHost == null || bindHost.isBlank()
@@ -98,7 +140,9 @@ public final class MetricsServer implements AutoCloseable {
           // (best-effort) rather than abandoning the connection open — else a scraper blocks until
           // its own timeout on every scrape.
           try {
-            byte[] body = renderPrometheus(snapshot.get(), ingest).getBytes(StandardCharsets.UTF_8);
+            byte[] body =
+                renderPrometheus(snapshot.get(), ingest, this.mempool.get())
+                    .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
             exchange.sendResponseHeaders(200, body.length);
             try (OutputStream os = exchange.getResponseBody()) {
@@ -116,6 +160,30 @@ public final class MetricsServer implements AutoCloseable {
               }
             } catch (IOException | RuntimeException ignored) {
               // headers may already be sent; the finally close() still frees the exchange
+            }
+          } finally {
+            exchange.close();
+          }
+        });
+    server.createContext(
+        "/peers",
+        exchange -> {
+          try {
+            byte[] body = this.peersJson.get().getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (OutputStream os = exchange.getResponseBody()) {
+              os.write(body);
+            }
+          } catch (RuntimeException renderFailed) {
+            LOG.log(System.Logger.Level.WARNING, "[peers] render failed: " + renderFailed);
+            try {
+              byte[] err = "{\"error\":\"render\"}".getBytes(StandardCharsets.UTF_8);
+              exchange.sendResponseHeaders(500, err.length);
+              try (OutputStream os = exchange.getResponseBody()) {
+                os.write(err);
+              }
+            } catch (IOException | RuntimeException ignored) {
             }
           } finally {
             exchange.close();
@@ -160,7 +228,7 @@ public final class MetricsServer implements AutoCloseable {
 
   /** Render a snapshot as Prometheus exposition text (latency summaries in milliseconds). */
   public static String renderPrometheus(Snapshot s) {
-    return renderPrometheus(s, TxIngestActivity.shared());
+    return renderPrometheus(s, TxIngestActivity.shared(), MempoolGauges.EMPTY);
   }
 
   /**
@@ -168,6 +236,10 @@ public final class MetricsServer implements AutoCloseable {
    * one-argument form, which reads {@link TxIngestActivity#shared()}, so no call site needs wiring.
    */
   static String renderPrometheus(Snapshot s, TxIngestActivity ingest) {
+    return renderPrometheus(s, ingest, MempoolGauges.EMPTY);
+  }
+
+  static String renderPrometheus(Snapshot s, TxIngestActivity ingest, MempoolGauges mempool) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -179,6 +251,13 @@ public final class MetricsServer implements AutoCloseable {
     summaryMs(b, "bean_noticed_to_adopted_ms", "Noticed→Adopted latency", s.noticedToAdoptedNs());
     summaryMs(b, "bean_fetched_to_adopted_ms", "Fetched→Adopted latency", s.fetchedToAdoptedNs());
     gauge(b, "bean_heap_used_bytes", "JVM heap in use", s.heapUsedBytes());
+    MempoolGauges g = mempool == null ? MempoolGauges.EMPTY : mempool;
+    gauge(b, "bean_mempool_txs", "Mempool transaction count (lock-free served view)", g.txs());
+    gauge(
+        b,
+        "bean_mempool_bytes",
+        "Mempool occupied bytes (sum of served-view sizes, not byteSize())",
+        g.bytes());
     txIngest(b, ingest);
     return b.toString();
   }

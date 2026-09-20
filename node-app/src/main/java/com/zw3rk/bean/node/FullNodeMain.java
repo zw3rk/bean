@@ -97,6 +97,7 @@ import com.zw3rk.bean.node.mithril.MithrilSignerLoop;
 import com.zw3rk.bean.node.mithril.MithrilSignerService;
 import com.zw3rk.bean.node.perf.LiveMetrics;
 import com.zw3rk.bean.node.perf.MetricsServer;
+import com.zw3rk.bean.node.perf.PeersJson;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.LoggingChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
@@ -639,6 +640,8 @@ public final class FullNodeMain {
     ConsumerRegistry consumers = telemetry.consumers();
     com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt = telemetry.rtt();
     DiffusionTracker diffusion = telemetry.tracker();
+    final java.util.concurrent.atomic.AtomicReference<CandidateRegistry> peerCandidates =
+        new java.util.concurrent.atomic.AtomicReference<>();
     // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
     // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
     // Keep this after snapshot verification so a public producer never starts relay serving from an
@@ -910,7 +913,8 @@ public final class FullNodeMain {
                         256, Math.max(1, poolKeysDirs.size()) * RelayServer.MAX_CONNECTIONS_PER_IP),
                     // #63: when the inbound surface arrives behind a WG/SSH forwarder (one source
                     // IP), waive the per-IP eclipse cap (--inbound-forwarded).
-                    cfg.inboundForwarded())
+                    cfg.inboundForwarded(),
+                    cfg.expectProxyHeader())
                 : null) {
       localClient.start();
       if (relay != null) {
@@ -939,7 +943,15 @@ public final class FullNodeMain {
       // this line advertised `localhost`, inviting the operator to skip the firewall rule.
       final MetricsServer metricsServer =
           liveMetrics != null
-              ? new MetricsServer(metricsPort, cfg.metricsBind(), liveMetrics::snapshot, ingest)
+              ? new MetricsServer(
+                  metricsPort,
+                  cfg.metricsBind(),
+                  liveMetrics::snapshot,
+                  ingest,
+                  () -> MetricsServer.MempoolGauges.of(mempool),
+                  () ->
+                      PeersJson.render(
+                          consumers, sharedRtt, ingest, peerCandidates.get()))
               : null;
       if (liveMetrics != null) {
         liveMetrics.start();
@@ -2473,6 +2485,10 @@ public final class FullNodeMain {
             // A1: the configured ledger validator, so the multi-peer branch commit gets the same
             // ledger stage the single-peer follow has always had.
             blockValidator);
+        MultiPeerFollower started = followerRef.get();
+        if (started != null) {
+          peerCandidates.set(started.registry());
+        }
       } else {
         // Single-peer (--target) turbo residue: the HeaderMonitor folds the nonce as turbo stores,
         // so the follower's leader election resumes at T−k with the correct epoch nonce.

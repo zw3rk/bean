@@ -63,6 +63,7 @@ public record NodeConfig(
     boolean warmPool,
     PeerRankMode peerRank,
     boolean inboundForwarded,
+    boolean expectProxyHeader,
     // Topology (i) (#58): the NAT'd producer dials OUT to these relays and serves its chain over
     // the
     // authenticated connection (RelayUpstreamClient). relayAuthSkey/Cert are files holding the hex
@@ -434,6 +435,9 @@ public record NodeConfig(
     // whole legitimate surface. When set, RelayServer waives the per-IP cap (as it does for the
     // reverse-SSH loopback tunnel). OFF (default) keeps the eclipse cap for direct inbound.
     boolean inboundForwarded = false;
+    // --expect-proxy-header (env BEAN_EXPECT_PROXY_HEADER): read HAProxy PROXY v1/v2 on inbound
+    // N2N so the peer label is the real client IP. Default off — byte-identical un-proxied accept.
+    boolean expectProxyHeader = isEnvTrue(System.getenv("BEAN_EXPECT_PROXY_HEADER"));
     // Topology (i) (#58): relays the producer dials out to + serves its chain over
     // (RelayUpstreamClient).
     List<String> relays = List.of();
@@ -547,6 +551,7 @@ public record NodeConfig(
         case "--warm-pool" -> warmPool = true;
         case "--peer-rank" -> peerRank = PeerRankMode.parse(args[++i]);
         case "--inbound-forwarded" -> inboundForwarded = true;
+        case "--expect-proxy-header" -> expectProxyHeader = true;
         // DNS resolver tuning (TP-2/3/4) — mapped to system properties read statically by
         // LedgerPeerDiscovery / SystemDnsResolver / the FullNodeMain resolver chain. Set here,
         // while
@@ -640,6 +645,7 @@ public record NodeConfig(
         warmPool,
         peerRank,
         inboundForwarded,
+        expectProxyHeader,
         relays,
         relayAuthSkey,
         relayAuthCert,

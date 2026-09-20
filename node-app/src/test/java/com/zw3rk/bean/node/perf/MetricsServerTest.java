@@ -20,13 +20,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.keepalive.RttTracker;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.node.ConsumerRegistry;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
+import com.zw3rk.bean.node.perf.MetricsServer.MempoolGauges;
 import com.zw3rk.bean.observability.Cdf;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
 /** Unit tests for the /metrics exporter + summary line (live-perf framework §8 C8). */
@@ -39,8 +44,31 @@ final class MetricsServerTest {
   }
 
   @Test
+  void prometheusRenderingHasLockFreeMempoolGauges() {
+    String text =
+        MetricsServer.renderPrometheus(
+            sample(), new TxIngestActivity(System::nanoTime), new MempoolGauges(2, 350));
+    assertTrue(text.contains("bean_mempool_txs 2"), text);
+    assertTrue(text.contains("bean_mempool_bytes 350"), text);
+    assertTrue(text.contains("# TYPE bean_mempool_txs gauge"), text);
+    assertFalse(text.contains("bean_mempool_txs{"), text);
+  }
+
+  @Test
+  void mempoolGaugesSumServedViewSizesNotByteSize() {
+    // Production uses Mempool.Tx.size() on servedView(), never synchronized byteSize().
+    assertEquals(
+        100,
+        new Mempool.Tx(null, null, 40).size() + new Mempool.Tx(null, null, 60).size());
+    assertEquals(0, MempoolGauges.of(null).txs());
+    assertEquals(0, MempoolGauges.of(null).bytes());
+  }
+
+  @Test
   void prometheusRenderingHasCountersAndQuantiles() {
     String text = MetricsServer.renderPrometheus(sample());
+    assertTrue(text.contains("bean_mempool_txs 0"), text);
+    assertTrue(text.contains("bean_mempool_bytes 0"), text);
     assertTrue(text.contains("bean_blocks_adopted_total 3"), text);
     assertTrue(text.contains("bean_blocks_noticed_total 5"), text);
     assertTrue(text.contains("bean_last_adopted_slot 100"), text);
@@ -311,5 +339,70 @@ final class MetricsServerTest {
       assertEquals(200, resp.statusCode());
       assertTrue(resp.body().contains("bean_blocks_adopted_total 3"), resp.body());
     }
+  }
+
+  @Test
+  void servesPeersJsonOnTheSameLoopbackServer() throws Exception {
+    try (MetricsServer server =
+            new MetricsServer(
+                0,
+                null,
+                MetricsServerTest::sample,
+                TxIngestActivity.shared(),
+                () -> new MempoolGauges(1, 8),
+                () -> "{\"peers\":[{\"id\":\"outbound:1.2.3.4:3001\"}],\"candidates\":[]}");
+        HttpClient client = HttpClient.newHttpClient()) {
+      server.start();
+      HttpResponse<String> peers =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/peers"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(200, peers.statusCode());
+      assertTrue(peers.body().contains("outbound:1.2.3.4:3001"), peers.body());
+      HttpResponse<String> metrics =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/metrics"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertTrue(metrics.body().contains("bean_mempool_txs 1"), metrics.body());
+      assertTrue(metrics.body().contains("bean_mempool_bytes 8"), metrics.body());
+    }
+  }
+
+  @Test
+  void peersRenderThrowReturns500AndCloses() throws Exception {
+    try (MetricsServer server =
+            new MetricsServer(
+                0,
+                null,
+                MetricsServerTest::sample,
+                TxIngestActivity.shared(),
+                () -> MempoolGauges.EMPTY,
+                () -> {
+                  throw new IllegalStateException("boom");
+                });
+        HttpClient client = HttpClient.newHttpClient()) {
+      server.start();
+      HttpResponse<String> resp =
+          client.send(
+              HttpRequest.newBuilder(URI.create("http://localhost:" + server.port() + "/peers"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertEquals(500, resp.statusCode());
+    }
+  }
+
+  @Test
+  void peersJsonJoinsConsumerRegistryAndRttWithoutPerConnectionPrometheusLabels() {
+    ConsumerRegistry registry = new ConsumerRegistry();
+    registry.register("outbound:9.9.9.9:3001");
+    RttTracker rtt = new RttTracker();
+    rtt.record("9.9.9.9:3001", Duration.ofMillis(12));
+    String json = PeersJson.render(registry, rtt, new TxIngestActivity(System::nanoTime), null);
+    assertTrue(json.contains("\"id\":\"outbound:9.9.9.9:3001\""), json);
+    assertTrue(json.contains("\"dir\":\"out\""), json);
+    assertTrue(json.contains("\"rttEwmaMillis\":"), json);
+    assertTrue(json.contains("\"candidates\":[]"), json);
   }
 }

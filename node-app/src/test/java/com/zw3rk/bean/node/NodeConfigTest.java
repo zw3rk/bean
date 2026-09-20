@@ -356,6 +356,18 @@ final class NodeConfigTest {
         "--inbound-forwarded waives the per-IP cap (producer behind a forwarder)");
   }
 
+  @Test
+  void expectProxyHeaderDefaultsOff() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--network", "preview"});
+    assertFalse(c.expectProxyHeader(), "PROXY parsing is off unless asked");
+  }
+
+  @Test
+  void parsesTheExpectProxyHeaderFlag() {
+    NodeConfig c = NodeConfig.parse(new String[] {"--expect-proxy-header"});
+    assertTrue(c.expectProxyHeader(), "--expect-proxy-header turns on PROXY v1/v2 at accept");
+  }
+
   // --- topology (i) (#58): the producer dials its relays ---
 
   @Test

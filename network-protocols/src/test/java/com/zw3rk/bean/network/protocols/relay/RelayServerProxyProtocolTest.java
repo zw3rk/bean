@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.relay;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -51,6 +52,13 @@ import org.junit.jupiter.api.Timeout;
 final class RelayServerProxyProtocolTest {
 
   private static final long MAGIC = 2L; // Preview
+
+  @Test
+  void muxInboundLabelUsesTheProxiedPeerNotTheSocketAddress() {
+    assertEquals(
+        "in /203.0.113.7:51000", RelayServer.muxInboundLabel("inbound:/203.0.113.7:51000"));
+    assertEquals("in /127.0.0.1:9", RelayServer.muxInboundLabel("inbound:/127.0.0.1:9"));
+  }
 
   private static ChainReader emptyReader() {
     return new ChainReader() {
@@ -131,6 +139,9 @@ final class RelayServerProxyProtocolTest {
             captured.get() != null && captured.get().contains("203.0.113.7"),
             "the peer label carries the REAL client IP, not the loopback proxy source: "
                 + captured.get());
+        assertTrue(
+            relay.muxPeerLabels().stream().anyMatch(l -> l.contains("203.0.113.7")),
+            "mux.peerLabel uses the proxied source, not 127.0.0.1: " + relay.muxPeerLabels());
       }
     }
   }
@@ -156,6 +167,10 @@ final class RelayServerProxyProtocolTest {
         assertTrue(
             captured.get().contains("127.0.0.1") || captured.get().contains("localhost"),
             "with no header the label keeps the loopback socket address: " + captured.get());
+        assertTrue(
+            relay.muxPeerLabels().stream()
+                .anyMatch(l -> l.contains("127.0.0.1") || l.contains("localhost")),
+            "Absent PROXY keeps the socket address on the mux label: " + relay.muxPeerLabels());
       }
     }
   }
