@@ -188,10 +188,36 @@ public final class FullNodeMain {
    * #DEFAULT_MEMPOOL_BYTES} (4 MiB) unchanged — the whole enlargement is gated on {@code leiosWire
    * != NONE}.
    *
-   * <p>// CLAUDE: adapt on freeze — this is a magic-164 PROTOTYPE value, not yet a frozen protocol
-   * parameter; re-pin when the Leios mempool-size parameter freezes (M9.2 §7, §11).
+   * <p>Since {@code prototype-2026w38} this is a <b>floor</b>, not the budget: {@link
+   * #leiosMempoolBytes} raises it to whatever the protocol parameters require. See there for why
+   * the floor is kept rather than sizing to the spec minimum exactly.
    */
-  private static final long LEIOS_MEMPOOL_BYTES = 24_090_112L;
+  static final long LEIOS_MEMPOOL_BYTES = 24_090_112L;
+
+  /**
+   * The Leios mempool byte budget for these protocol parameters — {@code prototype-2026w38}'s "the
+   * mempool is now sized from the protocol parameters, including the endorser block limits" ({@code
+   * consensus#2280}).
+   *
+   * <p><b>Why a parameter and not a constant.</b> CIP-0164 §9 requires a producer to hold a Ranking
+   * Block's <em>and</em> its Endorser Block's transactions in flight — {@code 2·(S_RB + S_EB-tx)},
+   * {@link LeiosParams#minMempoolBytes()}. Since {@code prototype-2026w36} the endorser block
+   * limits are GOVERNED, so {@code maxEndorserBlockTxsSize} can be raised without a node release. A
+   * compiled budget silently becomes the binding constraint the moment governance raises the limit
+   * past it, and the mempool starts bounding endorser block fill — the failure upstream removed in
+   * w38, and the reason operators previously had to set {@code MempoolCapacityBytesOverride} by
+   * hand.
+   *
+   * <p><b>Why the floor is kept.</b> bean runs many pools in one process (20 on magic-164), and on
+   * the deployed parameters the spec minimum is {@code 2·(90 112 + 1 000 000) = 2 180 224 B} — an
+   * order of magnitude BELOW {@link #LEIOS_MEMPOOL_BYTES}. Sizing to the minimum exactly would
+   * shrink the live budget ~11×, a change w38 neither asks for nor implies: the spec figure is a
+   * lower bound on correctness, not a target. So the parameters may only raise the budget, never
+   * lower it, and today's magic-164 run is unaffected.
+   */
+  static long leiosMempoolBytes(LeiosParams params) {
+    return Math.max(LEIOS_MEMPOOL_BYTES, params.minMempoolBytes());
+  }
 
   /** System property (ops/stress-test knob) that overrides the mempool byte budget. */
   static final String MEMPOOL_BYTES_PROP = "cardano.bean.mempool.bytes";
@@ -612,7 +638,8 @@ public final class FullNodeMain {
             ? new EbTxStore(dbDir.resolve("eb-txs"))
             : null;
     // Relaxed mempool (witness-only), sized + configured for this net; see assembleMempool.
-    Mempool mempool = assembleMempool(cfg, enforceBootstrapWitnesses, admissionMode, chainDb);
+    Mempool mempool =
+        assembleMempool(cfg, enforceBootstrapWitnesses, admissionMode, chainDb, leiosParams);
     // #169 (Lat-1) opportunistic announce: ONE shared fast-path buffer. The producer's ForgeLoops
     // publish each just-forged block into it; every serve-path reader below (public/N2C, the
     // authenticated relay-egress backfill, the inbound RelayServer) consults it FIRST, so a peer
@@ -4866,17 +4893,20 @@ public final class FullNodeMain {
       NodeConfig cfg,
       boolean enforceBootstrapWitnesses,
       AdmissionMode admissionMode,
-      ChainDb chainDb) {
-    // M9.2 P3 (§7): on a Leios net size the mempool to the prototype's leiosMempoolSize (≈24 MiB)
-    // so
-    // a producer can hold a Ranking Block's AND its Endorser Block's txs in flight (CIP-0164 §9);
-    // off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
+      ChainDb chainDb,
+      LeiosParams leiosParams) {
+    // M9.2 P3 (§7): on a Leios net size the mempool so a producer can hold a Ranking Block's AND
+    // its Endorser Block's txs in flight (CIP-0164 §9). w38: that size comes from the PROTOCOL
+    // PARAMETERS, because the endorser block limits are governed -- see leiosMempoolBytes.
+    // Off-Leios keeps the 4 MiB cardano-node default, unchanged. maxBytes is fixed at construction,
     // so this one selection governs the budget through the later setFullValidation upgrade too.
     long mempoolBytes =
-        cfg.leiosWire() != NodeConfig.LeiosWire.NONE ? LEIOS_MEMPOOL_BYTES : DEFAULT_MEMPOOL_BYTES;
+        cfg.leiosWire() != NodeConfig.LeiosWire.NONE
+            ? leiosMempoolBytes(leiosParams)
+            : DEFAULT_MEMPOOL_BYTES;
     // Ops/stress-test override — default is the pinned value above. Set
     // -Dcardano.bean.mempool.bytes=<bytes> to raise the mempool byte budget for load testing;
-    // unset keeps the CIP-0164-pinned leios size (24_090_112) / the 4 MiB off-Leios default.
+    // unset keeps the parameter-derived leios size / the 4 MiB off-Leios default.
     mempoolBytes = FullNodeMain.overriddenMempoolBytes(mempoolBytes);
     Mempool mempool = Mempool.witnessesValid(mempoolBytes);
     mempool.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
