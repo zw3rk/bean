@@ -185,6 +185,58 @@ Fixable with `pool reregister` / `REREG=1` (no new deposit).
 Stake snapshot lag is **2 epoch boundaries** (a delegation at 01:30Z in epoch 20 first counted in
 the epoch 22 committee).
 
+### Endorser-block limits (from `dijkstra-genesis.json`, read 2026-09-21)
+
+| parameter | value |
+|---|---|
+| `maxEndorserBlockTxsSize` | 1,000,000 |
+| `maxEndorserBlockReferencesSize` | 100,000 |
+| `maxRefScriptSizePerEndorserBlock` | 4,000,000 |
+| `leiosCommitteeSize` | 900 |
+| `leiosQuorumStakeThreshold` | 0.75 |
+| `maxBlockBodySize` (shelley) | 90,112 |
+
+These are **governed** since w36, so they can change without a node release. bean's Leios mempool
+budget is derived from them — `2·(S_RB + S_EB-tx)` = 2,180,224 B today, floored at the pinned
+24,090,112 B (`FullNodeMain.leiosMempoolBytes`). Nothing to do unless `maxEndorserBlockTxsSize`
+rises above ~11.95 MB, at which point the budget follows it automatically.
+
+### prototype-2026w38 (released 2026-09-20, build succeeded 23:03Z)
+
+**bean needs NO state wipe for w38.** The release requires one for `cardano-node` because its
+`LeiosDb` split into `leios.vol.db` / `leios.imm.db` under new names, and an existing chain with
+certified blocks then dies on `resolveAndApplyLeiosClosure: failed to resolve closure
+LeiosClosureMissing`. bean has no `LeiosDb` at all (its Leios store is `db/<net>/eb-txs`), and the
+changelog states there is **no serialization or wire-format change** — so this is not a respin and
+w37/w38 peers stay interoperable. Do not wipe darwin-2 for this release.
+
+Expect **Leios lulls while the network upgrades**: every `cardano-node` operator who takes w38 must
+wipe and re-sync, which removes them from the announcing/voting set for the duration. A lull with
+`eb_announcement_hash: null` across the recent chain is the network, not bean — see §6.
+
+The three w38 changes were reviewed against bean on 2026-09-21: the LeiosDb work needs nothing;
+mempool-from-parameters landed as `dd4ea74a0`; multi-BLS-key voting landed as `d479294ce`.
+
+### Rotating a pool's Leios BLS key without going dark
+
+A registered `leios_key` expires after
+`ceil(maxKESEvolutions × slotsPerKESPeriod / epochLength) + 2` = **374 epochs ≈ 93 days** on this
+network, and a lapsed key does **not** free the seat — the pool keeps its committee weight and
+simply cannot use it. Since `d479294ce`, `leios-bls.skey` may hold a **JSON array** of key
+envelopes as well as a single one:
+
+```json
+[
+  { "type": "...", "description": "", "cborHex": "5820<previous>" },
+  { "type": "...", "description": "", "cborHex": "5820<current>" }
+]
+```
+
+bean votes with whichever key the seat's on-chain `leios_key` names, so keeping the previous key
+alongside the new one carries the pool across the rotation boundary. A single-envelope file is
+unchanged and still loads as exactly one key. Every envelope must be valid — one malformed member
+fails the load rather than half-configuring the pool.
+
 ---
 
 ## 4. What runs on darwin-2, and what does not survive a reboot
