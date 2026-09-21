@@ -85,7 +85,9 @@ final class LeiosProducerServiceW32Test {
   }
 
   private static Optional<LeiosProducerService.CommitteeState> state(
-      List<LeiosBlsStake> w32Dist, Map<String, BigInteger> operators, List<byte[]> localPoolIds) {
+      List<LeiosBlsStake> w32Dist,
+      Map<String, List<BigInteger>> operators,
+      List<byte[]> localPoolIds) {
     // These cases turn on seat ORDER and the per-seat key, both functions of σ alone, so the quorum
     // denominator is irrelevant here and Σ(listed) is a fine stand-in for the ledger's total.
     return LeiosProducerService.buildCommitteeState(
@@ -221,7 +223,7 @@ final class LeiosProducerServiceW32Test {
   @Test
   void aLocalPoolWithAMatchingOperatorKeyCanVote() {
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
-    Map<String, BigInteger> operators = Map.of(hex(1), sk(1));
+    Map<String, List<BigInteger>> operators = Map.of(hex(1), List.of(sk(1)));
 
     LeiosProducerService.CommitteeState s = state(w32, operators, List.of(poolId(1))).orElseThrow();
     assertEquals(1, s.localPools().size());
@@ -268,7 +270,7 @@ final class LeiosProducerServiceW32Test {
     // And with the operator key supplied, the same pool DOES vote — so the test above is about the
     // missing key, not about the pool being unseatable.
     LeiosProducerService.CommitteeState withKey =
-        state(w32, Map.of(hex(1), derived), List.of(poolId(1))).orElseThrow();
+        state(w32, Map.of(hex(1), List.of(derived)), List.of(poolId(1))).orElseThrow();
     assertEquals(1, withKey.localPools().size());
   }
 
@@ -281,7 +283,7 @@ final class LeiosProducerServiceW32Test {
   void aLocalPoolWithAMismatchedOperatorKeyDoesNotVote() {
     List<LeiosBlsStake> w32 = List.of(keyed(1, 60, 100), keyed(2, 40, 100));
     // Pool 1 registered sk(1) on-chain, but the operator file holds sk(99).
-    Map<String, BigInteger> operators = Map.of(hex(1), sk(99));
+    Map<String, List<BigInteger>> operators = Map.of(hex(1), List.of(sk(99)));
     LeiosProducerService.CommitteeState s = state(w32, operators, List.of(poolId(1))).orElseThrow();
     assertTrue(s.localPools().isEmpty(), "key/chain mismatch ⇒ fail closed");
   }
@@ -290,7 +292,7 @@ final class LeiosProducerServiceW32Test {
   @Test
   void aLocalPoolOnAKeylessSeatDoesNotVote() {
     List<LeiosBlsStake> w32 = List.of(keyless(1, 60, 100), keyed(2, 40, 100));
-    Map<String, BigInteger> operators = Map.of(hex(1), sk(1));
+    Map<String, List<BigInteger>> operators = Map.of(hex(1), List.of(sk(1)));
     LeiosProducerService.CommitteeState s = state(w32, operators, List.of(poolId(1))).orElseThrow();
     assertTrue(s.localPools().isEmpty(), "a keyless seat can never vote");
   }
@@ -302,9 +304,9 @@ final class LeiosProducerServiceW32Test {
   @Test
   void perPoolOperatorKeysAreIndependent() {
     List<LeiosBlsStake> w32 = List.of(keyed(1, 50, 100), keyed(2, 30, 100), keyed(3, 20, 100));
-    Map<String, BigInteger> operators = new HashMap<>();
-    operators.put(hex(1), sk(1));
-    operators.put(hex(3), sk(3));
+    Map<String, List<BigInteger>> operators = new HashMap<>();
+    operators.put(hex(1), List.of(sk(1)));
+    operators.put(hex(3), List.of(sk(3)));
 
     LeiosProducerService.CommitteeState s =
         state(w32, operators, List.of(poolId(1), poolId(2), poolId(3))).orElseThrow();

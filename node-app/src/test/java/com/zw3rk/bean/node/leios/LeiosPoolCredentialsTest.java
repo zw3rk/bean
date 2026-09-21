@@ -177,7 +177,7 @@ final class LeiosPoolCredentialsTest {
 
     assertEquals(1, c.localPoolIds().size());
     assertEquals(
-        expected,
+        List.of(expected),
         c.operatorSecretsByPoolIdHex().get(hex(dir)),
         "the 32-byte big-endian scalar BlsVote.publicKey consumes directly");
   }
@@ -199,7 +199,7 @@ final class LeiosPoolCredentialsTest {
         LeiosPoolCredentials.load(List.of(notAProducer, real), RESOLVES_UNLESS_X, reported::add);
 
     assertEquals(1, c.localPoolIds().size(), "only the real producer is local");
-    assertEquals(expected, c.operatorSecretsByPoolIdHex().get(hex(real)));
+    assertEquals(List.of(expected), c.operatorSecretsByPoolIdHex().get(hex(real)));
     assertEquals(1, reported.size(), "the skipped directory is reported, not silent");
     assertTrue(reported.get(0).contains("x-pool"));
     assertFalse(
@@ -221,8 +221,8 @@ final class LeiosPoolCredentialsTest {
 
     assertEquals(3, c.localPoolIds().size(), "all three are local producers");
     assertEquals(2, c.operatorSecretsByPoolIdHex().size(), "only two can vote");
-    assertEquals(first, c.operatorSecretsByPoolIdHex().get(hex(one)));
-    assertEquals(second, c.operatorSecretsByPoolIdHex().get(hex(two)));
+    assertEquals(List.of(first), c.operatorSecretsByPoolIdHex().get(hex(one)));
+    assertEquals(List.of(second), c.operatorSecretsByPoolIdHex().get(hex(two)));
     assertFalse(c.operatorSecretsByPoolIdHex().containsKey(hex(none)));
   }
 }

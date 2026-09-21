@@ -25,7 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 
 /**
  * The per-pool credentials a Leios producer starts with, resolved from the {@code --pool-keys}
@@ -71,11 +70,15 @@ import java.util.Optional;
  * LeiosVotingKey} IETF {@code KeyGen} ikm, which would still need hashing into a scalar.
  *
  * @param localPoolIds this bean's pool ids (cold-key Blake2b-224 hashes), in directory order
- * @param operatorSecretsByPoolIdHex the operator BLS signing scalar per pool-id hex; a pool absent
- *     from this map is local but non-voting
+ * @param operatorSecretsByPoolIdHex the operator BLS signing scalars per pool-id hex, in file
+ *     order; a pool absent from this map is local but non-voting. Since {@code
+ *     prototype-2026w38} a pool may hold MORE THAN ONE key — the rotation pair that keeps it
+ *     voting across the boundary where its on-chain {@code leios_key} changes. The consumer picks
+ *     whichever key the pool's committee seat actually names; see {@link
+ *     LeiosOperatorBlsKey#loadAllFromPoolDir}.
  */
 public record LeiosPoolCredentials(
-    List<byte[]> localPoolIds, Map<String, BigInteger> operatorSecretsByPoolIdHex) {
+    List<byte[]> localPoolIds, Map<String, List<BigInteger>> operatorSecretsByPoolIdHex) {
 
   /**
    * Resolves a {@code --pool-keys} directory to its pool id — normally {@code
@@ -93,7 +96,11 @@ public record LeiosPoolCredentials(
 
   public LeiosPoolCredentials {
     localPoolIds = List.copyOf(localPoolIds);
-    operatorSecretsByPoolIdHex = Map.copyOf(operatorSecretsByPoolIdHex);
+    // Deep copy: Map.copyOf alone would freeze the map but leave each key LIST aliased to the
+    // caller's, so a later mutation there would silently change which key a pool votes with.
+    Map<String, List<BigInteger>> frozen = new LinkedHashMap<>();
+    operatorSecretsByPoolIdHex.forEach((pool, keys) -> frozen.put(pool, List.copyOf(keys)));
+    operatorSecretsByPoolIdHex = Map.copyOf(frozen);
   }
 
   /**
@@ -109,7 +116,7 @@ public record LeiosPoolCredentials(
     Objects.requireNonNull(reporter, "reporter");
 
     List<byte[]> localPoolIds = new ArrayList<>(poolKeysDirs.size());
-    Map<String, BigInteger> secrets = new LinkedHashMap<>();
+    Map<String, List<BigInteger>> secrets = new LinkedHashMap<>();
 
     for (Path dir : poolKeysDirs) {
       final byte[] poolId;
@@ -124,9 +131,9 @@ public record LeiosPoolCredentials(
       // Load the BLS key BEFORE seating the pool. If this throws, the pool must not end up in
       // localPoolIds: a seated pool with no loadable key is the silent non-voting downgrade
       // LeiosOperatorBlsKey's contract exists to prevent.
-      final Optional<LeiosOperatorBlsKey> operatorKey;
+      final List<LeiosOperatorBlsKey> operatorKeys;
       try {
-        operatorKey = LeiosOperatorBlsKey.loadFromPoolDir(dir);
+        operatorKeys = LeiosOperatorBlsKey.loadAllFromPoolDir(dir);
       } catch (IOException | RuntimeException unloadable) {
         throw new IOException(
             "Leios operator BLS key in "
@@ -138,7 +145,11 @@ public record LeiosPoolCredentials(
       }
 
       localPoolIds.add(poolId);
-      operatorKey.ifPresent(k -> secrets.put(HexFormat.of().formatHex(poolId), k.secretKey()));
+      if (!operatorKeys.isEmpty()) {
+        secrets.put(
+            HexFormat.of().formatHex(poolId),
+            operatorKeys.stream().map(LeiosOperatorBlsKey::secretKey).toList());
+      }
     }
     return new LeiosPoolCredentials(localPoolIds, secrets);
   }

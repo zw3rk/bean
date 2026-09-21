@@ -260,7 +260,7 @@ public final class LeiosProducerService {
    * This bean's operator BLS signing scalars by pool-id hex, retained so {@link #refreshCommittee}
    * can rebuild local pools at an epoch boundary without re-reading key files.
    */
-  private volatile Map<String, BigInteger> w32Operators = Map.of();
+  private volatile Map<String, List<BigInteger>> w32Operators = Map.of();
 
   /**
    * Why bean is currently suspended from casting votes, or {@code null} while it votes normally.
@@ -1376,7 +1376,7 @@ public final class LeiosProducerService {
       long sourceEpoch,
       java.util.function.LongUnaryOperator slotToEpoch,
       LeiosBlsStakeDistribution w32Distribution,
-      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      Map<String, List<BigInteger>> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds,
       LeiosParams params,
       Mempool mempool,
@@ -1421,7 +1421,7 @@ public final class LeiosProducerService {
   static Optional<CommitteeState> buildCommitteeState(
       long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
-      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      Map<String, List<BigInteger>> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds) {
     return buildCommitteeState(
         sourceEpoch,
@@ -1444,7 +1444,7 @@ public final class LeiosProducerService {
   static Optional<CommitteeState> buildCommitteeState(
       long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
-      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      Map<String, List<BigInteger>> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds,
       LeiosParams params,
       LeiosPrototype prototype) {
@@ -1493,7 +1493,7 @@ public final class LeiosProducerService {
   private static Optional<CommitteeState> buildW32CommitteeState(
       long sourceEpoch,
       LeiosBlsStakeDistribution w32Distribution,
-      Map<String, BigInteger> operatorSecretsByPoolIdHex,
+      Map<String, List<BigInteger>> operatorSecretsByPoolIdHex,
       List<byte[]> localPoolIds,
       LeiosParams params,
       LeiosPrototype prototype) {
@@ -1562,8 +1562,8 @@ public final class LeiosProducerService {
         }
         continue; // not seated, or seated keyless — either way it cannot vote
       }
-      BigInteger secret = operatorSecretsByPoolIdHex.get(hex);
-      if (secret == null) {
+      List<BigInteger> candidates = operatorSecretsByPoolIdHex.get(hex);
+      if (candidates == null || candidates.isEmpty()) {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
@@ -1572,14 +1572,28 @@ public final class LeiosProducerService {
                 hex, seat.getAsInt()));
         continue;
       }
+      // w38: a pool may hold SEVERAL keys (the rotation pair). The seat is keyed by whichever
+      // verification key the pool has registered on-chain right now, so pick the candidate that
+      // matches it rather than assuming the first on disk is current — that assumption is what
+      // made a key rotation a guaranteed blackout for the pool. Signing with a non-matching key is
+      // still refused: the votes would be unverifiable, which is worse than silence.
       byte[] registered = seatCommittee.seats().get(seat.getAsInt()).verificationKey();
-      if (!Arrays.equals(BlsVote.publicKey(secret), registered)) {
+      BigInteger secret = null;
+      for (BigInteger candidate : candidates) {
+        if (Arrays.equals(BlsVote.publicKey(candidate), registered)) {
+          secret = candidate;
+          break;
+        }
+      }
+      if (secret == null) {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "🌿 Leios w32: pool %s operator BLS key does NOT match its on-chain leios_key —"
-                    + " not voting for it (votes would be unverifiable)",
-                hex));
+                "🌿 Leios w32: pool %s holds %d operator BLS key(s), NONE matching its on-chain"
+                    + " leios_key — not voting for it (votes would be unverifiable). If the key was"
+                    + " just rotated, keep the previous key alongside the new one in %s so the pool"
+                    + " votes across the boundary.",
+                hex, candidates.size(), LeiosOperatorBlsKey.FILE_NAME));
         continue;
       }
       locals.add(new LocalPool(poolId.clone(), secret));

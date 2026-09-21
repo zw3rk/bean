@@ -152,11 +152,16 @@ public final class LeiosTestStake {
     return total == 0 ? 1L : total;
   }
 
-  /** The operator secrets for the pools this bean runs, keyed by pool-id hex as {@code build} wants. */
-  public static Map<String, BigInteger> operators(List<byte[]> localPoolIds) {
-    Map<String, BigInteger> out = new LinkedHashMap<>();
+  /**
+   * The operator secrets for the pools this bean runs, keyed by pool-id hex as {@code build} wants.
+   *
+   * <p>Each pool maps to a LIST since {@code prototype-2026w38} (a producer may hold a rotation
+   * pair); these fixtures hold the single key {@link #secretFor} derives.
+   */
+  public static Map<String, List<BigInteger>> operators(List<byte[]> localPoolIds) {
+    Map<String, List<BigInteger>> out = new LinkedHashMap<>();
     for (byte[] id : localPoolIds) {
-      out.put(HEX.formatHex(id), secretFor(id));
+      out.put(HEX.formatHex(id), List.of(secretFor(id)));
     }
     return Map.copyOf(out);
   }

@@ -38,9 +38,11 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -238,11 +240,35 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * fix.
    */
   public static Optional<LeiosOperatorBlsKey> loadFromPoolDir(Path poolKeysDir) throws IOException {
+    List<LeiosOperatorBlsKey> all = loadAllFromPoolDir(poolKeysDir);
+    return all.isEmpty() ? Optional.empty() : Optional.of(all.get(0));
+  }
+
+  /**
+   * Every operator BLS key this pool holds, in file order — {@code prototype-2026w38}'s "a producer
+   * can vote with more than one BLS key at once".
+   *
+   * <p>Upstream's {@code --shelley-bls-key} "also accepts a file holding a JSON array of key
+   * envelopes, in addition to a single one", and this is the same shape: {@link #FILE_NAME} may
+   * hold one envelope or an array of them. A single-envelope file yields exactly one key, so no
+   * deployed key material has to move.
+   *
+   * <p><b>Why more than one.</b> A committee seat is keyed by the verification key the pool has
+   * registered on-chain now, and since {@code prototype-2026w36} that key EXPIRES and must be
+   * rotated like a KES key. Holding the rotation pair lets the pool keep voting across the boundary
+   * where its key changes; with one key it goes dark there, keeping its committee weight but unable
+   * to use it.
+   *
+   * <p>Absence is still the only tolerated failure — a missing file is an empty list, but a file
+   * that exists and holds any unloadable envelope is a hard {@link IOException}. See the class doc
+   * on {@link LeiosPoolCredentials} for why that must not degrade to a silent non-voting pool.
+   */
+  public static List<LeiosOperatorBlsKey> loadAllFromPoolDir(Path poolKeysDir) throws IOException {
     Path file = poolKeysDir.resolve(FILE_NAME);
     if (!Files.exists(file)) {
-      return Optional.empty();
+      return List.of();
     }
-    return Optional.of(loadFile(file));
+    return loadAllFile(file);
   }
 
   /**
@@ -257,6 +283,28 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * and fail-closed on the real one, the payload is validated exactly and the type is ignored.
    */
   public static LeiosOperatorBlsKey loadFile(Path file) throws IOException {
+    List<LeiosOperatorBlsKey> all = loadAllFile(file);
+    if (all.isEmpty()) {
+      throw new IOException("no cborHex in Leios BLS key envelope " + file);
+    }
+    return all.get(0);
+  }
+
+  /**
+   * Load EVERY operator BLS key in one file — one envelope, or the JSON array of envelopes {@code
+   * --shelley-bls-key} accepts since {@code prototype-2026w38}.
+   *
+   * <p>Envelopes are recognised by their {@code cborHex} payload and validated one by one, exactly
+   * as the single-key path always did; a file with one envelope therefore yields one key and is
+   * byte-for-byte the shape already deployed. The envelope {@code type} string is still not
+   * checked — see {@link #loadFile} for why.
+   *
+   * <p>Every member must load. A file that holds one good key and one malformed one is a hard
+   * failure rather than a silent partial load: a pool that quietly kept only half of its rotation
+   * pair would go dark at exactly the boundary the pair exists to cover, and the operator would
+   * see nothing but a seat that stopped voting.
+   */
+  public static List<LeiosOperatorBlsKey> loadAllFile(Path file) throws IOException {
     final byte[] encoded;
     try (InputStream input = Files.newInputStream(file)) {
       encoded = input.readNBytes(MAX_ENVELOPE_BYTES + 1);
@@ -265,12 +313,22 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
       throw new IOException("invalid or oversized Leios BLS key envelope " + file);
     }
     Matcher m = CBOR_HEX.matcher(new String(encoded, StandardCharsets.UTF_8));
-    if (!m.find()) {
+    List<LeiosOperatorBlsKey> keys = new ArrayList<>();
+    while (m.find()) {
+      keys.add(decodeEnvelopePayload(m.group(1), file));
+    }
+    if (keys.isEmpty()) {
       throw new IOException("no cborHex in Leios BLS key envelope " + file);
     }
+    return List.copyOf(keys);
+  }
+
+  /** One envelope's {@code cborHex} payload, validated to a scalar in {@code (0, r)}. */
+  private static LeiosOperatorBlsKey decodeEnvelopePayload(String hex, Path file)
+      throws IOException {
     final byte[] cbor;
     try {
-      cbor = HexFormat.of().parseHex(m.group(1));
+      cbor = HexFormat.of().parseHex(hex);
     } catch (IllegalArgumentException malformedHex) {
       throw new IOException("invalid cborHex in Leios BLS key envelope " + file, malformedHex);
     }
