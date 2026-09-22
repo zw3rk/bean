@@ -56,7 +56,10 @@ final class Regression_mithril_closed_message_submission_is_terminal {
   @Test
   void aFourHundredOnSubmissionSetsTheDedupeMarkerAndIsNeverRetried() {
     long epoch = 950L;
-    long retrievalEpoch = epoch - 2; // SIGNER_RETRIEVAL_OFFSET
+    // Derived, never a literal: this test's subject is 4xx handling on submission, not the label,
+    // so it must FOLLOW production rather than become a second, independently stale oracle.
+    // Regression_mithril_signing_uses_retrieval_epoch_key is the one oracle for the label.
+    long keyLabel = MithrilSignerLoop.signingKeyLabel(epoch);
 
     byte[] kesSeed = filled(32, 0x61);
     byte[] hotKesVkey = Sum6Kes.verificationKey(Sum6Kes.genKey(kesSeed));
@@ -73,7 +76,7 @@ final class Regression_mithril_closed_message_submission_is_terminal {
               Arrays.fill(ikm, (byte) (e + 1));
               return ikm;
             });
-    byte[] ownVk = custody.verificationKey(retrievalEpoch);
+    byte[] ownVk = custody.verificationKey(keyLabel);
 
     LedgerState ledger = new LedgerState();
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
@@ -164,7 +167,8 @@ final class Regression_mithril_closed_message_submission_is_terminal {
       assertEquals(
           MithrilSignerLoop.TickOutcome.ALREADY_SIGNED,
           loop.tick(),
-          "a 4xx on submission is terminal — never ERROR, and the dedupe marker is set immediately");
+          "a 4xx on submission is terminal — never ERROR, and the dedupe marker is set"
+              + " immediately");
       assertEquals(1, registerSignaturesCalls.get(), "exactly one POST was attempted");
 
       assertEquals(

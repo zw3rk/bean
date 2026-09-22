@@ -131,7 +131,8 @@ final class MithrilSignerLiveWiringTest {
         throw new IOException("aggregator down");
       }
       this.signaturesBody = jsonBody;
-      Map<?, ?> entity = (Map<?, ?>) ((Map<?, ?>) DiagnosticsJson.parse(jsonBody)).get("entity_type");
+      Map<?, ?> entity =
+          (Map<?, ?>) ((Map<?, ?>) DiagnosticsJson.parse(jsonBody)).get("entity_type");
       if (entity.containsKey("CardanoDatabase")) {
         this.cardanoDatabaseSignatureBody = jsonBody;
       }
@@ -236,13 +237,16 @@ final class MithrilSignerLiveWiringTest {
    */
   private static RecordingAggregator aggregatorFor(
       Pool pool, MithrilSignerKeyCustody custody, long epoch, long stake) {
-    // The signer/stake retrieval offset (MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET = 2): the round
-    // in force at signing epoch `epoch` is the one recorded at `epoch - 2`, both for bean's OWN key
-    // (current_signers here) and for the stakes (registeredRound below) — see that constant's
-    // javadoc for the live mainnet proof.
-    long retrievalEpoch = epoch - 2;
-    byte[] vk = custody.verificationKey(retrievalEpoch);
-    byte[] pop = MithrilBls.proofOfPossession(custody.blsSecretKey(retrievalEpoch));
+    // TWO different epochs, one apart — fusing them into a single variable is precisely the
+    // defect this helper used to encode. The ROUND in force at signing epoch `epoch` is
+    // registeredDuring(epoch) = epoch - 2: the /signers/registered index LiveSignerContext fetches
+    // and asserts signs at `epoch` (registeredRound below). bean's own KEY for that round is
+    // stored under signingKeyLabel(epoch) = epoch - 1, the label it POSTed while the aggregator
+    // was advertising epoch - 2 (current_signers here).
+    long keyLabel = MithrilSignerLoop.signingKeyLabel(epoch);
+    long registeredDuring = MithrilSignerLoop.registeredDuring(epoch);
+    byte[] vk = custody.verificationKey(keyLabel);
+    byte[] pop = MithrilBls.proofOfPossession(custody.blsSecretKey(keyLabel));
     RecordingAggregator agg = new RecordingAggregator();
     agg.epochSettings =
         new SignerAggregatorClient.EpochSettings(
@@ -262,7 +266,7 @@ final class MithrilSignerLiveWiringTest {
     agg.certMessage = new ProtocolMessage(seedParts);
     agg.putRegisteredRound(
         new SignerAggregatorClient.RegistrationRound(
-            retrievalEpoch,
+            registeredDuring,
             epoch,
             List.of(new SignerAggregatorClient.Registration(pool.partyId(), stake))));
     return agg;
@@ -365,8 +369,8 @@ final class MithrilSignerLiveWiringTest {
       assertEquals(
           1L, ((Long) cdb.get("immutable_file_number")).longValue(), "signed the sealed chunk");
 
-      // The loop signed WITH the retrieval epoch's key (epoch - 2), never epoch itself.
-      byte[] beanVk = custody.verificationKey(epoch - 2);
+      // The loop signed with the key it registered for this epoch's round: signingKeyLabel(epoch).
+      byte[] beanVk = custody.verificationKey(MithrilSignerLoop.signingKeyLabel(epoch));
       ProtocolMessage message =
           MithrilSingleSignature.cardanoDatabaseMessage(
               epoch, rootFromContext, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
@@ -428,7 +432,8 @@ final class MithrilSignerLiveWiringTest {
       assertEquals(
           expectedRegistrationEpoch,
           ((Long) reg.get("epoch")).longValue(),
-          "registers for /epoch-settings.epoch(644) + recording offset = 645, NOT bean's local 643");
+          "registers for /epoch-settings.epoch(644) + recording offset = 645, NOT bean's local"
+              + " 643");
 
       // The registered BLS key is keyed by the registration epoch, so the wire vk is vk[645] — the
       // key a restart within the round (and the signature 2 epochs later) must reuse.
@@ -613,8 +618,8 @@ final class MithrilSignerLiveWiringTest {
               .longValue(),
           "the MSD entity_type carries the epoch as a bare integer");
 
-      // The loop signed WITH the retrieval epoch's key (epoch - 2), never epoch itself.
-      byte[] beanVk = custody.verificationKey(epoch - 2);
+      // The loop signed with the key it registered for this epoch's round: signingKeyLabel(epoch).
+      byte[] beanVk = custody.verificationKey(MithrilSignerLoop.signingKeyLabel(epoch));
       ProtocolMessage message =
           MithrilSingleSignature.mithrilStakeDistributionMessage(
               epoch, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
@@ -689,8 +694,8 @@ final class MithrilSignerLiveWiringTest {
 
       // The snapshot node's MSD signature still verifies at the exact preimage.
       Map<?, ?> sigMsg = (Map<?, ?>) DiagnosticsJson.parse(agg.mithrilStakeDistributionSignatureBody);
-      // The loop signed WITH the retrieval epoch's key (epoch - 2), never epoch itself.
-      byte[] beanVk = custody.verificationKey(epoch - 2);
+      // The loop signed with the key it registered for this epoch's round: signingKeyLabel(epoch).
+      byte[] beanVk = custody.verificationKey(MithrilSignerLoop.signingKeyLabel(epoch));
       ProtocolMessage message =
           MithrilSingleSignature.mithrilStakeDistributionMessage(
               epoch, NEXT_AVK_HEX, NEXT_PARAMS_JSON);
@@ -756,13 +761,16 @@ final class MithrilSignerLiveWiringTest {
       MithrilSignerKeyCustody custody =
           custody(pool, new MithrilSignerKeyStore(tempDir.resolve("k")));
 
-      // The round in force for THIS epoch's own signing (epoch - SIGNER_RETRIEVAL_OFFSET = 998).
-      byte[] currentVk = custody.verificationKey(epoch - 2);
-      byte[] currentPop = MithrilBls.proofOfPossession(custody.blsSecretKey(epoch - 2));
-      // The round that will sign epoch+1 (epoch - SIGNER_RETRIEVAL_OFFSET + 1 = 999) — the source
-      // computeSeedParts joins for the NEXT epoch's AVK part.
-      byte[] nextVk = custody.verificationKey(epoch - 1);
-      byte[] nextPop = MithrilBls.proofOfPossession(custody.blsSecretKey(epoch - 1));
+      // bean's KEY for THIS epoch's own signing: signingKeyLabel(epoch) = 999 (a LABEL, not the
+      // round index 998 below).
+      long currentLabel = MithrilSignerLoop.signingKeyLabel(epoch);
+      byte[] currentVk = custody.verificationKey(currentLabel);
+      byte[] currentPop = MithrilBls.proofOfPossession(custody.blsSecretKey(currentLabel));
+      // bean's KEY for epoch+1 — what next_signers advertises, and what computeSeedParts joins for
+      // the NEXT epoch's AVK part: signingKeyLabel(epoch + 1) = 1000.
+      long nextLabel = MithrilSignerLoop.signingKeyLabel(epoch + 1);
+      byte[] nextVk = custody.verificationKey(nextLabel);
+      byte[] nextPop = MithrilBls.proofOfPossession(custody.blsSecretKey(nextLabel));
 
       SignerAggregatorClient.ProtocolParams params =
           new SignerAggregatorClient.ProtocolParams(1, 8, 0.9);
@@ -781,14 +789,17 @@ final class MithrilSignerLiveWiringTest {
           new SignerAggregatorClient.AggregatorFeatures(
               "0.1.61", List.of("MithrilStakeDistribution"), "Concatenation");
       agg.certMessage = null; // no certificate sealed yet for this epoch
-      // The round in force for THIS epoch's own signing (registeredSignerSet's join).
+      // The ROUND in force for THIS epoch's own signing (registeredSignerSet's join) — 998,
+      // unchanged: the round index is not the key label.
       agg.putRegisteredRound(
           new SignerAggregatorClient.RegistrationRound(
-              epoch - 2, epoch, List.of(new SignerAggregatorClient.Registration(pool.partyId(), 700L))));
-      // The round that will sign epoch+1 (computeSeedParts's join for the NEXT epoch's AVK part).
+              MithrilSignerLoop.registeredDuring(epoch),
+              epoch,
+              List.of(new SignerAggregatorClient.Registration(pool.partyId(), 700L))));
+      // The ROUND that will sign epoch+1 (computeSeedParts's join for the NEXT epoch's AVK part).
       agg.putRegisteredRound(
           new SignerAggregatorClient.RegistrationRound(
-              epoch - 1,
+              MithrilSignerLoop.registeredDuring(epoch + 1),
               epoch + 1,
               List.of(new SignerAggregatorClient.Registration(pool.partyId(), 700L))));
 
@@ -811,7 +822,8 @@ final class MithrilSignerLiveWiringTest {
               + " report NO_OPEN_MESSAGE");
 
       // The signed message's seed parts are exactly what a bystander would independently compute
-      // from next_signers (999's round: epoch - 1) joined with THAT round's stakes (700L).
+      // from next_signers (bean's signingKeyLabel(epoch + 1) key) joined with the stakes recorded
+      // by the round registeredDuring(epoch + 1) = epoch - 1 (700L).
       List<MithrilAvk.Party> nextParties = List.of(new MithrilAvk.Party(nextVk, 700L));
       String expectedNextAvkHex = MithrilSeedParts.nextAggregateVerificationKeyHex(nextParties);
       String expectedParamsHash =

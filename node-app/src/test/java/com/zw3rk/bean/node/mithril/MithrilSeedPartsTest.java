@@ -64,7 +64,8 @@ final class MithrilSeedPartsTest {
   void nextAvkPart_matchesLiveMainnetCertificate() throws IOException {
     // The epoch-652 certificate's `next_aggregate_verification_key` is the AVK that will sign
     // epoch 653: epoch-settings-652.json's `next_signers` vkeys, joined with the stakes
-    // /signers/registered/651 recorded (651 = 653 - SIGNER_RETRIEVAL_OFFSET).
+    // /signers/registered/651 recorded (651 = registeredDuring(653) — a ROUND index, not a key
+    // label; see MithrilSignerLoop.SIGNER_SIGNING_OFFSET).
     SignerAggregatorClient.EpochSettings settings =
         SignerAggregatorClient.EpochSettings.parse(
             DiagnosticsJson.parse(resourceAsString("live-652/epoch-settings-652.json")));

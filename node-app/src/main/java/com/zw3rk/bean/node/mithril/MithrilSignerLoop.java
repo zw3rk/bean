@@ -42,8 +42,8 @@ import java.util.Optional;
  *   <li><b>{@code MithrilStakeDistribution}</b> — <em>always attempted</em> when advertised + open.
  *       Its message is the seed parts only ({@link
  *       MithrilSingleSignature#mithrilStakeDistributionMessage}), needing σ (which bean always has)
- *       and <b>no</b> immutable digest, so a Mithril-snapshot-bootstrapped producer — like the
- *       live mainnet producer — can sign it natively.
+ *       and <b>no</b> immutable digest, so a Mithril-snapshot-bootstrapped producer — like the live
+ *       mainnet producer — can sign it natively.
  *   <li><b>{@code CardanoDatabase}</b> — attempted only when its from-genesis digest is available;
  *       {@link SignerContext#cardanoDatabaseMerkleRoot} throws on a snapshot store that cannot fold
  *       chunk 0, which the loop catches and reports as {@link
@@ -70,24 +70,27 @@ import java.util.Optional;
  * <h2>Epoch model — registration vs signing (source: mithril {@code entities/epoch.rs} @ {@code
  * e5f3c86b})</h2>
  *
- * The epoch a signer <b>registers</b> its key for is <b>authoritative from the aggregator</b>, never
- * bean's local ledger: it is the aggregator's advertised {@code /epoch-settings.epoch} plus the
- * fixed {@link #SIGNER_RECORDING_OFFSET recording offset} (+1). Both sides apply it — the aggregator
- * opens the registration round at {@code new_time_point.epoch.offset_to_recording_epoch()}
- * (mithril-aggregator {@code runtime/runner.rs}), and the stock signer POSTs {@code
- * epoch_of_current_data().offset_to_recording_epoch()}, keying its per-epoch protocol initializer by
- * that same recording epoch (mithril-signer {@code runtime/runner.rs::register_signer_to_aggregator}).
- * Deriving the registration epoch locally is the first-mainnet-register bug this class was corrected
- * for. The per-epoch BLS key is keyed by the registration epoch, so a restart within the round reuses
- * the identical registered key ({@link MithrilSignerKeyStore}).
+ * The epoch a signer <b>registers</b> its key for is <b>authoritative from the aggregator</b>,
+ * never bean's local ledger: it is the aggregator's advertised {@code /epoch-settings.epoch} plus
+ * the fixed {@link #SIGNER_RECORDING_OFFSET recording offset} (+1). Both sides apply it — the
+ * aggregator opens the registration round at {@code
+ * new_time_point.epoch.offset_to_recording_epoch()} (mithril-aggregator {@code runtime/runner.rs}),
+ * and the stock signer POSTs {@code epoch_of_current_data().offset_to_recording_epoch()}, keying
+ * its per-epoch protocol initializer by that same recording epoch (mithril-signer {@code
+ * runtime/runner.rs::register_signer_to_aggregator}). Deriving the registration epoch locally is
+ * the first-mainnet-register bug this class was corrected for. The per-epoch BLS key is keyed by
+ * the registration epoch, so a restart within the round reuses the identical registered key ({@link
+ * MithrilSignerKeyStore}).
  *
- * <p><b>Signing.</b> Mithril's two-epoch signer warm-up means that when the signer signs at current
- * epoch {@code C} it uses the key + stakes recorded {@link #SIGNER_RETRIEVAL_OFFSET two epochs
- * earlier} ({@code C−2}) — never {@code C} itself, which is never a registered round. This was
- * verified live against a real mainnet round 2026-08-30 (see {@link #SIGNER_RETRIEVAL_OFFSET}'s
- * javadoc for the byte-exact proof) after this loop was found to apply <em>no</em> retrieval offset
- * at all: it looked its own key up at {@code C} directly, so the membership check failed every
- * tick and every epoch's registration silently went un-signed for 18 days straight.
+ * <p><b>Signing.</b> Two different epochs are in play at signing epoch {@code C}, one apart, and
+ * they must never be confused for one another. The <b>key</b> the loop signs with is the one it
+ * stored under {@link #signingKeyLabel signingKeyLabel(C)} = {@code C−1} — the label it POSTed
+ * while the aggregator was advertising {@code C−2}. The <b>round</b> whose recorded stakes build
+ * the epoch's AVK is {@link #registeredDuring registeredDuring(C)} = {@code C−2}, the round {@code
+ * /signers/registered} reports as signing at {@code C}. {@link #SIGNER_SIGNING_OFFSET} has the
+ * derivation, the live proof of both halves, and the two historical bugs that came of reading one
+ * of these numbers as the other — each of which failed the membership check on every tick and left
+ * every epoch's registration silently un-signed.
  */
 public final class MithrilSignerLoop {
 
@@ -112,29 +115,80 @@ public final class MithrilSignerLoop {
   private static final long SIGNER_RECORDING_OFFSET = 1;
 
   /**
-   * Mithril's fixed <b>signer/stake retrieval offset</b> — the round a signer signing at epoch
-   * {@code C} must key off is {@code C - SIGNER_RETRIEVAL_OFFSET}, <b>not</b> {@code C} itself
-   * (the pre-fix bug: this loop looked bean's own key up at {@code C}, so the membership check
-   * failed every tick and every epoch's registration silently went un-signed).
+   * Mithril's fixed <b>signer warm-up offset</b> ({@code SIGNER_SIGNING_OFFSET = 2}, mithril-common
+   * {@code entities/epoch.rs} @ {@code e5f3c86b}): the registration round recorded <em>during</em>
+   * aggregator epoch {@code E} is the round in force at {@code E + 2}. The aggregator states that
+   * outright — {@code registered_at + 2 == signing_at} on {@code /signers/registered/E}.
    *
-   * <p>Verified live against a real mainnet round 2026-08-30 (package-private for {@link
-   * LiveSignerContext}, which must key the SAME round for the AVK's stakes — see its {@code
-   * registeredSignerSet}): {@code GET /signers/registered/650} reports {@code registered_at: 650,
-   * signing_at: 652} and its 237 parties/stakes are byte-for-byte the epoch-652
-   * certificate's OWN {@code aggregate_verification_key} ({@code nr_leaves: 237, total_stake:
-   * 4201704774311371}); the SAME round's party-id set is also byte-for-byte {@code
+   * <p><b>Three epochs, two offsets, one composition.</b> Mithril time-points a signer with three
+   * constants: {@code SIGNER_RECORDING_OFFSET = 1}, {@code SIGNER_SIGNING_OFFSET = 2} and {@code
+   * SIGNER_RETRIEVAL_OFFSET = -1}. bean keeps the first two and <b>derives</b> the third, because
+   * the third is exactly the difference of the first two:
+   *
+   * <ul>
+   *   <li>A signer that POSTs while the aggregator advertises epoch {@code E} registers <b>as</b>
+   *       {@code E + 1} ({@link #recordingEpoch}), and bean stores the BLS key under that label —
+   *       the epoch carried in its own POST body.
+   *   <li>The aggregator files that registration in round {@code registered_at = E} and reports
+   *       {@code signing_at = E + 2} for it ({@link #registeredDuring}, inverted). The {@code E} in
+   *       {@code /signers/registered/E} means "registered <em>during</em> {@code E}" — <b>not</b>
+   *       the epoch the signer posted.
+   *   <li>At signing epoch {@code C} the key in force is therefore the one posted during {@code C -
+   *       2}, stored under {@code (C - 2) + 1 = C - 1} ({@link #signingKeyLabel}). That is
+   *       mithril-common's {@code SIGNER_RETRIEVAL_OFFSET = -1} / {@code
+   *       offset_to_signer_retrieval_epoch} — reached here by composition, so there is no third,
+   *       independently settable number to drift.
+   * </ul>
+   *
+   * <p><b>Two historical bugs, both {@code NOT_ELIGIBLE} on every tick.</b> Until 2026-08-30 the
+   * loop looked its own key up at {@code C} (no offset at all). From 2026-08-30 ({@code da1caba8a})
+   * until 2026-09-22 it looked it up at {@code C - 2}: {@code registered_at + 2 == signing_at} was
+   * read as a rule about the <em>key label</em> when it is a rule about the <em>round index</em>,
+   * and the value {@code 2} was then misnamed {@code SIGNER_RETRIEVAL_OFFSET}. The round index and
+   * the key label are one apart by construction — <b>never use one number for both</b>, and never
+   * settle the label by citing the round relationship.
+   *
+   * <p>Live proof of the round half (2026-08-30): {@code GET /signers/registered/650} reports
+   * {@code registered_at: 650, signing_at: 652} and its 237 parties/stakes are byte-for-byte the
+   * epoch-652 certificate's OWN {@code aggregate_verification_key} ({@code nr_leaves: 237,
+   * total_stake: 4201704774311371}); that same round's party-id set is byte-for-byte {@code
    * epoch-settings-652.json}'s {@code current_signers} (never round 651's, which instead matches
-   * {@code next_signers} — the set that will sign epoch 653). So at signing epoch 652 the round in
-   * use is 650 = 652 − 2: {@code registered_at + 2 == signing_at} is a field the aggregator states
-   * outright, and it is also the round number a signer itself posted at registration (recording
-   * offset {@code +1}), so a key registered under round {@code R} first becomes signable once the
-   * network reaches epoch {@code R + 2}. This corrects a same-class javadoc inconsistency: an
-   * earlier revision described this same lookup as both "{@code C-1}" and, two sentences later,
-   * "the round it recorded two epochs earlier" ({@code C-2}) — those disagreed with each other; the
-   * live cross-check above settles it at {@code C-2} (offset {@code 2}), matching mithril-common's
-   * {@code entities/epoch.rs} two-epoch signer warm-up ({@code SIGNER_SIGNING_OFFSET = 2}).
+   * {@code next_signers} — the set that will sign epoch 653). Live proof of the label half
+   * (2026-09-22): the mainnet producer's keystore holds {@code bls-epoch-655.key} … {@code
+   * bls-epoch-658.key}, written at aggregator epochs 654–657 ({@code E + 1}), and at signing epoch
+   * 657 the key carried in {@code current_signers} is the label-656 one. Both halves are pinned by
+   * {@code Regression_mithril_signs_with_the_key_it_registered}.
    */
-  static final long SIGNER_RETRIEVAL_OFFSET = 2;
+  static final long SIGNER_SIGNING_OFFSET = 2;
+
+  /**
+   * The <b>recording epoch</b> of a key registered while the aggregator advertises {@code
+   * aggregatorEpoch}: the {@code epoch} bean POSTs in the registration body, and the keystore label
+   * it files the key under. See {@link #SIGNER_SIGNING_OFFSET} for how the three epochs compose.
+   */
+  static long recordingEpoch(long aggregatorEpoch) {
+    return aggregatorEpoch + SIGNER_RECORDING_OFFSET;
+  }
+
+  /**
+   * The aggregator epoch <b>during</b> which the round in force at {@code signingEpoch} was
+   * recorded: the {@code E} of {@code /signers/registered/E}, and the round whose party set {@code
+   * /epoch-settings.current_signers} reflects. A <b>round index</b> — never a keystore label; for
+   * that see {@link #signingKeyLabel}, which is one higher.
+   */
+  static long registeredDuring(long signingEpoch) {
+    return signingEpoch - SIGNER_SIGNING_OFFSET;
+  }
+
+  /**
+   * The keystore label of the key in force at {@code signingEpoch}: the label bean gave the key it
+   * POSTed {@link #registeredDuring registeredDuring(signingEpoch)}. A composition of the two
+   * offsets bean already keeps, deliberately not a constant of its own — so the load side cannot
+   * drift from the store side at {@link #recordingEpoch}.
+   */
+  static long signingKeyLabel(long signingEpoch) {
+    return recordingEpoch(registeredDuring(signingEpoch));
+  }
 
   /**
    * The node-shutdown bound for {@link #stopAndJoin(Duration)}: long enough for an interrupted tick
@@ -412,7 +466,7 @@ public final class MithrilSignerLoop {
       // recording offset (+1). Deriving it locally — bean's own current epoch, or a current−1 — is
       // exactly the first-mainnet-register bug (bean sent 643; the aggregator's round was 645).
       SignerAggregatorClient.EpochSettings epochSettings = aggregator.epochSettings();
-      long registrationEpoch = epochSettings.epoch() + SIGNER_RECORDING_OFFSET;
+      long registrationEpoch = recordingEpoch(epochSettings.epoch());
 
       // 1. Register (or re-register) when the aggregator's registration round advances.
       if (registrationEpoch != registeredEpoch) {
@@ -520,14 +574,15 @@ public final class MithrilSignerLoop {
     if (epoch == lastSignedMsdEpoch) {
       return TickOutcome.ALREADY_SIGNED;
     }
-    // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
-    // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    // bean signs with the key it REGISTERED for this epoch's round: the label it POSTed while the
+    // aggregator advertised registeredDuring(epoch), i.e. signingKeyLabel(epoch) = epoch - 1. That
+    // is one ABOVE the round index the AVK is built from — see SIGNER_SIGNING_OFFSET.
     // Load-only: a past epoch bean never actually registered under must never mint (and persist) a
     // throwaway key just to fail this membership check a moment later.
-    long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
-    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(retrievalEpoch);
+    long keyLabel = signingKeyLabel(epoch);
+    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(keyLabel);
     if (ownVkOpt.isEmpty()) {
-      return TickOutcome.NOT_ELIGIBLE; // never registered under the retrieval epoch — no key exists
+      return TickOutcome.NOT_ELIGIBLE; // nothing registered under that label — no key exists
     }
     byte[] ownVk = ownVkOpt.get();
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
@@ -547,7 +602,7 @@ public final class MithrilSignerLoop {
             message,
             signerSet,
             ownVk,
-            custody.blsSecretKey(retrievalEpoch),
+            custody.blsSecretKey(keyLabel),
             params,
             custody.partyId());
     if (body.isEmpty()) {
@@ -585,14 +640,15 @@ public final class MithrilSignerLoop {
       return TickOutcome.ALREADY_SIGNED;
     }
 
-    // The key + signer set bean signs WITH is the one recorded SIGNER_RETRIEVAL_OFFSET epochs ago
-    // (see its javadoc) — never the signing epoch's own label, which is never a registered round.
+    // bean signs with the key it REGISTERED for this epoch's round: the label it POSTed while the
+    // aggregator advertised registeredDuring(epoch), i.e. signingKeyLabel(epoch) = epoch - 1. That
+    // is one ABOVE the round index the AVK is built from — see SIGNER_SIGNING_OFFSET.
     // Load-only: a past epoch bean never actually registered under must never mint (and persist) a
     // throwaway key just to fail this membership check a moment later.
-    long retrievalEpoch = epoch - SIGNER_RETRIEVAL_OFFSET;
-    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(retrievalEpoch);
+    long keyLabel = signingKeyLabel(epoch);
+    Optional<byte[]> ownVkOpt = custody.loadedVerificationKey(keyLabel);
     if (ownVkOpt.isEmpty()) {
-      return TickOutcome.NOT_ELIGIBLE; // never registered under the retrieval epoch — no key exists
+      return TickOutcome.NOT_ELIGIBLE; // nothing registered under that label — no key exists
     }
     byte[] ownVk = ownVkOpt.get();
     List<MithrilAvk.Party> signerSet = context.registeredSignerSet(epoch);
@@ -632,7 +688,7 @@ public final class MithrilSignerLoop {
             message,
             signerSet,
             ownVk,
-            custody.blsSecretKey(retrievalEpoch),
+            custody.blsSecretKey(keyLabel),
             params,
             custody.partyId());
     if (body.isEmpty()) {

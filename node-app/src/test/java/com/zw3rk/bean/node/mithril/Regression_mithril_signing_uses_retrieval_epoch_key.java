@@ -36,21 +36,33 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Regression for B1 (the retrieval-offset defect that left bean registered as a mainnet Mithril
- * signer for 18 days without ever signing once). {@link MithrilSignerLoop} looked its <b>own</b>
- * key up at the signing epoch {@code C} directly; Mithril's real signer/stake retrieval offset
- * means the key + registered set actually in force at {@code C} is the one recorded {@link
- * MithrilSignerLoop#SIGNER_RETRIEVAL_OFFSET} epochs earlier ({@code C-2}, verified live against a
- * real mainnet round — see that constant's javadoc). So the old code's membership check ({@code
- * ownVk} looked up at {@code C}) never found itself in a signer set built from round {@code C-2}
- * and returned {@link MithrilSignerLoop.TickOutcome#NOT_ELIGIBLE} <b>every single tick</b>.
+ * Regression for B1 (the offset defect that left bean registered as a mainnet Mithril signer for
+ * weeks on end without ever signing once). This class is the <b>oracle</b> for the key label: it
+ * states in literals which key the loop must load at a given signing epoch, so it must never derive
+ * that label from the production helper it exists to check.
  *
- * <p>This seeds the keystore with two DIFFERENT deterministic keys — one for {@code C-2}, one for
- * {@code C} — and puts only the {@code C-2} key in the epoch's registered signer set (modelled on
- * {@link MithrilSignerOfflineLoopTest}'s hand-shaped {@code SignerContext} mock harness, the
- * closed-loop gate this regression extends). The pre-fix loop looks itself up at {@code C} and
- * finds nothing there ({@code NOT_ELIGIBLE}); the fixed loop looks itself up at {@code C-2} and
- * signs.
+ * <p><b>Two epochs are in play at signing epoch {@code C}, and they are one apart.</b> The
+ * <em>round</em> in force is {@code /signers/registered/(C-2)} — that is what the aggregator's
+ * {@code registered_at + 2 == signing_at} says, and what {@code current_signers} reflects. bean's
+ * own key for that round is a different number: it is stored under the label bean <b>POSTed</b>
+ * while the aggregator was advertising {@code C-2}, and the recording offset is {@code +1}, so that
+ * label is {@code C-1}. The class and method names here are accurate — mithril-common's {@code
+ * SIGNER_RETRIEVAL_OFFSET} is {@code -1}, so the "retrieval epoch" of {@code C} is {@code C-1},
+ * exactly the label this test pins.
+ *
+ * <p><b>Both neighbouring labels have shipped, and both failed identically.</b> Until 2026-08-30
+ * the loop looked its own key up at {@code C} (no offset at all). From 2026-08-30 ({@code
+ * da1caba8a}) until 2026-09-22 it looked it up at {@code C-2}, having applied the round
+ * relationship to the key label. Either way the membership check never found bean in the epoch's
+ * signer set and the loop returned {@link MithrilSignerLoop.TickOutcome#NOT_ELIGIBLE} <b>every
+ * single tick</b> — on the live mainnet producer, for weeks.
+ *
+ * <p>So this seeds THREE different deterministic keys — the one actually in force ({@code C-1}) and
+ * a decoy under each wrong label ({@code C-2} and {@code C}) — and puts only the {@code C-1} key in
+ * the epoch's registered signer set (modelled on {@link MithrilSignerOfflineLoopTest}'s hand-shaped
+ * {@code SignerContext} mock harness, the closed-loop gate this regression extends). Each
+ * historical mistake therefore loads a real, existing, WRONG key and fails the membership check —
+ * the live failure mode — rather than merely missing the keystore.
  */
 final class Regression_mithril_signing_uses_retrieval_epoch_key {
 
@@ -75,10 +87,11 @@ final class Regression_mithril_signing_uses_retrieval_epoch_key {
   @Test
   void signsUsingTheRetrievalEpochsKeyNotTheSigningEpochsOwnLabel() {
     long signingEpoch = 900L;
-    // Literal, not a reference to MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET: this regression must
-    // still compile (and fail at RUNTIME with NOT_ELIGIBLE) against the pre-fix loop, which has no
-    // such constant at all.
-    long retrievalEpoch = signingEpoch - 2; // 898
+    // Literals, never MithrilSignerLoop.signingKeyLabel(): this regression is the ORACLE for the
+    // label, so it must state the answer independently and fail at RUNTIME (never at compile time)
+    // against any loop that computes a different one — including both that actually shipped.
+    long keyLabelInForce = signingEpoch - 1; // 899 — POSTed while the aggregator advertised 898
+    long roundInForce = signingEpoch - 2; // 898 — a round INDEX; 2026-08-30 read it as a label
 
     byte[] kesSeed = filled(32, 0x51);
     byte[] hotKesVkey = Sum6Kes.verificationKey(Sum6Kes.genKey(kesSeed));
@@ -92,16 +105,22 @@ final class Regression_mithril_signing_uses_retrieval_epoch_key {
             "pool1retrievaloffsetregression00000000000000000000000",
             deterministicIkm(0x5a));
 
-    // The key actually recorded under the round in force at the signing epoch (C-2) — this is the
-    // ONLY key present in the epoch's registered signer set below.
-    byte[] retrievalEpochVk = custody.verificationKey(retrievalEpoch);
-    // The key the PRE-FIX code looked up instead (bean's own current signing-epoch label, C) —
-    // deliberately a DIFFERENT deterministic key, and deliberately absent from the signer set, so
-    // the old lookup finds nothing (reproducing NOT_ELIGIBLE) while the new lookup succeeds.
-    byte[] signingEpochVk = custody.verificationKey(signingEpoch);
+    // The key bean actually registered for the round in force at the signing epoch: label C-1.
+    // This is the ONLY key present in the epoch's registered signer set below.
+    byte[] keyInForce = custody.verificationKey(keyLabelInForce);
+    // Decoy 1 — what the 2026-08-30..2026-09-22 loop loaded: the ROUND index (C-2) as a label.
+    byte[] decoyAtTheRoundIndex = custody.verificationKey(roundInForce);
+    // Decoy 2 — what the pre-2026-08-30 loop loaded: bean's own signing-epoch label (C).
+    byte[] decoyAtTheSigningEpochsOwnLabel = custody.verificationKey(signingEpoch);
+    // Both decoys EXIST and all three differ, so either historical mistake loads a real but WRONG
+    // key and fails the membership check — the live failure mode — instead of merely missing the
+    // keystore. That keeps the second NOT_ELIGIBLE branch, not just the first, under guard.
     org.junit.jupiter.api.Assertions.assertFalse(
-        Arrays.equals(retrievalEpochVk, signingEpochVk),
-        "the two epoch labels must key different BLS material for this regression to mean anything");
+        Arrays.equals(keyInForce, decoyAtTheRoundIndex)
+            || Arrays.equals(keyInForce, decoyAtTheSigningEpochsOwnLabel)
+            || Arrays.equals(decoyAtTheRoundIndex, decoyAtTheSigningEpochsOwnLabel),
+        "the three epoch labels must key three DIFFERENT BLS keys for this regression to mean"
+            + " anything");
 
     LedgerState ledger = new LedgerState();
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
@@ -114,9 +133,9 @@ final class Regression_mithril_signing_uses_retrieval_epoch_key {
           new BeanMithrilChainObserver(
               tracker, db, 764_824_073L /* mainnet */, () -> Era.CONWAY, Optional::empty);
 
-      // Sole signer, full stake — the epoch's registered set contains ONLY the retrieval epoch's
-      // key, never the signing epoch's own label.
-      List<MithrilAvk.Party> signerSet = List.of(new MithrilAvk.Party(retrievalEpochVk, 1_000L));
+      // Sole signer, full stake — the epoch's registered set contains ONLY the key bean actually
+      // registered for this round (label C-1), never either decoy.
+      List<MithrilAvk.Party> signerSet = List.of(new MithrilAvk.Party(keyInForce, 1_000L));
       SignerAggregatorClient.ProtocolParams params =
           new SignerAggregatorClient.ProtocolParams(1, 8, 0.99);
 
@@ -181,7 +200,8 @@ final class Regression_mithril_signing_uses_retrieval_epoch_key {
                 long e) {
               return Optional.of(
                   new MithrilSignerLoop.SeedParts(
-                      "0102030405060708090a0b0c0d0e0f101112131415161718", "{\"k\":1,\"m\":8,\"phi_f\":0.99}"));
+                      "0102030405060708090a0b0c0d0e0f101112131415161718",
+                      "{\"k\":1,\"m\":8,\"phi_f\":0.99}"));
             }
           };
 
@@ -197,9 +217,9 @@ final class Regression_mithril_signing_uses_retrieval_epoch_key {
       assertEquals(
           MithrilSignerLoop.TickOutcome.SIGNED,
           loop.tick(),
-          "the signer must key its OWN membership lookup off the retrieval epoch (C-2), where its"
-              + " key actually is — not the signing epoch's own label (C), where the pre-fix loop"
-              + " looked and found nothing (NOT_ELIGIBLE) every single tick");
+          "the signer must load its key under the label it REGISTERED it as (C-1) — not C"
+              + " (pre-2026-08-30) and not C-2, the round index (2026-08-30..2026-09-22); either of"
+              + " those finds a real but WRONG key and reports NOT_ELIGIBLE every single tick");
     }
   }
 }

@@ -148,9 +148,12 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
    * observed σ, which can differ from the aggregator's recorded stakes at the ppm level — B2,
    * {@code lode/plan/bean-native-mithril.md} §6.6, proven live: the epoch-652 certificate's own AVK
    * — {@code nr_leaves 237}, {@code total_stake 4201704774311371} — is byte-for-byte {@code
-   * /signers/registered/650}'s party set + stakes, not bean's σ). The round retrieved is the SAME
-   * one {@link MithrilSignerLoop#SIGNER_RETRIEVAL_OFFSET} keys bean's own custody lookup off — its
-   * javadoc has the byte-exact proof this is the round {@code current_signers} itself reflects.
+   * /signers/registered/650}'s party set + stakes, not bean's σ). The round retrieved is {@link
+   * MithrilSignerLoop#registeredDuring registeredDuring(epoch)} — the aggregator epoch the round
+   * was recorded DURING, which is one BELOW the keystore label of bean's own key for this same
+   * epoch ({@link MithrilSignerLoop#signingKeyLabel signingKeyLabel(epoch)}). Those two must never
+   * be fused; {@link MithrilSignerLoop#SIGNER_SIGNING_OFFSET}'s javadoc has the byte-exact proof
+   * that this is the round {@code current_signers} itself reflects.
    *
    * <p>{@code registeredSigners} is asserted to actually {@code signingAt() == epoch}: a mismatch
    * (an aggregator time-point drift, or a wrong round retrieved) must never silently sign the wrong
@@ -161,12 +164,12 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
   @Override
   public List<MithrilAvk.Party> registeredSignerSet(long epoch) {
     SignerAggregatorClient.EpochSettings settings = epochSettings();
-    long retrievalEpoch = epoch - MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET;
-    SignerAggregatorClient.RegistrationRound round = registeredRound(retrievalEpoch);
+    long registeredDuring = MithrilSignerLoop.registeredDuring(epoch);
+    SignerAggregatorClient.RegistrationRound round = registeredRound(registeredDuring);
     if (round.signingAt() != epoch) {
       throw new IllegalStateException(
           "mithril: recorded round "
-              + retrievalEpoch
+              + registeredDuring
               + " signs at epoch "
               + round.signingAt()
               + ", not the requested signing epoch "
@@ -186,7 +189,7 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
             "mithril: current signer "
                 + entry.partyId()
                 + " is missing from the recorded round "
-                + retrievalEpoch
+                + registeredDuring
                 + " — refusing to build a divergent AVK");
       }
       parties.add(new MithrilAvk.Party(vk96, stake));
@@ -252,16 +255,16 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
 
   /**
    * Computes {@code epoch}'s seed parts locally from {@code /epoch-settings.next_signers} joined
-   * with the stakes the round that will sign {@code epoch + 1} recorded ({@code epoch + 1 -
-   * SIGNER_RETRIEVAL_OFFSET = epoch - 1}) and {@code (k, m, phi_f)} from {@code
-   * /epoch-settings.signer_registration_protocol}. Any join gap (a {@code next_signers} party
-   * absent from that round, or the round not actually signing {@code epoch + 1}) fails safe to
-   * {@link Optional#empty()} — this cycle simply has nothing to sign, retried next tick — rather
-   * than risk a mismatched {@link ProtocolMessage}.
+   * with the stakes the round that will sign {@code epoch + 1} recorded ({@link
+   * MithrilSignerLoop#registeredDuring registeredDuring(epoch + 1)} {@code = epoch - 1}) and {@code
+   * (k, m, phi_f)} from {@code /epoch-settings.signer_registration_protocol}. Any join gap (a
+   * {@code next_signers} party absent from that round, or the round not actually signing {@code
+   * epoch + 1}) fails safe to {@link Optional#empty()} — this cycle simply has nothing to sign,
+   * retried next tick — rather than risk a mismatched {@link ProtocolMessage}.
    */
   private Optional<MithrilSignerLoop.SeedParts> computeSeedParts(long epoch) {
     SignerAggregatorClient.EpochSettings settings = epochSettings();
-    long nextRoundEpoch = epoch - MithrilSignerLoop.SIGNER_RETRIEVAL_OFFSET + 1;
+    long nextRoundEpoch = MithrilSignerLoop.registeredDuring(epoch + 1);
     SignerAggregatorClient.RegistrationRound round;
     try {
       round = aggregator.registeredSigners(nextRoundEpoch);

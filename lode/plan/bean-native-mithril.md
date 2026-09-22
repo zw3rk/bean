@@ -653,6 +653,40 @@ field inside `mt_commitment`). The live deploy + confirmation that a submitted s
 accepted into a real certificate (epoch 653, eligible from 2026-09-01 21:44:51 UTC) remains
 operator-gated.
 
+#### Erratum (2026-09-22) — §6.6.2's `C − 2` is the ROUND index, not the KEY label
+
+§6.6.2's B1 bullet says *"The correct offset is `C − 2`, not `C − 1`"* and closes with *"Fixed
+(`SIGNER_RETRIEVAL_OFFSET = 2` …)"*. That conflated two different epochs, and the conflation
+shipped in `da1caba8a`. Both numbers were right, about different things:
+
+- **`C − 2` is the round index** — correct, and unchanged. `/signers/registered/{E}` means
+  "registered **during** `E`"; the aggregator states `registered_at + 2 == signing_at`, so the round
+  in force at signing epoch `C` is `C − 2`. Every byte-for-byte proof §6.6.2 cites (round 650 vs
+  the epoch-652 certificate's AVK, round 650 vs `epoch-settings-652.json`'s `current_signers`) is
+  about *that round*, and all of it still holds. `LiveSignerContext` was and remains correct here.
+- **`C − 1` is the key label** — which is what §6.6.1 said, and §6.6.2 wrongly "corrected".
+  `registered_at` is **not** the epoch a signer POSTs. A signer POSTing while the aggregator
+  advertises `E` carries `E + 1` (`SIGNER_RECORDING_OFFSET`), and bean stores its BLS key under that
+  same label — the aggregator's own `signer_routes.rs` notes *"the given epoch is the epoch at
+  which the signer registered, the store works on the recording epoch, so we need to offset"*. So
+  the key in force at `C` was POSTed during `C − 2` and is stored under `(C − 2) + 1 = C − 1`.
+  This is mithril-common's `SIGNER_RETRIEVAL_OFFSET = −1`.
+
+Applying the round relationship to the key label made `MithrilSignerLoop` load last round's key and
+report `NOT_ELIGIBLE` on every tick from `da1caba8a` (2026-08-30) until 2026-09-22 — the same
+symptom B1 had described, from the opposite side. The mainnet producer registered at every epoch
+boundary in that window and never signed.
+
+Fixed by naming Mithril's two offsets and deriving the third by composition:
+`signingKeyLabel(C) = recordingEpoch(registeredDuring(C)) = C − 1`, so no third, independently
+settable number exists. Diagnosis:
+[2026-09-22 Mithril signing analysis](../reports/2026-09-22-mithril-signing-analysis.md) (F1/F2);
+implementation: [2026-09-22 Mithril retrieval-offset fix](2026-09-22-mithril-retrieval-offset-fix.md);
+pinned by `Regression_mithril_signs_with_the_key_it_registered`.
+
+The history above is left as written — both mistakes are the record of how one number came to be
+used for two quantities.
+
 ---
 
 ## 7. Recommendation (summary)
