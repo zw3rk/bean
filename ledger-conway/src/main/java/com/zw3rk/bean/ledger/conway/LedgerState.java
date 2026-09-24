@@ -2019,7 +2019,13 @@ public final class LedgerState implements RewardAccountView {
     accountValues.forEach(
         (credential, value) -> {
           if (value.registered()) {
-            stakeDepositsAtPoint.put(credential, 0L);
+            // L-REFUND: DEPOSIT_UNKNOWN, not 0L. This is a point-in-time reconstruction — the
+            // per-block journal records whether a credential was REGISTERED at that point, not
+            // what it had deposited, and the live stakeDepositOf may since have been changed by a
+            // re-registration. Rather than assert an amount this projection cannot reconstruct,
+            // declare it unknown and let the refund rule fall back to the parameter bound. 0L
+            // would have read as "deposited nothing" and false-rejected honest refunds.
+            stakeDepositsAtPoint.put(credential, CertState.DEPOSIT_UNKNOWN);
           }
         });
     Map<String, Long> poolDepositsAtPoint = new HashMap<>();

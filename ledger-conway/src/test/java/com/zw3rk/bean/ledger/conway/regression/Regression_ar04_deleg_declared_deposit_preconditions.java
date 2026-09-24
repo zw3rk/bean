@@ -299,26 +299,34 @@ final class Regression_ar04_deleg_declared_deposit_preconditions {
   }
 
   /**
-   * (+) A deregistration of a credential registered by some EARLIER transaction keeps the historical
-   * posture: bean cannot know the deposit that was recorded then (the production projection carries
-   * membership markers, not amounts), so the declared refund is not second-guessed. Pinning this
-   * keeps a later "tighten it anyway" change honest — it would have to supply the recorded deposit
-   * first.
+   * (+) A deregistration of a credential registered by some EARLIER transaction, declaring the
+   * ordinary refund, still applies: there is no in-tx registration for the same-tx equality arm to
+   * compare against, and the credential is absent from the (empty) certificate state, so nothing
+   * here second-guesses a well-formed refund.
+   *
+   * <p>This test originally declared {@code 7 * KEY_DEPOSIT} to pin "the cross-tx arm is entirely
+   * unenforced". That posture was the L-REFUND defect: an unbounded cross-transaction refund is
+   * credited verbatim by value conservation, so the transaction balanced and bean minted 12 ADA out
+   * of nothing. The magnitude is now {@code KEY_DEPOSIT} (owner-approved), which keeps what this
+   * test is actually for — a cross-tx deregistration is not rejected merely for being cross-tx —
+   * while no longer asserting that a counterfeit refund is admitted. The rejection of an
+   * over-declared cross-tx refund is pinned by {@code
+   * Regression_l_refund_unbounded_cross_tx_refund}.
    */
   @Test
   void aCrossTxDeregistrationRefundIsNotSecondGuessed() {
     Transaction.Input spent = new Transaction.Input(filled(32, 0x08), 0);
     Credential c = cred(0x18);
-    long declared = 7 * KEY_DEPOSIT; // whatever the wire says; no in-tx registration to compare to
+    long declared = KEY_DEPOSIT; // the ordinary refund; no in-tx registration to compare to
     Certificates certs =
         new Certificates(
             0, 0, false, 0, declared, List.of(new Cert.UnRegStaking(c, OptionalLong.of(declared))));
-    // in 11 + refund 14 == out 24 + fee 1.
-    Transaction t = tx(8, spent, 24_000_000, certs);
+    // in 11 + refund 2 == out 12 + fee 1.
+    Transaction t = tx(8, spent, 12_000_000, certs);
 
     assertDoesNotThrow(
         () -> validator(spent, 11_000_000).applyTransaction(t, new WitnessSet(List.of())),
-        "no in-tx registration to compare against — the cross-tx arm stays unenforced by design");
+        "a well-formed cross-tx deregistration is not rejected for being cross-tx");
   }
 
   /**

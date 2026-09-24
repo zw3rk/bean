@@ -61,6 +61,26 @@ public record CertState(
   public static final CertState EMPTY =
       new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
 
+  /**
+   * A stake/DRep deposit value meaning <b>registered, but this projection does not know what it
+   * paid</b>. A deposit is a {@code coin = uint} on the wire, so a negative value cannot collide
+   * with a real one.
+   *
+   * <p>It exists because membership and amount have different availability. A targeted validation
+   * projection ({@code LedgerStateTracker.validationCertState}, {@link LedgerState#certStateAt})
+   * always knows whether a credential is registered, but not always what it deposited: a
+   * credential registered by the deprecated tag-0 cert records no coin, a bootstrap snapshot seeds
+   * stake deposits but not DRep ones, and the point-in-time reconstruction journals registration
+   * flags without amounts. Those projections used to store {@code 0L}, which reads as "deposited
+   * nothing" — and a refund check comparing against it would reject every honest deregistration.
+   *
+   * <p>Read amounts through {@link #stakeDeposit(Credential)} / {@link #drepDeposit(Credential)},
+   * which map this to an empty {@link OptionalLong}, so "unknown" can never be mistaken for
+   * "zero". Empty means <em>fall back to the parameter bound</em>, never <em>reject</em>.
+   * L-REFUND.
+   */
+  public static final long DEPOSIT_UNKNOWN = -1L;
+
   /** Defensive immutable copies (rejects null values, per {@link Map#copyOf}). */
   public CertState {
     stakeDeposits = Map.copyOf(stakeDeposits);
@@ -237,10 +257,32 @@ public record CertState(
     return d == null ? OptionalLong.empty() : OptionalLong.of(d);
   }
 
-  /** The deposit recorded for a registered stake credential. */
+  /**
+   * The deposit recorded for a registered stake credential — the amount a deregistration refunds.
+   *
+   * <p>Empty when the credential is not registered <em>or</em> when this projection carries it as
+   * {@link #DEPOSIT_UNKNOWN}. This is the accessor a refund check must use: upstream's {@code
+   * checkInvalidRefund} compares a deregistration's declared refund against {@code accountState ^.
+   * depositAccountStateL}, and the difference between "deposited nothing" and "we do not know"
+   * decides between a correct rejection and a false one (L-REFUND).
+   */
   public OptionalLong stakeDeposit(Credential cred) {
-    Long d = stakeDeposits.get(cred);
-    return d == null ? OptionalLong.empty() : OptionalLong.of(d);
+    return recorded(stakeDeposits.get(cred));
+  }
+
+  /**
+   * The deposit recorded for a registered DRep — the tag-17 twin of {@link
+   * #stakeDeposit(Credential)}, with the same {@link #DEPOSIT_UNKNOWN} contract (L-REFUND).
+   */
+  public OptionalLong drepDeposit(Credential cred) {
+    return recorded(drepDeposits.get(cred));
+  }
+
+  /** Absent or {@link #DEPOSIT_UNKNOWN} → empty; both mean "fall back", never "reject". */
+  private static OptionalLong recorded(Long deposit) {
+    return deposit == null || deposit == DEPOSIT_UNKNOWN
+        ? OptionalLong.empty()
+        : OptionalLong.of(deposit);
   }
 
   /** Whether a DRep is registered (VState membership) — for DisallowedVoters (HE-B3). */
