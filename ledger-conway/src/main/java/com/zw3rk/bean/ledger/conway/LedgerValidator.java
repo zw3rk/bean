@@ -2143,14 +2143,27 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p><b>What is deliberately not enforced here.</b> The membership arms ({@code
    * StakeKeyRegisteredDELEG} / {@code StakeKeyNotRegisteredDELEG}) and the <i>cross-transaction</i>
-   * refund arm need a complete registered-account population carrying its recorded deposits.
-   * Production supplies neither: the validation projection stores {@code 0L} membership markers and
-   * an empty DRep map, and the registered set is provably incomplete after a snapshot bootstrap (it
-   * is seeded only from accounts that were delegating — pinned by {@code
+   * refund <i>equality</i> need a complete registered-account population carrying its recorded
+   * deposits. Production supplies neither: the validation projection stores {@code 0L} membership
+   * markers and an empty DRep map, and the registered set is provably incomplete after a snapshot
+   * bootstrap (it is seeded only from accounts that were delegating — pinned by {@code
    * Regression_156_sigma7_bootstrap_registration_set_incomplete}). Enforcing them on that state
    * would reject chain-valid transactions, which on the follow path is a chain split; so they stay
    * open until the projection carries the deposits, exactly as the pool-registration carve-out
    * above stays open without a {@link CertState}.
+   *
+   * <p><b>What the cross-transaction arm does enforce (L-REFUND).</b> The equality is deferred, but
+   * the <i>bound</i> is not, and it needs no projection: {@code refund <= ppKeyDeposit} (tag 8) and
+   * {@code refund <= ppDRepDeposit} (tag 17). Leaving the cross-transaction refund wholly unchecked
+   * was a value-conservation hole, not merely a missing rule — {@link #requireValueConservation}
+   * credits {@code certs.explicitRefunds()} verbatim to the consumed side, so a transaction
+   * spending one 2 ADA input, declaring {@code (8, cred, 1e15)} and paying out ~1e15 balanced
+   * exactly, and bean admitted, diffused, packed and forged it while every stock node rejected the
+   * block. Upstream writes the recorded deposit as the protocol parameter at registration time
+   * ({@code Deleg.hs:239,:301}) and refunds exactly that, so no chain-valid refund can exceed the
+   * parameter that was in force; the bound is one-sided and inclusive for that reason, and a refund
+   * <i>below</i> the current parameter (the deposit was raised since registration) still settles.
+   * Pinned by {@code Regression_l_refund_unbounded_cross_tx_refund}.
    *
    * <p>Gated on a positive {@code keyDeposit} for the same reason the governance-proposal deposit
    * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
@@ -2189,20 +2202,57 @@ public final class LedgerValidator implements AdmissionRules {
         }
         case Cert.UnRegStaking u -> {
           boolean registeredHere = registeredInTx.remove(u.stake());
-          if (keyDeposit > 0
-              && registeredHere
-              && u.refund().isPresent()
-              && u.refund().getAsLong() != keyDeposit) {
-            // RefundIncorrectDELEG (DELEG Sum 8). bean models no structured form for that tag, so
-            // this surfaces as a text reason — the same posture ProposalReturnAccountDoesNotExist
-            // takes.
-            throw new ValidationException(
-                "deregistration refund "
-                    + u.refund().getAsLong()
-                    + " != the "
-                    + keyDeposit
-                    + " this transaction's own registration recorded (RefundIncorrectDELEG) in tx "
-                    + id(tx));
+          if (keyDeposit > 0 && u.refund().isPresent()) {
+            long refund = u.refund().getAsLong();
+            if (registeredHere) {
+              if (refund != keyDeposit) {
+                // RefundIncorrectDELEG (DELEG Sum 8). bean models no structured form for that tag,
+                // so this surfaces as a text reason — the same posture
+                // ProposalReturnAccountDoesNotExist takes.
+                throw new ValidationException(
+                    "deregistration refund "
+                        + refund
+                        + " != the "
+                        + keyDeposit
+                        + " this transaction's own registration recorded (RefundIncorrectDELEG) in"
+                        + " tx "
+                        + id(tx));
+              }
+            } else if (refund > keyDeposit) {
+              // L-REFUND. The credential was registered by an EARLIER transaction, so bean cannot
+              // reproduce upstream's full equality (it would need the recorded deposit, which the
+              // validation projection does not carry — see the class javadoc). It can still apply
+              // the BOUND, and the bound is what removes the mint: without it the declared refund
+              // is credited verbatim to requireValueConservation's consumed side, so a tx spending
+              // one 2 ADA input, carrying (8, cred, 1e15) and paying out ~1e15 balances exactly and
+              // is admitted, diffused, packed and forged — a block every stock node rejects, and a
+              // local UTxO holding 1e15 lovelace that was never minted.
+              //
+              // Upstream records the deposit as ppKeyDeposit at registration time
+              // (Deleg.hs:239,:301 `registerConwayAccount stakeCred ppKeyDepositCompact`) and the
+              // refund it later pays is exactly that recorded amount — never more. The bound is
+              // one-sided on purpose, so the routine direction (the deposit was RAISED since
+              // registration, so an old account refunds LESS than today's parameter) is untouched,
+              // and inclusive (`>`, not `>=`) because refund == keyDeposit is the ordinary honest
+              // deregistration.
+              //
+              // RESIDUAL EDGE: this compares against TODAY's parameter, not the one in force at
+              // registration. If governance ever LOWERS keyDeposit, an account registered under
+              // the older, higher value refunds that higher value and would be false-rejected
+              // here. keyDeposit has never decreased on mainnet (2 ADA since Shelley), and the
+              // trade is deliberate — the mint is remotely exploitable today, the false reject
+              // needs a governance decrease first. When the deposit projection lands, replace this
+              // bound with upstream's unconditional equality rather than keeping both.
+              // Regression_l_refund_unbounded_cross_tx_refund.
+              throw new ValidationException(
+                  "deregistration refund "
+                      + refund
+                      + " exceeds keyDeposit "
+                      + keyDeposit
+                      + ", so it cannot be the deposit any registration recorded"
+                      + " (RefundIncorrectDELEG) in tx "
+                      + id(tx));
+            }
           }
         }
         case Cert.RegDRep r -> {
@@ -2233,13 +2283,30 @@ public final class LedgerValidator implements AdmissionRules {
           // false-reject
           // chain-valid txs (a follow-path split), exactly the posture the UnRegStaking arm takes.
           Long recorded = drepRegisteredInTx.remove(u.drep());
-          if (recorded != null && u.refund() != recorded) {
+          if (recorded != null) {
+            if (u.refund() != recorded) {
+              throw new ValidationException(
+                  "unreg_drep refund "
+                      + u.refund()
+                      + " != the "
+                      + recorded
+                      + " this transaction's own reg_drep recorded (ConwayDRepIncorrectRefund) in"
+                      + " tx "
+                      + id(tx));
+            }
+          } else if (drepDeposit > 0 && u.refund() > drepDeposit) {
+            // L-REFUND, the tag-17 twin of the UnRegStaking bound above. ConwayTx accumulates tags
+            // 8 and 17 into the SAME explicitRefunds sum, so a cross-transaction unreg_drep mints
+            // exactly as freely. Same reasoning, same one-sidedness, same inclusivity: upstream
+            // records ppDRepDeposit at reg_drep time and refunds precisely that, and bean already
+            // enforces reg_drep deposit == ppDRepDeposit against the current parameter (AR4-01).
             throw new ValidationException(
                 "unreg_drep refund "
                     + u.refund()
-                    + " != the "
-                    + recorded
-                    + " this transaction's own reg_drep recorded (ConwayDRepIncorrectRefund) in tx "
+                    + " exceeds ppDRepDeposit "
+                    + drepDeposit
+                    + ", so it cannot be the deposit any reg_drep recorded"
+                    + " (ConwayDRepIncorrectRefund) in tx "
                     + id(tx));
           }
         }
