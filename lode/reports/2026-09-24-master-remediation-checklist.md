@@ -258,10 +258,19 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ## Not findings — tracked so they are not rediscovered
 
-- [ ] **P4 architectural debt** — the 09-23 checklist's priority matrix asserts 18 items and lists 2
-      (decompose `FullNodeMain`; virtual-thread synchronisation hygiene). The other 16 were never
-      written down anywhere. They must be re-derived from the review's architecture section or the
-      claim dropped — right now the count is the only evidence they exist.
+- [x] **P4 architectural debt — RESOLVED 2026-09-24: there are no 16 missing items.** The "18" is a
+      miscount and a mislabel, and my earlier claim that 16 items were missing was wrong.
+      Arithmetic: the review's own counts (`:31`) are Critical 2 · High 17 · Medium 37 (of which 16
+      are graded Medium-High) · Low 24 = 80. The 09-23 matrix reads 2 / 17 / 16 / 21 / 18. Medium 37
+      splits exactly into the matrix's 16 Med-High + 21 Medium, which leaves the matrix's
+      "P4: Architectural Debt = 18" as the review's **Low tier of 24** — undercounted by six and
+      relabelled as debt. The Low tier is not architectural debt: it holds real findings
+      (F-TARGETSIZE, F-DEFERRED, F-TICK, M-BATCH2, C-BATCHACC, L-PARTIAL, P-VALUEAVAIL, O-GAUGE,
+      S-IMM-FORCEORDER, and the rest). This file's "Low-Medium / Low" section contains exactly 24
+      items — verified by count — so the whole tier is already tracked above and nothing is missing.
+      The genuine architecture drift the review does record is **ARCH-GOD** (`FullNodeMain`, 6440
+      lines) and **ARCH-DUAL**, both already listed under Medium. The matrix's 74 total is likewise
+      the review's 80 with that same six-item undercount.
 - [ ] **L-SNAP is an unknown, not a sized item** — carried as High *and* listed among what the review
       explicitly did not verify this pass (`SnapshotLoader` MemPack not re-derived).
 
