@@ -274,6 +274,15 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ## Filed since the review
 
+- [ ] **L-REFUND-DREPSEED** — a snapshot boot seeds stake deposits but NOT DRep deposits, so every
+      pre-snapshot DRep falls back to the parameter bound instead of the exact recorded-deposit
+      equality. The data is there and deliberately skipped: `SnapshotGovStateLoader:235-243` decodes
+      `DRepState = [drepExpiry, drepAnchor, drepDeposit, drepDelegs]` and then
+      `r.skipValue(); // drepAnchor, drepDeposit, drepDelegs`. Nothing seeds
+      `CertState.drepDeposits`. Safe — the fallback exists precisely for this — but not exact, and
+      it is the same one-line-downstream shape as the stake-deposit gap L-REFUND just closed.
+      Post-snapshot DRep registrations fold correctly.
+
 - [ ] **L-CERTSELFVERIFY** — the javadoc of `LeiosVoteTally.certificate()` (`:539-543`) states "**Then
       verify.** Assembling and re-verifying costs one pairing and is the only check that … Both
       conditions are load-bearing" — and the method does **not** do it. It assembles the bitfield and
