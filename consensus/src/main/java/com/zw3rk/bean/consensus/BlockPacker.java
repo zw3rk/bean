@@ -112,6 +112,25 @@ public final class BlockPacker {
         continue;
       }
 
+      // M-PACKQ: reject what cannot possibly fit WITHOUT re-encoding the body. Appending a
+      // transaction grows the encoded body by at least its own bytes — the four segments splice
+      // body/witnessSet/auxiliaryData verbatim and the array/map headers framing them only ever
+      // widen — so a candidate whose own bytes already overflow the remaining room is out. Past
+      // the point where the block fills that is EVERY remaining candidate, and re-encoding the
+      // whole ~88 KiB body for each of them is what made one pack O(N × maxBlockBodySize):
+      // measured at the deployed limits, 44 MB allocated for a 250-transaction mempool and 4.35 GB
+      // for a 10 000-transaction one — producing the identical block (BlockPackerBench,
+      // gc.alloc.rate.norm). ProducerWiring.packForForgeRechecked can run it twice per tick.
+      //
+      // The bound never over-estimates, so it can only reject what the exact re-encode below would
+      // have rejected too: the selected set, the body size and both drop counters are unchanged,
+      // including the load-bearing "skip the oversized one, still take a later smaller one" rule.
+      if (effective.hasBodyLimit()
+          && Math.addExact(bodySize, minimumBodyIncrement(tx)) > effective.maxBlockBodySize()) {
+        droppedForSize++;
+        continue;
+      }
+
       selectedRaw.add(tx);
       long nextBodySize = bodySize(selectedRaw, extraBodyBytes);
       if (effective.hasBodyLimit() && nextBodySize > effective.maxBlockBodySize()) {
@@ -132,6 +151,19 @@ public final class BlockPacker {
 
   private static long bodySize(List<RawTx> txs, long extraBodyBytes) {
     return Math.addExact(BlockForge.body(txs).size(), extraBodyBytes);
+  }
+
+  /**
+   * A <b>lower bound</b> on how much {@link BlockForge#body}'s encoding grows when {@code tx} is
+   * appended (M-PACKQ). The transaction's three raw parts are spliced verbatim into the bodies,
+   * witness-set and auxiliary segments; everything else the append touches — the array/map headers
+   * and, for an auxiliary or phase-2-invalid transaction, its index — only adds bytes. So the real
+   * increment is never smaller than this, and rejecting on it is always a decision the exact
+   * re-encode would have reached as well.
+   */
+  private static long minimumBodyIncrement(RawTx tx) {
+    long auxiliary = tx.auxiliaryData() == null ? 0L : tx.auxiliaryData().length;
+    return (long) tx.body().length + tx.witnessSet().length + auxiliary;
   }
 
   private static boolean exceedsExUnits(Limits limits, long mem, long steps) {
