@@ -470,6 +470,18 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireTransactionCaps(Transaction tx, WitnessSet witnessSet) {
     requireExUnits(tx, witnessSet);
     requireCollateralInputs(tx);
+    // RUL-03. Reached from the Dijkstra hierarchy driver's top level as well as Conway.
+    //
+    // Dijkstra's rule is NOT this one: it is RUL-81, `batchNonDistinctRefScriptsSize` against the
+    // governance-updatable `maxRefScriptSizePerTx` (pparam 35), scoped to the whole batch rather
+    // than one level. Applying Conway's hardcoded 204_800 there is nevertheless correct TODAY and
+    // not a false-reject risk, because bean's Dijkstra path reuses Conway's ProtocolParams, which
+    // does not model pparams 34-37 and so treats the bound at its default — the same 204_800.
+    // When a Dijkstra parameter type lands (see DijkstraLedgerValidator's `// CLAUDE:` marker on
+    // the ref-script fee tiering), this call must become the governance-driven batch-scoped
+    // measure, or a governance raise above 204_800 turns it into a false reject on a live
+    // producer. Tracked as RUL-81.
+    requireRefScriptSizeCap(tx);
   }
 
   /**
@@ -678,6 +690,7 @@ public final class LedgerValidator implements AdmissionRules {
     // the chain-invalid branch too (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
     requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
+    requireRefScriptSizeCap(tx); // RUL-03 ConwayTxRefScriptsSizeTooBig
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
     // the is_valid split in UTXOS), but bean ran them only on the chain-VALID branch below — so a
     // chain-invalid tx skipped bad-inputs (spend∪ref existence), input-set-empty, wrong-network and
@@ -1165,6 +1178,55 @@ public final class LedgerValidator implements AdmissionRules {
    * validation concern) contributes nothing. Previously always 0 because {@link UtxoEntry} carried
    * no reference-script size, so bean under-charged a script-referencing tx the node rejects.
    */
+  /**
+   * RUL-03: Conway's cap on the total reference-script size a single transaction may pull in.
+   *
+   * <p>Upstream this is {@code ppMaxRefScriptSizePerTxG}, which <em>looks</em> like a protocol
+   * parameter but is {@code L.to . const $ 200 * 1024} — a hardcoded 204 800 that governance
+   * cannot change (catalogue FEE-37). Modelling it as a real pparam would be wrong for Conway.
+   */
+  public static final long MAX_REF_SCRIPT_SIZE_PER_TX = 200L * 1024L; // 204_800
+
+  /**
+   * RUL-03 ({@code ConwayTxRefScriptsSizeTooBig}) — CONSENSUS-CRITICAL. A transaction whose
+   * resolved reference scripts exceed {@link #MAX_REF_SCRIPT_SIZE_PER_TX} is rejected by the
+   * network; bean previously admitted, diffused and packed it, because
+   * {@link #totalReferenceScriptsSize} fed only the min-fee surcharge and nothing ever compared it
+   * to a bound ({@code grep -rn "204800\|204_800"} over every {@code src/main} returned nothing).
+   *
+   * <p>The comparison is {@code <=}, so a transaction measuring <em>exactly</em> 204 800 is
+   * accepted — the rule decides acceptance at one byte, which is why the boundary is pinned by a
+   * regression rather than left to inspection.
+   *
+   * <p>Two traps the measurement deliberately does not fall into, both from the catalogue:
+   *
+   * <ul>
+   *   <li><b>No deduplication by script hash.</b> {@code txNonDistinctRefScriptsSize} dedupes by
+   *       {@link Transaction.Input}, not by script. The same 100 kB script sitting on two UTxO
+   *       entries counts 200 kB. The natural Java {@code Set<ScriptHash>} under-counts and would
+   *       admit a transaction the network rejects (FEE-38).
+   *   <li><b>{@code originalBytes}, not the re-serialised script.</b> {@link UtxoEntry#refScriptSize}
+   *       already carries the original size, which differs for a script decoded from a
+   *       non-canonical encoding.
+   * </ul>
+   *
+   * <p>{@link #totalReferenceScriptsSize} already had both properties right, so this is a missing
+   * comparison rather than missing machinery.
+   */
+  private void requireRefScriptSizeCap(Transaction tx) {
+    long measured = totalReferenceScriptsSize(tx);
+    if (measured > MAX_REF_SCRIPT_SIZE_PER_TX) {
+      throw new ValidationException(
+          "reference scripts total "
+              + measured
+              + " bytes, above the "
+              + MAX_REF_SCRIPT_SIZE_PER_TX
+              + "-byte per-transaction cap, for tx "
+              + id(tx),
+          new ConwayApplyTxErr.RefScriptsSizeTooBig(measured, MAX_REF_SCRIPT_SIZE_PER_TX));
+    }
+  }
+
   private long totalReferenceScriptsSize(Transaction tx) {
     long total = 0;
     Set<Transaction.Input> counted = new HashSet<>();
@@ -1695,6 +1757,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireValueSize(tx);
     requireCollateralInputs(tx);
     requireExUnits(tx, witnessSet);
+    requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
     // percentage, or mismatched against the declared total, so bean must not admit (and then

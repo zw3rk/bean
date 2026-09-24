@@ -722,3 +722,62 @@ two ends. **This register is a partial view of the source review and should not 
 queue on its own** until the ten High/Med-High items above are folded in and RUL-03/L-RSS is
 re-graded. Recommend the source review stay the system of record and this checklist be regenerated
 from it, rather than maintained in parallel — the drift here was produced in two days.
+
+---
+
+## Addendum 3 — 2026-09-24: RUL-03 / L-RSS implemented, and a correction to its remediation step
+
+### The remediation step as written would have been dead code
+
+The L-RSS entry says: "Sum original bytes of all reference scripts in `requireTransactionCaps` and
+reject if > 204,800". Following that literally produces **a no-op on Conway**.
+`LedgerValidator.requireTransactionCaps` has no Conway production caller: it exists only as the
+`AdmissionRules` seam created so `ledger-dijkstra` could reach Conway's private rules
+(`DijkstraLedgerValidator:1197` is its sole production caller; everything else is tests). Conway's
+own per-transaction rule sequences invoke the private rules directly, in their own order, and the
+file says why — the rejection order is observable in reject reasons.
+
+This is the same shape as the L-CERT finding above: a correct check installed where nothing calls
+it. The difference is that here the register itself would have caused it.
+
+The rule is therefore wired at **all three** sites, which is the discipline the file already
+states in two places — *"Adding a rule to this sequence means adding it to the seam too, else the
+Dijkstra per-level path drops it."*
+
+1. `applyBlockTransaction` — the block path, on the unconditional side (before the `is_valid`
+   split), because RUL-03 is a LEDGER rule that binds regardless of the phase-2 outcome.
+2. `applyTransaction` — the admission path, so bean does not admit and then diffuse or pack one.
+3. `requireTransactionCaps` — the seam, so the Dijkstra top level keeps it.
+
+### The machinery was already correct; only the comparison was missing
+
+`totalReferenceScriptsSize` already implemented `txNonDistinctRefScriptsSize` exactly — summing
+`UtxoEntry.refScriptSize` (the `originalBytes` size) over `inputs ∪ referenceInputs` deduplicated by
+`Transaction.Input` and **not** by script hash. It fed only the min-fee surcharge. So this was a
+missing comparison, not missing machinery, which is why the diff is small and the test file is not.
+
+Both catalogue traps are pinned by regression rather than left to inspection:
+- **FEE-38 (no script-hash dedup)**: one 102 401-byte script on two UTxO entries measures 204 802
+  and is rejected. A `Set<ScriptHash>` would measure 102 401, accept, and diffuse a transaction the
+  network rejects.
+- **TxIn dedup**: an input present in *both* `inputs` and `referenceInputs` counts once. Counting it
+  twice would false-reject a legal transaction — the direction that wedges a follower.
+- **The bound is inclusive**: exactly 204 800 is accepted. The rule decides acceptance at one byte.
+
+### Dijkstra: correct today, but RUL-81 must replace it
+
+Dijkstra's rule is **RUL-81** — `batchNonDistinctRefScriptsSize` against the governance-updatable
+`maxRefScriptSizePerTx` (pparam 35), scoped to the whole batch, not one level. Conway's hardcoded
+204 800 is nevertheless correct on the Dijkstra path *today*, because bean reuses Conway's
+`ProtocolParams`, which does not model pparams 34–37 and treats the bound at its default — the same
+204 800 (`DijkstraLedgerValidator` carries a `// CLAUDE:` marker saying exactly this). When a
+Dijkstra parameter type lands, this call must become the governance-driven batch-scoped measure, or
+a governance raise above 204 800 turns it into a **false reject on the live magic-164 producer**.
+Recorded in source at the call site and tracked here as RUL-81 (open, not in the register).
+
+### Re-grading
+
+L-RSS is listed at **P2**. RUL-03 is graded CONSENSUS-CRITICAL by
+`conformance/catalogue/19-rule-boundaries.md:139-150`, and the gap was total — no bound existed
+anywhere in `src/main`. It belongs in P1 at the lowest. The severity in this register was inherited
+from the summarising pass, not from the catalogue.
