@@ -1,0 +1,275 @@
+# Master remediation checklist — every known open item
+
+Generated 2026-09-24 from `2026-09-21-full-codebase-adversarial-review.md` (both of its inventories)
+merged with `2026-09-23-remediation-checklist.md` and the items found since.
+
+**Why this file exists.** The 09-23 checklist carries 56 of the review's ~112 findings, asserts 16 P4
+items it never lists, drops the fix state of six closed ones, and produced at least one remediation
+step that would have been dead code (L-RSS → `requireTransactionCaps`, which has no Conway caller).
+Working it top-down silently skips ten open High findings. This file is the complete set; the 09-23
+checklist remains useful for the per-item remediation prose it does carry.
+
+**Status column** from the review: `C` confirmed at source, `C/P` confirmed mechanism with one
+plausible link, `P` plausible. Severity is the review's, except where a later pass corrected it
+(noted inline).
+
+---
+
+## Fixed (this session)
+
+- [x] **K-VRFBIND** — Critical — header VRF key never bound to the registered `vrfKeyHash` — `fa5481c24`
+- [x] **L-CERT** — Critical — certified EB folded on the header bit alone — `964a9fe52` + `ba51f1742`; residual **L-CERTFOLLOW** below
+- [x] **MI-STMIDX** — Critical (re-graded from Med-High) — STM lottery index lower bound absent — `af802b4c7`
+- [x] **MI-ARCHLINK** — High — archive extraction through a pre-planted directory symlink, destructive via `deleteIfExists` — `ec6452e2c`
+- [x] **L-RSS / RUL-03** — CONSENSUS-CRITICAL (filed Med-High) — `maxRefScriptSizePerTx` unenforced — `22f6c661d`; residual **RUL-81** below
+
+## Fixed earlier, with residuals that are still open
+
+- [x] **L-VOTE** — `d2e08f133` — complete, no residual
+- [x] **L-GOV** — `7f26c82f2` — residual **K-GOVGUARD**
+- [x] **L-GB** — `30399b0f1` + `91ade5874` (UTxO axis) — residuals **L-PARTIAL**, reward overlay
+- [x] **L-W35** — `ef54ebd75` — residual **D-IDXRANGE**
+- [x] **L-SLOT** — `91ade5874` — residual **R-GATEBSLOT**
+- [x] **M-BATCH** — `281477e7d` — residual **M-BATCH2**
+- [~] **L-FEE** — PARTIAL → **L-FEE-DJ**, **L-EXU**
+- [~] **L-RAT** — PARTIAL → **L-ENACT2**
+- [~] **N-TXS** — PARTIAL → **L-BODY10S**
+
+---
+
+
+## High — from the review's prioritized register (17)
+
+- [ ] **M-ISVALID** — High — `C` — Peer-controlled wire `is_valid` stored and forged verbatim into `invalid_transactions`  
+      _ledger-conway / consensus · activation: default, any peer_
+- [ ] **M-FORGEDEP** — High — `C` — Forge dependency oracle receives the *filtered* snapshot; a child of a TTL- or EB-reserved parent is packed → `BadInputsUTxO`  
+      _node-app / ledger-conway · activation: default (TTL); Leios producer (EB)_
+- [ ] **K-KPARAM** — High — `C` — k compiled to 2160; magic-164 k = 108, Preview 432 → 20× / 5× over-deep rollback, no deep-fork ban  
+      _consensus / node-app · activation: default, non-mainnet_
+- [ ] **F-P2MULTI** — High — `C` — Phase-2 never evaluated on `--peers`; banner prints `phase-2 : follow enforce (halts)`; caveat vanishes when the ledger gate is armed  
+      _node-app · activation: default `--peers`_
+- [ ] **L-REFUND** — High — `C` — Cross-tx `unreg_cert` refund credited unbounded to value conservation → arbitrary mint in bean's view  
+      _ledger-conway · activation: default_
+- [ ] **L-COLW** — High — `C` — Collateral inputs contribute no vkey-witness need unless the *Byron* bootstrap gate is on  
+      _ledger-conway · activation: default_
+- [ ] **L-PPFREEZE** — High — `C` — Rewards computed from *live* pool params, not the frozen `go` snapshot's  
+      _ledger-conway · activation: default; every pool re-registration_
+- [ ] **P-CTXERR** — High — `C` — V1 ScriptContext translation fabricates (inline datum / ref script / ref input / Byron output) where the reference fails the tx  
+      _ledger-conway · activation: default; V1, Byron any version_
+- [ ] **P-FORCE** — High — `C` — Builtin over-force / under-apply errors deferred to saturation or halt; a discarded mis-forced builtin succeeds  
+      _plutus-uplc · activation: default, all versions_
+- [ ] **P-DATACOST** — High — `C` — Constant-cost Data builtins do an unbudgeted O(bytes×depth) re-decoding walk  
+      _plutus-uplc · activation: default; mempool + follow_
+- [ ] **D-BVEC** — High — `C` — Segregated body vectors not length-checked; short witness vector padded with an empty set  
+      _ledger-conway · activation: default follow_
+- [ ] **D-AUX** — High — `C` — `auxiliary_data_hash` and metadatum bounds enforced only in the mempool, never on the block path  
+      _ledger-conway · activation: default follow / Gate B_
+- [ ] **N-SINK** — High — `C` — ~119 MiB never-drained mux reassembly per inbound connection; per-IP cap waived for the loopback forward  
+      _network-mux / network-protocols · activation: inbound public N2N_
+- [ ] **N-PROMO** — High — `C/P` — Producer sends `MsgInit` on protocol 4 before the relay can promote its allowlist — the recorded mux-4 kill  
+      _node-diffusion · activation: relay backhaul_
+- [ ] **L-VOTEID** — High — `C` — `voter_id` unauthenticated; recovery scan accepts a re-stamped vote → invalid cert or suppressed own certification  
+      _consensus/leios · activation: magic-164, any peer_
+- [ ] **L-VFLOOD** — High — `C` — O(committee) BLS pairings per junk vote; 65 536 per message; on the drain thread under the RB monitor  
+      _consensus / network-protocols · activation: magic-164, any peer_
+- [ ] **L-GOVPARAM** — High — `C` — Leios params (committee size, τ, EB limits) read once from the genesis file; enacted changes ignored  
+      _node-app · activation: magic-164_
+
+## Medium-High — from the review's prioritized register (15)
+
+- [ ] **L-EXU** — Med-High — `C` — **New in bb245a21f:** block path prices ex-units before capping → `ArithmeticException` escapes (single-peer wedge) or negative minFee  
+      _ledger-conway · activation: default; SPO block_
+- [ ] **L-FEE-DJ** — Med-High — `C` — L-FEE not applied on the Dijkstra path (Gate B): 2-arg `requireFeeAndSize` prices no script term  
+      _ledger-dijkstra · activation: magic-164_
+- [ ] **L-ENACT2** — Med-High — `C` — L-RAT retry no-ops after a partial fan-out; validator/mempool stay on stale pparams, boundary marked done  
+      _node-app · activation: default, snapshot boot_
+- [ ] **L-PRET** — Med-High — `C` — Pool-retirement epoch bound never validated; `ProtocolParams` has no `eMax`  
+      _ledger-conway · activation: default_
+- [ ] **L-RWPP** — Med-High — `C` — ρ/τ/a₀/nOpt frozen at boot; no enact sink refreshes them  
+      _ledger-conway / node-app · activation: default; latent until enacted_
+- [ ] **L-RATFRZ** — Med-High — `C` — Live RATIFY tallies a live DRep distribution against a snapshot-frozen electorate; unknown DRep = expired; feeds deposit return → σ  
+      _ledger-conway / node-app · activation: default, snapshot boot_
+- [ ] **D-BSIZE** — Med-High — `C` — Declared `block_body_size` never compared with the actual body (`WrongBlockBodySizeBBODY` absent)  
+      _network-protocols · activation: default follow_
+- [ ] **D-HDRARITY** — Med-High — `C/P` — Live header decoder discards every array arity; bean's own `PraosHeader` rejects the same bytes  
+      _network-protocols / consensus · activation: default follow_
+- [ ] **D-POP** — Med-High — `C` — Tag-19 PoP verified only in Gate B; mempool and block apply store the key unverified; javadocs claim otherwise  
+      _ledger-conway / node-app · activation: magic-164_
+- [ ] **L-POPDST** — Med-High — `C` — Gate B PoP rule resolves the DST from a property defaulting to `SIGNING_SUITE`; W36 committee uses `POP_SUITE`  
+      _crypto / node-app · activation: magic-164 unless `-D…pop.dst=pop`_
+- [ ] **L-BODY10S** — Med-High — `C` — Standing notify thread still blocks 10 s on `fetchBlockOrNull` (N-TXS not closed)  
+      _network-protocols · activation: magic-164_
+- [ ] **S-IMM-CRC** — Med-High — `C` — ImmutableDb has no content integrity; the index hash is never checked against the bytes; restart replay trusts it  
+      _storage · activation: default; media fault_
+- [ ] **S-IMM-DIRSYNC** — Med-High — `C/P` — New segment never directory-fsynced → `durableTip` (the overlay-checkpoint clamp) over-promises by one segment  
+      _storage · activation: default; crash_
+- [ ] **S-IMM-ENOSPC** — Med-High — `C` — Failed append leaves an untruncated partial record; scan heals in place before continuity checks → unopenable store  
+      _storage · activation: default; disk full_
+- [ ] **C-KESOC** — Med-High — `C` — `PoolKeys.loadFrom` never checks `kes.skey` ↔ op-cert hot key nor the op-cert cold signature → silent 100 % orphans  
+      _node-app · activation: default producer_
+
+## Medium — from the review's prioritized register (21)
+
+- [ ] **K-FPARAM** — Medium — `C` — f = 1/20 hardcoded on the multi-peer validator; forge reads genesis  
+      _node-app · activation: latent (all nets 0.05)_
+- [ ] **K-ETASWALLOW** — Medium — `C` — From-genesis η engine swallows a fold failure; block stays adopted, VRF contribution lost  
+      _node-app · activation: magic-164 producer_
+- [ ] **F-SINKROLL** — Medium — `C` — `CompositeBlockSink.rollbackTo/begin/endReorgBatch` fan out with no containment (unlike `applyBlock`)  
+      _consensus · activation: structural_
+- [ ] **N-BFPRE** — Medium — `C` — BlockFetch preflight reads up to 4096 bodies / 8 MiB then answers `MsgNoBlocks`  
+      _network-protocols · activation: inbound N2N_
+- [ ] **N-ACCLOG** — Medium — `C` — One unthrottled WARNING per refused connection, pre-handshake (disk-full precedent)  
+      _network-protocols · activation: inbound_
+- [ ] **D-IDXRANGE** — Medium — `C` — `invalid_transactions` indices never range-checked; out-of-range = every tx valid  
+      _ledger-conway · activation: W35 / segwit follow_
+- [ ] **D-REFTYPE** — Medium — `C` — `script_ref` type and block/header era discriminants still `(int) readUInt()` (L-W35 class, every block)  
+      _ledger-conway / network-protocols · activation: every block_
+- [ ] **D-TXOUT** — Medium — `C` — Babbage TxOut decoded as an open map; no required keys; unknown keys skipped  
+      _ledger-conway · activation: mempool / forge / EB_
+- [ ] **L-KEYREG1ST** — Medium — `C` — Registration tool registers the FIRST envelope; runbook orders `[previous, current]`  
+      _node-app · activation: operator_
+- [ ] **L-ENVREGEX** — Medium — `C` — A malformed envelope is silently skipped by the regex loader; the documented all-must-load contract is false  
+      _node-app · activation: operator_
+- [ ] **L-EBMEM** — Medium — `C` — `LeiosRelayStore` retention is count-only (8192 × up to 1 MB)  
+      _network-protocols · activation: magic-164 relay_
+- [ ] **S-EBTX-GROW** — Medium — `C` — `eb-txs` sidecar unbounded under the default archival retention; its doc says otherwise  
+      _node-app / storage · activation: default Leios node_
+- [ ] **S-LSM-COMPACT-HEAP** — Medium — `C` — Compaction materialises every index record on heap on the fold thread although the input is sorted  
+      _storage · activation: from-genesis; latent cliff_
+- [ ] **S-LSM-TRUNCATE** — Medium — `C` — `truncate()` rewinds `nextRunSeq` before deleting; an IO error wedges every later flush  
+      _storage · activation: reset path_
+- [ ] **S-IMM-FSYNCERR** — Medium — `P` — Failed segment fsync retried then believed; `durableTip` advances over dropped pages  
+      _storage · activation: fsync error_
+- [ ] **C-KESGEN** — Medium — `C` — `slotsPerKESPeriod`/`maxKESEvolutions` compiled (129 600 / 62); devnet genesis says 60  
+      _node-app · activation: non-public nets_
+- [ ] **L-GOVPRUNE** — Medium — `C` — Live `GovState` never drops enacted/expired proposals; post-snapshot proposals never expire  
+      _ledger-conway / node-app · activation: default snapshot boot_
+- [ ] **L-PLEDGE** — Medium — `C` — Pledge decoded unranged, compared signed → `2^64−1` pledge paid full rewards  
+      _ledger-conway · activation: default_
+- [ ] **P-CASECONST** — Medium — `P` — `case` on a builtin constant gated by UPLC version only, no PV/variant gate  
+      _plutus-uplc · activation: V3 PV9–10_
+- [ ] **P-LISTMEM** — Medium — `P` — List size measure is element count, not sum (`listToArray`)  
+      _plutus-uplc · activation: V3 PV11_
+- [ ] **O-PEERS** — Medium — `C` — `/peers` inherits `--metrics-bind`; an off-box metrics deployment silently exposes producer topology, unauthenticated  
+      _node-app · activation: off-box metrics_
+
+## Low-Medium / Low — from the review's prioritized register (24)
+
+- [ ] **K-GOVGUARD** — Low-Med — `C` — `GovernanceTracker` idempotency guard is slot-only  
+      _consensus · activation: same-slot fork_
+- [ ] **K-COMPOSITE3** — Low-Med — `C` — `CompositeBlockSink` does not override 3-arg `applyBlock` / `applyCertifiedBlock` (decorator contract)  
+      _consensus · activation: latent_
+- [ ] **K-OBSOLETE** — Low-Med — `C` — `MAX_SUPPORTED_PROTOCOL_MAJOR = 11` while forging 12; no accept-side ObsoleteNode halt  
+      _node-app · activation: —_
+- [ ] **F-SNAPWARN** — Low-Med — `C` — Non-producer public followers boot `WARN_ONLY` snapshot verification; no banner row  
+      _node-app · activation: default follower_
+- [ ] **F-TARGETSIZE** — Low — `C` — `--target` path passes `maxBlockBodySize = 0` (check disabled)  
+      _node-app · activation: `--target`_
+- [ ] **F-DEFERRED** — Low — `C` — `DeferredRules.CURRENT` stale in both directions  
+      _node-app · activation: —_
+- [ ] **F-TICK** — Low — `P` — Same-tick candidate fall-through multiplies the 4 s fetch budget under `selectionMonitor`  
+      _node-app · activation: many stalled peers_
+- [ ] **N-PXSPOOF** — Low-Med — `C` — PROXY header parsed on every inbound socket when `--expect-proxy-header` is on; label spoofable  
+      _network-protocols · activation: default off_
+- [ ] **D-ENV** — Low-Med — `C` — Indefinite-length tx envelope mis-read two ways (`ConwayTx` rejects; `StandaloneTxEnvelope` reads `is_valid=true`)  
+      _ledger-conway / consensus · activation: tx wire_
+- [ ] **D-BODYREQ** — Low-Med — `C` — `transaction_body` has no required-key check (0/1/2)  
+      _ledger-conway · activation: mempool / EB_
+- [ ] **M-PACKQ** — Low-Med — `P` — `BlockPacker` re-encodes the whole body per candidate, no early exit (instrument first)  
+      _consensus · activation: deep mempool_
+- [ ] **M-BATCH2** — Low — `C` — Undecodable block inside a batch does not `null`-poison the spent union  
+      _node-app · activation: R1 armed_
+- [ ] **M-HASTX** — Low-Med — `C` — `hasTx` takes the mempool monitor per announced txid (the convoy `sizeLockFree` removed)  
+      _ledger-conway · activation: inbound peers_
+- [ ] **S-LSM-RUNCRC** — Low-Med — `C` — LSM run files and MANIFEST carry no checksum (acknowledged in-code)  
+      _storage · activation: media fault_
+- [ ] **S-UTXO-STAGE** — Low-Med — `C` — Overlay bookkeeping mutated before the failure-capable flush  
+      _consensus · activation: flush error_
+- [ ] **S-IMM-FORCEORDER** — Low — `C` — Forced append fsyncs the new segment before the older dirty one  
+      _storage · activation: latent_
+- [ ] **C-BATCHACC** — Low — `C` — Dalek batch accept not re-checked against libsodium (replay-only today)  
+      _node-app · activation: replay_
+- [ ] **L-PARTIAL** — Low — `P` — Gate B cert/gov overlays advance before `state.apply`  
+      _node-app · activation: apply throw_
+- [ ] **L-DISJ** — Low-Med — `C` — `ScriptPurposePlan` disjointness has no PV gate; whole family (incl. `MissingRequiredDatums`) default-off  
+      _ledger-conway · activation: armed only_
+- [ ] **P-ARRLENIENT** — Low-Med — `C` — `indexArray`/`lengthOfArray` accept a `list`  
+      _plutus-uplc · activation: V3 PV11_
+- [ ] **P-VALUEAVAIL** — Low — `P` — CIP-153 `Value` builtins listed as available at PV11  
+      _plutus-uplc · activation: V3 PV11_
+- [ ] **R-REUSE3X** — Low-Med — `C` — New reuse counters over-count 3× (three sinks share one record, no dedup)  
+      _node-app · activation: diagnostics_
+- [ ] **R-GATEBSLOT** — Low-Med — `P` — Gate B validity-interval slot (announce vs certify) reasoned, not observed  
+      _node-app · activation: enforce flip_
+- [ ] **O-GAUGE** — Low — `C` — Mempool gauge walks the whole mempool per scrape  
+      _node-app · activation: scrape_
+
+---
+
+## Carried from the 09-18 register — OPEN, and absent from the 09-23 checklist
+
+These are the ten the 09-23 checklist would have you skip entirely.
+
+- [ ] **L-A1** — High — OPEN; re-ranked — the blocker is wiring, not machinery (F-P2MULTI note)
+- [ ] **L-SDH** — High — OPEN (`ConwayTx.java:457` still `skipValue`)
+- [ ] **L-A3** — High — OPEN (`ProducerWiring.java:384-390` unchanged)
+- [ ] **L-SNAP** — High — OPEN (not re-derived this pass)
+- [ ] **N-W3** — High — OPEN
+- [ ] **S-FLUSH** — High — OPEN; new twin at `SnapshotUtxoLsm.restoreSettled:782-788`
+- [ ] **P-PEEL** — High — OPEN
+- [ ] **A-ERA** — High — OPEN; era discriminants also narrowed off the wire (D-REFTYPE)
+- [ ] **L-CKPT** — High — OPEN (`rewardFeeSnapshot`); S-4 `byte[]`/`ArrayList` half FIXED, `HashMap` pre-size half OPEN (Low — behind the container SHA-256)
+- [ ] **L-TERM** — Med-High — OPEN
+
+### Medium, OPEN, unchanged (one grouped row in the review)
+
+- [ ] **L-A4r** — Medium
+- [ ] **L-TRACK** — Medium
+- [ ] **N-SDU** — Medium
+- [ ] **P-FLAT** — Medium — sharpened: a 4096-bit RSA modulus zigzags to 4097 bits and is false-rejected by `MAX_NATURAL_BITS`
+- [ ] **P-EQ** — Medium
+- [ ] **M-GOD2** — Medium
+- [ ] **M-EBTTL** — Medium
+- [ ] **N-HS** — Medium
+- [ ] **S-PRUNE** — Medium
+- [ ] **L-NET** — Medium
+- [ ] **L-GOV2** — Medium — the missing-action half
+- [ ] **ARCH-GOD** — Medium — `FullNodeMain` is 6440 lines
+- [ ] **ARCH-DUAL** — Medium
+
+### Low, OPEN, unchanged
+
+- [ ] **C-SCRATCH** — Low
+- [ ] **N-KA** — Low
+- [ ] **N-PS** — Low
+
+
+---
+
+## Filed since the review
+
+- [ ] **L-CERTFOLLOW** — High — a pure follower cannot derive the Leios committee, so L-CERT's common
+      case is MONITOR/body-only rather than verified. `CommitteeState` is entangled with the
+      producer's state machine. Does not affect darwin-2, which produces.
+- [ ] **RUL-81** — Dijkstra's `batchNonDistinctRefScriptsSize` against governance-updatable pparam 35,
+      batch-scoped. Conway's hardcoded 204 800 is correct there only while bean treats pparams 34-37
+      as defaults.
+- [ ] **S-FLUSH twin** — `SnapshotUtxoLsm.restoreSettled:782-788`, reported alongside S-FLUSH.
+
+## Not findings — tracked so they are not rediscovered
+
+- [ ] **P4 architectural debt** — the 09-23 checklist's priority matrix asserts 18 items and lists 2
+      (decompose `FullNodeMain`; virtual-thread synchronisation hygiene). The other 16 were never
+      written down anywhere. They must be re-derived from the review's architecture section or the
+      claim dropped — right now the count is the only evidence they exist.
+- [ ] **L-SNAP is an unknown, not a sized item** — carried as High *and* listed among what the review
+      explicitly did not verify this pass (`SnapshotLoader` MemPack not re-derived).
+
+## Operational, not code
+
+- [ ] **Mithril verdict** — a `submitted single signature` at/after 2026-09-26T21:44:51Z confirms the
+      key-label fix; silence through 2026-10-01T21:44:51Z falsifies. Silence at epoch 658 alone
+      decides nothing (p ≈ 0.805 per epoch).
+- [ ] **Merge `fix/l-cert-verify-eb-certificates`** — 422 tests green, not fast-forwarded to master.
+- [ ] **Nothing is pushed** — every commit from this work is local.
+
