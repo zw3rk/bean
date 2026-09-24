@@ -370,13 +370,48 @@ public record ProtocolParams(
    *
    * <p>{@code totExUnits} is the sum over the transaction's redeemers, taken as {@link BigInteger}
    * so no redeemer population can overflow the aggregate before it is priced.
+   *
+   * <p><b>Narrowing overload.</b> L-EXU: the four-term sum does not fit a {@code long} for every
+   * wire-legal input, so a rule that must not throw an {@link ArithmeticException} — anything on
+   * the follow path — calls {@link #minFeeExact} instead. This form is kept for the callers that
+   * only ever ask about in-range parameters (block-packing limits, tests) and throws rather than
+   * wrapping.
    */
   public long minFee(
       long txSizeBytes, long refScriptsSize, BigInteger exUnitsMem, BigInteger exUnitsSteps) {
-    return txSizeBytes * minFeeA
-        + minFeeB
-        + tierRefScriptFee(minFeeRefScriptCostPerByte, refScriptsSize)
-        + txScriptFee(exUnitsMem, exUnitsSteps);
+    return minFeeExact(txSizeBytes, refScriptsSize, exUnitsMem, exUnitsSteps).longValueExact();
+  }
+
+  /**
+   * L-EXU: the Conway minimum fee as the unbounded integer upstream computes ({@code Coin} wraps a
+   * Haskell {@code Integer}), so no wire-legal transaction can make the arithmetic itself
+   * misbehave.
+   *
+   * <p>Every term here is attacker-influenced and none is bounded by a rule that runs first:
+   *
+   * <ul>
+   *   <li>{@code txscriptfee} is priced from the redeemers' declared {@code ex_units}, two unranged
+   *       wire {@code uint}s. 18 redeemers at {@code mem = 2^63−1} price above {@code
+   *       Long.MAX_VALUE} at mainnet {@code priceMem}, and {@code Ratio.ceilingToLong} answered
+   *       that with an {@link ArithmeticException} — which no follow-path frame catches.
+   *   <li>Tuned just below that, the script term fits but the <em>sum</em> does not, and a {@code
+   *       long} addition wraps NEGATIVE: every transaction then clears the minimum.
+   *   <li>The tiered reference-script term grows as {@code 1.2^(size/25600)}; the RUL-03 cap that
+   *       bounds {@code size} runs after the fee rule, not before it.
+   * </ul>
+   *
+   * <p>Computing in {@link BigInteger} removes all three without changing a single in-range
+   * verdict: a minimum above {@code Long.MAX_VALUE} is one no fee can meet (max ada supply is
+   * {@code 45e15}), so upstream rejects those transactions too — this only makes bean reject them
+   * as {@code FeeTooSmallUTxO} instead of halting on them.
+   */
+  public BigInteger minFeeExact(
+      long txSizeBytes, long refScriptsSize, BigInteger exUnitsMem, BigInteger exUnitsSteps) {
+    return BigInteger.valueOf(txSizeBytes)
+        .multiply(BigInteger.valueOf(minFeeA))
+        .add(BigInteger.valueOf(minFeeB))
+        .add(tierRefScriptFeeExact(minFeeRefScriptCostPerByte, refScriptsSize))
+        .add(txScriptFeeExact(exUnitsMem, exUnitsSteps));
   }
 
   /**
@@ -393,12 +428,20 @@ public record ProtocolParams(
    * matching how the other optional scalars here treat "unset". Non-positive aggregates price at
    * zero too: the dedicated {@code requireExUnits} rule is what rejects negative declared units,
    * and the fee term must never be reduced by one.
+   *
+   * <p>L-EXU: narrowing form. {@code ex_units} are unranged on the wire, so the exact term does not
+   * always fit — the follow path calls {@link #txScriptFeeExact}.
    */
   public long txScriptFee(BigInteger exUnitsMem, BigInteger exUnitsSteps) {
+    return txScriptFeeExact(exUnitsMem, exUnitsSteps).longValueExact();
+  }
+
+  /** {@link #txScriptFee} without the narrowing — see {@link #minFeeExact} (L-EXU). */
+  public BigInteger txScriptFeeExact(BigInteger exUnitsMem, BigInteger exUnitsSteps) {
     BigInteger mem = exUnitsMem.signum() > 0 ? exUnitsMem : BigInteger.ZERO;
     BigInteger steps = exUnitsSteps.signum() > 0 ? exUnitsSteps : BigInteger.ZERO;
     if (mem.signum() == 0 && steps.signum() == 0) {
-      return 0;
+      return BigInteger.ZERO;
     }
     Ratio memPrice = priceMem == null ? Ratio.ZERO : priceMem;
     Ratio stepPrice = priceSteps == null ? Ratio.ZERO : priceSteps;
@@ -406,7 +449,7 @@ public record ProtocolParams(
         new Ratio(mem, BigInteger.ONE)
             .multiply(memPrice)
             .add(new Ratio(steps, BigInteger.ONE).multiply(stepPrice));
-    return total.numerator().signum() <= 0 ? 0 : total.ceilingToLong();
+    return total.numerator().signum() <= 0 ? BigInteger.ZERO : total.ceiling();
   }
 
   /**
@@ -417,6 +460,16 @@ public record ProtocolParams(
    * tierRefScriptFee} (a per-tier floor would diverge on fractional prices).
    */
   public static long tierRefScriptFee(Ratio costPerByte, long refScriptsSize) {
+    return tierRefScriptFeeExact(costPerByte, refScriptsSize).longValueExact();
+  }
+
+  /**
+   * {@link #tierRefScriptFee} without the narrowing (L-EXU). The tier price grows by a factor 1.2
+   * every {@link #REF_SCRIPT_COST_STRIDE} bytes, and the RUL-03 cap that bounds {@code
+   * refScriptsSize} runs <em>after</em> the fee rule — so the {@code long} form can be reached with
+   * a measurement that overflows it.
+   */
+  public static BigInteger tierRefScriptFeeExact(Ratio costPerByte, long refScriptsSize) {
     Ratio acc = Ratio.ZERO;
     Ratio curTierPrice = costPerByte;
     long n = refScriptsSize;
@@ -425,7 +478,7 @@ public record ProtocolParams(
       curTierPrice = curTierPrice.multiply(REF_SCRIPT_COST_MULTIPLIER);
       n -= REF_SCRIPT_COST_STRIDE;
     }
-    return acc.add(Ratio.ofLong(n).multiply(curTierPrice)).floorToLong();
+    return acc.add(Ratio.ofLong(n).multiply(curTierPrice)).floor();
   }
 
   /** Minimum coin an output of {@code serializedSize} bytes must hold. */

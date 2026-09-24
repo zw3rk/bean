@@ -674,6 +674,14 @@ public final class LedgerValidator implements AdmissionRules {
     // These hold regardless of the phase-2 outcome (checked in UTXO, before scripts).
     requireValidityInterval(tx, slot);
     requireMaxTxSize(blockTx.size());
+    // L-EXU: the declared execution-unit cap binds BEFORE the fee rule prices those same units,
+    // mirroring the order the mempool already runs (LED-1). Upstream's UTXO rule accumulates its
+    // failures rather than short-circuiting, so which of the two a doubly-bad transaction reports
+    // is bean's choice; capping first keeps the priced aggregate bounded by a protocol parameter
+    // instead of by the wire domain. It is a defence in depth, not the fix: maxTxExUnits is unset
+    // on tool/test parameters and absent from the admission overload, which is why the min-fee
+    // arithmetic below is exact on its own.
+    requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
     // feesOK is unconditional — the min-fee binds even when invalid (M-4). L-FEE: the witness set
     // is passed so the execution-unit term (txscriptfee) is charged on the block path too.
     requireMinFee(tx, blockTx.size(), blockTx.witnessSet());
@@ -689,7 +697,7 @@ public final class LedgerValidator implements AdmissionRules {
     // and independently of the phase-2 outcome, exactly like the min-fee rule above, so it binds on
     // the chain-invalid branch too (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
-    requireExUnits(tx, blockTx.witnessSet()); // ExUnitsTooBigUTxO
+    // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     requireRefScriptSizeCap(tx); // RUL-03 ConwayTxRefScriptsSizeTooBig
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
     // the is_valid split in UTXOS), but bean ran them only on the chain-VALID branch below — so a
@@ -1168,14 +1176,22 @@ public final class LedgerValidator implements AdmissionRules {
         exUnitsSteps = exUnitsSteps.add(BigInteger.valueOf(redeemer.exUnitsSteps()));
       }
     }
-    long minFee =
-        pparams.minFee(size, totalReferenceScriptsSize(tx), exUnitsMem, exUnitsSteps);
-    if (tx.fee() < minFee) {
+    // L-EXU: the comparison is made in the unbounded domain upstream's `Coin` (an `Integer`) uses.
+    // Every term of the minimum is attacker-influenced and none is bounded by a rule that runs
+    // earlier, so the `long` sum could both throw an uncaught ArithmeticException (the single-peer
+    // follow wedge) and wrap NEGATIVE, in which case every transaction cleared the minimum. See
+    // ProtocolParams.minFeeExact.
+    BigInteger minFee =
+        pparams.minFeeExact(size, totalReferenceScriptsSize(tx), exUnitsMem, exUnitsSteps);
+    if (BigInteger.valueOf(tx.fee()).compareTo(minFee) < 0) {
       // #42(B): carry the structured FeeTooSmallUTxO(minFee, theFee) so the N2C reject is a real
       // HardForkApplyTxErr the client can decode (the ledger order is expected-min then supplied).
+      // The wire form is a uint coin, so a minimum that does not fit is reported saturated; the
+      // text carries the exact value, and the verdict itself never depended on the narrowing.
+      long reportedMinFee = minFee.min(BigInteger.valueOf(Long.MAX_VALUE)).longValueExact();
       throw new ValidationException(
           "fee " + tx.fee() + " below min-fee " + minFee + " for tx " + id(tx),
-          new ConwayApplyTxErr.FeeTooSmall(minFee, tx.fee()));
+          new ConwayApplyTxErr.FeeTooSmall(reportedMinFee, tx.fee()));
     }
   }
 
