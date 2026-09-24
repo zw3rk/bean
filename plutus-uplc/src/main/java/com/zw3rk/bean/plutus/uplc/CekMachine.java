@@ -337,6 +337,12 @@ public final class CekMachine {
     while (true) {
       state = step(state, stack, costModel);
       if (state instanceof CekState.Halted(var result)) {
+        // Fail-closed backstop. Since P-FORCE this is unreachable: handleReturn's Force case
+        // refuses a force unless the builtin still expects one, and applyFunToArg refuses an
+        // argument unless every force has been supplied, so no ill-formed BuiltinApp can be
+        // constructed in the first place. It used to be the ONLY arity check, which is exactly why
+        // a mis-forced builtin that never became the top-level result went unnoticed. Kept as an
+        // assertion of that invariant, not as the enforcement point.
         if (result instanceof CekValue.BuiltinApp(var b, var args, var f)) {
           int req = requiredForceCount(b);
           if (f > req || (!args.isEmpty() && f < req)) {
@@ -455,8 +461,33 @@ public final class CekMachine {
                   : new CekState.Error(
                       "Cannot force a lambda — only delayed computations can be forced");
           case CekValue.BuiltinApp(var b, var a, var f) -> {
-            if (!a.isEmpty()) {
-              yield new CekState.Error("Cannot force a partially-applied builtin");
+            // P-FORCE. A builtin may be forced only while it still *expects* a type argument.
+            // Upstream's `forceEvaluate` matches the runtime against `BuiltinExpectForce` and
+            // otherwise throws BuiltinTermArgumentExpectedMachineError *there and then*
+            // (IntersectMBO/plutus@252301cbb76fab8b764f26338e9c0682275b05a4,
+            // untyped-plutus-core/src/UntypedPlutusCore/Evaluation/Machine/Cek/Internal.hs
+            // `forceEvaluate`). Every DefaultFun's type scheme puts all its foralls before its term
+            // arguments, so "still expects a force" is exactly `forces < requiredForceCount` with
+            // no argument collected yet.
+            //
+            // bean used to just increment the counter here and let the halt-time check in run()
+            // catch the mismatch. That check only ever sees the *top-level* value, so a mis-forced
+            // builtin that is DISCARDED — bound to an unused lambda parameter, dropped in an
+            // ifThenElse branch — was never checked at all and the script succeeded where every
+            // other node fails it: is_valid=true against the network's false, from a ~20-byte
+            // script anyone can post.
+            int req = requiredForceCount(b);
+            if (f >= req || !a.isEmpty()) {
+              yield new CekState.Error(
+                  "Builtin "
+                      + b.name()
+                      + " expects no further force ("
+                      + req
+                      + " required, "
+                      + f
+                      + " applied, "
+                      + a.size()
+                      + " arg(s) collected)");
             }
             yield new CekState.Returning(new CekValue.BuiltinApp(b, a, f + 1));
           }
@@ -592,18 +623,25 @@ public final class CekMachine {
       }
 
       case CekValue.BuiltinApp(var builtin, var args, var f) -> {
+        // P-FORCE. A builtin may take a term argument only once every type argument it expects has
+        // been supplied. Upstream's `applyEvaluate` matches the runtime against
+        // `BuiltinExpectArgument` and otherwise throws UnexpectedBuiltinTermArgumentMachineError
+        // *at this apply* (Cek/Internal.hs `applyEvaluate`). Collecting the argument and only
+        // noticing at saturation — or, for a never-saturated builtin, at halt — let a mis-forced
+        // builtin be discarded unchecked and the script succeed. Checked before `withArg` so the
+        // error is raised where upstream raises it, whatever happens to the value afterwards.
+        int reqForces = requiredForceCount(builtin);
+        if (f != reqForces) {
+          yield new CekState.Error(
+              "Builtin "
+                  + builtin.name()
+                  + " requires "
+                  + reqForces
+                  + " force(s) before its arguments but got "
+                  + f);
+        }
         var saturated = new CekValue.BuiltinApp(builtin, args, f).withArg(arg);
         if (saturated.args().size() == builtin.arity()) {
-          int reqForces = requiredForceCount(builtin);
-          if (saturated.forces() != reqForces) {
-            yield new CekState.Error(
-                "Builtin "
-                    + builtin.name()
-                    + " requires "
-                    + reqForces
-                    + " force(s) but got "
-                    + saturated.forces());
-          }
           try {
             CekValue r = evalBuiltin(builtin, saturated.args(), costModel);
             if (TRACE) {
