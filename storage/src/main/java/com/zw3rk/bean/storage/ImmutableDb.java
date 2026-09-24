@@ -947,6 +947,11 @@ public final class ImmutableDb implements AutoCloseable {
       }
     }
     active = segments.get(ids.get(ids.size() - 1)); // highest id is the tail
+    // S-IMM-ENOSPC: only NOW, past every identity and continuity check above, is the torn-tail heal
+    // allowed to run — it shortens the file irreversibly, and a store this open is about to reject
+    // must be handed back to the operator with every byte it had. Only the tail can carry one: a
+    // sealed segment is scanned with requireCompleteTail, which throws instead of recording a heal.
+    active.healTornTail();
   }
 
   /**

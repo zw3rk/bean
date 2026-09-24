@@ -83,6 +83,7 @@ final class Segment implements AutoCloseable {
   private final AtomicInteger inflight = new AtomicInteger();
 
   private long appendOffset;
+  private long pendingHealOffset = -1; // S-IMM-ENOSPC: torn-tail length recorded by #scan, or -1
   private long count;
   private long firstBlock = -1;
   private long lastBlock = -1;
@@ -279,6 +280,20 @@ final class Segment implements AutoCloseable {
             + " re-written; this store will not advance its durable frontier again"
             + " (S-IMM-FSYNCERR)",
         cause);
+  }
+
+  /**
+   * Raise the {@link IOException} a failing filesystem would have raised, when the module's fault
+   * harness has armed {@link
+   * RollbackUtxoStoreSupport.FaultPoint#IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE}. A no-op otherwise.
+   */
+  private static void injectedWriteFailure() throws IOException {
+    try {
+      RollbackUtxoStoreSupport.fault(
+          RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE);
+    } catch (RuntimeException injected) {
+      throw new IOException("injected segment write failure", injected);
+    }
   }
 
   /** Note a completed durability force for {@link #forceRecorderForTest}. */
@@ -565,17 +580,21 @@ final class Segment implements AutoCloseable {
             "truncated or corrupt settled record tail in " + file + " at " + pos + "/" + fileSize);
       }
       appendOffset = pos;
-      // Heal the torn tail ON DISK, not only in memory. Setting appendOffset alone leaves the
-      // half-written bytes past pos in the file: while this segment is still the tail nothing
+      // The torn tail must be healed ON DISK, not only in memory. Setting appendOffset alone leaves
+      // the half-written bytes past pos in the file: while this segment is still the tail nothing
       // notices (this scan is the lenient one), but the moment it is SEALED every later open scans
       // it with requireCompleteTail and throws above — on every boot, forever, until an operator
       // deletes the segment by hand. Re-appending does not reliably cover them either: a shorter
-      // record leaves stale bytes between the new end and the old one. force(true) because the
-      // length is metadata, so the shortened file must be durable before anything is appended past
-      // it. EbTxStore.scan already does exactly this (BEAN-AR-20260818-07).
+      // record leaves stale bytes between the new end and the old one (BEAN-AR-20260818-07).
+      //
+      // S-IMM-ENOSPC: the heal is only RECORDED here, not performed. Shortening a file is
+      // irreversible, and this scan runs BEFORE the caller checks record identity and block
+      // continuity — so a store that is about to be rejected would have been silently shortened
+      // first, leaving the operator with less data than they had and an open that still fails.
+      // {@link #healTornTail} performs it, and the caller runs it once it has accepted the scan.
+      // {@link #append} also runs it first, so no writer can ever land a record in front of one.
       if (!readOnly && pos < fileSize) {
-        channel().truncate(pos);
-        channel().force(true);
+        pendingHealOffset = pos;
       }
       return out;
     } catch (IOException e) {
@@ -599,6 +618,7 @@ final class Segment implements AutoCloseable {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot append");
     }
+    healTornTail(); // never write a record in front of a recorded torn tail (S-IMM-ENOSPC)
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
@@ -609,6 +629,7 @@ final class Segment implements AutoCloseable {
       // the last complete record. Recovery must heal that on disk, not only in memory (see #scan).
       RollbackUtxoStoreSupport.fault(
           RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_APPEND_IDENTITY);
+      injectedWriteFailure(); // S-IMM-ENOSPC seam: a filesystem error with the record part-written
       long headerOffset = p + Integer.BYTES;
       long bodyOffset = headerOffset + header.length + Integer.BYTES;
       ByteBuffer suffix =
@@ -630,8 +651,56 @@ final class Segment implements AutoCloseable {
       return new Located(
           blockNo, slotNo, hash.clone(), headerOffset, header.length, bodyOffset, body.length);
     } catch (IOException e) {
-      throw new StorageException("appending block " + blockNo + " to " + file + " failed", e);
+      // S-IMM-ENOSPC: the write failed with the record part-written and THIS PROCESS STILL RUNNING,
+      // so the append cleans up after itself. `appendOffset` is only advanced by the final write
+      // above, so it still names the end of the last complete record; shortening the file to it
+      // undoes the partial record entirely. Without this, the next (shorter) record does not cover
+      // the leftover bytes and a suffix of the failed body survives past the new end — which the
+      // lenient tail scan can later emit as a record whenever its length fields happen to fit,
+      // making the store unopenable on `discontinuous immutable block numbers`.
+      //
+      // force(true) because the length is metadata: the shortened file must be durable before
+      // anything is appended past it. A failure to heal is added as a suppressed cause rather than
+      // replacing the original — the write error is the diagnosis, the failed heal is a detail.
+      StorageException failure =
+          new StorageException("appending block " + blockNo + " to " + file + " failed", e);
+      try {
+        channel().truncate(appendOffset);
+        channel().force(true);
+      } catch (IOException | RuntimeException healFailed) {
+        failure.addSuppressed(healFailed);
+      }
+      throw failure;
     }
+  }
+
+  /**
+   * Perform the torn-tail heal {@link #scan} recorded, if any: shorten the file to its last
+   * complete record and make that length durable. A no-op when nothing is pending or the segment is
+   * read-only.
+   *
+   * <p>Separate from {@code scan} on purpose (S-IMM-ENOSPC): truncation cannot be undone, so it
+   * must not happen until the caller has accepted the records the scan returned. {@link ImmutableDb}
+   * calls it once its identity and continuity checks have passed; {@link #append} calls it before
+   * writing, so the heal can never be skipped by a writer.
+   */
+  void healTornTail() {
+    if (readOnly || pendingHealOffset < 0) {
+      return;
+    }
+    long healTo = pendingHealOffset;
+    try {
+      channel().truncate(healTo);
+      channel().force(true); // the length is metadata: durable before anything is appended past it
+    } catch (IOException e) {
+      throw new StorageException("healing the torn tail of segment " + file + " failed", e);
+    }
+    pendingHealOffset = -1;
+  }
+
+  /** Whether {@link #scan} found a torn tail that {@link #healTornTail} has still to remove. */
+  boolean hasPendingHeal() {
+    return pendingHealOffset >= 0;
   }
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
