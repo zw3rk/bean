@@ -68,7 +68,23 @@ pie title Defect Severity Distribution
 
 ## Phase 2: High-Severity Forge & Admission Integrity (P1)
 
-### [ ] M-ISVALID: Enforce Phase-2 Validity Tag Re-derivation in Mempool & Block Forge
+### [x] M-ISVALID: Enforce Phase-2 Validity Tag Re-derivation in Mempool & Block Forge — FIXED (`f91ecfea0`)
+- **Remediation step 3 corrected.** "Ensure `BlockForge` writes indices into `invalid_transactions`
+  only based on local phase-2 script execution failures" cannot be implemented inside `BlockForge`:
+  it is an encoder, it has no phase-2 seam, and its `RawTx.valid()` handling is load-bearing for the
+  Dijkstra w35/w36 bodies (`Regression_w36_forge_block_transaction_is_valid` round-trips a
+  deliberately invalid transaction through `ForgeLoop`). The guarantee was placed at the boundary
+  instead: `Mempool.Tx.toRawTx()` — the single choke point `bodyTxs`,
+  `ProducerWiring.packForForge` and `ForgeServeMain` all cross — yields no forge input for a
+  transaction not locally established valid, so no such `RawTx` can reach the writer. Steps 1 and 2
+  are implemented as written, in `admitInternal` and additionally in `add(Tx)`, the other funnel.
+- **Blocked test (owner decision).** `ScriptValidityTagTest.standaloneFalseIsRejectedOnlyWhenOwnerGateIsEnabled`
+  (`ledger-conway/src/test/.../ScriptValidityTagTest.java:114-128`) asserts that with the owner gate
+  CLEARED an `is_valid=false` standalone submission is **Accepted** — the finding itself, written
+  down as an expectation. It was left unedited; its name and its first assertion have to change
+  together, which is an owner call, not a green-the-build edit.
+- **Regressions**: `Regression_m_isvalid_peer_controlled_validity_flag` (ledger-conway, 5 tests),
+  `Regression_m_isvalid_forge_never_writes_a_peer_invalid_index` (consensus, 4 tests).
 - **Severity**: High
 - **Files**:
   - [`ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java:89-95`](file:///Users/angerman/Projects/iohk/cardano-bean/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/ConwayTx.java#L89-L95)

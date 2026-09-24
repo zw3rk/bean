@@ -181,7 +181,14 @@ Each finding is **CONFIRMED** (the lead read the cited lines; the mechanism is c
 
 ### M-ISVALID — High — Any peer controls the `is_valid` flag bean forges into `invalid_transactions`
 
-**Status:** CONFIRMED.
+**Status:** CONFIRMED — **FIXED** (`f91ecfea0`; regression `Regression_m_isvalid_*` in ledger-conway
+and consensus). Both halves of the normalisation left the `scriptPlanEnforce` gate, `add(Tx)` gained
+the same refusal, and `Mempool.Tx.toRawTx()` now yields no forge input for a transaction that is not
+locally established valid. `BlockForge`/`ForgeLoop` were left as written: they are encoders with no
+phase-2 seam, and the Dijkstra w35/w36 bodies round-trip a deliberately invalid transaction through
+them, so the "only from a local verdict" guarantee belongs at the mempool→forge boundary instead.
+One existing test, `ScriptValidityTagTest.standaloneFalseIsRejectedOnlyWhenOwnerGateIsEnabled`,
+asserts the pre-fix acceptance and now fails; it was left unedited for the owner.
 
 **Files.** `ledger-conway/…/ConwayTx.java:89-95` (4-element envelope: `valid = r.readBool()` from the wire); `Mempool.java:1091` (`scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured()` → `Boolean.getBoolean` → **default false**, `ScriptPurposePlan.java:100-102`); `Mempool.java:1802-1813` (the **only** normalisation, `withDerivedValidity(true)`, sits inside `if (scriptPlanEnforce)`; it is that method's single caller); `Mempool.java:297-301` (`toRawTx` passes the stored `valid`); `consensus/…/BlockForge.java:97-98,110-112` and `ForgeLoop.java:1189-1191` (write `invalid_transactions` from `tx.valid()`). `evaluatePhase2` (`Mempool.java:4218-4262`) checks `r.valid()` and never compares it with `tx.valid()`.
 

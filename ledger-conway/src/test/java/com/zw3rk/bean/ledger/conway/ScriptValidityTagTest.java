@@ -111,13 +111,40 @@ final class ScriptValidityTagTest {
         });
   }
 
+  /**
+   * M-ISVALID: a standalone submission declaring {@code is_valid=false} is refused whatever the
+   * owner gate says.
+   *
+   * <p>This test previously asserted the opposite — that with {@code ScriptPurposePlan.ENFORCE}
+   * cleared the submission was ACCEPTED — and was named {@code
+   * standaloneFalseIsRejectedOnlyWhenOwnerGateIsEnabled}. That was the M-ISVALID defect written
+   * down as an expectation: because the gate defaults OFF, any peer could submit a script-free tx
+   * with the wire bool {@code 0xf4}, have bean admit, re-diffuse and pack it, and at bean's next
+   * leader slot the forged body listed that index in {@code invalid_transactions}. Every stock node
+   * recomputes the tag, finds the tx valid, and rejects the block — bean self-orphans and the
+   * attacker pays nothing, because a rejected block charges no fee.
+   *
+   * <p>Inverted deliberately, with the owner's approval, rather than quietly: the gate is not a
+   * rollout risk here. This binds ADMISSION only, so it cannot reject a canonical block — bean still
+   * FOLLOWS blocks carrying {@code is_valid=false} transactions, which is the chain's business, not
+   * the mempool's. Upstream refuses the same submission unconditionally
+   * ({@code ValidationTagMismatch}), and the invariant was already stated in the comment at {@code
+   * Mempool.java:1810-1811}; only the wiring sat behind the gate.
+   */
   @Test
-  void standaloneFalseIsRejectedOnlyWhenOwnerGateIsEnabled() {
+  void standaloneFalseIsRejectedWhateverTheOwnerGateSays() {
     byte[] standalone = standalone(false);
     String prior = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
     try {
       System.clearProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
-      assertInstanceOf(Mempool.Accepted.class, Mempool.witnessesValid(1 << 20).admit(standalone));
+      Mempool ungated = Mempool.witnessesValid(1 << 20);
+      Mempool.Rejected offGate =
+          assertInstanceOf(
+              Mempool.Rejected.class,
+              ungated.admit(standalone),
+              "the default posture must refuse a peer-declared is_valid=false (M-ISVALID)");
+      assertTrue(offGate.reason().contains("is_valid=false"));
+
       System.setProperty(ScriptPurposePlan.ENFORCE_PROPERTY, "true");
       Mempool gated = Mempool.witnessesValid(1 << 20);
       Mempool.Rejected rejected = assertInstanceOf(Mempool.Rejected.class, gated.admit(standalone));

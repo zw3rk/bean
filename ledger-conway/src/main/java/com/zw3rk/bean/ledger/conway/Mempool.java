@@ -293,9 +293,23 @@ public final class Mempool {
       return standalone == null ? null : standalone.clone();
     }
 
-    /** This tx as a forge input, or empty when it carries no raw bytes (validation-only). */
+    /**
+     * This tx as a forge input, or empty when it is not forgeable — it carries no raw bytes
+     * (validation-only), or it is not locally established as phase-2 valid.
+     *
+     * <p>M-ISVALID: this is the single choke point through which every production forge path turns
+     * a held transaction into a {@link RawTx} ({@code Mempool.bodyTxs}, {@code
+     * ProducerWiring.packForForge}, {@code ForgeServeMain}), and {@code RawTx.valid} is the SOLE
+     * source of the {@code invalid_transactions} index {@code BlockForge.body} / {@code ForgeLoop}
+     * write. bean's forge has no local phase-2 verdict seam that can produce an invalid one: the
+     * only local verdict is the mempool's, and a transaction that fails it is refused rather than
+     * packed. So a transaction that is not locally valid is simply not a forge input — never an
+     * entry in {@code invalid_transactions}. Admission already refuses every such submission
+     * unconditionally; this is the fail-closed backstop at the boundary, and every caller already
+     * treats an empty result as "not packable".
+     */
     public Optional<RawTx> toRawTx() {
-      return rawBody == null
+      return rawBody == null || !valid
           ? Optional.empty()
           : Optional.of(new RawTx(rawBody(), rawWitnessSet(), rawAuxiliaryData(), valid));
     }
@@ -1799,18 +1813,31 @@ public final class Mempool {
           new Rejected("malformed transaction: " + e.getMessage()),
           TxObserver.Verdict.MALFORMED);
     }
-    if (scriptPlanEnforce) {
-      if (!tx.valid()) {
-        return observed(
-            standaloneTxCbor,
-            tx.transaction().txId(),
-            new Rejected("standalone transaction declares is_valid=false"),
-            TxObserver.Verdict.INVALID);
-      }
-      // Phase-2 admission below must agree before this value reaches the held set. Store only the
-      // local verdict used by forge construction, never the peer-controlled top-level flag.
-      tx = tx.withDerivedValidity(true);
+    // M-ISVALID: the Conway envelope's third element is a peer-supplied bool, and it is the SOLE
+    // source of the block-level `invalid_transactions` entry the forge writes (BlockForge.body,
+    // ForgeLoop's non-segregated body). Both halves below are therefore UNCONDITIONAL — they used
+    // to sit inside `if (scriptPlanEnforce)`, a default-off owner gate, so in the shipped posture
+    // any peer chose which index bean marked phase-2 invalid. The byte is outside the transaction
+    // body, so it changes neither the txid nor the advertised size: bean admitted an ordinary
+    // funded transaction, packed it, and at its leader slot published a block every stock node
+    // rejects (it recomputes the tag and finds the transaction valid). bean self-orphaned; the
+    // attacker paid nothing, because a rejected block charges no fee. This runs BEFORE the #120
+    // Dijkstra reshape below, which would otherwise drop the flag from the stored bytes while
+    // Tx.valid still reached the forge — so the magic-164 producer is covered by the same refusal.
+    //
+    // Upstream has no such exposure: its mempool runs UTXOS with the submitted IsValid and answers
+    // a mismatch with ValidationTagMismatch at admission. is_valid=false is a block-forge OUTCOME,
+    // never a claim a standalone wire transaction may make about itself.
+    if (!tx.valid()) {
+      return observed(
+          standaloneTxCbor,
+          tx.transaction().txId(),
+          new Rejected("standalone transaction declares is_valid=false"),
+          TxObserver.Verdict.INVALID);
     }
+    // Phase-2 admission below must agree before this value reaches the held set. Store only the
+    // local verdict used by forge construction, never the peer-controlled top-level flag.
+    tx = tx.withDerivedValidity(true);
     // Issue #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
     // 4-element tx ([body, wits, is_valid, aux] — what the vendored Conway `cardano-cli build-raw`
     // emits) to the native Dijkstra 3-element shape ([body, wits, aux], the top-level is_valid
@@ -2628,11 +2655,18 @@ public final class Mempool {
 
   /**
    * Try to add {@code tx}. Returns {@code false} (leaving the mempool unchanged) if it would exceed
-   * the byte budget, duplicates a held transaction, or fails validation.
+   * the byte budget, duplicates a held transaction, declares {@code is_valid=false}, or fails
+   * validation.
    */
   public synchronized boolean add(Tx tx) {
     byte[] txId = tx.transaction().txId();
     if (accepted.containsKey(HEX.formatHex(txId)) || bytes + tx.size() > maxBytes) {
+      return false;
+    }
+    // M-ISVALID: the second funnel into the held set owes the same invariant as admitInternal —
+    // nothing the forge can turn into an `invalid_transactions` index may enter the mempool. The
+    // held validity is always a LOCAL verdict; phase-2 invalidity is a block-forge outcome.
+    if (!tx.valid()) {
       return false;
     }
     if (validate(tx).isPresent()) {
