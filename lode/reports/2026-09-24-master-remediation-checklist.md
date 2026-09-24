@@ -58,8 +58,24 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _consensus / node-app · activation: default, non-mainnet_
 - [ ] **F-P2MULTI** — High — `C` — Phase-2 never evaluated on `--peers`; banner prints `phase-2 : follow enforce (halts)`; caveat vanishes when the ledger gate is armed  
       _node-app · activation: default `--peers`_
-- [ ] **L-REFUND** — High — `C` — Cross-tx `unreg_cert` refund credited unbounded to value conservation → arbitrary mint in bean's view  
-      _ledger-conway · activation: default_
+- [x] **L-REFUND** — High — `C` — **FIXED `7137663f3` + `989c101`** (ledger-conway 1635/0, consensus 674/0, node-app 2725/0, ledger-dijkstra 196/0; owner-approved magnitude repair of the `ar04` cross-tx refund fixture in `243541a90`) — Cross-tx `unreg_cert` refund credited unbounded to value conservation → arbitrary mint in bean's view  
+      _ledger-conway · activation: default_  
+      The refund rule is now two-tier: compare against the **recorded** deposit where the
+      projection names it (upstream's `checkInvalidRefund`, exact), else against the
+      protocol parameter (the bound). The projection already existed — `CertState`'s
+      `stakeDeposits`/`drepDeposits`, seeded from the snapshot's `DState` accounts via
+      `SnapshotLoader.loadAccountDeposits` → `LedgerState.seedStakeDeposits` and folded from
+      followed certs — but `LedgerStateTracker.certStateForValidation`, which `FullNodeMain`
+      wires into BOTH hot paths, flattened every deposit to a `0L` membership marker on the
+      way out. The bound alone was wrong in both directions: it passed an under-parameter
+      refund no account had deposited, and it false-rejected the chain-valid deregistration a
+      governance DECREASE leaves behind. The fallback is retained deliberately — an
+      unconditional "no record ⇒ reject" is the #156 wedge class, strictly worse than the
+      bound — and "registered, amount unknown" is carried as `CertState.DEPOSIT_UNKNOWN`,
+      not `0L`, which would read as "deposited nothing" and reject every honest refund.
+      Residual, not fixed here: the snapshot carries DRep deposits (`DRepState`'s
+      `drepDeposit`) but `SnapshotGovStateLoader` skips the field, so after a snapshot boot
+      every pre-snapshot DRep falls to the bound. Safe, just not yet exact.
 - [x] **L-COLW** — High — `C` — **FIXED `6dba1a688` + `f1d2c6dde`** (ledger-conway 1614/0; also fixed an opposite-direction bug — Dijkstra was demanding witnesses for REFERENCE inputs) — Collateral inputs contribute no vkey-witness need unless the *Byron* bootstrap gate is on  
       _ledger-conway · activation: default_
 - [x] **L-PPFREEZE** — High — `C` — **FIXED `b88316704`** (StakeSnapshot now freezes poolParams; checkpoint v6→v7, older blobs still decode so no wipe; ledger-conway 1621/0, node-app 2725/0) — Rewards computed from *live* pool params, not the frozen `go` snapshot's  

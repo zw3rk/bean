@@ -68,36 +68,44 @@ import org.junit.jupiter.api.Test;
  * bean's local UTxO then holds 1e15 lovelace that was never minted. Reachable by default on the
  * mempool path ({@code applyTransaction}) and on block apply ({@code applyBlockTransaction}).
  *
- * <p><b>What is fixed here, and what is deliberately not.</b> Upstream ({@code
+ * <p><b>The rule, in two tiers.</b> Upstream ({@code
  * eras/conway/impl/src/Cardano/Ledger/Conway/Rules/Deleg.hs:242-259} at bean's pinned revision
  * {@code 9edd1c664054803348e5f9edfa13529e4e844284}) runs {@code checkInvalidRefund}
  * <em>unconditionally</em>, comparing the declared refund against {@code accountState ^.
  * depositAccountStateL} — the deposit actually recorded — and failing {@code RefundIncorrectDELEG}.
- * That full equality needs the deposit projection, which bean does not have and which the {@code
- * requireCertificateDeposits} javadoc correctly defers (the validation projection stores {@code 0L}
- * membership markers and an empty DRep map, and the registered set is provably incomplete after a
- * snapshot bootstrap — {@code Regression_156_sigma7_bootstrap_registration_set_incomplete}).
+ * bean reproduces that equality wherever its projection can name the recorded amount, and falls
+ * back to a parameter bound where it cannot:
  *
- * <p>What IS enforced is the <b>bound</b>: {@code refund <= keyDeposit} (tag 8) and {@code refund
- * <= drepDeposit} (tag 17). It needs no cross-transaction state. Upstream writes the recorded
- * deposit as {@code ppKeyDeposit} / {@code ppDRepDeposit} at registration time ({@code
- * Deleg.hs:239,:301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}) and refunds
- * exactly that, so the refund the chain will pay is always <em>some</em> historical value of the
- * parameter. The bound is one-sided and inclusive, so the routine direction — the deposit was
- * RAISED since registration, hence the refund is BELOW today's parameter — keeps settling (pinned
- * below), and {@code refund == keyDeposit}, the ordinary honest deregistration, is accepted.
+ * <pre>
+ *   recorded deposit known   → refund == recorded          (exact, upstream-equivalent)
+ *   recorded deposit unknown → refund &lt;= today's parameter (safe, the L-REFUND bound)
+ * </pre>
  *
- * <p><b>The one residual edge, stated plainly.</b> The bound compares against <em>today's</em>
- * parameter, not the parameter in force when the account registered. If governance ever LOWERS
- * {@code keyDeposit} (or {@code drepDeposit}), an account registered under the older, higher value
- * refunds that higher value, and this bound would false-reject that chain-valid deregistration. So
- * the finding's blanket "a bound cannot false-reject a chain-valid transaction" holds only while
- * the parameter is non-decreasing over an account's lifetime. It has never decreased on mainnet
- * ({@code keyDeposit} has been 2 ADA since Shelley, {@code drepDeposit} 500 ADA since Conway), and
- * the trade is deliberate: an unbounded mint is remotely exploitable by anyone today, whereas the
- * false reject needs a governance decrease first. The real fix is the deposit projection, and when
- * it lands this bound should be replaced by upstream's unconditional equality rather than kept
- * alongside it.
+ * <p><b>The exact tier</b> reads {@code CertState.stakeDeposits} / {@code drepDeposits}, seeded on
+ * a snapshot boot from {@code SnapshotLoader.loadAccountDeposits} via {@code
+ * LedgerState.seedStakeDeposits}, folded from every post-snapshot cert, and handed to the validator
+ * per block and per transaction by {@code LedgerStateTracker.certStateForValidation}.
+ *
+ * <p><b>The fallback tier</b> is what a bound buys with no cross-transaction state at all: upstream
+ * writes the recorded deposit as {@code ppKeyDeposit} / {@code ppDRepDeposit} at registration time
+ * ({@code Deleg.hs:239,:301} {@code registerConwayAccount stakeCred ppKeyDepositCompact}) and
+ * refunds exactly that, so the refund the chain will pay is always <em>some</em> historical value of
+ * the parameter. It is one-sided and inclusive, so the routine direction — the deposit was RAISED
+ * since registration, hence the refund is BELOW today's parameter — keeps settling (pinned below),
+ * and {@code refund == keyDeposit}, the ordinary honest deregistration, is accepted.
+ *
+ * <p><b>Why both tiers, stated plainly.</b> The bound alone is wrong in both directions. It passes
+ * an under-parameter refund that no account ever deposited — a smaller mint, but a mint — and it
+ * false-rejects the chain-valid deregistration a governance <em>decrease</em> leaves behind, since
+ * an account registered under the older, higher value refunds that higher value. The record fixes
+ * both. Conversely an unconditional "no record ⇒ reject" would false-reject real deregistrations
+ * wherever the projection is incomplete: the registered set is provably incomplete after a snapshot
+ * bootstrap ({@code Regression_156_sigma7_bootstrap_registration_set_incomplete}), the bootstrap
+ * seeds stake deposits but NOT DRep ones ({@code SnapshotGovStateLoader} skips {@code DRepState}'s
+ * {@code drepDeposit}), a deprecated tag-0 registration records no coin at all, and the
+ * point-in-time reconstruction journals registration flags without amounts. That is the #156 wedge
+ * class — strictly worse than the bound it would replace — so unknown degrades to the bound, never
+ * to a rejection ({@code CertState.DEPOSIT_UNKNOWN}).
  */
 final class Regression_l_refund_unbounded_cross_tx_refund {
 
@@ -270,9 +278,9 @@ final class Regression_l_refund_unbounded_cross_tx_refund {
 
   /**
    * (+) The bound is ONE-SIDED by design. The routine history is that governance RAISES a deposit,
-   * so an account registered earlier refunds LESS than today's parameter. bean has no deposit
-   * projection to tell that apart from anything else, and rejecting it would be a false reject on a
-   * canonical block — so a below-parameter refund must keep settling.
+   * so an account registered earlier refunds LESS than today's parameter. With no record to compare
+   * against (the projection here is empty), rejecting it would be a false reject on a canonical
+   * block — so a below-parameter refund must keep settling.
    */
   @Test
   void aCrossTxRefundBelowTheKeyDepositIsStillAccepted() {
