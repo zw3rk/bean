@@ -255,9 +255,12 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
     IllegalStateException refused =
         assertThrows(
             IllegalStateException.class,
-            () -> FullNodeMain.run(args, probe -> {
-              throw new StopBoot();
-            }),
+            () ->
+                FullNodeMain.run(
+                    args,
+                    probe -> {
+                      throw new StopBoot();
+                    }),
             "magic 164 is not a published Cardano network — with no shelley-genesis the node"
                 + " cannot know k and must refuse to boot (K-KPARAM)");
     String message = String.valueOf(refused.getMessage()).toLowerCase(Locale.ROOT);

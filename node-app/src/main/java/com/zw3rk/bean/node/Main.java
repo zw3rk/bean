@@ -31,8 +31,16 @@ public final class Main {
 
   private Main() {}
 
-  /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
+  /**
+   * The security parameter k for this diagnostic follow — <b>mainnet's</b>.
+   *
+   * <p>K-KPARAM residual: this {@code make run} follow tool takes no {@code --shelley-genesis} and
+   * resolves only named networks, so it cannot learn a network's real k the way {@link
+   * FullNodeMain} now does ({@link SecurityParam}). It is therefore 5× too loose on Preview and
+   * 20× too loose on magic-164 — a diagnostic follower's committed store, never a producing node's.
+   * Use {@link FullNodeMain} for any follow whose rollback bound matters.
+   */
+  private static final int SECURITY_PARAM_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
 
   /** The args with every occurrence of {@code flag} removed (for sub-mode delegation). */
   private static String[] withoutFlag(String[] args, String flag) {

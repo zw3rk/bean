@@ -94,7 +94,13 @@ public final class LeiosFollowMain {
 
   private LeiosFollowMain() {}
 
-  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
+  /**
+   * K-KPARAM residual: <b>mainnet's</b> k. This Leios follow tool takes {@code --magic} but no
+   * genesis, so it cannot resolve magic-164's real k (108) the way {@link
+   * com.zw3rk.bean.node.FullNodeMain} does via {@code SecurityParam}; its store's rollback
+   * bound is 20× too loose. It is a diagnostic follower, never a producing node.
+   */
+  private static final int SECURITY_PARAM_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
   private static final int KEEP_ALIVE_COOKIE = 0x1234;
 
   /**

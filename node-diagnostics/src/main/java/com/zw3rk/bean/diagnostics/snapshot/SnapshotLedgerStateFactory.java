@@ -115,6 +115,10 @@ public final class SnapshotLedgerStateFactory {
    * the snapshot-less boot's mempool starts relaxed, so {@code
    * FullNodeMain.requireProducerValidationStateSource} does not fire either. The node came up with
    * no σ, was never elected, and said so in one line on stderr.
+   *
+   * @param undoDepthK this network's Ouroboros k — the depth of the tracker's per-block inverse
+   *     log. It must cover every rollback the committed store admits, so the composition root
+   *     passes the same k it bounded the store with (K-KPARAM).
    */
   public static LedgerStateTracker build(
       byte[] snapshotStateBytes,
@@ -124,7 +128,8 @@ public final class SnapshotLedgerStateFactory {
       Optional<GenesisBootstrap> genesis,
       Optional<LedgerCheckpointResume.Validated> resume,
       long snapshotSlotCoeffInverse,
-      long snapshotMaxLovelaceSupply) {
+      long snapshotMaxLovelaceSupply,
+      int undoDepthK) {
     if (resume.isPresent()
         && snapshotStateBytes != null
         && snapshotUtxo != null
@@ -143,7 +148,8 @@ public final class SnapshotLedgerStateFactory {
             epochs,
             snapshotSlotCoeffInverse,
             epochs.shelleyEpochLength(),
-            snapshotMaxLovelaceSupply);
+            snapshotMaxLovelaceSupply,
+            undoDepthK);
       } catch (RuntimeException e) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -168,7 +174,8 @@ public final class SnapshotLedgerStateFactory {
             epochs,
             bootstrap.slotCoeffInverse(),
             bootstrap.epochLength(),
-            bootstrap.maxLovelaceSupply());
+            bootstrap.maxLovelaceSupply(),
+            undoDepthK);
       } catch (RuntimeException e) {
         // Fail closed: --shelley-genesis was supplied, so a seed failure is a boot failure, not a
         // silently degraded node. The old `return null` here was reachable on a warm boot only —
@@ -270,7 +277,8 @@ public final class SnapshotLedgerStateFactory {
           epochs,
           snapshotSlotCoeffInverse,
           epochs.shelleyEpochLength(),
-          snapshotMaxLovelaceSupply);
+          snapshotMaxLovelaceSupply,
+          undoDepthK);
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "live ledger-state tracker disabled: " + e);
       return null;

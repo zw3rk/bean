@@ -39,6 +39,13 @@ import org.junit.jupiter.api.io.TempDir;
 final class FullNodeVolatileRecoveryValidationTest {
 
   private static final int K = 2;
+
+  /**
+   * K-KPARAM: {@code openChainDb} now takes the network's own k. Mainnet's value is what these
+   * cases got from the compiled constant before, so the recovery behaviour they pin is unchanged.
+   */
+  private static final int PRODUCTION_K =
+      com.zw3rk.bean.consensus.ConsensusConstants.MAINNET_SECURITY_PARAM_K;
   private static final List<byte[]> EMPTY_BODY =
       List.of(
           new byte[] {(byte) 0x80},
@@ -57,7 +64,7 @@ final class FullNodeVolatileRecoveryValidationTest {
 
     try (ChainDb resumed =
         FullNodeMain.openChainDb(
-            dir, null, NetworkTarget.resolve("preview"), snapshot, false)) {
+            dir, null, NetworkTarget.resolve("preview"), snapshot, false, PRODUCTION_K)) {
       assertTrue(resumed.immutable().tip().isEmpty(), "the restart has no settled anchor");
       assertEquals(
           child.blockNo(),
@@ -80,7 +87,7 @@ final class FullNodeVolatileRecoveryValidationTest {
 
     try (ChainDb resumed =
         FullNodeMain.openChainDb(
-            dir, null, NetworkTarget.resolve("preview"), otherSnapshot, false)) {
+            dir, null, NetworkTarget.resolve("preview"), otherSnapshot, false, PRODUCTION_K)) {
       assertTrue(resumed.immutable().tip().isEmpty(), "the restart has no settled anchor");
       assertTrue(
           resumed.tip().isEmpty(),
@@ -98,7 +105,7 @@ final class FullNodeVolatileRecoveryValidationTest {
 
     try (ChainDb db =
         FullNodeMain.openChainDb(
-            dir, null, NetworkTarget.resolve("preview"), snapshot, false)) {
+            dir, null, NetworkTarget.resolve("preview"), snapshot, false, PRODUCTION_K)) {
       assertTrue(
           db.addBlock(legacyFirstBlock),
           "a recovery anchor alone does not flip the default-OFF extension policy");
@@ -182,7 +189,8 @@ final class FullNodeVolatileRecoveryValidationTest {
   private static void persistSnapshotAnchoredSuffix(
       Path dir, SnapshotBundleLoader.Bundle snapshot, ChainDb.Block child) {
     try (ChainDb db =
-        FullNodeMain.openChainDb(dir, null, NetworkTarget.resolve("preview"), snapshot, false)) {
+        FullNodeMain.openChainDb(
+            dir, null, NetworkTarget.resolve("preview"), snapshot, false, PRODUCTION_K)) {
       assertTrue(db.immutable().tip().isEmpty(), "the fixture keeps the immutable store empty");
       assertTrue(db.addBlock(child), "the real validator accepts the snapshot child");
       assertEquals(child.blockNo(), db.tip().orElseThrow().blockNo());

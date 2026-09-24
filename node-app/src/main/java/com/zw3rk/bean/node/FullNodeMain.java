@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborSegments;
-import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.MultiPeerSelection;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.TPraosVrf;
@@ -164,9 +163,6 @@ public final class FullNodeMain {
   private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
 
   private FullNodeMain() {}
-
-  /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
 
   /** Total ada supply in lovelace (45e9 ADA) — the reward calculation's {@code maxSupply}. */
   private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
@@ -585,6 +581,20 @@ public final class FullNodeMain {
 
     NetworkTarget target =
         targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
+    // K-KPARAM: the Ouroboros security parameter k of the network we are ACTUALLY on. Read from
+    // the supplied shelley-genesis, else from the published table for a public Cardano magic, else
+    // the boot fails closed — see SecurityParam. It bounds the committed store's deep-rollback
+    // guard, the multi-peer BAN-vs-re-anchor verdict + each candidate fragment's window, and the
+    // ledger tracker's undo log; all three used to be mainnet's 2160 on every network.
+    final int securityParamK = SecurityParam.resolve(target.magic(), shelleyGenesis);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "⛓️  security parameter k = %d (%s) — the common-prefix rollback bound",
+            securityParamK,
+            shelleyGenesis.isPresent()
+                ? "from the supplied shelley-genesis"
+                : "published for magic " + target.magic()));
     ProducerWiring.validateProtocolMajorOverride(
         producerProtocolMajor,
         producerMode,
@@ -620,7 +630,8 @@ public final class FullNodeMain {
     // durable last-k sidecar in its constructor, before any later configuration call could affect
     // its anchor, first block number, or expected parent hash.
     ChainDb chainDb =
-        openChainDb(dbDir, cfg.immutableChunk(), target, snap, enforceExactChainExtensions);
+        openChainDb(
+            dbDir, cfg.immutableChunk(), target, snap, enforceExactChainExtensions, securityParamK);
     // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
     // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
     // are
@@ -1165,7 +1176,8 @@ public final class FullNodeMain {
               // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
               // seed.
               sigmaResume ? ledgerResume : Optional.empty(),
-              genesisGovActionLifetime); // sigma-8b
+              genesisGovActionLifetime, // sigma-8b
+              securityParamK); // K-KPARAM: the undo log covers exactly what the store admits
       // Stateful rules must never be conditionally left unarmed on a producer that can admit and
       // forge transactions. Abort explicitly before any source/require pair is wired: arming a
       // null source would fail every affected transaction, while silently skipping require would
@@ -1216,7 +1228,8 @@ public final class FullNodeMain {
                   shelleyGenesis,
                   shelleyGenesisJson,
                   sigmaResume ? ledgerResume : Optional.empty(),
-                  genesisGovActionLifetime); // sigma-8b
+                  genesisGovActionLifetime, // sigma-8b
+                  securityParamK); // K-KPARAM
           GovernanceTracker settledGov;
           if (sigmaResume) {
             var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
@@ -5015,13 +5028,17 @@ public final class FullNodeMain {
    * derived before {@link ChainDb} construction because that constructor reloads the durable
    * volatile suffix immediately. Supplying it later cannot safely recover a non-origin snapshot
    * suffix when the immutable store is still empty.
+   *
+   * @param securityParamK this network's Ouroboros k ({@link SecurityParam}) — the store's
+   *     deep-rollback guard, and bean's only structural enforcement of the common-prefix bound
    */
   static ChainDb openChainDb(
       Path dbDir,
       String immutableChunk,
       NetworkTarget target,
       SnapshotBundleLoader.Bundle snapshot,
-      boolean enforceExactChainExtensions) {
+      boolean enforceExactChainExtensions,
+      int securityParamK) {
     java.util.Objects.requireNonNull(snapshot, "snapshot");
     SnapshotLoader.ChainTip snapshotChainTip =
         snapshot.stateBytes() == null ? null : SnapshotLoader.loadChainTip(snapshot.stateBytes());
@@ -5035,7 +5052,7 @@ public final class FullNodeMain {
     return new ChainDb(
         new ImmutableDb(
             dbDir.resolve("immutable"), HistoryRetention.sealPolicy(immutableChunk, target)),
-        SECURITY_PARAM_K,
+        securityParamK,
         dbDir.resolve("volatile-fragment"),
         FullNodeMain::validateRecoveredVolatileBlock,
         bootstrapParent,
@@ -5580,9 +5597,10 @@ public final class FullNodeMain {
             // the recovery lag that makes the producer forge on a stale, orphaned tip.
             .pipelineDepth(followPipelineDepth)
             // #110: keep the deep-rollback guard (and each candidate fragment's window) in
-            // lock-step
-            // with the committed store's k. Matches the ChainDb constructed with SECURITY_PARAM_K.
-            .securityParamK(SECURITY_PARAM_K)
+            // lock-step with the committed store's k. K-KPARAM: read it back OFF the store rather
+            // than re-deriving it, so the follower's BAN-vs-re-anchor verdict cannot drift from
+            // the bound the store itself enforces — whatever network this is.
+            .securityParamK(chainDb.maxRollbackDepth())
             // adoption-latency.md Part B / Increment 3: tip-delivery-ranked retention + slow-tip
             // eviction. ADOPTION (default) is byte-identical; TIP_DELIVERY anchors to the fastest
             // tip
@@ -6346,7 +6364,10 @@ public final class FullNodeMain {
         shelleyGenesis,
         shelleyGenesisJson,
         resume,
-        java.util.OptionalLong.empty());
+        java.util.OptionalLong.empty(),
+        // K-KPARAM: the composition root passes its already-resolved k; a caller that has not
+        // resolved one gets the same pure function of the same (magic, genesis) inputs.
+        SecurityParam.resolve(magic, shelleyGenesis));
   }
 
   /**
@@ -6354,6 +6375,10 @@ public final class FullNodeMain {
    * from-genesis ledger so tabled proposal deposits are tracked and returned (expiry AND
    * enactment). Empty = the sibling conway-genesis.json was absent — tracking stays off, the prior
    * behaviour.
+   *
+   * @param undoDepthK this network's Ouroboros k ({@link SecurityParam}) — the depth of the
+   *     tracker's per-block inverse log, which must cover every rollback the committed store
+   *     admits (K-KPARAM: it used to be mainnet's 2160 on every network)
    */
   static LedgerStateTracker buildLedgerStateTracker(
       byte[] snapshotStateBytes,
@@ -6363,7 +6388,8 @@ public final class FullNodeMain {
       Optional<ShelleyGenesis> shelleyGenesis,
       String shelleyGenesisJson,
       Optional<LedgerCheckpointResume.Validated> resume,
-      java.util.OptionalLong genesisGovActionLifetime) {
+      java.util.OptionalLong genesisGovActionLifetime,
+      int undoDepthK) {
     Optional<SnapshotLedgerStateFactory.GenesisBootstrap> genesisBootstrap =
         snapshotStateBytes == null && shelleyGenesis.isPresent() && shelleyGenesisJson != null
             ? Optional.of(
@@ -6392,7 +6418,8 @@ public final class FullNodeMain {
         genesisBootstrap,
         resume,
         SLOT_COEFF_INVERSE,
-        MAX_LOVELACE_SUPPLY);
+        MAX_LOVELACE_SUPPLY,
+        undoDepthK);
   }
 
   /**

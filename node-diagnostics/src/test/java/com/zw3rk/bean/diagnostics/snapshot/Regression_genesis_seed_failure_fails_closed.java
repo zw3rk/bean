@@ -51,6 +51,10 @@ final class Regression_genesis_seed_failure_fails_closed {
   private static final long SLOT_COEFF_INVERSE = 20L;
   private static final long MAX_SUPPLY = 45_000_000L;
 
+  /** The undo-log depth (K-KPARAM); mainnet's k keeps these cases exactly as they were. */
+  private static final int UNDO_DEPTH_K =
+      com.zw3rk.bean.consensus.ConsensusConstants.MAINNET_SECURITY_PARAM_K;
+
   /**
    * (−) An operator who passed {@code --shelley-genesis} must be told loudly. Red before the fix:
    * {@code build} returned null and the caller carried on with no ledger-state tracker.
@@ -72,7 +76,8 @@ final class Regression_genesis_seed_failure_fails_closed {
                     Optional.of(bootstrap(state -> { throw unreadable; })),
                     Optional.empty(),
                     SLOT_COEFF_INVERSE,
-                    MAX_SUPPLY),
+                    MAX_SUPPLY,
+                    UNDO_DEPTH_K),
             "a supplied genesis that cannot be seeded must fail the boot, not disable the tracker");
 
     assertSame(unreadable, thrown.getCause(), "the original parse failure is preserved");
@@ -104,7 +109,8 @@ final class Regression_genesis_seed_failure_fails_closed {
                     })),
             Optional.empty(),
             SLOT_COEFF_INVERSE,
-            MAX_SUPPLY);
+            MAX_SUPPLY,
+            UNDO_DEPTH_K);
 
     assertNotNull(tracker, "the seeded from-genesis tracker is built");
     assertEquals(1, seedCalls[0], "the canonical seed runs exactly once");
@@ -126,7 +132,8 @@ final class Regression_genesis_seed_failure_fails_closed {
             Optional.empty(),
             Optional.empty(),
             SLOT_COEFF_INVERSE,
-            MAX_SUPPLY),
+            MAX_SUPPLY,
+            UNDO_DEPTH_K),
         "no genesis was supplied, so there is nothing to fail closed on");
   }
 

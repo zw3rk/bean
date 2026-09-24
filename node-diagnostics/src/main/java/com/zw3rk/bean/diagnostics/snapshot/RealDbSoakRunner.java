@@ -186,7 +186,12 @@ public final class RealDbSoakRunner {
         }
 
         LedgerStateTracker freshSigma =
-            tracker(snapshot.stateBytes(), overlay, request.network(), Optional.empty());
+            tracker(
+                snapshot.stateBytes(),
+                overlay,
+                request.network(),
+                Optional.empty(),
+                request.volatileDepth());
         if (freshSigma == null) {
           return failed("snapshot did not produce a ledger-state tracker");
         }
@@ -198,7 +203,12 @@ public final class RealDbSoakRunner {
 
         LedgerStateTracker settledSigma =
             request.checkSettledWriter()
-                ? tracker(snapshot.stateBytes(), overlay, request.network(), Optional.empty())
+                ? tracker(
+                    snapshot.stateBytes(),
+                    overlay,
+                    request.network(),
+                    Optional.empty(),
+                    request.volatileDepth())
                 : null;
         GovernanceTracker settledGovernance =
             request.checkSettledWriter()
@@ -212,7 +222,8 @@ public final class RealDbSoakRunner {
                       snapshot.stateBytes(),
                       overlayAtBoundary,
                       request.network(),
-                      Optional.of(validated));
+                      Optional.of(validated),
+                      request.volatileDepth());
               if (sigma == null) {
                 throw new IllegalStateException("checkpoint restore did not produce a tracker");
               }
@@ -330,11 +341,16 @@ public final class RealDbSoakRunner {
     return first.startsWith(second) || second.startsWith(first);
   }
 
+  /**
+   * K-KPARAM: the undo log is as deep as the store this soak drives (the request's volatile
+   * depth), not mainnet's k.
+   */
   private static LedgerStateTracker tracker(
       byte[] snapshot,
       LiveUtxo overlay,
       String network,
-      Optional<LedgerCheckpointResume.Validated> resume) {
+      Optional<LedgerCheckpointResume.Validated> resume,
+      int undoDepthK) {
     return SnapshotLedgerStateFactory.build(
         snapshot,
         overlay,
@@ -343,7 +359,8 @@ public final class RealDbSoakRunner {
         Optional.empty(),
         resume,
         SLOT_COEFFICIENT_INVERSE,
-        MAX_LOVELACE_SUPPLY);
+        MAX_LOVELACE_SUPPLY,
+        undoDepthK);
   }
 
   private static GovernanceTracker governance(

@@ -67,8 +67,16 @@ public final class ForgeServeMain {
 
   private ForgeServeMain() {}
 
-  /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
+  /**
+   * The security parameter k — <b>mainnet's</b>.
+   *
+   * <p>K-KPARAM residual: this genesis-devnet forge/serve harness takes a bare {@code magic}
+   * argument and no genesis, so it cannot resolve the devnet's real k the way {@link
+   * com.zw3rk.bean.node.FullNodeMain} does via {@code SecurityParam}. Its store therefore
+   * tolerates a deeper roll than a small-k devnet permits — acceptable for a single-pool devnet
+   * harness that never follows a public chain.
+   */
+  private static final int SECURITY_PARAM_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
 
   /** Default mempool byte budget (4 MiB). */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
