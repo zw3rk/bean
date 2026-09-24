@@ -209,6 +209,23 @@ final class Segment implements AutoCloseable {
   static final java.util.concurrent.atomic.AtomicLong CHANNEL_OPENS =
       new java.util.concurrent.atomic.AtomicLong();
 
+  /**
+   * Test seam (S-IMM-FORCEORDER): when non-null, every durability force records the segment id it
+   * just made durable, in order. Null in production — a volatile null check per fsync, which is
+   * free next to the fsync itself — and the only way to observe a barrier whose whole content is
+   * the ORDER of two syscalls.
+   */
+  @SuppressWarnings("NonFinalStaticField")
+  static volatile java.util.function.IntConsumer forceRecorderForTest;
+
+  /** Note a completed durability force for {@link #forceRecorderForTest}. */
+  private void recordForce() {
+    java.util.function.IntConsumer recorder = forceRecorderForTest;
+    if (recorder != null) {
+      recorder.accept(id);
+    }
+  }
+
   /** Whether this segment currently holds an open descriptor (test seam, -20). */
   synchronized boolean hasOpenChannel() {
     return channel != null;
@@ -538,6 +555,7 @@ final class Segment implements AutoCloseable {
       if (fsync) {
         channel().force(false); // fsync the settled block so a crash cannot lose it (C-2)
         dirty = false;
+        recordForce();
       } else {
         dirty = true;
       }
@@ -564,6 +582,7 @@ final class Segment implements AutoCloseable {
     try {
       channel().force(false);
       dirty = false;
+      recordForce();
       return true;
     } catch (IOException e) {
       throw new StorageException("fsync of segment " + file + " failed", e);

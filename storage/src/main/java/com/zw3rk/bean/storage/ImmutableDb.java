@@ -381,16 +381,23 @@ public final class ImmutableDb implements AutoCloseable {
     if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
       active = createSegmentDurably(active.id() + 1);
     }
-    indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
     if (fsync) {
-      fsyncs.incrementAndGet();
-      // A forced append can follow deferred appends in a segment that was just sealed. Force those
-      // older dirty segments too before publishing a chain-wide durable prefix.
+      // OLDER SEGMENTS FIRST (S-IMM-FORCEORDER). A forced append can follow deferred appends in a
+      // segment that was just sealed, and those must be on disk BEFORE the new record, not after:
+      // forcing the new segment first leaves a window in which a crash makes the newest record
+      // durable while a predecessor is not — a hole in the middle of the very prefix `durableTip`
+      // is about to declare whole, which recovery then meets as a discontinuity. `segments` is a
+      // NavigableMap keyed by segment id, so this iterates in chain order; the active (tail)
+      // segment is excluded because the append below forces it, and that force must come last.
       for (Segment segment : segments.values()) {
-        if (segment.sync()) {
+        if (segment != active && segment.sync()) {
           fsyncs.incrementAndGet();
         }
       }
+    }
+    indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
+    if (fsync) {
+      fsyncs.incrementAndGet();
       durableTip = tip;
     }
   }
