@@ -42,21 +42,60 @@ public final class CompositeBlockSink implements BlockSink {
     // The parent is the point the sinks sit at before this block — they advance in lockstep, and at
     // least the UTxO sink exposes it via appliedPoint(). Absent (all-stateless / unseeded sinks) ⇒
     // there is no prior state to corrupt; NodeFollower's ledger.rollbackTo(parent) is the backstop.
+    applyAtomically(s -> s.applyBlock(point, rawBlock));
+  }
+
+  /**
+   * K-COMPOSITE3: fan the <b>3-arg</b> apply out as a 3-arg apply. Without this override {@link
+   * BlockSink#applyBlock(LedgerPoint, byte[], List)}'s default routed to the 2-arg here, and the
+   * composite then fanned THAT out — so every child saw the ranking block alone and the Endorser
+   * Block's transaction bodies were dropped at the wrapper (the {@code from-genesis-utxo-eb-gap}
+   * defect the 3-arg exists to close). The other two decorators ({@code AdoptionSinkCoordinator},
+   * {@code LeiosAnnouncementBlockSink}) already forward it.
+   */
+  @Override
+  public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+    applyAtomically(s -> s.applyBlock(point, rawBlock, endorserBlockTxBodies));
+  }
+
+  /**
+   * K-COMPOSITE3: fan the <b>certified</b> apply out as a certified apply. {@link
+   * BlockSink#applyCertifiedBlock} states the rule this override satisfies: "a decorator that
+   * forwards {@link BlockSink#applyBlock(LedgerPoint, byte[], List)} must forward this too, or the
+   * authority is silently downgraded to a local one at the wrapper." Downgraded, {@code
+   * LedgerStateTracker}'s ENFORCE posture could refuse a closure a network quorum has certified,
+   * and the follower crash/reconnect-loops on the same CertRB for ever.
+   */
+  @Override
+  public void applyCertifiedBlock(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+    applyAtomically(s -> s.applyCertifiedBlock(point, rawBlock, certifiedClosure));
+  }
+
+  /**
+   * A1/STATE-01: run {@code apply} against every sink in fan-out order, and on a throw rewind the
+   * sinks that already committed back to the parent — in reverse order, including the sink that
+   * threw (its own apply may have partially mutated); {@code rollbackTo(parent)} is idempotent for
+   * a sink already at or behind the parent. A compensation failure is attached as suppressed so it
+   * can never mask the original fault.
+   *
+   * <p>The parent is the point the sinks sit at before this block — they advance in lockstep, and
+   * at least the UTxO sink exposes it via {@link #appliedPoint()}. Absent (all-stateless /
+   * unseeded sinks) ⇒ there is no prior state to corrupt.
+   */
+  private void applyAtomically(java.util.function.Consumer<BlockSink> apply) {
     LedgerPoint parent = appliedPoint().orElse(null);
     int applied = 0;
     try {
       for (; applied < sinks.size(); applied++) {
-        sinks.get(applied).applyBlock(point, rawBlock);
+        apply.accept(sinks.get(applied));
       }
     } catch (RuntimeException | Error e) {
       if (parent != null) {
-        // Reverse order, including the sink that threw (its own applyBlock may have partially
-        // mutated); rollbackTo(parent) is idempotent for a sink already at/behind the parent.
         for (int i = applied; i >= 0; i--) {
           try {
             sinks.get(i).rollbackTo(parent);
           } catch (RuntimeException | Error suppressed) {
-            // Never let a compensation failure mask the original fault.
             e.addSuppressed(suppressed);
           }
         }
@@ -75,24 +114,7 @@ public final class CompositeBlockSink implements BlockSink {
    */
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
-    LedgerPoint parent = appliedPoint().orElse(null);
-    int applied = 0;
-    try {
-      for (; applied < sinks.size(); applied++) {
-        sinks.get(applied).applyDecoded(pre);
-      }
-    } catch (RuntimeException | Error e) {
-      if (parent != null) {
-        for (int i = applied; i >= 0; i--) {
-          try {
-            sinks.get(i).rollbackTo(parent);
-          } catch (RuntimeException | Error suppressed) {
-            e.addSuppressed(suppressed);
-          }
-        }
-      }
-      throw e;
-    }
+    applyAtomically(s -> s.applyDecoded(pre));
   }
 
   /**
