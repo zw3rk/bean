@@ -1332,6 +1332,19 @@ public final class LeiosEbFollower {
     int txBatches = 0;
     int votes = 0;
     int verifiedTxs = 0;
+    // L-BODY10S: the EB BODY fetch runs on this same standing thread, ahead of the closure pull
+    // N-TXS budgeted, so the 10 s per-reply deadline kept the hole that budget was meant to close:
+    // a peer that offers a point and never answers MsgLeiosBlockRequest stalls every item queued
+    // behind the offer — the Votes batch, and a reconnecting subscriber's seeded batch — for 10 s
+    // against a ~4 s vote window. Whenever there IS a ladder to hand the point to, the standing
+    // link gets ONE window-sized attempt (the same budget, for the same reason) and the remainder
+    // is escalated off this thread. A puller-less caller (deep catch-up / loopback) has no ladder
+    // and no vote window, so it keeps the full per-reply deadline: budgeting it would only lose
+    // bodies.
+    long bodyReplyTimeoutNanos =
+        puller == null
+            ? replyTimeoutNanos
+            : Math.min(replyTimeoutNanos, STANDING_OFFER_PULL_BUDGET_NANOS);
     for (int i = 0; i < maxNotifications; i++) {
       notify.send(new DemoLeiosNotify.RequestNext().encode());
       byte[] item = notify.receiveItem();
@@ -1347,11 +1360,19 @@ public final class LeiosEbFollower {
       }
       switch (DemoLeiosNotify.decode(item)) {
         case DemoLeiosNotify.BlockOffer offer -> {
-          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), replyTimeoutNanos);
+          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, offer.point(), bodyReplyTimeoutNanos);
           if (eb == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
                 "🌿 LeiosFetch: no EB-body reply for offered " + offer.point() + " — skipping");
+            if (puller != null && !store.hasTxs(offer.point())) {
+              // L-BODY10S: the body did not arrive inside the standing budget. Hand the point to
+              // the throwaway ladder (which fetches the body itself before the closure) rather
+              // than dropping it — otherwise the tighter budget would trade vote latency for lost
+              // EBs. Deferred, exactly as a served bare offer is: an offer is not proof that any
+              // peer holds the body yet.
+              puller.ebOffered(offer.point());
+            }
           } else if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
             store.putEb(offer.point(), eb);
             ebs++;
@@ -1376,13 +1397,19 @@ public final class LeiosEbFollower {
           }
         }
         case DemoLeiosNotify.BlockTxsOffer txOffer -> {
-          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, txOffer.point(), replyTimeoutNanos);
+          DemoLeiosFetch.Block eb = fetchBlockOrNull(fetch, txOffer.point(), bodyReplyTimeoutNanos);
           if (eb == null) {
             LOG.log(
                 System.Logger.Level.WARNING,
                 "🌿 LeiosFetch: no EB-body reply for tx-offered "
                     + txOffer.point()
                     + " — skipping");
+            if (puller != null && !store.hasTxs(txOffer.point())) {
+              // L-BODY10S: as in the BlockOffer branch, but the peer has already declared the
+              // closure complete, so there is nothing left to wait for — engage the ladder at once
+              // (escalate, not ebOffered) on a throwaway connection, off this thread.
+              puller.escalate(txOffer.point());
+            }
             break;
           }
           // #126 fetch-before-fold: we fetched the EB body here only to size its txs — RETAIN it so
