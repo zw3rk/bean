@@ -54,13 +54,13 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       renaming it and inverting that assertion is a deliberate change to a test's meaning.
 - [ ] **M-FORGEDEP** — High — `C` — Forge dependency oracle receives the *filtered* snapshot; a child of a TTL- or EB-reserved parent is packed → `BadInputsUTxO`  
       _node-app / ledger-conway · activation: default (TTL); Leios producer (EB)_
-- [ ] **K-KPARAM** — High — `C` — k compiled to 2160; magic-164 k = 108, Preview 432 → 20× / 5× over-deep rollback, no deep-fork ban  
+- [x] **K-KPARAM** — High — `C` — **FIXED `e4a4597be`** (k now from genesis; owner decision: fails closed for EVERY network, see the blocking deploy item) — k compiled to 2160; magic-164 k = 108, Preview 432 → 20× / 5× over-deep rollback, no deep-fork ban  
       _consensus / node-app · activation: default, non-mainnet_
 - [ ] **F-P2MULTI** — High — `C` — Phase-2 never evaluated on `--peers`; banner prints `phase-2 : follow enforce (halts)`; caveat vanishes when the ledger gate is armed  
       _node-app · activation: default `--peers`_
 - [ ] **L-REFUND** — High — `C` — Cross-tx `unreg_cert` refund credited unbounded to value conservation → arbitrary mint in bean's view  
       _ledger-conway · activation: default_
-- [ ] **L-COLW** — High — `C` — Collateral inputs contribute no vkey-witness need unless the *Byron* bootstrap gate is on  
+- [x] **L-COLW** — High — `C` — **FIXED `6dba1a688` + `f1d2c6dde`** (ledger-conway 1614/0; also fixed an opposite-direction bug — Dijkstra was demanding witnesses for REFERENCE inputs) — Collateral inputs contribute no vkey-witness need unless the *Byron* bootstrap gate is on  
       _ledger-conway · activation: default_
 - [ ] **L-PPFREEZE** — High — `C` — Rewards computed from *live* pool params, not the frozen `go` snapshot's  
       _ledger-conway · activation: default; every pool re-registration_
@@ -109,7 +109,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _crypto / node-app · activation: magic-164 unless `-D…pop.dst=pop`_
 - [ ] **L-BODY10S** — Med-High — `C` — Standing notify thread still blocks 10 s on `fetchBlockOrNull` (N-TXS not closed)  
       _network-protocols · activation: magic-164_
-- [ ] **S-IMM-CRC** — Med-High — `C` — ImmutableDb has no content integrity; the index hash is never checked against the bytes; restart replay trusts it  
+- [x] **S-IMM-CRC** — Med-High — `C` — **FIXED** (verify-on-first-read with a per-entry latch; per-read cost measured at 10-30x the read it guards) — ImmutableDb has no content integrity; the index hash is never checked against the bytes; restart replay trusts it  
       _storage · activation: default; media fault_
 - [ ] **S-IMM-DIRSYNC** — Med-High — `C/P` — New segment never directory-fsynced → `durableTip` (the overlay-checkpoint clamp) over-promises by one segment  
       _storage · activation: default; crash_
