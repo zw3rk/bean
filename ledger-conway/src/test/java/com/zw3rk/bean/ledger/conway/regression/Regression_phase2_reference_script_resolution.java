@@ -53,6 +53,15 @@ final class Regression_phase2_reference_script_resolution {
     return a;
   }
 
+  /**
+   * A 29-byte Shelley enterprise (key) address. The outputs here used to carry a 1-byte {@code
+   * {0x10}} placeholder, which has no payment credential and therefore fails the ScriptContext
+   * translation (ByronTxOutInContext) — incidental to what this test pins.
+   */
+  private static byte[] shelleyOut() {
+    return filled(29, 0x60);
+  }
+
   /** An always-succeeds V3 validator (takes the single ScriptContext arg, returns unit). */
   private static WitnessSet.PlutusScript alwaysSucceedsV3() {
     var prog = UplcParser.toDeBruijn(UplcParser.parse("(program 1.1.0 (lam ctx (con unit ())))"));
@@ -117,7 +126,7 @@ final class Regression_phase2_reference_script_resolution {
         new Transaction(
             filled(32, 0x01),
             List.of(spent),
-            List.of(new Transaction.Output(new byte[] {0x10}, Transaction.Value.ada(4_000_000))),
+            List.of(new Transaction.Output(shelleyOut(), Transaction.Value.ada(4_000_000))),
             1_000_000,
             0,
             0,
@@ -172,7 +181,7 @@ final class Regression_phase2_reference_script_resolution {
         new Transaction(
             filled(32, 0x01),
             List.of(spent),
-            List.of(new Transaction.Output(new byte[] {0x10}, Transaction.Value.ada(4_000_000))),
+            List.of(new Transaction.Output(shelleyOut(), Transaction.Value.ada(4_000_000))),
             1_000_000);
 
     WitnessSet ws =
@@ -215,7 +224,7 @@ final class Regression_phase2_reference_script_resolution {
         new Transaction(
             filled(32, 0x01),
             List.of(spent),
-            List.of(new Transaction.Output(new byte[] {0x10}, Transaction.Value.ada(4_000_000))),
+            List.of(new Transaction.Output(shelleyOut(), Transaction.Value.ada(4_000_000))),
             1_000_000,
             0,
             0,

@@ -79,10 +79,15 @@ final class Regression_led1_mempool_exunits_before_phase2 {
     return Blake2b.hash256(new byte[] {(byte) n});
   }
 
-  /** A no-credential (bootstrap-header 0x80) output — spendable later without a vkey/script. */
+  /**
+   * A Shelley enterprise (key) output. This used to be a bootstrap-header 0x80 address, which has
+   * no payment credential: a Byron TxOut in a transaction that runs a Plutus script fails the
+   * ScriptContext translation outright (ByronTxOutInContext), which is not what this test is
+   * about. The address is fixture detail here — LED-1 is about the ExUnits cap ordering.
+   */
   private static Transaction.Output out(long coin) {
     byte[] addr = new byte[29];
-    java.util.Arrays.fill(addr, (byte) 0x80);
+    java.util.Arrays.fill(addr, (byte) 0x60);
     return new Transaction.Output(addr, Transaction.Value.ada(coin));
   }
 
