@@ -20,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.api.LedgerDryRun;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
@@ -51,6 +53,20 @@ final class Regression_ar2_26_dryrun_uses_enacted_protocol_major {
 
   private static final byte[] BOOTSTRAP_ADDRESS = filled(29, 0x00);
 
+  /**
+   * The collateral owner (L-COLW). Collateral inputs are part of {@code spendableInputsTxBodyF} =
+   * {@code inputs ∪ collateral}, the set {@code getShelleyWitsVKeyNeeded} folds over (catalogue
+   * UTX-32), so a key-locked collateral input needs its payment key's signature. This fixture used
+   * to resolve its collateral to an output at {@link #BOOTSTRAP_ADDRESS} — despite the name, 29
+   * zero bytes is header {@code 0x00}, a <em>Shelley</em> key-locked address whose key hash is 28
+   * zero bytes, not a Byron address — and carried no vkey witness at all, which is {@code
+   * MissingVKeyWitnessesUTXOW} upstream too. The transaction under test is now witness-complete, so
+   * what it pins is the protocol-major gating below and nothing else.
+   */
+  private static final byte[] COLLATERAL_SEED = filled(32, 0x51);
+
+  private static final byte[] COLLATERAL_VKEY = Ed25519.derivePublicKey(COLLATERAL_SEED);
+
   private static byte[] filled(int n, int b) {
     byte[] a = new byte[n];
     Arrays.fill(a, (byte) b);
@@ -80,12 +96,12 @@ final class Regression_ar2_26_dryrun_uses_enacted_protocol_major {
     return new CborWriter().writeArrayHeader(2).writeBytes(address).writeUInt(coin).toByteArray();
   }
 
+  /** The collateral output: a CIP-19 type-6 enterprise address over {@link #COLLATERAL_VKEY}. */
   private static byte[] txOut(long coin) {
-    return new CborWriter()
-        .writeArrayHeader(2)
-        .writeBytes(BOOTSTRAP_ADDRESS)
-        .writeUInt(coin)
-        .toByteArray();
+    byte[] address = new byte[29];
+    address[0] = 0x60; // type 6 = enterprise, key-hash payment credential; low nibble = testnet
+    System.arraycopy(Blake2b.hash224(COLLATERAL_VKEY), 0, address, 1, 28);
+    return new CborWriter().writeArrayHeader(2).writeBytes(address).writeUInt(coin).toByteArray();
   }
 
   /** Body { 0: [spent], 1: [out], 2: fee, 13: [collateral] } — collateral is required (AR2-02). */
@@ -115,9 +131,15 @@ final class Regression_ar2_26_dryrun_uses_enacted_protocol_major {
         .toByteArray();
   }
 
-  private static byte[] witnesses(WitnessSet.PlutusScript script) {
+  /** Witness set { 0: [[vkey, sig]], 5: redeemers, 7: [v3 script] }. Key 0 signs the collateral. */
+  private static byte[] witnesses(WitnessSet.PlutusScript script, byte[] txId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(1)
+        .writeArrayHeader(2)
+        .writeBytes(COLLATERAL_VKEY)
+        .writeBytes(Ed25519.sign(COLLATERAL_SEED, txId))
         .writeUInt(5)
         .writeMapHeader(1)
         .writeArrayHeader(2)
@@ -169,7 +191,9 @@ final class Regression_ar2_26_dryrun_uses_enacted_protocol_major {
     LedgerDryRun.InputRef collateral = input(0x42);
     WitnessSet.PlutusScript script = pv11GatedScript();
     byte[] scriptLocked = scriptTxOut(1_000_000, script.scriptHash());
-    byte[] cbor = standalone(body(spent, collateral, 1_000_000, 0), witnesses(script));
+    byte[] body = body(spent, collateral, 1_000_000, 0);
+    // The witnesses sign the tx id, which is blake2b-256 of the body — so the body comes first.
+    byte[] cbor = standalone(body, witnesses(script, Blake2b.hash256(body)));
     LedgerDryRun.InputResolver resolver =
         ref -> {
           if (ref.equals(spent)) {
