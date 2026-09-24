@@ -81,6 +81,27 @@ public final class MithrilStmVerifier {
     }
   }
 
+  /**
+   * Whether a claimed lottery index is inside the legal range. Mithril STM indices are
+   * <b>1-indexed</b>: a party's eligible draws are {@code 1 <= index <= m}
+   * (rust {@code mithril-stm}: {@code for index in 0..params.m} over a 1-based sequence; the
+   * verifier's own bound is {@code index > m ⇒ reject}).
+   *
+   * <p><b>Why the lower bound is not cosmetic.</b> Each index is an INDEPENDENT lottery draw
+   * ({@code evaluateDenseMapping(sigma, msgp, index)} then {@link MithrilLottery#isWon}), and
+   * distinct indices each count once toward the quorum {@code k}. Checking only the upper bound
+   * leaves every index {@code <= 0} legal — roughly 2^63 extra draws per party. A single genuinely
+   * registered signer (committed under the AVK, holding a real BLS key) could then grind indices
+   * {@code 0, -1, -2, …} offline, keep {@code k} winners, and satisfy every remaining check: the
+   * indices are distinct, the count reaches {@code k}, the party IS in the Merkle commitment, and
+   * the aggregate signature IS theirs. That forges a standard certificate for a protocol message
+   * the committee never certified — and {@code MithrilSnapshotVerification} trusts this verifier to
+   * gate the snapshot bean bootstraps from.
+   */
+  static boolean indexInRange(long index, long m) {
+    return index >= 1 && index <= m;
+  }
+
   private static boolean verifyChecked(MithrilCertificate cert) {
     Avk avk = parseAvk(cert.aggregateVerificationKeyHex());
     ConcatProof proof = parseMultiSignature(cert.multiSignatureHex());
@@ -98,7 +119,7 @@ public final class MithrilStmVerifier {
 
     for (SigRegParty s : proof.signatures()) {
       for (long index : s.indexes()) {
-        if (index > params.m()) {
+        if (!indexInRange(index, params.m())) {
           return false; // index out of bounds
         }
         byte[] ev = MithrilBlsVerifier.evaluateDenseMapping(s.sigma(), msgp, index);
