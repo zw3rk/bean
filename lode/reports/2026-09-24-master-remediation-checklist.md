@@ -22,6 +22,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 - [x] **MI-STMIDX** — Critical (re-graded from Med-High) — STM lottery index lower bound absent — `af802b4c7`
 - [x] **MI-ARCHLINK** — High — archive extraction through a pre-planted directory symlink, destructive via `deleteIfExists` — `ec6452e2c`
 - [x] **L-RSS / RUL-03** — CONSENSUS-CRITICAL (filed Med-High) — `maxRefScriptSizePerTx` unenforced — `22f6c661d`; residual **RUL-81** below
+- [x] **K-KPARAM** — High — k compiled to 2160 on every network — `cc4e22385`; residuals **K-KPARAM-TOOLS**, **K-KPARAM-LSM** below
 
 ## Fixed earlier, with residuals that are still open
 
@@ -38,14 +39,12 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 ---
 
 
-## High — from the review's prioritized register (17)
+## High — from the review's prioritized register (16 open; K-KPARAM fixed, see above)
 
 - [ ] **M-ISVALID** — High — `C` — Peer-controlled wire `is_valid` stored and forged verbatim into `invalid_transactions`  
       _ledger-conway / consensus · activation: default, any peer_
 - [ ] **M-FORGEDEP** — High — `C` — Forge dependency oracle receives the *filtered* snapshot; a child of a TTL- or EB-reserved parent is packed → `BadInputsUTxO`  
       _node-app / ledger-conway · activation: default (TTL); Leios producer (EB)_
-- [ ] **K-KPARAM** — High — `C` — k compiled to 2160; magic-164 k = 108, Preview 432 → 20× / 5× over-deep rollback, no deep-fork ban  
-      _consensus / node-app · activation: default, non-mainnet_
 - [ ] **F-P2MULTI** — High — `C` — Phase-2 never evaluated on `--peers`; banner prints `phase-2 : follow enforce (halts)`; caveat vanishes when the ledger gate is armed  
       _node-app · activation: default `--peers`_
 - [ ] **L-REFUND** — High — `C` — Cross-tx `unreg_cert` refund credited unbounded to value conservation → arbitrary mint in bean's view  
@@ -255,6 +254,14 @@ These are the ten the 09-23 checklist would have you skip entirely.
       batch-scoped. Conway's hardcoded 204 800 is correct there only while bean treats pparams 34-37
       as defaults.
 - [ ] **S-FLUSH twin** — `SnapshotUtxoLsm.restoreSettled:782-788`, reported alongside S-FLUSH.
+- [ ] **K-KPARAM-TOOLS** — Low — `Main` (`make run`), `LeiosFollowMain` and `ForgeServeMain` open a
+      `ChainDb` with mainnet's k. None of the three takes a `--shelley-genesis`, so none can resolve
+      the network's real k; each is a diagnostic follower / devnet harness, never a producing node.
+      Closing it means giving those entry points a genesis argument.
+- [ ] **K-KPARAM-LSM** — Low — `SnapshotUtxoStores` still builds the LSM overlay with the default
+      2160-layer rollback window. Safe in the only direction it can be wrong (over-retention: the
+      committed store, now bounded by the network's real k, refuses any deeper roll), so it is a
+      memory cost on a small-k network, not a correctness one.
 
 ## Not findings — tracked so they are not rediscovered
 

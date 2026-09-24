@@ -97,7 +97,19 @@ pie title Defect Severity Distribution
 
 ---
 
-### [ ] K-KPARAM: Make Consensus Security Parameter $k$ Dynamic from Genesis
+### [x] K-KPARAM: Make Consensus Security Parameter $k$ Dynamic from Genesis — FIXED (`cc4e22385`)
+- **Correction to remediation step 3**: it says "fall back to 2160 only if network is Mainnet or
+  Preprod and genesis is absent", which would fail a Preview boot closed. Preview is a *published*
+  Cardano network whose k (432) is as fixed as its magic, and a Preview node is routinely booted
+  from a Mithril snapshot with no `--shelley-genesis` — `FullNodeSnapshotBootHarnessTest` pins
+  exactly that shape. The implemented rule therefore publishes k for all three public magics
+  (mainnet/preprod 2160, preview 432) and fails closed on every other magic, which both fixes
+  Preview's 5× bound and leaves no network silently on mainnet's 2160.
+- **Also**: `MultiPeerConfig` takes its k from `chainDb.maxRollbackDepth()` rather than re-deriving
+  it, so the follower's BAN-vs-re-anchor verdict cannot drift from the bound the store enforces.
+- **Residuals**: **K-KPARAM-TOOLS** (`Main`, `LeiosFollowMain`, `ForgeServeMain` have no genesis
+  argument and keep mainnet's k) and **K-KPARAM-LSM** (`SnapshotUtxoStores` keeps the default
+  2160-layer overlay window — over-retention only).
 - **Severity**: High
 - **Files**:
   - [`consensus/src/main/java/com/zw3rk/bean/consensus/ConsensusConstants.java:32`](file:///Users/angerman/Projects/iohk/cardano-bean/consensus/src/main/java/com/zw3rk/bean/consensus/ConsensusConstants.java#L32)
