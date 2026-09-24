@@ -89,7 +89,9 @@ class Phase2ValidatorTest {
             ws.redeemers().getFirst(),
             tx,
             ws,
-            java.util.Map.of(in, UtxoEntry.ofCoin(0)));
+            java.util.Map.of(
+                in,
+                new UtxoEntry(0, Credential.keyHash(new byte[28]), MultiAsset.EMPTY)));
 
     assertNotNull(ctxCbor);
     assertTrue(ctxCbor.length > 0);

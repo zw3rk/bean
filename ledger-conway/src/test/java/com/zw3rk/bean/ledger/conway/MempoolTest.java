@@ -427,13 +427,24 @@ final class MempoolTest {
   }
 
   /** A tx spending {@code in} (script-locked), carrying {@code script} + a SPEND redeemer. */
+  /**
+   * A Shelley enterprise (key) output for the Plutus fixtures. The shared {@link #out} helper
+   * builds a bootstrap-header (Byron) address as a no-witness shortcut, but a Byron TxOut in a
+   * transaction that runs a Plutus script fails the ScriptContext translation outright
+   * (ByronTxOutInContext) — so the Plutus fixtures need a well-formed Shelley address. Non-Plutus
+   * tests keep the shortcut.
+   */
+  private static Transaction.Output plutusOut(long coin) {
+    return new Transaction.Output(filled(29, 0x60), Transaction.Value.ada(coin));
+  }
+
   private static Mempool.Tx plutusTx(
       byte[] txId, Transaction.Input in, WitnessSet.PlutusScript script, long coin) {
     Transaction t =
         new Transaction(
             txId,
             List.of(in),
-            List.of(out(coin)),
+            List.of(plutusOut(coin)),
             0,
             0,
             0,

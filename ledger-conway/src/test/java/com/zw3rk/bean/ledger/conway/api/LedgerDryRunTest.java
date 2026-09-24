@@ -62,6 +62,15 @@ final class LedgerDryRunTest {
     return new LedgerDryRun.InputRef(filled(32, marker), 0);
   }
 
+  /**
+   * A 29-byte Shelley enterprise (key) output address, testnet — the network nibble {@link
+   * #scriptTxOut} uses. The default {@link #BOOTSTRAP_ADDRESS} is a Byron TxOut, and a Byron TxOut
+   * in a transaction that runs a Plutus script fails the ScriptContext translation outright
+   * (ByronTxOutInContext), so the two script-mode tests build their output at this address
+   * instead. The created output's address is incidental to what they pin.
+   */
+  private static final byte[] SHELLEY_OUTPUT_ADDRESS = filled(29, 0x60);
+
   private static byte[] body(
       LedgerDryRun.InputRef spent,
       long inputCoin,
@@ -69,6 +78,18 @@ final class LedgerDryRunTest {
       OptionalLong invalidHereafter,
       List<LedgerDryRun.InputRef> collateral,
       List<LedgerDryRun.InputRef> references) {
+    return body(
+        spent, inputCoin, fee, invalidHereafter, collateral, references, BOOTSTRAP_ADDRESS);
+  }
+
+  private static byte[] body(
+      LedgerDryRun.InputRef spent,
+      long inputCoin,
+      long fee,
+      OptionalLong invalidHereafter,
+      List<LedgerDryRun.InputRef> collateral,
+      List<LedgerDryRun.InputRef> references,
+      byte[] outputAddress) {
     int fields =
         3
             + (invalidHereafter.isPresent() ? 1 : 0)
@@ -86,7 +107,7 @@ final class LedgerDryRunTest {
         .writeArrayHeader(1)
         .writeMapHeader(2)
         .writeUInt(0)
-        .writeBytes(BOOTSTRAP_ADDRESS)
+        .writeBytes(outputAddress)
         .writeUInt(1)
         .writeUInt(inputCoin - fee);
     writer.writeUInt(2).writeUInt(fee);
@@ -283,7 +304,14 @@ final class LedgerDryRunTest {
     LedgerDryRun.InputRef collateral = input(0x0D);
     byte[] tx =
         standalone(
-            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(collateral), List.of()),
+            body(
+                spent,
+                1_000_000,
+                0,
+                OptionalLong.empty(),
+                List.of(collateral),
+                List.of(),
+                SHELLEY_OUTPUT_ADDRESS),
             witnesses(failing));
     LedgerDryRun.InputResolver resolver =
         ref ->
@@ -318,7 +346,14 @@ final class LedgerDryRunTest {
     LedgerDryRun.InputRef collateral = input(0x0F);
     byte[] tx =
         standalone(
-            body(spent, 1_000_000, 0, OptionalLong.empty(), List.of(collateral), List.of()),
+            body(
+                spent,
+                1_000_000,
+                0,
+                OptionalLong.empty(),
+                List.of(collateral),
+                List.of(),
+                SHELLEY_OUTPUT_ADDRESS),
             witnesses(passing));
 
     LedgerDryRun.Outcome outcome =
