@@ -51,10 +51,13 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.Semaphore;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
@@ -214,6 +217,130 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private volatile Thread acceptTask;
   private static final long SHUTDOWN_JOIN_MILLIS = 5_000;
   private volatile boolean running = true;
+
+  // ---- N-ACCLOG: refusal logging is aggregated, not per-connection ----------------------------
+  //
+  // Both cap refusals below used to emit one WARNING per refused connection, pre-handshake, with no
+  // dedup or rate limit. Holding the 32 connection slots and then hammering connect() drives
+  // roughly 5 k refusals/s at ~80 B each — about 34 GB of log per day, from an unauthenticated
+  // peer. That is a disk-exhaustion vector, not a nuisance: this project has already lost darwin-2
+  // to a full disk (which took sshd with it) and has carried a >5 GB node log.
+  //
+  // The first refusal of each kind still logs immediately, because an operator needs to see the
+  // condition start. After that the refusals are counted and summarised at most once per interval.
+
+  /** How often a refusal summary may be emitted, once the first line has been logged. */
+  private static final long REFUSAL_SUMMARY_INTERVAL_NANOS = 60L * 1_000_000_000L;
+
+  /**
+   * Cap on distinct source addresses tracked for the summary. The counter map is keyed by source
+   * IP, so it is itself a memory vector under a spoofed flood — the very attack being logged.
+   * Bounded with FIFO eviction, the same discipline {@code LeiosClosureDivergence} uses.
+   */
+  private static final int MAX_TRACKED_REFUSAL_SOURCES = 256;
+
+  private final AtomicLong refusedAtCap = new AtomicLong();
+  private final AtomicLong refusedPerIp = new AtomicLong();
+  private final AtomicLong refusalsSinceSummary = new AtomicLong();
+
+  /**
+   * How many refusal lines this relay has actually emitted. The point of N-ACCLOG is a bound on
+   * emitted lines, so the bound is asserted on a counter the code owns rather than by scraping a
+   * log handler — {@code System.Logger} does not reliably surface through a {@code
+   * java.util.logging} handler in tests, and a capture that silently sees nothing makes the
+   * assertion pass vacuously at zero. That is exactly the trap this counter removes.
+   */
+  private final AtomicLong refusalLogLines = new AtomicLong();
+  private final AtomicLong lastRefusalSummaryNanos = new AtomicLong(Long.MIN_VALUE);
+
+  /** source → refusals since the last summary. Bounded, insertion-ordered, FIFO eviction. */
+  private final Map<String, Long> refusalsBySource =
+      java.util.Collections.synchronizedMap(
+          new LinkedHashMap<>(16, 0.75f, false) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+              return size() > MAX_TRACKED_REFUSAL_SOURCES;
+            }
+          });
+
+  /**
+   * Record one refused connection and log either the first occurrence or an interval summary.
+   *
+   * @param reason short kind, e.g. {@code "connection cap"} or {@code "per-IP cap"}
+   * @param source the refused peer's address, or {@code null} when unknown
+   */
+  // Package-private so the aggregation itself is unit-testable without a socket flood.
+  void recordRefusal(String reason, Object source) {
+    String key = source == null ? "unknown" : String.valueOf(source);
+    refusalsBySource.merge(key, 1L, Long::sum);
+    refusalsSinceSummary.incrementAndGet();
+
+    long now = System.nanoTime();
+    long last = lastRefusalSummaryNanos.get();
+    boolean first = last == Long.MIN_VALUE;
+    if (!first && now - last < REFUSAL_SUMMARY_INTERVAL_NANOS) {
+      return; // counted, not logged — this is the flood path
+    }
+    if (!lastRefusalSummaryNanos.compareAndSet(last, now)) {
+      return; // another thread is emitting this interval's line
+    }
+    if (first) {
+      refusalLogLines.incrementAndGet();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "relay: refusing peer " + key + " (" + reason + ") — further refusals are summarised"
+              + " at most once per "
+              + (REFUSAL_SUMMARY_INTERVAL_NANOS / 1_000_000_000L)
+              + "s");
+      return;
+    }
+    long window = refusalsSinceSummary.getAndSet(0);
+    String top;
+    synchronized (refusalsBySource) {
+      top =
+          refusalsBySource.entrySet().stream()
+              .sorted((a, b) -> Long.compare(b.getValue(), a.getValue()))
+              .limit(5)
+              .map(e -> e.getKey() + "×" + e.getValue())
+              .reduce((a, b) -> a + ", " + b)
+              .orElse("none");
+      refusalsBySource.clear();
+    }
+    refusalLogLines.incrementAndGet();
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "relay: refused %d inbound connection(s) in the last %ds (cap=%d per-IP=%d total;"
+                + " latest reason: %s; top sources: %s)",
+            window,
+            REFUSAL_SUMMARY_INTERVAL_NANOS / 1_000_000_000L,
+            refusedAtCap.get(),
+            refusedPerIp.get(),
+            reason,
+            top));
+  }
+
+  /** How many refusal log lines this relay has emitted (the N-ACCLOG bound, for tests). */
+  long refusalLogLineCount() {
+    return refusalLogLines.get();
+  }
+
+  /** How many distinct sources the bounded refusal map currently retains (tests). */
+  int trackedRefusalSourceCount() {
+    synchronized (refusalsBySource) {
+      return refusalsBySource.size();
+    }
+  }
+
+  /** Total connections refused at the global cap since start (diagnostics / tests). */
+  public long refusedAtCapCount() {
+    return refusedAtCap.get();
+  }
+
+  /** Total connections refused by the per-IP cap since start (diagnostics / tests). */
+  public long refusedPerIpCount() {
+    return refusedPerIp.get();
+  }
 
   // Memory-governor soft cap (RelayMemoryGovernor, node-app) on FUTURE accepts: defaults to the
   // hard
@@ -698,9 +825,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // than
         // spawning unbounded per-connection threads/buffers.
         if (!connectionSlots.tryAcquire()) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "relay: at connection cap (" + maxConnections + "), refusing peer");
+          refusedAtCap.incrementAndGet();
+          recordRefusal("at connection cap " + maxConnections, socket.getInetAddress());
           closeQuietly(socket);
           continue;
         }
@@ -716,13 +842,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         }
         // Per-IP cap: one source must not monopolise the inbound surface (eclipse / flood).
         if (!tryAcquireIp(socket.getInetAddress())) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "relay: per-IP cap ("
-                  + MAX_CONNECTIONS_PER_IP
-                  + ") for "
-                  + socket.getInetAddress()
-                  + ", refusing peer");
+          refusedPerIp.incrementAndGet();
+          recordRefusal("per-IP cap " + MAX_CONNECTIONS_PER_IP, socket.getInetAddress());
           connectionSlots.release();
           closeQuietly(socket);
           continue;
