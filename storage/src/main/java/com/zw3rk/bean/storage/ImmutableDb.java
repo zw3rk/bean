@@ -379,8 +379,7 @@ public final class ImmutableDb implements AutoCloseable {
     // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
     // segment stays open for reads; only the tail moves.
     if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
-      active = openSegment(active.id() + 1);
-      active.scan();
+      active = createSegmentDurably(active.id() + 1);
     }
     indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
     if (fsync) {
@@ -840,8 +839,7 @@ public final class ImmutableDb implements AutoCloseable {
     List<Integer> ids = listSegmentIds(dir, readOnly, maximumSegmentCount(maxBlocks));
     if (ids.isEmpty()) {
       if (!readOnly) {
-        active = openSegment(0);
-        active.scan();
+        active = createSegmentDurably(0);
       }
       return;
     }
@@ -923,6 +921,33 @@ public final class ImmutableDb implements AutoCloseable {
       }
     }
     active = segments.get(ids.get(ids.size() - 1)); // highest id is the tail
+  }
+
+  /**
+   * Create segment {@code id} and make the <em>directory entry</em> that names it durable before
+   * anything is written into it (S-IMM-DIRSYNC).
+   *
+   * <p>{@code channel.force} on the segment makes its <em>contents</em> durable; it says nothing
+   * about the link that lets the file be found again. A crash after {@link #sync()} returned but
+   * before the new file's directory entry reached the platter therefore loses the entire segment —
+   * up to a full seal limit of settled blocks — while {@code durableTip} had already published them
+   * as durable. Reopen then succeeds with a silently regressed tip, and the UTxO-overlay checkpoint
+   * that was clamped to that tip sits above the store: a pointer-only {@code REALIGN_TO_TIP} with
+   * no value undo. Every sibling store in the module already takes this barrier after a create or
+   * an unlink ({@code UtxoRun}, {@code LsmUtxoStore}, {@code VolatileFragmentStore}, {@code
+   * EbTxStore}); the settled store took it only for the index-sidecar rename.
+   *
+   * <p>{@link Segment#scan()} is what materialises the file — the descriptor is opened lazily (-20)
+   * — so the barrier belongs after it and before the caller's first {@code append}. Cost is one
+   * directory fsync per seal (512 MiB of chain by default), not per block.
+   */
+  private Segment createSegmentDurably(int id) {
+    Segment segment = openSegment(id);
+    segment.scan(); // opens the descriptor with CREATE, so the file exists from here
+    forceDirectory(dir);
+    RollbackUtxoStoreSupport.fault(
+        RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_DIRECTORY_FSYNC);
+    return segment;
   }
 
   private Segment openSegment(int id) {

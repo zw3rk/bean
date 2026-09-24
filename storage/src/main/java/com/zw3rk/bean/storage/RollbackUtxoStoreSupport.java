@@ -136,7 +136,10 @@ final class RollbackUtxoStoreSupport {
     // Fires immediately after a segment record's IDENTITY bytes (blockNo/slotNo/hashLen/hash) are
     // written and before its header/body — the exact position at which a crash leaves a torn tail
     // that recovery has to heal on disk, not just in memory.
-    IMMUTABLE_SEGMENT_APPEND_IDENTITY;
+    IMMUTABLE_SEGMENT_APPEND_IDENTITY,
+    // Fires immediately after the directory fsync that makes a NEWLY CREATED segment file's
+    // directory entry durable, and therefore before that segment's first record (S-IMM-DIRSYNC).
+    IMMUTABLE_SEGMENT_DIRECTORY_FSYNC;
 
     static List<FaultPoint> settlementPoints() {
       return List.of(
