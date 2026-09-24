@@ -27,8 +27,10 @@ pie title Defect Severity Distribution
 
 ## Phase 1: Critical Safety & Consensus Blockers (P0)
 
-### [ ] K-VRFBIND: Bind Header VRF Verification Key to Pool's Registered VRF Key Hash
+### [x] K-VRFBIND: Bind Header VRF Verification Key to Pool's Registered VRF Key Hash — FIXED (`fa5481c24`)
 - **Severity**: Critical
+- **Status**: steps 1, 2, 3 and 5 done. Step 4 is **carved out** — see the scope correction below; it is a
+  follow-path rejection policy change belonging to the #156 leadership-enforcement rollout.
 - **Files**:
   - [`consensus/src/main/java/com/zw3rk/bean/consensus/HeaderValidator.java:166-170`](file:///Users/angerman/Projects/iohk/cardano-bean/consensus/src/main/java/com/zw3rk/bean/consensus/HeaderValidator.java#L166-L170)
   - [`node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java:414-460`](file:///Users/angerman/Projects/iohk/cardano-bean/node-app/src/main/java/com/zw3rk/bean/node/PeerHeaderValidator.java#L414-L460)
@@ -511,8 +513,8 @@ sized by counting implementers first.
 
 ### New defects — confirmed against source, not in the register above
 
-#### [ ] MI-ARCHLINK: `MithrilArchive` extracts through pre-existing directory symlinks
-- **Severity**: High (path traversal on archive extraction)
+#### [x] MI-ARCHLINK: `MithrilArchive` extracts through pre-existing directory symlinks — FIXED (`ec6452e2c`)
+- **Severity**: High (path traversal on archive extraction) — **destructive, not just an escape**
 - **File**: `node-app/src/main/java/com/zw3rk/bean/node/mithril/MithrilArchive.java:266`
 - **Root cause**: `resolveWithinBase` is purely lexical — `base.resolve(name).normalize()` then
   `startsWith(base)`. It never walks intermediate components, so if `targetDir` already contains a
@@ -521,7 +523,17 @@ sized by counting implementers first.
   `MithrilAncillaryVerifier.requireNoLinkedComponent` (`:263`) walks each component of the relative
   path. One extractor is hardened; its sibling is not. This is an inconsistently applied idea, not a
   missing one.
-- **Remediation**: call the same component walk from `resolveWithinBase` before returning.
+- **Sharpening (found while fixing)**: L-17 had already added a symlink check and its comment claims
+  to cover a target that "may itself be (or sit under) a pre-planted symlink" — but the code only
+  ever examined the **leaf**. Combined with `Files.deleteIfExists(out)` running *before* the write,
+  a planted `base/evil -> /etc` plus entry `evil/passwd` **deletes `/etc/passwd`** whether or not
+  the copy then succeeds. The harm is data destruction outside the root, not only a stray write.
+- **Remediation**: call the same component walk from `resolveWithinBase` before returning. DONE.
+- **Evidence**: `Regression_mi_archlink_extract_through_planted_symlink` — 2 tests, run both ways.
+  With the walk removed, `extractTarZst` completes with **no exception** and the victim is
+  overwritten; with it, the entry is refused and the victim is byte-identical. The pre-existing
+  `MithrilArchiveTest.rejectsPathTraversalEntry` passes in **both** states, which is why this was
+  never caught: it tests `../` name escapes, not resolution through a link.
 
 #### [x] MI-STMIDX: `MithrilStmVerifier` omits the lottery index lower bound — FIXED (`af802b4c7`)
 - **Severity**: ~~Medium-High~~ → **CRITICAL** (snapshot-bootstrap trust-root bypass)
@@ -557,3 +569,156 @@ Separately, `MithrilImmutableDigester.collect` (`:162, 211-230`) buffers every b
 `toChunk` in an on-heap `Map<Long, List<ImmutableBlock>>`, cloning bodies — an OOM on any
 from-genesis node. Not reachable on node-1 (the `requireCovers` skip fires first), so it is latent
 rather than live.
+
+### L-CERT delivered but fail-open — three gaps, verified against `964a9fe52`
+
+The L-CERT branch (`fix/l-cert-verify-eb-certificates`, worktree `.worktrees/lcert`) decodes the
+certificate, adds `LeiosCertVerifier` and wires `setCertVerifier` on both fold sinks. The decode and
+the verifier are right. The **wiring** is fail-open in three places, so on the node shape L-CERT was
+written to defend, the fix is a no-op. All three were read in source, not inferred.
+
+1. **The live verifier returns `true` when there is no producer.**
+   `FullNodeMain.java:2313-2320`:
+   ```java
+   final EbFoldingBlockSink.CertVerifier liveCertVerifier =
+       (certBytes, parentAnnounceHash) -> {
+         LeiosProducerService lp = leiosProducerRef.get();
+         if (lp != null) { return lp.verifyCert(certBytes, parentAnnounceHash); }
+         return true;                       // <-- accepts any certificate
+       };
+   ```
+   `leiosProducerRef` is set from `(cfg.leiosProduce() && producerMode) ? build… : null`
+   (`:2610-2624`), so it is `null` on **every non-producing follower**. L-CERT's stated failure mode
+   is "any block producer can forge a Dijkstra block asserting `leios_certified = true`" — the
+   victims are followers, and followers are exactly the configuration that still accepts. Verifying
+   a certificate needs the committee and τ, not a forging seat; the committee is derivable on the
+   follow path (`followEpochSchedule` already feeds the producer build from it). Fail **closed**:
+   with no verifier available, refuse to apply a block claiming `leiosCertified == true`.
+
+2. **The from-genesis replay never sets a verifier.**
+   `FromGenesisCertStateReplay.java:164` constructs an `EbFoldingBlockSink` through the 6-arg
+   constructor (`EbFoldingBlockSink.java:538`), which defaults to `CertVerifier.ACCEPT_ALL`, and
+   never calls `setCertVerifier`. So a forged certified EB anywhere in history is applied unverified
+   whenever state is rebuilt from genesis — the path that reconstructs the very state the live check
+   would protect.
+
+3. **`ACCEPT_ALL` is the production default.**
+   `EbFoldingBlockSink.java:212` `CertVerifier ACCEPT_ALL = (c, h) -> true;`, field default at
+   `:415`, and both `setCertVerifier`/constructor coerce `null → ACCEPT_ALL` (`:565`, `:653`). A sink
+   nobody wires is silently permissive, which is how (2) happens without a compiler or test signal.
+   Invert the default to reject-unless-wired; that turns any future unwired sink into a loud failure
+   instead of a silent bypass. This is the same `requireWiredUnderEnforce` discipline recorded as
+   N-MED-05 / A-HIGH-14.
+
+**Verdict**: hold the merge. (1) and (2) are each sufficient to leave the Critical finding open, and
+"632 + 2638 tests green" does not contradict this — no test asserts the no-producer path rejects.
+
+#### The fix L-CERT should copy is already in the same file
+
+`EbFoldingBlockSink` has a *second* gate — `ClosureValidator` (Gate B, M9.2) — solving the identical
+problem correctly. `FullNodeMain.java:1753-1760` states its rule outright:
+
+> Default MONITOR (record the disagreement and fold the certified closure anyway — never wedge,
+> WP9); flip to ENFORCE … owner-gated via `-Dcardano.bean.leios.eb.enforce=true` (mirrors the header
+> / phase-2 enforce flip). **A ledger-bearing CIP closure never falls back to `ACCEPT_ALL` when its
+> live handle is unavailable**: MONITOR records it BODY_ONLY (and still folds it) and ENFORCE parks
+> it.
+
+So the tree already distinguishes "cannot check" from "checked and fine", and already has the
+owner-gated MONITOR→ENFORCE ladder these flips use. `CertVerifier`'s `return true` collapses that
+distinction back into silent acceptance.
+
+**Recommendation** (replaces a bare hold): give `CertVerifier` the same posture as its sibling
+rather than inventing one.
+- No verifier available ⇒ **not** `true`. Under MONITOR, record a distinct counter on the 🌿 status
+  line (the unverifiable-certificate case is operationally different from a verified one and must be
+  visible); under ENFORCE, park the CertRB.
+- Derive the committee on the follow path so the common case is *verified*, not merely recorded —
+  `followEpochSchedule` already supplies the epoch boundaries the producer build consumes.
+- Wire `FromGenesisCertStateReplay:164` to the same verifier, and invert the `ACCEPT_ALL` default so
+  an unwired sink fails loudly.
+
+A sweep of production source for accept-all verifier defaults (`ACCEPT_ALL`, `ALLOW_ALL`, bare
+`-> true` lambdas) found no *other* security gate on a silent-accept default: the remaining hits are
+`ClosureValidator.ACCEPT_ALL` (documented pre-M9.2 posture, ladder above), `LiveMetrics`
+`ACCEPT_ALL_MAGIC` (a metrics filter), and UPLC cost-model variant arms. `CertVerifier` is the
+outlier, not the pattern.
+
+---
+
+## Addendum 2 — 2026-09-24: the omitted findings, enumerated
+
+The first addendum estimated "~50 finding IDs absent". Enumerated now by diffing every finding ID in
+`2026-09-21-full-codebase-adversarial-review.md` against this register: **113 IDs in the source
+review, 61 here, 56 absent** (a 57th match, `BIP-340`, is a spec citation, not a finding).
+
+### The part that matters: ten High / Med-High findings are OPEN upstream and absent here
+
+From the source review's own "Status of previously reported defects" table (`:709-731`), which is
+the authoritative open list. None of these ten appear anywhere in this register, so working the
+register to completion would leave every one of them untouched:
+
+| Id | Severity | Upstream status | Anchor given in the review |
+|---|---|---|---|
+| L-A1 | High | OPEN, re-ranked — "the blocker is wiring, not machinery" | ties to F-P2MULTI; `MultiPeerBranchLedgerGate.java:250-256` |
+| L-SDH | High | OPEN | `ConwayTx.java:457` still `skipValue` (body key 11) |
+| L-A3 | High | OPEN | `ProducerWiring.java:384-390` unchanged |
+| L-SNAP | High | OPEN | `SnapshotLoader` MemPack — explicitly **not re-derived** this pass |
+| N-W3 | High | OPEN | network bounds cluster (T6) |
+| S-FLUSH | High | OPEN | **plus a new twin** at `SnapshotUtxoLsm.restoreSettled:782-788` |
+| P-PEEL | High | OPEN | plutus-uplc |
+| A-ERA | High | OPEN | `Era.DIJKSTRA.codecsImplemented=false`; `eraForProtocol` defaults Conway; era discriminants also narrowed off the wire (D-REFTYPE) |
+| L-CKPT | High | OPEN (`rewardFeeSnapshot`) | S-4 `byte[]`/`ArrayList` half FIXED; `HashMap` pre-size half OPEN (Low) |
+| L-TERM | Med-High | OPEN | — |
+
+`L-SNAP` deserves a flag of its own: it is carried as High **and** listed among the things the review
+states it did **not** verify this pass. It is an unknown, not a sized item.
+
+### A severity mismatch on a consensus-critical rule
+
+`RUL-03` (`maxRefScriptSizePerTx`, 204 800 bytes) is graded **CONSENSUS-CRITICAL** by bean's own
+conformance catalogue (`conformance/catalogue/19-rule-boundaries.md:139-150`) and the review confirms
+it is simply not implemented: `grep -rn "204800\|204_800"` over every `src/main` returns nothing,
+`RefScriptsSizeTooBig` exists only in the N2C error codecs, and `totalReferenceScriptsSize` feeds
+only the tier fee. A tx referencing > 200 KiB of reference scripts is rejected by the network and
+admitted, diffused and packed by bean. It appears in this register once, as **L-RSS at P2**. A
+consensus-critical admission divergence is not a P2.
+
+### The register would also cause closed work to be re-opened
+
+Six items are FIXED upstream; what remains open in each case is a *named residual* the register does
+not carry. Anyone working from this document alone would re-derive the fix and miss the residual:
+
+| Fixed upstream | Commit | The residual that is actually open |
+|---|---|---|
+| L-VOTE | `d2e08f133` | — (CORRECT + COMPLETE) |
+| L-GOV | `7f26c82f2` | **K-GOVGUARD** (idempotency guard is slot-only) |
+| L-GB | `30399b0f1`, `91ade5874` | **L-PARTIAL**, reward overlay |
+| L-W35 | `ef54ebd75` | **D-IDXRANGE** (range half) |
+| L-SLOT | `91ade5874` | **R-GATEBSLOT** (slot choice) |
+| M-BATCH | `281477e7d` | **M-BATCH2** |
+
+Three more are PARTIAL, and the register carries only the successor ID, not the lineage: L-FEE →
+`L-FEE-DJ` + `L-EXU`; L-RAT → `L-ENACT2`; N-TXS → `L-BODY10S`. Those three *are* present, so they
+need a cross-reference rather than new work.
+
+### Remaining absent IDs, by severity
+
+- **Medium (OPEN, unchanged)**: L-A4r, L-TRACK, N-SDU, P-FLAT, P-EQ, M-GOD2, M-EBTTL, N-HS, S-PRUNE,
+  L-NET, L-GOV2 (missing-action half), ARCH-GOD (`FullNodeMain`, 6440 lines), ARCH-DUAL, P-CASECONST,
+  P-LISTMEM. P-FLAT was sharpened upstream: a 4096-bit RSA-modulus literal zigzags to 4097 bits and
+  is false-rejected by `MAX_NATURAL_BITS`.
+- **Low-Med**: D-BODYREQ, L-DISJ, P-ARRLENIENT, R-GATEBSLOT, R-REUSE3X, S-UTXO-STAGE, UTX-22, UTX-32,
+  RUL-38, N-PXSPOOF, M-PACKQ, K-GOVGUARD.
+- **Low**: C-BATCHACC, C-SCRATCH, N-KA, N-PS, F-DEFERRED, F-TARGETSIZE, F-TICK, L-PARTIAL, O-GAUGE,
+  P-VALUEAVAIL.
+- **Cluster anchors** (not standalone defects — they name coverage areas): D-ENV, F-SNAPWARN,
+  K-COMPOSITE3, K-OBSOLETE.
+
+### Consequence for planning
+
+The P4 "16 missing architectural items" from addendum 1 and these 56 IDs are the same gap seen from
+two ends. **This register is a partial view of the source review and should not be used as the work
+queue on its own** until the ten High/Med-High items above are folded in and RUL-03/L-RSS is
+re-graded. Recommend the source review stay the system of record and this checklist be regenerated
+from it, rather than maintained in parallel — the drift here was produced in two days.
