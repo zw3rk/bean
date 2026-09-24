@@ -98,8 +98,12 @@ public sealed interface ProxyProtocolHeader
    * <p>The field is a {@code u16}, so a sender may declare 65 535 bytes; the spec explicitly permits
    * a receiver to refuse a header larger than it supports. Refusing on the declared value, before
    * the read, is what stops the whole class: a header declaring 65 535 bytes and dribbled one byte
-   * per read window holds a pre-auth connection slot for roughly 7.5 days, and on an {@code
-   * expectProxyHeader} listener the per-IP cap is waived, so one source can hold the whole surface.
+   * per read window holds a pre-auth connection slot for roughly 7.5 days, and on a listener whose
+   * per-IP cap is waived (the separate {@code forwardedInbound} flag, or loopback — <em>not</em>
+   * {@code expectProxyHeader}, as this note used to claim) one source can hold the whole surface.
+   * Since N-PXSPOOF the header is read only from a trusted forwarder ({@code
+   * RelayServer.proxyTrustedSources}), which narrows who can reach this parser at all — but the cap
+   * stands on its own: a trusted forwarder is trusted to name its clients, not to be well-behaved.
    *
    * <p>The cap is deliberately <b>not</b> the bare family size (AF_INET 12, AF_INET6 36), which is
    * what a first reading of the finding suggests. {@code len} covers the address block plus any TLV

@@ -204,6 +204,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // unchanged; a present-but-malformed header is rejected. Off ⇒ the label is the socket address,
   // exactly as before (the WG/socat/test paths).
   private final boolean expectProxyHeader;
+
+  /**
+   * N-PXSPOOF: the source addresses allowed to prepend a PROXY header. Empty = the built-in default
+   * set ({@link #isDefaultTrustedForwarder}); a non-empty list REPLACES it. Volatile because an
+   * operator may set it between construction and {@link #start()}, and the accept threads read it.
+   */
+  private volatile List<Cidr> proxyTrustedCidrs = List.of();
+
   private volatile LeiosServable leiosStore; // nullable: when set, also serve the Leios layer
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
@@ -340,6 +348,131 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   /** Total connections refused by the per-IP cap since start (diagnostics / tests). */
   public long refusedPerIpCount() {
     return refusedPerIp.get();
+  }
+
+  /**
+   * N-PXSPOOF — restrict which peer addresses may prepend a PROXY protocol header.
+   *
+   * <p>With {@code expectProxyHeader} on, the header was read from <em>every</em> inbound socket, so
+   * any direct peer could name itself whatever it liked. The label is not cosmetic: it keys the
+   * consumer registry ({@code putIfAbsent}/{@code remove}, so a collision evicts a legitimate peer's
+   * entry) and all telemetry attribution. This is the {@code set_real_ip_from} rule every reverse
+   * proxy has — believe the header only from a forwarder you trust.
+   *
+   * <p>The default (an empty or {@code null} list) is loopback plus the private / link-local ranges,
+   * which is where a balancer fronting this node sits: the #96 rationale is precisely that a proxied
+   * external peer "arrives from the balancer's private-network address". An operator whose forwarder
+   * is on a public address names it here; a non-empty list REPLACES the default rather than adding
+   * to it, so the trusted set is always exactly what the operator can see.
+   *
+   * <p>An untrusted source is simply served as a direct peer — its socket address stays its
+   * identity, exactly as on a listener with no PROXY parsing. It is not refused: the trust decision
+   * is about the header, not the peer.
+   *
+   * @param cidrs forwarder networks in {@code address/prefix} form (IPv4 or IPv6)
+   * @throws IllegalArgumentException if a CIDR cannot be parsed — a silently ignored typo here
+   *     would leave the listener believing every peer's header
+   */
+  public void proxyTrustedSources(List<String> cidrs) {
+    if (cidrs == null || cidrs.isEmpty()) {
+      this.proxyTrustedCidrs = List.of();
+      return;
+    }
+    List<Cidr> parsed = new java.util.ArrayList<>(cidrs.size());
+    for (String cidr : cidrs) {
+      parsed.add(Cidr.parse(cidr));
+    }
+    this.proxyTrustedCidrs = List.copyOf(parsed);
+  }
+
+  /**
+   * Whether {@code source} may prepend a PROXY header on this listener (N-PXSPOOF). Package-private:
+   * the trust decision is unit-tested directly, because the interesting cases are public addresses a
+   * loopback test cannot originate from.
+   */
+  boolean acceptsProxyHeaderFrom(InetAddress source) {
+    if (source == null) {
+      return false;
+    }
+    List<Cidr> configured = proxyTrustedCidrs;
+    if (configured.isEmpty()) {
+      return isDefaultTrustedForwarder(source);
+    }
+    for (Cidr cidr : configured) {
+      if (cidr.contains(source)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The default trusted-forwarder set: loopback, the RFC1918 / RFC4193 private ranges, and
+   * link-local. A load balancer or sidecar that prepends a PROXY header for this node reaches it
+   * over one of these; a peer arriving from a routable public address is, by construction, not our
+   * forwarder.
+   */
+  private static boolean isDefaultTrustedForwarder(InetAddress address) {
+    if (address.isLoopbackAddress()
+        || address.isAnyLocalAddress()
+        || address.isLinkLocalAddress()
+        || address.isSiteLocalAddress()) {
+      return true;
+    }
+    // IPv6 unique-local (fc00::/7) has no InetAddress predicate; isSiteLocalAddress only covers the
+    // deprecated fec0::/10. A modern private IPv6 fabric uses fd00::/8, so check it explicitly.
+    byte[] bytes = address.getAddress();
+    return bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC;
+  }
+
+  /**
+   * One trusted-forwarder network. Matching is a prefix compare on the raw address bytes, so an
+   * IPv4 CIDR never matches an IPv6 peer (or vice versa) — the family is part of the identity.
+   */
+  private record Cidr(byte[] network, int prefixBits) {
+
+    static Cidr parse(String spec) {
+      int slash = spec.indexOf('/');
+      if (slash < 0) {
+        throw new IllegalArgumentException("trusted proxy source must be address/prefix: " + spec);
+      }
+      InetAddress address;
+      try {
+        address = InetAddress.getByName(spec.substring(0, slash).trim());
+      } catch (java.net.UnknownHostException notAnAddress) {
+        throw new IllegalArgumentException("not an IP address: " + spec, notAnAddress);
+      }
+      int bits;
+      try {
+        bits = Integer.parseInt(spec.substring(slash + 1).trim());
+      } catch (NumberFormatException notANumber) {
+        throw new IllegalArgumentException("not a prefix length: " + spec, notANumber);
+      }
+      byte[] network = address.getAddress();
+      if (bits < 0 || bits > network.length * 8) {
+        throw new IllegalArgumentException("prefix length out of range for the family: " + spec);
+      }
+      return new Cidr(network, bits);
+    }
+
+    boolean contains(InetAddress candidate) {
+      byte[] other = candidate.getAddress();
+      if (other.length != network.length) {
+        return false; // a v4 CIDR never contains a v6 peer
+      }
+      int wholeBytes = prefixBits / 8;
+      for (int i = 0; i < wholeBytes; i++) {
+        if (network[i] != other[i]) {
+          return false;
+        }
+      }
+      int remainder = prefixBits % 8;
+      if (remainder == 0) {
+        return true;
+      }
+      int mask = 0xFF << (8 - remainder);
+      return (network[wholeBytes] & mask) == (other[wholeBytes] & mask);
+    }
   }
 
   // Memory-governor soft cap (RelayMemoryGovernor, node-app) on FUTURE accepts: defaults to the
@@ -985,7 +1118,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // #89 gauge blind spot). A direct private-network sibling / loopback peer reaches the same
       // listener with no header ⇒ Absent (bytes pushed back) ⇒ keep the socket address; a
       // malformed/truncated/over-long/too-slow header ⇒ reject this connection, logged.
-      if (expectProxyHeader) {
+      // N-PXSPOOF: only a TRUSTED FORWARDER may prepend a PROXY header. Parsing it on every inbound
+      // socket let any direct peer choose its own identity — and that identity keys the consumer
+      // registry (putIfAbsent/remove, so a collision evicts a legitimate peer's entry) and all
+      // telemetry attribution. This is the set_real_ip_from rule: from anyone else the header is not
+      // read at all and the socket address stays the identity, exactly as on a listener with no
+      // PROXY parsing. The peer is not refused — the trust decision is about the header, not the
+      // peer — so its header bytes simply reach the mux, where they are an ordinary framing
+      // violation, attributable and torn down like any other.
+      if (expectProxyHeader && acceptsProxyHeaderFrom(peerIp)) {
         PushbackInputStream pin = new PushbackInputStream(muxInput, ProxyProtocolHeader.PEEK_BYTES);
         muxInput = pin;
         try {
