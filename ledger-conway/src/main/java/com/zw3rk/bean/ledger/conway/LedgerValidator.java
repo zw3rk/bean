@@ -702,9 +702,9 @@ public final class LedgerValidator implements AdmissionRules {
     // they
     // pass by construction; only adversarial/non-canonical txs are newly rejected.
     // (Collateral-input
-    // existence is covered by requireCollateralRules on both branches; value size/too-big is
-    // already
-    // pre-split above.)
+    // existence is covered by requireCollateralRules on the redeemers-bearing arm and the
+    // chain-invalid branch, and by requireCollateralInputsResolve on the redeemer-less arm —
+    // L-COLW; value size/too-big is already pre-split above.)
     requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
     requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
     requireOutputAddresses(tx);
@@ -718,9 +718,18 @@ public final class LedgerValidator implements AdmissionRules {
     // chain-VALID branch needs it here. Ordered AFTER the ExUnits cap so the cheap
     // attacker-declared-budget gate keeps firing first (LED-1/C2/POOL-02); upstream's STS
     // accumulates every failure, so the relative order of two rejections is free.
-    if (blockTx.valid() && !blockTx.witnessSet().redeemers().isEmpty()) {
-      requireCollateralRules(tx);
+    if (blockTx.valid()) {
+      if (!blockTx.witnessSet().redeemers().isEmpty()) {
+        requireCollateralRules(tx);
+      } else {
+        // L-COLW. requireCollateralRules is the only thing that resolves collateral against the
+        // UTxO, and upstream gates it on the redeemers — but `validateBadInputsUTxO utxo allInputs`
+        // is NOT gated, and allInputs includes the collateral. Cover the redeemer-less hole.
+        requireCollateralInputsResolve(tx);
+      }
     }
+    // The chain-INVALID branch needs neither arm: applyInvalid runs requireCollateralRules
+    // unconditionally (see its javadoc), which subsumes both.
     ScriptPurposePlan.Plan scriptPlan =
         ScriptPurposePlan.enforce(tx, blockTx.witnessSet(), utxo, scriptPlanEnforce);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
@@ -1765,6 +1774,9 @@ public final class LedgerValidator implements AdmissionRules {
     // ExUnits cap for the same reason as the block path.
     if (!witnessSet.redeemers().isEmpty()) {
       requireCollateralRules(tx);
+    } else {
+      // L-COLW: the redeemer-less hole in the collateral-existence check — see the block path.
+      requireCollateralInputsResolve(tx);
     }
     // Network checks bind in the mempool too, not only on the block path — the node rejects a
     // wrong-network output / withdrawal / body-network at admission (TX-6).
@@ -1842,6 +1854,43 @@ public final class LedgerValidator implements AdmissionRules {
       String detail = missing.size() == 1 ? missing.get(0).toString() : missing.toString();
       throw new ValidationException(
           "input not found in UTxO: " + detail, new ConwayApplyTxErr.BadInputsUtxo(missing));
+    }
+  }
+
+  /**
+   * L-COLW — the collateral third of upstream's {@code allInputs} scan.
+   *
+   * <p>{@code validateBadInputsUTxO utxo allInputs} with {@code allInputs = spendInputs ∪
+   * collInputs ∪ refInputs} runs for <b>every</b> transaction ({@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:373-375}); catalogue FEE-51 spells
+   * out the consequence: "a collateral input naming a non-existent {@code TxIn} fails with {@code
+   * BadInputsUTxO} whether or not there are redeemers". bean's {@link #requireInputs} scans {@link
+   * Transaction#readInputs()} = {@code inputs ∪ referenceInputs} only, and the collateral third was
+   * reached solely through {@link #requireCollateralRules}, which upstream (and bean) gate on
+   * non-empty redeemers. A redeemer-less transaction pledging an unresolvable collateral input
+   * therefore escaped the check entirely.
+   *
+   * <p><b>Why it is a separate method rather than a widening of {@link #requireInputs}.</b>
+   * Precedence. {@link #requireCollateralRules} already reports the collateral third — as {@code
+   * NoCollateralInputs} when nothing resolves (upstream's Part 7 over the restricted map) and as
+   * {@code BadInputsUTxO} when only some do — and upstream reaches {@code feesOK} before {@code
+   * validateBadInputsUTxO}. Widening {@link #requireInputs}, which bean runs earlier than upstream
+   * runs its scan, would preempt that and change the reported failure for a redeemers-bearing
+   * transaction. This method is called only on the arms where {@link #requireCollateralRules} does
+   * not run, so it is purely additive: it closes the hole and moves no existing verdict.
+   */
+  private void requireCollateralInputsResolve(Transaction tx) {
+    List<Transaction.Input> missing = new ArrayList<>();
+    for (Transaction.Input input : tx.collateral().inputs()) {
+      if (!utxo.containsKey(input)) {
+        missing.add(input);
+      }
+    }
+    if (!missing.isEmpty()) {
+      throw new ValidationException(
+          "collateral input not found in UTxO: "
+              + (missing.size() == 1 ? missing.get(0).toString() : missing.toString()),
+          new ConwayApplyTxErr.BadInputsUtxo(missing));
     }
   }
 

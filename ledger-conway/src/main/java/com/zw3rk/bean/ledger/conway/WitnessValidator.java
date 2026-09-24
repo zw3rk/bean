@@ -100,8 +100,10 @@ final class WitnessValidator {
 
   /**
    * Enforce the UTXOW rule's witness checks. Every present vkey witness must be a valid signature
-   * over the tx id. Every key-locked spent input and explicit required_signer must have a matching
-   * witness ({@code Blake2b-224(vkey)} == the key-hash). Every script-locked spent input whose
+   * over the tx id. Every key-locked <em>spendable</em> input — {@code inputs ∪ collateral}, see
+   * {@link #spendableInputs}, independent of {@code spentInputs} — and every explicit
+   * required_signer must have a matching witness ({@code Blake2b-224(vkey)} == the key-hash). Every
+   * script-locked spent input whose
    * script is a native script provided in the witness set must have that script satisfied (by the
    * signers and the validity interval); script-locked inputs without a matching native script
    * (Plutus or reference scripts) are deferred, not rejected.
@@ -121,7 +123,7 @@ final class WitnessValidator {
           badVkeys.isEmpty() ? null : new ConwayApplyTxErr.InvalidWitnesses(badVkeys));
     }
     Set<String> bootstrapNeededSigners =
-        requireBootstrapWitnesses(tx, witnessSet, bootstrapSpendableInputs(tx));
+        requireBootstrapWitnesses(tx, witnessSet, spendableInputs(tx));
     HexFormat hex = HEX;
     Set<String> nativeScriptSigners = Witnessing.presentKeyHashHexes(witnessSet);
     Map<String, NativeScript> nativeByHash = new HashMap<>();
@@ -129,9 +131,14 @@ final class WitnessValidator {
       nativeByHash.put(hex.formatHex(nsw.scriptHash()), nsw.script());
     }
     List<byte[]> requiredKeys = new ArrayList<>();
-    List<Transaction.Input> neededKeyInputs =
-        bootstrapWitnessEnforce ? bootstrapSpendableInputs(tx) : spentInputs;
-    for (Transaction.Input input : neededKeyInputs) {
+    // L-COLW / catalogue UTX-32. The vkey-need set is `spendableInputsTxBodyF` = inputs ∪
+    // collateral — NOT the caller's spend set and NOT the read set. It is derived from the
+    // transaction, never from `spentInputs`, so no caller can narrow it: a Plutus tx that names a
+    // third party's vkey-locked UTxO as collateral without their signature is a
+    // MissingVKeyWitnessesUTXOW upstream, and bean used to admit, diffuse and pack it. This was
+    // previously wired only under `bootstrapWitnessEnforce` (a Byron-specific, default-off gate);
+    // that gate now covers the Byron bootstrap arm alone, which is where it belongs.
+    for (Transaction.Input input : spendableInputs(tx)) {
       UtxoEntry entry = utxo.get(input);
       if (entry == null) {
         continue; // unresolved (bare test input / not present)
@@ -280,8 +287,14 @@ final class WitnessValidator {
     return Set.copyOf(witnessesByRoot.keySet());
   }
 
-  /** Babbage {@code spendableInputsTxBodyF}: regular inputs union collateral inputs. */
-  private static List<Transaction.Input> bootstrapSpendableInputs(Transaction tx) {
+  /**
+   * Conway/Babbage {@code spendableInputsTxBodyF}: the regular inputs union the collateral inputs,
+   * de-duplicated in wire order. This is the set {@code getShelleyWitsVKeyNeeded} folds over
+   * ({@code eras/conway/impl/src/Cardano/Ledger/Conway/TxBody.hs:341-342}, used by {@code
+   * eras/shelley/impl/src/Cardano/Ledger/Shelley/UTxO.hs:217}), so it is what decides which payment
+   * keys must witness. Reference inputs are <b>never</b> part of it — they are read, not spent.
+   */
+  private static List<Transaction.Input> spendableInputs(Transaction tx) {
     LinkedHashSet<Transaction.Input> spendable = new LinkedHashSet<>(tx.inputs());
     spendable.addAll(tx.collateral().inputs());
     return List.copyOf(spendable);
