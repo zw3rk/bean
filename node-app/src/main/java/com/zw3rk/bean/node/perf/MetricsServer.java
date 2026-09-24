@@ -61,22 +61,31 @@ public final class MetricsServer implements AutoCloseable {
   private final boolean peersServed;
 
   /**
-   * Lock-free mempool depth for {@code /metrics}. {@code txs} is {@link Mempool#sizeLockFree()};
-   * {@code bytes} is the sum of {@link Mempool.Tx#size()} on {@link Mempool#servedView()}, never
-   * {@link Mempool#byteSize()} (that method takes the ingest monitor).
+   * Lock-free mempool depth for {@code /metrics}, read from the published {@link Mempool.Served}
+   * view — never {@link Mempool#byteSize()}, which takes the ingest monitor.
+   *
+   * <p><b>O(1) per scrape (O-GAUGE).</b> This used to sum {@link Mempool.Tx#size()} over the served
+   * view, so every Prometheus scrape walked the whole mempool — a full pass over 42k transactions
+   * under the magic-164 flood, for a running total the mempool already maintains per admit and per
+   * eviction. It also read the depth and the byte sum as two separate lock-free reads, which could
+   * pair a count with a different publish's bytes. Both come from one published object now.
    */
   public record MempoolGauges(long txs, long bytes) {
     public static final MempoolGauges EMPTY = new MempoolGauges(0, 0);
 
     public static MempoolGauges of(Mempool mempool) {
-      if (mempool == null) {
-        return EMPTY;
-      }
-      long bytes = 0;
-      for (Mempool.Tx tx : mempool.servedView().transactions()) {
-        bytes += tx.size();
-      }
-      return new MempoolGauges(mempool.sizeLockFree(), bytes);
+      return mempool == null ? EMPTY : ofView(mempool.servedView());
+    }
+
+    /**
+     * As above from an already-read published view — the seam a test can hand a counting list.
+     *
+     * <p>Named distinctly rather than overloading {@code of}: {@code of(null)} is an existing call
+     * and must keep resolving, not become ambiguous.
+     */
+    public static MempoolGauges ofView(Mempool.Served view) {
+      // transactions().size() is O(1) on the published PrefixList; the elements are never touched.
+      return view == null ? EMPTY : new MempoolGauges(view.transactions().size(), view.bytes());
     }
   }
 
