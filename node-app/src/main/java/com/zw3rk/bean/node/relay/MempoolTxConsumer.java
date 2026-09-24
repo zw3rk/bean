@@ -115,7 +115,13 @@ public final class MempoolTxConsumer implements TxConsumer {
 
   @Override
   public boolean hasTx(byte[] txId) {
-    return mempool.hasTx(txId);
+    // M-HASTX (2026-09-21): read the published id set, not the monitor. TxSubmission2Server
+    // .unknownIds calls this once per ANNOUNCED txid, from every inbound peer's loop, and
+    // Mempool.hasTx is synchronized — so the announce loops queued behind the same O(mempool)
+    // revalidate the depth gate below was already moved off (D2/PERF-11). The answer is a
+    // fetch/skip hint, not a verdict: at worst it is one committed mutation stale in the safe
+    // direction (a redundant fetch the mempool dedupes on arrival).
+    return mempool.hasTxLockFree(txId);
   }
 
   @Override

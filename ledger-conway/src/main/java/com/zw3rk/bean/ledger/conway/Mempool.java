@@ -552,6 +552,27 @@ public final class Mempool {
   private final LinkedHashMap<String, Tx> accepted = new LinkedHashMap<>();
 
   /**
+   * M-HASTX: a lock-free mirror of {@link #accepted}'s key set, for {@link #hasTxLockFree}.
+   *
+   * <p>{@code TxSubmission2Server.unknownIds} asks "do I already hold this?" once per <b>announced
+   * txid</b>, from every inbound peer's loop. Answering from {@code synchronized} {@link #hasTx}
+   * put all of them behind the mempool monitor — the same convoy D2/PERF-11 took the depth probe
+   * off ({@link #sizeLockFree()}), which an {@code O(mempool)} revalidate holds for seconds under a
+   * flood. The sibling gate in the very same consumer was already lock-free, so this was the
+   * unconverted half.
+   *
+   * <p>Maintained in the three {@code accepted} funnels ({@link #putAccepted}, {@link
+   * #removeAccepted}, {@link #clearAccepted}) — O(1) per mutation — rather than copied in {@link
+   * #refreshForgeSnapshot()}, where a {@code Set.copyOf} would reintroduce the per-mutation {@code
+   * O(mempool)} copy PERF-10 removed. Only monitor-holders write it; the {@link ConcurrentHashMap}
+   * key set makes each write safely visible to an off-monitor reader without one.
+   *
+   * <p>The answer is a <em>hint</em> — a stale "no" costs one redundant fetch the mempool dedupes —
+   * so the updates are ordered conservatively: added after the store, removed before it.
+   */
+  private final java.util.Set<String> heldIds = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  /**
    * LF-7 (#186): tx-id hexes of transactions that entered the mempool by a <b>local</b> submission
    * (N2C {@code LocalTxSubmission} — the operator's own {@code cardano-cli transaction submit}), as
    * opposed to a transaction pulled from a peer over N2N {@code TxSubmission2}. A subset of {@code
@@ -2684,6 +2705,21 @@ public final class Mempool {
   }
 
   /**
+   * M-HASTX: {@link #hasTx} <b>without taking the monitor</b> — the form the TxSubmission2 ingest
+   * gate must use, because it asks once per announced txid from every inbound peer's loop while an
+   * {@code O(mempool)} revalidate can hold the monitor for seconds (RCA 2026-08-28; the same
+   * convoy {@link #sizeLockFree()} removed from the depth probe).
+   *
+   * <p>Reads the {@link #heldIds} mirror the funnels publish, so it is at most one in-flight
+   * mutation behind {@link #hasTx} and never in the unsafe direction: it can say "no" for a
+   * transaction that is being admitted right now (one redundant fetch, deduped on arrival), and
+   * never "yes" for one that is being drained.
+   */
+  public boolean hasTxLockFree(byte[] txId) {
+    return heldIds.contains(HEX.formatHex(txId)); // no lock — see the heldIds field doc
+  }
+
+  /**
    * POOL-01 test seam (package-private): whether {@code input} resolves against the working overlay
    * — the live base plus the UTxO deltas of the currently-held transactions. The mempool invariant
    * tests use it to assert the POOL-01 postcondition {@code working == replay(held)} and that an
@@ -4629,6 +4665,7 @@ public final class Mempool {
    */
   private void putAccepted(String idHex, Tx tx) {
     Tx replaced = accepted.put(idHex, tx); // id-keyed store; insertion order == arrival order
+    heldIds.add(idHex); // M-HASTX: published AFTER the store — see the heldIds field doc
     contentVersion++;
     if (replaced != null) {
       // Callers dedup-check before storing, so this should not happen; if it ever does the buffer
@@ -4743,6 +4780,7 @@ public final class Mempool {
 
   /** Remove the tx with this id; bump the version when one was present. Returns the removed Tx. */
   private Tx removeAccepted(String idHex) {
+    heldIds.remove(idHex); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
     Tx removed = accepted.remove(idHex); // O(1) keyed removal, was an O(n) list scan+shift
     if (removed != null) {
       unindexHeld(idHex, removed); // R1: keep the detector/closure indices in step with the set
@@ -4755,6 +4793,7 @@ public final class Mempool {
   /** Clear the whole store; bump the version when it held anything. */
   private void clearAccepted() {
     if (!accepted.isEmpty()) {
+      heldIds.clear(); // M-HASTX: withdrawn BEFORE the store — see the heldIds field doc
       accepted.clear();
       // R1: an emptied held set has empty indices — by definition, not by n unindex calls. The
       // admitted-slot buckets are NOT cleared here: they track admittedAtSlot, which survives this
