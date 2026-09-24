@@ -69,6 +69,98 @@ public final class ScriptContextBuilder {
    */
   static final int DEFAULT_PROTOCOL_MAJOR = 11; // van-Rossem; any non-9 value ⇒ post-bootstrap
 
+  /**
+   * The first protocol major of the <b>Babbage</b> era (upstream {@code vasilPV}). Babbage
+   * introduced the three {@code BabbageContextError} arms a PlutusV1 context can hit — {@code
+   * ReferenceInputsNotSupported}, {@code InlineDatumsNotSupported}, {@code
+   * ReferenceScriptsNotSupported} — and promoted a Byron {@code TxOut} from a silently-dropped
+   * entry (the Alonzo behaviour) to a hard {@code ByronTxOutInContext} failure. See {@link
+   * #resolvedTxOutV1}.
+   */
+  private static final int BABBAGE_PV = 7;
+
+  /**
+   * The first protocol major of the <b>Conway</b> era (upstream {@code changPV}). Conway's own
+   * {@code transTxOutV1} <em>drops</em> the reference-script restriction and no longer rejects
+   * reference inputs outright — it translates them for their side effects instead (conformance
+   * SCR-20). Carrying Babbage's two extra restrictions into Conway would false-reject Conway
+   * history.
+   */
+  private static final int CONWAY_PV = 9;
+
+  /**
+   * A script-context <b>translation</b> failure — the node's {@code ContextError}, which reaches
+   * the UTXOS rule as {@code CollectErrors [BadTranslation …]}. Upstream builds a {@code TxInfo} as
+   * {@code Either ContextError TxInfo}, and a {@code Left} <b>rejects the transaction</b>; it is
+   * emphatically not an {@code is_valid = false} phase-2 script failure. The translation therefore
+   * fails closed rather than fabricating a credential, a datum or a whole {@code TxOut} — a
+   * fabricated context makes bean evaluate a real script against inputs the network never agreed
+   * to, and forge a block the network rejects (P-CTXERR).
+   *
+   * <p>Extends {@link IllegalStateException} so every existing fail-closed catch site (notably
+   * {@link Phase2Validator}, which catches {@code Throwable} and marks the redeemer failed) keeps
+   * behaving exactly as before, while a caller that wants to tell a translation failure apart from
+   * a script-evaluation failure can test for this type and read {@link #reason()}.
+   */
+  public static final class ContextError extends IllegalStateException {
+
+    private static final long serialVersionUID = 1L;
+
+    /** The upstream {@code ContextError} arm a failure corresponds to. */
+    public enum Reason {
+      /** Alonzo tag 1 — an input is absent from the UTxO map. Every era, every language. */
+      TRANSLATION_LOGIC_MISSING_INPUT("TranslationLogicMissingInput"),
+      /** Babbage tag 0 — a Byron ({@code AddrBootstrap}) {@code TxOut} reached the context. */
+      BYRON_TX_OUT_IN_CONTEXT("ByronTxOutInContext"),
+      /** Babbage tag 4 — a PlutusV1 context saw an inline datum. Babbage onwards. */
+      INLINE_DATUMS_NOT_SUPPORTED("InlineDatumsNotSupported"),
+      /** Babbage tag 5 — a PlutusV1 context saw a reference script. <b>Babbage only.</b> */
+      REFERENCE_SCRIPTS_NOT_SUPPORTED("ReferenceScriptsNotSupported"),
+      /** Babbage tag 6 — a PlutusV1 context saw reference inputs. <b>Babbage only.</b> */
+      REFERENCE_INPUTS_NOT_SUPPORTED("ReferenceInputsNotSupported"),
+      /** Conway tag 9 — a Conway-only certificate has no legacy {@code DCert} form. */
+      CERTIFICATE_NOT_SUPPORTED("CertificateNotSupported");
+
+      private final String upstreamName;
+
+      Reason(String upstreamName) {
+        this.upstreamName = upstreamName;
+      }
+
+      /** The cardano-ledger {@code ContextError} constructor name. */
+      public String upstreamName() {
+        return upstreamName;
+      }
+    }
+
+    private final Reason reason;
+
+    ContextError(Reason reason, String message) {
+      super(message);
+      this.reason = reason;
+    }
+
+    /** The upstream {@code ContextError} arm this failure corresponds to. */
+    public Reason reason() {
+      return reason;
+    }
+  }
+
+  /** A {@link ContextError} whose message leads with the upstream constructor name. */
+  private static ContextError contextError(ContextError.Reason reason, String detail) {
+    return new ContextError(reason, reason.upstreamName() + ": " + detail);
+  }
+
+  /** Upstream's {@code TxOutSource}: the spent input a translated {@code TxOut} came from. */
+  private static String fromInput(Transaction.Input in) {
+    return "TxOutFromInput " + HexFormat.of().formatHex(in.txId()) + "#" + in.index();
+  }
+
+  /** Upstream's {@code TxOutSource}: the created-output index a translated {@code TxOut} came from. */
+  private static String fromOutput(int index) {
+    return "TxOutFromOutput " + index;
+  }
+
   /** Ascending by (txId bytes, index) — the ledger's {@code TxIn} ordering for txInfo inputs. */
   private static final Comparator<Transaction.Input> TXIN_ORDER =
       Comparator.<Transaction.Input, byte[]>comparing(
@@ -205,7 +297,7 @@ public final class ScriptContextBuilder {
     return switch (lang) {
       case V1 ->
           scriptContextV1V2(
-              txInfoV1(tx, ws, utxo, sortedInputs, slotTime, protocolMajor),
+              txInfoV1(tx, ws, utxo, sortedInputs, sortedRefInputs, slotTime, protocolMajor),
               purposeV1V2(redeemer, sortedInputs, tx));
       case V2 ->
           scriptContextV1V2(
@@ -357,8 +449,10 @@ public final class ScriptContextBuilder {
   /**
    * The Conway-only-certificate failure for a PlutusV1/V2 context (node: CertificateNotSupported).
    */
-  private static IllegalStateException certNotSupported(String what) {
-    return new IllegalStateException(
+  private static ContextError certNotSupported(String what) {
+    // Same typed channel as the other translation failures; the message is unchanged.
+    return new ContextError(
+        ContextError.Reason.CERTIFICATE_NOT_SUPPORTED,
         "PlutusV1/V2 context: Conway-only certificate not supported by the legacy DCert: " + what);
   }
 
@@ -767,18 +861,49 @@ public final class ScriptContextBuilder {
 
   // ---- TxInfo (per version) ------------------------------------------------
 
+  /**
+   * The PlutusV1 {@code TxInfo}. Reference inputs are era-dependent and are <b>never</b> a field of
+   * {@code PV1.TxInfo}:
+   *
+   * <ul>
+   *   <li><b>Babbage</b> ({@code BABBAGE_PV}‥{@code CONWAY_PV}) rejects a transaction that carries
+   *       any reference input outright — {@code unless (Set.null refInputs) $ Left
+   *       (ReferenceInputsNotSupported refInputs)} (conformance SCR-19).
+   *   <li><b>Conway onwards</b> allows them, but still runs {@code mapM_ (transTxInInfoV1 ltiUTxO)}
+   *       over them for its <em>side effects</em> — so a Byron, inline-datum or unresolved
+   *       reference input still fails the context even though it is invisible to the script
+   *       (SCR-20).
+   *   <li><b>Alonzo</b> has no reference-input field at all, so neither applies. Gating the Babbage
+   *       rejection below {@code BABBAGE_PV} would be unreachable in practice but wrong in
+   *       principle, so it is bounded on both sides.
+   * </ul>
+   */
   private static byte[] txInfoV1(
       Transaction tx,
       WitnessSet ws,
       Map<Transaction.Input, UtxoEntry> utxo,
       List<Transaction.Input> sortedInputs,
+      List<Transaction.Input> sortedRefInputs,
       SlotTime slotTime,
       int protocolMajor) {
+    if (!sortedRefInputs.isEmpty()) {
+      if (protocolMajor >= BABBAGE_PV && protocolMajor < CONWAY_PV) {
+        throw contextError(
+            ContextError.Reason.REFERENCE_INPUTS_NOT_SUPPORTED,
+            sortedRefInputs.size() + " reference input(s) in a PlutusV1 context");
+      }
+      if (protocolMajor >= CONWAY_PV) {
+        // Translated purely for the failure side effects; the result is deliberately discarded.
+        for (Transaction.Input in : sortedRefInputs) {
+          resolvedTxOutV1(in, utxo.get(in), protocolMajor);
+        }
+      }
+    }
     return constr(
         0,
         List.of(
-            list(inputsV1(sortedInputs, utxo)),
-            list(outputsV1(tx)),
+            list(inputsV1(sortedInputs, utxo, protocolMajor)),
+            list(outputsV1(tx, protocolMajor)),
             value(tx.fee(), MultiAsset.EMPTY, true),
             mintValueV1V2(tx.mint()),
             list(dcertsV1V2(tx)), // dcert: [DCert] (legacy V1/V2 translation, B4)
@@ -1057,11 +1182,20 @@ public final class ScriptContextBuilder {
 
   // ---- TxInfo field builders -----------------------------------------------
 
+  /**
+   * V1 {@code txInfoInputs}. A {@code null} from {@link #resolvedTxOutV1} means "drop this entry" —
+   * the Alonzo {@code catMaybes} behaviour for a Byron input, which makes the list the script sees
+   * <em>shorter</em> than the transaction's input set (conformance SCR-18).
+   */
   private static List<byte[]> inputsV1(
-      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo) {
+      List<Transaction.Input> inputs, Map<Transaction.Input, UtxoEntry> utxo, int protocolMajor) {
     List<byte[]> out = new ArrayList<>(inputs.size());
     for (Transaction.Input in : inputs) {
-      out.add(txInInfo(txOutRef(in, true), resolvedTxOutV1(utxo.get(in)))); // V1: wrapped TxId
+      byte[] resolved = resolvedTxOutV1(in, utxo.get(in), protocolMajor);
+      if (resolved == null) {
+        continue; // Alonzo drops a Byron input rather than failing or fabricating one.
+      }
+      out.add(txInInfo(txOutRef(in, true), resolved)); // V1: wrapped TxId
     }
     return out;
   }
@@ -1072,24 +1206,45 @@ public final class ScriptContextBuilder {
     for (Transaction.Input in : inputs) {
       // V2 wraps the TxOutRef's TxId (Constr 0 [B]); V3 leaves it bare. Shared by
       // txInfoV2/txInfoV3.
-      out.add(txInInfo(txOutRef(in, wrapTxId), resolvedTxOutV2(utxo.get(in))));
+      out.add(txInInfo(txOutRef(in, wrapTxId), resolvedTxOutV2(in, utxo.get(in))));
     }
     return out;
   }
 
   /**
-   * Resolved {@code TxOut} (V1 shape) for a spent input — address (payment + staking), value,
-   * datum.
+   * Resolved {@code TxOut} (V1 shape) for a spent (or, from Conway, a reference) input — address
+   * (payment + staking), value, datum. Fails closed instead of fabricating; returns {@code null}
+   * only for the one case upstream drops rather than rejects.
+   *
+   * <p>Check order matters and is upstream's: Babbage's {@code transTxOutV1} tests the reference
+   * script <em>before</em> the inline datum and {@code Either} short-circuits, so an output
+   * carrying both reports {@code ReferenceScriptsNotSupported} (conformance SCR-19). Conway's own
+   * {@code transTxOutV1} keeps only the inline-datum test and then falls through to {@code
+   * Alonzo.transTxOut}, whose {@code Nothing} becomes {@code ByronTxOutInContext} (SCR-20).
    */
-  private static byte[] resolvedTxOutV1(UtxoEntry e) {
+  private static byte[] resolvedTxOutV1(Transaction.Input in, UtxoEntry e, int protocolMajor) {
     if (e == null) {
-      return txOutV1(
-          address(Credential.keyHash(new byte[28]), null),
-          value(0, MultiAsset.EMPTY, true),
-          nothing());
+      // Phase 1 normally pre-empts this with BadInputsUTxO; reaching it means something upstream is
+      // wrong, and upstream still fails loudly rather than inventing an input.
+      throw contextError(ContextError.Reason.TRANSLATION_LOGIC_MISSING_INPUT, fromInput(in));
     }
-    Credential pay =
-        e.paymentCredential() != null ? e.paymentCredential() : Credential.keyHash(new byte[28]);
+    if (protocolMajor >= BABBAGE_PV
+        && protocolMajor < CONWAY_PV
+        && e.referenceScriptHash() != null) {
+      throw contextError(ContextError.Reason.REFERENCE_SCRIPTS_NOT_SUPPORTED, fromInput(in));
+    }
+    if (protocolMajor >= BABBAGE_PV && e.datum() != null && e.datum().inline() != null) {
+      throw contextError(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, fromInput(in));
+    }
+    Credential pay = e.paymentCredential();
+    if (pay == null) {
+      // A bootstrap (Byron) output has no payment credential. Alonzo filtered it out of the list;
+      // Babbage turned that into a hard failure. Never a fabricated zero-hash credential.
+      if (protocolMajor < BABBAGE_PV) {
+        return null;
+      }
+      throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromInput(in));
+    }
     return txOutV1(
         address(pay, e.stakingCredential()),
         value(e.coin(), e.assets(), true),
@@ -1098,17 +1253,19 @@ public final class ScriptContextBuilder {
 
   /**
    * Resolved {@code TxOut} (V2/V3 shape) — address (payment + staking), value, datum, ref script.
+   * Inline datums and reference scripts are legal here; a Byron address is not, at any version
+   * ({@code transTxOutAddr} returns {@code Nothing} for {@code AddrBootstrap} and {@code
+   * transTxOutV2} turns that into {@code ByronTxOutInContext}). Reference inputs run through this
+   * same translator, so a Byron reference input fails a V2/V3 context too (conformance SCR-30).
    */
-  private static byte[] resolvedTxOutV2(UtxoEntry e) {
+  private static byte[] resolvedTxOutV2(Transaction.Input in, UtxoEntry e) {
     if (e == null) {
-      return txOutV2(
-          address(Credential.keyHash(new byte[28]), null),
-          value(0, MultiAsset.EMPTY, true),
-          noOutputDatum(),
-          nothing());
+      throw contextError(ContextError.Reason.TRANSLATION_LOGIC_MISSING_INPUT, fromInput(in));
     }
-    Credential pay =
-        e.paymentCredential() != null ? e.paymentCredential() : Credential.keyHash(new byte[28]);
+    Credential pay = e.paymentCredential();
+    if (pay == null) {
+      throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromInput(in));
+    }
     return txOutV2(
         address(pay, e.stakingCredential()),
         value(e.coin(), e.assets(), true),
@@ -1116,12 +1273,34 @@ public final class ScriptContextBuilder {
         refScriptHashMaybe(e.referenceScriptHash()));
   }
 
-  private static List<byte[]> outputsV1(Transaction tx) {
-    List<byte[]> out = new ArrayList<>(tx.outputs().size());
-    for (Transaction.Output o : tx.outputs()) {
+  /**
+   * V1 {@code txInfoOutputs}. Same era-dependent rules as {@link #resolvedTxOutV1}, against the
+   * transaction's created outputs: Alonzo drops a Byron output ({@code mapMaybe}), Babbage onwards
+   * rejects it, and the inline-datum / reference-script restrictions apply as documented there.
+   */
+  private static List<byte[]> outputsV1(Transaction tx, int protocolMajor) {
+    List<Transaction.Output> outputs = tx.outputs();
+    List<byte[]> out = new ArrayList<>(outputs.size());
+    for (int ix = 0; ix < outputs.size(); ix++) {
+      Transaction.Output o = outputs.get(ix);
+      if (protocolMajor >= BABBAGE_PV
+          && protocolMajor < CONWAY_PV
+          && o.referenceScriptHash() != null) {
+        throw contextError(ContextError.Reason.REFERENCE_SCRIPTS_NOT_SUPPORTED, fromOutput(ix));
+      }
+      if (protocolMajor >= BABBAGE_PV && o.datum() != null && o.datum().inline() != null) {
+        throw contextError(ContextError.Reason.INLINE_DATUMS_NOT_SUPPORTED, fromOutput(ix));
+      }
+      Credential pay = Addresses.paymentCredentialOf(o.address());
+      if (pay == null) {
+        if (protocolMajor < BABBAGE_PV) {
+          continue; // Alonzo drops a Byron output rather than failing or fabricating one.
+        }
+        throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromOutput(ix));
+      }
       out.add(
           txOutV1(
-              outputAddress(o),
+              address(pay, Addresses.stakeCredentialOf(o.address())),
               value(o.value().coin(), o.value().multiAsset(), true),
               maybeDatumHashV1(o.datum())));
     }
@@ -1129,11 +1308,13 @@ public final class ScriptContextBuilder {
   }
 
   private static List<byte[]> outputsV2(Transaction tx) {
-    List<byte[]> out = new ArrayList<>(tx.outputs().size());
-    for (Transaction.Output o : tx.outputs()) {
+    List<Transaction.Output> outputs = tx.outputs();
+    List<byte[]> out = new ArrayList<>(outputs.size());
+    for (int ix = 0; ix < outputs.size(); ix++) {
+      Transaction.Output o = outputs.get(ix);
       out.add(
           txOutV2(
-              outputAddress(o),
+              outputAddress(o, ix),
               value(o.value().coin(), o.value().multiAsset(), true),
               outputDatumFor(o.datum()),
               refScriptHashMaybe(o.referenceScriptHash())));
@@ -1141,7 +1322,14 @@ public final class ScriptContextBuilder {
     return out;
   }
 
-  /** V1 {@code TxOut} datum field — {@code Maybe DatumHash} (V1 has no inline datums). */
+  /**
+   * V1 {@code TxOut} datum field — {@code Maybe DatumHash}. V1 has no inline datums, and an inline
+   * datum is <em>not</em> silently translated to {@code Nothing}: from Babbage on it fails the
+   * whole context ({@code InlineDatumsNotSupported}), and pre-Babbage it cannot occur, because an
+   * Alonzo {@code transaction_output} is the legacy array form {@code [address, value,
+   * ?datum_hash]} with no {@code datum_option}. Both callers reject it before reaching here, so a
+   * {@code null} hash at this point genuinely means "no datum".
+   */
   private static byte[] maybeDatumHashV1(Transaction.Output.OutputDatum d) {
     return d != null && d.hash() != null ? just(b(d.hash())) : nothing();
   }
@@ -1169,14 +1357,21 @@ public final class ScriptContextBuilder {
     return refScriptHash != null ? just(b(refScriptHash)) : nothing();
   }
 
-  /** Full {@code Address} of an output (payment + optional staking from the address bytes). */
-  private static byte[] outputAddress(Transaction.Output o) {
+  /**
+   * Full {@code Address} of a V2/V3 output (payment + optional staking from the address bytes). A
+   * Byron/bootstrap address has no payment credential and fails the context — {@code
+   * transTxOutAddr} returns {@code Nothing} for {@code AddrBootstrap}, which {@code transTxOutV2}
+   * turns into {@code ByronTxOutInContext} at every version that has a V2 translator. It is never
+   * fabricated as a zero-hash key credential: that silently hands the script an address no one
+   * controls. (The V1 path needs the Alonzo drop as well, so it inlines its own copy of this in
+   * {@link #outputsV1}.)
+   */
+  private static byte[] outputAddress(Transaction.Output o, int index) {
     Credential pay = Addresses.paymentCredentialOf(o.address());
-    Credential stake = Addresses.stakeCredentialOf(o.address());
     if (pay == null) {
-      pay = Credential.keyHash(new byte[28]); // Byron/unknown payment credential
+      throw contextError(ContextError.Reason.BYRON_TX_OUT_IN_CONTEXT, fromOutput(index));
     }
-    return address(pay, stake);
+    return address(pay, Addresses.stakeCredentialOf(o.address()));
   }
 
   /** Required-signer key hashes, ascending — {@code txInfoSignatories}. */
