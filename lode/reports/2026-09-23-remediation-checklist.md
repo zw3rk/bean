@@ -47,8 +47,12 @@ pie title Defect Severity Distribution
 
 ---
 
-### [ ] L-CERT: Verify Leios Endorser Block Certificates Before Applying to UTxO
+### [x] L-CERT: Verify Leios Endorser Block Certificates Before Applying to UTxO — FIXED (`964a9fe52` + `ba51f1742`)
 - **Severity**: Critical (Leios / Dijkstra)
+- **Status**: `964a9fe52` added the verifier; `ba51f1742` closed the fail-open wiring that made it a
+  no-op on non-producing followers, and the mirror-image wedge in `verifyCert`. See addendum 4.
+  Residual: **L-CERTFOLLOW** (a follower still cannot derive the committee, so it monitors rather
+  than verifies).
 - **Files**:
   - [`node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java:595, 712, 1253-1254`](file:///Users/angerman/Projects/iohk/cardano-bean/node-app/src/main/java/com/zw3rk/bean/node/EbFoldingBlockSink.java#L595)
   - [`consensus/src/main/java/com/zw3rk/bean/consensus/leios/EbCertVerifier.java:98`](file:///Users/angerman/Projects/iohk/cardano-bean/consensus/src/main/java/com/zw3rk/bean/consensus/leios/EbCertVerifier.java#L98)
@@ -781,3 +785,82 @@ L-RSS is listed at **P2**. RUL-03 is graded CONSENSUS-CRITICAL by
 `conformance/catalogue/19-rule-boundaries.md:139-150`, and the gap was total — no bound existed
 anywhere in `src/main`. It belongs in P1 at the lowest. The severity in this register was inherited
 from the summarising pass, not from the catalogue.
+
+---
+
+## Addendum 4 — 2026-09-24: L-CERT fail-open FIXED (`ba51f1742`), and a correction to addendum 2
+
+L-CERT is now closed on `fix/l-cert-verify-eb-certificates` (worktree `.worktrees/lcert`), on top of
+the original `964a9fe52`. 422 tests green across every file that touches the fold sink.
+
+### What the fix is
+
+The verdict is **tri-state** (`EbFoldingBlockSink.CertVerdict`): VALID / INVALID / UNVERIFIABLE.
+Being unable to check is not a pass and not a fail, and both collapses were live:
+
+| Site | Was | Now |
+|---|---|---|
+| `FullNodeMain:2313` | `true` when no producer ⇒ silent accept on every follower | `UNVERIFIABLE` |
+| `LeiosProducerService.verifyCert` | `false` when no committee ⇒ **hard reject, latent wedge** | `UNVERIFIABLE` |
+| `FromGenesisCertStateReplay:164` | inherited accept-all silently | explicit, with rationale + limits |
+
+The second one is **not in the original report** and was found while fixing. A producer at startup,
+mid-rotation, or with voting suspended would have rejected every CertRB on the network — the same
+missing state as the silent accept, pointed the other way.
+
+UNVERIFIABLE takes the posture the sibling gate already defines (`FullNodeMain:1753-1760`): default
+MONITOR — apply the RB **body-only**, do not fold the EB closure on an unchecked certificate, count
+it under the new `LeiosClosureDivergence.Kind.UNVERIFIED_CERT` (rides the status line as
+`unverified-cert=N`); ENFORCE (`-Dcardano.bean.leios.cert.enforce`) rejects. Rejecting outright
+would be the opposite error — a follower that cannot yet verify would wedge, which is the #156 cost.
+
+### Correction to addendum 2: "invert the `ACCEPT_ALL` default" was wrong
+
+Addendum 2 recommended inverting the field default so an unwired sink fails loudly. **I tried that
+first and it is the wrong tool**, on evidence:
+
+- It broke **48 tests across ten files** — closure fetch, stalls, the repair queue, Gate B — none of
+  which concern certificates. Their failures read *"the closure folded 0 times"*, pointing at the
+  closure machinery rather than at the missing wiring.
+- There is no clean way to scope it: the 5-arg constructor serves both tests and
+  `FromGenesisCertStateReplay`, so it cannot be split by arity.
+
+A runtime default taxes the wrong population with the wrong message. The hazard is narrower — a
+*production* site that forgets to wire — so the default stays permissive and that hazard is guarded
+at build time by `Regression_lcert_every_production_sink_declares_a_cert_posture`, which fails
+naming the file and line. It does not mandate a posture (accept-all is right for the replay); it
+mandates that the choice be written down where a reviewer sees it.
+
+**The red run also caught a flaw in that guard**: its predicate matched `setCertVerifier` inside its
+own explanatory *comment*, so a file that merely discussed wiring would have satisfied it — a
+vacuous check, which is the failure mode this finding is about. It now strips comments, and a second
+test pins that the predicate discriminates.
+
+### Verified both ways
+
+With the UNVERIFIABLE branch reverted to accept and the replay's posture removed: **15 tests, 5
+failed** — the four UNVERIFIABLE-behaviour tests plus the wiring guard, which correctly named the
+unwired site — while all nine original Rule A/B/C tests still passed, so the change is surgical.
+Restored: **422 tests, 0 failures**.
+
+One test literal was deliberately widened: the exact-match assertion in
+`Regression_certified_eb_closure_wins_over_local_verdict` ("agreement records nothing at all") gains
+` unverified-cert=0`. Intent unchanged; it now covers one more counter.
+
+### Residual — new item, not previously tracked
+
+#### [ ] L-CERTFOLLOW: a pure follower cannot derive the Leios committee, so it cannot verify
+- **Severity**: High (it is what keeps L-CERT's common case in MONITOR rather than VERIFIED)
+- **Files**: `node-app/.../leios/LeiosProducerService.java` (`CommitteeState`, `:827`, `:1878-1906`)
+- **Root cause**: committee derivation is entangled with the producer's state machine — local pools,
+  generations, per-RB contexts, the eager-rebinding lifecycle. There is no committee source a
+  non-producing node can consume.
+- **Consequence**: with the fix above, a follower's CertRBs are applied body-only and counted rather
+  than folded. Safe, and strictly better than accepting — but it diverges from the canonical ledger
+  for every certified EB, so a follower cannot track a Leios chain faithfully until this lands.
+- **Remediation**: extract committee derivation from `LeiosProducerService` into a seam the follow
+  path can drive (`followEpochSchedule` already supplies the epoch boundaries the producer build
+  consumes), then wire it as the `CertVerifier` when no producer exists.
+- **Not urgent for magic-164**: darwin-2 runs `--leios-produce` in producer mode, so its
+  `leiosProducerRef` is non-null and its certificates verify as before — this change does not alter
+  its behaviour.
