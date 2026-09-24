@@ -282,7 +282,8 @@ public final class SnapshotLoader {
         r.skipValue(); // 22 poolVotingThresholds .. 26 govActionLifetime
       }
       govActionDeposit = r.readUInt(); // 27 govActionDeposit (GOV proposal deposit)
-      drepDeposit = r.readUInt(); // 28 dRepDeposit (AR4-01: needed to validate reg/unreg_drep certs)
+      drepDeposit =
+          r.readUInt(); // 28 dRepDeposit (AR4-01: needed to validate reg/unreg_drep certs)
       r.skipValue(); // 29 dRepActivity
       refScriptCostPerByte = readRational(r); // 30
     }
@@ -754,8 +755,7 @@ public final class SnapshotLoader {
       r.readArrayHeader(); // [rewards, deposit, pool, drep]
       long rewards = r.readUInt();
       r.readUInt(); // deposit (unused here)
-      byte[] pool =
-          r.peekMajorType() == 7 ? skipNull(r) : CborSegments.bytes(r.readByteString());
+      byte[] pool = r.peekMajorType() == 7 ? skipNull(r) : CborSegments.bytes(r.readByteString());
       r.skipValue(); // drep delegation (unused here)
       accounts.put(cred, new StakeAccount(rewards, pool));
     }
@@ -887,47 +887,64 @@ public final class SnapshotLoader {
       }
     }
     // The reader is now positioned at field 1, the snapshot's own {poolId => PoolParams}. Read it
-    // in the same pass. Best-effort: an unreadable pool set degrades to the pre-WP12 legacy
-    // fallback (the live registration map) rather than failing the whole bootstrap.
+    // in the same pass, taking BOTH views of each row: the frozen pool set (WP12) and the frozen
+    // reward parameters (L-PPFREEZE). Best-effort: an unreadable row set degrades to the legacy
+    // fallbacks — the live registration map for the pool set, the live parameter map for the
+    // rewards — rather than failing the whole bootstrap.
     Map<String, byte[]> poolVrfs;
+    Map<String, PoolParameters> frozenParams;
     try {
-      poolVrfs = readSnapshotPoolVrfs(r);
+      SnapshotPoolRows rows = readSnapshotPoolRows(r);
+      poolVrfs = rows.vrfs();
+      frozenParams = rows.params();
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
           "snapshot["
               + snapshotIndex
-              + "] frozen pool set unreadable — falling back to the live registration map,"
-              + " a pool retired since the freeze will have σ=0: "
+              + "] frozen pool rows unreadable — falling back to the live registration map and"
+              + " the live pool parameters; a pool retired since the freeze will have σ=0, and a"
+              + " pool re-registered since the freeze is rewarded under its NEW parameters: "
               + e);
       poolVrfs = null;
+      frozenParams = null;
     }
-    return new StakeSnapshot(stake, delegations, poolVrfs);
+    return new StakeSnapshot(stake, delegations, poolVrfs, frozenParams);
   }
 
+  /** Both frozen views of a snapshot's {@code {poolId => PoolParams}} field, read in one pass. */
+  private record SnapshotPoolRows(Map<String, byte[]> vrfs, Map<String, PoolParameters> params) {}
+
   /**
-   * The snapshot's own frozen pool set, {@code poolId(hex) => VRF key hash} — cardano-ledger's
-   * {@code ssStakePoolsSnapShot}. The reader must be positioned at the {@code SnapShot}'s second
-   * field. Each entry's value is the same record {@link #readPoolParams} decodes; the VRF key hash
-   * is index 4 (see that method for the field order).
+   * The snapshot's own frozen pool rows, {@code poolId(hex) => PoolParams} — cardano-ledger's
+   * {@code ssStakePoolsSnapShot} and {@code ssPoolParams}, which are two projections of ONE stored
+   * map. The reader must be positioned at the {@code SnapShot}'s second field. Each row is decoded
+   * once by {@link #readSnapshotPoolRow}: the VRF key hash feeds the frozen pool set {@code nesPd}
+   * filters by (WP12), the reward-relevant fields feed the parameters the reward calculation must
+   * pay from (L-PPFREEZE).
    */
-  private static Map<String, byte[]> readSnapshotPoolVrfs(CborReader r) {
+  private static SnapshotPoolRows readSnapshotPoolRows(CborReader r) {
     HexFormat hex = HexFormat.of();
     Map<String, byte[]> vrfs = new HashMap<>();
+    Map<String, PoolParameters> params = new HashMap<>();
+    boolean everyRowCarriedParams = true;
     long n = r.readMapHeader(); // {poolId => PoolParams}
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      byte[] poolId = CborSegments.bytes(r.readByteString());
-      long len = r.readArrayHeader();
-      for (int field = 0; field < 4; field++) {
-        r.skipValue(); // 0 pool stake, 1 relative stake, 2 owners, 3 other stake measure
-      }
-      vrfs.put(hex.formatHex(poolId), CborSegments.bytes(r.readByteString())); // 4 vrf
-      for (long field = 5; field < len; field++) {
-        r.skipValue();
+      String poolId = hex.formatHex(CborSegments.bytes(r.readByteString()));
+      SnapshotPoolRow row = readSnapshotPoolRow(r);
+      vrfs.put(poolId, row.vrfKeyHash());
+      if (row.params() == null) {
+        everyRowCarriedParams = false;
+      } else {
+        params.put(poolId, row.params());
       }
     }
-    return vrfs;
+    // All or nothing on the parameters. A PARTIAL frozen map is worse than none: a pool missing
+    // from it earns no reward at all, silently, where the live-map fallback at least pays it under
+    // its current parameters. The frozen pool SET is unaffected either way — index 4 is present in
+    // every row shape — so a short row never costs a pool its σ (WP12).
+    return new SnapshotPoolRows(vrfs, everyRowCarriedParams ? params : null);
   }
 
   /**
@@ -1033,9 +1050,9 @@ public final class SnapshotLoader {
    * Each <b>currently-registered</b> pool's on-chain metadata anchor (the {@code pool_metadata =
    * [url, hash]} from its registration), keyed by pool-id hex — the same verified {@code PState →
    * psStakePools} walk as {@link #loadStakePoolParams}, reading {@code spsMetadata} (index 7, a
-   * {@code StrictMaybe PoolMetadata}). Pools registered without metadata are omitted. This seeds
-   * a downstream anchor archive (Workstream E) with pre-snapshot pools' SMASH metadata —
-   * otherwise invisible until a pool happens to re-register after the snapshot point.
+   * {@code StrictMaybe PoolMetadata}). Pools registered without metadata are omitted. This seeds a
+   * downstream anchor archive (Workstream E) with pre-snapshot pools' SMASH metadata — otherwise
+   * invisible until a pool happens to re-register after the snapshot point.
    */
   public static Map<String, Cert.PoolRegister.MetadataRef> loadStakePoolMetadata(
       byte[] stateBytes) {
@@ -1273,21 +1290,54 @@ public final class SnapshotLoader {
    * relative-stake are recomputed from the combined stake map, so they are skipped.
    */
   private static PoolParameters readPoolParams(CborReader r) {
+    PoolParameters params = readSnapshotPoolRow(r).params();
+    if (params == null) {
+      // Short of the reward-relevant tail. This loader's contract is the full row, so fail as the
+      // decode always did rather than hand back a null the caller would store in its map.
+      throw new IllegalStateException("snapshot pool row carries no reward parameters");
+    }
+    return params;
+  }
+
+  /** One snapshot reward-state row: its VRF key hash and its reward-relevant parameters. */
+  private record SnapshotPoolRow(byte[] vrfKeyHash, PoolParameters params) {}
+
+  /** The field count a snapshot reward-state row needs before it carries reward parameters. */
+  private static final int POOL_ROW_REWARD_FIELDS = 10;
+
+  /**
+   * Decode one snapshot reward-state row, keeping BOTH projections its callers need — the VRF key
+   * hash (index 4, the frozen pool set) and the reward-relevant parameters. A single decoder, so
+   * the two cannot drift apart; {@link #readPoolParams} documents the field layout.
+   *
+   * <p>A row declaring fewer than {@value #POOL_ROW_REWARD_FIELDS} fields yields its VRF key hash
+   * and {@code null} parameters. The real snapshot's row always carries all ten (this is the
+   * decoder {@link #loadPoolParameters} has always run over the stored bytes), but the reward tail
+   * must not be able to cost the caller the pool SET that sits before it.
+   */
+  private static SnapshotPoolRow readSnapshotPoolRow(CborReader r) {
     long len = r.readArrayHeader();
     r.skipValue(); // 0 pool stake (recomputed from the combined stake map)
     r.skipValue(); // 1 relative stake (rational over active stake)
     List<Credential> owners = readOwners(r); // 2 owners (set of stake key hashes)
     r.skipValue(); // 3 other stake measure
-    r.skipValue(); // 4 vrf key hash
+    byte[] vrfKeyHash = CborSegments.bytes(r.readByteString()); // 4 vrf key hash
+    if (len >= 0 && len < POOL_ROW_REWARD_FIELDS) {
+      for (long i = 5; i < len; i++) {
+        r.skipValue();
+      }
+      return new SnapshotPoolRow(vrfKeyHash, null);
+    }
     long pledge = r.readUInt(); // 5
     long cost = r.readUInt(); // 6
     Ratio margin = readRational(r); // 7 margin (UnitInterval, tag 30)
     r.skipValue(); // 8
     Credential rewardAccount = readCredential(r); // 9 reward account [tag, hash]
-    for (long i = 10; i < len; i++) {
+    for (long i = POOL_ROW_REWARD_FIELDS; i < len; i++) {
       r.skipValue();
     }
-    return new PoolParameters(pledge, cost, margin, rewardAccount, owners);
+    return new SnapshotPoolRow(
+        vrfKeyHash, new PoolParameters(pledge, cost, margin, rewardAccount, owners));
   }
 
   /** Owners: a set (tag 258 or a plain array) of 28-byte stake key hashes. */

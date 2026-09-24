@@ -48,8 +48,8 @@ public final class RewardsCalculator {
    * rewards} (Σ poolRewards.values() == Σ rewards.values()) and is inert to {@link
    * LedgerState#applyRewardUpdate} — only {@code rewards}/{@code deltaTreasury}/{@code
    * deltaReserves} touch ledger state. It exists so a caller (a per-pool lifetime-rewards
-   * accumulator, task&nbsp;#76) can attribute rewards to pools monotonically
-   * without retaining the delegation graph.
+   * accumulator, task&nbsp;#76) can attribute rewards to pools monotonically without retaining the
+   * delegation graph.
    */
   public record Result(
       Map<Credential, Long> rewards,
@@ -63,8 +63,10 @@ public final class RewardsCalculator {
   }
 
   /**
-   * Compute the per-credential rewards. {@code stakeDist} and {@code pools} are the {@code go}
-   * snapshot; {@code blocksByPool} is {@code nesBprev}.
+   * Compute the per-credential rewards. {@code stakeDist} and {@code pools} are BOTH the {@code go}
+   * snapshot's — upstream's {@code SnapShot stake delegs poolParams = ssStakeGo ss} — so {@code
+   * pools} must be the parameters frozen with that stake, never the live registration map
+   * (L-PPFREEZE); {@code blocksByPool} is {@code nesBprev}.
    */
   public static Result compute(
       StakeSnapshot stakeDist,
@@ -101,9 +103,9 @@ public final class RewardsCalculator {
     // upstream (ssTotalActiveStake = sum over all registered-and-delegated credentials,
     // SnapShots.hs:418 / State/Stake.hs:157-160). It is NOT filtered by the live pool set: a pool
     // reaped after the go freeze still contributes its frozen stake to the denominator upstream.
-    // (Its own reward row is a separate, documented residual: bean's per-pool loop iterates the
-    // live params and so skips a since-reaped pool that upstream, iterating the frozen snapshot,
-    // would still pay.)
+    // L-PPFREEZE closed the matching gap on the numerator side: `pools` is now the snapshot's OWN
+    // frozen ssPoolParams, so the per-pool loop below iterates the pools frozen at the freeze --
+    // a pool reaped or re-registered since then is paid its frozen row, as upstream pays it.
     Map<String, Long> poolStake = new HashMap<>();
     long activeStake = 0;
     for (Map.Entry<Credential, Long> e : stakeDist.stake().entrySet()) {

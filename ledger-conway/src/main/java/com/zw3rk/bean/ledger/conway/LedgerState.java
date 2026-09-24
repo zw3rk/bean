@@ -115,19 +115,35 @@ public final class LedgerState implements RewardAccountView {
   /** registered pools: pool id (hex) → VRF key hash. */
   private final Map<String, byte[]> registeredPools = new HashMap<>();
 
-  /** registered pools' reward-relevant parameters: pool id (hex) → {@link PoolParameters}. */
+  /**
+   * Registered pools' reward-relevant parameters: pool id (hex) → {@link PoolParameters}. Seeded
+   * from the bootstrap snapshot's frozen {@code go} reward-state row ({@link
+   * SnapshotLoader#loadPoolParameters}) and then kept current by every followed (re-)registration,
+   * so it is a LIVE map, not a frozen one.
+   *
+   * <p><b>Not the reward calculation's parameter source.</b> That is {@link
+   * StakeSnapshot#poolParams()} on the {@code go} snapshot — the parameters frozen with the stake
+   * (L-PPFREEZE). This map is the fallback for a legacy snapshot that carries none, and the source
+   * for the non-reward lookups that genuinely want "some registered pool's parameters" ({@link
+   * #poolRewardAccount}, {@link #poolParams(String)}).
+   */
   private final Map<String, PoolParameters> poolParams = new HashMap<>();
 
   /**
    * Registered pools' <b>current</b> registration parameters (pool id hex → {@link
    * PoolParameters}), the byte-exact source for the N2C {@code GetStakePoolParams} (17) / {@code
    * GetPoolState} (19) replies — cardano-ledger serves these from the current {@code
-   * psStakePoolParams}, NOT a snapshot. Distinct from {@link #poolParams}, which holds the (up to
-   * ~2-epoch stale) <em>frozen</em> go-snapshot reward-state parameters the reward calculation must
-   * use. Seeded from {@code PState.psStakePools} ({@link SnapshotLoader#loadCurrentPoolParameters})
-   * and kept current by each followed (re-)registration ({@link #putPoolParams} updates both).
-   * Without this, a pool that changed its owners/pledge/metadata after the last boundary serves
-   * stale params (#98 owners divergence).
+   * psStakePoolParams}, NOT a snapshot. Seeded from {@code PState.psStakePools} ({@link
+   * SnapshotLoader#loadCurrentPoolParameters}) and kept current by each followed (re-)registration
+   * ({@link #putPoolParams} updates this and {@link #poolParams} in lock-step). Without this, a
+   * pool that changed its owners/pledge/metadata after the last boundary serves stale params (#98
+   * owners divergence).
+   *
+   * <p>This is also what SNAP freezes into each new {@code mark} ({@link
+   * StakeSnapshot#poolParams()}, upstream's {@code ssPoolParams}) — the snapshot of the current
+   * registration state at the freeze instant. The ~2-epoch-stale parameters the reward calculation
+   * must use are read back off the {@code go} snapshot, NOT from a second live map: an earlier
+   * revision of this comment claimed {@link #poolParams} held them, and it did not (L-PPFREEZE).
    */
   private final Map<String, PoolParameters> currentPoolParams = new HashMap<>();
 
@@ -294,7 +310,9 @@ public final class LedgerState implements RewardAccountView {
     return explicit != null ? explicit : LeiosPrototype.active();
   }
 
-  /** See {@link #withdrawalOverdrawals} — the clamped-withdrawal count over this fold's lifetime. */
+  /**
+   * See {@link #withdrawalOverdrawals} — the clamped-withdrawal count over this fold's lifetime.
+   */
   public long withdrawalOverdrawals() {
     return withdrawalOverdrawals;
   }
@@ -812,8 +830,8 @@ public final class LedgerState implements RewardAccountView {
    * reward balance and deposit ({@code Account.hs removeStakePoolDelegations} sets {@code
    * stakePoolDelegation := Nothing} and nothing else; POOLREAP even asserts that it "may not create
    * or remove account addresses"). Called from {@link #reapRetiredPools} — i.e. after {@link
-   * #freezeLiveSnapshot} under {@link LeiosPrototype#W35} (Conway's SNAP-before-POOLREAP order),
-   * so the mark frozen at that boundary still counts the delegator and only the <em>next</em> one
+   * #freezeLiveSnapshot} under {@link LeiosPrototype#W35} (Conway's SNAP-before-POOLREAP order), so
+   * the mark frozen at that boundary still counts the delegator and only the <em>next</em> one
    * drops it; under {@link LeiosPrototype#W36} POOLREAP precedes SNAP ({@code
    * Dijkstra/Rules/Epoch.hs:169,234}) and the delegator is already gone from the mark frozen at the
    * same boundary. Each removal is journaled via {@link #removeDelegation}, so a reorg across the
@@ -2022,22 +2040,31 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Compute the epoch reward update from the maintained state, delegating to the (offline-verified)
-   * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution, the live {@link
-   * #poolParams} their parameters, and the live {@link #blocksPrevEpoch} the per-pool blocks made
-   * last epoch ({@code nesBprev}), against the live pots and reward params. Empty unless the
-   * snapshots, pots and reward params are all seeded. All inputs are now maintained live; what
-   * remains is wiring the boundary to call this + apply the result on the live follow path, and
-   * confirming cross-epoch bit-exactness against the node (the live cross-check, §4.3).
+   * {@link RewardsCalculator}: the {@code go} snapshot is the stake distribution AND the pool
+   * parameters, and the live {@link #blocksPrevEpoch} the per-pool blocks made last epoch ({@code
+   * nesBprev}), against the live pots and reward params. Empty unless the snapshots, pots and
+   * reward params are all seeded.
+   *
+   * <p><b>L-PPFREEZE — the parameters come off the snapshot, not off the live map.</b> Upstream
+   * destructures both out of one value ({@code SnapShot stake delegs poolParams = ssStakeGo ss}),
+   * so the pledge gate, the leader/member split and the credited reward account are the ones frozen
+   * two boundaries ago. Paying from the live {@link #poolParams} — which every followed
+   * (re-)registration overwrites — credited a pool that changed its {@code rewardAccount} on the
+   * WRONG credential, and a pool that changed its margin/cost/pledge/owners on the wrong split.
+   * Reward balances are the non-UTxO half of the next frozen stake, so either error propagates into
+   * σ and into leadership. A legacy {@code go} with no frozen parameters (a genesis seed, a pre-v7
+   * checkpoint) falls back to the live map, which is exactly its pre-fix behaviour.
    */
   public Optional<RewardsCalculator.Result> computeRewardUpdate(
       long slotCoeffInverse, long epochLength, long maxSupply) {
     if (snapshots == null || pots == null || rewardParams == null) {
       return Optional.empty();
     }
+    Map<String, PoolParameters> frozenParams = snapshots.go().poolParams();
     return Optional.of(
         RewardsCalculator.compute(
             snapshots.go(),
-            poolParams,
+            frozenParams == null ? poolParams : frozenParams,
             blocksPrevEpoch,
             pots,
             rewardFeeSnapshot, // sigma-7b: the frozen ssFee, never the live pot
@@ -2225,8 +2252,8 @@ public final class LedgerState implements RewardAccountView {
    *       keeps the two halves apart: the enacted ids the caller supplies, then the expiry pass
    *       against the <b>completed</b> epoch, which pre-rotate is {@code currentEpoch()}. Enacted
    *       first so a doubly-qualifying action is consumed once (both paths drop the tracked entry).
-   *   <li>{@code :213} the donation transfer — pots only, so it commutes with the freeze; kept
-   *       here for one-to-one correspondence with the rule.
+   *   <li>{@code :213} the donation transfer — pots only, so it commutes with the freeze; kept here
+   *       for one-to-one correspondence with the rule.
    *   <li>{@code :231} HARDFORK — bean has no EPOCH-level era migration in this class.
    *   <li>{@code :234} SNAP — {@link #freezeLiveSnapshot} + {@link #recordedRotate}, now reading
    *       post-reap, post-return state.
@@ -2562,7 +2589,15 @@ public final class LedgerState implements RewardAccountView {
     // ssStakePoolsSnapShot. nesPd (and thus the Leios committee) filters by THIS set, never by the
     // live registration map: a pool retiring after this freeze keeps its entry for the epochs this
     // snapshot governs.
-    return new StakeSnapshot(frozenStake, frozenDelegations, Map.copyOf(registeredPools));
+    //
+    // L-PPFREEZE: the pool PARAMETERS freeze with it — cardano-ledger's ssPoolParams, SNAP's
+    // snapshot of psStakePools. The reward calculation two boundaries later pays from THESE, so a
+    // pool that re-registers in between (new rewardAccount / margin / cost / pledge / owners) is
+    // still paid under the parameters in force at this instant. The source is the CURRENT
+    // registration state (currentPoolParams), exactly as the frozen pool set above is
+    // registeredPools — not the reward-state map, which is itself a frozen row.
+    return new StakeSnapshot(
+        frozenStake, frozenDelegations, Map.copyOf(registeredPools), Map.copyOf(currentPoolParams));
   }
 
   /** The epoch this state operates in, or {@code -1} if the snapshots have not been seeded. */
@@ -2757,8 +2792,10 @@ public final class LedgerState implements RewardAccountView {
       Map<String, LeiosKeyState> poolLeiosKeys,
       // The treasury_donation (tx body key 22) accrued by valid transactions since the last epoch
       // boundary — upstream's UTxOState.utxosDonation. It reaches the treasury at the BOUNDARY, not
-      // at the transaction, so a checkpoint cut mid-epoch must carry it: without it a resume forgets
-      // every donation accrued so far that epoch and the treasury comes up short by exactly that sum
+      // at the transaction, so a checkpoint cut mid-epoch must carry it: without it a resume
+      // forgets
+      // every donation accrued so far that epoch and the treasury comes up short by exactly that
+      // sum
       // at the next boundary. Not derivable from anything else in the checkpoint.
       long pendingTreasuryDonation) {
 
@@ -2975,13 +3012,16 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Deep-copy a {@link StakeSnapshot} into unmodifiable maps (its {@code byte[]} delegations
-   * cloned; the frozen pool set — when present — carried along, WP12).
+   * cloned; the frozen pool set — when present — carried along, WP12, and likewise the frozen pool
+   * parameters, L-PPFREEZE). {@link PoolParameters} is an immutable record, so the parameter map
+   * needs a shallow copy only.
    */
   private static StakeSnapshot copyStakeSnapshot(StakeSnapshot s) {
     return new StakeSnapshot(
         Map.copyOf(s.stake()),
         copyBytesMap(s.delegations()),
-        s.poolVrfs() == null ? null : copyBytesMap(s.poolVrfs()));
+        s.poolVrfs() == null ? null : copyBytesMap(s.poolVrfs()),
+        s.poolParams() == null ? null : Map.copyOf(s.poolParams()));
   }
 
   /** An unmodifiable copy of a {@code byte[]}-valued map with each value cloned. */
