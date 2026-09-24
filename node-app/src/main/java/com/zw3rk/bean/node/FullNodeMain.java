@@ -986,8 +986,10 @@ public final class FullNodeMain {
                   ingest,
                   () -> MetricsServer.MempoolGauges.of(mempool),
                   () ->
-                      PeersJson.render(
-                          consumers, sharedRtt, ingest, peerCandidates.get()))
+                      PeersJson.render(consumers, sharedRtt, ingest, peerCandidates.get()),
+                  // O-PEERS: /peers does NOT inherit --metrics-bind. Off-box it is withheld
+                  // unless the operator opted in separately with --peers-expose.
+                  cfg.peersExpose())
               : null;
       if (liveMetrics != null) {
         liveMetrics.start();
@@ -1003,8 +1005,13 @@ public final class FullNodeMain {
               System.Logger.Level.WARNING,
               String.format(
                   "⚠ metrics endpoint %s is UNAUTHENTICATED and reachable off-box (--metrics-bind)"
-                      + " — firewall it to the scraper",
-                  metricsServer.endpoint()));
+                      + " — firewall it to the scraper%s",
+                  metricsServer.endpoint(),
+                  metricsServer.peersServed()
+                      // O-PEERS: say which of the two is published, never assume the operator
+                      // knows /peers rode along with the metrics bind.
+                      ? ", and --peers-expose PUBLISHES this producer's peer topology there"
+                      : " (/peers is withheld; --peers-expose publishes it)"));
         }
       }
       Path servedSocket = socket;
