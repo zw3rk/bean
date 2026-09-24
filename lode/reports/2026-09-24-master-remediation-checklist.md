@@ -62,7 +62,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway · activation: default_
 - [x] **L-COLW** — High — `C` — **FIXED `6dba1a688` + `f1d2c6dde`** (ledger-conway 1614/0; also fixed an opposite-direction bug — Dijkstra was demanding witnesses for REFERENCE inputs) — Collateral inputs contribute no vkey-witness need unless the *Byron* bootstrap gate is on  
       _ledger-conway · activation: default_
-- [ ] **L-PPFREEZE** — High — `C` — Rewards computed from *live* pool params, not the frozen `go` snapshot's  
+- [x] **L-PPFREEZE** — High — `C` — **FIXED `b88316704`** (StakeSnapshot now freezes poolParams; checkpoint v6→v7, older blobs still decode so no wipe; ledger-conway 1621/0, node-app 2725/0) — Rewards computed from *live* pool params, not the frozen `go` snapshot's  
       _ledger-conway · activation: default; every pool re-registration_
 - [ ] **P-CTXERR** — High — `C` — V1 ScriptContext translation fabricates (inline datum / ref script / ref input / Byron output) where the reference fails the tx  
       _ledger-conway · activation: default; V1, Byron any version_
