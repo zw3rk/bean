@@ -115,9 +115,60 @@ public final class FetchedBlockVerifier {
     verifyEra(point, expectedHeader, view);
     verifyHeaderIdentity(point, expectedHeader, view);
     verifyHeaderFields(point, expectedHeader, view.header());
+    verifyActualBodySizeCeiling(point, view, maxBlockBodySize);
     verifyBodyHash(point, expectedHeader, view);
 
     return new VerifiedBlock(view, BlockView.unwrapFetchedBlock(fetchedBlockBytes));
+  }
+
+  /**
+   * D-BSIZE (partial): apply the AR4-02 ceiling to the ACTUAL body length, not only to the declared
+   * one.
+   *
+   * <p>The ceiling above compares {@code maxBlockBodySize} against {@code expectedHeader.bodySize()}
+   * — a number the block's own author chose. A leader declaring {@code block_body_size = 1} while
+   * shipping a megabyte-sized body passes it, and passes the body-hash check too, because the hash
+   * commits to the body's bytes and not to the declared length. The receive-side bound was
+   * therefore bypassable by under-declaring, which is the half of D-BSIZE this closes: the bound now
+   * also binds the bytes actually delivered.
+   *
+   * <p><b>Why this does not also assert {@code declared == actual}, which is what D-BSIZE's fix
+   * direction says to do.</b> Measured against the real on-chain fixtures in this module, that
+   * equality does not hold. `rb-67555-dijkstra-nonseg-330tx.cbor` — a genuine 330-transaction
+   * Dijkstra block — declares 66 007 while its body segment is 66 006 bytes: off by one, consistent
+   * with the indefinite-vs-definite framing difference the ACCEPT-EITHER note in {@link
+   * #verifyBodyHash} describes. The three fixtures where the equality does hold
+   * (`blk-17246-conway`, `rb-17247-dijkstra-nonseg`, `rb-81117-dijkstra`) are all EMPTY blocks whose
+   * segments are one byte each, so they demonstrate nothing about a body with content. Shipping the
+   * strict check would therefore reject a canonical block and wedge the magic-164 follower — the
+   * #156 failure class. The equality half stays open until the committed framing gives a comparand
+   * that is right for the non-segregated arm, validated against a segregated fixture with real
+   * content (none exists in-tree today).
+   *
+   * <p>Inert when {@code maxBlockBodySize <= 0} (unwired / tool path), matching the declared-side
+   * ceiling. It can only reject a body that genuinely exceeds the protocol bound, so it cannot
+   * false-reject a canonical block.
+   */
+  private static void verifyActualBodySizeCeiling(
+      Point point, BlockView view, long maxBlockBodySize) {
+    if (maxBlockBodySize <= 0) {
+      return;
+    }
+    long actual = 0;
+    for (byte[] segment : view.bodySegments()) {
+      actual += segment.length;
+    }
+    if (actual > maxBlockBodySize) {
+      throw new ProtocolException(
+          "block-fetch body is "
+              + actual
+              + " bytes > maxBlockBodySize "
+              + maxBlockBodySize
+              + " (declared "
+              + view.header().bodySize()
+              + ", BlockSizeTooLarge) at "
+              + point);
+    }
   }
 
   private static void verifyPointMatchesHeader(Point point, BlockHeader expectedHeader) {
