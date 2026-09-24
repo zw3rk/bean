@@ -64,7 +64,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway · activation: default_
 - [x] **L-PPFREEZE** — High — `C` — **FIXED `b88316704`** (StakeSnapshot now freezes poolParams; checkpoint v6→v7, older blobs still decode so no wipe; ledger-conway 1621/0, node-app 2725/0) — Rewards computed from *live* pool params, not the frozen `go` snapshot's  
       _ledger-conway · activation: default; every pool re-registration_
-- [ ] **P-CTXERR** — High — `C` — V1 ScriptContext translation fabricates (inline datum / ref script / ref input / Byron output) where the reference fails the tx  
+- [x] **P-CTXERR** — High — `C` — **FIXED `29b50e8b9`** (typed ContextError channel; era-gated per cardano-ledger — Alonzo drops Byron, Babbage restricts, Conway drops the refscript restriction; ledger-conway 1629/0, plutus-uplc 1522/0, ConformanceTest 999/0 unchanged) — V1 ScriptContext translation fabricates (inline datum / ref script / ref input / Byron output) where the reference fails the tx  
       _ledger-conway · activation: default; V1, Byron any version_
 - [x] **P-FORCE** — High — `C` — **FIXED `ade0e776d`** (merged `b28a07083`; plutus-uplc 1522/0, ConformanceTest 999/999 unchanged, independently re-verified) — Builtin over-force / under-apply errors deferred to saturation or halt; a discarded mis-forced builtin succeeds  
       _plutus-uplc · activation: default, all versions_
