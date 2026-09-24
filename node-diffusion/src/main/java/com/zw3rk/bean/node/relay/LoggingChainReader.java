@@ -175,6 +175,17 @@ public final class LoggingChainReader implements ChainReader {
     return delegate.peekBlock(point);
   }
 
+  /**
+   * N-BFPRE: pass the index probe through. Like {@link #peekBlock} it is a preflight lookup, not a
+   * wire-served pull, so it records no diffusion event — and it must NOT fall back to the interface
+   * default, which would route the probe through {@link #block} and both re-arm the amplification
+   * and log a pull that never went on the wire.
+   */
+  @Override
+  public java.util.OptionalLong blockSize(Point point) {
+    return delegate.blockSize(point);
+  }
+
   @Override
   public List<byte[]> blockRange(Point from, Point to) {
     List<byte[]> blocks =

@@ -179,6 +179,24 @@ public final class ChainDbChainReader implements ChainReader {
   }
 
   /**
+   * N-BFPRE: the BlockFetch preflight's index probe. Answers "do we hold this body, and how big is
+   * it" from the announce buffer (already resident) or the ChainDB's in-memory indices, with NO
+   * segment read — so an unauthenticated {@code MsgRequestRange} can no longer buy a body
+   * materialisation per named point. Without this override {@code ChainReader}'s default falls
+   * through to {@link #block}, which is precisely the amplification the finding names.
+   */
+  @Override
+  public java.util.OptionalLong blockSize(Point point) {
+    if (announceBuffer.isPresent()) {
+      Optional<byte[]> fast = announceBuffer.get().blockAtBorrowed(point);
+      if (fast.isPresent()) {
+        return java.util.OptionalLong.of(fast.get().length);
+      }
+    }
+    return chainDb.bodySize(point.hash());
+  }
+
+  /**
    * Detect a reorg that dropped {@code cursor} from our chain (a {@code rollbackTo}/{@code
    * switchToFork} removed it from the volatile fragment, so {@link ChainDb#get} no longer finds it)
    * and name the point the peer must roll back to. The settled (immutable) tip is a

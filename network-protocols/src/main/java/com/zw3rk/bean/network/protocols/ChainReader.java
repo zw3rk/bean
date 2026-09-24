@@ -20,6 +20,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * The read-only view of our chain that the relay servers serve from: ChainSync streams {@linkplain
@@ -59,6 +60,26 @@ public interface ChainReader {
    */
   default Optional<byte[]> peekBlock(Point point) {
     return block(point);
+  }
+
+  /**
+   * <b>Index probe</b>: the stored body size at {@code point}, or empty when we do not hold it
+   * (N-BFPRE).
+   *
+   * <p>BlockFetch's range preflight needs two facts about each point — do we hold it, and how big
+   * is it — to size a batch against its byte budget. Reading the body to learn either is pure
+   * amplification: an unauthenticated ~70-byte {@code MsgRequestRange} bought thousands of full
+   * body materialisations, and the answer to an over-budget range is {@code MsgNoBlocks} anyway. A
+   * store-backed reader answers this from its heap index (the settled store already carries a body
+   * length per entry) at zero I/O, exactly as {@code ChainDb.blockNumberOf} resolves a cursor
+   * without materialising a block (PERF-6).
+   *
+   * <p>The default falls back to {@link #peekBlock}, which is correct — just not cheap — for a
+   * simple or in-memory reader; a production diffusion path must override it.
+   */
+  default OptionalLong blockSize(Point point) {
+    Optional<byte[]> body = peekBlock(point);
+    return body.isEmpty() ? OptionalLong.empty() : OptionalLong.of(body.get().length);
   }
 
   /**

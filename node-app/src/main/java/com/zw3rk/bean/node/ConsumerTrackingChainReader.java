@@ -114,6 +114,17 @@ public final class ConsumerTrackingChainReader implements ChainReader {
     return delegate.peekBlock(point);
   }
 
+  /**
+   * N-BFPRE: pass the index probe through. Like {@link #peekBlock} it is a preflight lookup, not a
+   * wire-served pull, so it records no consumer activity — and it must NOT fall back to the
+   * interface default, which would route the probe through {@link #block} and re-arm both the
+   * amplification and a false "served" count.
+   */
+  @Override
+  public java.util.OptionalLong blockSize(Point point) {
+    return delegate.blockSize(point);
+  }
+
   @Override
   public List<byte[]> blockRange(Point from, Point to) {
     List<byte[]> blocks = delegate.blockRange(from, to);

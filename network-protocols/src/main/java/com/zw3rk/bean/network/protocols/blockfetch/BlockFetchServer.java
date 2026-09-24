@@ -28,6 +28,7 @@ import com.zw3rk.bean.network.protocols.Responders;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * Responder side of BlockFetch (we serve blocks to a peer, acting as a relay). For each
@@ -192,20 +193,17 @@ public final class BlockFetchServer {
         || range.to().slotNo() < range.from().slotNo()) {
       return new RangePreflight.NotOnChain();
     }
+    // N-BFPRE, phase 1 — THE COUNT CAP IS DECIDED FROM HEADERS ALONE.
+    //
+    // This walk used to interleave a peekBlock with every nextHeader, and peekBlock has no
+    // production override: ChainReader's default delegates to block(point), a full body read from
+    // the store. So a ~70-byte MsgRequestRange naming an over-cap range bought up to maxRangeBlocks
+    // body materialisations before the responder answered MsgNoBlocks — unauthenticated,
+    // unthrottled, and entirely wasted, since an over-cap range is refused whatever the bodies say.
+    // Walking headers first makes refusing free: nothing about the count decision needs a body, or
+    // even an index probe.
     List<Point> points = new ArrayList<>();
     Point cursor = range.from();
-    Optional<byte[]> first = owner(() -> reader.peekBlock(range.from()));
-    if (first.isEmpty()) {
-      return new RangePreflight.NotOnChain();
-    }
-    long bodyBytes = first.get().length;
-    if (bodyBytes > maxRangeBytes) {
-      return new RangePreflight.CapExceeded(
-          "first block " + bodyBytes + "B exceeds the " + maxRangeBytes + "B batch byte budget");
-    }
-    if (!cursor.equals(range.to()) && owner(() -> reader.peekBlock(range.to())).isEmpty()) {
-      return new RangePreflight.NotOnChain();
-    }
     points.add(cursor);
     while (!cursor.equals(range.to())) {
       if (points.size() >= maxRangeBlocks) {
@@ -214,23 +212,35 @@ public final class BlockFetchServer {
       Point previous = cursor;
       Optional<ChainReader.ServedHeader> next = owner(() -> reader.nextHeader(previous));
       if (next.isEmpty()) {
+        // Either `from` is not on our chain at all (the first iteration) or the range runs off our
+        // tip before reaching `to` — both a genuine don't-have.
         return new RangePreflight.NotOnChain();
       }
       cursor = next.get().point();
       if (cursor.slotNo() > range.to().slotNo()) {
-        return new RangePreflight.NotOnChain();
-      }
-      Point bodyPoint = cursor;
-      Optional<byte[]> body = owner(() -> reader.peekBlock(bodyPoint));
-      if (body.isEmpty()) {
-        return new RangePreflight.NotOnChain();
-      }
-      bodyBytes += body.get().length;
-      if (bodyBytes > maxRangeBytes) {
-        return new RangePreflight.CapExceeded(
-            "range body total " + bodyBytes + "B exceeds the " + maxRangeBytes + "B batch budget");
+        return new RangePreflight.NotOnChain(); // walked past `to`: it is not a descendant of `from`
       }
       points.add(cursor);
+    }
+    // N-BFPRE, phase 2 — the byte budget over INDEX PROBES, not body reads. blockSize answers "do
+    // we hold it, and how big is it" from the store's heap index at zero I/O (ChainReader#blockSize),
+    // so an in-cap range is sized without reading a single body that serveRange is about to read
+    // anyway. The probe stops at the first point that busts the budget.
+    long bodyBytes = 0;
+    for (Point point : points) {
+      OptionalLong size = owner(() -> reader.blockSize(point));
+      if (size.isEmpty()) {
+        return new RangePreflight.NotOnChain(); // a hole in a range whose headers are contiguous
+      }
+      bodyBytes += size.getAsLong();
+      if (bodyBytes > maxRangeBytes) {
+        return new RangePreflight.CapExceeded(
+            (points.size() == 1 ? "first block " : "range body total ")
+                + bodyBytes
+                + "B exceeds the "
+                + maxRangeBytes
+                + "B batch byte budget");
+      }
     }
     return new RangePreflight.Serve(List.copyOf(points));
   }
