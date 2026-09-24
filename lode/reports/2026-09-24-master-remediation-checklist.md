@@ -22,6 +22,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 - [x] **MI-STMIDX** — Critical (re-graded from Med-High) — STM lottery index lower bound absent — `af802b4c7`
 - [x] **MI-ARCHLINK** — High — archive extraction through a pre-planted directory symlink, destructive via `deleteIfExists` — `ec6452e2c`
 - [x] **L-RSS / RUL-03** — CONSENSUS-CRITICAL (filed Med-High) — `maxRefScriptSizePerTx` unenforced — `22f6c661d`; residual **RUL-81** below
+- [x] **M-ISVALID** — High — peer-controlled wire `is_valid` stored and forged into `invalid_transactions` — `f91ecfea0`; **blocks on an owner decision about one existing test**, see below
 
 ## Fixed earlier, with residuals that are still open
 
@@ -40,8 +41,17 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 
 ## High — from the review's prioritized register (17)
 
-- [ ] **M-ISVALID** — High — `C` — Peer-controlled wire `is_valid` stored and forged verbatim into `invalid_transactions`  
-      _ledger-conway / consensus · activation: default, any peer_
+- [x] **M-ISVALID** — High — `C` — Peer-controlled wire `is_valid` stored and forged verbatim into `invalid_transactions` — FIXED `f91ecfea0`  
+      _ledger-conway / consensus · activation: default, any peer_  
+      Admission refuses `is_valid=false` unconditionally (it was behind the default-off
+      `cardano.bean.script-plan.enforce` gate) and derives the stored validity locally; `add(Tx)`
+      owes the same invariant; `Mempool.Tx.toRawTx()` yields no forge input for a transaction not
+      locally established valid, which is the fail-closed backstop at the one boundary every forge
+      path crosses. `BlockForge.body` is deliberately unchanged — it is an encoder and the Dijkstra
+      w35/w36 round-trip depends on it honouring `RawTx.valid()`.  
+      **Owner decision outstanding:** `ScriptValidityTagTest.standaloneFalseIsRejectedOnlyWhenOwnerGateIsEnabled`
+      asserts the pre-fix behaviour (gate cleared ⇒ Accepted) and now fails. It was not edited;
+      renaming it and inverting that assertion is a deliberate change to a test's meaning.
 - [ ] **M-FORGEDEP** — High — `C` — Forge dependency oracle receives the *filtered* snapshot; a child of a TTL- or EB-reserved parent is packed → `BadInputsUTxO`  
       _node-app / ledger-conway · activation: default (TTL); Leios producer (EB)_
 - [ ] **K-KPARAM** — High — `C` — k compiled to 2160; magic-164 k = 108, Preview 432 → 20× / 5× over-deep rollback, no deep-fork ban  
