@@ -4,7 +4,7 @@ lode/research/ledger/sigma-undercount-158-rca.md:generic-api-key:113
 node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:60
 node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:76
 node-app/src/test/resources/genesis/leios-164-shelley-genesis.json:generic-api-key:21
-node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:uuid-api-key-in-context:569
+node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:uuid-api-key-in-context:581
 conformance/MANIFEST.json:generic-api-key:16993
 conformance/catalogue/09-praos-vrf-nonces-opcert.md:generic-api-key:730
 conformance/vectors/address/ADR-01.json:generic-api-key:73

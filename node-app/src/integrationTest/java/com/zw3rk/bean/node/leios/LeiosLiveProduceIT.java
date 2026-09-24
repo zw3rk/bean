@@ -220,7 +220,11 @@ final class LeiosLiveProduceIT {
                   BOOT_EPOCH,
                   DEVNET_EPOCHS,
                   dist,
-                  Map.of(HexFormat.of().formatHex(pid(i + 1)), operatorSecret(pid(i + 1))),
+                  // d479294ce widened this to the multi-BLS ROTATION PAIR, so the value is a
+                  // list. This IT needs one live key, so it is a one-element list — not a pair.
+                  Map.of(
+                      HexFormat.of().formatHex(pid(i + 1)),
+                      List.of(operatorSecret(pid(i + 1)))),
                   List.of(pid(i + 1)),
                   params,
                   mempool,
