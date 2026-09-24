@@ -127,7 +127,7 @@ public final class ParallelSettledReplay {
     boolean announced = false;
     try {
       List<StoredBlock> batch = new ArrayList<>(BATCH_BLOCKS);
-      Optional<StoredBlock> cursor = chainDb.next(null);
+      Optional<StoredBlock> cursor = SettledSinkReplay.readOrStop(() -> chainDb.next(null), -1L);
       while (cursor.isPresent()) {
         StoredBlock b = cursor.get();
         // next(null) yields the oldest block we hold; walk forward by contiguous block number to the
@@ -164,7 +164,10 @@ public final class ParallelSettledReplay {
             }
           }
         }
-        cursor = chainDb.atNumber(b.blockNo() + 1);
+        final long next = b.blockNo() + 1;
+        // A settled record the store refuses (S-IMM-CRC content verification) ends the replay here
+        // rather than aborting the boot — identical decision to the serial driver.
+        cursor = SettledSinkReplay.readOrStop(() -> chainDb.atNumber(next), next);
       }
       if (!batch.isEmpty()) {
         BatchOutcome out = applyBatch(pool, sink, batch);

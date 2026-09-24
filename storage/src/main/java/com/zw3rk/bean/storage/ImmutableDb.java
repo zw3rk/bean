@@ -60,6 +60,12 @@ import java.util.concurrent.ConcurrentSkipListMap;
  * fsync=false} lets a bulk loader (the from-genesis sync) write a whole batch and {@link #sync()}
  * once — the throughput lever for tiny Byron blocks. Reads are lock-free; a pruned segment is
  * unlinked only after its in-flight reads drain (Segment {@code inflight}/{@code retired}).
+ *
+ * <p><b>Content integrity (S-IMM-CRC).</b> The segment framing is length prefixes with no CRC, and
+ * the index's stored hash used to be paired with the bytes without ever being checked against them
+ * — so a media-decay bit flip inside a settled body was served verbatim, folded into the live UTxO
+ * on the restart replay and spendable. A wired {@link SettledContentVerifier} now binds every
+ * materialised read to the identity it is indexed under and fails closed on a mismatch.
  */
 public final class ImmutableDb implements AutoCloseable {
 
@@ -93,16 +99,100 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public record StoredBlock(long blockNo, long slotNo, byte[] hash, byte[] header, byte[] body) {}
 
-  /** The heap-resident index entry: chain position, owning segment id, and offsets — no bytes. */
-  private record Entry(
-      long blockNo,
-      long slotNo,
-      byte[] hash,
-      int segmentId,
-      long headerOffset,
-      int headerLen,
-      long bodyOffset,
-      int bodyLen) {}
+  /**
+   * Content-integrity check for one settled block materialised from a segment (S-IMM-CRC).
+   *
+   * <p><b>Why a seam and not a check in here.</b> The store's framing is length prefixes only, and
+   * the only authenticated digest a settled block carries is its own chain identity: {@code
+   * blake2b-256(headerCbor)} for the header, and the header's {@code block_body_hash} for the body.
+   * Recomputing either needs era-aware CBOR structure and Blake2b, neither of which this module has
+   * — {@code storage} is a ledger-free leaf (ADR-0010) and stays one. So the binding of bytes to
+   * identity is supplied by the caller, exactly as {@link ChainDb.VolatileRecoveryValidator}
+   * already does for the volatile-fragment sidecar; the production implementation is {@code
+   * FullNodeMain::verifySettledBlockContent}, which runs the shared {@code FetchedBlockVerifier}.
+   *
+   * <p>Returning {@code false} (or throwing) makes the read fail closed with a {@link
+   * StorageException} naming the block — the store never hands out bytes it cannot bind to the
+   * identity it indexed them under. Implementations are trusted node wiring, must be side-effect
+   * free and cheap enough for the serve path, and must not mutate the block's borrowed arrays.
+   */
+  @FunctionalInterface
+  public interface SettledContentVerifier {
+    boolean verify(StoredBlock block);
+  }
+
+  /**
+   * The heap-resident index entry: chain position, owning segment id, and offsets — no bytes.
+   *
+   * <p>A final class rather than a record for one reason: {@link #verified}, the latch that makes
+   * {@link SettledContentVerifier} a verify-on-<em>first</em>-read check instead of a per-read one
+   * (see {@link #read}). It costs one padded word per retained block on top of the ~64-byte entry;
+   * the alternative — a side table keyed by block number — costs more per entry, not less.
+   */
+  private static final class Entry {
+    private final long blockNo;
+    private final long slotNo;
+    private final byte[] hash;
+    private final int segmentId;
+    private final long headerOffset;
+    private final int headerLen;
+    private final long bodyOffset;
+    private final int bodyLen;
+
+    /** False until this record's bytes have been bound to {@link #hash} once. Monotone. */
+    private volatile boolean verified;
+
+    Entry(
+        long blockNo,
+        long slotNo,
+        byte[] hash,
+        int segmentId,
+        long headerOffset,
+        int headerLen,
+        long bodyOffset,
+        int bodyLen) {
+      this.blockNo = blockNo;
+      this.slotNo = slotNo;
+      this.hash = hash;
+      this.segmentId = segmentId;
+      this.headerOffset = headerOffset;
+      this.headerLen = headerLen;
+      this.bodyOffset = bodyOffset;
+      this.bodyLen = bodyLen;
+    }
+
+    long blockNo() {
+      return blockNo;
+    }
+
+    long slotNo() {
+      return slotNo;
+    }
+
+    byte[] hash() {
+      return hash;
+    }
+
+    int segmentId() {
+      return segmentId;
+    }
+
+    long headerOffset() {
+      return headerOffset;
+    }
+
+    int headerLen() {
+      return headerLen;
+    }
+
+    long bodyOffset() {
+      return bodyOffset;
+    }
+
+    int bodyLen() {
+      return bodyLen;
+    }
+  }
 
   private static final System.Logger LOG = System.getLogger(ImmutableDb.class.getName());
 
@@ -115,9 +205,16 @@ public final class ImmutableDb implements AutoCloseable {
   private static final int MAX_BLOCK_LEN = 100_000_000;
   private static final int MAX_SEGMENT_ID = 99_999_999;
 
+  /** Set once per JVM so the "no content verification" banner is stated, but not per store. */
+  private static final java.util.concurrent.atomic.AtomicBoolean UNVERIFIED_OPEN_ANNOUNCED =
+      new java.util.concurrent.atomic.AtomicBoolean();
+
   private final Path dir;
   private final SealPolicy sealPolicy;
   private final boolean readOnly;
+  // Null on a tooling / diagnostics / test open: the store then serves whatever bytes it finds,
+  // the pre-S-IMM-CRC behaviour. The node wires one (FullNodeMain.openChainDb).
+  private final SettledContentVerifier contentVerifier;
   // Keyed by HashKey (content-addressed over the raw hash bytes) rather than a hex String, so a
   // lookup allocates only a tiny wrapper instead of a 64-char String on every probe (PERF-11).
   private final ConcurrentHashMap<HashKey, Entry> byHash = new ConcurrentHashMap<>();
@@ -148,12 +245,25 @@ public final class ImmutableDb implements AutoCloseable {
 
   /** Open with no seal policy — the whole chain stays in one segment (behaviour-preserving). */
   public ImmutableDb(Path dir) {
-    this(dir, SealPolicy.unlimited(), false, Long.MAX_VALUE);
+    this(dir, SealPolicy.unlimited(), false, Long.MAX_VALUE, null);
   }
 
   /** Open with a seal policy controlling when the active segment rolls over to a new one. */
   public ImmutableDb(Path dir, SealPolicy sealPolicy) {
-    this(dir, sealPolicy, false, Long.MAX_VALUE);
+    this(dir, sealPolicy, false, Long.MAX_VALUE, null);
+  }
+
+  /**
+   * Open with no seal policy and a content verifier (S-IMM-CRC) — every materialised read is bound
+   * to the identity it is indexed under before it leaves the store.
+   */
+  public ImmutableDb(Path dir, SettledContentVerifier contentVerifier) {
+    this(dir, SealPolicy.unlimited(), false, Long.MAX_VALUE, contentVerifier);
+  }
+
+  /** The node's open: a seal policy plus the content verifier applied to every read. */
+  public ImmutableDb(Path dir, SealPolicy sealPolicy, SettledContentVerifier contentVerifier) {
+    this(dir, sealPolicy, false, Long.MAX_VALUE, contentVerifier);
   }
 
   /**
@@ -171,13 +281,31 @@ public final class ImmutableDb implements AutoCloseable {
     if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
       throw new IllegalArgumentException("immutable store is not a non-symbolic-link directory");
     }
-    return new ImmutableDb(dir, SealPolicy.unlimited(), true, maxBlocks);
+    return new ImmutableDb(dir, SealPolicy.unlimited(), true, maxBlocks, null);
   }
 
-  private ImmutableDb(Path dir, SealPolicy sealPolicy, boolean readOnly, long maximumBlocks) {
+  private ImmutableDb(
+      Path dir,
+      SealPolicy sealPolicy,
+      boolean readOnly,
+      long maximumBlocks,
+      SettledContentVerifier contentVerifier) {
     this.dir = dir;
     this.sealPolicy = sealPolicy;
     this.readOnly = readOnly;
+    this.contentVerifier = contentVerifier;
+    if (contentVerifier == null
+        && !readOnly
+        && UNVERIFIED_OPEN_ANNOUNCED.compareAndSet(false, true)) {
+      // Say it out loud once, like ChainDb does for a sidecar recovery with no era-aware validator:
+      // a build that forgets to wire the verifier serves settled bytes it cannot bind to their
+      // chain identity, which is exactly the S-IMM-CRC hole. Tools and diagnostics open this way on
+      // purpose; the node must not.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ settled store opened WITHOUT content verification — records are served as found"
+              + " (expected for offline tooling and tests; the node wires a verifier)");
+    }
     try {
       if (!readOnly) {
         migrateLegacyFileIfPresent(dir);
@@ -503,7 +631,43 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
-   * Materialise an index entry into a {@link StoredBlock} by reading its bytes from its segment.
+   * Materialise an index entry into a {@link StoredBlock} by reading its bytes from its segment,
+   * and — when a {@link SettledContentVerifier} is wired — bind those bytes to the identity the
+   * index names them by before they leave the store (S-IMM-CRC).
+   *
+   * <p><b>Verify on FIRST read, not on every read — and why.</b> Measured on an M-series laptop
+   * (200 synthetic Conway blocks per size, 20 warm-up passes, 20 timed passes, page-cache warm;
+   * {@code TmpSettledVerifyCostMeasurement}, µs per block):
+   *
+   * <pre>
+   *   block bytes     read   + full content verification
+   *         963 B    2.36 µs            23.5 µs
+   *       2 997 B    2.03 µs            23.4 µs
+   *      22 435 B    3.88 µs            98.0 µs
+   *     131 383 B   19.39 µs           614.1 µs
+   * </pre>
+   *
+   * Verification is 10–30× the read it guards, and grows with the block at roughly 4–5 µs/KiB
+   * (CBOR structural decode + the per-segment Blake2b). On the <b>restart replay</b> that is fine —
+   * ~7 s over 285 000 small blocks against a fold that already takes minutes, and that path is
+   * exactly the one where rotted bytes enter the live UTxO. On the <b>serve</b> path it is not:
+   * {@code BlockFetchServer}'s range preflight materialises up to 4096 bodies / 8 MiB before it
+   * decides anything, and then re-reads every block it streams, so a single unauthenticated ~70-byte
+   * {@code MsgRequestRange} would buy ~35 ms of hashing (N-BFPRE ×25) and every served block would
+   * be verified twice.
+   *
+   * <p>So the check is latched per index entry: a block is verified the first time its bytes are
+   * materialised and skipped thereafter. The worst case an attacker can drive is one verification
+   * per retained block per process — the cost of reading the chain once — while the replay,
+   * which reads each block once anyway, is fully covered. What the latch gives up is decay that
+   * happens <em>after</em> a block was first read in this process; in practice a re-read is served
+   * from the same page-cache pages as the first, so re-hashing would not observe that flip either.
+   * A refusal is never latched: a block that fails stays failing on every read.
+   *
+   * <p>A refusal is a hard {@link StorageException}, not an empty {@link Optional}: an empty would
+   * read as "that block is not here", which for a settled block is itself a lie — the relay would
+   * serve a chain with a hole and the restart replay would silently stop short. The store fails
+   * closed and names the block so an operator can re-sync it.
    */
   private Optional<StoredBlock> read(Entry e) {
     if (e == null) {
@@ -522,8 +686,46 @@ public final class ImmutableDb implements AutoCloseable {
     // them — PERF-4/5). But CLONE the hash: e.hash() is the long-lived heap index Entry's array, so
     // handing it out raw would alias every returned block to the index — the one non-owned array on
     // this path. The 32-byte clone is negligible against the eliminated header+body copies.
-    return Optional.of(
-        new StoredBlock(e.blockNo(), e.slotNo(), e.hash().clone(), hb.header(), hb.body()));
+    StoredBlock block =
+        new StoredBlock(e.blockNo(), e.slotNo(), e.hash().clone(), hb.header(), hb.body());
+    verifyContent(e, block);
+    return Optional.of(block);
+  }
+
+  /**
+   * Bind a freshly materialised block to the identity its index entry names it by, once. A verifier
+   * that throws is itself a refusal — a decoder that blew up on the stored bytes is evidence
+   * against them, never a reason to serve them. Only success latches: a refusal is re-derived (and
+   * re-thrown) on every subsequent read of that entry.
+   */
+  private void verifyContent(Entry e, StoredBlock block) {
+    SettledContentVerifier verifier = contentVerifier;
+    if (verifier == null || e.verified) {
+      return;
+    }
+    boolean ok;
+    try {
+      ok = verifier.verify(block);
+    } catch (RuntimeException corrupt) {
+      throw refusal(block, corrupt);
+    }
+    if (!ok) {
+      throw refusal(block, null);
+    }
+    e.verified = true;
+  }
+
+  private StorageException refusal(StoredBlock block, RuntimeException cause) {
+    String message =
+        "settled content verification failed for block "
+            + block.blockNo()
+            + " at slot "
+            + block.slotNo()
+            + " in "
+            + dir
+            + " — the stored bytes do not match the identity they are indexed under; re-sync"
+            + " this segment";
+    return cause == null ? new StorageException(message) : new StorageException(message, cause);
   }
 
   /** Publish a located record into both indices and advance the tip. */

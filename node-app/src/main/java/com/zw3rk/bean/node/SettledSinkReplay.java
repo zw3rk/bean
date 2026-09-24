@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import com.zw3rk.bean.storage.StorageException;
 import java.util.Optional;
 
 /**
@@ -131,7 +132,7 @@ public final class SettledSinkReplay {
     // blocks; without it the store is the settled [snapshot+1, tip−k] residue (the settled tip the
     // #78 nonce checkpoint keys off) and the follow re-follows the last-k tail. Either way we fold
     // exactly what is on local disk — never re-fetching it from the network.
-    Optional<StoredBlock> cursor = chainDb.next(null);
+    Optional<StoredBlock> cursor = readOrStop(() -> chainDb.next(null), -1L);
     while (cursor.isPresent()) {
       StoredBlock b = cursor.get();
       if (b.slotNo() > resumeFrom.slot()) {
@@ -172,7 +173,8 @@ public final class SettledSinkReplay {
           break;
         }
       }
-      cursor = chainDb.atNumber(b.blockNo() + 1);
+      final long next = b.blockNo() + 1;
+      cursor = readOrStop(() -> chainDb.atNumber(next), next);
     }
     if (folded > 0) {
       LOG.log(
@@ -184,5 +186,38 @@ public final class SettledSinkReplay {
               sink.appliedPoint().map(p -> Long.toString(p.slot())).orElse("<tip>")));
     }
     return folded;
+  }
+
+  /**
+   * Read one block from the local chain store, treating a {@link StorageException} as "the local
+   * chain ends here" rather than letting it abort the boot (S-IMM-CRC).
+   *
+   * <p>Since the settled store verifies a record's content against the identity it is indexed under
+   * ({@code ImmutableDb.SettledContentVerifier}), a media-decay bit flip now <em>refuses</em> the
+   * read instead of handing the rotted bytes to {@code applyBlock} — which is the whole point: that
+   * is how a corrupt {@code TxOut} used to enter the live UTxO, reach a run, and become spendable.
+   * But a refusal must not wedge the node: this replay is a disk-speed shortcut, and its documented
+   * degradation is exactly "stop here, the follow resumes forward from the last good point". So a
+   * refusal is logged loudly and ends the replay, the same way an apply failure already does; the
+   * network then supplies the block the disk can no longer vouch for.
+   *
+   * <p>Package-private: {@link ParallelSettledReplay} walks the same store the same way and takes
+   * the same decision, so there is one implementation of it, not two.
+   */
+  static Optional<StoredBlock> readOrStop(
+      java.util.function.Supplier<Optional<StoredBlock>> read, long blockNo) {
+    try {
+      return read.get();
+    } catch (StorageException refused) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          String.format(
+              "⚠ fast-restart: the local chain store REFUSED block %s — its stored bytes no longer"
+                  + " match the identity they are indexed under (media decay / torn write). The"
+                  + " replay stops here and the follow re-fetches from the network; re-sync this"
+                  + " store to clear it: %s",
+              blockNo < 0 ? "<first>" : Long.toString(blockNo), refused.getMessage()));
+      return Optional.empty();
+    }
   }
 }
