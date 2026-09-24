@@ -523,8 +523,18 @@ sized by counting implementers first.
   missing one.
 - **Remediation**: call the same component walk from `resolveWithinBase` before returning.
 
-#### [ ] MI-STMIDX: `MithrilStmVerifier` omits the lottery index lower bound
-- **Severity**: Medium-High
+#### [x] MI-STMIDX: `MithrilStmVerifier` omits the lottery index lower bound — FIXED (`af802b4c7`)
+- **Severity**: ~~Medium-High~~ → **CRITICAL** (snapshot-bootstrap trust-root bypass)
+- **Severity correction**: filed Medium-High by inheriting the reporting team's rating; raising it
+  after tracing the call path. Each index is an INDEPENDENT lottery draw and distinct indices each
+  count once toward quorum `k`. With no lower bound a party gets ~2^63 draws instead of `m`, so a
+  single genuinely registered signer can grind `0, -1, -2, …` offline, keep `k` winners, and pass
+  dedup, quorum, Merkle membership and aggregate BLS — all legitimately — forging a certificate for
+  a protocol message the committee never certified. `MithrilSnapshotVerification:194` →
+  `MithrilCertificateChain.verifyChain` → `MithrilStmVerifier.verify` is the trust root for the
+  Mithril snapshot bean bootstraps from (how node-1 was built). `linksTo` pins each AVK back to
+  genesis so an AVK cannot be invented — but the attacker only needs to be one of the ~240 signers
+  already in it. Bean-only: the real Mithril network rejects such a certificate.
 - **File**: `node-diagnostics/src/main/java/com/zw3rk/bean/diagnostics/mithril/MithrilStmVerifier.java:100`
 - **Root cause**: the bound check is `if (index > params.m())` only. Mithril STM lottery indices are
   1-indexed over `1 <= index <= m`, so `index = 0` and negative indices pass and are fed straight
