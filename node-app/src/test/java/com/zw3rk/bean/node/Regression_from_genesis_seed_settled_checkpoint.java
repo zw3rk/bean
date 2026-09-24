@@ -154,7 +154,7 @@ final class Regression_from_genesis_seed_settled_checkpoint {
         Map.<String, PoolDistribution.PoolStake>of(),
         TEN_SLOT_EPOCHS,
         STABILITY_WINDOW,
-        (rawHeader, epochNonce, sigma, checkLeadership) -> true,
+        (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true,
         2160);
   }
 
@@ -236,7 +236,7 @@ final class Regression_from_genesis_seed_settled_checkpoint {
               Map.<String, PoolDistribution.PoolStake>of(),
               TEN_SLOT_EPOCHS,
               STABILITY_WINDOW,
-              (rawHeader, epochNonce, sigma, checkLeadership) -> true,
+              (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true,
               2160);
       List<BlockHeader> above = new ArrayList<>();
       for (byte[] ns8 : ns8s) {

@@ -169,7 +169,7 @@ final class MultiPeerHeaderNonceEquivalenceTest {
         Map.<String, PoolDistribution.PoolStake>of(),
         PREVIEW,
         W,
-        (raw, epochNonce, sigma, checkLeadership) -> true, // crypto is not under test here
+        (raw, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true, // crypto is not under test here
         2160);
   }
 

@@ -77,7 +77,7 @@ final class Regression_peer_validator_duplicate_block_double_fold {
         Map.<String, PoolDistribution.PoolStake>of(),
         TEN_SLOT_EPOCHS,
         STABILITY_WINDOW,
-        (rawHeader, epochNonce, sigma, checkLeadership) -> true, // accept-all: exercise the fold
+        (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true, // accept-all: exercise the fold
         2160);
   }
 

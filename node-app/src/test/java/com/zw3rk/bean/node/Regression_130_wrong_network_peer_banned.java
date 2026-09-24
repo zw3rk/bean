@@ -105,7 +105,7 @@ final class Regression_130_wrong_network_peer_banned {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true,
+            (raw, nonce, sigma, lead, vrfHash) -> true,
             2160);
   }
 

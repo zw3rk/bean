@@ -60,7 +60,8 @@ final class Regression_ar15_undo_journal_shorter_than_fragment {
         byte[] rawHeader,
         byte[] epochNonce,
         com.zw3rk.bean.ledger.conway.Ratio sigma,
-        boolean checkLeadership) {
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
       return true;
     }
   }

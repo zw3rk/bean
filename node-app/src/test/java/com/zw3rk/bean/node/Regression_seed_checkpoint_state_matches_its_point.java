@@ -245,7 +245,7 @@ final class Regression_seed_checkpoint_state_matches_its_point {
         }
       }
       PeerHeaderValidator reference =
-          folder(genesisNonces(), 0L, new HashMap<>(), (raw, eta, sigma, lead) -> true);
+          folder(genesisNonces(), 0L, new HashMap<>(), (raw, eta, sigma, lead, vrfHash) -> true);
       reference.fastForwardThrough(decodeAll(ns8s, 0, settledCount));
 
       assertEquals(
@@ -298,7 +298,7 @@ final class Regression_seed_checkpoint_state_matches_its_point {
               genesisNonces(),
               0L,
               new HashMap<>(),
-              (raw, eta, sigma, lead) -> {
+              (raw, eta, sigma, lead, vrfHash) -> {
                 expectedEta[0] = eta.clone();
                 return true;
               });
@@ -323,7 +323,7 @@ final class Regression_seed_checkpoint_state_matches_its_point {
               ck.nonces(),
               ck.epoch(),
               new HashMap<>(ck.opcertCounters()),
-              (raw, eta, sigma, lead) -> Arrays.equals(eta, expectedEta[0]));
+              (raw, eta, sigma, lead, vrfHash) -> Arrays.equals(eta, expectedEta[0]));
       resumed.setViolationLog(violations);
       resumed.fastForwardThrough(volatileWindow);
 

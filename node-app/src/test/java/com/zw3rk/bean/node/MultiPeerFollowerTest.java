@@ -255,7 +255,7 @@ final class MultiPeerFollowerTest {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> cryptoAccept,
+            (raw, nonce, sigma, lead, vrfHash) -> cryptoAccept,
             2160);
   }
 
@@ -436,7 +436,7 @@ final class MultiPeerFollowerTest {
                 Map.of(),
                 EpochSchedule.forNetwork("preview"),
                 EpochSchedule.forNetwork("preview").firstSlotOf(1), // ⇒ epoch 1's η is frozen
-                (raw, nonce, sigma, lead) -> true,
+                (raw, nonce, sigma, lead, vrfHash) -> true,
                 2160);
     List<PeerHeaderValidator> created = new ArrayList<>();
     Supplier<PeerHeaderValidator> capturing =

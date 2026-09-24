@@ -158,7 +158,7 @@ final class Regression_partition_self_forge_watchdog_blindness {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true,
+            (raw, nonce, sigma, lead, vrfHash) -> true,
             2160);
   }
 

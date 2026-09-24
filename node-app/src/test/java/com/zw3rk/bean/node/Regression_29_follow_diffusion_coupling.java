@@ -481,7 +481,7 @@ final class Regression_29_follow_diffusion_coupling {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true,
+            (raw, nonce, sigma, lead, vrfHash) -> true,
             2160);
   }
 

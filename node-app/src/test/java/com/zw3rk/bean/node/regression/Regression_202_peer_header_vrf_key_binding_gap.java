@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node.regression;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.consensus.HeaderValidator;
@@ -67,32 +66,60 @@ import org.junit.jupiter.api.Test;
  * may sign headers under a VRF key of its choosing, which is exactly the key-grinding upstream's
  * {@code VRFKeyWrongVRFKey} exists to prevent.
  *
- * <p>Both are recorded here as the behaviour that exists today, so the gap is visible and cannot
- * close or widen silently. Closing (2) needs a VRF verification-key accessor on the header path;
- * closing (1) is a follow-path rejection policy change and carries the exact wedge risk #156 is
- * about, so lode/plan/leadership-enforcement-flip.md gates it behind its own rollout.
+ * <p><b>Status.</b> (2) is <b>CLOSED</b> — {@code HeaderValidator.verify} now takes the issuer's
+ * registered VRF key hash and refuses a header whose VRF key does not hash to it, and both header
+ * paths thread it from {@link PoolDistribution.PoolStake}. The rejection itself is proven against
+ * real forged headers in {@code consensus} {@code Regression_202_vrf_key_binding}; what this file
+ * pins is the <em>seam</em> — that the parameter exists and that the σ-carve-out was not widened
+ * into a rejection while closing it.
+ *
+ * <p>(1) remains <b>OPEN by design</b>: turning an issuer's absence from the distribution into a
+ * rejection is a follow-path rejection policy change carrying the exact wedge risk #156 is about,
+ * so lode/plan/leadership-enforcement-flip.md gates it behind its own rollout. A {@code null}
+ * registered hash therefore still means "do not bind", not "reject".
  */
 final class Regression_202_peer_header_vrf_key_binding_gap {
 
   @Test
-  @DisplayName("PoolStake carries the registered VRF key hash — nothing in the header path reads it")
-  void theRegisteredVrfKeyHashIsCarriedButUnused() {
+  @DisplayName("(2) CLOSED — a verify overload binds the header VRF key to the registered hash")
+  void theRegisteredVrfKeyHashIsNowConsumed() {
     // The field exists on the distribution bean already builds for every epoch...
     PoolDistribution.PoolStake stake =
         new PoolDistribution.PoolStake(new byte[28], new byte[32], 1, 100, 1_000);
     assertTrue(stake.vrfKeyHash().length == 32, "the registered VRF key hash is decoded and carried");
 
-    // ...and HeaderValidator.verify has no parameter it could arrive through: its widest overload
+    // ...and HeaderValidator.verify now has a parameter it arrives through: the widest overload
     // takes (header, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions,
-    // checkLeadership) — σ, but never the pool's registered VRF key hash. That absence IS the gap.
+    // checkLeadership, registeredVrfKeyHash). Its PRESENCE is the closure of gap (2).
     boolean anyOverloadTakesTheVrfHash =
         Arrays.stream(HeaderValidator.class.getMethods())
             .filter(m -> m.getName().equals("verify"))
             .anyMatch(Regression_202_peer_header_vrf_key_binding_gap::mentionsTwoByteArrays);
-    assertFalse(
+    assertTrue(
         anyOverloadTakesTheVrfHash,
-        "no verify overload can bind the header's VRF key to the registered one (upstream"
+        "a verify overload must bind the header's VRF key to the registered one (upstream"
             + " doValidateVRFSignature does: vrfHKStake == hashVerKeyVRF vrfK)");
+  }
+
+  @Test
+  @DisplayName("(1) still gated — an absent issuer is not turned into a rejection by the binding")
+  void absentIssuerRemainsTheGatedVrfKeyUnknownCase() {
+    // The binding is keyed on HAVING the registered hash. PeerHeaderValidator passes null when the
+    // issuer is absent from the distribution in force, which keeps pre-#202 behaviour: verify the
+    // σ-independent ocert/KES/VRF chain and admit. Upstream would raise VRFKeyUnknown here; doing
+    // that is #156's rollout, not this fix. Guarding the seam: a null-tolerant overload must exist,
+    // so the caller is never forced to invent a hash it does not have.
+    boolean nullableHashOverloadExists =
+        Arrays.stream(HeaderValidator.class.getMethods())
+            .filter(m -> m.getName().equals("verify"))
+            .anyMatch(
+                m ->
+                    mentionsTwoByteArrays(m)
+                        && m.getParameterTypes()[m.getParameterCount() - 1] == byte[].class);
+    assertTrue(
+        nullableHashOverloadExists,
+        "the registered hash must be the trailing parameter so an absent issuer can pass null"
+            + " (VRFKeyUnknown stays gated behind lode/plan/leadership-enforcement-flip.md)");
   }
 
   /**

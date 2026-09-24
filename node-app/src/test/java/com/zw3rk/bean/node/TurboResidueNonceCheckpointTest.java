@@ -112,7 +112,7 @@ final class TurboResidueNonceCheckpointTest {
             Map.<String, PoolDistribution.PoolStake>of(),
             TEN_SLOT_EPOCHS,
             STABILITY_WINDOW,
-            (rawHeader, epochNonce, sigma, checkLeadership) -> true,
+            (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true,
             2160);
     v.fastForwardThrough(headers);
     return v;

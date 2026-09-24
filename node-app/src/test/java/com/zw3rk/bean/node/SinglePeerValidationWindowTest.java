@@ -534,7 +534,7 @@ final class SinglePeerValidationWindowTest {
         HeaderMonitor.randomnessStabilisationWindow(8),
         HeaderMonitor.SLOTS_PER_KES_PERIOD,
         HeaderMonitor.MAX_KES_EVOLUTIONS,
-        (raw, nonce, sigma, f, kesPeriod, maxKes, leadership) -> true);
+        (raw, nonce, sigma, f, kesPeriod, maxKes, leadership, vrfHash) -> true);
   }
 
   private static HeaderMonitor acceptingMonitorWithOcertBaseline(long counter) {
@@ -555,7 +555,7 @@ final class SinglePeerValidationWindowTest {
         HeaderMonitor.randomnessStabilisationWindow(8),
         HeaderMonitor.SLOTS_PER_KES_PERIOD,
         HeaderMonitor.MAX_KES_EVOLUTIONS,
-        (raw, nonce, sigma, f, kesPeriod, maxKes, leadership) -> true);
+        (raw, nonce, sigma, f, kesPeriod, maxKes, leadership, vrfHash) -> true);
   }
 
   private static void adopt(

@@ -104,7 +104,7 @@ final class Regression_78_resume_nonce_fastforward_matches_incremental_fold {
         Map.<String, PoolDistribution.PoolStake>of(),
         TEN_SLOT_EPOCHS,
         STABILITY_WINDOW,
-        (rawHeader, epochNonce, sigma, checkLeadership) -> true,
+        (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true,
         2160);
   }
 
@@ -298,7 +298,11 @@ final class Regression_78_resume_nonce_fastforward_matches_incremental_fold {
 
     @Override
     public boolean verify(
-        byte[] rawHeader, byte[] epochNonce, Ratio sigma, boolean checkLeadership) {
+        byte[] rawHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
       noncesSeen.add(epochNonce.clone());
       return accept;
     }

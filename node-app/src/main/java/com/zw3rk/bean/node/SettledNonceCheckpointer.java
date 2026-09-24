@@ -64,7 +64,7 @@ final class SettledNonceCheckpointer {
 
   /** No-op crypto: {@code fastForwardThrough} never validates, so the fold needs no real crypto. */
   private static final PeerHeaderValidator.HeaderCrypto NO_CRYPTO =
-      (rawHeader, epochNonce, sigma, checkLeadership) -> true;
+      (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true;
 
   private final PeerHeaderValidator folder;
   private final Path checkpointFile;

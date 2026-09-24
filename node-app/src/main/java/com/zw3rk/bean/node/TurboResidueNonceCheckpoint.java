@@ -70,7 +70,7 @@ public final class TurboResidueNonceCheckpoint {
    * (identical to {@link SettledNonceCheckpointer}'s fold engine).
    */
   private static final PeerHeaderValidator.HeaderCrypto NO_CRYPTO =
-      (rawHeader, epochNonce, sigma, checkLeadership) -> true;
+      (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) -> true;
 
   /**
    * Fold the settled residue {@code (seed, chainDb.tip()]} and persist a {@link

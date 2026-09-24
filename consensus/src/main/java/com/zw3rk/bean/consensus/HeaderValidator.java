@@ -19,6 +19,7 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
@@ -114,6 +115,49 @@ public final class HeaderValidator {
       long slotsPerKesPeriod,
       int maxKesEvolutions,
       boolean checkLeadership) {
+    // No registered VRF key hash supplied: the caller does not know the issuer's on-chain VRF key
+    // (it was absent from the distribution in force, or this call site has no distribution at all).
+    // Step 3's binding is then skipped — see the overload below.
+    return verify(
+        header,
+        epochNonce,
+        sigma,
+        activeSlotCoeff,
+        slotsPerKesPeriod,
+        maxKesEvolutions,
+        checkLeadership,
+        null);
+  }
+
+  /**
+   * As above, plus the Praos VRF <b>key binding</b> (#202 / K-VRFBIND): when {@code
+   * registeredVrfKeyHash} is non-null, the VRF verification key carried in the header must hash to
+   * it, as upstream's {@code doValidateVRFSignature} requires
+   * ({@code vrfHKStake == VRF.hashVerKeyVRF vrfK ?! VRFKeyWrongVRFKey}).
+   *
+   * <p>Without this the remaining chain never ties the header's VRF keypair to the one the pool
+   * registered, so a pool holding its own cold and KES keys could grind VRF keypairs offline and
+   * sign with whichever one wins the slot — a chain every honest node rejects and bean followed.
+   *
+   * <p>The binding is deliberately <b>independent of {@code checkLeadership}</b>: a VRF key that is
+   * not the registered one is a forgery whether or not σ is being asserted, and refusing it carries
+   * none of the marginal-σ false-reject risk that gates the leadership flip.
+   *
+   * <p>{@code null} means "no registered hash known" and preserves the pre-#202 behaviour exactly.
+   * That is <em>not</em> an oversight: turning an issuer's absence from the stake distribution into
+   * a rejection is upstream's separate {@code VRFKeyUnknown} check, and that one is a follow-path
+   * rejection policy change gated behind {@code lode/plan/leadership-enforcement-flip.md} (the #156
+   * rollout, which wedged mainnet for 9.5 days when related σ strictness was last enabled).
+   */
+  public static boolean verify(
+      byte[] header,
+      byte[] epochNonce,
+      Ratio sigma,
+      Ratio activeSlotCoeff,
+      long slotsPerKesPeriod,
+      int maxKesEvolutions,
+      boolean checkLeadership,
+      byte[] registeredVrfKeyHash) {
     Optional<DecodedHeader> decoded = decodeHeader(header);
     if (decoded.isEmpty()) {
       if (DIAG) {
@@ -160,6 +204,25 @@ public final class HeaderValidator {
         LOG.log(
             System.Logger.Level.WARNING,
             String.format("[hdr-diag] REJECT slot %d KES-SIG (keyPeriod %d)", d.slot(), keyPeriod));
+      }
+      return false;
+    }
+    // 3a. #202: the header's VRF verification key is the one the pool registered. Checked BEFORE
+    // the proof so a ground-key header is refused on identity, not on arithmetic — and so the
+    // diagnostic names the real reason. Skipped when the caller has no registered hash (see the
+    // javadoc: that is upstream's VRFKeyUnknown, gated separately).
+    if (registeredVrfKeyHash != null
+        && !Arrays.equals(Blake2b.hash256(d.vrfVkey()), registeredVrfKeyHash)) {
+      if (DIAG) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "[hdr-diag] REJECT slot %d VRF-KEY-BINDING (header VRF key hashes to %s…, pool"
+                    + " registered %s…) — VRFKeyWrongVRFKey",
+                d.slot(),
+                HexFormat.of().formatHex(Blake2b.hash256(d.vrfVkey()), 0, 8),
+                HexFormat.of()
+                    .formatHex(registeredVrfKeyHash, 0, Math.min(8, registeredVrfKeyHash.length))));
       }
       return false;
     }

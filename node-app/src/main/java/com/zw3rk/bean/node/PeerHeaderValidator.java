@@ -82,7 +82,17 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   /** The injected crypto chain: ocert + KES + VRF cert, with the leader threshold when asked. */
   @FunctionalInterface
   public interface HeaderCrypto {
-    boolean verify(byte[] rawConwayHeader, byte[] epochNonce, Ratio sigma, boolean checkLeadership);
+    /**
+     * @param registeredVrfKeyHash the issuer's on-chain VRF key hash when the issuer was found in
+     *     the distribution in force, else {@code null} — see {@code HeaderValidator.verify}'s #202
+     *     binding.
+     */
+    boolean verify(
+        byte[] rawConwayHeader,
+        byte[] epochNonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash);
   }
 
   /** One admitted header's undo record: the pre-apply state to restore on rollback. */
@@ -325,7 +335,7 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       byPool.put(HEX.formatHex(p.poolId()), p);
     }
     HeaderCrypto crypto =
-        (rawHeader, epochNonce, sigma, checkLeadership) ->
+        (rawHeader, epochNonce, sigma, checkLeadership, registeredVrfKeyHash) ->
             HeaderValidator.verify(
                 rawHeader,
                 epochNonce,
@@ -333,7 +343,8 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
                 activeSlotCoeff,
                 slotsPerKesPeriod,
                 maxKesEvolutions,
-                checkLeadership);
+                checkLeadership,
+                registeredVrfKeyHash);
     return new PeerHeaderValidator(
         seedNonces,
         seedEpoch,
@@ -445,8 +456,18 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     Ratio sigma =
         stake != null ? Ratio.of(stake.stakeNumerator(), stake.stakeDenominator()) : Ratio.ZERO;
     boolean checkLeadership = leadershipMode == LeadershipMode.ENFORCE && leadershipApplicable;
+    // #202: bind the header's VRF key to the pool's registered one whenever we actually know it.
+    // Independent of leadershipMode and of leadershipApplicable — a ground VRF key is a forgery in
+    // OFF and MONITOR too, and refusing it carries none of #156's marginal-σ false-reject risk. A
+    // null hash (issuer not in the distribution in force) leaves behaviour exactly as before.
+    byte[] registeredVrfKeyHash = stake != null ? stake.vrfKeyHash() : null;
     boolean cryptoOk =
-        crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, checkLeadership);
+        crypto.verify(
+            header.rawHeader(),
+            nonces.epoch().value(),
+            sigma,
+            checkLeadership,
+            registeredVrfKeyHash);
 
     // #156 Gate 2: MONITOR evaluates exactly what ENFORCE would have decided — a second call with
     // checkLeadership=true through the SAME crypto chain, so the would-be verdict is bit-identical
@@ -456,7 +477,9 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // frontier — nothing to monitor, same gating ENFORCE itself would skip) or steps 1-3 already
     // failed (cryptoOk false ⇒ a real forgery, not a leadership question).
     if (leadershipMode == LeadershipMode.MONITOR && leadershipApplicable && cryptoOk) {
-      boolean wouldPass = crypto.verify(header.rawHeader(), nonces.epoch().value(), sigma, true);
+      boolean wouldPass =
+          crypto.verify(
+              header.rawHeader(), nonces.epoch().value(), sigma, true, registeredVrfKeyHash);
       if (!wouldPass) {
         long srcEpoch =
             liveDistribution.map(PoolDistributionSource::currentEpoch).orElse(Long.MIN_VALUE);

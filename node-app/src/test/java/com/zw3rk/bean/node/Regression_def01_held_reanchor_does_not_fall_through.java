@@ -396,7 +396,7 @@ final class Regression_def01_held_reanchor_does_not_fall_through {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true,
+            (raw, nonce, sigma, lead, vrfHash) -> true,
             2160);
   }
 

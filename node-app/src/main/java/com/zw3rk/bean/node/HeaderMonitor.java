@@ -85,6 +85,11 @@ public final class HeaderMonitor {
 
   @FunctionalInterface
   interface HeaderCheck {
+    /**
+     * @param registeredVrfKeyHash the issuer's on-chain VRF key hash when the issuer was found in
+     *     the distribution in force, else {@code null} — see {@code HeaderValidator.verify}'s #202
+     *     binding.
+     */
     boolean verify(
         byte[] raw,
         byte[] epochNonce,
@@ -92,7 +97,8 @@ public final class HeaderMonitor {
         Ratio activeSlotCoeff,
         long slotsPerKesPeriod,
         int maxKesEvolutions,
-        boolean checkLeadership);
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash);
   }
 
   /** Immutable consensus state needed to validate the next header on one chain. */
@@ -605,7 +611,16 @@ public final class HeaderMonitor {
       Ratio sigma = Ratio.of(stake.stakeNumerator(), stake.stakeDenominator());
       ok =
           headerCheck.verify(
-              raw, epochNonce, sigma, activeSlotCoeff, slotsPerKesPeriod, maxKesEvolutions, true);
+              raw,
+              epochNonce,
+              sigma,
+              activeSlotCoeff,
+              slotsPerKesPeriod,
+              maxKesEvolutions,
+              true,
+              // #202: the issuer IS in the distribution in force here, so its registered VRF key
+              // hash is known and the header's VRF key must hash to it (VRFKeyWrongVRFKey).
+              stake.vrfKeyHash());
       leadershipChecked++;
     } else {
       // N-MED-05, the A-HIGH-14 requireWiredUnderEnforce discipline: past the snapshot epoch the
@@ -657,7 +672,10 @@ public final class HeaderMonitor {
               activeSlotCoeff,
               slotsPerKesPeriod,
               maxKesEvolutions,
-              false);
+              false,
+              // #202: no stake entry ⇒ no registered VRF key hash to bind against. This is
+              // upstream's VRFKeyUnknown case, gated behind the #156 rollout — not closed here.
+              null);
     }
     checked++;
     if (!ok) {

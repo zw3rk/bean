@@ -118,7 +118,12 @@ final class Regression_a2_absent_issuer_skips_enforce {
     boolean leadershipPasses = false;
 
     @Override
-    public boolean verify(byte[] raw, byte[] nonce, Ratio sigma, boolean checkLeadership) {
+    public boolean verify(
+        byte[] raw,
+        byte[] nonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
       leadershipSeen.add(checkLeadership);
       sigmaSeen.add(sigma);
       if (!stepsOneToThreeOk) {

@@ -160,7 +160,7 @@ final class FollowRegressionSupport {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> cryptoAccept,
+            (raw, nonce, sigma, lead, vrfHash) -> cryptoAccept,
             2160);
   }
 

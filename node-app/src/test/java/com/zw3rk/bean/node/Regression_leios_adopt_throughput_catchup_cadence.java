@@ -167,7 +167,7 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true, // crypto stubbed — only structural chaining matters
+            (raw, nonce, sigma, lead, vrfHash) -> true, // crypto stubbed — only structural chaining matters
             2160);
   }
 

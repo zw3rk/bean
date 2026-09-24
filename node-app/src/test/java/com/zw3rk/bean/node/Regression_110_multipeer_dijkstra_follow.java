@@ -237,7 +237,7 @@ final class Regression_110_multipeer_dijkstra_follow {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true, // stub the crypto chain; the era-gate is under test
+            (raw, nonce, sigma, lead, vrfHash) -> true, // stub the crypto chain; the era-gate is under test
             2160);
   }
 

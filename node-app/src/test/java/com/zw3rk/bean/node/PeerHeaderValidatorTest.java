@@ -69,7 +69,8 @@ final class PeerHeaderValidatorTest {
         byte[] rawHeader,
         byte[] epochNonce,
         com.zw3rk.bean.ledger.conway.Ratio sigma,
-        boolean checkLeadership) {
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
       noncesSeen.add(epochNonce);
       leadershipSeen.add(checkLeadership);
       return accept;
@@ -292,7 +293,7 @@ final class PeerHeaderValidatorTest {
     // With the settled-frontier gate the block is admitted on its ocert/KES/VRF chain while the
     // epoch is unsettled (no false-reject); once settled, leadership is enforced again.
     PeerHeaderValidator.HeaderCrypto leadershipFails =
-        (raw, nonce, sigma, checkLeadership) -> !checkLeadership;
+        (raw, nonce, sigma, checkLeadership, registeredVrfKeyHash) -> !checkLeadership;
     PoolDistribution livePd =
         new PoolDistribution(
             List.of(new PoolDistribution.PoolStake(ISSUER_A, new byte[32], 1, 100, 1)), 100);

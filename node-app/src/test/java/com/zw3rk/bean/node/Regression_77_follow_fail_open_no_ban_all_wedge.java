@@ -220,7 +220,7 @@ final class Regression_77_follow_fail_open_no_ban_all_wedge {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> cryptoAccept,
+            (raw, nonce, sigma, lead, vrfHash) -> cryptoAccept,
             2160);
   }
 

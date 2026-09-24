@@ -93,7 +93,7 @@ final class Regression_single_peer_rollback_rewinds_header_state {
         HeaderMonitor.randomnessStabilisationWindow(432),
         129_600,
         62,
-        (raw, nonce, sigma, f, kesPeriod, kesEvolutions, leadership) -> true);
+        (raw, nonce, sigma, f, kesPeriod, kesEvolutions, leadership, vrfHash) -> true);
   }
 
   private static BlockHeader header(long slot, int vrfFill, byte[] prevHash) {

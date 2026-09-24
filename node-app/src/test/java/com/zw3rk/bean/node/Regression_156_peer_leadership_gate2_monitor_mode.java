@@ -120,7 +120,12 @@ final class Regression_156_peer_leadership_gate2_monitor_mode {
     boolean leadershipPasses = false; // only consulted when checkLeadership=true
 
     @Override
-    public boolean verify(byte[] raw, byte[] nonce, Ratio sigma, boolean checkLeadership) {
+    public boolean verify(
+        byte[] raw,
+        byte[] nonce,
+        Ratio sigma,
+        boolean checkLeadership,
+        byte[] registeredVrfKeyHash) {
       leadershipSeen.add(checkLeadership);
       if (!stepsOneToThreeOk) {
         return false;

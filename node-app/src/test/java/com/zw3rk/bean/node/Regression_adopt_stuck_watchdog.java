@@ -418,7 +418,7 @@ final class Regression_adopt_stuck_watchdog {
             Map.of(),
             EpochSchedule.forNetwork("preview"),
             100L,
-            (raw, nonce, sigma, lead) -> true,
+            (raw, nonce, sigma, lead, vrfHash) -> true,
             2160);
   }
 
