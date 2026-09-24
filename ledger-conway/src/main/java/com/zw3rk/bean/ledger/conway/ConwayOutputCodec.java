@@ -249,10 +249,25 @@ final class ConwayOutputCodec {
     }
   }
 
+  /**
+   * D-TXOUT: the Babbage+ map {@code transaction_output} is a <b>closed</b> sparse map with two
+   * required keys, and this decoder used to treat it as open — unknown keys were skipped, a missing
+   * address defaulted to {@code new byte[0]} and a missing value to {@code ada(0)}, so {@code {0:
+   * addr, 1: 2000000, 9: h'00'}} decoded and bean could admit (and forge) a body the network cannot
+   * deserialize.
+   *
+   * <p>The rule is the decoder's, not the CDDL's. Conway and Dijkstra both reuse {@code
+   * BabbageTxOut} ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxOut.hs:29}), and {@code
+   * decodeTxOut} (cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/TxOut.hs:610-665}) selects between two engines that
+   * agree on both points: {@code bodyFields n = invalidField n} / {@code decoderByKey … _ ->
+   * Nothing} reject an unknown key, and {@code requiredFields = [(0, "addr"), (1, "val")]} fails a
+   * body missing either. The table has been 0..3 since Babbage and no later era widens it.
+   */
   private static Transaction.Output decodeOutput(CborReader r, boolean preConway) {
     if (r.peekMajorType() == 5) { // post-alonzo map form
-      byte[][] address = {new byte[0]};
-      Transaction.Value[] value = {Transaction.Value.ada(0)};
+      byte[][] address = {null};
+      Transaction.Value[] value = {null};
       int[] valueSize = {0};
       RefScript[] refScript = {RefScript.NONE};
       Transaction.Output.OutputDatum[] datum = {null};
@@ -269,9 +284,18 @@ final class ConwayOutputCodec {
               }
               case 2 -> datum[0] = decodeDatumOption(r); // datum hash or inline datum
               case 3 -> refScript[0] = decodeReferenceScript(r); // script_ref (the on-chain script)
-              default -> r.skipValue();
+              default ->
+                  throw new IllegalStateException(
+                      "unknown transaction_output key " + key + " (the TxOut table is 0..3)");
             }
           });
+      if (address[0] == null) {
+        throw new IllegalStateException(
+            "transaction_output is missing the required key 0 (addr)");
+      }
+      if (value[0] == null) {
+        throw new IllegalStateException("transaction_output is missing the required key 1 (val)");
+      }
       // refScriptSize 0 here — the size-aware callers (decodeSizedOutput / decodeTxOutEntry)
       // recompute it from the raw TxOut bytes via referenceScriptSize().
       return new Transaction.Output(
@@ -301,13 +325,33 @@ final class ConwayOutputCodec {
     return new Transaction.Output(address, value, 0, rawValue.length, null, null, null, datum, 0);
   }
 
+  /**
+   * D-TXOUT: the {@code [coin, multiasset]} pair's arity is exactly 2 upstream and was unchecked
+   * here. {@code decodeValuePair} ({@code eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:306-318})
+   * is {@code decodeRecordNamed "MaryValue" (const 2)} at decoder version 12 and {@code decode $
+   * RecD MaryValue <! From <! D (decodeMultiAsset …)} below it, and {@code decodeCount (RecD cn) n =
+   * decodeRecordNamed "RecD" (const n) …} — so both paths run {@code matchSize} against 2.
+   *
+   * <p>{@code decodeRecordNamed} reads {@code decodeListLenOrIndef}: a definite length must equal
+   * 2, and an <b>indefinite</b> array must break immediately after the second element ("Excess
+   * terms in array" otherwise). Both forms are honoured here — refusing the indefinite one would be
+   * stricter than the node at the decode step.
+   */
   private static Transaction.Value decodeValue(CborReader r, boolean preConway) {
     if (r.peekMajorType() == 0) {
       return Transaction.Value.ada(r.readUInt()); // ada-only
     }
-    r.readArrayHeader(); // [coin, multiasset]
+    long arity = r.readArrayHeader(); // [coin, multiasset]; -1 => indefinite
+    if (arity >= 0 && arity != 2) {
+      throw new IllegalStateException(
+          "output value must be a 2-element [coin, multiasset] array, got " + arity);
+    }
     long coin = r.readUInt();
     MultiAsset multiAsset = decodeMultiAsset(r, false, preConway);
+    if (arity < 0 && !r.tryReadBreak()) {
+      throw new IllegalStateException(
+          "indefinite output value carries more than the 2 [coin, multiasset] elements");
+    }
     if (multiAsset.isEmpty()) {
       // Canonically an ada-only value is the bare coin, but some encoders emit the [coin, {}] form
       // with an empty multiasset map — and the Haskell ledger accepts it (such outputs are
