@@ -80,7 +80,17 @@ public final class LeiosRelayStore implements LeiosServable {
 
   /** Test seam: the clock that ages {@link #VOTE_SEED_MAX_AGE_MILLIS}. */
   LeiosRelayStore(LongSupplier clock) {
+    this(clock, MAX_RETAINED_EB_BYTES);
+  }
+
+  /**
+   * Test seam: as above, with the retention byte budget (L-EBMEM). A test can drive the eviction
+   * path for real over a small budget instead of allocating {@link #MAX_RETAINED_EB_BYTES} of heap
+   * in a worker; production always gets that constant.
+   */
+  LeiosRelayStore(LongSupplier clock, long maxRetainedBytes) {
     this.clock = clock;
+    this.maxRetainedBytes = maxRetainedBytes;
   }
 
   private static final System.Logger LOG = System.getLogger(LeiosRelayStore.class.getName());
@@ -99,6 +109,24 @@ public final class LeiosRelayStore implements LeiosServable {
    * under the instance monitor (putEb).
    */
   private static final int MAX_RETAINED_EBS = 8192;
+
+  /**
+   * L-EBMEM (adversarial review 2026-09-21) — the <b>byte</b> half of the retention bound.
+   *
+   * <p>A count bound is not a memory bound when the counted thing is unbounded in size. Every
+   * retained point holds an EB body plus its whole transaction closure, and both are sized by the
+   * <em>peer</em> that offers them: up to 1 MB per EB on magic-164 and 12 MB under devnet
+   * parameters. {@value #MAX_RETAINED_EBS} of those is on the order of 8 GB of heap, driven
+   * entirely by upstream offers, on nodes that run at {@code -Xmx3g}.
+   *
+   * <p>128 MiB is the budget the producer-side map already carries for exactly this reason ({@code
+   * LeiosProducerService.EB_RETENTION_BYTES}, BEAN-AR-20260818-17), and the two bounds are the same
+   * shape so there is one rule to reason about. It holds ~128 worst-case magic-164 EBs — far above
+   * both the {@value #SEED_OFFER_EBS}-offer subscribe seed and the announce→certify window the
+   * closure fetch has to resolve — so on an honest net the count bound stays the binding one.
+   * Exceeding it evicts oldest-first, which degrades exactly like never having been offered the EB.
+   */
+  static final long MAX_RETAINED_EB_BYTES = 128L << 20;
 
   /**
    * How many of the retained EBs a FRESH subscription is offered, newest last.
@@ -192,13 +220,84 @@ public final class LeiosRelayStore implements LeiosServable {
     }
   }
 
-  private void evictOldestBeyondRetention() {
-    while (ebOrder.size() > MAX_RETAINED_EBS) {
-      DemoPoint oldest = ebOrder.remove(0);
-      ebs.remove(oldest);
-      ebTxs.remove(oldest);
-      haveTxs.remove(oldest);
+  /**
+   * The retention byte budget (L-EBMEM); {@link #MAX_RETAINED_EB_BYTES} in production, a small
+   * value through the test seam.
+   */
+  private final long maxRetainedBytes;
+
+  /**
+   * Arrival order of every point this store retains ANYTHING for — an EB body, a closure, or both.
+   * Distinct from {@link #ebOrder}, which is the subscribe seed's list of points whose <b>body</b>
+   * we hold: a closure can legitimately arrive for a point whose body we never stored, and those
+   * bytes must be evictable too. Guarded by the instance monitor, like the two maps it orders.
+   */
+  private final java.util.LinkedHashSet<DemoPoint> retentionOrder = new java.util.LinkedHashSet<>();
+
+  /** Per-point retained weight, and its running total. Guarded by the instance monitor. */
+  private final Map<DemoPoint, Long> retainedBytes = new java.util.HashMap<>();
+
+  private long totalRetainedBytes;
+
+  /**
+   * The bytes one EB body costs us: its verbatim CBOR plus a flat allowance per transaction
+   * reference (a 32-byte hash, its size, and the record + list slot holding them). An estimate, but
+   * a conservative one, and the closure below is the dominant term in any case.
+   */
+  private static long weightOfEb(DemoLeiosFetch.Block eb) {
+    return (long) eb.ebBytes().length + 64L * eb.references().size();
+  }
+
+  private static long weightOfTxs(List<byte[]> txs) {
+    long sum = 0;
+    for (byte[] tx : txs) {
+      sum += tx.length;
     }
+    return sum;
+  }
+
+  /** Add {@code delta} bytes to {@code point}'s retained weight. Caller holds the monitor. */
+  private void chargeRetention(DemoPoint point, long delta) {
+    retentionOrder.add(point); // no-op when already ordered — an arrival never refreshes recency
+    long updated = retainedBytes.getOrDefault(point, 0L) + delta;
+    retainedBytes.put(point, updated);
+    totalRetainedBytes += delta;
+  }
+
+  /**
+   * Evict oldest-first until BOTH bounds hold: at most {@link #MAX_RETAINED_EBS} retained points
+   * and at most {@link #maxRetainedBytes} retained bytes (L-EBMEM).
+   *
+   * <p>The newest entry is never evicted, so a single closure larger than the whole budget is
+   * retained alone rather than dropped on arrival — the budget can never turn into "retain
+   * nothing". Caller holds the instance monitor.
+   */
+  private void evictOldestBeyondRetention() {
+    java.util.Iterator<DemoPoint> oldest = retentionOrder.iterator();
+    while (retentionOrder.size() > 1
+        && (retentionOrder.size() > MAX_RETAINED_EBS || totalRetainedBytes > maxRetainedBytes)
+        && oldest.hasNext()) {
+      DemoPoint evicted = oldest.next();
+      oldest.remove();
+      Long weight = retainedBytes.remove(evicted);
+      if (weight != null) {
+        totalRetainedBytes -= weight;
+      }
+      ebOrder.remove(evicted);
+      ebs.remove(evicted);
+      ebTxs.remove(evicted);
+      haveTxs.remove(evicted);
+    }
+  }
+
+  /** Test seam: the bytes currently charged against the retention budget. */
+  synchronized long retainedBytesForTest() {
+    return totalRetainedBytes;
+  }
+
+  /** Test seam: the retention byte budget this store was armed with. */
+  long retainedByteBudgetForTest() {
+    return maxRetainedBytes;
   }
 
   private final java.util.Set<DemoPoint> haveTxs = ConcurrentHashMap.newKeySet();
@@ -290,6 +389,7 @@ public final class LeiosRelayStore implements LeiosServable {
         return; // already held — re-offering it tells no subscriber anything new
       }
       ebOrder.add(point);
+      chargeRetention(point, weightOfEb(eb));
       evictOldestBeyondRetention();
       // Under the monitor, so the seed a new subscriber takes and the log position it starts from
       // are one snapshot: an EB is either in the seed or after the cursor, never both and never
@@ -310,8 +410,15 @@ public final class LeiosRelayStore implements LeiosServable {
     }
     List<byte[]> stored = List.copyOf(copy);
     synchronized (this) {
-      ebTxs.put(point, stored);
+      List<byte[]> previous = ebTxs.put(point, stored);
       haveTxs.add(point);
+      // L-EBMEM: the closure is the dominant retained term and the one the peer sizes. A repeat
+      // deposit REPLACES the stored list, so it must replace its weight too — charging the
+      // difference, never the whole list again, or the running total would drift upward and start
+      // evicting live EBs on an honest net.
+      chargeRetention(
+          point, weightOfTxs(stored) - (previous == null ? 0L : weightOfTxs(previous)));
+      evictOldestBeyondRetention();
       append(new DemoLeiosNotify.BlockTxsOffer(point), null);
       // #193: persist this EB's tx bodies durably at observe-time (keyed by the EB's announce
       // slot), so a from-genesis restart's boot re-fold can replay its EB-carried certs — even
