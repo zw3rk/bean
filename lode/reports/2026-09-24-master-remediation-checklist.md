@@ -56,7 +56,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway · activation: default; every pool re-registration_
 - [ ] **P-CTXERR** — High — `C` — V1 ScriptContext translation fabricates (inline datum / ref script / ref input / Byron output) where the reference fails the tx  
       _ledger-conway · activation: default; V1, Byron any version_
-- [ ] **P-FORCE** — High — `C` — Builtin over-force / under-apply errors deferred to saturation or halt; a discarded mis-forced builtin succeeds  
+- [x] **P-FORCE** — High — `C` — **FIXED `ade0e776d`** (merged `b28a07083`; plutus-uplc 1522/0, ConformanceTest 999/999 unchanged, independently re-verified) — Builtin over-force / under-apply errors deferred to saturation or halt; a discarded mis-forced builtin succeeds  
       _plutus-uplc · activation: default, all versions_
 - [ ] **P-DATACOST** — High — `C` — Constant-cost Data builtins do an unbudgeted O(bytes×depth) re-decoding walk  
       _plutus-uplc · activation: default; mempool + follow_
@@ -89,7 +89,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway / node-app · activation: default; latent until enacted_
 - [ ] **L-RATFRZ** — Med-High — `C` — Live RATIFY tallies a live DRep distribution against a snapshot-frozen electorate; unknown DRep = expired; feeds deposit return → σ  
       _ledger-conway / node-app · activation: default, snapshot boot_
-- [ ] **D-BSIZE** — Med-High — `C` — Declared `block_body_size` never compared with the actual body (`WrongBlockBodySizeBBODY` absent)  
+- [~] **D-BSIZE** — Med-High — `C` — **PARTIAL `e57e82268`**: ceiling now binds the ACTUAL body, closing the under-declaration bypass. The finding's `declared == summed segments` half is FALSIFIED by real fixtures (rb-67555 declares 66007 vs a 66006-byte body) and stays OPEN — shipping it would wedge magic-164. — Declared `block_body_size` never compared with the actual body (`WrongBlockBodySizeBBODY` absent)  
       _network-protocols · activation: default follow_
 - [ ] **D-HDRARITY** — Med-High — `C/P` — Live header decoder discards every array arity; bean's own `PraosHeader` rejects the same bytes  
       _network-protocols / consensus · activation: default follow_
