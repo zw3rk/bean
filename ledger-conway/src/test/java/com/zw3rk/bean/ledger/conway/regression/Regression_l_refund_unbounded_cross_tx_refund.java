@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway.regression;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -27,9 +28,12 @@ import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.StakeDelegationCerts;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -128,10 +132,16 @@ final class Regression_l_refund_unbounded_cross_tx_refund {
   /** A validator over one funded input, with pparams and an empty (wired) certificate state. */
   private static LedgerValidator validator(
       Transaction.Input spent, long coin, ProtocolParams pparams) {
+    return validator(spent, coin, pparams, CertState.EMPTY);
+  }
+
+  /** The same, over a given certificate-state projection (the recorded-deposit source). */
+  private static LedgerValidator validator(
+      Transaction.Input spent, long coin, ProtocolParams pparams, CertState certState) {
     Map<Transaction.Input, UtxoEntry> utxo = new HashMap<>();
     utxo.put(spent, UtxoEntry.ofCoin(coin));
     LedgerValidator v = new LedgerValidator(utxo, pparams);
-    v.setCertState(CertState.EMPTY);
+    v.setCertState(certState);
     return v;
   }
 
@@ -316,5 +326,186 @@ final class Regression_l_refund_unbounded_cross_tx_refund {
     assertDoesNotThrow(
         () -> new LedgerValidator(utxo).applyTransaction(t, new WitnessSet(List.of())),
         "no pparams ⇒ no parameter to bound against (unchanged behaviour)");
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // The RECORDED deposit — upstream's exact equality, wherever the projection knows the amount
+  //
+  // The bound above is a fallback, not the rule. Upstream's checkInvalidRefund
+  // (Deleg.hs:242-259) compares the declared refund against `accountState ^. depositAccountStateL`
+  // — the deposit the account ACTUALLY PAID — and the projection that carries it already exists:
+  // CertState.stakeDeposits / drepDeposits, populated by registerStakeKey/registerDRep, seeded on
+  // a snapshot boot from SnapshotLoader.loadAccountDeposits via LedgerState.seedStakeDeposits, and
+  // handed to the validator per block/per transaction by
+  // LedgerStateTracker.certStateForValidation. So the rule is two-tier, and BOTH tiers matter:
+  //
+  //   recorded deposit known   → refund == recorded          (exact, upstream-equivalent)
+  //   recorded deposit unknown → refund <= today's parameter (safe, the L-REFUND bound)
+  //
+  // The fallback is not a nicety. An unconditional "no record ⇒ reject" would false-reject real
+  // deregistrations on any node whose projection is incomplete — the #156 wedge class, strictly
+  // worse than the bound it replaces.
+  // ---------------------------------------------------------------------------------------------
+
+  /**
+   * (−) THE CASE THE BOUND ALONE GETS WRONG. The credential's recorded deposit is 2 ADA; the
+   * transaction declares a 1 ADA refund. That is <em>under</em> today's parameter, so the bound
+   * passes it — and value conservation then credits 1 ADA that no account ever deposited. Upstream
+   * fails {@code RefundIncorrectDELEG} on the inequality alone. Wherever the projection knows the
+   * amount, bean must too.
+   */
+  @Test
+  void aCrossTxRefundUnequalToTheRecordedDepositIsRejectedEvenBelowTheParameter() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x09), 0);
+    Credential c = cred(0x19);
+    long recorded = KEY_DEPOSIT; // 2 ADA, as this credential's registration recorded
+    long declared = KEY_DEPOSIT / 2; // 1 ADA — under the parameter, so the BOUND lets it through
+    // in 11 + refund 1 == out 11 + fee 1: it balances, so only the refund rule can catch it.
+    Transaction t = tx(9, spent, 11_000_000, crossTxUnreg(c, declared));
+
+    ValidationException failure =
+        assertThrows(
+            ValidationException.class,
+            () ->
+                validator(
+                        spent,
+                        11_000_000,
+                        PP_KEY,
+                        CertState.EMPTY.registerStakeKey(c, recorded))
+                    .applyTransaction(t, new WitnessSet(List.of())),
+            "the recorded deposit is 2 ADA; a 1 ADA refund is RefundIncorrectDELEG even though the"
+                + " parameter bound would pass it");
+    assertTrue(
+        failure.getMessage().contains("refund"),
+        "the rejection must name the refund: " + failure.getMessage());
+  }
+
+  /**
+   * (+) THE REASON THE RECORD IS CONSULTED AT ALL. Governance LOWERS {@code keyDeposit} from 4 ADA
+   * to 2 ADA. An account registered under the old value recorded 4 ADA and, per upstream, refunds
+   * exactly 4 ADA — a chain-valid deregistration that the bound alone false-rejects (4 &gt; 2), and
+   * a false reject on the follow path is a chain split. With the record consulted it settles.
+   */
+  @Test
+  void aCrossTxRefundEqualToTheRecordedDepositIsAcceptedAboveTodaysParameter() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x0A), 0);
+    Credential c = cred(0x1A);
+    long recorded = 2 * KEY_DEPOSIT; // 4 ADA: the parameter in force when it registered
+    // in 11 + refund 4 == out 14 + fee 1.
+    Transaction t = tx(10, spent, 14_000_000, crossTxUnreg(c, recorded));
+
+    assertDoesNotThrow(
+        () ->
+            validator(spent, 11_000_000, PP_KEY, CertState.EMPTY.registerStakeKey(c, recorded))
+                .applyTransaction(t, new WitnessSet(List.of())),
+        "refund == the recorded deposit is chain-valid however far today's parameter has moved");
+  }
+
+  /**
+   * (+) NO RECORD ⇒ THE BOUND STILL APPLIES, in both directions. This is the shape a projection
+   * produces for a credential it knows is registered but whose deposit it cannot name — a
+   * deprecated tag-0 registration, a pre-snapshot DRep, a point-in-time reconstruction ({@link
+   * CertState#DEPOSIT_UNKNOWN}). It must degrade to the bound, never to a rejection.
+   */
+  @Test
+  void aRegisteredCredentialWithAnUnknownDepositFallsBackToTheBound() {
+    Credential c = cred(0x1B);
+    CertState unknown =
+        new CertState(
+            Map.of(c, CertState.DEPOSIT_UNKNOWN), Map.of(), Map.of(), Map.of(), Map.of());
+    assertTrue(
+        unknown.isStakeRegistered(c), "the credential is registered — only the amount is unknown");
+    assertTrue(
+        unknown.stakeDeposit(c).isEmpty(),
+        "DEPOSIT_UNKNOWN must never read back as the deposit 0, which would reject every refund");
+
+    Transaction.Input over = new Transaction.Input(filled(32, 0x0B), 0);
+    Transaction mints = tx(11, over, MINT + KEY_DEPOSIT - FEE, crossTxUnreg(c, MINT));
+    assertThrows(
+        ValidationException.class,
+        () ->
+            validator(over, KEY_DEPOSIT, PP_KEY, unknown)
+                .applyTransaction(mints, new WitnessSet(List.of())),
+        "unknown amount still gets the bound — the 1e15 mint stays rejected");
+
+    Transaction.Input under = new Transaction.Input(filled(32, 0x0C), 0);
+    // in 11 + refund 1 == out 11 + fee 1.
+    Transaction honest = tx(12, under, 11_000_000, crossTxUnreg(c, KEY_DEPOSIT / 2));
+    assertDoesNotThrow(
+        () ->
+            validator(under, 11_000_000, PP_KEY, unknown)
+                .applyTransaction(honest, new WitnessSet(List.of())),
+        "and a below-parameter refund still settles — unknown means fall back, not reject");
+  }
+
+  /** (−) The tag-17 twin of the recorded-deposit inequality ({@code ConwayDRepIncorrectRefund}). */
+  @Test
+  void aCrossTxDRepRefundUnequalToTheRecordedDepositIsRejectedEvenBelowTheParameter() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x0D), 0);
+    Credential c = cred(0x1D);
+    long declared = DREP_DEPOSIT / 2;
+    // in 11 + refund 250 == out (11 + 250 - 1) + fee 1.
+    Transaction t = tx(13, spent, 10_000_000 + declared, crossTxUnregDRep(c, declared));
+
+    assertThrows(
+        ValidationException.class,
+        () ->
+            validator(spent, 11_000_000, PP_DREP, CertState.EMPTY.registerDRep(c, DREP_DEPOSIT))
+                .applyTransaction(t, new WitnessSet(List.of())),
+        "the reg_drep recorded 500 ADA; refunding 250 mints the difference");
+  }
+
+  /** (+) The tag-17 twin of the governance-decrease acceptance. */
+  @Test
+  void aCrossTxDRepRefundEqualToTheRecordedDepositIsAcceptedAboveTodaysParameter() {
+    Transaction.Input spent = new Transaction.Input(filled(32, 0x0E), 0);
+    Credential c = cred(0x1E);
+    long recorded = 2 * DREP_DEPOSIT; // registered before a governance decrease to DREP_DEPOSIT
+    // in 11 + refund 1000 == out (10 + 1000) + fee 1.
+    Transaction t = tx(14, spent, 10_000_000 + recorded, crossTxUnregDRep(c, recorded));
+
+    assertDoesNotThrow(
+        () ->
+            validator(spent, 11_000_000, PP_DREP, CertState.EMPTY.registerDRep(c, recorded))
+                .applyTransaction(t, new WitnessSet(List.of())),
+        "refund == the reg_drep's recorded deposit is chain-valid above today's ppDRepDeposit");
+  }
+
+  /**
+   * (+) THE SEED SURVIVES A RESTART. The recorded deposit for a credential registered
+   * <em>before</em> the bootstrap snapshot comes from {@code
+   * SnapshotLoader.loadAccountDeposits} → {@code LedgerState.seedStakeDeposits}, and the validation
+   * projection reads it back through {@code LedgerState.stakeDepositOf}. If the checkpoint dropped
+   * it, every restart would silently demote those accounts to {@link CertState#DEPOSIT_UNKNOWN} —
+   * still safe (the bound), but it would quietly undo the exactness this change buys. Pin the round
+   * trip through the real checkpoint codec, at the current {@code FORMAT_VERSION}.
+   */
+  @Test
+  void theCheckpointRoundTripPreservesTheSeededDeposits() {
+    Credential preSnapshot = cred(0x1F);
+    Credential folded = cred(0x20);
+    LedgerState s = new LedgerState();
+    s.seedStakeDeposits(new HashMap<>(Map.of(preSnapshot, 2 * KEY_DEPOSIT)));
+    s.applyStakeCerts(
+        new StakeDelegationCerts.TxStakeCerts(
+            List.of(),
+            List.of(folded),
+            List.of(),
+            List.of(),
+            List.of(),
+            new HashMap<>(Map.of(folded, KEY_DEPOSIT))));
+
+    LedgerState back = new LedgerState();
+    back.restore(
+        LedgerStateCheckpointCodec.decode(LedgerStateCheckpointCodec.encode(s.snapshot())));
+
+    assertEquals(
+        2 * KEY_DEPOSIT,
+        back.stakeDepositOf(preSnapshot).orElseThrow(),
+        "the snapshot-seeded (pre-snapshot) deposit must survive the checkpoint");
+    assertEquals(
+        KEY_DEPOSIT,
+        back.stakeDepositOf(folded).orElseThrow(),
+        "and so must the folded post-snapshot one");
   }
 }

@@ -998,7 +998,24 @@ public final class LedgerStateTracker
         new java.util.LinkedHashMap<>();
     for (com.zw3rk.bean.ledger.conway.Credential credential : credentials) {
       if (ledgerState.isRegistered(credential)) {
-        registered.put(credential, 0L);
+        // L-REFUND: carry the deposit the credential ACTUALLY PAID, not a membership marker, so
+        // the deregistration-refund rule can compare against it (upstream's checkInvalidRefund
+        // reads the recorded deposit, never the current parameter). LedgerState already holds it —
+        // seeded from the bootstrap snapshot's DState accounts (SnapshotLoader.loadAccountDeposits
+        // → seedStakeDeposits) and folded from post-snapshot reg certs, with per-block reorg undo
+        // — and this projection was throwing it away.
+        //
+        // stakeDepositOf is empty when the amount is genuinely unknown (a deprecated tag-0
+        // registration records no coin; a snapshot whose account-deposit seed did not run supplies
+        // none). That maps to DEPOSIT_UNKNOWN, NOT to 0L: a consumer must be able to tell
+        // "deposited nothing" from "we do not know", because 0L would make every honest
+        // deregistration look like an over-refund. Unknown degrades to the parameter bound, never
+        // to a rejection.
+        registered.put(
+            credential,
+            ledgerState
+                .stakeDepositOf(credential)
+                .orElse(com.zw3rk.bean.ledger.conway.CertState.DEPOSIT_UNKNOWN));
       }
     }
     java.util.Map<String, Long> pools = new java.util.LinkedHashMap<>();
