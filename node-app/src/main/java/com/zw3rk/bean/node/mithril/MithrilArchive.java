@@ -268,6 +268,27 @@ public final class MithrilArchive {
     if (!resolved.startsWith(base)) {
       throw new IOException("archive entry escapes the target directory (path traversal): " + name);
     }
+    // MI-ARCHLINK: startsWith() above is LEXICAL — it proves the written-out path spells a
+    // descendant of base, not that walking it stays inside base. L-17 added a symlink check on the
+    // resolved leaf and its comment claims to cover a target that may "sit under" a pre-planted
+    // symlink, but it only ever examined the leaf. An attacker who can create one entry inside base
+    // before extraction (a shared host, or a target directory that persists between runs) plants
+    // `base/evil -> /etc`; the archive then carries `evil/passwd`. Lexically that is under base;
+    // createDirectories(parent) succeeds through the link; isSymbolicLink(leaf) is false because
+    // /etc/passwd is a regular file — and deleteIfExists() removes it before the write even starts,
+    // so the entry is destructive whether or not the copy completes.
+    //
+    // Walk every intermediate component, exactly as MithrilAncillaryVerifier.requireNoLinkedComponent
+    // does for signed ancillary paths. Directories this extraction created are ordinary
+    // directories, not links, so they pass.
+    Path at = base;
+    for (Path component : base.relativize(resolved)) {
+      at = at.resolve(component);
+      if (Files.isSymbolicLink(at)) {
+        throw new IOException(
+            "archive entry resolves through a symbolic link at " + at + " (path traversal): " + name);
+      }
+    }
     return resolved;
   }
 
