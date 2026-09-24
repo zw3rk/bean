@@ -17,11 +17,13 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.PraosHeader;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosCertValidationException;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
@@ -199,6 +201,26 @@ public final class EbFoldingBlockSink implements BlockSink {
    * apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for the off-Leios
    * / no-multi-fork paths and every existing test.
    */
+  /**
+   * Consensus-critical verifier for on-chain Leios certificates carried by CertRBs (L-CERT). A
+   * CertRB asserting {@code leios_certified = true} is applied iff its certificate verifies against
+   * this verifier.
+   */
+  @FunctionalInterface
+  public interface CertVerifier {
+    /** Accept-all verifier — default for mock and simple test harnesses. */
+    CertVerifier ACCEPT_ALL = (certBytes, parentAnnounceHash) -> true;
+
+    /**
+     * Verify an on-chain Leios certificate.
+     *
+     * @param certBytes raw CBOR bytes of the certificate
+     * @param parentAnnounceHash the header hash of the parent RB that announced the EB
+     * @return true if valid, false if invalid
+     */
+    boolean verify(byte[] certBytes, byte[] parentAnnounceHash);
+  }
+
   @FunctionalInterface
   public interface ClosureValidator {
 
@@ -389,6 +411,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private volatile LeiosClosureDivergence divergence = new LeiosClosureDivergence();
 
+  /** Consensus certificate verifier (L-CERT). Defaults to {@link CertVerifier#ACCEPT_ALL}. */
+  private volatile CertVerifier certVerifier = CertVerifier.ACCEPT_ALL;
+
   /** How often the #131 frontier skip is logged after the first (P3 — it used to be silent). */
   private static final long FRONTIER_SKIP_LOG_EVERY = 1_000;
 
@@ -501,6 +526,32 @@ public final class EbFoldingBlockSink implements BlockSink {
       ClosureValidator closureValidator,
       LongSupplier durableSettledFrontier,
       LeiosParkFallbackTracker parkFallback) {
+    this(
+        delegate,
+        ebClosure,
+        parentAnnouncementFallback,
+        closureWaitMillis,
+        closureFetcher,
+        closureValidator,
+        durableSettledFrontier,
+        parkFallback,
+        CertVerifier.ACCEPT_ALL);
+  }
+
+  /**
+   * As above, additionally wiring a consensus {@link CertVerifier} for on-chain Leios certificates
+   * (L-CERT).
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate,
+      ClosureResolver ebClosure,
+      Function<byte[], Optional<Announced>> parentAnnouncementFallback,
+      long closureWaitMillis,
+      ClosureFetcher closureFetcher,
+      ClosureValidator closureValidator,
+      LongSupplier durableSettledFrontier,
+      LeiosParkFallbackTracker parkFallback,
+      CertVerifier certVerifier) {
     this.delegate = delegate;
     this.ebClosure = ebClosure == null ? ClosureResolver.NONE : ebClosure;
     this.parentAnnouncementFallback = parentAnnouncementFallback;
@@ -511,6 +562,25 @@ public final class EbFoldingBlockSink implements BlockSink {
     this.durableSettledFrontier =
         durableSettledFrontier == null ? NO_SETTLED_FRONTIER : durableSettledFrontier;
     this.parkFallback = parkFallback;
+    this.certVerifier = certVerifier == null ? CertVerifier.ACCEPT_ALL : certVerifier;
+  }
+
+  /**
+   * Registry-only, no-wait, no-fetch decorator with custom certificate verifier — test and mock
+   * composition form.
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate, ClosureResolver ebClosure, CertVerifier certVerifier) {
+    this(
+        delegate,
+        ebClosure,
+        null,
+        0,
+        ClosureFetcher.NONE,
+        ClosureValidator.ACCEPT_ALL,
+        NO_SETTLED_FRONTIER,
+        null,
+        certVerifier);
   }
 
   /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
@@ -578,6 +648,15 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
+  /** Consensus certificate verifier (L-CERT). Defaults to {@link CertVerifier#ACCEPT_ALL}. */
+  public void setCertVerifier(CertVerifier verifier) {
+    this.certVerifier = verifier == null ? CertVerifier.ACCEPT_ALL : verifier;
+  }
+
+  public CertVerifier certVerifier() {
+    return certVerifier;
+  }
+
   /** The sticky closure-fault record this sink writes (counters + latched first occurrence). */
   public LeiosClosureDivergence closureDivergence() {
     return divergence;
@@ -591,6 +670,44 @@ public final class EbFoldingBlockSink implements BlockSink {
       // are applied later, iff a direct child certifies them (the upstream rule).
       announcers.put(HexFormat.of().formatHex(point.hash()), facts.announced());
       pruneAnnouncers(point.slot());
+    }
+    if (facts != null) {
+      if (!facts.certified() && facts.leiosCert().isPresent()) {
+        throw new LeiosCertValidationException(
+            "block "
+                + shortHex(point.hash())
+                + " (slot "
+                + point.slot()
+                + ") asserts leiosCertified=false but carries a leios_cert body segment");
+      }
+      if (facts.certified()) {
+        if (facts.leiosCert().isEmpty()) {
+          throw new LeiosCertValidationException(
+              "block "
+                  + shortHex(point.hash())
+                  + " (slot "
+                  + point.slot()
+                  + ") asserts leiosCertified=true but carries no leios_cert body segment");
+        }
+        byte[] certBytes = facts.leiosCert().get();
+        if (facts.prevHash() == null) {
+          throw new LeiosCertValidationException(
+              "cert block "
+                  + shortHex(point.hash())
+                  + " (slot "
+                  + point.slot()
+                  + ") has no parent hash to verify certificate against");
+        }
+        if (!certVerifier.verify(certBytes, facts.prevHash())) {
+          throw new LeiosCertValidationException(
+              "cert block "
+                  + shortHex(point.hash())
+                  + " (slot "
+                  + point.slot()
+                  + ") carries an invalid Leios certificate for announcing parent "
+                  + shortHex(facts.prevHash()));
+        }
+      }
     }
     if (facts != null && facts.certified()) {
       Announced parent = resolveParentAnnouncement(facts.prevHash());
@@ -766,7 +883,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   public void applyDecoded(PreDecodedBlock pre) {
     if (pre.endorserBlockTxBodies().isEmpty()) {
       LeiosHeaderFacts facts = leiosHeaderFacts(pre.rawBlock());
-      if (facts != null && (facts.certified() || facts.announced() != null)) {
+      if (facts != null
+          && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
         applyBlock(pre.point(), pre.rawBlock());
         return;
       }
@@ -1185,7 +1303,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /** The Leios-relevant header facts of an adopted block, or {@code null} when not applicable. */
-  private record LeiosHeaderFacts(Announced announced, boolean certified, byte[] prevHash) {}
+  private record LeiosHeaderFacts(
+      Announced announced, boolean certified, byte[] prevHash, Optional<byte[]> leiosCert) {}
 
   private static LeiosHeaderFacts leiosHeaderFacts(byte[] rawBlock) {
     try {
@@ -1205,8 +1324,9 @@ public final class EbFoldingBlockSink implements BlockSink {
         announced =
             new Announced(header.slot(), ann.readByteString().toArray(ValueLayout.JAVA_BYTE));
       }
+      Optional<byte[]> leiosCert = DijkstraBlock.extractLeiosCert(view);
       return new LeiosHeaderFacts(
-          announced, header.leiosCertified(), header.prevHash().orElse(null));
+          announced, header.leiosCertified(), header.prevHash().orElse(null), leiosCert);
     } catch (RuntimeException undecodable) {
       return null; // never wedge the fold on a header we cannot parse — body-only apply
     }

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
+import com.zw3rk.bean.consensus.leios.LeiosCertVerifier;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
@@ -2996,6 +2997,27 @@ public final class LeiosProducerService {
             epochOk,
             reason));
     return result;
+  }
+
+  /**
+   * Verify an on-chain Leios certificate against the active committee and threshold τ=3/4.
+   *
+   * @param certBytes raw CBOR bytes of the certificate (LeiosCert or LeiosCertificate)
+   * @param parentAnnounceHash the header hash of the announcing parent RB
+   * @return true if valid, false if invalid or no committee is installed
+   */
+  public boolean verifyCert(byte[] certBytes, byte[] parentAnnounceHash) {
+    committeeLifecycle.readLock().lock();
+    try {
+      CommitteeState s = committeeState;
+      if (s == null || s.committee() == null || s.committeeKeys() == null) {
+        return false;
+      }
+      return LeiosCertVerifier.verify(
+          certBytes, parentAnnounceHash, s.committee(), s.committeeKeys(), 3, 4);
+    } finally {
+      committeeLifecycle.readLock().unlock();
+    }
   }
 
   /**

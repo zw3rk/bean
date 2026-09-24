@@ -2310,6 +2310,15 @@ public final class FullNodeMain {
                 ebGate,
                 durableSettledFrontier,
                 parkFallback);
+        final EbFoldingBlockSink.CertVerifier liveCertVerifier =
+            (certBytes, parentAnnounceHash) -> {
+              LeiosProducerService lp = leiosProducerRef.get();
+              if (lp != null) {
+                return lp.verifyCert(certBytes, parentAnnounceHash);
+              }
+              return true;
+            };
+        utxoFoldSink.setCertVerifier(liveCertVerifier);
         utxoFoldSink.setClosureDivergence(closureDivergence);
         utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
         utxoFoldSink.setClosureRepairQueue(closureRepair);
@@ -2329,6 +2338,7 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
+          sigmaFoldSink.setCertVerifier(liveCertVerifier);
           sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
           // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
           // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let

@@ -1,0 +1,383 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.regression;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.zw3rk.bean.consensus.leios.LeiosCertVerifier;
+import com.zw3rk.bean.consensus.leios.LeiosCommittee;
+import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
+import com.zw3rk.bean.consensus.leios.PoolStake;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
+import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.leios.LeiosCert;
+import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.SyntheticLeiosBlocks;
+import com.zw3rk.bean.node.leios.LeiosCertValidationException;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Regression and falsification tests for <b>L-CERT</b>: "Verify Leios Endorser Block Certificates
+ * Before Applying to UTxO".
+ *
+ * <p>Validates consensus invariants:
+ *
+ * <ol>
+ *   <li>Rule A: A block asserting {@code leiosCertified == false} must NOT carry a certificate.
+ *   <li>Rule B: A block asserting {@code leiosCertified == true} MUST carry a certificate.
+ *   <li>Rule C: A block asserting {@code leiosCertified == true} must carry a cryptographically
+ *       valid certificate signed by a quorum threshold {@code τ} over the announcing parent RB
+ *       hash.
+ * </ol>
+ */
+final class Regression_lcert_verify_eb_certificates {
+
+  private static final long TAU_NUM = 3;
+  private static final long TAU_DEN = 4;
+
+  private static byte[] filled(int n, int b) {
+    byte[] a = new byte[n];
+    Arrays.fill(a, (byte) b);
+    return a;
+  }
+
+  private static byte[] pid(int n) {
+    byte[] b = new byte[28];
+    for (int i = 0; i < 28; i++) {
+      b[i] = (byte) (n * 17 + i);
+    }
+    return b;
+  }
+
+  private static byte[] eid(int seed) {
+    byte[] b = new byte[8];
+    b[7] = (byte) seed;
+    return b;
+  }
+
+  /** stakes 100, 200, 300 (total 600) — seats: 0→100, 1→200, 2→300. */
+  private static LeiosCommittee committee() {
+    return LeiosCommittee.select(
+        List.of(new PoolStake(pid(1), 100), new PoolStake(pid(2), 200), new PoolStake(pid(3), 300)),
+        1,
+        1);
+  }
+
+  private static List<byte[]> keys(LeiosCommittee c) {
+    List<byte[]> keys = new ArrayList<>();
+    for (LeiosCommittee.Member m : c.members()) {
+      keys.add(BlsVote.publicKey(BlsVote.demoVoteSecretKeyFromPoolId(m.poolId())));
+    }
+    return keys;
+  }
+
+  private static byte[] createRespinCert(
+      LeiosCommittee c, List<Integer> signers, byte[] parentHash) {
+    List<byte[]> sigs = new ArrayList<>();
+    byte[] preimage = LeiosVoteTally.preimage(parentHash);
+    for (int id : signers) {
+      BigInteger sk = BlsVote.demoVoteSecretKeyFromPoolId(c.member(id).orElseThrow().poolId());
+      sigs.add(BlsVote.signDemoVote(sk, preimage));
+    }
+    byte[] agg = BlsVote.aggregateSignatures(sigs);
+    byte[] bitfield = LeiosCert.bitfield(c.size(), signers);
+    return new LeiosCert(bitfield, agg).encode();
+  }
+
+  private static byte[] createCip164Cert(
+      LeiosCommittee c, List<Integer> signers, byte[] eid, byte[] parentHash) {
+    List<byte[]> sigs = new ArrayList<>();
+    for (int id : signers) {
+      BigInteger sk = BlsVote.demoVoteSecretKeyFromPoolId(c.member(id).orElseThrow().poolId());
+      sigs.add(BlsVote.signVoteMessage(sk, eid, parentHash));
+    }
+    byte[] agg = BlsVote.aggregateSignatures(sigs);
+    return new LeiosCertificate(eid, parentHash, signers, List.of(), agg).encode();
+  }
+
+  private static final class RecordingSink implements BlockSink {
+    final List<LedgerPoint> applied = new ArrayList<>();
+    final List<List<byte[]>> closures = new ArrayList<>();
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      applied.add(point);
+    }
+
+    @Override
+    public void applyCertifiedBlock(
+        LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+      applied.add(point);
+      closures.add(certifiedClosure);
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      applied.removeIf(p -> p.slot() > point.slot());
+    }
+  }
+
+  @Test
+  void ruleA_rejectCertifiedFalseWithCertSegment() {
+    RecordingSink rec = new RecordingSink();
+    EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+
+    byte[] dummyCert = filled(50, 0x77);
+    SyntheticLeiosBlocks.Built blk =
+        SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, false, dummyCert, List.of());
+
+    LeiosCertValidationException ex =
+        assertThrows(
+            LeiosCertValidationException.class,
+            () -> sink.applyBlock(new LedgerPoint(100L, blk.headerHash()), blk.block()));
+    assertTrue(ex.getMessage().contains("asserts leiosCertified=false but carries a leios_cert"));
+  }
+
+  @Test
+  void ruleB_rejectCertifiedTrueWithoutCertSegment() {
+    RecordingSink rec = new RecordingSink();
+    EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+
+    SyntheticLeiosBlocks.Built blk =
+        SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, true, null, List.of());
+
+    LeiosCertValidationException ex =
+        assertThrows(
+            LeiosCertValidationException.class,
+            () -> sink.applyBlock(new LedgerPoint(100L, blk.headerHash()), blk.block()));
+    assertTrue(ex.getMessage().contains("asserts leiosCertified=true but carries no leios_cert"));
+  }
+
+  @Test
+  void ruleC_rejectCertifiedTrueWithInvalidSignature() {
+    RecordingSink rec = new RecordingSink();
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(), verifier::verify);
+
+    byte[] announcedEb = filled(32, 0x0E);
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(100L, announcer.headerHash()), announcer.block());
+
+    // Bad signature
+    byte[] validCertBytes = createRespinCert(c, List.of(1, 2), announcer.headerHash());
+    LeiosCert cert = LeiosCert.decode(validCertBytes);
+    byte[] badSig = cert.aggregatedSignature().clone();
+    badSig[0] ^= 0x01;
+    byte[] badCert = new LeiosCert(cert.signers(), badSig).encode();
+
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 120, announcer.headerHash(), null, true, badCert, List.of());
+
+    LeiosCertValidationException ex =
+        assertThrows(
+            LeiosCertValidationException.class,
+            () -> sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block()));
+    assertTrue(ex.getMessage().contains("carries an invalid Leios certificate"));
+  }
+
+  @Test
+  void ruleC_rejectCertifiedTrueWithUnderQuorumCert() {
+    RecordingSink rec = new RecordingSink();
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(), verifier::verify);
+
+    byte[] announcedEb = filled(32, 0x0E);
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(100L, announcer.headerHash()), announcer.block());
+
+    // Under quorum: seats {0, 1} = 300 < 450
+    byte[] underQuorumCert = createRespinCert(c, List.of(0, 1), announcer.headerHash());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 120, announcer.headerHash(), null, true, underQuorumCert, List.of());
+
+    LeiosCertValidationException ex =
+        assertThrows(
+            LeiosCertValidationException.class,
+            () -> sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block()));
+    assertTrue(ex.getMessage().contains("carries an invalid Leios certificate"));
+  }
+
+  @Test
+  void ruleC_rejectCertifiedTrueWithWrongParentHash() {
+    RecordingSink rec = new RecordingSink();
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(), verifier::verify);
+
+    byte[] announcedEb = filled(32, 0x0E);
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(100L, announcer.headerHash()), announcer.block());
+
+    // Cert is signed for a foreign hash, not announcer.headerHash()
+    byte[] wrongParentCert = createRespinCert(c, List.of(1, 2), filled(32, 0x99));
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 120, announcer.headerHash(), null, true, wrongParentCert, List.of());
+
+    LeiosCertValidationException ex =
+        assertThrows(
+            LeiosCertValidationException.class,
+            () -> sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block()));
+    assertTrue(ex.getMessage().contains("carries an invalid Leios certificate"));
+  }
+
+  @Test
+  void ruleC_acceptValidRespinCertAndApplyClosure() {
+    RecordingSink rec = new RecordingSink();
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
+
+    byte[] announcedEb = filled(32, 0x0E);
+    List<byte[]> expectedClosure = List.of(new byte[] {0x11, 0x22});
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec,
+            (slot, eb) ->
+                Arrays.equals(eb, announcedEb) ? Optional.of(expectedClosure) : Optional.empty(),
+            verifier::verify);
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(100L, announcer.headerHash()), announcer.block());
+
+    // Valid cert signed by seats {1, 2} = 500 >= 450
+    byte[] validCert = createRespinCert(c, List.of(1, 2), announcer.headerHash());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 120, announcer.headerHash(), null, true, validCert, List.of());
+
+    sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block());
+
+    assertEquals(2, rec.applied.size());
+    assertEquals(1, rec.closures.size());
+    assertEquals(expectedClosure, rec.closures.get(0));
+  }
+
+  @Test
+  void ruleC_acceptValidCip164CertAndApplyClosure() {
+    RecordingSink rec = new RecordingSink();
+    LeiosCommittee c = committee();
+    List<byte[]> k = keys(c);
+    LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
+
+    byte[] announcedEb = filled(32, 0x0E);
+    List<byte[]> expectedClosure = List.of(new byte[] {0x33, 0x44});
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec,
+            (slot, eb) ->
+                Arrays.equals(eb, announcedEb) ? Optional.of(expectedClosure) : Optional.empty(),
+            verifier::verify);
+
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(100L, announcer.headerHash()), announcer.block());
+
+    // Valid 5-element CIP-0164 cert
+    byte[] validCert = createCip164Cert(c, List.of(1, 2), eid(7), announcer.headerHash());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 120, announcer.headerHash(), null, true, validCert, List.of());
+
+    sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block());
+
+    assertEquals(2, rec.applied.size());
+    assertEquals(1, rec.closures.size());
+    assertEquals(expectedClosure, rec.closures.get(0));
+  }
+
+  @Test
+  void applyDecodedEnforcesCertInvariants() {
+    RecordingSink rec = new RecordingSink();
+    EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+
+    // Block with certified=false but cert present
+    byte[] dummyCert = filled(50, 0x77);
+    SyntheticLeiosBlocks.Built badBlk =
+        SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, false, dummyCert, List.of());
+    PreDecodedBlock pre =
+        new PreDecodedBlock(
+            new LedgerPoint(100L, badBlk.headerHash()),
+            badBlk.block(),
+            List.of(),
+            true,
+            null,
+            null,
+            null);
+
+    assertThrows(LeiosCertValidationException.class, () -> sink.applyDecoded(pre));
+  }
+}
