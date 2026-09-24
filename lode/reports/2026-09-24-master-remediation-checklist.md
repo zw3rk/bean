@@ -78,7 +78,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _network-mux / network-protocols · activation: inbound public N2N_
 - [ ] **N-PROMO** — High — `C/P` — Producer sends `MsgInit` on protocol 4 before the relay can promote its allowlist — the recorded mux-4 kill  
       _node-diffusion · activation: relay backhaul_
-- [ ] **L-VOTEID** — High — `C` — `voter_id` unauthenticated; recovery scan accepts a re-stamped vote → invalid cert or suppressed own certification  
+- [!] **L-VOTEID** — High — `C` — **BLOCKED ON AN OWNER DECISION** (regression committed, `ff64d2138`; fix is 2 hunks, measured and reverted) — `voter_id` unauthenticated; recovery scan accepts a re-stamped vote → invalid cert or suppressed own certification  
       _consensus/leios · activation: magic-164, any peer_
 - [ ] **L-VFLOOD** — High — `C` — O(committee) BLS pairings per junk vote; 65 536 per message; on the drain thread under the RB monitor  
       _consensus / network-protocols · activation: magic-164, any peer_
@@ -257,6 +257,24 @@ These are the ten the 09-23 checklist would have you skip entirely.
 ---
 
 ## Filed since the review
+
+- [ ] **L-CERTSELFVERIFY** — the javadoc of `LeiosVoteTally.certificate()` (`:539-543`) states "**Then
+      verify.** Assembling and re-verifying costs one pairing and is the only check that … Both
+      conditions are load-bearing" — and the method does **not** do it. It assembles the bitfield and
+      aggregate and returns at `:591`; the only `verify` in the file is the static one at `:601`,
+      which `certificate()` never calls. So the file documents a safety check that does not exist.
+      Found while investigating L-VOTEID; the review does not mention it.
+      **Open question before implementing**: bean would self-verify under its OWN committee, which
+      under σ-drift is the drifted one, so a legitimately recovered certificate that is valid
+      network-side might fail a local check. Whether this catches the L-VOTEID forgery *without*
+      costing legitimate drift recovery depends on which committee the check runs against — that
+      has to be settled first, not assumed.
+
+- [ ] **L-VOTEID-SIGMA** — the durable fix for L-VOTEID may be upstream of `LeiosVoteTally`.
+      `beanCommitteeOrderMatchesNetworkGivenExactStakes` shows bean's committee code is correct GIVEN
+      exact stakes; the drift is a σ-snapshot discrepancy (9 of 42 seats on the live magic-164
+      fixture). Make σ exact and failing closed costs nothing, which dissolves the trade below
+      instead of deciding it.
 
 - [ ] **L-CERTFOLLOW** — High — a pure follower cannot derive the Leios committee, so L-CERT's common
       case is MONITOR/body-only rather than verified. `CommitteeState` is entangled with the
