@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.BlsVote;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationCert;
 import com.zw3rk.bean.ledger.conway.PoolParameters;
@@ -43,10 +44,9 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * A block producer's <b>operator BLS signing key</b> — bean's equivalent of the {@code
@@ -109,7 +109,6 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
   private static final BigInteger R =
       new BigInteger("73eda753299d7d483339d80809a1d80553bda402fffe5bfeffffffff00000001", 16);
 
-  private static final Pattern CBOR_HEX = Pattern.compile("\"cborHex\"\\s*:\\s*\"([0-9a-fA-F]+)\"");
   private static final int MAX_ENVELOPE_BYTES = 8_192;
 
   public LeiosOperatorBlsKey {
@@ -294,15 +293,18 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * Load EVERY operator BLS key in one file — one envelope, or the JSON array of envelopes {@code
    * --shelley-bls-key} accepts since {@code prototype-2026w38}.
    *
-   * <p>Envelopes are recognised by their {@code cborHex} payload and validated one by one, exactly
-   * as the single-key path always did; a file with one envelope therefore yields one key and is
-   * byte-for-byte the shape already deployed. The envelope {@code type} string is still not
-   * checked — see {@link #loadFile} for why.
+   * <p>The file is parsed as JSON — one object, or an array of them — and each member's {@code
+   * cborHex} is validated exactly as the single-key path always did; a file with one envelope
+   * therefore yields one key and is byte-for-byte the shape already deployed. The envelope {@code
+   * type} string is still not checked — see {@link #loadFile} for why.
    *
-   * <p>Every member must load. A file that holds one good key and one malformed one is a hard
-   * failure rather than a silent partial load: a pool that quietly kept only half of its rotation
-   * pair would go dark at exactly the boundary the pair exists to cover, and the operator would
-   * see nothing but a seat that stopped voting.
+   * <p><b>Every member must load</b> (L-ENVREGEX). A file that holds one good key and one malformed
+   * one is a hard failure rather than a silent partial load: a pool that quietly kept only half of
+   * its rotation pair would go dark at exactly the boundary the pair exists to cover, and the
+   * operator would see nothing but a seat that stopped voting. That is why this parses JSON rather
+   * than scraping {@code "cborHex"\s*:\s*"([0-9a-fA-F]+)"} out of the text: a member whose payload
+   * holds one non-hex character, whose payload is empty, or whose key is misspelled produces NO
+   * regex match, so the loop over matches simply never saw it and the load succeeded short one key.
    */
   public static List<LeiosOperatorBlsKey> loadAllFile(Path file) throws IOException {
     final byte[] encoded;
@@ -312,15 +314,43 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
     if (encoded.length == 0 || encoded.length > MAX_ENVELOPE_BYTES) {
       throw new IOException("invalid or oversized Leios BLS key envelope " + file);
     }
-    Matcher m = CBOR_HEX.matcher(new String(encoded, StandardCharsets.UTF_8));
-    List<LeiosOperatorBlsKey> keys = new ArrayList<>();
-    while (m.find()) {
-      keys.add(decodeEnvelopePayload(m.group(1), file));
+    final Object document;
+    try {
+      document = DiagnosticsJson.parse(new String(encoded, StandardCharsets.UTF_8));
+    } catch (RuntimeException malformedJson) {
+      throw new IOException("malformed JSON in Leios BLS key envelope " + file, malformedJson);
     }
-    if (keys.isEmpty()) {
+    // Upstream's --shelley-bls-key "also accepts a file holding a JSON array of key envelopes, in
+    // addition to a single one"; a bare object is that single one.
+    List<?> members = document instanceof List<?> array ? array : List.of(document);
+    if (members.isEmpty()) {
       throw new IOException("no cborHex in Leios BLS key envelope " + file);
     }
+    List<LeiosOperatorBlsKey> keys = new ArrayList<>(members.size());
+    for (Object member : members) {
+      keys.add(decodeEnvelopePayload(cborHexOf(member, file), file));
+    }
     return List.copyOf(keys);
+  }
+
+  /**
+   * One member's {@code cborHex} string. Anything else — a member that is not an object, a missing
+   * or misspelled key, a non-string value — is a hard failure, because the alternative is dropping
+   * a key the operator believes is loaded.
+   */
+  private static String cborHexOf(Object member, Path file) throws IOException {
+    if (!(member instanceof Map<?, ?> envelope)) {
+      throw new IOException(
+          "Leios BLS key envelope " + file + " holds a member that is not a JSON object");
+    }
+    Object payload = envelope.get("cborHex");
+    if (payload == null) {
+      throw new IOException("no cborHex in Leios BLS key envelope " + file);
+    }
+    if (!(payload instanceof String hex)) {
+      throw new IOException("cborHex is not a string in Leios BLS key envelope " + file);
+    }
+    return hex;
   }
 
   /** One envelope's {@code cborHex} payload, validated to a scalar in {@code (0, r)}. */
