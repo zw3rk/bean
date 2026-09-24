@@ -112,6 +112,11 @@ public final class CostModelFromFlat {
       this.machineResource = machineResource;
     }
 
+    /** The classpath JSON holding this variant's per-builtin cost functions. */
+    String builtinsResource() {
+      return builtinsResource;
+    }
+
     /**
      * Whether {@code consByteString}'s integer (byte) argument is reduced <b>modulo 256</b> (the
      * "V1-meaning" / wrapping denotation) rather than range-checked to {@code [0,255]} (the
