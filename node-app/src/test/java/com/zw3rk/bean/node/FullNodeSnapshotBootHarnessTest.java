@@ -26,6 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
@@ -60,12 +61,33 @@ final class FullNodeSnapshotBootHarnessTest {
    */
   private static final class StopBoot extends RuntimeException {}
 
+  /**
+   * K-KPARAM (owner decision 2026-09-24): no network has an assumable security parameter any more,
+   * so every boot must be handed its genesis — including this one, which previously relied on
+   * Preview's k being compiled in. The fixture is Preview's own published genesis, so the boot this
+   * harness pins is unchanged; only the source of k moved from a constant to the file.
+   */
+  private static Path previewGenesis(Path dir) throws Exception {
+    try (InputStream in =
+        FullNodeSnapshotBootHarnessTest.class.getResourceAsStream(
+            "/genesis/preview-shelley-genesis.json")) {
+      if (in == null) {
+        throw new IllegalStateException("preview genesis fixture not found");
+      }
+      Path file = dir.resolve("shelley-genesis.json");
+      Files.write(file, in.readAllBytes());
+      return file;
+    }
+  }
+
+
   @Test
   void snapshotBootWiresValidatorsToTheFollowSeam(@TempDir Path dir) throws Exception {
     Path snap = SnapshotBootFixture.writeSnapshotDir(dir);
     List<String> configuredPeers = List.of("127.0.0.1:3001");
     String[] args = {
       "--network", "preview",
+      "--shelley-genesis", previewGenesis(dir).toString(),
       "--db-dir", dir.toString(),
       "--socket", dir.resolve("node.socket").toString(),
       "--snapshot", snap.toString(),
@@ -164,6 +186,7 @@ final class FullNodeSnapshotBootHarnessTest {
     Path snap = SnapshotBootFixture.writeSnapshotDir(dir);
     String[] args = {
       "--network", "preview",
+      "--shelley-genesis", previewGenesis(dir).toString(),
       "--db-dir", dir.toString(),
       "--socket", dir.resolve("node.socket").toString(),
       "--snapshot", snap.toString(),

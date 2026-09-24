@@ -590,11 +590,9 @@ public final class FullNodeMain {
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "⛓️  security parameter k = %d (%s) — the common-prefix rollback bound",
-            securityParamK,
-            shelleyGenesis.isPresent()
-                ? "from the supplied shelley-genesis"
-                : "published for magic " + target.magic()));
+            "⛓️  security parameter k = %d (from the supplied shelley-genesis) — the"
+                + " common-prefix rollback bound",
+            securityParamK));
     ProducerWiring.validateProtocolMajorOverride(
         producerProtocolMajor,
         producerMode,

@@ -32,12 +32,16 @@ import java.util.OptionalInt;
  * Compiled to mainnet's 2160 they were 5× too loose on Preview ({@code securityParam: 432}) and
  * 20× too loose on the magic-164 Leios devnet ({@code securityParam: 108}).
  *
- * <p><b>Resolution order.</b> The supplied genesis always wins — it <em>is</em> the network's
- * definition. With no genesis, only a published Cardano network has a k this node may assume;
- * mainnet and preprod publish 2160 and preview publishes 432, and those values are as fixed as the
- * magics themselves ({@link NetworkTarget#isPublicCardanoMagic}). For any other magic the boot
- * <b>fails closed</b>: silently adopting mainnet's 2160 on a network whose k is smaller is exactly
- * the defect, and there is no honest default to fall back to.
+ * <p><b>Resolution.</b> The genesis is the only source — it <em>is</em> the network's definition.
+ * With no genesis the boot <b>fails closed</b>, for every magic, mainnet included.
+ *
+ * <p>An earlier revision let a "published" Cardano network assume its k (mainnet/preprod 2160,
+ * preview 432) so a node could boot without the file. The owner removed that on 2026-09-24: a value
+ * that is as fixed as the magic is still a value nobody checked against the network the node is
+ * actually on, and the failure mode is silent — 2160 on a k=108 net accepts a rollback twenty times
+ * deeper than the protocol permits and logs nothing. That is the same shape as the defect this
+ * class exists to fix, merely narrowed to the no-genesis path. The cost is deliberate: every
+ * deployment must pass {@code --shelley-genesis}.
  */
 public final class SecurityParam {
 
@@ -53,6 +57,41 @@ public final class SecurityParam {
    * coincide with {@link ConsensusConstants#MAINNET_SECURITY_PARAM_K}, which is why the compiled
    * constant never surfaced there.
    */
+  /**
+   * OWNER DECISION 2026-09-24: <b>no network has an assumable k any more.</b>
+   *
+   * <p>This previously returned mainnet/preprod's 2160 and preview's 432 so a node could boot
+   * without a genesis file. That is the shape of the defect K-KPARAM fixed — a compiled constant
+   * standing in for a per-network protocol parameter — just narrowed to the no-genesis path. A
+   * value that is "as published as the magic" is still a value nobody checked against the network
+   * the node is actually on, and the failure is silent: 2160 on a k=108 net accepts a rollback 20×
+   * deeper than the protocol permits, and nothing logs.
+   *
+   * <p>So it is empty for every magic and {@link #resolve} fails the boot instead. The cost is
+   * real and deliberate: every deployment must now pass {@code --shelley-genesis}, including
+   * mainnet.
+   *
+   * @return always empty; retained so callers read as "is there an assumable k?" rather than
+   *     inlining the answer
+   */
+  /**
+   * The k a published Cardano network is known to declare, if this magic is one — a <b>cross-check
+   * only</b>, never a fallback.
+   *
+   * <p>Two different jobs live here and the owner's 2026-09-24 decision separates them. As a
+   * FALLBACK this was the defect in miniature: a node with no genesis silently adopting a constant
+   * nobody checked against the network it is actually on, so 2160 on a k=108 net accepts a rollback
+   * twenty times deeper than the protocol permits and logs nothing. {@link #resolve} therefore no
+   * longer consults it and fails the boot instead.
+   *
+   * <p>As a CROSS-CHECK it is still worth having, and dropping it would trade one silent failure
+   * for another. Failing closed catches a MISSING genesis; it does nothing about a WRONG one. An
+   * operator who points a mainnet node at preview's genesis gets k=432 — a bound five times too
+   * tight, applied silently — and that is exactly the mistake the new requirement to always pass
+   * {@code --shelley-genesis} makes easier to make. {@link #fromGenesis} still uses the genesis
+   * value, because the genesis is the definition, but warns loudly when it disagrees with what the
+   * magic is known to publish.
+   */
   public static OptionalInt published(long magic) {
     if (magic == 764824073L || magic == 1L) {
       return OptionalInt.of(ConsensusConstants.MAINNET_SECURITY_PARAM_K);
@@ -64,31 +103,25 @@ public final class SecurityParam {
   }
 
   /**
-   * k for {@code magic}, taken from {@code genesis} when one was supplied and from the published
-   * table otherwise.
+   * The security parameter k for this network, from its genesis.
    *
    * @throws IllegalStateException when the genesis declares a k outside {@code [1, 2^31)}, or when
-   *     no genesis was supplied for a magic that is not a published Cardano network
+   *     no genesis was supplied — there is no fallback for any network
    */
   public static int resolve(long magic, Optional<ShelleyGenesis> genesis) {
     if (genesis.isPresent()) {
       return fromGenesis(magic, genesis.get().securityParam());
     }
-    return published(magic)
-        .orElseThrow(
-            () ->
-                new IllegalStateException(
-                    "network magic "
-                        + magic
-                        + " is not a published Cardano network, so the Ouroboros security"
-                        + " parameter k (the shelley-genesis securityParam) is unknown: pass"
-                        + " --shelley-genesis <shelley-genesis.json> so the common-prefix rollback"
-                        + " bound is this network's own. Refusing to boot with mainnet's "
-                        + ConsensusConstants.MAINNET_SECURITY_PARAM_K
-                        + " (K-KPARAM)"));
+    throw new IllegalStateException(
+        "no shelley genesis for network magic "
+            + magic
+            + ", so the security parameter k is unknown and the node will not boot."
+            + " k bounds the common-prefix rollback depth, the undo-log depth and the"
+            + " BAN-vs-re-anchor verdict on a deep fork; guessing it is how a node silently"
+            + " accepts a rollback deeper than the protocol permits (K-KPARAM). Pass"
+            + " --shelley-genesis for this network.");
   }
 
-  /** The genesis value, validated, with a loud line when it contradicts a published network. */
   private static int fromGenesis(long magic, long genesisK) {
     if (genesisK < 1L || genesisK > Integer.MAX_VALUE) {
       throw new IllegalStateException(

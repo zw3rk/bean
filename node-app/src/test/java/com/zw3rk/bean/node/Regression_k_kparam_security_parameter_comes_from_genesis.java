@@ -23,11 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
-import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -42,14 +42,19 @@ import org.junit.jupiter.api.io.TempDir;
  * deeper than the protocol permits, and never banned a peer offering one. Mainnet and Preprod
  * coincide at 2160, which is why it never surfaced.
  *
- * <p>The boot must take k from the network it is actually on: the {@code shelley-genesis.json} when
- * one is supplied, the published constant for a public Cardano magic otherwise, and <b>nothing at
- * all</b> — a refused boot — for any other magic with no genesis, because on such a network there
- * is no honest default to fall back to.
+ * <p><b>Resolution (owner decision 2026-09-24).</b> There is exactly one source of k: the {@code
+ * shelley-genesis.json} the operator supplies. {@link SecurityParam#resolve} never falls back, so a
+ * boot with no {@code --shelley-genesis} <b>fails closed on every network, mainnet included</b>.
+ * {@link SecurityParam#published} survives as a CROSS-CHECK only — failing closed catches a missing
+ * genesis and says nothing about a WRONG one, so a mainnet node pointed at preview's genesis still
+ * warns rather than silently adopting a bound five times too tight. An earlier revision of this test asserted the intermediate design — a published
+ * table that let a public Cardano magic boot without a genesis — and those arms are now inverted:
+ * a value "as published as the magic" is still a value nobody checked against the network the node
+ * is actually on, and getting it wrong is silent.
  *
- * <p>Each arm drives the <b>real</b> boot ({@link FullNodeMain#run}) to the follow seam, exactly as
- * {@link FullNodeBootHarnessTest} documents, and inspects the committed store that boot actually
- * opened. The rollback arm runs <em>inside</em> the hook, while the store is still open.
+ * <p>Each boot arm drives the <b>real</b> boot ({@link FullNodeMain#run}) to the follow seam,
+ * exactly as {@link FullNodeBootHarnessTest} documents, and inspects the committed store that boot
+ * actually opened — or, for a fail-closed arm, the refusal that replaces it.
  */
 final class Regression_k_kparam_security_parameter_comes_from_genesis {
 
@@ -58,9 +63,6 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
 
   /** Preview's published genesis declares {@code securityParam: 432}. */
   private static final int PREVIEW_K = 432;
-
-  /** Mainnet and Preprod both declare {@code securityParam: 2160}. */
-  private static final int MAINNET_K = 2160;
 
   /** Unwinds {@link FullNodeMain#run} at the follow seam, before any peer is dialed. */
   private static final class StopBoot extends RuntimeException {}
@@ -82,13 +84,12 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
     return file;
   }
 
-  /** Drive the real boot to the seam, run {@code atSeam} while everything is open, then unwind. */
-  private static BootProbe bootToSeam(String[] args, Consumer<BootProbe> atSeam) {
+  /** Drive the real boot to the seam and return the {@link BootProbe} it wired. */
+  private static BootProbe bootToSeam(String[] args) {
     BootProbe[] box = new BootProbe[1];
     BootHooks hook =
         probe -> {
           box[0] = probe;
-          atSeam.accept(probe);
           throw new StopBoot();
         };
     assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hook));
@@ -96,8 +97,30 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
     return box[0];
   }
 
-  private static BootProbe bootToSeam(String[] args) {
-    return bootToSeam(args, probe -> {});
+  /**
+   * Drive the real boot and require it to <b>refuse</b>: no genesis means no k, and the refusal
+   * must both name the parameter and tell the operator which flag supplies it. The hook would
+   * unwind with {@link StopBoot} if the boot ever reached the seam, so a reached seam fails the
+   * {@link IllegalStateException} expectation rather than passing silently.
+   */
+  private static void assertBootFailsClosed(String[] args, String why) {
+    IllegalStateException refused =
+        assertThrows(
+            IllegalStateException.class,
+            () ->
+                FullNodeMain.run(
+                    args,
+                    probe -> {
+                      throw new StopBoot();
+                    }),
+            why);
+    String message = String.valueOf(refused.getMessage()).toLowerCase(Locale.ROOT);
+    assertTrue(
+        message.contains("securityparam") || message.contains("security parameter"),
+        "the refusal must name the security parameter, got: " + refused.getMessage());
+    assertTrue(
+        message.contains("--shelley-genesis"),
+        "the refusal must tell the operator how to fix it, got: " + refused.getMessage());
   }
 
   /** The magic-164 from-genesis recipe {@link FullNodeBootHarnessTest} documents. */
@@ -147,48 +170,62 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
   }
 
   /**
-   * (−) The mechanism itself: on magic-164 a 200-deep rollback is deeper than the protocol permits
-   * and the committed store must refuse it, leaving the settled chain intact. Red before the fix:
-   * with k compiled to 2160 the roll is ACCEPTED and truncates 200 blocks of history.
+   * (−) The mechanism the resolved k feeds: at magic-164's k=108 a 200-deep rollback is deeper than
+   * the protocol permits and the committed store must refuse it, leaving the settled chain intact.
+   * Red before the fix: with k compiled to 2160 the roll is ACCEPTED and truncates 200 blocks of
+   * history.
    *
-   * <p>A 50-deep roll on the same store still succeeds, so this pins the depth guard rather than a
-   * blanket refusal.
+   * <p>A 50-deep roll on the same store still succeeds, so this pins the <em>depth</em> guard
+   * rather than a blanket refusal — that pairing is the whole assertion, and either half alone
+   * would pass against a broken store.
+   *
+   * <p><b>Why this arm no longer drives {@link FullNodeMain#run}.</b> It used to exercise the very
+   * store the magic-164 boot opened. S-IMM-CRC has since wired {@link
+   * FullNodeMain#verifySettledBlockContent} into {@link FullNodeMain#openChainDb}, so every settled
+   * read binds the stored bytes to the identity they are indexed under — and {@link #block} is
+   * deliberately synthetic (identity {@code hash32(n)}, body {@code {n}}), so those bytes genuinely
+   * do not hash to their identity and the verifier is right to refuse them. Neither behaviour is
+   * wrong; only the pairing is. The boot half — that the magic-164 boot really does carry k=108
+   * into the store it opens — is proven by {@link
+   * #magic164BootBoundsTheCommittedStoreAtTheGenesisK} above, so this arm keeps exactly what is
+   * left over: the depth guard itself, at that same k, over a store opened with no content
+   * verifier.
    */
   @Test
-  void aTwoHundredDeepRollbackIsRefusedOnMagic164(@TempDir Path dir) throws Exception {
-    bootToSeam(
-        magic164Args(dir),
-        probe -> {
-          ChainDb db = probe.chainDb();
-          for (int n = 0; n <= 200; n++) {
-            assertTrue(db.addBlock(block(n)), "synthetic block " + n + " links and is stored");
-          }
-          assertEquals(200, db.tip().orElseThrow().blockNo(), "tip is block 200 before any roll");
+  void aTwoHundredDeepRollbackIsRefusedOnMagic164(@TempDir Path dir) {
+    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), MAGIC_164_K)) {
+      for (int n = 0; n <= 200; n++) {
+        assertTrue(db.addBlock(block(n)), "synthetic block " + n + " links and is stored");
+      }
+      assertEquals(200, db.tip().orElseThrow().blockNo(), "tip is block 200 before any roll");
 
-          assertFalse(
-              db.rollbackTo(hash32(0)),
-              "a 200-deep rollback exceeds magic-164's k=108 — the common-prefix bound must refuse"
-                  + " it (K-KPARAM: with k compiled to 2160 bean accepted it)");
-          assertEquals(
-              200,
-              db.tip().orElseThrow().blockNo(),
-              "the settled chain is left byte-intact by the refused deep roll");
+      assertFalse(
+          db.rollbackTo(hash32(0)),
+          "a 200-deep rollback exceeds magic-164's k=108 — the common-prefix bound must refuse it"
+              + " (K-KPARAM: with k compiled to 2160 bean accepted it)");
+      assertEquals(
+          200,
+          db.tip().orElseThrow().blockNo(),
+          "the settled chain is left byte-intact by the refused deep roll");
 
-          assertTrue(
-              db.rollbackTo(hash32(150)),
-              "a 50-deep roll is within k=108 and must still succeed — the guard is depth-based,"
-                  + " not a blanket refusal");
-          assertEquals(150, db.tip().orElseThrow().blockNo(), "rolled back to the shallow point");
-        });
+      assertTrue(
+          db.rollbackTo(hash32(150)),
+          "a 50-deep roll is within k=108 and must still succeed — the guard is depth-based, not a"
+              + " blanket refusal");
+      assertEquals(150, db.tip().orElseThrow().blockNo(), "rolled back to the shallow point");
+    }
   }
 
   /**
-   * (−) Preview's published k is 432, and a Preview node is routinely booted from a Mithril
-   * snapshot with no {@code --shelley-genesis}. Red before the fix: {@code expected: <432> but
-   * was: <2160>}.
+   * (−) A Preview node is routinely booted from a Mithril snapshot with no {@code
+   * --shelley-genesis}, and until the owner decision of 2026-09-24 that boot silently adopted
+   * Preview's published k=432. It no longer may: a published constant is still a number nobody
+   * checked against the network the node is on, so the whole no-genesis path is gone and this boot
+   * must refuse to start. This is the deliberate operational cost of that decision — every Preview
+   * deployment now has to pass its genesis.
    */
   @Test
-  void previewBootWithoutAGenesisUsesPreviewsPublishedK(@TempDir Path dir) throws Exception {
+  void previewBootWithoutAGenesisNowFailsClosed(@TempDir Path dir) throws Exception {
     Path snap = SnapshotBootFixture.writeSnapshotDir(dir);
     String[] args = {
       "--network", "preview",
@@ -198,50 +235,83 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
       "--insecure-snapshot",
       "--peers", "127.0.0.1:3001",
     };
+    assertBootFailsClosed(
+        args,
+        "Preview has no assumable k any more — a snapshot boot with no --shelley-genesis must"
+            + " refuse to start rather than adopt a compiled-in 432 (K-KPARAM)");
+  }
+
+  /**
+   * (+) The positive companion to the arm above, and the reason the fail-closed posture is a
+   * tightening rather than a breakage: the same Preview snapshot boot, handed Preview's own
+   * published genesis, resolves the same 432 it always had. k moved from a constant to the file —
+   * it did not change value.
+   */
+  @Test
+  void previewBootWithAGenesisStillResolves432(@TempDir Path dir) throws Exception {
+    Path snap = SnapshotBootFixture.writeSnapshotDir(dir);
+    String[] args = {
+      "--network", "preview",
+      "--db-dir", dir.toString(),
+      "--socket", dir.resolve("node.socket").toString(),
+      "--shelley-genesis", writeGenesis(dir, "/genesis/preview-shelley-genesis.json").toString(),
+      "--snapshot", snap.toString(),
+      "--insecure-snapshot",
+      "--peers", "127.0.0.1:3001",
+    };
     BootProbe probe = bootToSeam(args);
     assertEquals(
         PREVIEW_K,
         probe.chainDb().maxRollbackDepth(),
-        "Preview's published shelley-genesis declares securityParam 432 (K-KPARAM)");
+        "Preview's shelley-genesis declares securityParam 432, and the committed store must be"
+            + " bounded by it (K-KPARAM)");
   }
 
   /**
-   * (+) The no-regression arm. Preprod and mainnet both declare 2160, so every 2160 network must
-   * keep the exact bound it had before this change — with a genesis and without one.
+   * (−) The 2160 networks are <b>not</b> exempt. Preprod and mainnet were the two magics whose
+   * published k happened to equal the old compiled constant, which is precisely why the defect
+   * never surfaced there — and precisely why leaving them a no-genesis path would have preserved
+   * the shape of the defect for the networks that carry real value. Both must now refuse a boot
+   * with no {@code --shelley-genesis}, exactly like any other magic.
+   *
+   * <p>No mainnet or preprod genesis is reachable from this source set, so the WITH-a-genesis half
+   * is not asserted here; {@link #previewBootWithAGenesisStillResolves432} and {@link
+   * #magic164BootBoundsTheCommittedStoreAtTheGenesisK} already pin that a supplied genesis is what
+   * the store is bounded by, on two different k.
    */
   @Test
-  void the2160NetworksAreUnchanged(@TempDir Path dir) throws Exception {
+  void the2160NetworksNowFailClosedWithoutAGenesisToo(@TempDir Path dir) throws Exception {
     Path preprodDir = Files.createDirectories(dir.resolve("preprod"));
-    String[] preprod = {
-      "--network", "preprod",
-      "--db-dir", preprodDir.toString(),
-      "--socket", preprodDir.resolve("node.socket").toString(),
-      "--leios-wire", "none",
-      "--peers", "127.0.0.1:3001",
-    };
-    assertEquals(
-        MAINNET_K,
-        bootToSeam(preprod).chainDb().maxRollbackDepth(),
-        "preprod's k is 2160 — byte-identical to the compiled constant this change removes");
+    assertBootFailsClosed(
+        new String[] {
+          "--network", "preprod",
+          "--db-dir", preprodDir.toString(),
+          "--socket", preprodDir.resolve("node.socket").toString(),
+          "--leios-wire", "none",
+          "--peers", "127.0.0.1:3001",
+        },
+        "preprod publishes 2160, but a published value is still one nobody checked against this"
+            + " network — with no --shelley-genesis the boot must refuse (K-KPARAM)");
 
     Path mainnetDir = Files.createDirectories(dir.resolve("mainnet"));
-    String[] mainnet = {
-      "--network", "mainnet",
-      "--db-dir", mainnetDir.toString(),
-      "--socket", mainnetDir.resolve("node.socket").toString(),
-      "--leios-wire", "none",
-      "--peers", "127.0.0.1:3001",
-    };
-    assertEquals(
-        MAINNET_K,
-        bootToSeam(mainnet).chainDb().maxRollbackDepth(),
-        "mainnet's k is 2160 — byte-identical to the compiled constant this change removes");
+    assertBootFailsClosed(
+        new String[] {
+          "--network", "mainnet",
+          "--db-dir", mainnetDir.toString(),
+          "--socket", mainnetDir.resolve("node.socket").toString(),
+          "--leios-wire", "none",
+          "--peers", "127.0.0.1:3001",
+        },
+        "mainnet is not exempt either: the owner decision removed the assumable k for EVERY"
+            + " network, mainnet included (K-KPARAM)");
   }
 
   /**
-   * (−) Fail closed. On a magic that is not a published Cardano network there is no honest default
-   * for k, so a boot with no {@code --shelley-genesis} must refuse to start rather than silently
-   * adopt mainnet's 2160. Red before the fix: the node boots happily all the way to the seam.
+   * (−) The original fail-closed arm, from when it was the only one. On a magic that is not a
+   * published Cardano network there was never an honest default for k, so a boot with no {@code
+   * --shelley-genesis} must refuse to start rather than silently adopt mainnet's 2160. Red before
+   * the fix: the node boots happily all the way to the seam. It is now the same verdict every
+   * network gets, and is kept as the arm that pins the refusal's wording.
    */
   @Test
   void aNonPublicMagicWithNoGenesisFailsClosed(@TempDir Path dir) {
@@ -252,23 +322,9 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
       "--leios-wire", "none",
       "--peers", "127.0.0.1:3001",
     };
-    IllegalStateException refused =
-        assertThrows(
-            IllegalStateException.class,
-            () ->
-                FullNodeMain.run(
-                    args,
-                    probe -> {
-                      throw new StopBoot();
-                    }),
-            "magic 164 is not a published Cardano network — with no shelley-genesis the node"
-                + " cannot know k and must refuse to boot (K-KPARAM)");
-    String message = String.valueOf(refused.getMessage()).toLowerCase(Locale.ROOT);
-    assertTrue(
-        message.contains("securityparam") || message.contains("security parameter"),
-        "the refusal must name the security parameter, got: " + refused.getMessage());
-    assertTrue(
-        message.contains("--shelley-genesis"),
-        "the refusal must tell the operator how to fix it, got: " + refused.getMessage());
+    assertBootFailsClosed(
+        args,
+        "magic 164 is not a published Cardano network — with no shelley-genesis the node cannot"
+            + " know k and must refuse to boot (K-KPARAM)");
   }
 }
