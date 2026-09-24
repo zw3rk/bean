@@ -33,8 +33,8 @@ import java.util.Set;
 /**
  * Deterministic CBOR (de)serialization of a {@link LedgerState.Snapshot} — the settled
  * ledger-accounting checkpoint (plan {@code from-genesis-accounting-and-checkpoint.md} §W2a). It
- * lets a persistent index backend restore the σ / rewards / pots / pool state at (near) the tip
- * on restart instead of re-folding it from genesis; the incremental UTxO stake is deliberately
+ * lets a persistent index backend restore the σ / rewards / pots / pool state at (near) the tip on
+ * restart instead of re-folding it from genesis; the incremental UTxO stake is deliberately
  * <em>not</em> here (the index re-derives it from the persisted UTxO, §W2b).
  *
  * <p><b>Byte-exact contract.</b> Encoding is order-independent: every map is emitted with its keys
@@ -54,9 +54,8 @@ import java.util.Set;
  * {@code currentPoolParams} are captured.
  *
  * <p>Uses the in-repo {@code cbor} codec (the same {@code CborWriter}/{@code CborReader} the
- * index's own projection store uses). This is pure (de)serialization: it takes /
- * returns the public {@link LedgerState.Snapshot} value and never touches {@link LedgerState}'s
- * internals.
+ * index's own projection store uses). This is pure (de)serialization: it takes / returns the public
+ * {@link LedgerState.Snapshot} value and never touches {@link LedgerState}'s internals.
  *
  * <p><b>Size.</b> The three frozen σ snapshots dominate — on mainnet the mark/set/go triple is
  * ~1.3M stake credentials ×3, so the raw CBOR is ≈400–500 MB (preview/preprod tens of MB). The
@@ -87,12 +86,25 @@ public final class LedgerStateCheckpointCodec {
    * producer restart therefore does not need a wipe, it re-learns each key from the next
    * registration or rotation. A v5 checkpoint cannot be read by an older bean.
    *
-   * <p>v6 appends the <b>pending treasury donation</b> — upstream's {@code UTxOState.utxosDonation},
-   * the {@code treasury_donation} (tx body key 22) accrued by valid transactions since the last
-   * epoch boundary. A donation reaches the treasury at the BOUNDARY, never at the transaction, so a
-   * checkpoint cut mid-epoch that omits the accumulator loses every donation accrued so far in that
-   * epoch and the treasury comes up short by exactly that sum at the next boundary. A v2–v5
-   * checkpoint decodes with zero, which is precisely the pre-bump behaviour, so no wipe is needed.
+   * <p>v6 appends the <b>pending treasury donation</b> — upstream's {@code
+   * UTxOState.utxosDonation}, the {@code treasury_donation} (tx body key 22) accrued by valid
+   * transactions since the last epoch boundary. A donation reaches the treasury at the BOUNDARY,
+   * never at the transaction, so a checkpoint cut mid-epoch that omits the accumulator loses every
+   * donation accrued so far in that epoch and the treasury comes up short by exactly that sum at
+   * the next boundary. A v2–v5 checkpoint decodes with zero, which is precisely the pre-bump
+   * behaviour, so no wipe is needed.
+   *
+   * <p>v7 (L-PPFREEZE) extends each stake snapshot a second time, with its own <b>frozen pool
+   * parameters</b> ({@link StakeSnapshot#poolParams()} — cardano-ledger's {@code ssPoolParams}),
+   * the parameters the reward calculation must pay the leader/member split from. The nested stake
+   * snapshot goes from a 3- to a 4-element array and, like the pool-parameters entry since v4, is
+   * self-describing in that count ({@link #readStakeSnapshot}); the TOP-LEVEL arity is unchanged,
+   * so {@link #expectedArity} maps v6 and v7 to the same value. A v2–v6 checkpoint decodes with
+   * {@code null} frozen parameters, which falls back to the live parameter map — precisely the
+   * pre-bump behaviour — until the next self-frozen boundary replaces the snapshot, so a producer
+   * restart onto an existing checkpoint needs no wipe. A v7 checkpoint cannot be read by an older
+   * bean, which is what the bump is for: that reader would demand a 3-element snapshot and fail
+   * loudly rather than misread one.
    *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
@@ -101,9 +113,11 @@ public final class LedgerStateCheckpointCodec {
    * introducing versioning where none exists — its own workstream, on its own recorded trigger.
    * Coupling them would have parked this correctness fix behind that one.
    */
-  public static final int FORMAT_VERSION = 6;
+  public static final int FORMAT_VERSION = 7;
 
-  /** The prior versions v6 still decodes (see the version history above). */
+  /** The prior versions v7 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V6 = 6;
+
   private static final int FORMAT_VERSION_V5 = 5;
 
   private static final int FORMAT_VERSION_V4 = 4;
@@ -112,7 +126,10 @@ public final class LedgerStateCheckpointCodec {
 
   private static final int FORMAT_VERSION_V2 = 2;
 
-  /** Top-level array arity: {@code [magic, version, <19 payload fields>]}. */
+  /**
+   * Top-level array arity: {@code [magic, version, <19 payload fields>]}. Shared by v6 and v7 —
+   * v7's addition is nested inside each stake snapshot, not a new top-level field.
+   */
   private static final int TOP_ARITY = 21;
 
   /** The v5 top-level arity ({@code <18 payload fields>}), still decodable. */
@@ -124,11 +141,12 @@ public final class LedgerStateCheckpointCodec {
   /**
    * The arity each accepted version carries. Version and arity are checked as a PAIR: a stream
    * claiming one version with another's arity is malformed, not merely old, and reading it would
-   * silently misalign every field after the divergence.
+   * silently misalign every field after the divergence. v6 and v7 map to the same value — v7 adds
+   * its field inside the stake snapshot, so the top level did not grow.
    */
   private static long expectedArity(int version) {
     return switch (version) {
-      case FORMAT_VERSION -> TOP_ARITY;
+      case FORMAT_VERSION, FORMAT_VERSION_V6 -> TOP_ARITY;
       case FORMAT_VERSION_V5 -> TOP_ARITY_V5;
       default -> TOP_ARITY_LEGACY;
     };
@@ -191,14 +209,21 @@ public final class LedgerStateCheckpointCodec {
   }
 
   private static void writeStakeSnapshot(CborWriter w, StakeSnapshot s) {
-    // v3: [stake, delegations, poolVrfs/null] — the frozen pool set travels with the snapshot.
-    w.writeArrayHeader(3);
+    // v7: [stake, delegations, poolVrfs/null, poolParams/null] — the frozen pool SET (v3, WP12)
+    // and the frozen pool PARAMETERS (v7, L-PPFREEZE) both travel with the snapshot they were
+    // frozen alongside.
+    w.writeArrayHeader(4);
     writeCredLongMap(w, s.stake());
     writeCredBytesMap(w, s.delegations());
     if (s.poolVrfs() == null) {
       w.writeNull();
     } else {
       writeStrBytesMap(w, s.poolVrfs());
+    }
+    if (s.poolParams() == null) {
+      w.writeNull();
+    } else {
+      writePoolParamsMap(w, s.poolParams());
     }
   }
 
@@ -399,6 +424,7 @@ public final class LedgerStateCheckpointCodec {
     }
     int version = Math.toIntExact(r.readUInt());
     if (version != FORMAT_VERSION
+        && version != FORMAT_VERSION_V6
         && version != FORMAT_VERSION_V5
         && version != FORMAT_VERSION_V4
         && version != FORMAT_VERSION_V3
@@ -409,7 +435,7 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException(
           "ledger checkpoint version " + version + " does not match its arity " + topArity);
     }
-    Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r, version);
+    Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r);
     Map<Credential, Long> rewardBalances = readCredLongMap(r);
     Optional<Pots> pots = readOptionalPots(r);
     Optional<RewardParams> rewardParams = readOptionalRewardParams(r);
@@ -433,7 +459,7 @@ public final class LedgerStateCheckpointCodec {
         version >= FORMAT_VERSION_V5 ? readLeiosKeys(r) : Map.of();
     // v6: the mid-epoch treasury_donation accumulator; absent (and zero) before v6, which is the
     // pre-bump behaviour exactly — an older checkpoint restores as it always did.
-    long pendingTreasuryDonation = version >= FORMAT_VERSION ? r.readUInt() : 0L;
+    long pendingTreasuryDonation = version >= FORMAT_VERSION_V6 ? r.readUInt() : 0L;
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -471,32 +497,46 @@ public final class LedgerStateCheckpointCodec {
     return out;
   }
 
-  private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r, int version) {
+  private static Optional<LedgerState.Snapshot.Snapshots> readSnapshots(CborReader r) {
     if (readNullIfPresent(r)) {
       return Optional.empty();
     }
     requireArray(r, 4, "stake snapshots");
-    StakeSnapshot mark = readStakeSnapshot(r, version);
-    StakeSnapshot set = readStakeSnapshot(r, version);
-    StakeSnapshot go = readStakeSnapshot(r, version);
+    StakeSnapshot mark = readStakeSnapshot(r);
+    StakeSnapshot set = readStakeSnapshot(r);
+    StakeSnapshot go = readStakeSnapshot(r);
     long currentEpoch = r.readUInt();
     return Optional.of(new LedgerState.Snapshot.Snapshots(mark, set, go, currentEpoch));
   }
 
-  private static StakeSnapshot readStakeSnapshot(CborReader r, int version) {
-    if (version == FORMAT_VERSION_V2) {
-      // v2: [stake, delegations] — no frozen pool set (legacy fallback semantics apply).
-      requireArray(r, 2, "stake snapshot");
-      Map<Credential, Long> stake = readCredLongMap(r);
-      Map<Credential, byte[]> delegations = readCredBytesMap(r);
-      return new StakeSnapshot(stake, delegations);
+  /**
+   * One stake snapshot, <b>self-describing</b> in its own element count, the same way a
+   * pool-parameters entry has been since v4:
+   *
+   * <ul>
+   *   <li>2 — v2: {@code [stake, delegations]}, no frozen pool set;
+   *   <li>3 — v3-v6 (WP12): {@code + poolVrfs/null};
+   *   <li>4 — v7 (L-PPFREEZE): {@code + poolParams/null}.
+   * </ul>
+   *
+   * <p>Reading the declared arity rather than deriving it from the top-level version is safe here
+   * and is NOT the laxity the top-level version/arity pairing guards against: a definite-length
+   * nested array is self-delimiting, so a count that does not match the version cannot misalign the
+   * fields after it — whereas a wrong TOP-LEVEL arity would silently shift every payload field.
+   * What an absent element means is fixed by its position, not by who wrote it: no frozen pool set,
+   * or no frozen parameters, each falling back to the live map as it always did.
+   */
+  private static StakeSnapshot readStakeSnapshot(CborReader r) {
+    long fields = r.readArrayHeader();
+    if (fields < 2 || fields > 4) {
+      throw new IllegalStateException("stake snapshot has " + fields + " fields, expected 2-4");
     }
-    // v3 (WP12): [stake, delegations, poolVrfs/null] — the snapshot's frozen pool set.
-    requireArray(r, 3, "stake snapshot");
     Map<Credential, Long> stake = readCredLongMap(r);
     Map<Credential, byte[]> delegations = readCredBytesMap(r);
-    Map<String, byte[]> poolVrfs = readNullIfPresent(r) ? null : readStrBytesMap(r);
-    return new StakeSnapshot(stake, delegations, poolVrfs);
+    Map<String, byte[]> poolVrfs = fields >= 3 && !readNullIfPresent(r) ? readStrBytesMap(r) : null;
+    Map<String, PoolParameters> poolParams =
+        fields >= 4 && !readNullIfPresent(r) ? readPoolParamsMap(r) : null;
+    return new StakeSnapshot(stake, delegations, poolVrfs, poolParams);
   }
 
   private static Optional<Pots> readOptionalPots(CborReader r) {
