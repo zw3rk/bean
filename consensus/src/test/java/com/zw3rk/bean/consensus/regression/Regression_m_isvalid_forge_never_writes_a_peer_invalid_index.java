@@ -109,24 +109,36 @@ final class Regression_m_isvalid_forge_never_writes_a_peer_invalid_index {
 
   @Test
   void theEncoderStillFaithfullyWritesAnIndexItIsGiven() {
-    // Why the invariant has to live at admission and not in the encoder: BlockForge.body writes
-    // exactly what RawTx.valid() says, and it must keep doing so (a genuine phase-2-invalid
-    // transaction has to be expressible, and the Dijkstra w35/w36 bodies round-trip through it).
-    // This is the shape the pre-fix mempool handed the forge for the hostile submission above — a
-    // body every stock node rejects, from one peer-supplied byte.
+    // Why the invariant has to live at admission and at the mempool→forge boundary, and NOT in the
+    // encoder: BlockForge.body writes exactly what RawTx.valid() says, and it must keep doing so (a
+    // genuine phase-2-invalid transaction has to be expressible, and the Dijkstra w35/w36 bodies
+    // round-trip through it). This is the body the pre-fix mempool produced for the hostile
+    // submission above — one every stock node rejects, from one peer-supplied byte.
     Signed hostile = signedTransfer(false);
-    RawTx asStoredBeforeTheFix =
-        Mempool.Tx.decode(hostile.standalone())
-            .toRawTx()
-            .orElseThrow(() -> new AssertionError("the decoded tx carries raw bytes"));
-    assertTrue(!asStoredBeforeTheFix.valid(), "the wire flag decodes verbatim — by design");
+    Mempool.Tx decoded = Mempool.Tx.decode(hostile.standalone());
+    assertTrue(!decoded.valid(), "the wire flag decodes verbatim — by design, the decoder is a lens");
 
-    BlockBody body = BlockForge.body(List.of(asStoredBeforeTheFix));
+    BlockBody body =
+        BlockForge.body(List.of(new RawTx(hostile.body(), hostile.wits(), null, decoded.valid())));
     assertArrayEquals(
         new CborWriter().writeArrayHeader(1).writeUInt(0).toByteArray(),
         body.invalidTransactions(),
         "the encoder writes index 0 into invalid_transactions — which is exactly why no such RawTx"
             + " may ever come out of the mempool");
+  }
+
+  @Test
+  void aNotLocallyValidTransactionIsNotAForgeInputAtAll() {
+    // The fail-closed backstop at the single boundary every production forge path crosses. Even if
+    // a transaction carrying valid=false somehow reached the held set, it is not packable: bean's
+    // forge has no local phase-2 verdict seam that could justify marking an index invalid.
+    Mempool.Tx notLocallyValid = Mempool.Tx.decode(signedTransfer(false).standalone());
+    assertTrue(
+        notLocallyValid.toRawTx().isEmpty(),
+        "a transaction that is not locally established valid is not a forge input");
+    assertTrue(
+        Mempool.Tx.decode(signedTransfer(true).standalone()).toRawTx().isPresent(),
+        "the honest transaction still packs");
   }
 
   @Test
@@ -157,7 +169,7 @@ final class Regression_m_isvalid_forge_never_writes_a_peer_invalid_index {
   // ---- fixtures ------------------------------------------------------------------------------
 
   /** A signed standalone transaction together with the parts a test needs to inspect. */
-  private record Signed(byte[] body, byte[] standalone, int validityFlagOffset) {}
+  private record Signed(byte[] body, byte[] wits, byte[] standalone, int validityFlagOffset) {}
 
   /**
    * A script-free one-in/one-out transfer in the Conway 4-element standalone envelope, carrying a
@@ -178,7 +190,7 @@ final class Regression_m_isvalid_forge_never_writes_a_peer_invalid_index {
             .writeNull()
             .toByteArray();
     // [0x84][body…][wits…][is_valid][0xf6] — the flag sits one byte before the trailing null.
-    return new Signed(body, standalone, standalone.length - 2);
+    return new Signed(body, wits, standalone, standalone.length - 2);
   }
 
   /** One input, one output, a fee — no scripts, no redeemers, nothing phase-2 can touch. */
