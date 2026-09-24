@@ -33,6 +33,27 @@ public final class Rewards {
   private static final Ratio D_CAP = Ratio.of(4, 5);
 
   /**
+   * L-PLEDGE: a pool's declared pledge as the non-negative integer the wire actually carries.
+   *
+   * <p>{@code pool_params.pledge} is a {@code coin = uint}, so the certificate may declare anything
+   * in {@code [0, 2^64−1]}, and upstream holds it as a {@code Coin} — a Haskell {@code Integer}
+   * decoded through {@code Word64}. bean's decoder ({@code StakeDelegationCerts:530}) keeps the raw
+   * 64 bits in a {@code long}, which is the right representation (the two re-encode sites,
+   * {@code StakingQueryCodec} and {@code LedgerStateCheckpointCodec}, {@code writeUInt} them back
+   * bit-for-bit), but it means every arithmetic <em>reading</em> of the value must be unsigned.
+   * Read signed, {@code 2^64−1} is {@code −1}: it satisfies any pledge test and enters the
+   * saturation term as a small negative relative pledge.
+   *
+   * <p>Not a decode-time range check: the network accepts such a registration, so rejecting it
+   * would false-reject a canonical block (#156).
+   */
+  private static BigInteger pledgeExact(long pledge) {
+    return pledge >= 0
+        ? BigInteger.valueOf(pledge)
+        : BigInteger.valueOf(pledge).add(BigInteger.ONE.shiftLeft(64));
+  }
+
+  /**
    * η for Conway ({@code d = 0}): {@code blocksMade / floor(f · epochLength)}. Delegates to the
    * d-aware form below — the common call shape for the post-decentralisation eras.
    */
@@ -165,7 +186,9 @@ public final class Rewards {
       return BigInteger.ZERO;
     }
     Ratio z0 = Ratio.of(1, nOpt);
-    Ratio cappedPledge = z0.min(Ratio.of(pledge, totalStake));
+    // L-PLEDGE: p' = min(z0, pledge/totalStake) over the UNSIGNED declared pledge. Read signed, a
+    // 2^64−1 pledge is −1 and yields a small negative p' instead of saturating at z0.
+    Ratio cappedPledge = z0.min(new Ratio(pledgeExact(pledge), BigInteger.valueOf(totalStake)));
     Ratio cappedStake = z0.min(Ratio.of(poolStake, totalStake));
     Ratio left = Ratio.ofLong(availableRewards).divide(Ratio.ONE.add(a0));
     // z0Factor = (s' − p'·(z0 − s')/z0) / z0
@@ -194,7 +217,10 @@ public final class Rewards {
    */
   public static BigInteger poolPotExact(
       long pledge, long ownerStake, Ratio apparentPerformance, BigInteger optimalReward) {
-    if (pledge > ownerStake) {
+    // L-PLEDGE: the pledge is a wire uint held as raw bits, so the test is unsigned. Signed, a
+    // 2^64−1 pledge reads as −1, is "met" by every owner stake, and the pool is paid its full pot
+    // where upstream (mkPoolRewardInfo, pledge as an Integer Coin) pays it mempty.
+    if (pledgeExact(pledge).compareTo(BigInteger.valueOf(ownerStake)) > 0) {
       return BigInteger.ZERO; // pledge not met: the pool earns nothing
     }
     return apparentPerformance.multiply(new Ratio(optimalReward, BigInteger.ONE)).floor();
