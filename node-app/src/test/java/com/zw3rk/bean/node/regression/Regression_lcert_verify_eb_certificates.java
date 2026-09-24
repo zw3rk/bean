@@ -33,6 +33,7 @@ import com.zw3rk.bean.network.protocols.leios.LeiosCertificate;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.node.SyntheticLeiosBlocks;
 import com.zw3rk.bean.node.leios.LeiosCertValidationException;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -179,7 +180,8 @@ final class Regression_lcert_verify_eb_certificates {
     List<byte[]> k = keys(c);
     LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(), verifier::verify);
+        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(),
+            EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
 
     byte[] announcedEb = filled(32, 0x0E);
     SyntheticLeiosBlocks.Built announcer =
@@ -218,7 +220,8 @@ final class Regression_lcert_verify_eb_certificates {
     List<byte[]> k = keys(c);
     LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(), verifier::verify);
+        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(),
+            EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
 
     byte[] announcedEb = filled(32, 0x0E);
     SyntheticLeiosBlocks.Built announcer =
@@ -252,7 +255,8 @@ final class Regression_lcert_verify_eb_certificates {
     List<byte[]> k = keys(c);
     LeiosCertVerifier verifier = new LeiosCertVerifier(c, k, TAU_NUM, TAU_DEN);
     EbFoldingBlockSink sink =
-        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(), verifier::verify);
+        new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(),
+            EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
 
     byte[] announcedEb = filled(32, 0x0E);
     SyntheticLeiosBlocks.Built announcer =
@@ -293,7 +297,7 @@ final class Regression_lcert_verify_eb_certificates {
             rec,
             (slot, eb) ->
                 Arrays.equals(eb, announcedEb) ? Optional.of(expectedClosure) : Optional.empty(),
-            verifier::verify);
+            EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
@@ -333,7 +337,7 @@ final class Regression_lcert_verify_eb_certificates {
             rec,
             (slot, eb) ->
                 Arrays.equals(eb, announcedEb) ? Optional.of(expectedClosure) : Optional.empty(),
-            verifier::verify);
+            EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
@@ -379,5 +383,140 @@ final class Regression_lcert_verify_eb_certificates {
             null);
 
     assertThrows(LeiosCertValidationException.class, () -> sink.applyDecoded(pre));
+  }
+
+  // ---- L-CERT fail-open: "cannot verify" is neither accept nor reject ------------------------
+  //
+  // The fix above verified certificates, but the WIRING was fail-open, so on the node shape L-CERT
+  // defends it was a no-op. `FullNodeMain`'s verifier returned `true` whenever no Leios producer
+  // had been built — and `leiosProducerRef` is null unless (leiosProduce && producerMode), i.e. on
+  // every NON-PRODUCING FOLLOWER. The attacker in the finding is a producer; the victims are
+  // followers; followers were the configuration that still accepted. Nothing caught it because no
+  // test exercised the no-producer path — `EbFoldingBlockSink.CertVerifier` had no test user at
+  // all.
+  //
+  // The verdict is now tri-state. These tests pin the behaviour of the third state.
+
+  /** A verifier that CANNOT check — the no-producer / no-committee case, not a bad certificate. */
+  private static final EbFoldingBlockSink.CertVerifier CANNOT_VERIFY =
+      (cert, parent) -> EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+
+  /** Announcer + CertRB carrying a genuinely valid certificate, with its closure available. */
+  private record Scenario(
+      EbFoldingBlockSink sink,
+      RecordingSink rec,
+      SyntheticLeiosBlocks.Built announcer,
+      SyntheticLeiosBlocks.Built certRb,
+      List<byte[]> closure) {}
+
+  private static Scenario scenarioWith(EbFoldingBlockSink.CertVerifier verifier) {
+    RecordingSink rec = new RecordingSink();
+    LeiosCommittee c = committee();
+    byte[] announcedEb = filled(32, 0x0E);
+    List<byte[]> closure = List.of(new byte[] {0x11, 0x22});
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec,
+            (slot, eb) -> Arrays.equals(eb, announcedEb) ? Optional.of(closure) : Optional.empty(),
+            verifier);
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            100,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    byte[] validCert = createRespinCert(c, List.of(1, 2), announcer.headerHash());
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(
+            2, 120, announcer.headerHash(), null, true, validCert, List.of());
+    return new Scenario(sink, rec, announcer, certRb, closure);
+  }
+
+  @Test
+  void unverifiableCertificateDoesNotFoldTheClosure() {
+    // THE test for the fail-open. The certificate is valid and the closure IS available, so the
+    // only thing standing between the EB's transactions and the live UTxO is the verdict. Under the
+    // old wiring this folded (`return true`); it must not.
+    Scenario sc = scenarioWith(CANNOT_VERIFY);
+    sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
+    sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
+
+    assertEquals(2, sc.rec().applied.size(), "both blocks still apply — MONITOR must not wedge");
+    assertTrue(
+        sc.rec().closures.isEmpty(),
+        "the EB closure must NOT be folded on a certificate that could not be verified —"
+            + " this is the assertion the fail-open would fail");
+  }
+
+  @Test
+  void unverifiableCertificateIsCountedInItsOwnClass() {
+    // Not merged into UNOBTAINABLE: there bean lacks the data but the certificate's authority is
+    // established; here bean has the data and no basis to trust it. Conflating them hides a node
+    // silently applying attacker-chosen transactions behind a data-availability counter.
+    Scenario sc = scenarioWith(CANNOT_VERIFY);
+    LeiosClosureDivergence divergence = new LeiosClosureDivergence();
+    sc.sink().setClosureDivergence(divergence);
+    sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
+    sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
+
+    assertEquals(
+        1, divergence.count(LeiosClosureDivergence.Kind.UNVERIFIED_CERT), "own counter, incremented");
+    assertEquals(
+        0,
+        divergence.count(LeiosClosureDivergence.Kind.UNOBTAINABLE),
+        "and NOT filed as a data-availability fault");
+    assertTrue(
+        divergence.statusLine().contains("unverified-cert=1"),
+        "the operator sees it on every status line, not once in a banner");
+  }
+
+  @Test
+  void unverifiableCertificateIsRejectedUnderEnforce() {
+    Scenario sc = scenarioWith(CANNOT_VERIFY);
+    sc.sink().setCertEnforce(true);
+    sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
+
+    LeiosCertValidationException ex =
+        assertThrows(
+            LeiosCertValidationException.class,
+            () ->
+                sc.sink()
+                    .applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block()));
+    assertTrue(ex.getMessage().contains("could NOT be verified"));
+  }
+
+  @Test
+  void aSinkWiredNotToVerifyDoesNotFoldOnAnUncheckedCertificate() {
+    // NOT_WIRED is the posture a site chooses when it KNOWS it cannot check (no committee). It must
+    // behave like any other UNVERIFIABLE source: body-only, never a fold on an unchecked
+    // certificate.
+    //
+    // Gap 3 — accept-all being inherited SILENTLY by a production sink — is guarded separately, at
+    // build time, by Regression_lcert_every_production_sink_declares_a_cert_posture. Flipping the
+    // field default was tried instead and rejected on evidence: 48 closure-mechanics tests broke
+    // with messages pointing at the closure machinery rather than at the missing wiring.
+    Scenario sc = scenarioWith(EbFoldingBlockSink.CertVerifier.NOT_WIRED);
+    sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
+    sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
+
+    assertTrue(sc.rec().closures.isEmpty(), "an unwired sink must not fold a certified closure");
+  }
+
+  @Test
+  void aCheckedVerifierStillDistinguishesValidFromInvalid() {
+    // The adapter must not turn a real verifier's `false` into UNVERIFIABLE: a bad certificate is
+    // still a hard reject, and that distinction is what keeps the MONITOR fallback narrow.
+    assertEquals(
+        EbFoldingBlockSink.CertVerdict.VALID,
+        EbFoldingBlockSink.CertVerifier.ofChecked((c, p) -> true).verify(null, null));
+    assertEquals(
+        EbFoldingBlockSink.CertVerdict.INVALID,
+        EbFoldingBlockSink.CertVerifier.ofChecked((c, p) -> false).verify(null, null));
+    assertEquals(
+        EbFoldingBlockSink.CertVerdict.UNVERIFIABLE,
+        EbFoldingBlockSink.CertVerifier.NOT_WIRED.verify(null, null));
   }
 }
