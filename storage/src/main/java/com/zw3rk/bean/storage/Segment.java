@@ -46,6 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class Segment implements AutoCloseable {
 
+  private static final System.Logger LOG = System.getLogger(Segment.class.getName());
+
   /** A record's identity and byte locations within this segment, handed to the manager's index. */
   record Located(
       long blockNo,
@@ -88,6 +90,20 @@ final class Segment implements AutoCloseable {
   private long lastSlot = -1;
   private volatile boolean retired;
   private boolean dirty;
+
+  /**
+   * S-IMM-FSYNCERR — set once a durability force on this segment has failed, and never cleared.
+   *
+   * <p>A failed {@code fsync} is not a transient condition to retry. Since Linux 4.13 the kernel
+   * reports a writeback error <em>once</em> and then drops the dirty pages; a second {@code force}
+   * therefore returns success on data that no longer exists anywhere. Leaving {@code dirty} set and
+   * letting the next cadence retry — which is what this did — converts "the disk lost your blocks"
+   * into "everything is durable", and {@code ImmutableDb.sync()} then publishes {@code durableTip =
+   * tip} for records that are not on disk. That is the frontier the UTxO-overlay checkpoint is
+   * clamped to. Durability for this segment cannot be re-established in this process, so it is
+   * refused from here on and an operator has to intervene.
+   */
+  private boolean fsyncFailed;
 
   /** Open (creating if absent) the segment file. The caller must {@link #scan} before appending. */
   Segment(int id, Path file) {
@@ -194,7 +210,12 @@ final class Segment implements AutoCloseable {
       if (!readOnly && dirty) {
         // Deferred appends must not outlive the descriptor that buffered them: force with the same
         // durability close() would have given them, so releasing is never weaker than closing.
-        c.force(true);
+        try {
+          c.force(true);
+        } catch (IOException | RuntimeException failure) {
+          poisonDurability(failure); // S-IMM-FSYNCERR: still unrecoverable when it happens here
+          throw failure;
+        }
         dirty = false;
       }
       channel = null;
@@ -217,6 +238,48 @@ final class Segment implements AutoCloseable {
    */
   @SuppressWarnings("NonFinalStaticField")
   static volatile java.util.function.IntConsumer forceRecorderForTest;
+
+  /**
+   * The one place a durability force is issued (S-IMM-FSYNCERR). Refuses outright once a previous
+   * force on this segment has failed, and poisons the segment when this one does.
+   */
+  private void forceForDurability() throws IOException {
+    requireDurable();
+    try {
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_FSYNC);
+      channel().force(false);
+    } catch (IOException | RuntimeException failure) {
+      poisonDurability(failure);
+      throw failure;
+    }
+  }
+
+  /** Refuse any durability claim on a segment whose force has already failed once. */
+  private void requireDurable() {
+    if (fsyncFailed) {
+      throw new StorageException(
+          "segment "
+              + file
+              + " has an unrecoverable fsync failure; its durability cannot be re-established"
+              + " (S-IMM-FSYNCERR) — the settled store must not advance its durable frontier");
+    }
+  }
+
+  /** Mark durability permanently lost for this segment, loudly and exactly once. */
+  private void poisonDurability(Throwable cause) {
+    if (fsyncFailed) {
+      return;
+    }
+    fsyncFailed = true;
+    LOG.log(
+        System.Logger.Level.ERROR,
+        "✗ fsync of settled segment "
+            + file
+            + " FAILED — the pages it covered may have been dropped by the kernel and cannot be"
+            + " re-written; this store will not advance its durable frontier again"
+            + " (S-IMM-FSYNCERR)",
+        cause);
+  }
 
   /** Note a completed durability force for {@link #forceRecorderForTest}. */
   private void recordForce() {
@@ -553,7 +616,7 @@ final class Segment implements AutoCloseable {
       suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
       appendOffset = writeFullyAt(suffix, p);
       if (fsync) {
-        channel().force(false); // fsync the settled block so a crash cannot lose it (C-2)
+        forceForDurability(); // fsync the settled block so a crash cannot lose it (C-2)
         dirty = false;
         recordForce();
       } else {
@@ -576,17 +639,18 @@ final class Segment implements AutoCloseable {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot sync");
     }
+    requireDurable(); // refuse before the dirty check: a poisoned segment is never "clean"
     if (!dirty) {
       return false;
     }
     try {
-      channel().force(false);
-      dirty = false;
-      recordForce();
-      return true;
+      forceForDurability();
     } catch (IOException e) {
       throw new StorageException("fsync of segment " + file + " failed", e);
     }
+    dirty = false;
+    recordForce();
+    return true;
   }
 
   /**
@@ -659,7 +723,12 @@ final class Segment implements AutoCloseable {
     }
     try {
       if (!readOnly) {
-        c.force(true);
+        try {
+          c.force(true);
+        } catch (IOException | RuntimeException failure) {
+          poisonDurability(failure); // S-IMM-FSYNCERR
+          throw failure;
+        }
       }
       c.close();
     } catch (IOException e) {

@@ -573,16 +573,35 @@ public final class ImmutableDb implements AutoCloseable {
    */
   @Override
   public synchronized void close() {
+    RuntimeException failure = null;
     try {
       if (!readOnly) {
         sync();
         writeIndex(); // persist the segment-aware index so the next open skips the scan
       }
+    } catch (IOException e) {
+      failure = new StorageException("closing ImmutableDb at " + dir + " failed", e);
+    } catch (RuntimeException e) {
+      // S-IMM-FSYNCERR: an unrecoverable segment fsync failure arrives here out of sync(). The
+      // index sidecar is a CLAIM that every indexed record is on disk at the recorded offsets, so
+      // it must not be published for a store whose durability has failed — the next open then
+      // rebuilds from what the segments actually contain. The descriptors are still released
+      // below, and the failure still reaches the caller.
+      failure = e;
+    }
+    try {
       for (Segment seg : segments.values()) {
         seg.close();
       }
-    } catch (IOException e) {
-      throw new StorageException("closing ImmutableDb at " + dir + " failed", e);
+    } catch (RuntimeException e) {
+      if (failure == null) {
+        failure = e;
+      } else {
+        failure.addSuppressed(e);
+      }
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 

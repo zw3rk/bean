@@ -139,7 +139,11 @@ final class RollbackUtxoStoreSupport {
     IMMUTABLE_SEGMENT_APPEND_IDENTITY,
     // Fires immediately after the directory fsync that makes a NEWLY CREATED segment file's
     // directory entry durable, and therefore before that segment's first record (S-IMM-DIRSYNC).
-    IMMUTABLE_SEGMENT_DIRECTORY_FSYNC;
+    IMMUTABLE_SEGMENT_DIRECTORY_FSYNC,
+    // Fires immediately BEFORE a segment's durability force. Injecting here models the Linux >= 4.13
+    // contract that an fsync error is reported once and the dirty pages are then dropped: the first
+    // force fails, the retry "succeeds" on data that is gone (S-IMM-FSYNCERR).
+    IMMUTABLE_SEGMENT_FSYNC;
 
     static List<FaultPoint> settlementPoints() {
       return List.of(
