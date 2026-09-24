@@ -84,7 +84,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway · activation: default; V1, Byron any version_
 - [x] **P-FORCE** — High — `C` — **FIXED `ade0e776d`** (merged `b28a07083`; plutus-uplc 1522/0, ConformanceTest 999/999 unchanged, independently re-verified) — Builtin over-force / under-apply errors deferred to saturation or halt; a discarded mis-forced builtin succeeds  
       _plutus-uplc · activation: default, all versions_
-- [ ] **P-DATACOST** — High — `C` — Constant-cost Data builtins do an unbudgeted O(bytes×depth) re-decoding walk  
+- [x] **P-DATACOST** — High — `C` — **FIXED `1ba501bb6`** (per-model read-mask: a size no cost function reads is never computed; charge byte-identical, proven by a mask-soundness sweep over every builtin of every variant; measured 4210 µs → 1.8 µs per `unConstrData` costing on a 1.1 KB / 300-deep Data; plutus-uplc 1529/0, ConformanceTest 999/0 unchanged) — Constant-cost Data builtins do an unbudgeted O(bytes×depth) re-decoding walk  
       _plutus-uplc · activation: default; mempool + follow_
 - [ ] **D-BVEC** — High — `C` — Segregated body vectors not length-checked; short witness vector padded with an empty set  
       _ledger-conway · activation: default follow_
@@ -172,9 +172,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway / node-app · activation: default snapshot boot_
 - [ ] **L-PLEDGE** — Medium — `C` — Pledge decoded unranged, compared signed → `2^64−1` pledge paid full rewards  
       _ledger-conway · activation: default_
-- [ ] **P-CASECONST** — Medium — `P` — `case` on a builtin constant gated by UPLC version only, no PV/variant gate  
+- [x] **P-CASECONST** — Medium — `P` → **CONFIRMED** — **FIXED `c73ba65be`** (upstream installs `unavailableCaserBuiltin` below `vanRossemPV` for V1/V2/V3 alike, so the gate keys on the semantics variant: available iff D or E; default stays E so the corpus's 26 `term/constant-case` cases are untouched; plutus-uplc 1533/0, ConformanceTest 999/0 unchanged) — `case` on a builtin constant gated by UPLC version only, no PV/variant gate  
       _plutus-uplc · activation: V3 PV9–10_
-- [ ] **P-LISTMEM** — Medium — `P` — List size measure is element count, not sum (`listToArray`)  
+- [x] **P-LISTMEM** — Medium — `P` → **NOT A BUG, no change** (`ExMemoryUsage.hs` @ `252301c`: `instance ExMemoryUsage [a]` — no element constraint — walks the spine in batches of 100 and flattens to `length xs`; `ListCostedByLength` does not exist at this pin; `instance ExMemoryUsage (Vector a) = Vector.length`. bean's `elems.size()` is already correct and the proposed `listToArray` override would have been a consensus divergence. Guarded by `Regression_p_listmem_list_measure_is_length_not_sum`, which uses multi-word elements — the corpus's two `listToArray` cases use nine 1-word ints, where sum and length coincide.) — List size measure is element count, not sum (`listToArray`)  
       _plutus-uplc · activation: V3 PV11_
 - [ ] **O-PEERS** — Medium — `C` — `/peers` inherits `--metrics-bind`; an off-box metrics deployment silently exposes producer topology, unauthenticated  
       _node-app · activation: off-box metrics_
@@ -219,9 +219,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: apply throw_
 - [ ] **L-DISJ** — Low-Med — `C` — `ScriptPurposePlan` disjointness has no PV gate; whole family (incl. `MissingRequiredDatums`) default-off  
       _ledger-conway · activation: armed only_
-- [ ] **P-ARRLENIENT** — Low-Med — `C` — `indexArray`/`lengthOfArray` accept a `list`  
+- [x] **P-ARRLENIENT** — Low-Med — `C` — **FIXED `17642aba7`** (upstream's denotations unlift a `Vector` and `structuralUnliftingError` anything else; no bean path ever produces a list here — `listToArray`, the parser and the flat decoder all build a `ProtoArray`; plutus-uplc 1538/0, ConformanceTest 999/0 unchanged) — `indexArray`/`lengthOfArray` accept a `list`  
       _plutus-uplc · activation: V3 PV11_
-- [ ] **P-VALUEAVAIL** — Low — `P` — CIP-153 `Value` builtins listed as available at PV11  
+- [x] **P-VALUEAVAIL** — Low — `P` → **NOT A BUG, no change** (`Common/Versions.hs` @ `252301c` `batch6 = [ExpModInteger, DropList, LengthOfArray, ListToArray, IndexArray, Bls12_381_G1_multiScalarMul, Bls12_381_G2_multiScalarMul, InsertCoin, LookupCoin, UnionValue, ValueContains, ValueData, UnValueData, ScaleValue]` — all seven CIP-153 `Value` builtins ARE in batch6, and they have to be for upstream's own `testPermittedBuiltins` count of 101 at V3/PV11 to hold. Already pinned by `BuiltinAvailabilityTest` (`BATCH6 = range(87, 100)`).) — CIP-153 `Value` builtins listed as available at PV11  
       _plutus-uplc · activation: V3 PV11_
 - [ ] **R-REUSE3X** — Low-Med — `C` — New reuse counters over-count 3× (three sinks share one record, no dedup)  
       _node-app · activation: diagnostics_
