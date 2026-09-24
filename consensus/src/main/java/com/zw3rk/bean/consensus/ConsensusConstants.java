@@ -25,9 +25,17 @@ public final class ConsensusConstants {
   private ConsensusConstants() {}
 
   /**
-   * The Ouroboros security parameter k (mainnet: 2160) — the maximum rollback depth a settled
-   * chain must tolerate. Bounds the undo log, the deep-rollback guard, and each candidate
-   * fragment's window.
+   * <b>Mainnet's</b> Ouroboros security parameter k — the maximum rollback depth a settled chain
+   * must tolerate. Bounds the undo log, the deep-rollback guard, and each candidate fragment's
+   * window.
+   *
+   * <p><b>k is per-network, not a constant of the protocol</b> (K-KPARAM). Preprod coincides with
+   * mainnet at 2160, but Preview declares 432 and the magic-164 Leios devnet declares 108. A node
+   * that bounds its committed store by this value on such a network accepts (and destructively
+   * re-folds) reorgs 5× / 20× deeper than the protocol permits, and never bans a peer offering
+   * one. Every network-scoped user must therefore resolve k from that network's {@code
+   * shelley-genesis.json} — see {@code com.zw3rk.bean.node.SecurityParam} — and use this
+   * constant only as mainnet's published value.
    */
-  public static final int SECURITY_PARAM_K = 2160;
+  public static final int MAINNET_SECURITY_PARAM_K = 2160;
 }

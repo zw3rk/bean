@@ -147,7 +147,16 @@ tasks.test {
     // cannot install libsodium. That made the harness pass alone and fail in the full suite purely
     // on class order. They run in their own JVM instead: see the bootHarnessTest task below, which
     // `check` depends on, so this splits the JVM without dropping the coverage.
-    filter { excludeTestsMatching("*BootHarnessTest") }
+    //
+    // The same applies to EVERY test that drives FullNodeMain.run: the boot also arms the
+    // process-global Leios wire latch (LeiosPrototype.arm, W35 without a dijkstra-genesis), which a
+    // later W36 test in the same JVM cannot re-arm — Regression_w36_gateB_partial_withdrawal_closure
+    // failed exactly that way when Regression_k_kparam_* first landed in the shared JVM. Any new
+    // boot-driving class belongs in this list and in bootHarnessTest's include below.
+    filter {
+        excludeTestsMatching("*BootHarnessTest")
+        excludeTestsMatching("*Regression_k_kparam_*")
+    }
 }
 
 // σ-7 (task #33): the self-frozen-σ measurements against node-1's own settled ledger-checkpoint and
@@ -193,7 +202,11 @@ tasks.register<Test>("bootHarnessTest") {
     classpath = sourceSets["test"].runtimeClasspath
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     useJUnitPlatform()
-    filter { includeTestsMatching("*BootHarnessTest") }
+    filter {
+        includeTestsMatching("*BootHarnessTest")
+        // K-KPARAM: boots the real node six times to read the k each network's store is bounded by.
+        includeTestsMatching("*Regression_k_kparam_*")
+    }
     // Same daemon-vs-forked-JVM gotcha as tasks.test: forward the native paths the boot needs.
     listOf(
             "cardano.bean.libsodium.path",

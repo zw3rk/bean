@@ -139,10 +139,11 @@ public record MultiPeerConfig(
 
   /**
    * The Ouroboros common-prefix bound k default — mainnet's 2160. The follower's deep-rollback
-   * guard and each candidate fragment's window default to this; the node wiring keeps it in
-   * lock-step with the ChainDb's k.
+   * guard and each candidate fragment's window default to this; the node wiring overrides it with
+   * {@code chainDb.maxRollbackDepth()}, so the follower's BAN-vs-re-anchor verdict is always the
+   * committed store's own bound — 108 on magic-164, 432 on Preview (K-KPARAM).
    */
-  public static final int DEFAULT_SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
+  public static final int DEFAULT_SECURITY_PARAM_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
 
   /** The default hot ceiling: unbounded ⇒ every connected peer is hot (the warm/hot split off). */
   public static final int DEFAULT_HOT_TARGET = Integer.MAX_VALUE;

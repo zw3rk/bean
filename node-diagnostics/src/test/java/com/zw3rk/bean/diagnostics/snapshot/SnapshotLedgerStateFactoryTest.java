@@ -28,6 +28,10 @@ import org.junit.jupiter.api.Test;
 
 final class SnapshotLedgerStateFactoryTest {
 
+  /** The undo-log depth (K-KPARAM); mainnet's k keeps these cases exactly as they were. */
+  private static final int UNDO_DEPTH_K =
+      com.zw3rk.bean.consensus.ConsensusConstants.MAINNET_SECURITY_PARAM_K;
+
   @Test
   void snapshotlessGenesisUsesTheSuppliedCanonicalSeedOnce() {
     int[] seedCalls = {0};
@@ -44,7 +48,15 @@ final class SnapshotLedgerStateFactoryTest {
 
     LedgerStateTracker tracker =
         SnapshotLedgerStateFactory.build(
-            null, null, "devnet", false, Optional.of(genesis), Optional.empty(), 20L, 45_000_000L);
+            null,
+            null,
+            "devnet",
+            false,
+            Optional.of(genesis),
+            Optional.empty(),
+            20L,
+            45_000_000L,
+            UNDO_DEPTH_K);
 
     assertNotNull(tracker);
     assertEquals(1, seedCalls[0]);
@@ -62,7 +74,8 @@ final class SnapshotLedgerStateFactoryTest {
             Optional.empty(),
             Optional.empty(),
             20L,
-            45_000_000L));
+            45_000_000L,
+            UNDO_DEPTH_K));
   }
 
   @Test

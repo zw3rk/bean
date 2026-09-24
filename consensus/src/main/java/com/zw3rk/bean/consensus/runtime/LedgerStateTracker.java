@@ -71,8 +71,13 @@ public final class LedgerStateTracker
 
   private static final System.Logger LOG = System.getLogger(LedgerStateTracker.class.getName());
 
-  /** The Praos security parameter k — the maximum rollback depth the undo log must cover. */
-  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
+  /**
+   * The undo-log depth used when a caller names none — <b>mainnet's</b> k. k is per-network
+   * (K-KPARAM), so the live composition root passes the k it resolved from this network's genesis;
+   * this default serves the schedule-only constructors (tests, offline replays) that have no
+   * network to resolve from.
+   */
+  private static final int DEFAULT_UNDO_DEPTH_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
 
   private final LedgerState ledgerState;
   private final EpochSchedule epochs;
@@ -177,6 +182,22 @@ public final class LedgerStateTracker
       long slotCoeffInverse,
       long epochLength,
       long maxSupply) {
+    this(ledgerState, epochs, slotCoeffInverse, epochLength, maxSupply, DEFAULT_UNDO_DEPTH_K);
+  }
+
+  /**
+   * As above, with this network's Ouroboros k as the undo log's depth (K-KPARAM). The log must
+   * cover every rollback the committed store admits, so the composition root passes the same k it
+   * bounded {@code ChainDb} with — 108 on magic-164, 432 on Preview, 2160 on mainnet/preprod —
+   * rather than the compiled mainnet value on every network.
+   */
+  public LedgerStateTracker(
+      LedgerState ledgerState,
+      EpochSchedule epochs,
+      long slotCoeffInverse,
+      long epochLength,
+      long maxSupply,
+      int undoDepthK) {
     this.ledgerState = ledgerState;
     this.epochs = epochs;
     this.slotCoeffInverse = slotCoeffInverse;
@@ -195,7 +216,7 @@ public final class LedgerStateTracker
     // (never through this tracker) and manages d itself per epoch; it is unaffected.
     ledgerState.setDecentralisation(com.zw3rk.bean.ledger.conway.Ratio.ZERO);
     if (epochs != null) {
-      ledgerState.enableJournal(SECURITY_PARAM_K);
+      ledgerState.enableJournal(undoDepthK);
     }
   }
 

@@ -83,8 +83,16 @@ import java.util.Set;
  */
 public final class SnapshotUtxoLsm implements LiveUtxo {
 
-  /** The security parameter k — the maximum rollback depth (Praos). */
-  private static final int SECURITY_PARAM_K = ConsensusConstants.SECURITY_PARAM_K;
+  /**
+   * The default rollback window for the convenience constructors — <b>mainnet's</b> k.
+   *
+   * <p>K-KPARAM residual: k is per-network, and the snapshot wiring still takes this default. That
+   * errs on the safe side — on a smaller-k network it only over-retains volatile layers, because
+   * the committed store (bounded by the network's real k) refuses any roll deeper than that. A
+   * caller that wants the exact window passes its own {@code maxHistory} to the explicit
+   * constructor.
+   */
+  private static final int DEFAULT_MAX_HISTORY = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
 
   /** Flush the overlay's settled prefix to disk every this many applied blocks. */
   private static final int FLUSH_EVERY = 500;
@@ -308,12 +316,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       LsmUtxoStore overlay,
       LedgerPoint basePoint,
       Path pointFile) {
-    this(tables, networkId, base, overlay, basePoint, SECURITY_PARAM_K, FLUSH_EVERY, pointFile);
+    this(tables, networkId, base, overlay, basePoint, DEFAULT_MAX_HISTORY, FLUSH_EVERY, pointFile);
   }
 
   /** Test/embedding convenience: a base + overlay, no persistence, default rollback window. */
   public SnapshotUtxoLsm(Path tables, int networkId, RawUtxoStore base, LsmUtxoStore overlay) {
-    this(tables, networkId, base, overlay, null, SECURITY_PARAM_K, FLUSH_EVERY, null);
+    this(tables, networkId, base, overlay, null, DEFAULT_MAX_HISTORY, FLUSH_EVERY, null);
   }
 
   /**
