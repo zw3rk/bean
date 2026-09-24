@@ -274,6 +274,63 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ## Filed since the review
 
+- [ ] **K-ENACTSEED — ROOT CAUSE of the σ drift that blocks L-VOTEID. High.**
+      *Measured, not inferred; RCA 2026-09-24 against kleioscan `musashi` vs bean's own
+      `committee seats:` log lines, epochs 25-69, bundle `22ca59b37`.*
+
+      **bean never returns the deposits of ENACTED governance actions on a from-genesis producer.**
+      The only path that installs an enacted-ids source is `FullNodeMain.buildRatifyMonitor`, and
+      the whole block is guarded by `if (govSeed != null && …)` (`:3156-3159`), including
+      `:3258 lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch)`. But `govSeed` is
+      `snapshotStateBytes != null && snapshotQueryState != null ? decodeGovernanceSeed(…) : null`
+      (`:4398-4402`), so from genesis it is **always null**. `LedgerStateTracker:111` keeps its
+      default `enactedIdsForEpoch = e -> List.of()` and hands that empty set to `tickEpoch` /
+      `returnEnactedProposalDeposits` at every boundary (`:838`, `:841`).
+
+      On magic-164 that is two enacted actions (ParameterChange e2, HardForkInitiation e4) ×
+      100 000 ADA = **200 000 000 000 lovelace** never returned to IOG1's owner credential.
+      Confirmed live: the explorer shows that credential `rewards = 200000000000`; `bean-wallet` on
+      the running node shows **0.000000 ADA**.
+
+      Two consequences, and the second is the σ drift:
+      1. IOG1 is mis-weighted by −0.42 %.
+      2. bean's TOTAL active stake is ~0.055 % low, and through the apparent-performance
+         denominator that under-pays **every** pool's reward by the same fraction every epoch —
+         the accumulating drift. Proven rather than argued: each pool's per-epoch reward error
+         equals `T_bean(e−1)/T_net(e−1) − 1` to ±0.0005 % across 44 epochs. For unsaturated pools
+         `optimal ∝ σ` and `apparent ∝ 1/σ_a`, so the pool's own stake cancels and the pot scales
+         by the total-stake ratio.
+
+      **Why it was never caught**: the σ-8 fix `e5b119feb` IS in the deployed bundle, but its
+      regression (`Regression_sigma8_enacted_gov_deposit_returns_to_sigma`) feeds ids to
+      `LedgerState` directly and never exercises the boot wiring. Log evidence across 4.0M lines /
+      two boots: zero `RATIFY-monitor`, zero `recurring-RATIFY … armed`, zero
+      `governance enactment armed` — while `govActionLifetime=120 seeded … (proposal-deposit
+      tracking armed from genesis)` IS present, so the actions sit tracked, awaiting bean's
+      *expiry* return at e122/e124 rather than their *enactment* return.
+
+      **Also a doc bug**: `LedgerStateTracker:109-110` says the source is wired "ONLY when the
+      soak-verified recurring enact is enabled (`-Dcardano.bean.ratify.enact`)", and `:818` says
+      something different again. Both misstate the real condition, which is "iff a snapshot
+      governance seed exists".
+
+      **Acceptance test for whoever fixes it** (the RCA could not add a red test: `LedgerStateTracker`
+      is `final` and `buildRatifyMonitor` is `private`, so a red test needs visibility changes
+      coupled to the fixer's design): boot the from-genesis wiring
+      (`buildGovernance(snapshotStateBytes=null, …)` → `buildRatifyMonitor`) over a tracker whose
+      `LedgerState` tracks a 1e11 proposal, fold the CC/DRep votes, cross the enactment boundary,
+      assert `rewardBalanceOf(returnCredential) == 1e11` and that `[🔬 RATIFY-monitor]` is logged.
+      Model on `Regression_w36_tracker_enacted_ids_pre_tick`.
+
+      **Operational**: even after a fix, darwin-2's retained state keeps the −200B until bean's own
+      expiry pass returns the two deposits at e122/e124. The ~−2B accumulated in the big pools'
+      reward accounts never self-corrects. A from-genesis re-sync is the only way to match `nesPd`
+      exactly before then.
+
+      **Unclosed residual**: an IOG1-specific extra ≈ −0.0013 %/epoch (~0.5 ADA) beyond the
+      `T_bean/T_net` prediction; the pledge term predicts the opposite sign. Not order-relevant.
+      Cause unknown.
+
 - [ ] **L-REFUND-DREPSEED** — a snapshot boot seeds stake deposits but NOT DRep deposits, so every
       pre-snapshot DRep falls back to the parameter bound instead of the exact recorded-deposit
       equality. The data is there and deliberately skipped: `SnapshotGovStateLoader:235-243` decodes
