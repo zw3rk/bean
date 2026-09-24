@@ -533,6 +533,22 @@ public final class CekMachine {
           case CekValue.Con(var c) -> {
             // case-on-constants (UPLC 1.1.0): reflect a builtin constant as a
             // constructor (tag + fields) and dispatch like a Constr.
+            //
+            // P-CASECONST: gated at vanRossem (PV11), NOT by the UPLC version. Upstream reaches a
+            // non-constr scrutinee through an implicit caser —
+            //   VCon val -> case unCaserBuiltin ?cekCaserBuiltin val cs of
+            //                 HeadError err -> throwErrorDischarged (OperationalError …) e
+            // (Cek/Internal.hs @252301c) — and every ledger language installs that caser by
+            // protocol version, identically (PlutusLedgerApi.V{1,2,3}.EvaluationContext):
+            //   \pv -> if pv < vanRossemPV then unavailableCaserBuiltin (getMajorProtocolVersion pv)
+            //                              else CaserBuiltin caseBuiltin
+            // so below PV11 casing ANY builtin constant is an evaluation failure, even though V3
+            // may declare UPLC 1.1.0 from Chang (PV9).
+            if (!caseOnConstantsAvailable(costModel)) {
+              yield new CekState.Error(
+                  "'case' on values of built-in types is not supported in protocol version "
+                      + "< 11 (vanRossem)");
+            }
             ConstCase cc = reflectConstForCase(c);
             if (cc == null) {
               yield new CekState.Error(
@@ -849,6 +865,32 @@ public final class CekMachine {
    * tag}, the field values to apply the branch to, and the type's constructor count ({@code -1} =
    * unbounded, for Integer).
    */
+  /**
+   * Whether {@code case} on a <em>builtin constant</em> is available — upstream's
+   * {@code ?cekCaserBuiltin} being {@code CaserBuiltin caseBuiltin} rather than
+   * {@code unavailableCaserBuiltin} (P-CASECONST).
+   *
+   * <p>Upstream keys it on the protocol version, which bean does not carry into the machine; but it
+   * threads the builtin-semantics variant, and upstream's two PV thresholds coincide exactly.
+   * {@code PlutusLedgerApi.V{1,2}.EvaluationContext} takes variant D at {@code pv >= vanRossemPV}
+   * (A below Chang, B between) and {@code V3} takes variant E at {@code pv >= vanRossemPV} (C
+   * below) — while the caser is installed at precisely {@code pv >= vanRossemPV} for all three
+   * languages. So "caser available" ⟺ "variant is D or E", with no protocol-version plumbing.
+   *
+   * <p>A {@code null} cost model is the bare conformance / diagnostics path and defaults to variant
+   * E, exactly as {@link #applyBuiltin}'s variant-sensitive denotations do.
+   */
+  private static boolean caseOnConstantsAvailable(CostModel costModel) {
+    CostModelFromFlat.CostModelTemplate variant =
+        costModel != null
+            ? costModel.semanticsVariant()
+            : CostModelFromFlat.CostModelTemplate.VARIANT_E;
+    return switch (variant) {
+      case VARIANT_D, VARIANT_E -> true; // vanRossem+ (PV >= 11)
+      case VARIANT_A, VARIANT_B, VARIANT_C -> false; // pre-vanRossem: unavailableCaserBuiltin
+    };
+  }
+
   private record ConstCase(java.math.BigInteger tag, List<CekValue> fields, int maxCtors) {}
 
   /**

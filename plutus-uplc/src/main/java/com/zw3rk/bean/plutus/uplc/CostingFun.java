@@ -38,6 +38,33 @@ interface CostingFun {
 
     /** Build a costing function from a parsed JSON {@code {"type":…, "arguments":…}} model. */
     static CostingFun fromJson(Object modelObj) {
+        return parse(modelObj).fn();
+    }
+
+    /**
+     * A parsed cost model: the function, plus the set of argument indices whose size it reads.
+     *
+     * <p>{@code argMask} bit {@code i} is set iff the function can read {@code sizes[i]}. It is
+     * produced by the very same switch that builds the function, so the two cannot drift apart.
+     * Its purpose is P-DATACOST: upstream's {@code memoryUsage} is a lazy {@code CostRose} that a
+     * model never forces for an argument it does not use ({@code runOneArgumentModel
+     * (ModelOneArgumentConstantCost c) = lazy $ \_ -> CostLast c}), so a {@code constant_cost}
+     * builtin does no size work at all. Measuring a {@code Data} argument is an O(bytes × depth)
+     * re-decoding walk, so computing it for a size nobody reads is unbudgeted work on
+     * attacker-controlled input. The mask lets {@link BuiltinCostModel} skip exactly those
+     * measures — a size no cost function reads cannot change a charge.
+     */
+    record Model(CostingFun fn, int argMask) {}
+
+    /** {@code argMask} bits: the size of argument 0 (x), 1 (y), 2 (z), 3 (u). */
+    int A0 = 1 << 0;
+
+    int A1 = 1 << 1;
+    int A2 = 1 << 2;
+    int A3 = 1 << 3;
+
+    /** Parse a cost model into its function and the argument sizes that function reads. */
+    static Model parse(Object modelObj) {
         if (!(modelObj instanceof Map<?, ?> model)) {
             throw new IllegalArgumentException("cost model must be a JSON object: " + modelObj);
         }
@@ -46,10 +73,10 @@ interface CostingFun {
         return switch (type) {
             case "constant_cost" -> {
                 long c = asLong(args);
-                yield sizes -> c;
+                yield new Model(sizes -> c, 0);
             }
-            case "linear_in_x" -> linear(args, 0);
-            case "linear_in_y" -> linear(args, 1);
+            case "linear_in_x" -> linear(args, 0, A0);
+            case "linear_in_y" -> linear(args, 1, A1);
             // linear_in_y2: linear in arg index 1 (y), identical arithmetic to linear_in_y. The JSON
             // carries an extra `minimum` field (the legacy subtracted_sizes leaf the PlutusV1/V2
             // ParamName order keeps) which upstream PARSES BUT IGNORES — `ModelTwoArgumentsLinearInY2
@@ -57,66 +84,74 @@ interface CostingFun {
             // (Core.hs @252301c; metatheory `convertRawModel (LinearInY2 (mkLF intercept slope) _) =
             // linearCostIn 1 intercept slope`). The vanRossem-era (PV11/variant-D) V1/V2 cost shape
             // for modInteger/remainderInteger memory.
-            case "linear_in_y2" -> linear(args, 1);
-            case "linear_in_z" -> linear(args, 2);
-            case "linear_in_u" -> linear(args, 3);
-            case "quadratic_in_x" -> quadratic(args, 0);
-            case "quadratic_in_y" -> quadratic(args, 1);
-            case "quadratic_in_z" -> quadratic(args, 2);
+            case "linear_in_y2" -> linear(args, 1, A1);
+            case "linear_in_z" -> linear(args, 2, A2);
+            case "linear_in_u" -> linear(args, 3, A3);
+            case "quadratic_in_x" -> quadratic(args, 0, A0);
+            case "quadratic_in_y" -> quadratic(args, 1, A1);
+            case "quadratic_in_z" -> quadratic(args, 2, A2);
             case "added_sizes" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
-                yield sizes -> Sat.add(i, Sat.mul(s, Sat.add(sizes[0], sizes[1])));
+                yield new Model(sizes -> Sat.add(i, Sat.mul(s, Sat.add(sizes[0], sizes[1]))), A0 | A1);
             }
             case "subtracted_sizes" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
                 long min = field(args, "minimum");
-                yield sizes -> Sat.add(i, Sat.mul(s, Math.max(min, Sat.sub(sizes[0], sizes[1]))));
+                yield new Model(
+                    sizes -> Sat.add(i, Sat.mul(s, Math.max(min, Sat.sub(sizes[0], sizes[1])))),
+                    A0 | A1);
             }
             case "multiplied_sizes" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
-                yield sizes -> Sat.add(i, Sat.mul(s, Sat.mul(sizes[0], sizes[1])));
+                yield new Model(sizes -> Sat.add(i, Sat.mul(s, Sat.mul(sizes[0], sizes[1]))), A0 | A1);
             }
             case "min_size" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
-                yield sizes -> Sat.add(i, Sat.mul(s, Math.min(sizes[0], sizes[1])));
+                yield new Model(sizes -> Sat.add(i, Sat.mul(s, Math.min(sizes[0], sizes[1]))), A0 | A1);
             }
             case "max_size" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
-                yield sizes -> Sat.add(i, Sat.mul(s, Math.max(sizes[0], sizes[1])));
+                yield new Model(sizes -> Sat.add(i, Sat.mul(s, Math.max(sizes[0], sizes[1]))), A0 | A1);
             }
             case "linear_in_x_and_y" -> {
                 long i = field(args, "intercept");
                 long s1 = field(args, "slope1");
                 long s2 = field(args, "slope2");
-                yield sizes -> Sat.add(i, Sat.add(Sat.mul(s1, sizes[0]), Sat.mul(s2, sizes[1])));
+                yield new Model(
+                    sizes -> Sat.add(i, Sat.add(Sat.mul(s1, sizes[0]), Sat.mul(s2, sizes[1]))),
+                    A0 | A1);
             }
             case "linear_in_y_and_z" -> {
                 long i = field(args, "intercept");
                 long s1 = field(args, "slope1"); // applies to y (arg1)
                 long s2 = field(args, "slope2"); // applies to z (arg2)
-                yield sizes -> Sat.add(i, Sat.add(Sat.mul(s1, sizes[1]), Sat.mul(s2, sizes[2])));
+                yield new Model(
+                    sizes -> Sat.add(i, Sat.add(Sat.mul(s1, sizes[1]), Sat.mul(s2, sizes[2]))),
+                    A1 | A2);
             }
             case "linear_in_max_yz" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
-                yield sizes -> Sat.add(i, Sat.mul(s, Math.max(sizes[1], sizes[2])));
+                yield new Model(sizes -> Sat.add(i, Sat.mul(s, Math.max(sizes[1], sizes[2]))), A1 | A2);
             }
             case "linear_on_diagonal" -> {
                 long c = field(args, "constant");
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
-                yield sizes -> sizes[0] == sizes[1] ? Sat.add(i, Sat.mul(s, sizes[0])) : c;
+                yield new Model(
+                    sizes -> sizes[0] == sizes[1] ? Sat.add(i, Sat.mul(s, sizes[0])) : c, A0 | A1);
             }
             case "literal_in_y_or_linear_in_z" -> {
                 long i = field(args, "intercept");
                 long s = field(args, "slope");
                 // y == 0 -> intercept + slope*z ; else -> y (the arg1 size verbatim)
-                yield sizes -> sizes[1] == 0 ? Sat.add(i, Sat.mul(s, sizes[2])) : sizes[1];
+                yield new Model(
+                    sizes -> sizes[1] == 0 ? Sat.add(i, Sat.mul(s, sizes[2])) : sizes[1], A1 | A2);
             }
             case "quadratic_in_x_and_y" -> quadraticXY(args);
             case "with_interaction_in_x_and_y" -> {
@@ -124,37 +159,46 @@ interface CostingFun {
                 long c10 = field(args, "c10");
                 long c01 = field(args, "c01");
                 long c11 = field(args, "c11");
-                yield sizes -> Sat.add(c00, Sat.add(Sat.mul(c10, sizes[0]),
-                    Sat.add(Sat.mul(c01, sizes[1]), Sat.mul(c11, Sat.mul(sizes[0], sizes[1])))));
+                yield new Model(
+                    sizes -> Sat.add(c00, Sat.add(Sat.mul(c10, sizes[0]),
+                        Sat.add(Sat.mul(c01, sizes[1]), Sat.mul(c11, Sat.mul(sizes[0], sizes[1]))))),
+                    A0 | A1);
             }
             case "exp_mod_cost" -> {
                 long c00 = field(args, "coefficient00");
                 long c11 = field(args, "coefficient11");
                 long c12 = field(args, "coefficient12");
-                yield sizes -> {
+                yield new Model(sizes -> {
                     long aa = sizes[0], ee = sizes[1], mm = sizes[2];
                     long cost0 = Sat.add(c00,
                         Sat.add(Sat.mul(c11, Sat.mul(ee, mm)),
                                 Sat.mul(c12, Sat.mul(ee, Sat.mul(mm, mm)))));
                     return aa <= mm ? cost0 : Sat.add(cost0, cost0 / 2);
-                };
+                }, A0 | A1 | A2);
             }
             case "const_above_diagonal" -> {
                 long c = field(args, "constant");
-                CostingFun sub = fromJson(((Map<?, ?>) args).get("model"));
+                Model sub = parse(((Map<?, ?>) args).get("model"));
+                CostingFun subFn = sub.fn();
                 // x < y -> constant ; else run the sub-model on (x, y)
-                yield sizes -> sizes[0] < sizes[1] ? c : sub.cost(sizes);
+                yield new Model(
+                    sizes -> sizes[0] < sizes[1] ? c : subFn.cost(sizes), A0 | A1 | sub.argMask());
             }
             case "const_below_diagonal" -> {
                 long c = field(args, "constant");
-                CostingFun sub = fromJson(((Map<?, ?>) args).get("model"));
-                yield sizes -> sizes[0] > sizes[1] ? c : sub.cost(sizes);
+                Model sub = parse(((Map<?, ?>) args).get("model"));
+                CostingFun subFn = sub.fn();
+                yield new Model(
+                    sizes -> sizes[0] > sizes[1] ? c : subFn.cost(sizes), A0 | A1 | sub.argMask());
             }
             case "above_and_below_diagonal" -> {
                 // The stored constant is ignored; run the sub-model on (max, min).
-                CostingFun sub = fromJson(((Map<?, ?>) args).get("model"));
-                yield sizes -> sub.cost(new long[] {
-                    Math.max(sizes[0], sizes[1]), Math.min(sizes[0], sizes[1]) });
+                Model sub = parse(((Map<?, ?>) args).get("model"));
+                CostingFun subFn = sub.fn();
+                // The sub-model is handed a fresh 2-element vector built from x and y, so whatever
+                // it reads it reads from those two: the observable dependency is exactly {x, y}.
+                yield new Model(sizes -> subFn.cost(new long[] {
+                    Math.max(sizes[0], sizes[1]), Math.min(sizes[0], sizes[1]) }), A0 | A1);
             }
             default -> throw new IllegalArgumentException("unknown cost-model shape: " + type);
         };
@@ -162,23 +206,23 @@ interface CostingFun {
 
     // ── shape helpers ─────────────────────────────────────────────────────────
 
-    private static CostingFun linear(Object args, int idx) {
+    private static Model linear(Object args, int idx, int mask) {
         long i = field(args, "intercept");
         long s = field(args, "slope");
-        return sizes -> Sat.add(i, Sat.mul(s, sizes[idx]));
+        return new Model(sizes -> Sat.add(i, Sat.mul(s, sizes[idx])), mask);
     }
 
-    private static CostingFun quadratic(Object args, int idx) {
+    private static Model quadratic(Object args, int idx, int mask) {
         long c0 = field(args, "c0");
         long c1 = field(args, "c1");
         long c2 = field(args, "c2");
-        return sizes -> {
+        return new Model(sizes -> {
             long x = sizes[idx];
             return Sat.add(c0, Sat.add(Sat.mul(c1, x), Sat.mul(c2, Sat.mul(x, x))));
-        };
+        }, mask);
     }
 
-    private static CostingFun quadraticXY(Object args) {
+    private static Model quadraticXY(Object args) {
         long min = field(args, "minimum");
         long c00 = field(args, "c00");
         long c10 = field(args, "c10");
@@ -186,7 +230,7 @@ interface CostingFun {
         long c20 = field(args, "c20");
         long c11 = field(args, "c11");
         long c02 = field(args, "c02");
-        return sizes -> {
+        return new Model(sizes -> {
             long x = sizes[0], y = sizes[1];
             long v = Sat.add(c00,
                 Sat.add(Sat.mul(c10, x),
@@ -195,7 +239,7 @@ interface CostingFun {
                 Sat.add(Sat.mul(c11, Sat.mul(x, y)),
                         Sat.mul(c02, Sat.mul(y, y)))))));
             return Math.max(min, v);
-        };
+        }, A0 | A1);
     }
 
     // ── JSON field access ─────────────────────────────────────────────────────

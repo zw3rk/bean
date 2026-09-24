@@ -948,14 +948,23 @@ public final class Builtins {
   }
 
   /**
-   * Elements of an Array argument (tolerating a list, since arrays are produced from lists via
-   * listToArray and the two share an element representation).
+   * Elements of an Array argument.
+   *
+   * <p>P-ARRLENIENT: an array <em>only</em> — a {@code list} is rejected, as upstream rejects it.
+   * {@code indexArrayDenotation} / {@code lengthOfArrayDenotation} unlift a {@code Vector} and fail
+   * anything that is not a {@code DefaultUniArray} with {@code structuralUnliftingError "Expected
+   * an array but got something else"} ({@code PlutusCore/Default/Builtins.hs} @ {@code 252301c}).
+   *
+   * <p>This used to tolerate a {@code ProtoList} on the reasoning that arrays come from lists via
+   * {@code listToArray} and share an element representation — but no legitimate path ever produces
+   * a list here: {@link #listToArray} yields a {@code ProtoArray}, and so do the textual parser and
+   * the flat decoder for {@code (con (array T) …)}. The leniency only ever admitted scripts the
+   * reference fails, which is a result divergence, not a tolerance.
    */
   private static List<UplcAst.Const> getArrayElements(
       List<UplcAst.Const> args, int idx, String name) {
     var a = args.get(idx);
     if (a instanceof UplcAst.Const.ProtoArray arr) return arr.elements();
-    if (a instanceof UplcAst.Const.ProtoList list) return list.elements();
     throw new CekMachine.CekException(
         name + ": expected array, got " + a.getClass().getSimpleName());
   }
