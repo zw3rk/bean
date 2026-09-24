@@ -348,7 +348,14 @@ pie title Defect Severity Distribution
 
 ---
 
-### [ ] L-RSS: Enforce `maxRefScriptSizePerTx` (204,800 Bytes)
+### [x] L-RSS / RUL-03: Enforce `maxRefScriptSizePerTx` (204,800 Bytes) — FIXED (`22f6c661d`)
+- **Severity correction**: filed P2 here; graded **CONSENSUS-CRITICAL** by
+  `conformance/catalogue/19-rule-boundaries.md:139-150`. See addendum 3, which also corrects this
+  entry's remediation step (it named `requireTransactionCaps`, which has no Conway production
+  caller, so following it literally would have produced dead code on mainnet).
+- **Residual**: **RUL-81** — Dijkstra's rule is `batchNonDistinctRefScriptsSize` against the
+  governance-updatable pparam 35, batch-scoped. Conway's constant is correct there only while bean
+  treats pparams 34-37 as defaults.
 - **Severity**: Medium-High
 - **Files**:
   - [`ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerValidator.java`](file:///Users/angerman/Projects/iohk/cardano-bean/ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/LedgerValidator.java)
