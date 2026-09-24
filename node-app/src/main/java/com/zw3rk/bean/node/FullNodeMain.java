@@ -5009,6 +5009,45 @@ public final class FullNodeMain {
   }
 
   /**
+   * Content integrity for one settled block read back from the {@link ImmutableDb} (S-IMM-CRC).
+   *
+   * <p>The settled store's framing carries no CRC and its index's stored hash was never checked
+   * against the bytes it named, so a media-decay / torn-write bit flip inside a settled body was
+   * served verbatim — folded into the live UTxO by {@link SettledSinkReplay} on restart, flushed
+   * into a run, served over N2C, spent by the producer. This is the era-aware binding that closes
+   * it, the settled-store sibling of {@link #validateRecoveredVolatileBlock}: it re-derives the
+   * block's identity from the stored header and then runs the shared {@link FetchedBlockVerifier},
+   * whose {@code block_body_hash} check is what actually covers the <em>body</em> —
+   * {@code blake2b-256(header)} alone would not.
+   *
+   * <p>No parent-hash argument, unlike the volatile validator: the settled store's own open-time
+   * scan already enforces contiguous block numbers, and a read serves one block in isolation with
+   * no chain context to hand in.
+   *
+   * <p><b>Unparsed eras pass.</b> A from-genesis store holds Byron history, whose header is not
+   * Praos-shaped, so no identity can be recomputed for it here and refusing would make every
+   * pre-Shelley block unreadable. Those records keep the pre-fix posture (served as found); the
+   * check covers Conway and Dijkstra, i.e. everything the store has written since Shelley.
+   */
+  static boolean verifySettledBlockContent(ImmutableDb.StoredBlock block) {
+    try {
+      BlockHeader header = BlockHeader.decode(block.header());
+      if (!header.isParsed()) {
+        return true; // Byron and other non-Praos eras carry no recomputable identity here
+      }
+      if (header.blockNo() != block.blockNo()
+          || header.slot() != block.slotNo()
+          || !Arrays.equals(header.headerHash(), block.hash())) {
+        return false;
+      }
+      FetchedBlockVerifier.verify(block.body(), header, Point.at(block.slotNo(), block.hash()));
+      return true;
+    } catch (RuntimeException corrupt) {
+      return false;
+    }
+  }
+
+  /**
    * Open the production chain store against the verified snapshot/origin parent.
    *
    * <p>This is the startup wiring seam used directly by {@link #main}. The bootstrap parent is
@@ -5034,7 +5073,9 @@ public final class FullNodeMain {
                 snapshotChainTip.point().hash());
     return new ChainDb(
         new ImmutableDb(
-            dbDir.resolve("immutable"), HistoryRetention.sealPolicy(immutableChunk, target)),
+            dbDir.resolve("immutable"),
+            HistoryRetention.sealPolicy(immutableChunk, target),
+            FullNodeMain::verifySettledBlockContent),
         SECURITY_PARAM_K,
         dbDir.resolve("volatile-fragment"),
         FullNodeMain::validateRecoveredVolatileBlock,
