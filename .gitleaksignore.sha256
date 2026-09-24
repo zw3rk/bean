@@ -5,7 +5,7 @@ lode/research/ledger/sigma-undercount-158-rca.md:generic-api-key:113	1266fe20706
 node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:60	89c4272d896f48d632f5e1106d8d232a0b7bd4a39a51bc5f32bba45c6578c4b5
 node-app/src/integrationTest/resources/devnet/dev2bean/shelley-genesis.json:generic-api-key:76	f0d35325f60c6f07625567d132bfbe6b439d11355ac62943673117baf3cbf803
 node-app/src/test/resources/genesis/leios-164-shelley-genesis.json:generic-api-key:21	f2cf5bbed9ca81c273e406fe8f481e150ed48cc0a702c6d781d94756e54d9184
-node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:uuid-api-key-in-context:569	8c284055dbb54b7f053a2dc612c3727c7aa36354361055f2110f4903ea8ee29c
+node-app/src/test/java/com/zw3rk/bean/node/NodeConfigTest.java:uuid-api-key-in-context:581	8c284055dbb54b7f053a2dc612c3727c7aa36354361055f2110f4903ea8ee29c
 conformance/MANIFEST.json:generic-api-key:16993	34a69c63a92d97a392a0988518c5eb8141899befbcbe4cba74f1fbdb17ee85d5
 conformance/catalogue/09-praos-vrf-nonces-opcert.md:generic-api-key:730	e0c5a8f512327b642ad71916ad232ed12673a472265f563c9dd16a8c50f8a015
 conformance/vectors/address/ADR-01.json:generic-api-key:73	23650387fcb4cba3fa6a3328b88500e198d0ee8df8eafbad4348f521a2ce2e4c
