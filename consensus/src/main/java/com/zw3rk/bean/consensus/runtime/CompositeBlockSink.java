@@ -95,23 +95,70 @@ public final class CompositeBlockSink implements BlockSink {
     }
   }
 
+  /**
+   * F-SINKROLL: roll every child back, then report. A <b>compensating</b> fan-out must not abort
+   * part-way — {@code ReorgCoordinator}'s apply-failure path calls this BEFORE {@code
+   * rollChainBackOrFail}, so a throw from sink <i>i</i> used to skip sinks <i>i+1…n</i> and leave
+   * the chain store rolled back to the ancestor while the trailing sinks — the {@code
+   * LedgerStateTracker} is applied LAST — stayed on the abandoned branch. The next adoption then
+   * computes its ancestor from the chain store and gap-skips those sinks through their own
+   * per-point idempotency guard: the silent σ-drift (#35) the comments above defend against.
+   *
+   * <p>No production sink throws from {@code rollbackTo} today; an mmap/IO {@code
+   * UncheckedIOException} from the UTxO overlay, or a future sink, re-arms it. Same try /
+   * {@code addSuppressed} / continue discipline as {@link #applyBlock}'s reverse rewind.
+   */
   @Override
   public void rollbackTo(LedgerPoint point) {
-    for (var s : sinks) s.rollbackTo(point);
+    fanOutContained(s -> s.rollbackTo(point));
   }
 
   /**
    * Fix A: fan the batch-open out to every child so a deferring sink (MempoolPrune) can accumulate.
+   * Contained (F-SINKROLL): a throwing child must not leave the batch unopened on the sinks behind
+   * it — the one deferring sink sits late in the chain, and an unopened batch there either reverts
+   * it to per-block pruning or leaves an accumulation the matching close never flushes.
    */
   @Override
   public void beginReorgBatch() {
-    for (var s : sinks) s.beginReorgBatch();
+    fanOutContained(BlockSink::beginReorgBatch);
   }
 
-  /** Fix A: fan the batch-close/flush out to every child, in fan-out order. */
+  /**
+   * Fix A: fan the batch-close/flush out to every child, in fan-out order. Contained (F-SINKROLL):
+   * the coordinator's {@code finally} calls this once, so a throw part-way would leave the trailing
+   * sinks' deferred work unflushed for good.
+   */
   @Override
   public void endReorgBatch() {
-    for (var s : sinks) s.endReorgBatch();
+    fanOutContained(BlockSink::endReorgBatch);
+  }
+
+  /**
+   * Run {@code call} against <b>every</b> sink, in fan-out order, then rethrow the first fault with
+   * the rest attached as suppressed (F-SINKROLL). For the compensating operations only: a caller
+   * that needs all-or-nothing forward semantics uses {@link #applyBlock}'s reverse rewind instead.
+   * The fault still escapes, so {@code ReorgCoordinator} keeps rolling the chain store back and
+   * rethrowing — what changes is that no sink is silently skipped on the way.
+   */
+  private void fanOutContained(java.util.function.Consumer<BlockSink> call) {
+    Throwable first = null;
+    for (BlockSink s : sinks) {
+      try {
+        call.accept(s);
+      } catch (RuntimeException | Error e) {
+        if (first == null) {
+          first = e;
+        } else {
+          first.addSuppressed(e);
+        }
+      }
+    }
+    switch (first) {
+      case null -> {}
+      case Error e -> throw e;
+      default -> throw (RuntimeException) first;
+    }
   }
 
   /**
