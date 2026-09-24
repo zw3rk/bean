@@ -304,6 +304,30 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ## Operational, not code
 
+- [ ] **BLOCKING BEFORE ANY DEPLOY — node-1 must be given a mainnet genesis.** Owner decision
+      2026-09-24 made k fail closed for **every** network: `SecurityParam.published()` returns empty
+      for all magics and `resolve()` throws without a genesis. node-1 launches with
+      `--network mainnet` and **no `--shelley-genesis`** (verified against its live
+      `ExecStart` wrapper), and no mainnet genesis exists in the repo or on the host. The next
+      bundle built from this branch will refuse to boot the live producer with *"no shelley genesis
+      for network magic 764824073 … the node will not boot"*. Nothing is deployed yet — this is a
+      local branch — but the nixops unit must pass `--shelley-genesis` first. Suggest shipping
+      `config/mainnet/shelley-genesis.json` the way the repo already ships Preview's.
+
+- [ ] **`make policy-check` fails `boundary-check` when any nested worktree exists.** The
+      integration-wiring self-test walks `.worktrees/` and `.claude/worktrees/` and reports their
+      projects as unwired ("Add them to INTEGRATION_PROJECTS"). Hit while the L-CERT and agent
+      worktrees were present. The secret-scan gate this used to fail on is now fixed (`b7c74b2c6`)
+      and 15 gates pass, so this is the next one down. Either exclude nested worktrees from the
+      scan or prune worktrees before running it.
+
+- [ ] **S-IMM-CRC makes synthetic-block fixtures unusable through the production boot path.** Not a
+      defect in either fix — the verifier correctly refuses bytes that do not hash to the identity
+      they are indexed under — but any test that plants `new ChainDb.Block(...)` with a made-up hash
+      and then reads it back through `FullNodeMain.openChainDb` will now get a `StorageException`.
+      Caught when K-KPARAM's `aTwoHundredDeepRollbackIsRefusedOnMagic164` met the merged S-IMM-CRC.
+      Worth a note wherever synthetic block fixtures are documented.
+
 - [ ] **Mithril verdict** — a `submitted single signature` at/after 2026-09-26T21:44:51Z confirms the
       key-label fix; silence through 2026-10-01T21:44:51Z falsifies. Silence at epoch 658 alone
       decides nothing (p ≈ 0.805 per epoch).
