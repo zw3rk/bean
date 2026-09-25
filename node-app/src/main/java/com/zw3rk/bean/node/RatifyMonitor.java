@@ -83,6 +83,10 @@ public final class RatifyMonitor implements BlockSink {
   // is set, AFTER the recurring computation is soak-verified against a node oracle (enacting wrong
   // pparams forks the node). Default-off mirrors the phase-2 enforce flag.
   private final BiConsumer<Long, byte[]> enact;
+  // L-GOVPRUNE: handed each boundary's outcome, at the boundary block, so the governance tracker
+  // can remove the enacted / expired proposals (and upstream's siblings/descendants). A no-op on
+  // the legacy constructors.
+  private final BiConsumer<LedgerPoint, RatifyLoop.Outcome> onOutcome;
 
   private GovRelation relation;
   private long lastMonitoredEpoch = Long.MIN_VALUE;
@@ -159,6 +163,40 @@ public final class RatifyMonitor implements BlockSink {
       Supplier<byte[]> currentPParams,
       LongFunction<Inputs> bestEffortInputs,
       BiConsumer<Long, byte[]> enact) {
+    return pointAware(
+        epochs,
+        bootstrapEpoch,
+        initialRelation,
+        liveGovState,
+        liveDelegation,
+        stakeOf,
+        livePoolStakes,
+        currentPParams,
+        bestEffortInputs,
+        enact,
+        (point, outcome) -> {
+          /* no proposal pruning */
+        });
+  }
+
+  /**
+   * As {@link #pointAware(EpochSchedule, long, GovRelation, Supplier, Supplier, ToLongFunction,
+   * Supplier, Supplier, LongFunction, BiConsumer)}, additionally handing each boundary's outcome to
+   * {@code onOutcome} at the boundary block (L-GOVPRUNE: the production wiring prunes the live
+   * governance state with it).
+   */
+  public static RatifyMonitor pointAware(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      GovRelation initialRelation,
+      Supplier<GovState> liveGovState,
+      Supplier<VoteDelegationState> liveDelegation,
+      ToLongFunction<Credential> stakeOf,
+      Supplier<Map<Credential, Long>> livePoolStakes,
+      Supplier<byte[]> currentPParams,
+      LongFunction<Inputs> bestEffortInputs,
+      BiConsumer<Long, byte[]> enact,
+      BiConsumer<LedgerPoint, RatifyLoop.Outcome> onOutcome) {
     return new RatifyMonitor(
         epochs,
         bootstrapEpoch,
@@ -169,7 +207,8 @@ public final class RatifyMonitor implements BlockSink {
         livePoolStakes,
         currentPParams,
         bestEffortInputs,
-        enact);
+        enact,
+        onOutcome);
   }
 
   private RatifyMonitor(
@@ -183,6 +222,35 @@ public final class RatifyMonitor implements BlockSink {
       Supplier<byte[]> currentPParams,
       LongFunction<Inputs> bestEffortInputs,
       BiConsumer<Long, byte[]> enact) {
+    this(
+        epochs,
+        bootstrapEpoch,
+        initialRelation,
+        liveGovState,
+        liveDelegation,
+        stakeOf,
+        livePoolStakes,
+        currentPParams,
+        bestEffortInputs,
+        enact,
+        (point, outcome) -> {
+          /* no proposal pruning */
+        });
+  }
+
+  private RatifyMonitor(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      GovRelation initialRelation,
+      Supplier<GovState> liveGovState,
+      Supplier<VoteDelegationState> liveDelegation,
+      ToLongFunction<Credential> stakeOf,
+      Supplier<Map<Credential, Long>> livePoolStakes,
+      Supplier<byte[]> currentPParams,
+      LongFunction<Inputs> bestEffortInputs,
+      BiConsumer<Long, byte[]> enact,
+      BiConsumer<LedgerPoint, RatifyLoop.Outcome> onOutcome) {
+    this.onOutcome = onOutcome;
     this.epochs = epochs;
     this.firstEpoch = bootstrapEpoch + 1;
     this.relation = initialRelation;
@@ -203,6 +271,7 @@ public final class RatifyMonitor implements BlockSink {
    */
   synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
     Inputs base = bestEffortInputs.apply(epoch);
+    GovState gov = liveGovState.get();
     Inputs live =
         LiveRatifyInputs.assemble(
             liveDelegation.get(),
@@ -210,13 +279,31 @@ public final class RatifyMonitor implements BlockSink {
             livePoolStakes.get(),
             base.dRepExpired(),
             base.committee(),
-            base.expiresAfter(),
+            // L-GOVPRUNE: a proposal the live fold tabled carries its own gasExpiresAfter
+            // (proposedIn + the govActionLifetime in force then). The snapshot seed knows only the
+            // proposals present at the snapshot and gave every later one a far-future expiry, so
+            // on a snapshot boot nothing tabled after the snapshot could ever expire. The live meta
+            // wins where it exists; the seed answers for the rest.
+            id ->
+                gov.proposalMeta(id)
+                    .map(GovState.ProposalMeta::expiresAfter)
+                    .orElseGet(() -> base.expiresAfter().applyAsLong(id)),
             // L-RAT: the treasury bound travels with the per-epoch base inputs, exactly as the
             // committee and expiry do. Dropping it here is what let a withdrawal ratify against
             // Long.MAX_VALUE instead of the real pot.
             base.treasury());
-    return GovernanceEnactment.enactForEpoch(
-        liveGovState.get(), currentPParams.get(), relation, epoch, live);
+    // L-RATFRZ: the DRep-Yes proof travels with the per-epoch base like the committee and expiry.
+    live =
+        new Inputs(
+            live.dRepDistribution(),
+            live.dRepExpired(),
+            live.spoStakes(),
+            live.totalActiveStake(),
+            live.committee(),
+            live.expiresAfter(),
+            live.treasury(),
+            base.dRepYesProof());
+    return GovernanceEnactment.enactForEpoch(gov, currentPParams.get(), relation, epoch, live);
   }
 
   /**
@@ -245,6 +332,10 @@ public final class RatifyMonitor implements BlockSink {
     try {
       RatifyLoop.Outcome outcome = candidateForEpoch(epoch);
       relation = outcome.enacted(); // thread the monitor's own enacted chain forward
+      // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
+      // step with `relation`, so an action the chain now counts as enacted cannot be ratified
+      // again (a TreasuryWithdrawals or InfoAction has no prev-action chain to stop it).
+      onOutcome.accept(point, outcome);
       var pv = Enact.protocolVersionOf(outcome.pparams());
       LOG.log(
           System.Logger.Level.INFO,

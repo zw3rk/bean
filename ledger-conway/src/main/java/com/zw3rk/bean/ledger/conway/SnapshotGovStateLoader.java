@@ -361,6 +361,43 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * L-RATFRZ: the DRep credentials registered in a snapshot's {@code VState} ({@code vsDReps}'s
+   * keys) — the CURRENT registrations at the snapshot point, which the live vote-delegation fold
+   * continues from. (The pulser's {@code psDRepState} is the same map frozen a boundary earlier.)
+   */
+  public static java.util.Set<Credential> decodeRegisteredDReps(byte[] rawVState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
+    java.util.Set<Credential> out = new java.util.LinkedHashSet<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          out.add(readCredential(r));
+          r.skipValue(); // DRepState
+        });
+    return out;
+  }
+
+  /**
+   * L-RATFRZ: each snapshot proposal's {@code gasProposedIn} — field 5 of the verbatim {@code
+   * GovActionState} ({@link #loadProposalGovActionStatesRaw}).
+   */
+  public static Map<GovActionId, Long> decodeProposedIn(byte[] rawConwayGovState) {
+    Map<GovActionId, Long> out = new LinkedHashMap<>();
+    loadProposalGovActionStatesRaw(rawConwayGovState)
+        .forEach(
+            (id, raw) -> {
+              CborReader g = new CborReader(MemorySegment.ofArray(raw));
+              g.readArrayHeader(); // [gasId, cc votes, drep votes, spo votes, procedure, in, after]
+              for (int i = 0; i < 5; i++) {
+                g.skipValue();
+              }
+              out.put(id, g.readUInt());
+            });
+    return out;
+  }
+
+  /**
    * Assemble the per-epoch RATIFY inputs ({@link Inputs}) from the decoded snapshot seed + the
    * committee hot-credential authorisations + the epoch being entered — the bridge from the
    * snapshot decoders to {@link GovernanceEnactment#enactForEpoch}. Pure and unit/real-data

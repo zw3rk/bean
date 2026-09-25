@@ -118,6 +118,15 @@ public final class LedgerStateCheckpointCodec {
    * the pre-bump behaviour, so a producer restart needs no wipe. A v8 checkpoint cannot be read by
    * an older bean: its version check refuses 8, and its pots reader demands 3 elements.
    *
+   * <p>v8 (L-RWPP, same version) also carries the <b>staged reward-formula parameters</b> —
+   * ρ/τ/a₀/nOpt a governance {@code ParameterChange} put in force from an epoch later than the one
+   * {@code rewardParams} covers ({@link LedgerState.Snapshot#stagedRewardParams()}). A checkpoint
+   * cut between such an enactment and the next boundary would otherwise lose it. It rides inside
+   * the reward-params entry, likewise self-describing in its count — 5 elements with nothing
+   * staged, 6 with the staged {@code epoch => params} map. The two v8 extensions sit in different
+   * entries and are independent: each reader decides from its own entry's count. A v2–v7 stream
+   * must still carry exactly 5 there.
+   *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
    * different mechanics: this codec already versions itself and reads every prior version, so
@@ -188,7 +197,7 @@ public final class LedgerStateCheckpointCodec {
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
     writeOptionalPots(w, s.pots(), s.rewardFeeSnapshot());
-    writeOptionalRewardParams(w, s.rewardParams());
+    writeOptionalRewardParams(w, s.rewardParams(), s.stagedRewardParams());
     writePoolParamsMap(w, s.poolParams());
     writeStrBytesMap(w, s.registeredPools());
     writeCredBytesMap(w, s.delegations());
@@ -258,13 +267,32 @@ public final class LedgerStateCheckpointCodec {
     feeSnapshot.ifPresent(w::writeUInt);
   }
 
-  private static void writeOptionalRewardParams(CborWriter w, Optional<RewardParams> rp) {
+  private static void writeOptionalRewardParams(
+      CborWriter w, Optional<RewardParams> rp, Map<Long, RewardParams> staged) {
     if (rp.isEmpty()) {
+      if (!staged.isEmpty()) {
+        throw new IllegalStateException("staged reward params without seeded reward params");
+      }
       w.writeNull();
       return;
     }
-    RewardParams p = rp.get();
-    w.writeArrayHeader(5);
+    // v8: a sixth element only when something is staged, so an untouched state encodes exactly as
+    // v7 did (see FORMAT_VERSION).
+    w.writeArrayHeader(staged.isEmpty() ? 5 : 6);
+    writeRewardParamFields(w, rp.get());
+    if (!staged.isEmpty()) {
+      List<Long> epochs = new ArrayList<>(staged.keySet());
+      epochs.sort(Comparator.naturalOrder());
+      w.writeMapHeader(epochs.size());
+      for (Long epoch : epochs) {
+        w.writeUInt(epoch);
+        w.writeArrayHeader(5);
+        writeRewardParamFields(w, staged.get(epoch));
+      }
+    }
+  }
+
+  private static void writeRewardParamFields(CborWriter w, RewardParams p) {
     writeRatio(w, p.rho());
     writeRatio(w, p.tau());
     writeRatio(w, p.a0());
@@ -461,7 +489,9 @@ public final class LedgerStateCheckpointCodec {
     Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r);
     Map<Credential, Long> rewardBalances = readCredLongMap(r);
     PotsEntry potsEntry = readOptionalPots(r);
-    Optional<RewardParams> rewardParams = readOptionalRewardParams(r);
+    Map<Long, RewardParams> stagedRewardParams = new HashMap<>();
+    Optional<RewardParams> rewardParams =
+        readOptionalRewardParams(r, version >= FORMAT_VERSION ? stagedRewardParams : null);
     Map<String, PoolParameters> poolParams = readPoolParamsMap(r);
     Map<String, byte[]> registeredPools = readStrBytesMap(r);
     Map<Credential, byte[]> delegations = readCredBytesMap(r);
@@ -504,7 +534,8 @@ public final class LedgerStateCheckpointCodec {
         proposalDeposits,
         poolLeiosKeys,
         pendingTreasuryDonation,
-        potsEntry.feeSnapshot());
+        potsEntry.feeSnapshot(),
+        stagedRewardParams);
   }
 
   private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {
@@ -584,17 +615,39 @@ public final class LedgerStateCheckpointCodec {
     return new PotsEntry(Optional.of(pots), feeSnapshot);
   }
 
-  private static Optional<RewardParams> readOptionalRewardParams(CborReader r) {
+  /**
+   * Read the reward-params entry; {@code staged} is non-null only for a v8+ stream, which alone may
+   * carry the sixth (staged) element — a pre-v8 stream claiming one is malformed.
+   */
+  private static Optional<RewardParams> readOptionalRewardParams(
+      CborReader r, Map<Long, RewardParams> staged) {
     if (readNullIfPresent(r)) {
       return Optional.empty();
     }
-    requireArray(r, 5, "reward params");
+    long n = r.readArrayHeader();
+    if (n != 5 && !(n == 6 && staged != null)) {
+      throw new IllegalStateException(
+          "reward params: expected 5" + (staged != null ? " or 6" : "") + " elements, got " + n);
+    }
+    RewardParams current = readRewardParamFields(r);
+    if (n == 6) {
+      long m = requireMap(r, "staged reward params");
+      for (long i = 0; i < m; i++) {
+        long epoch = r.readUInt();
+        requireArray(r, 5, "staged reward params entry");
+        staged.put(epoch, readRewardParamFields(r));
+      }
+    }
+    return Optional.of(current);
+  }
+
+  private static RewardParams readRewardParamFields(CborReader r) {
     Ratio rho = readRatio(r);
     Ratio tau = readRatio(r);
     Ratio a0 = readRatio(r);
     long nOpt = r.readUInt();
     Ratio d = readRatio(r);
-    return Optional.of(new RewardParams(rho, tau, a0, nOpt, d));
+    return new RewardParams(rho, tau, a0, nOpt, d);
   }
 
   private static Ratio readRatio(CborReader r) {

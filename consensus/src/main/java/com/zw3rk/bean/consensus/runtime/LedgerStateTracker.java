@@ -246,6 +246,30 @@ public final class LedgerStateTracker
     this.enactedIdsForEpoch = source;
   }
 
+  /**
+   * L-RWPP: an enact sink applied {@code enactedPParams} (a served Conway positional array) as the
+   * pparams in force from {@code epochInForce} on; hand its ρ/τ/a₀/nOpt to the reward calculation,
+   * which uses them for the reward of {@code epochInForce} and later (see {@link
+   * LedgerState#stageRewardParams}). An unchanged enactment is a no-op. An array that cannot be
+   * decoded leaves the parameters as they were and says so — the reward update then keeps the
+   * previous values, which is what happened before this sink existed.
+   */
+  public synchronized void stageEnactedRewardParams(long epochInForce, byte[] enactedPParams) {
+    try {
+      ledgerState.stageRewardParams(
+          epochInForce,
+          com.zw3rk.bean.ledger.conway.SnapshotLoader.rewardParamsFromArray(enactedPParams));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "L-RWPP: enacted pparams for epoch "
+              + epochInForce
+              + " carry no readable reward parameters; the reward update keeps the previous"
+              + " rho/tau/a0/nOpt: "
+              + e);
+    }
+  }
+
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     applyBlock(point, rawBlock, List.of());

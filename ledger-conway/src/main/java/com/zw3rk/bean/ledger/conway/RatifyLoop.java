@@ -16,12 +16,14 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.RatifyRules.Purpose;
 import com.zw3rk.bean.ledger.conway.RatifyThresholds.DRepVotingThresholds;
 import com.zw3rk.bean.ledger.conway.RatifyThresholds.PoolVotingThresholds;
+import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,18 +49,18 @@ import java.util.function.Predicate;
  * as constant across the epoch: the only actions that change it ({@code UpdateCommittee}, {@code
  * NoConfidence}) are <em>delaying</em>, so once one enacts nothing further is processed.
  *
- * <p><b>Scope:</b> {@code validCommitteeTerm} (only an {@code UpdateCommittee} concern) and {@code
- * withdrawalCanWithdraw} (only a {@code TreasuryWithdrawals} concern) are taken as satisfied, and
- * neither affects the served pparams. For the pparams-affecting actions ({@code ParameterChange},
- * {@code HardForkInitiation}) the fold is exact.
+ * <p><b>Scope:</b> the accept conjunction is upstream's in full — {@code prevActionAsExpected},
+ * {@code validCommitteeTerm} ({@link #validCommitteeTerm}, L-TERM), not delayed, {@code
+ * withdrawalCanWithdraw} and {@code acceptedByEveryone}. Both of the middle checks used to be
+ * "taken as satisfied".
  *
  * <p>That sentence used to add "bean models those actions structurally (it does not decode
- * committee terms or withdrawal amounts)". The withdrawal half was false: {@code
- * Governance.GovAction.TreasuryWithdrawals} carries its reward accounts, its per-account coins and
- * the total. Believing it was the reason nothing ever moved the ADA — see BEAN-AR-20260818-26, now
- * applied at the boundary in {@code LedgerState.applyEnactedTreasuryWithdrawals}. An enacted
- * withdrawal still changes no pparam, so this loop remains the wrong place to apply it; the point
- * is that it is applied somewhere.
+ * committee terms or withdrawal amounts)". Both halves were false: {@code UpdateCommittee} carries
+ * its added members' term epochs, and {@code Governance.GovAction.TreasuryWithdrawals} carries its
+ * reward accounts, its per-account coins and the total. Believing it was the reason nothing ever
+ * moved the ADA — see BEAN-AR-20260818-26, now applied at the boundary in {@code
+ * LedgerState.applyEnactedTreasuryWithdrawals}. An enacted withdrawal still changes no pparam, so
+ * this loop remains the wrong place to apply it; the point is that it is applied somewhere.
  */
 public final class RatifyLoop {
 
@@ -172,6 +174,7 @@ public final class RatifyLoop {
       boolean accept =
           !delayed
               && RatifyRules.prevActionAsExpected(action, rel)
+              && validCommitteeTerm(action, pp, currentEpoch)
               && withdrawalCanWithdraw(action, treasury)
               && Ratify.acceptedByEveryone(
                   action,
@@ -217,6 +220,47 @@ public final class RatifyLoop {
         return false;
       }
       return total.compareTo(BigInteger.valueOf(treasury)) <= 0;
+    }
+    return true;
+  }
+
+  /** The Conway PParams positional index of {@code committeeMaxTermLength} (update key 28). */
+  static final int COMMITTEE_MAX_TERM_LENGTH_INDEX = 25;
+
+  /**
+   * L-TERM: upstream {@code validCommitteeTerm} (cardano-ledger {@code Conway/Rules/Ratify.hs}) —
+   * every member an {@code UpdateCommittee} adds must expire no later than {@code currentEpoch +
+   * committeeMaxTermLength}, inclusive, read from the <em>evolving</em> pparams ({@code
+   * ensCurPParams}), so a same-epoch {@code ParameterChange} to the max term is honoured. True for
+   * every other action and for an update that adds nobody ({@code all} over an empty map).
+   *
+   * <p>If the max term cannot be read the update is <b>not</b> enacted: refusing it only delays a
+   * committee change, while enacting it could seat a member the network never seated.
+   */
+  static boolean validCommitteeTerm(GovAction action, byte[] pparams, long currentEpoch) {
+    if (!(action instanceof GovAction.UpdateCommittee uc) || uc.added().isEmpty()) {
+      return true;
+    }
+    long maxTerm;
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(pparams));
+      r.readArrayHeader();
+      for (int i = 0; i < COMMITTEE_MAX_TERM_LENGTH_INDEX; i++) {
+        r.skipValue();
+      }
+      maxTerm = r.readUInt();
+    } catch (RuntimeException unreadable) {
+      return false;
+    }
+    if (maxTerm < 0) {
+      return false; // a uint64 past Long.MAX_VALUE: no real parameter, refuse rather than wrap
+    }
+    // addEpochInterval saturating at Long.MAX_VALUE: a bound past it admits every long term.
+    long bound = currentEpoch > Long.MAX_VALUE - maxTerm ? Long.MAX_VALUE : currentEpoch + maxTerm;
+    for (Governance.CommitteeMember m : uc.added()) {
+      if (m.epoch() > bound) {
+        return false;
+      }
     }
     return true;
   }

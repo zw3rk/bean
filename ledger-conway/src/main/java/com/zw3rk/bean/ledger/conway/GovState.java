@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure;
 import com.zw3rk.bean.ledger.conway.Governance.TxGovernance;
@@ -207,6 +208,76 @@ public final class GovState {
           newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(updates));
         });
     return new GovState(newTabled, newVotes, newMeta);
+  }
+
+  /**
+   * L-GOVPRUNE: the ids upstream {@code proposalsApplyEnactment} removes at an epoch boundary
+   * (cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Proposals.hs:492-556}), in the
+   * order it removes them:
+   *
+   * <ol>
+   *   <li>every {@code expired} id <em>with its descendants</em> ({@code
+   *       proposalsRemoveWithDescendants expiredGais}) — a descendant is a tabled proposal of the
+   *       same purpose whose {@code prevGovActionId} chains to a removed one;
+   *   <li>then, per {@code enacted} id in enactment order: the id itself, and — for a chaining
+   *       purpose — its <em>siblings</em> (every other tabled proposal of that purpose whose parent
+   *       is the same root, i.e. whose {@code prevGovActionId} equals the enacted one's) with their
+   *       descendants. {@code TreasuryWithdrawals} and {@code InfoAction} do not chain, so only the
+   *       id itself goes.
+   * </ol>
+   *
+   * Ids not tabled here are ignored. Pure; {@link #removeProposals} applies the result.
+   */
+  public java.util.LinkedHashSet<GovActionId> idsRemovedByEnactment(
+      java.util.List<GovActionId> enacted, java.util.Collection<GovActionId> expired) {
+    java.util.LinkedHashSet<GovActionId> removed = new java.util.LinkedHashSet<>();
+    for (GovActionId id : expired) {
+      removeWithDescendants(id, removed);
+    }
+    for (GovActionId id : enacted) {
+      ProposalProcedure p = tabled.get(id);
+      if (p == null || removed.contains(id)) {
+        continue;
+      }
+      removed.add(id);
+      Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(p.action());
+      if (purpose.isEmpty()) {
+        continue;
+      }
+      Optional<GovActionId> parent = p.action().prevActionId();
+      for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
+        GovAction a = e.getValue().action();
+        if (!e.getKey().equals(id)
+            && purpose.equals(RatifyRules.purposeOf(a))
+            && parent.equals(a.prevActionId())) {
+          removeWithDescendants(e.getKey(), removed);
+        }
+      }
+    }
+    return removed;
+  }
+
+  /** Add {@code root} (if tabled) and every same-purpose proposal chaining to it to {@code out}. */
+  private void removeWithDescendants(GovActionId root, java.util.Set<GovActionId> out) {
+    java.util.ArrayDeque<GovActionId> work = new java.util.ArrayDeque<>();
+    work.add(root);
+    while (!work.isEmpty()) {
+      GovActionId id = work.poll();
+      ProposalProcedure p = tabled.get(id);
+      if (p == null || !out.add(id)) {
+        continue;
+      }
+      Optional<RatifyRules.Purpose> purpose = RatifyRules.purposeOf(p.action());
+      if (purpose.isEmpty()) {
+        continue; // a non-chaining action has no children
+      }
+      for (Map.Entry<GovActionId, ProposalProcedure> e : tabled.entrySet()) {
+        GovAction a = e.getValue().action();
+        if (purpose.equals(RatifyRules.purposeOf(a)) && Optional.of(id).equals(a.prevActionId())) {
+          work.add(e.getKey());
+        }
+      }
+    }
   }
 
   /**

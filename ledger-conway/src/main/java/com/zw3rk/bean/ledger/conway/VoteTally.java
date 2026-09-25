@@ -69,6 +69,24 @@ public final class VoteTally {
       Map<Credential, Vote> dRepVotes,
       boolean govActionIsNoConfidence,
       Predicate<Credential> isExpired) {
+    return dRepAcceptedRatio(distr, dRepVotes, govActionIsNoConfidence, isExpired, c -> true);
+  }
+
+  /**
+   * As above, with one more gate for a caller that cannot know every DRep's expiry exactly
+   * (L-RATFRZ): a <b>Yes</b> from a credentialed DRep for which {@code yesProvablyActive} is false
+   * is ignored entirely — neither numerator nor total. Dropping a Yes can only LOWER the ratio, so
+   * a caller that reports "not expired" for every DRep it cannot place (keeping every No and every
+   * non-vote in the total, which also only lowers the ratio) and gates each Yes on a proof of
+   * activity gets a ratio that is never above the one upstream computes: it may under-ratify, it
+   * cannot over-ratify.
+   */
+  public static Ratio dRepAcceptedRatio(
+      DRepStakeDistribution distr,
+      Map<Credential, Vote> dRepVotes,
+      boolean govActionIsNoConfidence,
+      Predicate<Credential> isExpired,
+      Predicate<Credential> yesProvablyActive) {
     long yes = 0;
     long total = 0;
     for (Map.Entry<DRep, Long> e : distr.perDRep().entrySet()) {
@@ -84,8 +102,10 @@ public final class VoteTally {
           } else {
             switch (v) {
               case YES -> {
-                yes += stake;
-                total += stake;
+                if (yesProvablyActive.test(c.credential())) {
+                  yes += stake;
+                  total += stake;
+                } // else: a Yes we cannot prove comes from an unexpired DRep — ignored
               }
               case NO -> total += stake;
               case ABSTAIN -> {
