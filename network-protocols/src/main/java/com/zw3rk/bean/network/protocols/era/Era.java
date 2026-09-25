@@ -43,15 +43,25 @@ import java.util.Optional;
  * [8, dijkstra.block]}); {@code cardano-ledger} {@code cardano-ledger-core/.../Definition/Era.hs}
  * ({@code DijkstraEra ProtVerLow=ProtVerHigh=12}, {@code ConwayEra} 9..11).
  *
- * <p>{@link #codecsImplemented} is {@code true} only for eras whose block/tx/pparams codecs and
- * validation this node actually implements. <b>Conway is fully implemented.</b> Every other
- * modelled era — Byron through Babbage (backward) and Dijkstra (forward) — is <b>recognised but not
- * yet decodable</b>: its byte codecs + consensus/validation are staged per the genesis-sync plan
- * ({@code lode/plan/sync-from-genesis.md}, M8 — backward to Byron) and the Dijkstra plan ({@code
- * lode/plan/dijkstra-hardfork.md}, M7 — forward). Decode sites use this flag to <em>name</em> an
- * era and fail/skip explicitly, rather than treating it as an unknown index. Adding the era here
- * (its wire identity) is M7.0/M8.0a; flipping {@link #codecsImplemented} happens when that era's
- * codec stage lands.
+ * <p>This enum is the one source of truth for era identity (A-ERA). The consensus {@code
+ * HeaderFacts.Era} and {@code ConsensusHeaderProjection.Era} are JDK-only projections of it by
+ * name, and ledger modules that may not depend on this module restate its protocol-major windows;
+ * {@code Regression_a_era_single_era_identity} and {@code LedgerAccountingProtocolEraTest} fail
+ * when any of those drift, and when a further {@code enum Era} appears.
+ *
+ * <p><b>Dispatch is by wire tag, never by a capability flag.</b> Decode sites resolve an era with
+ * {@link #forBlockArm}/{@link #forTelescopeIndex}; the parsed arms today are Conway and Dijkstra.
+ * An unknown protocol major has no era ({@link #forProtocolMajor} is empty) and callers must fail
+ * closed on it — never default it to Conway.
+ *
+ * <p>{@link #codecsImplemented} is a release declaration, <em>not</em> a dispatch input: no
+ * production code reads it. It is {@code true} only for an era whose <em>native</em> codec and
+ * validation stack is declared complete — Conway. Dijkstra blocks and transactions <b>are</b>
+ * decoded and validated today, but through Conway-shaped routes ({@code ConwayShapedBody}, {@code
+ * ConwayTx} + {@code asDijkstraShape}); {@code Regression_adversarial_m06_m07_dijkstra_codec_gate}
+ * forbids declaring Dijkstra's codecs while those routes remain (M-06/M-07). Pre-Conway eras are
+ * decoded by the genesis replay tools but likewise not declared. Never use this flag to decide
+ * whether to decode a block.
  */
 public enum Era {
 
@@ -94,9 +104,10 @@ public enum Era {
   CONWAY("Conway", 6, 7, 9, 11, true, true),
 
   /**
-   * Dijkstra — the next era (protocol major 12). Wire identity is known and frozen; full block/tx
-   * <em>decode</em> codecs are pending the ledger CDDL freeze, so {@link #codecsImplemented} is
-   * {@code false}. The producer can nevertheless <b>forge</b> the arm-8 Leios ranking block (a
+   * Dijkstra — the next era (protocol major 12). Wire identity is known and frozen. Its blocks and
+   * transactions are decoded through Conway-shaped routes; the <em>native</em> codecs are pending
+   * the ledger CDDL freeze and the M-06/M-07 gate, so {@link #codecsImplemented} is {@code false}
+   * (a release declaration, not a dispatch input: see the class note). The producer can nevertheless <b>forge</b> the arm-8 Leios ranking block (a
    * Praos header + the four Conway body segments + two {@code StrictMaybe}-null leios/peras cert
    * segments), so {@link #forgeImplemented} is {@code true} — this is what lets the block-producer
    * keep forging across the Conway→Dijkstra hard fork rather than refusing (T1.1/T1.2).
@@ -156,7 +167,12 @@ public enum Era {
     return protocolMajorHigh;
   }
 
-  /** Whether this node implements this era's codecs + validation (Conway yes; Dijkstra not yet). */
+  /**
+   * Whether this era's <em>native</em> codec and validation stack is declared complete (Conway
+   * yes; Dijkstra not yet, although its blocks are decoded through Conway-shaped routes). A
+   * release declaration only: production code must not read it to decide whether to decode or
+   * validate a block ({@code Regression_a_era_single_era_identity} enforces that).
+   */
   public boolean codecsImplemented() {
     return codecsImplemented;
   }

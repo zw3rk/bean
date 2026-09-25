@@ -1489,7 +1489,19 @@ public final class LedgerAccountingProvider {
     };
   }
 
-  private static String eraForProtocol(int protocolMajor) {
+  /**
+   * The accounting era a protocol major belongs to, or {@code null} for an unknown ({@code -1})
+   * major. The windows are the ones the canonical era registry ({@code
+   * network.protocols.era.Era}) publishes; ledger-conway may not depend on that module, so {@code
+   * LedgerAccountingProtocolEraTest} checks this table against it for every major.
+   *
+   * <p>Fails closed (A-ERA): a major whose era this provider does not implement — Dijkstra (12) or
+   * any later major — is refused. It must never fall through to Conway, which would fold a
+   * Dijkstra block with the Conway rules, silently.
+   *
+   * @throws IllegalArgumentException for a major above Conway's window
+   */
+  static String eraForProtocol(int protocolMajor) {
     if (protocolMajor < 0) {
       return null;
     }
@@ -1500,7 +1512,17 @@ public final class LedgerAccountingProvider {
       case 4 -> "MARY";
       case 5, 6 -> "ALONZO";
       case 7, 8 -> "BABBAGE";
-      default -> "CONWAY";
+      case 9, 10, 11 -> "CONWAY";
+      case 12 ->
+          throw new IllegalArgumentException(
+              "protocol major 12 is the Dijkstra era, which the accounting provider does not"
+                  + " implement; refusing rather than folding it with the Conway rules");
+      default ->
+          throw new IllegalArgumentException(
+              "protocol major "
+                  + protocolMajor
+                  + " names no era the accounting provider knows; refusing rather than folding it"
+                  + " with the Conway rules");
     };
   }
 

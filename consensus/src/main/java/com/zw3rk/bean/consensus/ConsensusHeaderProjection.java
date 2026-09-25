@@ -42,7 +42,11 @@ public record ConsensusHeaderProjection(
   /** The provider's conservative bound for one Praos-family header. */
   public static final int MAX_HEADER_BYTES = HeaderFacts.MAX_HEADER_BYTES;
 
-  /** Praos-family eras understood by the immutable projection. */
+  /**
+   * Praos-family eras understood by the immutable projection. A JDK-only mirror, by name, of
+   * {@link HeaderFacts.Era}, which itself projects the canonical era registry; {@code
+   * Regression_a_era_single_era_identity} fails if the constant sets drift (A-ERA).
+   */
   public enum Era {
     SHELLEY,
     ALLEGRA,
