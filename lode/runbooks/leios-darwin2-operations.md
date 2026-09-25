@@ -141,6 +141,20 @@ com.zw3rk.bean.node.leios.LeiosKeyRegistrationMain --pool-keys ~/bean/keys-leios
 # with -Dcardano.bean.leios.pop.dst=pop   -> prints bls_pubkey (96B) and bls_possession_proof (48B)
 ```
 
+**If the pool holds a rotation pair, the tool refuses rather than choosing** (since L-KEYREG1ST,
+2026-09-25). It prints both keys as `leios_bls_key[0]` / `leios_bls_key[1]` and exits **3**. The
+array is written previous-first, so the key to register is the **last** one. Re-run naming it:
+
+```bash
+com.zw3rk.bean.node.leios.LeiosKeyRegistrationMain --pool-keys ~/bean/keys-leios/<POOL> \
+    --pubkey <the current leios_bls_key value>
+# or: make leios-key-cert POOL_KEYS=~/bean/keys-leios/<POOL> PUBKEY=<hex96>
+```
+
+Registering the other half is a **full replacement** of `leios_key`: the pool is rolled back onto
+the key it is rotating away from and goes mute, with no error anywhere. Before this change the tool
+silently took the first envelope — the previous key — which is exactly that failure.
+
 **The wallet must run on the SAME bean jars as the node.** Paired with the older
 `cardano-bean-98545dfe5` jars it cannot verify POP_SUITE proofs at all and rejects a correct
 key; with `6a0f4c3ac` it accepts. Falling back to SIGNING_SUITE to "fix" that rejection would
@@ -236,6 +250,14 @@ bean votes with whichever key the seat's on-chain `leios_key` names, so keeping 
 alongside the new one carries the pool across the rotation boundary. A single-envelope file is
 unchanged and still loads as exactly one key. Every envelope must be valid — one malformed member
 fails the load rather than half-configuring the pool.
+
+Because the array is previous-first, **the registration tool refuses to pick for you** — pass the
+current key with `--pubkey` (see "Registering a Leios voting key" above).
+
+(The "every envelope must be valid" guarantee above only became true with L-ENVREGEX on
+2026-09-25. Before that the loader matched envelopes with a regex and silently SKIPPED a member
+whose `cborHex` held a non-hex character, was empty, or had a misspelled key — dropping a key with
+no error while this runbook said otherwise.)
 
 ---
 
