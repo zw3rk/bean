@@ -101,6 +101,22 @@ final class Regression_NW3_leios_fetch_bounded_collect {
 
   @Test
   @Timeout(30)
+  void aBlockThatWasNotRequestedIsRejected() {
+    // Owner-approved stricter check: a block whose id matches no requested hash is a violation,
+    // even inside the count bound.
+    assertThrows(
+        ProtocolException.class,
+        () ->
+            fetchAgainst(
+                List.of(eb(9).id()),
+                ch -> {
+                  ch.send(block(10).encode());
+                  ch.send(new LeiosFetch.NoMoreBlocks().encode());
+                }));
+  }
+
+  @Test
+  @Timeout(30)
   void moreTxsThanTheEbReferencesIsRejected() {
     List<byte[]> txs = new ArrayList<>();
     for (int i = 0; i < 10_000; i++) {

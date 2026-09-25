@@ -60,14 +60,18 @@ public final class LeiosFetchClient {
    *
    * <p>N-W3: the collect is bounded by the request. The producer owes at most one {@code Block}
    * per requested hash ({@link LeiosFetchServer} skips hashes it does not hold, so fewer is
-   * honest), so a reply beyond {@code ebHashes.size()}, a repeated EB, or a block carrying more
-   * transactions than its EB references is a protocol violation and fails the fetch before it is
-   * appended. Together with the mux per-message bound this caps the decoded result at {@code
+   * honest), so a reply beyond {@code ebHashes.size()}, a block whose EB id matches no requested
+   * hash, a repeated EB, or a block carrying more transactions than its EB references is a
+   * protocol violation and fails the fetch before it is appended. Together with the mux per-message bound this caps the decoded result at {@code
    * ebHashes.size()} messages and the whole exchange at {@code ebHashes.size() + 1} receives.
    */
   public List<LeiosFetch.Block> fetchBlocks(List<byte[]> ebHashes) {
     channel.send(new LeiosFetch.MultiBlockRequest(ebHashes).encode());
     List<LeiosFetch.Block> blocks = new ArrayList<>();
+    Set<ByteBuffer> requested = new HashSet<>();
+    for (byte[] h : ebHashes) {
+      requested.add(ByteBuffer.wrap(h.clone()));
+    }
     Set<ByteBuffer> seen = new HashSet<>();
     while (true) {
       LeiosFetch msg = channel.receive(LeiosFetch::decode, messageTimeoutNanos);
@@ -84,7 +88,11 @@ public final class LeiosFetchClient {
                     + " txs but its EB references "
                     + b.eb().references().size());
           }
-          if (!seen.add(ByteBuffer.wrap(b.eb().id()))) {
+          ByteBuffer id = ByteBuffer.wrap(b.eb().id());
+          if (!requested.contains(id)) {
+            throw new ProtocolException("LeiosFetch: Block reply for an EB that was not requested");
+          }
+          if (!seen.add(id)) {
             throw new ProtocolException("LeiosFetch: duplicate Block reply");
           }
           blocks.add(b);
