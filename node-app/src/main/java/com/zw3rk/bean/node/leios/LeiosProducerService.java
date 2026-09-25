@@ -324,6 +324,13 @@ public final class LeiosProducerService {
 
   private final LeiosParams params;
 
+  /**
+   * L-GOVPARAM: the Leios parameters in force per EPOCH — the boot {@link #params} until a governed
+   * change is enacted ({@link LeiosParamsSchedule}). Every per-slot / per-committee use reads
+   * through {@link #paramsAt} or this, never {@link #params} directly.
+   */
+  private volatile java.util.function.LongFunction<LeiosParams> paramsForEpoch;
+
   /** Per-pool EB forge driver (one shared mempool ⇒ one notifier is enough). */
   private final LeiosProducerNotifier notifier;
 
@@ -1330,6 +1337,7 @@ public final class LeiosProducerService {
     this.slotToEpoch = java.util.Objects.requireNonNull(slotToEpoch, "slotToEpoch");
     this.localPoolIds = deepCopyIds(localPoolIds);
     this.params = params;
+    this.paramsForEpoch = epoch -> params;
     this.store = store;
     this.notifier = new LeiosProducerNotifier(mempool, store, params.sizeEbTx());
   }
@@ -1722,7 +1730,7 @@ public final class LeiosProducerService {
             w32Distribution,
             w32Operators,
             localPoolIds,
-            params,
+            paramsForEpoch.apply(sourceEpoch), // L-GOVPARAM: the size in force in that epoch
             LeiosPrototype.active());
     CommitteeState installed = null;
     boolean suspensionImposed = false;
@@ -1870,7 +1878,10 @@ public final class LeiosProducerService {
     if (decision.installed() == null) {
       return false; // nothing a vote depends on changed — no swap, no churn
     }
-    logCommittee("Leios committee refreshed", decision.installed(), params);
+    logCommittee(
+        "Leios committee refreshed",
+        decision.installed(),
+        paramsForEpoch.apply(decision.installed().sourceEpoch()));
     return true;
   }
 
@@ -1978,6 +1989,20 @@ public final class LeiosProducerService {
       }
       next.onEbTxs(slot, ebHash, txs);
     };
+  }
+
+  /**
+   * L-GOVPARAM: install the per-epoch parameter source (production: {@link
+   * LeiosParamsSchedule#paramsFor}). The next committee refresh and every later announcement use
+   * it; a committee already in force keeps the parameters it was selected under.
+   */
+  public void setParamsSource(java.util.function.LongFunction<LeiosParams> source) {
+    this.paramsForEpoch = java.util.Objects.requireNonNull(source, "source");
+  }
+
+  /** The Leios parameters in force at {@code slot} — those of its epoch (L-GOVPARAM). */
+  LeiosParams paramsAt(long slot) {
+    return paramsForEpoch.apply(slotToEpoch.applyAsLong(slot));
   }
 
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
@@ -2395,7 +2420,7 @@ public final class LeiosProducerService {
             long sweptSlot = lastSweptSlot.get();
             if (acquirer != null
                 && sweptSlot != Long.MIN_VALUE
-                && sweptSlot <= params.voteDeadlineSlot(rbSlot)
+                && sweptSlot <= paramsAt(rbSlot).voteDeadlineSlot(rbSlot)
                 && !closureHeldFor(rbSlot, announcedEbHash)) {
               acquirer.accept(new DemoPoint(rbSlot, announcedEbHash.clone()));
             }
@@ -2406,8 +2431,8 @@ public final class LeiosProducerService {
                     rbHash.clone(),
                     announcedEbHash.clone(),
                     state,
-                    params.tauNum(),
-                    params.tauDen()));
+                    paramsAt(rbSlot).tauNum(), // L-GOVPARAM: τ in force in the RB's epoch
+                    paramsAt(rbSlot).tauDen()));
           });
     } finally {
       committeeLifecycle.readLock().unlock();
@@ -2623,7 +2648,7 @@ public final class LeiosProducerService {
         .values()
         .forEach(
             ctx -> {
-              long deadline = params.voteDeadlineSlot(ctx.announceSlot);
+              long deadline = paramsAt(ctx.announceSlot).voteDeadlineSlot(ctx.announceSlot);
               // MONITOR ONLY, and only once the window has already closed on a vote WE cast: this
               // measures what ENFORCE would have refused, strictly after the vote has left, so it
               // can never delay or suppress it. ENFORCE runs earlier, inside tryVoteRespin.
@@ -2835,7 +2860,8 @@ public final class LeiosProducerService {
       return Optional.empty(); // nothing beyond the RB body — no EB, nil announcement
     }
     Optional<EndorserBlock> forged =
-        notifier.forgeFrom(slot, overflow, params.certDeadlineSlot(slot));
+        notifier.forgeFrom(
+            slot, overflow, paramsAt(slot).certDeadlineSlot(slot), paramsAt(slot).sizeEbTx());
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
@@ -2941,7 +2967,7 @@ public final class LeiosProducerService {
       // LeiosParams.fromDijkstraGenesis). Reading the constant where the network reads a parameter
       // certifies an EB the network calls too fresh: the block carries a certificate its peers
       // reject and the leader slot is lost. So read it off the params this service was built with.
-      long minCertificationGap = params.minCertificationGap();
+      long minCertificationGap = paramsAt(slot).minCertificationGap();
       boolean gapOk = gap > minCertificationGap;
       closure = announcer && closureHeld(ctx);
       // ONE guarded read of the context, inside the monitor, returning a clone of the one reference
@@ -3046,7 +3072,7 @@ public final class LeiosProducerService {
       return; // the selected tip announces no EB (per-RB misses are classified by the sweep)
     }
     LeiosIngestProbe.tipMatched(ctx.rbHash); // the tip gate passed — before the window is judged
-    if (!params.withinVoteWindow(ctx.announceSlot, now)) {
+    if (!paramsAt(ctx.announceSlot).withinVoteWindow(ctx.announceSlot, now)) {
       return; // before the 3-slot wait, or past the +7 deadline (TooLate)
     }
     ctx.sawTipMatchInWindow = true; // WP5: the tip gate passed at least once in-window

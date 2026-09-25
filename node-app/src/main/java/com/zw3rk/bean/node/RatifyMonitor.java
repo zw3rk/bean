@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
@@ -85,6 +86,22 @@ public final class RatifyMonitor implements BlockSink {
   private final BiConsumer<Long, byte[]> enact;
 
   private GovRelation relation;
+
+  /**
+   * L-GOVPARAM: receives, per entering epoch, the {@code protocol_param_update} maps of the
+   * ParameterChange actions the candidate enacts there (in enactment order). Default: nobody.
+   */
+  private BiConsumer<Long, List<byte[]>> enactedParameterUpdates = (epoch, updates) -> {};
+
+  /**
+   * L-GOVPARAM: install the sink for enacted {@code ParameterChange} updates. It is fed from {@link
+   * #enactedIdsForEpoch} — the call the ledger tracker makes while crossing INTO the epoch, before
+   * that epoch is visible to anyone reading the tracker — so a consumer keyed by entering epoch is
+   * up to date before the first slot of the epoch is acted on.
+   */
+  public synchronized void setEnactedParameterUpdatesSink(BiConsumer<Long, List<byte[]>> sink) {
+    this.enactedParameterUpdates = java.util.Objects.requireNonNull(sink, "sink");
+  }
   private long lastMonitoredEpoch = Long.MIN_VALUE;
   private long skippedEnactments;
 
@@ -229,11 +246,30 @@ public final class RatifyMonitor implements BlockSink {
    * throws, so it never stalls the boundary (mirrors {@link #applyBlock}'s monitor-only guard).
    */
   public synchronized List<GovActionId> enactedIdsForEpoch(long epoch) {
+    List<GovActionId> ids;
     try {
-      return candidateForEpoch(epoch).enactedIds();
+      ids = candidateForEpoch(epoch).enactedIds();
     } catch (RuntimeException e) {
       return List.of();
     }
+    // L-GOVPARAM: the same enacted set, as parameter updates. Isolated from the ids: a consumer
+    // failure must not cost the deposit return its enacted set.
+    try {
+      GovState gov = liveGovState.get();
+      List<byte[]> updates = new java.util.ArrayList<>();
+      for (GovActionId id : ids) {
+        if (gov.proposal(id).map(p -> p.action()).orElse(null)
+            instanceof Governance.GovAction.ParameterChange pc) {
+          updates.add(pc.protocolParamUpdate());
+        }
+      }
+      enactedParameterUpdates.accept(epoch, List.copyOf(updates));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not delivered: " + e);
+    }
+    return ids;
   }
 
   @Override

@@ -541,6 +541,15 @@ public final class FullNodeMain {
             .orElse(DEFAULT_MAX_RB_BODY_SIZE);
     final LeiosParams leiosParams =
         resolveLeiosParams(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
+    // L-GOVPARAM: from w36 the Leios parameters are governed, so the genesis file is only where
+    // they START. The schedule overlays every enacted ParameterChange (keys 40-48) per entering
+    // epoch; the RATIFY monitor feeds it and the producer reads through it. Under w35 there is
+    // nothing governed and the compiled parameters stand (identity source).
+    final java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch;
+    final com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule =
+        leiosScheduleFor(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
+    leiosParamsForEpoch =
+        leiosParamsSchedule != null ? leiosParamsSchedule::paramsFor : epoch -> leiosParams;
     LOG.log(
         System.Logger.Level.WARNING,
         "🌿 leios wire: "
@@ -1565,6 +1574,15 @@ public final class FullNodeMain {
               snapshotQueryState,
               blockValidatorForEnact,
               mempoolForEnact);
+      if (ratifyMonitor != null && leiosParamsSchedule != null) {
+        // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
+        ratifyMonitor.setEnactedParameterUpdatesSink(leiosParamsSchedule::enact);
+      } else if (leiosParamsSchedule != null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "🌿 [leios] no RATIFY monitor on this boot — the governed Leios parameters stay at"
+                + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
+      }
 
       // ADR-0023 L2.3 A1 (#64): the follower owns a MultiForkUtxo (one LedgerHandle per candidate
       // over the snapshot's shared settled backing) and drives the volatile UTxO window through a
@@ -2136,7 +2154,7 @@ public final class FullNodeMain {
                       shelleyGenesis,
                       network),
                   leiosMaxKeyAgeEpochs(shelleyGenesis),
-                  leiosParams)
+                  leiosParamsForEpoch)
               : null;
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
@@ -6389,6 +6407,23 @@ public final class FullNodeMain {
   }
 
   /**
+   * L-GOVPARAM: the per-epoch governed-parameter schedule, or {@code null} where nothing is
+   * governed ({@code prototype-2026w35}, or a genesis stating no Leios parameters) — exactly the
+   * cases {@link #resolveLeiosParams} answers with the compiled values.
+   */
+  private static com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosScheduleFor(
+      LeiosPrototype prototype,
+      Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
+      long slotLengthMs,
+      long maxRankingBlockBodySize) {
+    if (prototype != LeiosPrototype.W36 || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
+      return null;
+    }
+    return new com.zw3rk.bean.node.leios.LeiosParamsSchedule(
+        dijkstraGenesis.get().leios().get(), slotLengthMs, maxRankingBlockBodySize);
+  }
+
+  /**
    * The compiled {@code prototype-2026w35} Leios parameters: L_hdr=1, L_vote=4, L_diff=40 slots,
    * S_RB=90 000 B, S_EB=65 536 B, S_EB-tx=12 MB, σ_c=1/1, τ=3/4. Upstream hardcodes the same
    * quantities for that generation ({@code LeiosDemoTypes.hs}), so there is nothing to read from
@@ -6474,7 +6509,7 @@ public final class FullNodeMain {
       Mempool mempool,
       EpochSchedule epochs,
       long leiosMaxKeyAgeEpochs,
-      LeiosParams leiosParams) {
+      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch) {
     if (tracker == null) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -6529,16 +6564,21 @@ public final class FullNodeMain {
       // only ever produced for a slot inside that epoch. Without the binding a leader slot won just
       // past a boundary, before the 15-second refresher poll fires, gets the PREVIOUS epoch's
       // certificate and forges a block every peer rejects.
-      return LeiosProducerService.build(
-              epoch,
-              epochs::epochOf,
-              w32Input.get(),
-              credentials.operatorSecretsByPoolIdHex(),
-              credentials.localPoolIds(),
-              leiosParams,
-              mempool,
-              new LeiosProducerStore())
-          .orElse(null);
+      LeiosProducerService producer =
+          LeiosProducerService.build(
+                  epoch,
+                  epochs::epochOf,
+                  w32Input.get(),
+                  credentials.operatorSecretsByPoolIdHex(),
+                  credentials.localPoolIds(),
+                  leiosParamsForEpoch.apply(epoch), // L-GOVPARAM: what is in force NOW
+                  mempool,
+                  new LeiosProducerStore())
+              .orElse(null);
+      if (producer != null) {
+        producer.setParamsSource(leiosParamsForEpoch);
+      }
+      return producer;
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
