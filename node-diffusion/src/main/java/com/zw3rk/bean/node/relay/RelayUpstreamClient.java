@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.MuxException;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -25,9 +26,14 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.network.protocols.relay.DiffusionTimeouts;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxSubmission2;
 import com.zw3rk.bean.node.DiffusionObserver;
 import com.zw3rk.bean.node.DiffusionPath;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -93,6 +99,12 @@ public final class RelayUpstreamClient {
    * restart the producer; the relay-side drain loop simply blocks on {@code RequestNext} again.
    */
   public static final String SERVE_LEIOS_VOTES_PROPERTY = "cardano.bean.leios.relay.serveVotes";
+
+  /** N-PROMO: override for the promotion-wait failure bound (ms); see {@link #awaitPromotion}. */
+  public static final String PROMOTION_TIMEOUT_PROPERTY =
+      "cardano.bean.relay.promotionTimeoutMillis";
+
+  private static final long DEFAULT_PROMOTION_TIMEOUT_MILLIS = 30_000;
 
   /**
    * Back-compat overload with no diffusion tracking (the egress serves through the bare reader, as
@@ -273,14 +285,22 @@ public final class RelayUpstreamClient {
         HandshakeResult handshake =
             HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
         if (handshake instanceof HandshakeResult.Accepted) {
+          // N-PROMO: watch for promotion evidence BEFORE the response goes out, so the relay's
+          // first post-promotion SDU cannot slip past the watch.
+          CompletableFuture<Integer> promoted =
+              mux.firstIngressOutside(RelayUpstreamProtocols.PRE_AUTH_PROTOCOLS);
           // Prove we are the genuine producer for this pool: sign the relay's fresh challenge.
           RelayAuth.respond(
               mux.responderChannel(MiniProtocolId.RELAY_UPSTREAM_AUTH),
               authSecret,
               cert,
               networkMagic);
-          // Serve our chain and neutral transaction endpoints so the relay follows and fans out.
-          N2nDuplex.start(mux, served, transactions);
+          // Responders first: serve our chain and consume the relay's txs. A responder only ever
+          // answers, and the relay asks only after it has promoted, so these are safe before the
+          // promotion is visible — and they must already run when it is, because the relay's
+          // first post-promotion act is a KeepAlive probe with a 1 s deadline.
+          N2nResponders.start(
+              mux, served, transactions == null ? null : transactions.consumer());
           // PLAN-RELAY-leios-carriage.md §2.1.A/§A6: when a Leios layer is wired AND the flag is
           // on, also serve it on this SAME authenticated duplex. Which mini-protocols that covers
           // depends on the layer the supplier hands us: votesOnlyLayer() serves DemoLeiosNotify
@@ -295,6 +315,13 @@ public final class RelayUpstreamClient {
               leios = N2nResponders.startLeios(mux, layer, running);
             }
           }
+          // N-PROMO: every INITIATOR below sends first (MsgInit on 4, the KeepAlive probe on 8, a
+          // pushed block). The relay kills the bearer on any of them until it has promoted, and
+          // RelayAuth has no acknowledgement, so wait for the relay to speak on a post-auth id.
+          awaitPromotion(promoted, relayHost, relayPort);
+          // Push our mempool to the relay (initiator half of the diffusion bundle).
+          N2nDuplex.startProvider(
+              mux, transactions, () -> TxSubmission2.CONWAY_ERA, () -> false);
           // #92: probe the relay ourselves so a silently black-holed backhaul (mode B — the edge
           // proxy still ACKs, so OS keepalive can't see it) is caught in ~1–2 s. On any miss/exit
           // the prober closes the mux, tripping the park loop below into a re-dial. This mirrors
@@ -353,6 +380,48 @@ public final class RelayUpstreamClient {
         return; // interrupted during backoff
       }
     }
+  }
+
+  /**
+   * N-PROMO: block until the relay has promoted this bearer, i.e. until the first SDU arrives on
+   * an id outside {@link RelayUpstreamProtocols#PRE_AUTH_PROTOCOLS}. The relay sends nothing there
+   * before it calls {@code allowedProtocols(PROTOCOLS)}, and after it always starts its KeepAlive
+   * probe and chain follow at once, so this is evidence, not a guess.
+   *
+   * <p>The timeout is a failure bound, not the signal: if no evidence arrives within {@link
+   * #promotionTimeoutMillis()} the relay kept this bearer un-promoted (it lost a RELAY-7 preemption
+   * claim, or it is wedged), and starting an initiator would only get the bearer killed. The
+   * thrown exception takes the serve loop's drop path: DOWN, back off, re-dial.
+   */
+  private static void awaitPromotion(
+      CompletableFuture<Integer> promoted, String relayHost, int relayPort)
+      throws InterruptedException {
+    long timeoutMillis = promotionTimeoutMillis();
+    try {
+      promoted.get(timeoutMillis, TimeUnit.MILLISECONDS);
+    } catch (TimeoutException notPromoted) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "producer: relay %s:%d authenticated us but did not promote the backhaul within %d ms"
+                  + " — re-dialing without starting mini-protocol 4",
+              relayHost, relayPort, timeoutMillis));
+      throw new MuxException("relay did not promote the backhaul within " + timeoutMillis + " ms");
+    } catch (ExecutionException bearerGone) {
+      throw bearerGone.getCause() instanceof RuntimeException re
+          ? re
+          : new MuxException("backhaul closed before promotion", bearerGone.getCause());
+    }
+  }
+
+  /**
+   * The {@link #awaitPromotion} failure bound in ms: {@value #PROMOTION_TIMEOUT_PROPERTY}, default
+   * {@value #DEFAULT_PROMOTION_TIMEOUT_MILLIS}. The default covers the relay's own worst case — its
+   * 10 s handshake+auth read bound plus its 10 s RELAY-7 wait for a preempted incumbent to yield —
+   * with margin, and stays well inside the steady-state read timeout.
+   */
+  static long promotionTimeoutMillis() {
+    return Long.getLong(PROMOTION_TIMEOUT_PROPERTY, DEFAULT_PROMOTION_TIMEOUT_MILLIS);
   }
 
   /** P3.2 (6.3): mark the egress UP and seed the served tip (no-op when no status is wired). */

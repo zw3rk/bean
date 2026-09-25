@@ -88,6 +88,19 @@ public final class N2nDuplex {
       TxSide transactions,
       IntSupplier eraIndex,
       BooleanSupplier shedding) {
+    startProvider(mux, transactions, eraIndex, shedding);
+    // Responder bundle: serve our chain (forged blocks diffuse) + consume the peer's txs.
+    N2nResponders.start(mux, reader, transactions == null ? null : transactions.consumer());
+  }
+
+  /**
+   * Start only the transaction-provider <em>initiator</em> half ({@link TxSubmission2Client}, whose
+   * first act is {@code MsgInit} on mini-protocol 4). No-op when {@code transactions} or its
+   * provider is null. Split out for N-PROMO: the relay backhaul starts the responder half at once
+   * but this initiator only after the relay has promoted the bearer.
+   */
+  public static void startProvider(
+      Mux mux, TxSide transactions, IntSupplier eraIndex, BooleanSupplier shedding) {
     // Provider (initiator): push our mempool to the peer so an N2C-submitted tx reaches the
     // network.
     if (transactions != null && transactions.provider() != null) {
@@ -113,7 +126,5 @@ public final class N2nDuplex {
                 }
               });
     }
-    // Responder bundle: serve our chain (forged blocks diffuse) + consume the peer's txs.
-    N2nResponders.start(mux, reader, transactions == null ? null : transactions.consumer());
   }
 }
