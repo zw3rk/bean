@@ -1083,6 +1083,53 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             });
   }
 
+  /**
+   * N-SINK — the mini-protocol ids this listener will actually start a responder for, resolved from
+   * the live wiring.
+   *
+   * <p>{@link Mux#N2N_PROTOCOLS} is the set an N2N bearer may <em>carry</em>; this is the set we
+   * <em>answer</em>. The difference is what a peer could fill and leave: LeiosAnnounce(16) and
+   * LeiosBlockNotify(17) are admitted by the N2N set but have no responder on the inbound path at
+   * all — bean speaks them only as an outbound client — so each was a 16 MiB buffer a peer could
+   * park bytes in and never be read from.
+   *
+   * <p>Resolved fresh per connection, before the mux is built, and then fixed: the optional
+   * responders (tx-submission2, peer-sharing, the Leios pair) depend on wiring an operator may set
+   * between construction and {@link #start()}, and on which network answers the handshake, so the
+   * set is the UNION over every binding this listener owns. Fixing it up front rather than
+   * promoting it after the handshake is deliberate — a promoted allowlist is exactly the N-PROMO
+   * race, where a peer pipelines its first mini-protocol SDU behind the handshake and is torn down
+   * for it.
+   *
+   * <p>Handshake, ChainSync, BlockFetch and KeepAlive are unconditional: every accepted connection
+   * starts those four.
+   */
+  private Set<Integer> servedInboundProtocols() {
+    Set<Integer> served = new java.util.HashSet<>();
+    served.add(MiniProtocolId.HANDSHAKE.number());
+    served.add(MiniProtocolId.CHAIN_SYNC.number());
+    served.add(MiniProtocolId.BLOCK_FETCH.number());
+    served.add(MiniProtocolId.KEEP_ALIVE.number());
+    List<NetworkBinding> candidates = new java.util.ArrayList<>(bindings.values());
+    candidates.add(effectiveBinding(networkMagic)); // the primary, with its live volatiles overlaid
+    for (NetworkBinding binding : candidates) {
+      if (binding == null) {
+        continue;
+      }
+      if (binding.txConsumer() != null) {
+        served.add(MiniProtocolId.TX_SUBMISSION2.number());
+      }
+      if (binding.peerSource() != null) {
+        served.add(MiniProtocolId.PEER_SHARING.number());
+      }
+      if (binding.leiosStore() != null) {
+        served.add(DemoLeiosNotify.MINI_PROTOCOL_ID);
+        served.add(DemoLeiosFetch.MINI_PROTOCOL_ID);
+      }
+    }
+    return Set.copyOf(served);
+  }
+
   private void serve(Socket socket) {
     // The socket IP is the per-IP flow-control key: it is what acceptLoop reserved a slot against
     // (tryAcquireIp) and what the finally releases, so it MUST stay the socket address even when a
@@ -1150,11 +1197,22 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       }
       // MUX-A2: an inbound N2N peer may only address N2N mini-protocols — an SDU for an N2C
       // protocol (or any other id) is rejected at the framing layer, not buffered into a channel.
+      //
+      // N-SINK: and only the N2N ids this listener actually RESPONDS to. Mux.N2N_PROTOCOLS admits
+      // LeiosAnnounce(16) and LeiosBlockNotify(17), which have no responder anywhere on the inbound
+      // path (they exist only as outbound clients), so a peer could fill a 16 MiB reassembly buffer
+      // on each and leave it there. The set is resolved per connection from the responders this
+      // listener will start, and fixed for the connection's whole life — no promotion, so no
+      // N-PROMO-shaped race with a peer that pipelines behind the handshake.
       mux =
           new Mux(
               new StreamBearer(muxInput, socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
-              Mux.N2N_PROTOCOLS);
+              servedInboundProtocols());
+      // N-SINK: every mini-protocol here is served through responderChannel — we answer the peer's
+      // M=0 requests with M=1 — so an inbound SDU carrying M=1 addresses an initiator channel this
+      // bearer never reads. Refuse it at the framing layer instead of buffering into a sink.
+      mux.servedRole(Mux.ServedRole.RESPONDER);
       // Register before serving so close() can find and tear down this connection. The `!running`
       // re-check closes the race with a concurrent close(): close() sets running=false then closes
       // every tracked mux, so either it sees ours (and closes it) or we see running==false here

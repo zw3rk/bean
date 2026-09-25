@@ -90,6 +90,47 @@ public final class Mux implements AutoCloseable {
 
   private static final int LEIOS_PROTOCOL_MAX = 19;
 
+  /**
+   * N-SINK — the channel <b>direction(s)</b> this side of a bearer actually drains.
+   *
+   * <p>A mini-protocol runs in two independent instances on a duplex connection, told apart by the
+   * SDU M-bit, and an inbound SDU is routed to the channel of the <em>opposite</em> direction. A
+   * server-side bearer starts responders only, so every SDU it can serve carries M=0; an SDU with
+   * M=1 lands in an initiator-direction channel that {@code channelFor} creates on demand and that
+   * no thread on this bearer will ever read. Those channels are pure sinks — roughly 55 MiB per
+   * inbound connection across the admitted N2N ids, parked one byte below each per-channel cap.
+   *
+   * <p>Declaring the role lets the demuxer refuse such an SDU as the framing violation it is,
+   * before a channel or its payload is allocated.
+   */
+  public enum ServedRole {
+    /** Both directions may be used — the prior, unrestricted behaviour and the default. */
+    BOTH,
+    /** This side runs responders only: every inbound SDU must carry M=0 (the peer initiates). */
+    RESPONDER,
+    /** This side runs initiators only: every inbound SDU must carry M=1 (the peer responds). */
+    INITIATOR
+  }
+
+  /**
+   * N-SINK — default ceiling on the total un-decoded bytes ALL of this bearer's channels may hold
+   * at once.
+   *
+   * <p>The per-channel {@code MuxChannel.ingressCapFor} caps are correct and stay; what was missing
+   * is that a peer need not stop at one channel. Ten admitted ids in two directions summed to about
+   * 119 MiB per inbound connection — 3.8 GB from one IP at the per-IP cap, and in the documented
+   * reverse-SSH topology, where the per-IP cap is deliberately waived because every peer arrives on
+   * 127.0.0.1, bounded only by the global connection cap.
+   *
+   * <p>32 MiB sits above every legitimate backlog — one BlockFetch batch tops out at 8 MiB of
+   * bodies (the responder's own budget) against a 23 MiB channel cap, a Leios EB closure at 12 MiB
+   * under devnet parameters, an N2C whole-UTxO query result at 16 MiB — while being far below the
+   * sum of the per-channel caps, which is what makes it bind. It counts only bytes a reader has not
+   * consumed, so it is a backlog bound, not a throughput one: a drained connection sits near zero
+   * however much it carries.
+   */
+  public static final long DEFAULT_MAX_INGRESS_BUFFERED_BYTES = 32L << 20;
+
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
   // Priority-aware egress gate (replaces the plain egress-lock monitor): serializes bearer writes
@@ -100,6 +141,9 @@ public final class Mux implements AutoCloseable {
   // The mini-protocol ids valid on this bearer (MUX-A2); null = all assigned ids (≤ the max),
   // the prior behaviour, kept for tests and the trusted-outbound path.
   private volatile Set<Integer> allowedProtocols;
+  // N-SINK: the direction(s) this side serves, and the bearer-wide un-decoded-byte ceiling.
+  private volatile ServedRole servedRole = ServedRole.BOTH;
+  private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
   private volatile boolean running;
   private volatile boolean closed;
   // True once WE tore the bearer down (close() / the write watchdog) — so the drop log can tell a
@@ -148,6 +192,41 @@ public final class Mux implements AutoCloseable {
    */
   public void allowedProtocols(Set<Integer> allowedProtocols) {
     this.allowedProtocols = allowedProtocols == null ? null : Set.copyOf(allowedProtocols);
+  }
+
+  /**
+   * N-SINK — declare which channel direction(s) this side of the bearer drains, so the demuxer can
+   * refuse an SDU whose M-bit names a direction nothing here will ever read (see {@link
+   * ServedRole}). Set it before {@link #start()}. The default, {@link ServedRole#BOTH}, is the prior
+   * behaviour.
+   */
+  public Mux servedRole(ServedRole role) {
+    this.servedRole = role == null ? ServedRole.BOTH : role;
+    return this;
+  }
+
+  /**
+   * N-SINK — override the bearer-wide un-decoded-byte ceiling (see {@link
+   * #DEFAULT_MAX_INGRESS_BUFFERED_BYTES}). A non-positive value disables the aggregate, leaving only
+   * the per-channel caps — the pre-fix behaviour, kept for a trusted local bearer that legitimately
+   * parks more.
+   */
+  public Mux maxIngressBufferedBytes(long bytes) {
+    this.maxIngressBufferedBytes = bytes;
+    return this;
+  }
+
+  /**
+   * The un-decoded bytes every channel on this bearer is holding, totalled (N-SINK). Lock-free: each
+   * channel publishes its own backlog volatile, so this costs one read per open channel and never
+   * contends with a reader draining one.
+   */
+  long bufferedIngressBytes() {
+    long total = 0;
+    for (MuxChannel channel : channels.values()) {
+      total += channel.bufferedBytes();
+    }
+    return total;
   }
 
   /** Tag this mux with a human label for the remote end + direction (diagnostic logs only). */
@@ -466,6 +545,25 @@ public final class Mux implements AutoCloseable {
           throw new MuxException(
               "SDU for mini-protocol " + protocolId + " not valid on this bearer");
         }
+        // N-SINK / MUX-A3: refuse an SDU whose M-bit names a direction this bearer does not serve.
+        // The M-bit is the SENDER's role, so we route it to our OPPOSITE-direction channel; on a
+        // bearer that runs responders only, an M=1 SDU therefore lands in an initiator channel
+        // created on demand that no thread here will ever read — a pure sink, ~55 MiB per inbound
+        // connection across the admitted ids. Checked BEFORE the channel is created and before the
+        // payload is allocated, and fatal like any other framing violation.
+        ServedRole role = servedRole;
+        boolean fromResponder = sdu.responder();
+        if ((role == ServedRole.RESPONDER && fromResponder)
+            || (role == ServedRole.INITIATOR && !fromResponder)) {
+          throw new MuxException(
+              "SDU with M="
+                  + (fromResponder ? 1 : 0)
+                  + " for mini-protocol "
+                  + protocolId
+                  + " names a direction this bearer does not serve (serving "
+                  + role
+                  + ")");
+        }
         // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
         // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
         // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
@@ -486,14 +584,34 @@ public final class Mux implements AutoCloseable {
         sdus++;
         bytes += SduHeader.SIZE + sdu.length();
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
-        boolean responder = sdu.responder();
-        MuxChannel target = channelFor(protocolId, !responder);
+        MuxChannel target = channelFor(protocolId, !fromResponder);
         // MUX-5: a deliver failure is a framing-integrity violation — most notably the per-channel
         // reassembly-size overrun, an explicit adversarial signal. Let it propagate to the outer
         // catch so the whole connection is torn down, rather than shedding one channel and
         // continuing on a now-desynchronised stream (which a peer could re-seed into a zombie
         // channel and keep buffering into).
         target.deliver(payload, 0, payload.length);
+        // N-SINK: the AGGREGATE backlog bound. Each channel's own cap is correct, but a peer simply
+        // uses many: ten admitted ids in two directions came to ~119 MiB per inbound connection,
+        // never drained, held open with a KeepAlive inside the steady-state read timeout. This is
+        // the one bound that is per BEARER, so it holds however the peer spreads the load — and,
+        // being per connection, it needs no per-source accounting, so it applies uniformly whether
+        // a peer arrives on its own address or (as every inbound peer does behind the reverse-SSH
+        // forward) on 127.0.0.1. Like every other reassembly overrun this is fatal for the bearer.
+        long budget = maxIngressBufferedBytes;
+        if (budget > 0) {
+          long buffered = bufferedIngressBytes();
+          if (buffered > budget) {
+            throw new MuxException(
+                "bearer ingress backlog "
+                    + buffered
+                    + " bytes across "
+                    + channels.size()
+                    + " channels exceeds the "
+                    + budget
+                    + "-byte aggregate; closing (undrained mini-protocol channels)");
+          }
+        }
       }
     } catch (RuntimeException terminated) {
       // Bearer closed or errored: tear everything down (below). Detailed one-line diagnostic of

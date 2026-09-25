@@ -122,6 +122,18 @@ public final class MuxChannel {
   private boolean closed;
   private final int maxMessageBytes;
 
+  /**
+   * N-SINK: the un-decoded bytes this channel currently holds, published for the bearer's AGGREGATE
+   * budget ({@code Mux.ingressLoop}). Written only under {@link #lock}, in step with {@link
+   * #readPos}/{@link #writePos}; volatile so the single ingress thread can total the bearer's
+   * channels without taking every channel's lock on every SDU.
+   *
+   * <p>Why an aggregate is needed at all: {@link #maxMessageBytes} bounds ONE channel, and a peer
+   * simply uses many. Ten admitted ids in two directions came to ~119 MiB per inbound connection,
+   * parked one byte below each per-channel cap and held open with a KeepAlive.
+   */
+  private volatile int bufferedBytes;
+
   // Diagnostic activity counters (for the mux drop log): how much this channel sent/received and
   // how
   // long since its last activity — so a connection drop can name which mini-protocols were live.
@@ -511,7 +523,17 @@ public final class MuxChannel {
   private int framePos;
 
   /** Remaining item counts per open container; the sentinels above mark break-terminated ones. */
-  private long[] frameStack = new long[16];
+  private long[] frameStack = new long[BASELINE_FRAME_STACK];
+
+  /**
+   * Baseline depth of {@link #frameStack}, and the size {@link #resetFrame} shrinks an over-grown
+   * one back to (N-SINK sub-point). The stack doubles up to {@code MAX_CBOR_FRAME_DEPTH + 1} =
+   * 65 537 longs = 512 KiB and was never released, so one deeply nested message — which a peer
+   * sends for free — left half a megabyte parked per channel for the life of the connection,
+   * multiplied by the channels on the bearer. Sixteen levels covers every real Cardano message; a
+   * deeper one simply re-grows, which is the same cost it paid the first time.
+   */
+  private static final int BASELINE_FRAME_STACK = 16;
 
   private int frameDepth;
 
@@ -527,6 +549,22 @@ public final class MuxChannel {
     frameDepth = 0;
     frameEnd = -1;
     frameStarted = false;
+    // N-SINK sub-point: release a stack a deep message grew (up to 512 KiB) rather than carrying it
+    // for the life of the connection. Safe exactly here: the framer has no state to preserve — the
+    // next message is framed from scratch.
+    if (frameStack.length > BASELINE_FRAME_STACK) {
+      frameStack = new long[BASELINE_FRAME_STACK];
+    }
+  }
+
+  /** Test seam (package-private): the current depth of the framer's container stack (N-SINK). */
+  int frameStackCapacityForTest() {
+    lock.lock();
+    try {
+      return frameStack.length;
+    } finally {
+      lock.unlock();
+    }
   }
 
   /** Shift the framing cursors by {@code delta} bytes, in step with a buffer compaction. */
@@ -717,6 +755,17 @@ public final class MuxChannel {
     }
     System.arraycopy(data, off, buf, writePos, len);
     writePos += len;
+    bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
+  }
+
+  /**
+   * N-SINK: the un-decoded bytes this channel is holding right now — the term the bearer's
+   * aggregate ingress budget sums. A lock-free read of a value published under {@link #lock}, so
+   * the ingress loop can total every channel on the bearer per SDU without contending with the
+   * reader threads draining them.
+   */
+  int bufferedBytes() {
+    return bufferedBytes;
   }
 
   /**
@@ -741,6 +790,7 @@ public final class MuxChannel {
       writePos -= readPos;
       readPos = 0;
     }
+    bufferedBytes = writePos - readPos; // N-SINK: publish for the bearer's aggregate budget
     resetFrame(); // the framed item is gone; frame the next message from the new readPos
   }
 }
