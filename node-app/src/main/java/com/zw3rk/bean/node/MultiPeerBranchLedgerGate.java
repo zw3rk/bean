@@ -18,8 +18,10 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicLong;
@@ -36,58 +38,42 @@ import java.util.concurrent.atomic.AtomicLong;
  * candidate whose header and body commitments were sound but whose transactions broke a ledger rule
  * therefore reached {@code ReorgCoordinator.reorg} and changed canonical state unchecked.
  *
- * <p><b>What this closes, and what it does not.</b> This is deliberately two different things:
+ * <p><b>What it judges.</b> Phase-1 and phase-2 (F-P2MULTI: bean recomputes each script verdict and
+ * compares it with the block's {@code is_valid}), block by block through one threaded state,
+ * exactly as the chain would apply the branch. Against which state:
  *
  * <ul>
- *   <li><b>Forward extension</b> — the candidate's common ancestor IS our current tip. The live
- *       view is then, by definition, the ancestor view, so the branch can be judged properly:
- *       ordered, threaded block by block through one overlay, exactly as the chain would apply it.
- *       This is a complete semantic check for that case, and it is the overwhelmingly common one.
- *   <li><b>A branch forking below the tip</b> — the ancestor UTxO, reward accounts, certificate and
- *       governance state, and the protocol version historically enacted at that ancestor, are not
- *       reconstructible here. This gate does <b>not</b> guess. Note in particular that {@code
- *       BlockValidator.forkFor} capturing the current enacted major by value is <em>not</em>
- *       historical isolation: it is a copy of what is enacted now, which is the wrong answer for an
- *       older ancestor and for an enactment occurring inside the candidate itself. So such a branch
- *       reports {@link Decision#STATE_UNAVAILABLE}, and in enforce mode adoption is refused rather
- *       than performed unchecked.
+ *   <li><b>Forward extension</b> — the candidate's common ancestor IS our current tip, so the live
+ *       view is the ancestor view. The overwhelmingly common case.
+ *   <li><b>A fork below the tip, or the bootstrap branch</b> (L-A1) — judged against the exact
+ *       ancestor state reconstructed by {@link AnchoredBranchLedger}, the same machinery the
+ *       single-peer window uses. On bootstrap the ancestor is the point the ledger is applied at
+ *       (the snapshot anchor), and only when the branch names it as parent. When any state the
+ *       branch needs is not retained at exactly that point — or no reconstruction is wired — the
+ *       gate does <b>not</b> guess: it reports {@link Decision#STATE_UNAVAILABLE}, and enforce
+ *       refuses rather than adopts unchecked. Known limit: a fork validator carries the protocol
+ *       major enacted <em>now</em>, not at the ancestor (L-A4r).
  * </ul>
  *
- * <p>The same applies to a block this gate cannot decode into a Conway-shaped body: a Dijkstra or
- * Leios-EB-bearing candidate is not covered by the Conway phase-1 rules invoked here, so it is
- * reported unavailable rather than waved through as "no divergences found".
+ * <p>A block this gate cannot decode into a Conway-shaped body is likewise reported unavailable
+ * rather than waved through as "no divergences found".
  *
  * <p><b>Posture.</b> {@code -Dcardano.bean.multipeer.ledgerGate=off|monitor|enforce}, default
  * {@code monitor}. Monitor logs the verdict and adopts anyway; that is persist-only, and is
- * explicitly <em>not</em> the same claim as having validated the branch. Every live bean follower
- * runs the multi-peer path, so enforcing by default would change consensus admission on every
- * deployment at once; the soak-then-flip discipline used for the header and phase-2 gates applies
- * here too.
+ * explicitly <em>not</em> the same claim as having validated the branch. Under enforce a phase-1
+ * divergence refuses; a phase-2 divergence refuses only when the phase-2 posture ({@code
+ * -Dcardano.bean.phase2.enforce}, resolved into {@link BlockValidator#phase2Enforce}) enforces too.
+ * Every live bean follower runs the multi-peer path, so enforcing by default would change consensus
+ * admission on every deployment at once; the soak-then-flip discipline used for the header and
+ * phase-2 gates applies here too.
  *
- * <p><b>Why the default is NOT tied to {@code --enforce-validation} (L-A1, 2026-09-18).</b> Two
- * independent reasons, both load-bearing:
- *
- * <ol>
- *   <li>{@code --enforce-validation} is <em>default-ON</em> ({@code NodeConfig}: {@code
- *       enforceValidation = !isEnvFalse(BEAN_ENFORCE_VALIDATION)}; {@code --monitor} is the
- *       kill-switch). Resolving this gate from that flag would therefore not be "enforce when the
- *       operator asks for enforce" — it would be an unconditional default flip on every
- *       deployment.
- *   <li>{@link Mode#ENFORCE} is <em>not a shippable posture yet</em>, at any opt-in level. The
- *       executor asks {@code validate(!bootstrap && rollbackDepth == 0, …)}, so <b>bootstrap</b>
- *       (an empty chain store, i.e. every fresh snapshot boot) and <b>every genuine reorg</b>
- *       (ancestor below our tip) arrive as non-forward-extensions, become {@link
- *       Decision#STATE_UNAVAILABLE}, and are refused. An enforcing node would never adopt its
- *       first branch and could never switch forks. Closing that needs ancestor-state
- *       reconstruction, which does not exist at this seam — see the report.
- * </ol>
- *
- * <p>So the honest fix for the flag/banner disagreement is on the <em>banner</em> side: {@link
- * EnforcementPosture} now reports this gate as its own row and says, unmissably, that the
- * "phase-1 follow enforce" line describes the single-peer sink and not multi-peer ledger
- * admission. What is fail-closed here is the narrower promise: an operator who explicitly asks for
- * {@code enforce} must never have that request silently dropped — see {@link
- * #requireValidatorUnderEnforce}.
+ * <p><b>Why the default is NOT tied to {@code --enforce-validation}.</b> That flag is
+ * <em>default-ON</em> ({@code NodeConfig}: {@code enforceValidation =
+ * !isEnvFalse(BEAN_ENFORCE_VALIDATION)}; {@code --monitor} is the kill-switch). Resolving this gate
+ * from it would not be "enforce when the operator asks for enforce" — it would be an unconditional
+ * default flip on every deployment, with no soak evidence behind it. What is fail-closed here is
+ * the narrower promise: an operator who explicitly asks for {@code enforce} must never have that
+ * request silently dropped — see {@link #requireValidatorUnderEnforce}.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -121,6 +107,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final BlockValidator validator;
   private final Mode mode;
   private final boolean strictWireEnforce;
+  private final AnchoredBranchLedger ancestors;
 
   private final AtomicLong validated = new AtomicLong();
   private final AtomicLong divergent = new AtomicLong();
@@ -128,11 +115,23 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong unavailable = new AtomicLong();
   private final AtomicLong refused = new AtomicLong();
 
+  public MultiPeerBranchLedgerGate(BlockValidator validator, Mode mode, boolean strictWireEnforce) {
+    this(validator, mode, strictWireEnforce, null);
+  }
+
+  /**
+   * @param ancestors reconstructs the exact ancestor state for a fork below the tip or a bootstrap
+   *     branch (L-A1); null keeps those branches {@link Decision#STATE_UNAVAILABLE}
+   */
   public MultiPeerBranchLedgerGate(
-      BlockValidator validator, Mode mode, boolean strictWireEnforce) {
+      BlockValidator validator,
+      Mode mode,
+      boolean strictWireEnforce,
+      AnchoredBranchLedger ancestors) {
     this.validator = validator;
     this.mode = mode;
     this.strictWireEnforce = strictWireEnforce;
+    this.ancestors = ancestors;
   }
 
   /** The configured mode, read once from {@link #MODE_PROPERTY}. */
@@ -179,11 +178,20 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    */
   public static MultiPeerBranchLedgerGate configure(
       BlockValidator validator, Mode mode, boolean strictWireEnforce) {
+    return configure(validator, mode, strictWireEnforce, null);
+  }
+
+  /** As {@link #configure(BlockValidator, Mode, boolean)}, with ancestor-state reconstruction. */
+  public static MultiPeerBranchLedgerGate configure(
+      BlockValidator validator,
+      Mode mode,
+      boolean strictWireEnforce,
+      AnchoredBranchLedger ancestors) {
     requireValidatorUnderEnforce(mode, validator != null);
     if (validator == null || mode == Mode.OFF) {
       return null;
     }
-    return new MultiPeerBranchLedgerGate(validator, mode, strictWireEnforce);
+    return new MultiPeerBranchLedgerGate(validator, mode, strictWireEnforce, ancestors);
   }
 
   /**
@@ -208,14 +216,16 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + MODE_PROPERTY
               + "=off (A1): candidate branches are adopted with no ledger stage.";
       case MONITOR ->
-          "🔒 multi-peer branch ledger gate: MONITOR (A1) — judges each forward-extension branch"
-              + " and LOGS divergences, then ADOPTS it anyway. Persist-only; this is not a claim"
+          "🔒 multi-peer branch ledger gate: MONITOR (A1) — judges each branch it holds the state"
+              + " for (phase-1 + phase-2) and LOGS divergences, then ADOPTS it anyway."
+              + " Persist-only; this is not a claim"
               + " that the branch was validated. Arm with -D"
               + MODE_PROPERTY
               + "=enforce.";
       case ENFORCE ->
           "🔒 multi-peer branch ledger gate: ENFORCE (A1) — refuses a divergent branch, and also"
-              + " refuses every branch it cannot judge (bootstrap, and any fork below our tip).";
+              + " refuses every branch it cannot judge (a fork or bootstrap branch whose exact"
+              + " ancestor ledger state is not retained).";
     };
   }
 
@@ -246,14 +256,20 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   @Override
   public Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+    return validate(null, forwardExtend, branch);
+  }
+
+  @Override
+  public Verdict validate(
+      LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
     if (mode == Mode.OFF || validator == null || branch == null || branch.isEmpty()) {
       return Verdict.valid();
     }
-    if (!forwardExtend) {
+    if (!forwardExtend && ancestors == null) {
       return unavailableVerdict(
-          "candidate forks below our tip; its ancestor UTxO/accounts/certs/governance and the "
-              + "protocol version enacted at that ancestor are not reconstructible here, and "
-              + "judging it against live-tip state would be the wrong state");
+          "candidate forks below our tip (or is the bootstrap branch) and no ancestor-state "
+              + "reconstruction is wired; judging it against live-tip state would be the wrong "
+              + "state");
     }
 
     List<BlockValidator.BranchBlock> blocks = new ArrayList<>(branch.size());
@@ -276,6 +292,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), body));
     }
 
+    if (!forwardExtend) {
+      return judgeFromAncestor(ancestor, branch.get(0).stored().prevHash(), blocks);
+    }
     BlockValidator.BranchJudgement judgement;
     try {
       judgement = validator.judgeBranchFromLiveTip(blocks);
@@ -285,6 +304,51 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return invalidVerdict("validation threw: " + thrown, true);
     }
     return verdictOf(judgement);
+  }
+
+  /**
+   * L-A1: judge a fork below the tip, or the bootstrap branch, against the state at its exact
+   * ancestor. On bootstrap ({@code ancestor == null}) the ancestor is the point the ledger is
+   * applied at — the snapshot anchor — and only if the branch's first block names it as parent.
+   * Anything not retained at exactly that point is {@link Decision#STATE_UNAVAILABLE}.
+   */
+  private Verdict judgeFromAncestor(
+      LedgerPoint ancestor, byte[] firstParent, List<BlockValidator.BranchBlock> blocks) {
+    LedgerPoint anchor = ancestor != null ? ancestor : ancestors.appliedPoint().orElse(null);
+    if (anchor == null || !Arrays.equals(anchor.hash(), firstParent)) {
+      return unavailableVerdict(
+          "branch does not descend from a known ancestor"
+              + (ancestor == null
+                  ? " (bootstrap: it does not extend the applied ledger point)"
+                  : ""));
+    }
+    List<String> phase1 = new ArrayList<>();
+    List<String> phase2 = new ArrayList<>();
+    AnchoredBranchLedger.Outcome outcome;
+    try {
+      outcome =
+          ancestors.judge(
+              anchor,
+              blocks,
+              validator.epochOfSlot(),
+              (fork, block) -> {
+                BlockValidator.BranchJudgement j = fork.judgeBranchFromLiveTip(List.of(block));
+                phase1.addAll(j.phase1());
+                phase2.addAll(j.phase2());
+                return true; // record every block, as the forward path does
+              });
+    } catch (RuntimeException thrown) {
+      return invalidVerdict("validation threw: " + thrown, true);
+    }
+    if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
+      return unavailableVerdict(
+          "the ledger state at ancestor slot "
+              + anchor.slot()
+              + " is not retained (UTxO handle, accounts/certs/governance history, per-epoch"
+              + " parameters, or the slot→epoch schedule); judging against live-tip state would be"
+              + " the wrong state");
+    }
+    return verdictOf(new BlockValidator.BranchJudgement(phase1, phase2));
   }
 
   /**
@@ -339,7 +403,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     LOG.log(
         System.Logger.Level.WARNING,
         "⚠ multi-peer branch NOT ledger-validated ("
-            + (refuse ? "REFUSING adoption — enforce will not adopt what it cannot check" : "monitor-only, adopting anyway")
+            + (refuse
+                ? "REFUSING adoption — enforce will not adopt what it cannot check"
+                : "monitor-only, adopting anyway")
             + "): "
             + detail);
     return new Verdict(Decision.STATE_UNAVAILABLE, refuse, detail);

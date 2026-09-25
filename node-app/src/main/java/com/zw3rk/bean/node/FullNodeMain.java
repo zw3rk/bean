@@ -2540,7 +2540,15 @@ public final class FullNodeMain {
             chainQueryState,
             // A1: the configured ledger validator, so the multi-peer branch commit gets the same
             // ledger stage the single-peer follow has always had.
-            blockValidator);
+            blockValidator,
+            // L-A1: the SAME exact-ancestor reconstruction the single-peer window uses, so the gate
+            // judges a fork below the tip (and the bootstrap branch) instead of reporting it
+            // unjudgeable. Null without the off-heap UTxO sink or a validator: those branches then
+            // stay STATE_UNAVAILABLE, exactly as before.
+            multiForkSink != null && blockValidator != null
+                ? new AnchoredBranchLedger(
+                    multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
+                : null);
         MultiPeerFollower started = followerRef.get();
         if (started != null) {
           peerCandidates.set(started.registry());
@@ -5596,7 +5604,10 @@ public final class FullNodeMain {
       // A1: the SAME configured BlockValidator the single-peer follow enforces with. Before this,
       // followMultiPeer took no validator at all and the multi-peer branch commit ran with no
       // ledger stage whatsoever. Null keeps the pre-A1 behaviour for callers that have none.
-      BlockValidator branchBlockValidator) {
+      BlockValidator branchBlockValidator,
+      // L-A1: exact-ancestor reconstruction for branches that do not extend our tip (null ⇒ those
+      // branches are STATE_UNAVAILABLE).
+      AnchoredBranchLedger branchAncestorLedger) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -6038,7 +6049,10 @@ public final class FullNodeMain {
     MultiPeerBranchLedgerGate.Mode gateMode = MultiPeerBranchLedgerGate.configuredMode();
     MultiPeerBranchLedgerGate gate =
         MultiPeerBranchLedgerGate.configure(
-            branchBlockValidator, gateMode, StrictWireValidation.enforcementConfigured());
+            branchBlockValidator,
+            gateMode,
+            StrictWireValidation.enforcementConfigured(),
+            branchAncestorLedger);
     if (gate != null) {
       follower.setBranchLedgerValidator(gate);
     }

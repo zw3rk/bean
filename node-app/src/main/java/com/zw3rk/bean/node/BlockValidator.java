@@ -140,6 +140,11 @@ public final class BlockValidator {
    */
   private java.util.function.LongUnaryOperator epochOfSlot;
 
+  /** The wired slot → epoch map, or null when none is (an unnamed network). */
+  java.util.function.LongUnaryOperator epochOfSlot() {
+    return epochOfSlot;
+  }
+
   /** Wire the slot → epoch map the pool-retirement bound needs (see {@link #epochOfSlot}). */
   public void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
     this.epochOfSlot = epochOfSlot;

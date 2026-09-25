@@ -19,38 +19,22 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
-import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
-import com.zw3rk.bean.ledger.conway.Addresses;
-import com.zw3rk.bean.ledger.conway.Cert;
-import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
-import com.zw3rk.bean.ledger.conway.Credential;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
-import com.zw3rk.bean.ledger.conway.RewardAccountView;
-import com.zw3rk.bean.ledger.conway.Transaction;
-import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainExtension;
-import com.zw3rk.bean.storage.LedgerHandle;
-import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collection;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 
 /**
  * Exact, bounded validation of a buffered single-peer branch before it becomes canonical. Candidate
  * UTxO/header/reward/cert/governance state is isolated and discarded on rejection; only the header
  * state has an explicit post-switch commit because the other live trackers are advanced by {@link
- * ReorgCoordinator} after the store switch.
+ * ReorgCoordinator} after the store switch. The ledger half is {@link AnchoredBranchLedger}, shared
+ * with the multi-peer {@link MultiPeerBranchLedgerGate}.
  */
 public final class SinglePeerValidationWindow {
 
@@ -79,8 +63,7 @@ public final class SinglePeerValidationWindow {
   private final HeaderMonitor headers;
   private final MultiForkUtxoSink utxo;
   private final BlockValidator blocks;
-  private final LedgerStateTracker accounts;
-  private final GovernanceTracker governance;
+  private final AnchoredBranchLedger ledger;
 
   public SinglePeerValidationWindow(
       HeaderMonitor headers,
@@ -91,8 +74,7 @@ public final class SinglePeerValidationWindow {
     this.headers = headers;
     this.utxo = utxo;
     this.blocks = blocks;
-    this.accounts = accounts;
-    this.governance = governance;
+    this.ledger = new AnchoredBranchLedger(utxo, blocks, accounts, governance);
   }
 
   /** Validate the complete preferred branch from its exact common ancestor. */
@@ -121,83 +103,28 @@ public final class SinglePeerValidationWindow {
       return Prepared.invalid();
     }
 
-    Set<Credential> touchedAccounts = collectAccounts(bodies);
-    Set<String> touchedPools = collectPools(bodies);
-    Optional<RewardAccountView.Accounts> accountBase =
-        touchedAccounts.isEmpty()
-            ? Optional.of(new RewardAccountView.Accounts(Set.of(), Map.of(), 0L))
-            : accounts == null ? Optional.empty() : accounts.lookupAt(anchor, touchedAccounts);
-    if (accountBase.isEmpty()) {
-      return Prepared.unavailable();
-    }
-
-    boolean touchesGovernance =
-        bodies.stream()
-            .flatMap(body -> body.transactions().stream())
-            .anyMatch(bt -> bt.valid() && bt.decoded() && !bt.tx().governance().isEmpty());
-    Optional<GovState> candidateGov =
-        governance == null ? Optional.empty() : governance.govStateAt(anchor);
-    if (touchesGovernance && candidateGov.isEmpty()) {
-      return Prepared.unavailable();
-    }
-
-    boolean touchesCertState = !touchedPools.isEmpty() || !touchedAccounts.isEmpty();
-    Optional<CertState> candidateCerts =
-        accounts == null
-            ? Optional.empty()
-            : accounts.certStateAt(anchor, touchedAccounts, touchedPools);
-    if (touchesCertState && candidateCerts.isEmpty()) {
-      return Prepared.unavailable();
-    }
-
-    Optional<LedgerHandle> exactAnchor = utxo.handleAt(anchor);
-    if (exactAnchor.isEmpty()) {
-      return Prepared.unavailable();
-    }
-    LedgerHandle handle = exactAnchor.orElseThrow();
-    CandidateAccounts candidateAccounts = new CandidateAccounts(accountBase.orElseThrow());
-    GovState gov = candidateGov.orElse(null);
-    CertState certState = candidateCerts.orElse(null);
+    List<BlockValidator.BranchBlock> ledgerBranch = new ArrayList<>(bodies.size());
     for (int i = 0; i < bodies.size(); i++) {
-      ConwayBlockBody body = bodies.get(i);
-      long epoch = headers.epochOfSlot(branch.get(i).header().slot());
-      Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
-      if (effectiveParams.isEmpty()) {
-        return Prepared.unavailable();
-      }
-      ProtocolParams params = effectiveParams.orElseThrow();
-      BlockValidator validator =
-          blocks.forkFor(new HandleUtxoMap(handle), candidateAccounts, gov, certState, params);
-      try {
-        if (!validator.check(branch.get(i).header().slot(), body)) {
-          return Prepared.invalid();
-        }
-      } catch (RuntimeException rejected) {
-        return Prepared.invalid();
-      }
-      for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
-        if (!transaction.valid()) {
-          continue;
-        }
-        if (!transaction.decoded()) {
-          // ConwayBlockBody contained a transaction this era's decoder refused. There is no decoded
-          // content to fold into the candidate accounts/gov/cert overlays, and refusing the whole
-          // branch here would stop the node following a chain the network accepted — the wedge the
-          // containment exists to end. Skip it; BlockValidator above already declined to judge it,
-          // and the σ fold counts it so leadership stays vetoed.
-          continue;
-        }
-        candidateAccounts.apply(transaction.tx());
-        if (gov != null && !transaction.tx().governance().isEmpty()) {
-          gov = gov.applyTx(transaction.tx().txId(), transaction.tx().governance());
-        }
-        if (certState != null && !transaction.tx().certificates().isEmpty()) {
-          certState =
-              certState.applyCertificates(
-                  transaction.tx().certificates(), params.keyDeposit(), params.poolDeposit(), 0L);
-        }
-      }
-      handle = handle.apply(UtxoBlockDiff.of(body), branch.get(i).header().slot());
+      ledgerBranch.add(
+          new BlockValidator.BranchBlock(branch.get(i).header().slot(), bodies.get(i)));
+    }
+    AnchoredBranchLedger.Outcome outcome =
+        ledger.judge(
+            anchor,
+            ledgerBranch,
+            headers::epochOfSlot,
+            (validator, block) -> {
+              try {
+                return validator.check(block.slot(), block.body());
+              } catch (RuntimeException rejected) {
+                return false;
+              }
+            });
+    if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
+      return Prepared.unavailable();
+    }
+    if (outcome == AnchoredBranchLedger.Outcome.INVALID) {
+      return Prepared.invalid();
     }
     HeaderMonitor.Candidate validatedHeaders = headerCandidate.orElseThrow();
     HeaderMonitor.LiveSnapshot previousHeaders = headers.snapshotLiveState();
@@ -230,127 +157,5 @@ public final class SinglePeerValidationWindow {
       parent = new ChainExtension.Parent(stored.blockNo(), stored.slotNo(), stored.hash());
     }
     return !branch.isEmpty();
-  }
-
-  private static Set<Credential> collectAccounts(List<ConwayBlockBody> bodies) {
-    Set<Credential> credentials = new LinkedHashSet<>();
-    for (ConwayBlockBody body : bodies) {
-      for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
-          continue; // an undecodable transaction declares no reward accounts we can read
-        }
-        Transaction transaction = blockTransaction.tx();
-        for (Transaction.Withdrawal withdrawal : transaction.withdrawalEntries()) {
-          Credential credential = Addresses.rewardAccountCredential(withdrawal.rewardAccount());
-          if (credential != null) {
-            credentials.add(credential);
-          }
-        }
-        for (Cert cert : transaction.certificates().certs()) {
-          switch (cert) {
-            case Cert.RegStaking registration -> credentials.add(registration.stake());
-            case Cert.RegDeleg registration -> credentials.add(registration.stake());
-            case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
-            default -> {
-              // Other certificates do not change reward-account membership.
-            }
-          }
-        }
-        for (com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure proposal :
-            transaction.governanceProposals()) {
-          Credential credential = Addresses.rewardAccountCredential(proposal.rewardAccount());
-          if (credential != null) {
-            credentials.add(credential);
-          }
-        }
-      }
-    }
-    return credentials;
-  }
-
-  private static Set<String> collectPools(List<ConwayBlockBody> bodies) {
-    Set<String> pools = new LinkedHashSet<>();
-    for (ConwayBlockBody body : bodies) {
-      for (ConwayBlockBody.BlockTransaction blockTransaction : body.transactions()) {
-        if (!blockTransaction.valid() || !blockTransaction.decoded()) {
-          continue; // an undecodable transaction declares no pool registrations we can read
-        }
-        for (Cert cert : blockTransaction.tx().certificates().certs()) {
-          if (cert instanceof Cert.PoolRegister registration) {
-            pools.add(java.util.HexFormat.of().formatHex(registration.poolId()));
-          }
-        }
-      }
-    }
-    return pools;
-  }
-
-  /** Reward-account overlay retained across all blocks of one candidate branch. */
-  private static final class CandidateAccounts implements RewardAccountView {
-    private final RewardAccountView.Accounts base;
-    private final RewardAccountView.Overlay overlay;
-
-    CandidateAccounts(RewardAccountView.Accounts base) {
-      this.base = base;
-      this.overlay = new RewardAccountView.Overlay(base);
-    }
-
-    void apply(Transaction transaction) {
-      overlay.applyValidated(transaction);
-    }
-
-    @Override
-    public Accounts lookup(Collection<Credential> credentials) {
-      Set<Credential> queried = new LinkedHashSet<>(credentials);
-      Map<Credential, Long> balances = new LinkedHashMap<>();
-      for (Credential credential : queried) {
-        if (overlay.isRegistered(credential)) {
-          balances.put(credential, overlay.balanceOf(credential));
-        }
-      }
-      return new Accounts(queried, balances, base.version());
-    }
-
-    @Override
-    public long accountsVersion() {
-      return base.version();
-    }
-  }
-
-  /** On-demand, read-only Map adapter over one immutable candidate handle. */
-  private static final class HandleUtxoMap extends AbstractMap<Transaction.Input, UtxoEntry> {
-    private final LedgerHandle handle;
-
-    HandleUtxoMap(LedgerHandle handle) {
-      this.handle = handle;
-    }
-
-    @Override
-    public UtxoEntry get(Object key) {
-      if (!(key instanceof Transaction.Input input)) {
-        return null;
-      }
-      return handle.get(input.txId(), input.index()).map(ConwayTx::decodeTxOutEntry).orElse(null);
-    }
-
-    @Override
-    public boolean containsKey(Object key) {
-      return get(key) != null;
-    }
-
-    @Override
-    public int size() {
-      throw new UnsupportedOperationException("candidate LedgerHandle view is lookup-only");
-    }
-
-    @Override
-    public boolean isEmpty() {
-      throw new UnsupportedOperationException("candidate LedgerHandle view is lookup-only");
-    }
-
-    @Override
-    public Set<Entry<Transaction.Input, UtxoEntry>> entrySet() {
-      throw new UnsupportedOperationException("candidate LedgerHandle view is lookup-only");
-    }
   }
 }

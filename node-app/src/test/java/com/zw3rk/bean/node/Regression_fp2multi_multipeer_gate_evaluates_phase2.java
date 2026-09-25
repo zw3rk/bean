@@ -55,8 +55,8 @@ import org.junit.jupiter.api.Test;
  * <p>The fixture is a real era-tagged Conway block whose one transaction is <em>phase-1 clean</em>
  * (key-locked collateral, signed; the script witness is present) and carries an always-succeeding
  * V3 validator, but is marked {@code is_valid=false}. Bean recomputes VALID; the block says
- * invalid: a phase-2 divergence and nothing else. Each case first proves that about the fixture,
- * so no verdict can pass for the vacuous reason that the branch was clean or was phase-1-invalid.
+ * invalid: a phase-2 divergence and nothing else. Each case first proves that about the fixture, so
+ * no verdict can pass for the vacuous reason that the branch was clean or was phase-1-invalid.
  *
  * <p>The refusal policy pinned here is deliberately conservative: the gate's own mode remains the
  * outer authority (MONITOR adopts whatever it finds), and inside ENFORCE a phase-2 divergence
