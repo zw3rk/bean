@@ -315,9 +315,13 @@ final class SettledSinkReplayTest {
   /** transaction_body { 0: inputs, 4: certs [ (2, [0, staker], poolId) ] } — a stake delegation. */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -332,9 +336,13 @@ final class SettledSinkReplayTest {
   /** transaction_body { 0: inputs, 4: certs [ (3, op, vrf, …) ] } — a pool registration. */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)
@@ -451,7 +459,7 @@ final class SettledSinkReplayTest {
   }
 
   private static byte[] txBody(List<Transaction.Input> spends, List<byte[]> outs) {
-    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(spends.size());
+    CborWriter w = new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(spends.size());
     for (Transaction.Input s : spends) {
       w.writeArrayHeader(2).writeBytes(s.txId()).writeUInt(s.index());
     }
@@ -459,6 +467,7 @@ final class SettledSinkReplayTest {
     for (byte[] o : outs) {
       w.writeEncoded(o);
     }
+    w.writeUInt(2).writeUInt(0); // fee (D-BODYREQ: a required key)
     return w.toByteArray();
   }
 

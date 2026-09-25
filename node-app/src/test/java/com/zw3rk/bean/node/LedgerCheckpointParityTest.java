@@ -395,9 +395,13 @@ final class LedgerCheckpointParityTest {
 
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -411,9 +415,13 @@ final class LedgerCheckpointParityTest {
 
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)

@@ -207,16 +207,18 @@ final class Regression_w30_pool_params_leios_key {
   }
 
   /**
-   * Wrap a {@code certificates} array as a minimal Conway transaction body {@code {0: inputs, 2:
-   * fee, 4: certificates}} so the SECOND positional {@code pool_params} reader — the
+   * Wrap a {@code certificates} array as a minimal Conway transaction body {@code {0: inputs, 1:
+   * outputs, 2: fee, 4: certificates}} so the SECOND positional {@code pool_params} reader — the
    * witness/deposit pass in {@link com.zw3rk.bean.ledger.conway.ConwayTx} — is exercised too.
    * Both readers sit on the live fold path; fixing only one would leave the node wedged.
    */
   private static byte[] txBodyWithCerts(byte[] certificatesArray) {
     return new CborWriter()
-        .writeMapHeader(3)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0) // inputs
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
         .writeUInt(2)
         .writeUInt(170_000L) // fee
         .writeUInt(4)

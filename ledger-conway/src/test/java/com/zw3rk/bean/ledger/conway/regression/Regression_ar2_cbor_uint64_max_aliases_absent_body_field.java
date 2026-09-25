@@ -110,15 +110,17 @@ final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
     return a;
   }
 
-  /** A minimal Conway body {0: [one input], 2: fee} plus one extra key holding {@code value}. */
+  /** A minimal Conway body {0: [one input], 1: [], 2: fee} plus one extra key holding value. */
   private static byte[] bodyWith(int key, BigInteger value) {
     return new CborWriter()
-        .writeMapHeader(3)
+        .writeMapHeader(4)
         .writeUInt(0) // inputs
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(filled(32, 0x01))
         .writeUInt(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
         .writeUInt(2) // fee
         .writeUInt(170_000)
         .writeUInt(key)
@@ -129,12 +131,14 @@ final class Regression_ar2_cbor_uint64_max_aliases_absent_body_field {
   /** The same body without the extra key at all — the genuine "absent" case. */
   private static byte[] bodyWithout() {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(3)
         .writeUInt(0)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(filled(32, 0x01))
         .writeUInt(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
         .writeUInt(2)
         .writeUInt(170_000)
         .toByteArray();

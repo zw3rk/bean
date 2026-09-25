@@ -295,8 +295,10 @@ final class LedgerStateEventProjectionPoolDRepTest {
   private static byte[] body(byte[]... certificates) {
     CborWriter writer =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1) // outputs
             .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(0)
@@ -311,8 +313,10 @@ final class LedgerStateEventProjectionPoolDRepTest {
   private static byte[] bodyWithUpdate(byte[]... certificates) {
     CborWriter writer =
         new CborWriter()
-            .writeMapHeader(4)
+            .writeMapHeader(5)
             .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1) // outputs
             .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(0)
@@ -327,7 +331,7 @@ final class LedgerStateEventProjectionPoolDRepTest {
   private static byte[] bodyWithDuplicateInput(byte[]... certificates) {
     CborWriter writer =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(2)
             .writeArrayHeader(2)
@@ -336,6 +340,8 @@ final class LedgerStateEventProjectionPoolDRepTest {
             .writeArrayHeader(2)
             .writeBytes(filled(32, 0x7a))
             .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(0)
             .writeUInt(4)

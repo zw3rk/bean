@@ -77,12 +77,19 @@ final class Regression_193_eb_persist_on_live_fold_path {
     return a;
   }
 
-  /** transaction_body { 0: inputs, 4: certificates [ (2, [0, staker], poolId) ] } — delegation. */
+  /**
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certificates [ (2, [0, staker], poolId) ] } —
+   * delegation.
+   */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -94,12 +101,18 @@ final class Regression_193_eb_persist_on_live_fold_path {
         .toByteArray();
   }
 
-  /** transaction_body { 0: inputs, 4: certs [ (3, op, vrf, …) ] } — pool registration. */
+  /**
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (3, op, vrf, …) ] } — pool registration.
+   */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)

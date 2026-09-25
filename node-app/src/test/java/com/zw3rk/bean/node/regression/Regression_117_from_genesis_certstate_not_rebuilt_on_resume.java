@@ -61,9 +61,13 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
   /** pool_registration cert body (type 3) — the cert that makes a pool VRF-electable. */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)
@@ -83,7 +87,15 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
   }
 
   private static byte[] plainBody() {
-    return new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .toByteArray();
   }
 
   /** A Dijkstra (arm-8) ranking block wrapping the given tx bodies (cf. LedgerStateTrackerTest). */

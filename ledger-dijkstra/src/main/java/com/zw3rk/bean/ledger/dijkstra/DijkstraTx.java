@@ -424,7 +424,16 @@ public final class DijkstraTx {
     // txid
     // is over this re-projection and is NOT authoritative — DijkstraTransaction.txId() overrides
     // it.
-    Transaction conway = ConwayTx.decodeBody(conwayBody.toByteArray());
+    // D-BODYREQ: the required-field list is level-aware upstream —
+    // `STopTx -> [(0,"inputs"),(1,"outputs"),(2,"fee")]`, `SSubTx -> [(0,"inputs"),(1,"outputs")]`
+    // (cardano-ledger a8202cd7f3, eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:469-471).
+    // A sub_transaction_body is forbidden the fee key by presence a few lines above, so it must not
+    // be held to it here either.
+    Transaction conway =
+        ConwayTx.decodeBody(
+            conwayBody.toByteArray(),
+            false,
+            isSubTransactionBody ? ConwayTx.BodyLevel.SUB_TRANSACTION : ConwayTx.BodyLevel.TOP_LEVEL);
 
     return new DijkstraTransaction(
         txId,

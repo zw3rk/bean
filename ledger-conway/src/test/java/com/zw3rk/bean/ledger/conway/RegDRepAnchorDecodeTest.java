@@ -32,13 +32,18 @@ import org.junit.jupiter.api.Test;
  */
 final class RegDRepAnchorDecodeTest {
 
-  /** A minimal tx body {0: inputs(empty), 2: fee, 4: [ [16, [0,hash], deposit, anchor] ]}. */
+  /**
+   * A minimal tx body {0: inputs(empty), 1: outputs(empty), 2: fee, 4: [ [16, [0,hash], deposit,
+   * anchor] ]}.
+   */
   private static Transaction decode(boolean withAnchor, String url, byte[] anchorHash) {
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(4) // certificates

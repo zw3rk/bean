@@ -231,9 +231,11 @@ final class DijkstraTxTest {
     byte[] cred = filled(28, 0x99);
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(14) // guards = nonempty_oset<credential>
@@ -266,9 +268,11 @@ final class DijkstraTxTest {
     byte[] kh2 = filled(28, 0x22);
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(14) // guards = nonempty_set<addr_keyhash>
@@ -295,9 +299,11 @@ final class DijkstraTxTest {
     byte[] scriptCred = filled(28, 0x44);
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(14) // guards = nonempty_oset<credential>
@@ -329,9 +335,13 @@ final class DijkstraTxTest {
     byte[] account1 = filled(29, 0xE1); // header byte 0xE1 -> network nibble 1
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(2)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
             .writeUInt(25) // direct_deposits = { reward_account => coin }
             .writeMapHeader(2)
             .writeBytes(account0)
@@ -364,9 +374,13 @@ final class DijkstraTxTest {
     byte[] credUpper = filled(28, 0x1C);
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(2)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs (empty)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
             .writeUInt(26) // account_balance_intervals
             .writeMapHeader(3)
             // [0, credBoth] -> [1_000_000, 5_000_000)
@@ -418,9 +432,13 @@ final class DijkstraTxTest {
     byte[] cred = filled(28, 0x1A);
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(2)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
             .writeUInt(26)
             .writeMapHeader(1)
             .writeArrayHeader(2) // credential
@@ -489,9 +507,11 @@ final class DijkstraTxTest {
     byte[] keyhash = filled(28, 0xAA);
     byte[] rawBody =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(4) // certificates = [ reg_cert(7, [0, keyhash], 2_000_000) ]

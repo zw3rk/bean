@@ -232,12 +232,19 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
   // Part 2 — the from-genesis stake under-credit (EB standalone-tx delegations, N pools)
   // ==========================================================================================
 
-  /** transaction_body { 0: inputs, 4: certs [ (2, [0, staker], poolId) ] } — a stake delegation. */
+  /**
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (2, [0, staker], poolId) ] } — a stake
+   * delegation.
+   */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -249,12 +256,19 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
         .toByteArray();
   }
 
-  /** transaction_body { 0: inputs, 4: certs [ (3, op, vrf, …) ] } — a pool registration. */
+  /**
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (3, op, vrf, …) ] } — a pool
+   * registration.
+   */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)

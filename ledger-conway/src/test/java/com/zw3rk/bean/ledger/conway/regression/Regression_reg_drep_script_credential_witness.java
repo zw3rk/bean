@@ -55,15 +55,17 @@ final class Regression_reg_drep_script_credential_witness {
   }
 
   /**
-   * A minimal tx body {0: inputs(empty), 2: fee, 4: [ reg_drep [16, [credType, hash], deposit,
-   * anchor] ]}.
+   * A minimal tx body {0: inputs(empty), 1: outputs(empty), 2: fee, 4: [ reg_drep [16, [credType,
+   * hash], deposit, anchor] ]}.
    */
   private static Transaction decodeRegDRep(int credType, byte[] credHash) {
     byte[] body =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(4) // certificates

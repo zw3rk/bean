@@ -321,7 +321,7 @@ final class MultiForkCandidateLedgerTest {
 
   private static byte[] txBody(Transaction.Input spend, byte[] out) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(3)
         .writeUInt(0)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
@@ -330,6 +330,8 @@ final class MultiForkCandidateLedgerTest {
         .writeUInt(1)
         .writeArrayHeader(1)
         .writeEncoded(out)
+        .writeUInt(2) // fee (D-BODYREQ: a required key)
+        .writeUInt(0)
         .toByteArray();
   }
 
