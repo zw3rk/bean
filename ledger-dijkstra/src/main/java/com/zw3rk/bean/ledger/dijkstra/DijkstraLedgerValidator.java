@@ -172,6 +172,13 @@ public final class DijkstraLedgerValidator {
   private final int networkId; // -1 => skip the network-id checks
 
   /**
+   * The lowest protocol major this era can run at. Only the version-gated metadatum size bound
+   * (D-AUX; {@code Cardano/Ledger/Metadata.hs:157} {@code checkSizes = dv > natVersion @2}) reads
+   * it, and every Dijkstra version clears that bar, so the exact number only has to stay above 2.
+   */
+  private static final int DIJKSTRA_PROTOCOL_MAJOR = 12;
+
+  /**
    * live reward-account state for the Conway withdrawal drain rule; null => fails closed (#204).
    */
   private RewardAccountView rewardAccounts;
@@ -478,6 +485,18 @@ public final class DijkstraLedgerValidator {
     DijkstraTransaction body = decoded.body();
     validateDirectDepositsAndIntervals(body);
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
+    // D-AUX: UTXOW's auxiliary_data_hash binding. Dijkstra's own UTXOW reaches Shelley's rule
+    // verbatim — `runTestOnSignal $ Shelley.validateMetadata pp stAnnTx`
+    // (cardano-ledger a8202cd7f3, eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:297)
+    // — so the binding is part of every Dijkstra transaction's phase-1, not only the mempool's.
+    // The metadatum size bound (Metadata.hs `checkSizes = dv > natVersion @2`) is version-gated,
+    // but Dijkstra's protocol major is far above 2, so it binds unconditionally in this era.
+    //
+    // Ordered AFTER the deferral gates (assert-absent novelties, requireTypedWitnessSet) on
+    // purpose: a deferral is "bean cannot judge this shape at all" and must keep precedence over a
+    // rule verdict, so a novel transaction still reports the novelty rather than a rule failure.
+    LedgerValidator.requireAuxiliaryData(
+        decoded.rawBody(), decoded.rawAuxiliaryData(), DIJKSTRA_PROTOCOL_MAJOR);
 
     // Fold the Dijkstra guards (body key 14) into the embedded Conway transaction as witness
     // obligations, then reuse Conway's UTXOW unchanged. The Conway txId on the embedded transaction

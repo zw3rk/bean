@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.crypto.Blake2b;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -744,6 +746,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireOutputAddresses(tx);
     requireBodyNetworkId(tx); // tx-body network id
     requireMinUtxo(tx); // BabbageOutputTooSmallUTxO
+    // D-AUX: UTXOW's auxiliary-data binding. Unconditional, because UTXOW sits above UTXOS where
+    // the is_valid split happens, so it binds on the chain-invalid branch too.
+    requireAuxiliaryData(blockTx.bodyBytes(), blockTx.auxBytes());
     // BEAN-AR2-02 — feesOK Part 2 (Babbage Rules/Utxo.hs:194-196 at 9edd1c66):
     //   unless (null $ tx ^. witsTxL . rdmrsTxWitsL . unRedeemersL) $
     //     validateTotalCollateral pp txBody utxoCollateral
@@ -827,6 +832,98 @@ public final class LedgerValidator implements AdmissionRules {
     recordAccountEffects(tx);
     recordCertificateEffects(tx);
     recordGovernanceEffects(tx);
+  }
+
+  /**
+   * D-AUX — UTXOW's {@code auxiliary_data_hash} binding, on the <b>block</b> path.
+   *
+   * <p>This rule used to exist only in {@code Mempool}; no block path consumed {@link
+   * ConwayBlockBody.BlockTransaction#auxBytes()} at all. A block whose transaction declared {@code
+   * auxiliary_data_hash = H} while carrying data hashing to {@code H'} was therefore rejected by
+   * cardano-node and applied by bean — a silent follow onto a chain the network abandons.
+   *
+   * <p><b>What upstream does.</b> {@code Shelley/Rules/Utxow.hs:436-454} (cardano-ledger {@code
+   * a8202cd7f3}):
+   *
+   * <pre>{@code
+   * case (txBody ^. auxDataHashTxBodyL, tx ^. auxDataTxL) of
+   *   (SNothing, SNothing) -> pure ()
+   *   (SJust mdh, SNothing) -> failure $ MissingTxMetadata mdh
+   *   (SNothing, SJust md') -> failure $ MissingTxBodyMetadataHash (hashTxAuxData md')
+   *   (SJust mdh, SJust md') -> sequenceA_
+   *     [ failureUnless (hashTxAuxData md' == mdh) $ ConflictingMetadataHash ...
+   *     , failureUnless (validateTxAuxData cache pv md') InvalidMetadata ]
+   * }</pre>
+   *
+   * Alonzo ({@code Rules/Utxow.hs:376}), Babbage ({@code :389}) and Dijkstra ({@code :297}) all
+   * reach it through {@code runTestOnSignal $ Shelley.validateMetadata pp stAnnTx}, and UTXOW is
+   * <em>above</em> UTXOS — where the {@code is_valid} split happens — so it binds on the
+   * phase-2-invalid branch too. Hence the unconditional call site, before the split.
+   *
+   * <p><b>The size half is version-gated, and that is not a detail.</b> The {@code text/bytes .size
+   * (0..64)} metadatum bound lives in the decoder, {@code Cardano/Ledger/Metadata.hs:154-184}, under
+   * {@code checkSizes = dv > natVersion @2}. At protocol major 2 — Shelley — an over-64-byte leaf is
+   * canonical on-chain data, so enforcing the bound unconditionally would false-reject real
+   * Shelley-era history on a from-genesis fold. Only the size half consults {@link #protocolMajor};
+   * the hash binding carries no such gate and is checked at every version.
+   *
+   * @param bodyBytes the verbatim {@code transaction_body} CBOR, or {@code null} when unavailable
+   *     (the rule is then a no-op — it cannot read the declared hash)
+   * @param rawAuxiliaryData the verbatim {@code auxiliary_data} CBOR, or {@code null} when the
+   *     transaction carries none
+   */
+  public void requireAuxiliaryData(byte[] bodyBytes, byte[] rawAuxiliaryData) {
+    requireAuxiliaryData(bodyBytes, rawAuxiliaryData, protocolMajor);
+  }
+
+  /**
+   * {@link #requireAuxiliaryData(byte[], byte[])} with the protocol major supplied explicitly, for
+   * the era validators that own their own version state ({@code DijkstraLedgerValidator}). Only the
+   * metadatum size bound consults it; see the instance method's javadoc for why.
+   */
+  public static void requireAuxiliaryData(
+      byte[] bodyBytes, byte[] rawAuxiliaryData, int protocolMajor) {
+    if (bodyBytes == null || !isKeyedMap(bodyBytes)) {
+      // No readable transaction_body, so there is no declared hash to bind to. Unreachable on any
+      // production path: these are the very bytes ConwayTx.decodeBody consumed, and a body it
+      // refused is contained as !decoded() and never applied. It IS reachable from unit tests that
+      // pair a hand-built Transaction with placeholder body bytes. Anything map-shaped goes through
+      // the rule below, including a malformed key 7 — upstream's AuxiliaryDataHash decoder fails on
+      // a non-hash32 there too, so propagating that refusal is the matching verdict.
+      return;
+    }
+    byte[] declared = ConwayTx.auxDataHash(bodyBytes);
+    if (rawAuxiliaryData == null) {
+      if (declared != null) {
+        throw new ValidationException(
+            "auxiliary_data_hash present but the tx carries no auxiliary data",
+            new ConwayApplyTxErr.MissingMetadata(declared));
+      }
+      return;
+    }
+    byte[] computed = Blake2b.hash256(rawAuxiliaryData);
+    if (declared == null) {
+      throw new ValidationException(
+          "auxiliary data present but the tx body declares no auxiliary_data_hash",
+          new ConwayApplyTxErr.MissingMetadataHash(computed));
+    }
+    if (!Arrays.equals(computed, declared)) {
+      throw new ValidationException(
+          "auxiliary_data_hash does not match the auxiliary data",
+          new ConwayApplyTxErr.ConflictingMetadataHash(declared, computed));
+    }
+    if (protocolMajor > 2) {
+      try {
+        ConwayTx.requireValidMetadata(rawAuxiliaryData);
+      } catch (RuntimeException badMetadata) {
+        throw new ValidationException(badMetadata.getMessage());
+      }
+    }
+  }
+
+  /** Whether {@code cbor} begins with a CBOR map header — the shape of a {@code transaction_body}. */
+  private static boolean isKeyedMap(byte[] cbor) {
+    return cbor.length > 0 && (cbor[0] & 0xE0) == 0xA0;
   }
 
   /**
