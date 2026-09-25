@@ -42,21 +42,60 @@ public final class CompositeBlockSink implements BlockSink {
     // The parent is the point the sinks sit at before this block — they advance in lockstep, and at
     // least the UTxO sink exposes it via appliedPoint(). Absent (all-stateless / unseeded sinks) ⇒
     // there is no prior state to corrupt; NodeFollower's ledger.rollbackTo(parent) is the backstop.
+    applyAtomically(s -> s.applyBlock(point, rawBlock));
+  }
+
+  /**
+   * K-COMPOSITE3: fan the <b>3-arg</b> apply out as a 3-arg apply. Without this override {@link
+   * BlockSink#applyBlock(LedgerPoint, byte[], List)}'s default routed to the 2-arg here, and the
+   * composite then fanned THAT out — so every child saw the ranking block alone and the Endorser
+   * Block's transaction bodies were dropped at the wrapper (the {@code from-genesis-utxo-eb-gap}
+   * defect the 3-arg exists to close). The other two decorators ({@code AdoptionSinkCoordinator},
+   * {@code LeiosAnnouncementBlockSink}) already forward it.
+   */
+  @Override
+  public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+    applyAtomically(s -> s.applyBlock(point, rawBlock, endorserBlockTxBodies));
+  }
+
+  /**
+   * K-COMPOSITE3: fan the <b>certified</b> apply out as a certified apply. {@link
+   * BlockSink#applyCertifiedBlock} states the rule this override satisfies: "a decorator that
+   * forwards {@link BlockSink#applyBlock(LedgerPoint, byte[], List)} must forward this too, or the
+   * authority is silently downgraded to a local one at the wrapper." Downgraded, {@code
+   * LedgerStateTracker}'s ENFORCE posture could refuse a closure a network quorum has certified,
+   * and the follower crash/reconnect-loops on the same CertRB for ever.
+   */
+  @Override
+  public void applyCertifiedBlock(
+      LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+    applyAtomically(s -> s.applyCertifiedBlock(point, rawBlock, certifiedClosure));
+  }
+
+  /**
+   * A1/STATE-01: run {@code apply} against every sink in fan-out order, and on a throw rewind the
+   * sinks that already committed back to the parent — in reverse order, including the sink that
+   * threw (its own apply may have partially mutated); {@code rollbackTo(parent)} is idempotent for
+   * a sink already at or behind the parent. A compensation failure is attached as suppressed so it
+   * can never mask the original fault.
+   *
+   * <p>The parent is the point the sinks sit at before this block — they advance in lockstep, and
+   * at least the UTxO sink exposes it via {@link #appliedPoint()}. Absent (all-stateless /
+   * unseeded sinks) ⇒ there is no prior state to corrupt.
+   */
+  private void applyAtomically(java.util.function.Consumer<BlockSink> apply) {
     LedgerPoint parent = appliedPoint().orElse(null);
     int applied = 0;
     try {
       for (; applied < sinks.size(); applied++) {
-        sinks.get(applied).applyBlock(point, rawBlock);
+        apply.accept(sinks.get(applied));
       }
     } catch (RuntimeException | Error e) {
       if (parent != null) {
-        // Reverse order, including the sink that threw (its own applyBlock may have partially
-        // mutated); rollbackTo(parent) is idempotent for a sink already at/behind the parent.
         for (int i = applied; i >= 0; i--) {
           try {
             sinks.get(i).rollbackTo(parent);
           } catch (RuntimeException | Error suppressed) {
-            // Never let a compensation failure mask the original fault.
             e.addSuppressed(suppressed);
           }
         }
@@ -75,43 +114,73 @@ public final class CompositeBlockSink implements BlockSink {
    */
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
-    LedgerPoint parent = appliedPoint().orElse(null);
-    int applied = 0;
-    try {
-      for (; applied < sinks.size(); applied++) {
-        sinks.get(applied).applyDecoded(pre);
-      }
-    } catch (RuntimeException | Error e) {
-      if (parent != null) {
-        for (int i = applied; i >= 0; i--) {
-          try {
-            sinks.get(i).rollbackTo(parent);
-          } catch (RuntimeException | Error suppressed) {
-            e.addSuppressed(suppressed);
-          }
-        }
-      }
-      throw e;
-    }
+    applyAtomically(s -> s.applyDecoded(pre));
   }
 
+  /**
+   * F-SINKROLL: roll every child back, then report. A <b>compensating</b> fan-out must not abort
+   * part-way — {@code ReorgCoordinator}'s apply-failure path calls this BEFORE {@code
+   * rollChainBackOrFail}, so a throw from sink <i>i</i> used to skip sinks <i>i+1…n</i> and leave
+   * the chain store rolled back to the ancestor while the trailing sinks — the {@code
+   * LedgerStateTracker} is applied LAST — stayed on the abandoned branch. The next adoption then
+   * computes its ancestor from the chain store and gap-skips those sinks through their own
+   * per-point idempotency guard: the silent σ-drift (#35) the comments above defend against.
+   *
+   * <p>No production sink throws from {@code rollbackTo} today; an mmap/IO {@code
+   * UncheckedIOException} from the UTxO overlay, or a future sink, re-arms it. Same try /
+   * {@code addSuppressed} / continue discipline as {@link #applyBlock}'s reverse rewind.
+   */
   @Override
   public void rollbackTo(LedgerPoint point) {
-    for (var s : sinks) s.rollbackTo(point);
+    fanOutContained(s -> s.rollbackTo(point));
   }
 
   /**
    * Fix A: fan the batch-open out to every child so a deferring sink (MempoolPrune) can accumulate.
+   * Contained (F-SINKROLL): a throwing child must not leave the batch unopened on the sinks behind
+   * it — the one deferring sink sits late in the chain, and an unopened batch there either reverts
+   * it to per-block pruning or leaves an accumulation the matching close never flushes.
    */
   @Override
   public void beginReorgBatch() {
-    for (var s : sinks) s.beginReorgBatch();
+    fanOutContained(BlockSink::beginReorgBatch);
   }
 
-  /** Fix A: fan the batch-close/flush out to every child, in fan-out order. */
+  /**
+   * Fix A: fan the batch-close/flush out to every child, in fan-out order. Contained (F-SINKROLL):
+   * the coordinator's {@code finally} calls this once, so a throw part-way would leave the trailing
+   * sinks' deferred work unflushed for good.
+   */
   @Override
   public void endReorgBatch() {
-    for (var s : sinks) s.endReorgBatch();
+    fanOutContained(BlockSink::endReorgBatch);
+  }
+
+  /**
+   * Run {@code call} against <b>every</b> sink, in fan-out order, then rethrow the first fault with
+   * the rest attached as suppressed (F-SINKROLL). For the compensating operations only: a caller
+   * that needs all-or-nothing forward semantics uses {@link #applyBlock}'s reverse rewind instead.
+   * The fault still escapes, so {@code ReorgCoordinator} keeps rolling the chain store back and
+   * rethrowing — what changes is that no sink is silently skipped on the way.
+   */
+  private void fanOutContained(java.util.function.Consumer<BlockSink> call) {
+    Throwable first = null;
+    for (BlockSink s : sinks) {
+      try {
+        call.accept(s);
+      } catch (RuntimeException | Error e) {
+        if (first == null) {
+          first = e;
+        } else {
+          first.addSuppressed(e);
+        }
+      }
+    }
+    switch (first) {
+      case null -> {}
+      case Error e -> throw e;
+      default -> throw (RuntimeException) first;
+    }
   }
 
   /**

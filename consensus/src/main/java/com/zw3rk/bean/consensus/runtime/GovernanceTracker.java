@@ -334,6 +334,25 @@ public final class GovernanceTracker implements BlockSink {
     // guards the EB fold below — the EB governance of an already-folded RB must never be
     // double-applied.
     if (currentPoint != null && point.slot() <= currentPoint.slot()) {
+      // K-GOVGUARD (mirror of LedgerStateTracker's DEF-3, itself a mirror of
+      // SnapshotUtxoLsm.applyDiff): the guard compares SLOTS, but LedgerPoint carries a hash. A
+      // DIFFERENT block at the CURRENT slot with no intervening rollbackTo is not re-delivery — it
+      // is a multi-leader slot being folded without the fork switch that must precede it (a fork
+      // switch calls rollbackTo, which moves currentPoint back below this slot, so the legitimate
+      // path never reaches here). Silently discarding it would leave the served governance view —
+      // and every enactment GovernanceEnactor ratifies from it — on the losing side of the fork,
+      // unseen. The two sibling sinks behind the same CompositeBlockSink already fail loud on
+      // exactly this corner; all three see the same point stream, so all three must agree.
+      // Earlier slots and the same point re-delivered (catch-up→live overlap / batch re-fetch)
+      // remain legitimate and are skipped — that tolerance is load-bearing (G1).
+      if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
+        throw new IllegalStateException(
+            "applyBlock: a different block at the current slot ("
+                + point
+                + " vs already-applied "
+                + currentPoint
+                + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
       return;
     }
     ConwayBlockBody body = ConwayShapedBody.of(block);

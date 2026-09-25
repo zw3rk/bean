@@ -12,6 +12,7 @@ dependencies {
     // module the benchmarks import directly.
     implementation(project(":node-app")) // adoptDecodedBlock, BlockSink, BlockValidator
     implementation(project(":network-protocols")) // BlockView
+    implementation(project(":consensus")) // BlockPacker, BlockForge
     implementation(project(":ledger-conway")) // ConwayBlockBody, Mempool
     implementation(project(":storage")) // ChainDb, ImmutableDb
     implementation(project(":crypto")) // Ed25519, Blake2b

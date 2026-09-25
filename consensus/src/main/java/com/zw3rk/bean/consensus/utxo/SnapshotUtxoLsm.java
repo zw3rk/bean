@@ -244,6 +244,34 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   Runnable restoreReplayKeyHookForTest;
 
+  /**
+   * Test seam (S-UTXO-STAGE): invoked with the settle slot immediately before the overlay flush in
+   * {@link SnapshotSettled#flush}, so a test can make the <b>failure-capable</b> step of a fold
+   * ({@link LedgerHandle#foldThrough}, which flushes through here) throw exactly where a real
+   * mmap/IO failure does — rather than at a stand-in call site. Null in production. Precedent:
+   * {@link #restoreReplayKeyHookForTest}.
+   */
+  java.util.function.LongConsumer settledFlushHookForTest;
+
+  /**
+   * Test-only observability (S-UTXO-STAGE): how many points are still in the volatile window. A
+   * fold that throws must leave this untouched — the blocks are not settled, so they are still
+   * volatile. Package-visible so a regression test can pin it directly instead of reaching into
+   * the private field via reflection (cf. {@code GovernanceTracker#retainedDeltaEntryCount}).
+   */
+  synchronized int volatileWindowSizeForTest() {
+    return volatilePoints.size();
+  }
+
+  /**
+   * Test-only observability (S-UTXO-STAGE): how many folds the undo log retains. A fold that
+   * throws must add nothing here — an entry for a block that was never folded is a phantom, and it
+   * evicts a real one at the {@link #undoBound}.
+   */
+  synchronized int undoLogSizeForTest() {
+    return undoLog.size();
+  }
+
   /** Full construction: an off-heap base + overlay, resuming from {@code pointFile} if present. */
   public SnapshotUtxoLsm(
       Path tables,
@@ -377,6 +405,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
     @Override
     public UtxoRun flush(long slot) throws IOException {
+      if (settledFlushHookForTest != null) {
+        settledFlushHookForTest.accept(slot);
+      }
       return overlay.flush(slot);
     }
 
@@ -640,14 +671,25 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     volatileUndo.put(point.slot(), preImage);
     currentPoint = point;
     if (++sinceFlush >= flushEvery && volatilePoints.size() > maxHistory) {
-      LedgerPoint settleUpTo = null;
-      List<LedgerPoint> foldedNow = new ArrayList<>();
-      for (int i = volatilePoints.size() - maxHistory; i > 0; i--) {
-        settleUpTo = volatilePoints.removeFirst(); // now ≥ k deep — settled, fold it into the runs
-        foldedNow.add(settleUpTo); // oldest → newest
+      // S-UTXO-STAGE: decide the settle target by INSPECTION, then fold, then move the
+      // bookkeeping. foldThrough is the failure-capable step (it flushes the overlay, and an
+      // mmap/IO fault surfaces as UncheckedIOException); draining volatilePoints and moving the
+      // pre-images into the undo-log BEFORE it meant a throw left the blocks recorded as folded
+      // while they were still only volatile — phantom undo entries that evict real ones at the
+      // undoBound, and a volatile window that can never settle them again. MultiForkUtxoSink's
+      // persistUpTo already folds first; this is the same order.
+      int settleCount = volatilePoints.size() - maxHistory;
+      List<LedgerPoint> foldedNow = new ArrayList<>(settleCount); // oldest → newest, PEEKED
+      Iterator<LedgerPoint> oldest = volatilePoints.iterator();
+      for (int i = 0; i < settleCount; i++) {
+        foldedNow.add(oldest.next()); // now ≥ k deep — settled, fold it into the runs
+      }
+      LedgerPoint settleUpTo = foldedNow.get(settleCount - 1);
+      head = head.foldThrough(settleUpTo.slot()); // may throw — nothing has moved yet
+      for (int i = 0; i < settleCount; i++) {
+        volatilePoints.removeFirst();
       }
       recordFoldedUndo(foldedNow); // move the folded blocks' pre-images into the undo-log
-      head = head.foldThrough(settleUpTo.slot());
       settledPoint = settleUpTo;
       try {
         overlay.compactOnce(); // bounded; a background compactor is a later refinement
@@ -986,12 +1028,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     if (target == null || target.slot() <= overlay.highestFlushedSlot()) {
       return; // nothing new to durably settle at or below the chain store's durable tip
     }
+    // S-UTXO-STAGE: fold FIRST (the failure-capable step), then move the bookkeeping — the order
+    // MultiForkUtxoSink#persistUpTo already uses. Draining volatilePoints and moving the
+    // pre-images into the undo-log before the fold meant a flush failure left phantom undo
+    // entries for blocks that were never settled AND an empty volatile window, so the next
+    // persistUpTo found no target and the durable frontier could never advance again.
+    head = head.foldThrough(target.slot()); // fold the settled (≥k-deep) prefix into the runs
     List<LedgerPoint> foldedNow = new ArrayList<>();
     while (!volatilePoints.isEmpty() && volatilePoints.peekFirst().slot() <= target.slot()) {
       foldedNow.add(volatilePoints.removeFirst()); // oldest → newest
     }
     recordFoldedUndo(foldedNow); // move the folded blocks' pre-images into the undo-log
-    head = head.foldThrough(target.slot()); // fold the settled (≥k-deep) prefix into the runs
     settledPoint = target;
     try {
       overlay.compactOnce(); // foldThrough already flushed the prefix; just compact the runs
