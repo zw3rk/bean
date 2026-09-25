@@ -518,7 +518,9 @@ public final class DijkstraLedgerValidator {
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
       // (applyBlockTransaction), which Dijkstra does not use.
       conwayValidator.requireValidityInterval(conway, slot);
-      conwayValidator.requireFeeAndSize(conway, canonicalStandaloneSize(decoded));
+      // L-FEE-DJ: the three-argument form, so the declared execution units are priced (txscriptfee).
+      // Upstream prices totExUnits of this transaction's own redeemers (getConwayMinFeeTx).
+      conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so
       // it
       // needs the same live account state. Absent, the validator fails closed on a withdrawal-
@@ -839,7 +841,11 @@ public final class DijkstraLedgerValidator {
     // UTXO Sum 2 at the top level, ahead of the fee rule exactly as dijkstraUtxoTransition orders
     // them (Utxo.hs:374 then :396). Each sub level gets its own, below.
     parentValidator.requireValidityInterval(parentConway, slot);
-    parentValidator.requireFeeAndSize(parentConway, canonicalStandaloneSize(decoded));
+    // L-FEE-DJ: price the PARENT's own redeemers. Dijkstra getMinFeeTx = getConwayMinFeeTx over
+    // totExUnits of the top transaction only (Tx.hs:217); a sub level carries no fee and SubUtxo.hs
+    // runs no fee rule, so sub-transaction redeemers are not part of this minimum.
+    parentValidator.requireFeeAndSize(
+        parentConway, parentWits, canonicalStandaloneSize(decoded));
     parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
     // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
     // from "the size/min-UTxO/network admission rules", which live in applyTransaction and which this
