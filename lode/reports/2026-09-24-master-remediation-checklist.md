@@ -111,9 +111,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: default, snapshot boot_
 - [x] **L-PRET** — Med-High— `C` — **FIXED `f639d1353`** — and the review's pparam index is WRONG: it says key 8, but 8 is nOpt and eMax is 7 (SnapshotLoader:329-331). Key 8 would have bounded retirement against the desired-pool-count (500 on mainnet) instead of eMax (18) — Pool-retirement epoch bound never validated; `ProtocolParams` has no `eMax`  
       _ledger-conway · activation: default_
-- [ ] **L-RWPP** — Med-High — `C` — ρ/τ/a₀/nOpt frozen at boot; no enact sink refreshes them  
+- [x] **L-RWPP** — Med-High— `C` — **FIXED `87fa4fb3c`** — reward params staged by the epoch they take effect: a change enacted entering E first reaches the reward update at E+1→E+2, matching upstream prevPParams. Checkpoint reconciled with L-CKPT into ONE v8 (round-trip test proves both extensions; v2–v7 still load; a v7-labelled stream with the new entry is refused) — ρ/τ/a₀/nOpt frozen at boot; no enact sink refreshes them  
       _ledger-conway / node-app · activation: default; latent until enacted_
-- [ ] **L-RATFRZ** — Med-High — `C` — Live RATIFY tallies a live DRep distribution against a snapshot-frozen electorate; unknown DRep = expired; feeds deposit return → σ  
+- [x] **L-RATFRZ** — Med-High— `C` — **FIXED `ad1616ed3`** — worse than reported: a snapshot boot started with an EMPTY registered-DRep set, so every pre-snapshot DRep was missing from the live distribution. Seeded from VState; the monitor can under-ratify but not over-ratify — Live RATIFY tallies a live DRep distribution against a snapshot-frozen electorate; unknown DRep = expired; feeds deposit return → σ  
       _ledger-conway / node-app · activation: default, snapshot boot_
 - [~] **D-BSIZE** — Med-High — `C` — **PARTIAL `e57e82268`**: ceiling now binds the ACTUAL body, closing the under-declaration bypass. The finding's `declared == summed segments` half is FALSIFIED by real fixtures (rb-67555 declares 66007 vs a 66006-byte body) and stays OPEN — shipping it would wedge magic-164. — Declared `block_body_size` never compared with the actual body (`WrongBlockBodySizeBBODY` absent)  
       _network-protocols · activation: default follow_
@@ -168,7 +168,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _storage · activation: fsync error_
 - [ ] **C-KESGEN** — Medium — `C` — `slotsPerKESPeriod`/`maxKESEvolutions` compiled (129 600 / 62); devnet genesis says 60  
       _node-app · activation: non-public nets_
-- [ ] **L-GOVPRUNE** — Medium — `C` — Live `GovState` never drops enacted/expired proposals; post-snapshot proposals never expire  
+- [x] **L-GOVPRUNE** — Medium— `C` — **FIXED `bb2c5c346`** — GovState prunes per upstream proposalsApplyEnactment, rollback-safe. Before this an enacted TreasuryWithdrawals could be ratified AGAIN at every boundary — Live `GovState` never drops enacted/expired proposals; post-snapshot proposals never expire  
       _ledger-conway / node-app · activation: default snapshot boot_
 - [x] **L-PLEDGE** — Medium— `C` — **FIXED `481e04329`** — and the review points at the wrong file: there is NO comparison in StakeDelegationCerts, only the decode. The signed comparison is Rewards.poolPotExact:197, plus a SECOND unnamed one in optimalRewardExact. The decode was deliberately NOT range-checked: coin is a CDDL uint and upstream decodes Word64→Integer, so a check there would false-reject a canonical block — Pledge decoded unranged, compared signed → `2^64−1` pledge paid full rewards  
       _ledger-conway · activation: default_
@@ -245,7 +245,7 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [ ] **P-PEEL** — High — OPEN
 - [ ] **A-ERA** — High — OPEN; era discriminants also narrowed off the wire (D-REFTYPE)
 - [x] **L-CKPT** — **FIXED `d015c8fc5`** — checkpoint carries rewardFeeSnapshot; also fixed LedgerAccountingProvider overwriting the frozen value with the live fee pot on every rollback. FORMAT_VERSION 7→8, v2–v7 still load. (was: High — OPEN (`rewardFeeSnapshot`); S-4 `byte[]`/`ArrayList` half FIXED, `HashMap` pre-size half OPEN (Low — behind the container SHA-256))
-- [ ] **L-TERM** — Med-High — OPEN
+- [x] **L-TERM** — **FIXED `4f0e94a0d`** — validCommitteeTerm enforced at RATIFY, inclusive, max term read from the pparams as they evolve within the boundary; unreadable ⇒ refuse (conservative). Owner-approved fixture value (committeeMaxTermLength 0→100) in LedgerAccountingGovernanceStateTest. (was: Med-High — OPEN)
 
 ### Medium, OPEN, unchanged (one grouped row in the review)
 
@@ -273,6 +273,21 @@ These are the ten the 09-23 checklist would have you skip entirely.
 ---
 
 ## Filed since the review
+
+- [ ] **T-STALLFLAKE — a stall that should last 2 000 ms has twice measured 1 999 ms.**
+      `Regression_closure_stall_before_conceding_body_only` asserts `elapsedMillis >= 2_000` after
+      `setClosureStallMillis(2_000)` (`:195-207`) and has failed twice on 2026-09-25 with "was
+      1999ms", passing on rerun. **Do not "fix" this by loosening the bound** — the arithmetic says
+      it is not test jitter. The test takes `start = System.nanoTime()` BEFORE the call and
+      truncates `(now - start) / 1e6`; production takes its own `start` INSIDE the call, after a log
+      line, and loops `while (System.nanoTime() < deadline)` (`EbFoldingBlockSink:916-920`), which
+      exits only at or after `start + stallMillis`. So the test's elapsed time should always be at
+      least production's, and a 1 999 ms reading means **production ended the stall early**, by some
+      path other than that deadline. Leading suspect, unverified: the shared composite stall budget
+      both fold sinks draw on (see `Regression_closure_stall_unbudgeted_composite_budget`), which
+      could cut a stall short if part of the budget was already spent. Establish the path, then
+      decide whether production or the test is wrong. Tiny in effect (≤ 1 ms), but it is a real
+      timing contract on the fold path, and a flaky test there trains people to ignore it.
 
 - [x] **K-ENACTSEED — ROOT CAUSE of the σ drift that blocks L-VOTEID. High. FIXED 2026-09-25,**
       **branch `fix/k-enactseed`; see the closing note at the end of this entry.**
