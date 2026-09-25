@@ -329,6 +329,20 @@ public final class SnapshotLoader {
     enterAndSkipTo(r, 3); // UTxOState      -> ConwayGovState
     enterAndSkipTo(r, 3); // ConwayGovState -> PParams
 
+    return decodeRewardParams(r);
+  }
+
+  /**
+   * L-RWPP: the reward-formula parameters (ρ idx 10, τ idx 11, a₀ idx 9, nOpt idx 8) of a served
+   * Conway PParams positional array — the {@code protocolParamsFromArray} counterpart for the four
+   * fields {@link ProtocolParams} does not carry. The SAME decoder {@link #loadRewardParams} seeds
+   * the boot value with, so an enacted array that leaves them alone decodes to an equal value.
+   */
+  public static RewardParams rewardParamsFromArray(byte[] pparamsArrayCbor) {
+    return decodeRewardParams(new CborReader(MemorySegment.ofArray(pparamsArrayCbor)));
+  }
+
+  private static RewardParams decodeRewardParams(CborReader r) {
     r.readArrayHeader();
     for (int i = 0; i < 8; i++) {
       r.skipValue(); // 0..7 (minFees, sizes, deposits, EMax, nOpt is next)

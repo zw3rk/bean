@@ -667,6 +667,9 @@ public final class LedgerAccountingProvider {
           rawProtocol = governanceBoundary.candidateProtocol();
           protocolComplete = true;
           ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+          // L-RWPP: the enacted rho/tau/a0/nOpt, in force from the epoch just entered.
+          ledger.stageRewardParams(
+              completedEpoch + 1, SnapshotLoader.rewardParamsFromArray(rawProtocol));
           enacted =
               governanceBoundary.enacted().stream()
                   .map(LedgerAccountingProvider::neutralActionId)

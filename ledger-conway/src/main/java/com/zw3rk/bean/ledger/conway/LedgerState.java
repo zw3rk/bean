@@ -250,8 +250,23 @@ public final class LedgerState implements RewardAccountView {
    */
   private long poolDeposit = -1;
 
-  /** the reward formula params (ρ, τ, a0, nOpt); {@code null} until {@link #seedRewardParams}. */
+  /**
+   * the reward formula params (ρ, τ, a0, nOpt, d) in force for every epoch before the first key of
+   * {@link #stagedRewardParams}; {@code null} until {@link #seedRewardParams}.
+   */
   private RewardParams rewardParams;
+
+  /**
+   * L-RWPP: reward-formula params enacted by governance, keyed by the first epoch they are IN FORCE
+   * for. Upstream's reward update reads {@code prevPParams} ({@code PulsingReward.startStep}), i.e.
+   * the parameters in force during the epoch being rewarded, so an enactment entering {@code E}
+   * must not reach the update computed at the {@code E -> E+1} boundary (which rewards {@code E -
+   * 1}) and must reach the one at {@code E+1 -> E+2}. {@link #rewardParamsInForce} resolves an
+   * epoch against this map; {@link #tickEpoch} folds every entry no later update can need back into
+   * {@link #rewardParams}. Empty unless a {@code ParameterChange} actually changed one of the five.
+   */
+  private final java.util.TreeMap<Long, RewardParams> stagedRewardParams =
+      new java.util.TreeMap<>();
 
   /** each staking credential's reward balance (the non-UTxO half of its active stake). */
   private final Map<Credential, Long> rewardBalances = new HashMap<>();
@@ -1609,6 +1624,84 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * L-RWPP: record the reward-formula params an enacted {@code ParameterChange} puts in force from
+   * {@code epochInForce} on (see {@link #stagedRewardParams}). The enacted pparams carry no {@code
+   * d} (Babbage removed it), so the {@code d} in force is kept.
+   *
+   * <p>A no-op when the reward params are unseeded (the reward calculation is inert then) and when
+   * the enactment changes none of the five values — which is every enactment that does not touch
+   * update keys 8–11, so an unchanged case leaves the state, and its checkpoint, byte-identical.
+   * Journaled: inside an open block frame, or — when an enact sink runs after the ledger tracker
+   * has already committed this block — on the newest committed frame, so a rollback across the
+   * enacting block unstages it.
+   */
+  public void stageRewardParams(long epochInForce, RewardParams enacted) {
+    if (rewardParams == null || enacted == null) {
+      return;
+    }
+    RewardParams before = rewardParamsInForce(epochInForce - 1);
+    RewardParams candidate = enacted.withDecentralisation(before.d());
+    RewardParams prior = stagedRewardParams.get(epochInForce);
+    boolean unchanged = candidate.equals(before);
+    if (unchanged ? prior == null : candidate.equals(prior)) {
+      return;
+    }
+    recordUndoOnNewestFrame(
+        () -> {
+          if (prior == null) {
+            stagedRewardParams.remove(epochInForce);
+          } else {
+            stagedRewardParams.put(epochInForce, prior);
+          }
+        });
+    if (unchanged) {
+      stagedRewardParams.remove(epochInForce);
+    } else {
+      stagedRewardParams.put(epochInForce, candidate);
+    }
+  }
+
+  /** The reward-formula params in force during {@code epoch} (L-RWPP); {@code null} if unseeded. */
+  private RewardParams rewardParamsInForce(long epoch) {
+    Map.Entry<Long, RewardParams> staged = stagedRewardParams.floorEntry(epoch);
+    return staged != null ? staged.getValue() : rewardParams;
+  }
+
+  /**
+   * L-RWPP: after the boundary into {@code enteredEpoch} the next reward update rewards {@code
+   * enteredEpoch - 1}, so every staged entry keyed at or before it is folded into {@link
+   * #rewardParams} (the latest wins). Journaled with the tick's frame.
+   */
+  private void promoteStagedRewardParams(long enteredEpoch) {
+    java.util.SortedMap<Long, RewardParams> due = stagedRewardParams.headMap(enteredEpoch);
+    if (due.isEmpty()) {
+      return;
+    }
+    RewardParams priorParams = rewardParams;
+    Map<Long, RewardParams> priorDue = new java.util.TreeMap<>(due);
+    recordUndo(
+        () -> {
+          rewardParams = priorParams;
+          stagedRewardParams.putAll(priorDue);
+        });
+    rewardParams = due.get(((java.util.TreeMap<Long, RewardParams>) priorDue).lastKey());
+    due.clear();
+  }
+
+  /**
+   * {@link #recordUndo}, but when no block frame is open, onto the newest COMMITTED frame. An enact
+   * sink behind the composite follow sink runs after the ledger tracker has committed the block it
+   * fires on, so that frame is the block that carried the enactment.
+   */
+  private void recordUndoOnNewestFrame(Runnable inverse) {
+    if (current != null) {
+      current.undos.add(inverse);
+    } else if (journalK > 0 && !history.isEmpty()) {
+      history.peekLast().undos.add(inverse);
+    }
+  }
+
+  /**
    * Update <em>only</em> the decentralisation parameter {@code d} of the current reward params,
    * leaving the monetary constants (ρ/τ/a0/nOpt) untouched — the per-epoch {@code d} feed a
    * from-genesis reward calculation needs (plan {@code staking-ledger-from-genesis.md} #42's 🔴
@@ -2078,6 +2171,9 @@ public final class LedgerState implements RewardAccountView {
     if (snapshots == null || pots == null || rewardParams == null) {
       return Optional.empty();
     }
+    // L-RWPP: this update rewards the epoch before the operating one (blocksPrevEpoch), so it uses
+    // the parameters in force during THAT epoch — upstream's prevPParams.
+    RewardParams inForce = rewardParamsInForce(snapshots.currentEpoch() - 1);
     Map<String, PoolParameters> frozenParams = snapshots.go().poolParams();
     return Optional.of(
         RewardsCalculator.compute(
@@ -2086,7 +2182,7 @@ public final class LedgerState implements RewardAccountView {
             blocksPrevEpoch,
             pots,
             rewardFeeSnapshot, // sigma-7b: the frozen ssFee, never the live pot
-            rewardParams,
+            inForce,
             slotCoeffInverse,
             epochLength,
             maxSupply));
@@ -2205,6 +2301,9 @@ public final class LedgerState implements RewardAccountView {
       }
       applyRewardUpdate(rewardUpdate);
     }
+    // L-RWPP: NEWEPOCH-level like the reward application — the update just applied was the last
+    // one that could need parameters staged at or before the epoch that just ended.
+    promoteStagedRewardParams(snapshots.currentEpoch() + 1);
     if (leiosPrototype() == LeiosPrototype.W36) {
       tickEpochW36(enactedGovActionIds);
     } else {
@@ -2821,12 +2920,17 @@ public final class LedgerState implements RewardAccountView {
       // that boundary, so it cannot be re-derived from the pot (L-CKPT). Empty = not carried (a
       // checkpoint written before v8, or a construction site that predates the field): restore()
       // then falls back to pots.fees(), the pre-L-CKPT behaviour.
-      OptionalLong rewardFeeSnapshot) {
+      OptionalLong rewardFeeSnapshot,
+      // L-RWPP (v8): reward-formula params a governance ParameterChange put in force from a later
+      // epoch than the one rewardParams covers — epoch in force -> params. Empty in every
+      // checkpoint written before v8, and in every state no such enactment has touched.
+      Map<Long, RewardParams> stagedRewardParams) {
 
     /**
-     * Without the frozen fee snapshot — the pre-v8 shape. Kept so every existing construction site
-     * (and every checkpoint written before the field travelled) still means the same thing: restore
-     * re-derives the frozen value from the live fee pot.
+     * Without the frozen fee snapshot and the staged reward params — the pre-v8 shape. Kept so every
+     * existing construction site (and every checkpoint written before the fields travelled) still
+     * means the same thing: restore re-derives the frozen value from the live fee pot, and nothing
+     * is staged.
      */
     public Snapshot(
         Optional<Snapshots> snapshots,
@@ -2868,7 +2972,57 @@ public final class LedgerState implements RewardAccountView {
           proposalDeposits,
           poolLeiosKeys,
           pendingTreasuryDonation,
-          OptionalLong.empty());
+          OptionalLong.empty(),
+          Map.of());
+    }
+
+    /**
+     * Without the staged reward params (L-RWPP) — the L-CKPT v8 shape. Kept so every construction
+     * site written for it still means the same thing: nothing staged.
+     */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+        Map<String, LeiosKeyState> poolLeiosKeys,
+        long pendingTreasuryDonation,
+        OptionalLong rewardFeeSnapshot) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          poolLeiosKeys,
+          pendingTreasuryDonation,
+          rewardFeeSnapshot,
+          Map.of());
     }
 
     /**
@@ -2990,6 +3144,7 @@ public final class LedgerState implements RewardAccountView {
       proposalDeposits = Map.copyOf(proposalDeposits);
       poolLeiosKeys = Map.copyOf(poolLeiosKeys);
       rewardFeeSnapshot = rewardFeeSnapshot == null ? OptionalLong.empty() : rewardFeeSnapshot;
+      stagedRewardParams = stagedRewardParams == null ? Map.of() : Map.copyOf(stagedRewardParams);
     }
   }
 
@@ -3027,7 +3182,8 @@ public final class LedgerState implements RewardAccountView {
         poolLeiosKeys,
         pendingTreasuryDonation,
         // Carried with the pots it was frozen from: no pots, no frozen fee value.
-        pots == null ? OptionalLong.empty() : OptionalLong.of(rewardFeeSnapshot));
+        pots == null ? OptionalLong.empty() : OptionalLong.of(rewardFeeSnapshot),
+        stagedRewardParams);
   }
 
   /**
@@ -3052,6 +3208,8 @@ public final class LedgerState implements RewardAccountView {
     // since the last boundary before the checkpoint was cut, until the next freeze.
     rewardFeeSnapshot = snap.rewardFeeSnapshot().orElse(pots == null ? 0 : pots.fees());
     rewardParams = snap.rewardParams().orElse(null);
+    stagedRewardParams.clear();
+    stagedRewardParams.putAll(snap.stagedRewardParams());
     poolParams.clear();
     poolParams.putAll(snap.poolParams());
     registeredPools.clear();

@@ -1154,7 +1154,16 @@ public final class FullNodeMain {
                     : tracker.ledgerState().pots().map(Pots::treasury).orElse(0L);
               },
               conwayGenesis,
-              shelleyGenesis);
+              shelleyGenesis,
+              // L-RWPP: the one-shot enactor's pparams also carry rho/tau/a0/nOpt, which the reward
+              // calculation must pick up. Late-bound through the same holder as the treasury: the
+              // enactor fires on a followed block, long after the tracker is armed below.
+              (effectiveEpoch, pp) -> {
+                LedgerStateTracker tracker = treasurySource.get();
+                if (tracker != null) {
+                  tracker.stageEnactedRewardParams(effectiveEpoch, pp);
+                }
+              });
       SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
       GovernanceTracker governanceTracker = govWiring.governanceTracker();
       ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
@@ -3245,6 +3254,9 @@ public final class FullNodeMain {
         ratifyEnact && sqs != null
             ? (effectiveEpoch, pp) -> {
               sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
+              // L-RWPP: and the reward calculation's rho/tau/a0/nOpt, for the reward of the epoch
+              // these pparams are in force for (upstream's prevPParams) — not the next update.
+              lst.stageEnactedRewardParams(effectiveEpoch, pp);
               ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
               if (blockValidatorForEnact != null) {
                 blockValidatorForEnact.refreshProtocolParams(
@@ -4505,6 +4517,42 @@ public final class FullNodeMain {
       java.util.function.LongSupplier treasury,
       Optional<ConwayGenesis> conwayGenesis,
       Optional<ShelleyGenesis> shelleyGenesis) {
+    return buildGovernance(
+        snapshotStateBytes,
+        snapshotQueryState,
+        network,
+        basePoint,
+        sigmaResume,
+        snapshotUtxo,
+        ledgerResume,
+        blockValidator,
+        mempool,
+        treasury,
+        conwayGenesis,
+        shelleyGenesis,
+        (effectiveEpoch, pp) -> {
+          /* no reward-parameter consumer (callers without a ledger-state tracker) */
+        });
+  }
+
+  /**
+   * As above, additionally handing each pparams array the one-shot enactor applies to {@code
+   * rewardParamsSink} (L-RWPP), keyed by the epoch it is in force for.
+   */
+  static GovernanceWiring buildGovernance(
+      byte[] snapshotStateBytes,
+      SnapshotNodeQueryState snapshotQueryState,
+      String network,
+      LedgerPoint basePoint,
+      boolean sigmaResume,
+      LiveUtxo snapshotUtxo,
+      Optional<LedgerCheckpointResume.Validated> ledgerResume,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.LongSupplier treasury,
+      Optional<ConwayGenesis> conwayGenesis,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink) {
     // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
     // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
     // failure disables governance enactment but never stops the node following.
@@ -4665,6 +4713,7 @@ public final class FullNodeMain {
                   if (mempool != null) {
                     mempool.setProtocolParams(enacted); // mempool admission
                   }
+                  rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
                 })
             : null;
     if (govSeed != null) {
