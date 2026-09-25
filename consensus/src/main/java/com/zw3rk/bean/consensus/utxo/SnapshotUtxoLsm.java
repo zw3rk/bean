@@ -829,13 +829,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     switch (prior) {
       case UtxoLookup.Present p -> overlay.put(k.txId(), k.ix(), p.value(), slot);
       case UtxoLookup.Tombstone t -> overlay.delete(k.txId(), k.ix(), slot);
-      case UtxoLookup.Absent a -> {
-        if (overlay.memtableGet(k.txId(), k.ix()) instanceof UtxoLookup.Present) {
-          overlay.removeUnflushed(k.txId(), k.ix());
-        } else {
-          overlay.delete(k.txId(), k.ix(), slot);
-        }
-      }
+      // S-FLUSH twin: spend through overlay.delete, which removes a memtable Present only when
+      // it was written above the flushed frontier. This used to test memtable Present itself and
+      // removeUnflushed it, but a Present can also sit over a copy in a run (a flush that
+      // published its run without dropping the memtable), and removing it uncovered that copy.
+      case UtxoLookup.Absent a -> overlay.delete(k.txId(), k.ix(), slot);
     }
   }
 
