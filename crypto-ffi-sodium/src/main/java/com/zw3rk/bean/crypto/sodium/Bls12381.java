@@ -110,6 +110,9 @@ public final class Bls12381 {
       P2_GENERATOR;
   private static final MethodHandle MILLER_LOOP, FP12_MUL, FP12_FINALVERIFY;
 
+  // L-VFLOOD: the two halves of FP12_FINALVERIFY, so one pairing value can be compared against many.
+  private static final MethodHandle FINAL_EXP, FP12_IS_EQUAL;
+
   // ---- min_sig key generation (Mithril STM signer side) ---------------------
   // blst_keygen (draft-irtf-cfrg-bls-signature KeyGen) + the big-endian scalar serializer that
   // yields the canonical 32-byte secret key. This is the sole net-new native op for the signer.
@@ -221,6 +224,14 @@ public final class Bls12381 {
       FP12_FINALVERIFY =
           bind(
               "blst_fp12_finalverify",
+              FunctionDescriptor.of(
+                  ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+      //   void blst_final_exp(blst_fp12 *ret, const blst_fp12 *f)
+      //   bool blst_fp12_is_equal(const blst_fp12 *a, const blst_fp12 *b)
+      FINAL_EXP = bindVoid("blst_final_exp", ValueLayout.ADDRESS, ValueLayout.ADDRESS);
+      FP12_IS_EQUAL =
+          bind(
+              "blst_fp12_is_equal",
               FunctionDescriptor.of(
                   ValueLayout.JAVA_BOOLEAN, ValueLayout.ADDRESS, ValueLayout.ADDRESS));
       // Key generation:
@@ -575,6 +586,31 @@ public final class Bls12381 {
       return (boolean) FP12_FINALVERIFY.invokeExact(fp12(arena, a), fp12(arena, b));
     } catch (Throwable t) {
       throw rethrow("bls12_381_finalVerify", t);
+    }
+  }
+
+  /**
+   * The final exponentiation of a Miller-loop result — the GT element {@code e(P, Q)} itself (blst
+   * {@code blst_final_exp}). {@link #finalVerify}{@code (a, b)} holds exactly when {@code
+   * fp12Equal(finalExp(a), finalExp(b))}; computing the two halves separately lets one pairing value
+   * be compared against many (L-VFLOOD).
+   */
+  public static byte[] finalExp(byte[] mlResult) {
+    try (Arena arena = Arena.ofConfined()) {
+      MemorySegment out = arena.allocate(FP12);
+      FINAL_EXP.invokeExact(out, fp12(arena, mlResult));
+      return out.toArray(ValueLayout.JAVA_BYTE);
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_finalExp", t);
+    }
+  }
+
+  /** Equality of two {@code blst_fp12} values (blst {@code blst_fp12_is_equal}). */
+  public static boolean fp12Equal(byte[] a, byte[] b) {
+    try (Arena arena = Arena.ofConfined()) {
+      return (boolean) FP12_IS_EQUAL.invokeExact(fp12(arena, a), fp12(arena, b));
+    } catch (Throwable t) {
+      throw rethrow("bls12_381_fp12Equal", t);
     }
   }
 

@@ -136,6 +136,16 @@ public final class LeiosProducerNotifier {
    */
   public synchronized Optional<EndorserBlock> forgeFrom(
       long slot, List<Mempool.Tx> candidates, long deadlineSlot) {
+    return forgeFrom(slot, candidates, deadlineSlot, maxEbTxBytes);
+  }
+
+  /**
+   * As {@link #forgeFrom(long, List, long)} under an explicit S_EB-tx budget — L-GOVPARAM: the
+   * producer passes the {@code maxEndorserBlockTxsSize} in force in {@code slot}'s epoch, which an
+   * enacted parameter change can move away from the boot value this notifier was built with.
+   */
+  public synchronized Optional<EndorserBlock> forgeFrom(
+      long slot, List<Mempool.Tx> candidates, long deadlineSlot, long maxEbTxBytes) {
     if (!mempool.isFullValidationEnabled()) {
       if (warnedRelaxedMempool.compareAndSet(false, true)) {
         LOG.log(

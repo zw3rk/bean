@@ -136,6 +136,55 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return verifyUnderDst(publicKey, message, signature, DEMO_VOTE_DST);
   }
 
+  /**
+   * L-VFLOOD: {@link #verifyDemoVote} split at its final exponentiation. {@code verifyUnderDst}
+   * checks {@code finalVerify(ML(H(m), pk), ML(sig, g2))}, i.e. {@code FE(ML(H(m), pk)) ==
+   * FE(ML(sig, g2))}; here the right side is computed once per signature and each key's left side
+   * once per keyring (lazily), so comparing one signature against every key is one pairing plus
+   * cheap GT equality tests. The point validation is the same {@link #validG1}/{@link #validG2},
+   * and a key that fails it verifies nothing — as {@code verifyUnderDst} returns {@code false}.
+   *
+   * <p><b>INVARIANT the split depends on</b> (L-VFLOOD crypto review, 2026-09-25): {@code
+   * finalExp}/{@code fp12Equal} are applied ONLY to Miller-loop outputs over points that passed
+   * {@code validG1}/{@code validG2} (and the hash-to-G1 output), NEVER to caller-supplied bytes.
+   * The equivalence with {@code finalVerify} does NOT hold for arbitrary Fp12 input — {@code
+   * finalVerify(0, 0)} is false while {@code fp12Equal(finalExp(0), finalExp(0))} is true — and
+   * {@code validG1} is load-bearing on both paths: without it a cofactor-malleated {@code sig +
+   * T1}, or identity points, pair like genuine ones. A {@code pk + T2} key does not (the ate
+   * Miller loop is not bilinear off G2), so {@code validG2} is defence in depth here, as it is in
+   * {@code verifyUnderDst}; it becomes attacker-facing if committee keys ever come from on-chain
+   * registration. Keep both guards.
+   * {@code DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails when
+   * {@code validG1} is dropped; no verdict-level test can observe {@code validG2} alone.
+   */
+  @Override
+  public BlsVote.DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
+    List<byte[]> keys = List.copyOf(publicKeys);
+    byte[] h = Bls12381.g1HashToGroup(message, DEMO_VOTE_DST);
+    byte[][] keyGt = new byte[keys.size()][];
+    boolean[] keyDone = new boolean[keys.size()];
+    return signature -> {
+      byte[] sigGt;
+      try {
+        sigGt = Bls12381.finalExp(Bls12381.millerLoop(validG1(signature), G2_GENERATOR));
+      } catch (RuntimeException notAPoint) {
+        return java.util.Optional.empty(); // no key verifies an invalid signature point
+      }
+      return java.util.Optional.of(
+          index -> {
+            if (!keyDone[index]) {
+              keyDone[index] = true;
+              try {
+                keyGt[index] = Bls12381.finalExp(Bls12381.millerLoop(h, validG2(keys.get(index))));
+              } catch (RuntimeException badKey) {
+                keyGt[index] = null; // a malformed key verifies nothing
+              }
+            }
+            return keyGt[index] != null && Bls12381.fp12Equal(sigGt, keyGt[index]);
+          });
+    };
+  }
+
   /** {@code signDSIGN dst message sk} — {@code sk · H_dst(message)} in G1, 48 bytes compressed. */
   private static byte[] signUnderDst(BigInteger secretKey, byte[] message, byte[] dst) {
     byte[] h = Bls12381.g1HashToGroup(message, dst);

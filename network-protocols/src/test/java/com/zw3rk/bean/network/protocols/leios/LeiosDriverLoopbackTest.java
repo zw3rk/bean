@@ -129,10 +129,10 @@ final class LeiosDriverLoopbackTest {
   @Test
   @Timeout(20)
   void fetchDriverPullsBlocksAndTxs() throws IOException, InterruptedException {
-    byte[] ebHash = h(3);
     EndorserBlock eb =
         new EndorserBlock(
             List.of(new EndorserBlock.TxRef(h(4), 10), new EndorserBlock.TxRef(h(5), 20)));
+    byte[] ebHash = eb.id(); // served under its real id (N-W3 rejects unrequested blocks)
     LeiosFetch.Block block =
         new LeiosFetch.Block(eb, List.of(new byte[] {1, 1}, new byte[] {2, 2}));
     LeiosFetchServer.Responder responder =

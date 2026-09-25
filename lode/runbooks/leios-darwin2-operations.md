@@ -213,7 +213,13 @@ the epoch 22 committee).
 These are **governed** since w36, so they can change without a node release. bean's Leios mempool
 budget is derived from them — `2·(S_RB + S_EB-tx)` = 2,180,224 B today, floored at the pinned
 24,090,112 B (`FullNodeMain.leiosMempoolBytes`). Nothing to do unless `maxEndorserBlockTxsSize`
-rises above ~11.95 MB, at which point the budget follows it automatically.
+rises above ~11.95 MB — and then a **restart**: the mempool budget is sized once at boot. The other
+governed values (committee size, τ, the EB limits, the three period lengths) are followed at runtime
+since L-GOVPARAM: an enacted change is in force from the first slot of the epoch it is enacted into,
+and the node logs `enacted parameter change in force from epoch N`. That tracking needs the RATIFY
+monitor (a from-genesis boot with `conway-genesis.json`, or a snapshot). It is held in memory: a
+restart that does not re-cross the enacting boundary (a checkpoint resume) starts again from the
+genesis values — the same limitation as the RATIFY seed's own candidate pparams.
 
 ### prototype-2026w38 (released 2026-09-20, build succeeded 23:03Z)
 
