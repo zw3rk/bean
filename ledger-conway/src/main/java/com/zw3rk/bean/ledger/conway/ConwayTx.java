@@ -497,7 +497,7 @@ public final class ConwayTx {
               validityStart[0] = invalidBefore;
             }
             case 9 -> mint[0] = ConwayOutputCodec.decodeMultiAsset(r, true, preConway); // mint/burn
-            case 11 -> r.skipValue(); // script_data_hash (phase-2 / deferred)
+            case 11 -> r.skipValue(); // script_data_hash: checked by the UTXOW rule (L-SDH)
             case 13 -> collateralInputs.addAll(decodeInputs(r, preConway)); // collateral inputs
             case 14 -> requiredSigners.addAll(decodeKeyHashes(r)); // required_signers
             case 15 -> { // network_id (0 testnet / 1 mainnet)

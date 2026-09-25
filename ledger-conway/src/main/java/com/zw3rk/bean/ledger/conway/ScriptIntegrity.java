@@ -16,15 +16,19 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript.Language;
 import java.io.ByteArrayOutputStream;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Conway {@code script_data_hash} (the ledger's {@code scriptIntegrityHash} / WitnessPPData hash,
@@ -56,13 +60,12 @@ import java.util.Optional;
  * byte-string. The map is sorted by key bytes <b>shortLex</b> (shorter first, then lexicographic),
  * so V2/V3's 1-byte keys precede V1's 2-byte key.
  *
- * <p><b>Status (HE-C3).</b> This <em>compute</em> path is implemented and byte-exact-tested against
- * the spec ({@code ScriptIntegrityTest}). The execution-budget half of HE-C3 — bit-exact CPU/mem —
- * is already conformance-green (999/999, {@code ConformanceTest} asserts the budget goldens). The
- * live <em>match</em> (recompute a followed tx's hash and reject on mismatch) is the gated flip: it
- * needs the original-wire redeemer/datum bytes retained through decode and the live cost-model
- * vectors (skipped today in {@code SnapshotLoader}), then runs monitor-only before the enforce flip
- * — the same monitor→enforce discipline as the phase-2 {@code is_valid} recompute (HE-C6).
+ * <p><b>Status (HE-C3, L-SDH).</b> {@link #scriptDataHash(byte[], Set, CostModels, int)} computes
+ * the hash straight from a transaction's original witness-set bytes, the language set its needed
+ * Plutus scripts use, and the deployed cost models. It is the rule upstream's UTXOW runs ({@code
+ * checkScriptIntegrityHash}, cardano-ledger {@code a8202cd7f3}, {@code
+ * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/Utxow.hs:278-298}): the mempool enforces it, the
+ * block path counts a mismatch and enforces only on an explicit opt-in.
  */
 public final class ScriptIntegrity {
 
@@ -151,6 +154,88 @@ public final class ScriptIntegrity {
       writeAll(out, languageViews);
     }
     return out.toByteArray();
+  }
+
+  /**
+   * The {@code script_data_hash} a transaction must declare, computed from its <b>original</b>
+   * witness-set bytes — upstream's {@code hashScriptIntegrity <$> mkScriptIntegrity pp tx langs}
+   * (cardano-ledger {@code a8202cd7f3}, {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Tx.hs:
+   * 391-418}). {@link Optional#empty()} is {@code SNothing}: no redeemers, no datums and no
+   * languages.
+   *
+   * <p>Each piece is taken the way upstream takes it:
+   *
+   * <ul>
+   *   <li><b>Redeemers</b> — the witness-set key-5 value exactly as it arrived ({@code
+   *       originalBytes}). When key 5 is absent the witness decoder's default {@code Redeemers
+   *       mempty} applies, memoised at the era's lowest version: the empty map {@code 0xA0} from
+   *       protocol 9 (Conway) on, the empty list {@code 0x80} before ({@code
+   *       Alonzo/TxWits.hs:160-171}). That default reaches the preimage whenever the transaction
+   *       carries datums but no redeemers.
+   *   <li><b>Datums</b> — the key-4 value exactly as it arrived, or <b>no bytes at all</b> when the
+   *       datum set is empty or absent ({@code if null d then mempty}).
+   *   <li><b>Language views</b> — {@link #languageViews} over {@code languages}, each with its
+   *       cost-model vector from {@code costModels} (CBOR {@code null} when the parameters carry
+   *       none). The empty set still contributes the empty map {@code 0xA0}.
+   * </ul>
+   *
+   * @param rawWitnessSet the transaction's {@code transaction_witness_set} as it arrived
+   * @param languages the languages of the Plutus scripts the transaction needs and supplies
+   *     (upstream's {@code plutusLanguagesUsed})
+   * @param costModels the deployed cost models of the protocol parameters in force
+   * @param protocolMajor the protocol major version, which selects the empty-redeemers default
+   */
+  public static Optional<byte[]> scriptDataHash(
+      byte[] rawWitnessSet, Set<Language> languages, CostModels costModels, int protocolMajor) {
+    byte[][] pieces = witnessPieces(rawWitnessSet);
+    byte[] redeemers = pieces[0];
+    byte[] datums = pieces[1];
+    if (redeemers == null && datums == null && languages.isEmpty()) {
+      return Optional.empty();
+    }
+    Map<Language, long[]> views = new java.util.EnumMap<>(Language.class);
+    for (Language lang : languages) {
+      views.put(lang, costModels.forLanguage((int) langTag(lang)).orElse(null));
+    }
+    byte[] redeemerBytes =
+        redeemers != null ? redeemers : new byte[] {(byte) (protocolMajor >= 9 ? 0xA0 : 0x80)};
+    return Optional.of(Blake2b.hash256(preimage(redeemerBytes, datums, languageViews(views))));
+  }
+
+  /**
+   * The original bytes of the witness set's redeemers (key 5) and datums (key 4): {@code
+   * {redeemers, datums}}, each {@code null} when absent; {@code datums} is also {@code null} when
+   * the set is empty, since an empty datum set contributes nothing to the preimage.
+   */
+  static byte[][] witnessPieces(byte[] rawWitnessSet) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    byte[][] pieces = new byte[2][];
+    ConwayCbor.forEachMapEntryNoDuplicateKeys(
+        r,
+        key -> {
+          if (key == 5) {
+            pieces[0] = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+          } else if (key == 4) {
+            byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+            pieces[1] = isEmptySet(raw) ? null : raw;
+          } else {
+            r.skipValue();
+          }
+        });
+    return pieces;
+  }
+
+  /** Whether {@code raw} is an empty {@code set<plutus_data>}, tagged 258 or not. */
+  private static boolean isEmptySet(byte[] raw) {
+    CborReader r = new CborReader(MemorySegment.ofArray(raw));
+    int[] count = {0};
+    ConwayCbor.forEachSetItem(
+        r,
+        () -> {
+          count[0]++;
+          r.skipValue();
+        });
+    return count[0] == 0;
   }
 
   // ---- CBOR primitives (a minimal, byte-exact emitter for the shapes langViews needs) ----------

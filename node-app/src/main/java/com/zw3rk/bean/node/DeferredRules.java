@@ -100,13 +100,11 @@ public final class DeferredRules {
       List.of(
           new Candidate(
               "script_data_hash",
-              "the recompute mechanism is landed + byte-exact-tested (ScriptIntegrity: language"
-                  + " views + Blake2b256 over redeemers‖datums‖views); the live MATCH is gated —"
-                  + " ConwayTx still skips tx_body key 11, so nothing compares the declared hash."
-                  + " It needs the original-wire redeemer/datum bytes retained through decode and"
-                  + " the live cost-model vectors (skipped in SnapshotLoader today), then runs"
-                  + " monitor-only before the flip",
-              "HE-C3 (ScriptIntegrity landed); live match gated like HE-C6",
+              "L-SDH: the mempool enforces the tx_body key-11 match (matched on 3,450 real"
+                  + " mainnet/preprod/preview txs); the block path counts and logs mismatches"
+                  + " (scriptIntegrityDivergenceCount) and rejects only with"
+                  + " -Dcardano.bean.scriptIntegrity.blockEnforce=true, pending a follow soak",
+              "L-SDH block path monitor-only until a follow soak shows zero mismatches",
               posture -> true),
           new Candidate(
               "governance vote semantics",

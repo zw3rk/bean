@@ -130,6 +130,32 @@ public final class LedgerValidator implements AdmissionRules {
   // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
+  /** The opt-in property for {@link #scriptIntegrityEnforce}. */
+  public static final String SCRIPT_INTEGRITY_BLOCK_ENFORCE =
+      "cardano.bean.scriptIntegrity.blockEnforce";
+
+  /**
+   * L-SDH: whether a {@code script_data_hash} mismatch on the block path rejects the transaction.
+   * Off by default ({@code -Dcardano.bean.scriptIntegrity.blockEnforce=true} opts in): the hash
+   * binds every live cost-model parameter, so a stale bean cost model would turn this rule into a
+   * reject of every Plutus transaction in every block. Until a follow soak shows zero mismatches the
+   * block path counts ({@link #scriptIntegrityDivergenceCount()}) and logs; the mempool enforces.
+   */
+  private boolean scriptIntegrityEnforce = Boolean.getBoolean(SCRIPT_INTEGRITY_BLOCK_ENFORCE);
+
+  /** L-SDH monitor counter: block transactions whose declared {@code script_data_hash} differed. */
+  private long scriptIntegrityDivergences = 0;
+
+  /** Enable or disable L-SDH enforcement on the block path (see {@link #scriptIntegrityEnforce}). */
+  public void setScriptIntegrityEnforce(boolean enforce) {
+    this.scriptIntegrityEnforce = enforce;
+  }
+
+  /** L-SDH: block transactions whose declared {@code script_data_hash} differed from bean's. */
+  public long scriptIntegrityDivergenceCount() {
+    return scriptIntegrityDivergences;
+  }
+
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
    * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
@@ -771,6 +797,8 @@ public final class LedgerValidator implements AdmissionRules {
     // unconditionally (see its javadoc), which subsumes both.
     ScriptPurposePlan.Plan scriptPlan =
         ScriptPurposePlan.enforce(tx, blockTx.witnessSet(), utxo, scriptPlanEnforce);
+    // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
+    requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
     // pass until full ScriptContext construction and per-redeemer evaluation is wired.
     Phase2Validator.Result phase2 = evaluatePhase2(tx, blockTx.witnessSet(), scriptPlan);
@@ -919,6 +947,99 @@ public final class LedgerValidator implements AdmissionRules {
         throw new ValidationException(badMetadata.getMessage());
       }
     }
+  }
+
+  /**
+   * L-SDH on the block path: compare the declared {@code script_data_hash} with the one bean
+   * computes. A mismatch rejects only when {@link #scriptIntegrityEnforce} is on; otherwise it is
+   * counted and logged, and the transaction applies as the chain says.
+   */
+  private void requireScriptIntegrity(
+      ConwayBlockBody.BlockTransaction blockTx, ScriptPurposePlan.Plan plan) {
+    WitnessSet ws = blockTx.witnessSet();
+    Set<WitnessSet.PlutusScript.Language> languages =
+        ws.redeemers().isEmpty()
+            ? Set.of()
+            : Phase2Validator.plutusLanguagesUsed(blockTx.tx(), ws, utxo, plan);
+    Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> mismatch =
+        scriptIntegrityMismatch(
+            blockTx.bodyBytes(),
+            blockTx.witnessBytes(),
+            languages,
+            pparams == null ? null : pparams.costModels(),
+            protocolMajor);
+    if (mismatch.isEmpty()) {
+      return;
+    }
+    String message = scriptIntegrityMessage(mismatch.get()) + " in tx " + id(blockTx.tx());
+    if (scriptIntegrityEnforce) {
+      throw new ValidationException(message, mismatch.get());
+    }
+    scriptIntegrityDivergences++;
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ script_data_hash divergence: " + message + " (monitor-only, L-SDH)");
+  }
+
+  /**
+   * L-SDH — UTXOW's {@code script_data_hash} binding (upstream {@code checkScriptIntegrityHash},
+   * cardano-ledger {@code a8202cd7f3}, {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo/Rules/
+   * Utxow.hs:278-298}, reached from Babbage {@code Utxow.hs:401-403} for Conway and from Dijkstra
+   * {@code Utxow.hs:305-306}):
+   *
+   * <pre>{@code
+   * failureUnless (supplied == hashScriptIntegrity <$> mkScriptIntegrity pp tx langs) ...
+   * }</pre>
+   *
+   * Both sides are {@code StrictMaybe}: a declared hash with nothing to bind fails, and so does a
+   * missing hash when there is something to bind.
+   *
+   * <p>Returns empty when the hashes agree, and also when the rule cannot be judged: no readable
+   * body or witness set (unit-test placeholders only), or a transaction that runs Plutus while bean
+   * holds no cost models at all. "bean does not know the deployed cost models" is not "the network
+   * has none", and judging the second from the first would refuse every Plutus transaction.
+   *
+   * @param languages {@link Phase2Validator#plutusLanguagesUsed}
+   */
+  public static Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> scriptIntegrityMismatch(
+      byte[] bodyBytes,
+      byte[] rawWitnessSet,
+      Set<WitnessSet.PlutusScript.Language> languages,
+      CostModels costModels,
+      int protocolMajor) {
+    if (bodyBytes == null
+        || rawWitnessSet == null
+        || !isKeyedMap(bodyBytes)
+        || !isKeyedMap(rawWitnessSet)) {
+      return Optional.empty();
+    }
+    boolean noCostModels = costModels == null || costModels.isEmpty();
+    if (!languages.isEmpty() && noCostModels) {
+      return Optional.empty();
+    }
+    byte[] declared = ConwayTx.scriptDataHash(bodyBytes);
+    Optional<byte[]> computed =
+        ScriptIntegrity.scriptDataHash(
+            rawWitnessSet,
+            languages,
+            costModels == null ? CostModels.EMPTY : costModels,
+            protocolMajor);
+    boolean match =
+        declared == null
+            ? computed.isEmpty()
+            : computed.isPresent() && Arrays.equals(declared, computed.get());
+    return match
+        ? Optional.empty()
+        : Optional.of(
+            new ConwayApplyTxErr.ScriptIntegrityHashMismatch(declared, computed.orElse(null)));
+  }
+
+  /** The human-readable reason for a {@code script_data_hash} mismatch. */
+  public static String scriptIntegrityMessage(ConwayApplyTxErr.ScriptIntegrityHashMismatch m) {
+    return "script_data_hash mismatch: declared "
+        + (m.provided() == null ? "none" : HEX.formatHex(m.provided()))
+        + ", computed "
+        + (m.computed() == null ? "none" : HEX.formatHex(m.computed()));
   }
 
   /** Whether {@code cbor} begins with a CBOR map header — the shape of a {@code transaction_body}. */

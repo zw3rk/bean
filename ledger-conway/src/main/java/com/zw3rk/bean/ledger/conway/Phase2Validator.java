@@ -547,6 +547,43 @@ public final class Phase2Validator {
   }
 
   /**
+   * L-SDH: the languages of the Plutus scripts a transaction runs — upstream's {@code
+   * plutusLanguagesUsed}, which feeds the language views of the {@code script_data_hash} ({@link
+   * ScriptIntegrity#scriptDataHash(byte[], java.util.Set, CostModels, int)}).
+   *
+   * <p>Upstream takes the languages of the Plutus scripts that are both needed and supplied
+   * (cardano-ledger {@code a8202cd7f3}, {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:
+   * 157-158}). Every such script carries exactly one redeemer on a transaction UTXOW accepts
+   * ({@code hasExactSetOfRedeemers}), so the language of each redeemer's resolved script is the
+   * same set. Where the two could differ — a missing or an extra redeemer — upstream rejects the
+   * transaction anyway, so the choice only ever changes which failure is reported.
+   *
+   * @param plan the authoritative purpose plan when one was built, else {@code null} (each
+   *     redeemer is then resolved exactly as {@link #evaluateScripts} resolves it)
+   */
+  public static java.util.Set<WitnessSet.PlutusScript.Language> plutusLanguagesUsed(
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ScriptPurposePlan.Plan plan) {
+    java.util.Set<WitnessSet.PlutusScript.Language> languages =
+        java.util.EnumSet.noneOf(WitnessSet.PlutusScript.Language.class);
+    if (plan != null) {
+      for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+        languages.add(purpose.provider().plutus().language());
+      }
+      return languages;
+    }
+    for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+      WitnessSet.PlutusScript script = resolveScriptForRedeemer(redeemer, tx, witnessSet, utxo);
+      if (script != null) {
+        languages.add(script.language());
+      }
+    }
+    return languages;
+  }
+
+  /**
    * Harness seam: expose the production script-resolution for a single redeemer so the single-tx
    * phase-2 RCA harness ({@code V2CtxRcaMain}) can drive the exact validator {@link #findScript}
    * would pick (witness OR reference script), with no behavioural change to production. Collects
