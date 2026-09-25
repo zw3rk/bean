@@ -99,10 +99,11 @@ public final class LeiosVoteTally {
   private int resolvedVotes;
 
   /**
-   * L-VFLOOD-instr: BLS pairing checks spent resolving signer identity on this tally — the cost
-   * the vote-flood finding is about, as a machine-independent count (each check is a hash-to-G1,
-   * two Miller loops and a final exponentiation). {@code signatureCheckCount() / resolvedCount()}
-   * is the mean pairing cost per vote.
+   * L-VFLOOD-instr: BLS pairings spent resolving signer identity on this tally — the cost the
+   * vote-flood finding is about, as a machine-independent count: one per fast-path verification,
+   * one per recovery-scanned signature ({@code e(sig, g2)}), and one per seat the tally's keyring
+   * has had to pair ({@code e(H(m), pk)}, once per tally). {@code signatureCheckCount() /
+   * resolvedCount()} is the mean pairing cost per vote.
    */
   private long signatureChecks;
 
@@ -293,9 +294,19 @@ public final class LeiosVoteTally {
     if (BlsVote.verifyDemoVote(committeeKeys.get(voterId), preimage, signature)) {
       return new Resolution(voterId, voterId); // fast path: bean's order agrees with the network
     }
+    // L-VFLOOD: the scan asks the SAME question of every seat — "does this key verify this
+    // signature?" — so it goes through the tally's keyring: e(sig, g2) once for this vote, each
+    // seat's e(H(m), pk) once for the whole tally. Seat order, the predicate and therefore every
+    // verdict are unchanged; a junk vote now costs O(1) pairings instead of O(committee).
+    signatureChecks++; // e(sig, g2)
+    java.util.Optional<BlsVote.DemoVoteKeyring.PreparedSignature> prepared =
+        keyring().prepare(signature);
+    if (prepared.isEmpty()) {
+      return new Resolution(RESOLVE_INVALID, -1); // not a signature point: no key verifies it
+    }
     long claimedStake = committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L);
     for (int seat = 0; seat < committeeKeys.size(); seat++) {
-      if (seat != voterId && verifyCounted(seat, signature)) {
+      if (seat != voterId && verifiesUnder(prepared.get(), seat)) {
         long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
         // Same predicate, same verdict as before — the seat now rides out either way so the drop
         // line can name the pool that signed (observability only; nothing about acceptance moves).
@@ -309,10 +320,30 @@ public final class LeiosVoteTally {
     return new Resolution(RESOLVE_INVALID, -1);
   }
 
-  /** One counted pairing check of {@code signature} under {@code seat}'s key (L-VFLOOD-instr). */
-  private boolean verifyCounted(int seat, byte[] signature) {
-    signatureChecks++;
-    return BlsVote.verifyDemoVote(committeeKeys.get(seat), preimage, signature);
+  /**
+   * L-VFLOOD: the per-tally keyring over this RB's preimage and the committee keys, built on the
+   * first recovery scan (most tallies never need one). Confined like the rest of the tally.
+   */
+  private BlsVote.DemoVoteKeyring keyring;
+
+  /** L-VFLOOD-instr: seats whose {@code e(H(m), pk)} the keyring has computed (counted once). */
+  private boolean[] keyPaired;
+
+  private BlsVote.DemoVoteKeyring keyring() {
+    if (keyring == null) {
+      keyring = BlsVote.demoVoteKeyring(committeeKeys, preimage);
+      keyPaired = new boolean[committeeKeys.size()];
+    }
+    return keyring;
+  }
+
+  /** {@code seat}'s key verifies the prepared signature; counts the seat's one-time pairing. */
+  private boolean verifiesUnder(BlsVote.DemoVoteKeyring.PreparedSignature prepared, int seat) {
+    if (!keyPaired[seat]) {
+      keyPaired[seat] = true;
+      signatureChecks++;
+    }
+    return prepared.verifiesUnder(seat);
   }
 
   /** Max relative stake gap a σ-drift permutation can span (parts-per-million of the stake). */

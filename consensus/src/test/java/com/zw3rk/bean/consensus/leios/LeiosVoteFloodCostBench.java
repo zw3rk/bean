@@ -39,7 +39,8 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
  *       (the WP16 σ-drift permutation) so every vote needs identity recovery.
  *   <li>{@code junk-random}: 48 random bytes (almost never a valid G1 point).
  *   <li>{@code junk-validpoint}: a real committee signature over a DIFFERENT RB — a valid G1
- *       point no key verifies for this RB, the cheapest worst case for an attacker.
+ *       point no key verifies for this RB, the cheapest worst case for an attacker; {@code
+ *       -marginal} repeats the batch on the same tally, so it excludes one-time per-tally work.
  *   <li>{@code junk-replay}: the last seat's real signature re-stamped at other seats.
  * </ul>
  */
@@ -123,7 +124,10 @@ final class LeiosVoteFloodCostBench {
       replay.add(new CastVote(rb, i % (n - 1), last));
     }
     report(n, "junk-random", new LeiosVoteTally(c, keys, rb, 3, 4), random);
-    report(n, "junk-validpoint", new LeiosVoteTally(c, keys, rb, 3, 4), validPoint);
+    LeiosVoteTally validPointTally = new LeiosVoteTally(c, keys, rb, 3, 4);
+    report(n, "junk-validpoint", validPointTally, validPoint);
+    // The MARGINAL cost: a second batch on the same tally, after any one-time per-tally work.
+    report(n, "junk-validpoint-marginal", validPointTally, validPoint);
     LeiosVoteTally replayTally = new LeiosVoteTally(c, keys, rb, 3, 4);
     replayTally.offer(new CastVote(rb, n - 1, last)); // the genuine vote lands first
     report(n, "junk-replay", replayTally, replay);

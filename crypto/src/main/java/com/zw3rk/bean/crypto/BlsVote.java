@@ -112,6 +112,21 @@ public final class BlsVote {
     /** The pairing check for {@link #signDemoVote}. */
     boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature);
 
+    /**
+     * A {@link DemoVoteKeyring} over {@code publicKeys} and {@code message}. The default answers
+     * every query with one {@link #verifyDemoVote} — correct, with no precomputation; a backend
+     * with pairing primitives overrides it so one signature costs one pairing however many keys it
+     * is compared against.
+     */
+    default DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
+      List<byte[]> keys = List.copyOf(publicKeys);
+      byte[] msg = message.clone();
+      return signature -> {
+        byte[] sig = signature.clone();
+        return java.util.Optional.of(index -> verifyDemoVote(keys.get(index), msg, sig));
+      };
+    }
+
     /** cardano-base {@code createPossessionProofDSIGN} under an explicit PoP tag. */
     byte[] possessionProof(BigInteger secretKey, PopDst dst);
 
@@ -462,6 +477,34 @@ public final class BlsVote {
    */
   public static boolean verifyDemoVote(byte[] publicKey, byte[] message, byte[] signature) {
     return use().verifyDemoVote(publicKey, message, signature);
+  }
+
+  /**
+   * L-VFLOOD — a demo-vote verifier bound to ONE message and ONE ordered key list, for asking "which
+   * of these keys signed this?" at the cost of a single verification rather than one per key.
+   *
+   * <p>{@code prepare(sig).get().verifiesUnder(i)} answers exactly what {@code
+   * verifyDemoVote(publicKeys[i], message, sig)} answers — the same pairing equation {@code e(sig,
+   * g2) == e(H_DST(message), pk_i)}, the same point validation, {@code false} for a malformed key
+   * — but {@code e(sig, g2)} is computed once per signature and each key's {@code e(H(m), pk_i)}
+   * once per keyring. {@code prepare} returns empty when the signature is not a valid G1 subgroup
+   * point, i.e. when no key could verify it. Not thread-safe: confine one keyring to one owner.
+   */
+  public interface DemoVoteKeyring {
+
+    /** Prepare {@code signature} for comparison; empty when no key can verify it. */
+    java.util.Optional<PreparedSignature> prepare(byte[] signature);
+
+    /** A signature whose pairing value has been computed. */
+    interface PreparedSignature {
+      /** Whether the key at {@code index} verifies the prepared signature. */
+      boolean verifiesUnder(int index);
+    }
+  }
+
+  /** A {@link DemoVoteKeyring} over {@code publicKeys} (in order) and {@code message}. */
+  public static DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
+    return use().demoVoteKeyring(publicKeys, message);
   }
 
   // ---- Registered-key proof of possession (cardano-base DSIGNAggregatable) ----------------------

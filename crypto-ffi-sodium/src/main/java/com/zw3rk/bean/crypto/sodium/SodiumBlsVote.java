@@ -136,6 +136,42 @@ public final class SodiumBlsVote implements BlsVote.Backend {
     return verifyUnderDst(publicKey, message, signature, DEMO_VOTE_DST);
   }
 
+  /**
+   * L-VFLOOD: {@link #verifyDemoVote} split at its final exponentiation. {@code verifyUnderDst}
+   * checks {@code finalVerify(ML(H(m), pk), ML(sig, g2))}, i.e. {@code FE(ML(H(m), pk)) ==
+   * FE(ML(sig, g2))}; here the right side is computed once per signature and each key's left side
+   * once per keyring (lazily), so comparing one signature against every key is one pairing plus
+   * cheap GT equality tests. The point validation is the same {@link #validG1}/{@link #validG2},
+   * and a key that fails it verifies nothing — as {@code verifyUnderDst} returns {@code false}.
+   */
+  @Override
+  public BlsVote.DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
+    List<byte[]> keys = List.copyOf(publicKeys);
+    byte[] h = Bls12381.g1HashToGroup(message, DEMO_VOTE_DST);
+    byte[][] keyGt = new byte[keys.size()][];
+    boolean[] keyDone = new boolean[keys.size()];
+    return signature -> {
+      byte[] sigGt;
+      try {
+        sigGt = Bls12381.finalExp(Bls12381.millerLoop(validG1(signature), G2_GENERATOR));
+      } catch (RuntimeException notAPoint) {
+        return java.util.Optional.empty(); // no key verifies an invalid signature point
+      }
+      return java.util.Optional.of(
+          index -> {
+            if (!keyDone[index]) {
+              keyDone[index] = true;
+              try {
+                keyGt[index] = Bls12381.finalExp(Bls12381.millerLoop(h, validG2(keys.get(index))));
+              } catch (RuntimeException badKey) {
+                keyGt[index] = null; // a malformed key verifies nothing
+              }
+            }
+            return keyGt[index] != null && Bls12381.fp12Equal(sigGt, keyGt[index]);
+          });
+    };
+  }
+
   /** {@code signDSIGN dst message sk} — {@code sk · H_dst(message)} in G1, 48 bytes compressed. */
   private static byte[] signUnderDst(BigInteger secretKey, byte[] message, byte[] dst) {
     byte[] h = Bls12381.g1HashToGroup(message, dst);
