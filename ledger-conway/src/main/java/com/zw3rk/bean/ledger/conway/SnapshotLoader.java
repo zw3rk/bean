@@ -240,8 +240,12 @@ public final class SnapshotLoader {
     r.skipValue(); // 4 maxBlockHeaderSize
     long keyDeposit = r.readUInt(); // 5
     long poolDeposit = r.readUInt(); // 6
-    for (int i = 7; i <= 13; i++) {
-      r.skipValue(); // 7 EMax .. 13 minPoolCost
+    // L-PRET: idx 7 is EMax — the POOL rule's retirement horizon (cardano-ledger ppEMaxL). It was
+    // skipped with the rest of 7..13, which left bean with no bound to check a pool_retirement
+    // certificate's declared epoch against. NOT idx 8, which is nOpt (see loadRewardParams).
+    long eMax = r.readUInt(); // 7 EMax
+    for (int i = 8; i <= 13; i++) {
+      r.skipValue(); // 8 nOpt .. 13 minPoolCost
     }
     long coinsPerUtxoByte = r.readUInt(); // 14 coinsPerUTxOByte (CoinPerByte)
     // The TX-8 limits sit between coinsPerUTxOByte (14) and the last Conway field (30
@@ -307,7 +311,8 @@ public final class SnapshotLoader {
         maxBlockBodySize,
         maxBlockExUnitsMem,
         maxBlockExUnitsSteps,
-        drepDeposit); // AR4-01
+        drepDeposit, // AR4-01
+        eMax); // L-PRET
   }
 
   /**
