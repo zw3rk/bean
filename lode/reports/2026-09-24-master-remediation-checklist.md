@@ -88,9 +88,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _plutus-uplc · activation: default; mempool + follow_
 - [ ] **D-BVEC** — High — `C` — Segregated body vectors not length-checked; short witness vector padded with an empty set  
       _ledger-conway · activation: default follow_
-- [ ] **D-AUX** — High — `C` — `auxiliary_data_hash` and metadatum bounds enforced only in the mempool, never on the block path  
+- [x] **D-AUX** — High— `C` — **FIXED `d4bce74e9`** — block path now enforces the aux-data hash binding; the 64-byte metadatum bound is gated to PV>2, because at PV2 an over-long leaf is canonical Shelley history — `auxiliary_data_hash` and metadatum bounds enforced only in the mempool, never on the block path  
       _ledger-conway · activation: default follow / Gate B_
-- [ ] **N-SINK** — High — `C` — ~119 MiB never-drained mux reassembly per inbound connection; per-IP cap waived for the loopback forward  
+- [x] **N-SINK** — High— `C` — **FIXED `636358d78`** — inbound reassembly bounded per bearer; loopback deliberately not per-source capped (all ~23 real peers arrive as 127.0.0.1 via the reverse SSH forward) — ~119 MiB never-drained mux reassembly per inbound connection; per-IP cap waived for the loopback forward  
       _network-mux / network-protocols · activation: inbound public N2N_
 - [ ] **N-PROMO** — High — `C/P` — Producer sends `MsgInit` on protocol 4 before the relay can promote its allowlist — the recorded mux-4 kill  
       _node-diffusion · activation: relay backhaul_
@@ -123,13 +123,13 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway / node-app · activation: magic-164_
 - [ ] **L-POPDST** — Med-High — `C` — Gate B PoP rule resolves the DST from a property defaulting to `SIGNING_SUITE`; W36 committee uses `POP_SUITE`  
       _crypto / node-app · activation: magic-164 unless `-D…pop.dst=pop`_
-- [ ] **L-BODY10S** — Med-High — `C` — Standing notify thread still blocks 10 s on `fetchBlockOrNull` (N-TXS not closed)  
+- [x] **L-BODY10S** — Med-High— `C` — **FIXED `5f1fd9541`** — the standing thread's EB body fetch is budgeted — Standing notify thread still blocks 10 s on `fetchBlockOrNull` (N-TXS not closed)  
       _network-protocols · activation: magic-164_
 - [x] **S-IMM-CRC** — Med-High — `C` — **FIXED** (verify-on-first-read with a per-entry latch; per-read cost measured at 10-30x the read it guards) — ImmutableDb has no content integrity; the index hash is never checked against the bytes; restart replay trusts it  
       _storage · activation: default; media fault_
-- [ ] **S-IMM-DIRSYNC** — Med-High — `C/P` — New segment never directory-fsynced → `durableTip` (the overlay-checkpoint clamp) over-promises by one segment  
+- [x] **S-IMM-DIRSYNC** — Med-High— `C/P` — **FIXED `f3ca13ba9`** — the directory naming a new segment is fsynced — New segment never directory-fsynced → `durableTip` (the overlay-checkpoint clamp) over-promises by one segment  
       _storage · activation: default; crash_
-- [ ] **S-IMM-ENOSPC** — Med-High — `C` — Failed append leaves an untruncated partial record; scan heals in place before continuity checks → unopenable store  
+- [x] **S-IMM-ENOSPC** — Med-High— `C` — **FIXED `8fa4914f3`** — a failed append's partial record is truncated; the tail heals only once the open is accepted — Failed append leaves an untruncated partial record; scan heals in place before continuity checks → unopenable store  
       _storage · activation: default; disk full_
 - [ ] **C-KESOC** — Med-High — `C` — `PoolKeys.loadFrom` never checks `kes.skey` ↔ op-cert hot key nor the op-cert cold signature → silent 100 % orphans  
       _node-app · activation: default producer_
@@ -142,7 +142,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: magic-164 producer_
 - [x] **F-SINKROLL** — Medium— `C` — **FIXED `2e51e33fb`** — fanOutContained runs every child then rethrows the first fault with the rest suppressed; the coordinator still sees the failure and still rolls the chain store back — `CompositeBlockSink.rollbackTo/begin/endReorgBatch` fan out with no containment (unlike `applyBlock`)  
       _consensus · activation: structural_
-- [ ] **N-BFPRE** — Medium — `C` — BlockFetch preflight reads up to 4096 bodies / 8 MiB then answers `MsgNoBlocks`  
+- [x] **N-BFPRE** — Medium— `C` — **FIXED `2efc59eda`** — range preflight from headers and an index probe, never from bodies — BlockFetch preflight reads up to 4096 bodies / 8 MiB then answers `MsgNoBlocks`  
       _network-protocols · activation: inbound N2N_
 - [x] **N-ACCLOG** — Medium — `C` — **FIXED `0c7d4140c`** — One unthrottled WARNING per refused connection, pre-handshake (disk-full precedent)  
       _network-protocols · activation: inbound_
@@ -150,21 +150,21 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway · activation: W35 / segwit follow_
 - [ ] **D-REFTYPE** — Medium — `C` — `script_ref` type and block/header era discriminants still `(int) readUInt()` (L-W35 class, every block)  
       _ledger-conway / network-protocols · activation: every block_
-- [ ] **D-TXOUT** — Medium — `C` — Babbage TxOut decoded as an open map; no required keys; unknown keys skipped  
+- [x] **D-TXOUT** — Medium— `C` — **FIXED `75688e411`** — required keys 0/1 and unknown-key reject, per Babbage TxOut.hs; [coin,{}] still decodes as ada (the #156-class shape) — Babbage TxOut decoded as an open map; no required keys; unknown keys skipped  
       _ledger-conway · activation: mempool / forge / EB_
-- [ ] **L-KEYREG1ST** — Medium — `C` — Registration tool registers the FIRST envelope; runbook orders `[previous, current]`  
+- [x] **L-KEYREG1ST** — Medium— `C` — **FIXED `1e867405f`** — tool refuses (exit 3) a rotation pair unless --pubkey names the key; runbook updated `6e5bb3924` — Registration tool registers the FIRST envelope; runbook orders `[previous, current]`  
       _node-app · activation: operator_
-- [ ] **L-ENVREGEX** — Medium — `C` — A malformed envelope is silently skipped by the regex loader; the documented all-must-load contract is false  
+- [x] **L-ENVREGEX** — Medium— `C` — **FIXED `c7c24dbd5`** — envelopes parsed as JSON; a malformed member now fails the load, which the runbook had claimed all along — A malformed envelope is silently skipped by the regex loader; the documented all-must-load contract is false  
       _node-app · activation: operator_
-- [ ] **L-EBMEM** — Medium — `C` — `LeiosRelayStore` retention is count-only (8192 × up to 1 MB)  
+- [x] **L-EBMEM** — Medium— `C` — **FIXED `133469240`** — relay EB store bounded by bytes, not only count — `LeiosRelayStore` retention is count-only (8192 × up to 1 MB)  
       _network-protocols · activation: magic-164 relay_
 - [ ] **S-EBTX-GROW** — Medium — `C` — `eb-txs` sidecar unbounded under the default archival retention; its doc says otherwise  
       _node-app / storage · activation: default Leios node_
-- [ ] **S-LSM-COMPACT-HEAP** — Medium — `C` — Compaction materialises every index record on heap on the fold thread although the input is sorted  
+- [x] **S-LSM-COMPACT-HEAP** — Medium— `C` — **FIXED `3047fa6e9`** — compaction streams its already-sorted merge instead of buffering every index record — Compaction materialises every index record on heap on the fold thread although the input is sorted  
       _storage · activation: from-genesis; latent cliff_
-- [ ] **S-LSM-TRUNCATE** — Medium — `C` — `truncate()` rewinds `nextRunSeq` before deleting; an IO error wedges every later flush  
+- [x] **S-LSM-TRUNCATE** — Medium— `C` — **FIXED `b72bad8e7`** — a failed run delete during truncate can no longer wedge every later flush — `truncate()` rewinds `nextRunSeq` before deleting; an IO error wedges every later flush  
       _storage · activation: reset path_
-- [ ] **S-IMM-FSYNCERR** — Medium — `P` — Failed segment fsync retried then believed; `durableTip` advances over dropped pages  
+- [x] **S-IMM-FSYNCERR** — Medium— `P` — **FIXED `a66f425f9`** — a failed segment fsync is fatal for durability — Failed segment fsync retried then believed; `durableTip` advances over dropped pages  
       _storage · activation: fsync error_
 - [ ] **C-KESGEN** — Medium — `C` — `slotsPerKESPeriod`/`maxKESEvolutions` compiled (129 600 / 62); devnet genesis says 60  
       _node-app · activation: non-public nets_
@@ -176,7 +176,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _plutus-uplc · activation: V3 PV9–10_
 - [x] **P-LISTMEM** — Medium — `P` → **NOT A BUG, no change** (`ExMemoryUsage.hs` @ `252301c`: `instance ExMemoryUsage [a]` — no element constraint — walks the spine in batches of 100 and flattens to `length xs`; `ListCostedByLength` does not exist at this pin; `instance ExMemoryUsage (Vector a) = Vector.length`. bean's `elems.size()` is already correct and the proposed `listToArray` override would have been a consensus divergence. Guarded by `Regression_p_listmem_list_measure_is_length_not_sum`, which uses multi-word elements — the corpus's two `listToArray` cases use nine 1-word ints, where sum and length coincide.) — List size measure is element count, not sum (`listToArray`)  
       _plutus-uplc · activation: V3 PV11_
-- [ ] **O-PEERS** — Medium — `C` — `/peers` inherits `--metrics-bind`; an off-box metrics deployment silently exposes producer topology, unauthenticated  
+- [x] **O-PEERS** — Medium— `C` — **FIXED `3d114357a`** — /peers loopback-only by default, 403 off-box; opt in with --peers-expose (a CLI flag, so the -D ratchet is untouched) — `/peers` inherits `--metrics-bind`; an off-box metrics deployment silently exposes producer topology, unauthenticated  
       _node-app · activation: off-box metrics_
 
 ## Low-Medium / Low — from the review's prioritized register (24)
@@ -189,13 +189,13 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: —_
 - [ ] **F-SNAPWARN** — Low-Med — `C` — Non-producer public followers boot `WARN_ONLY` snapshot verification; no banner row  
       _node-app · activation: default follower_
-- [ ] **F-TARGETSIZE** — Low — `C` — `--target` path passes `maxBlockBodySize = 0` (check disabled)  
+- [x] **F-TARGETSIZE** — Low— `C` — **FIXED `d789f10d2`** — --target path now derives the live maxBlockBodySize — `--target` path passes `maxBlockBodySize = 0` (check disabled)  
       _node-app · activation: `--target`_
-- [ ] **F-DEFERRED** — Low — `C` — `DeferredRules.CURRENT` stale in both directions  
+- [x] **F-DEFERRED** — Low— `C` — **FIXED `67e46007c`** — derivable from a live Posture instead of a hand list, so armed rules drop out on their own — `DeferredRules.CURRENT` stale in both directions  
       _node-app · activation: —_
 - [ ] **F-TICK** — Low — `P` — Same-tick candidate fall-through multiplies the 4 s fetch budget under `selectionMonitor`  
       _node-app · activation: many stalled peers_
-- [ ] **N-PXSPOOF** — Low-Med — `C` — PROXY header parsed on every inbound socket when `--expect-proxy-header` is on; label spoofable  
+- [x] **N-PXSPOOF** — Low-Med— `C` — **FIXED `aa59d13ab`** — a PROXY header is believed only from a trusted forwarder — PROXY header parsed on every inbound socket when `--expect-proxy-header` is on; label spoofable  
       _network-protocols · activation: default off_
 - [ ] **D-ENV** — Low-Med — `C` — Indefinite-length tx envelope mis-read two ways (`ConwayTx` rejects; `StandaloneTxEnvelope` reads `is_valid=true`)  
       _ledger-conway / consensus · activation: tx wire_
@@ -207,11 +207,11 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: R1 armed_
 - [x] **M-HASTX** — Low-Med— `C` — **FIXED `0473880de`** — lock-free key-set mirror; deliberately not copied in refreshForgeSnapshot, where a Set.copyOf would reintroduce the O(mempool) copy PERF-10 removed — `hasTx` takes the mempool monitor per announced txid (the convoy `sizeLockFree` removed)  
       _ledger-conway · activation: inbound peers_
-- [ ] **S-LSM-RUNCRC** — Low-Med — `C` — LSM run files and MANIFEST carry no checksum (acknowledged in-code)  
+- [x] **S-LSM-RUNCRC** — Low-Med— `C` — **FIXED `045494c30`** — run index and manifest are checksummed — LSM run files and MANIFEST carry no checksum (acknowledged in-code)  
       _storage · activation: media fault_
 - [x] **S-UTXO-STAGE** — Low-Med— `C` — **FIXED `c68693249`** — fold first, then drain volatilePoints/recordFoldedUndo, the order MultiForkUtxoSink.persistUpTo already used. Red exposed that a single transient flush failure PERMANENTLY disabled durable settling — Overlay bookkeeping mutated before the failure-capable flush  
       _consensus · activation: flush error_
-- [ ] **S-IMM-FORCEORDER** — Low — `C` — Forced append fsyncs the new segment before the older dirty one  
+- [x] **S-IMM-FORCEORDER** — Low— `C` — **FIXED `088d428c6`** — older dirty segments forced before the new record — Forced append fsyncs the new segment before the older dirty one  
       _storage · activation: latent_
 - [ ] **C-BATCHACC** — Low — `C` — Dalek batch accept not re-checked against libsodium (replay-only today)  
       _node-app · activation: replay_
@@ -227,7 +227,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: diagnostics_
 - [ ] **R-GATEBSLOT** — Low-Med — `P` — Gate B validity-interval slot (announce vs certify) reasoned, not observed  
       _node-app · activation: enforce flip_
-- [ ] **O-GAUGE** — Low — `C` — Mempool gauge walks the whole mempool per scrape  
+- [x] **O-GAUGE** — Low— `C` — **FIXED `2fc996857`** — Mempool.Served publishes bytes atomically; the gauge touches no element — Mempool gauge walks the whole mempool per scrape  
       _node-app · activation: scrape_
 
 ---
