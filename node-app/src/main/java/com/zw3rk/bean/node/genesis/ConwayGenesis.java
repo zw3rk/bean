@@ -1,0 +1,324 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.genesis;
+
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * The {@code conway-genesis.json} document — the <b>from-genesis counterpart of a snapshot's
+ * governance seed</b> (K-ENACTSEED).
+ *
+ * <p>A node booted from a snapshot decodes its committee, voting thresholds and governance scalars
+ * out of the snapshot's {@code ConwayGovState}/{@code VState}. A node booted from genesis has no
+ * snapshot, and every one of those values is instead fixed by this file — it <em>is</em> the
+ * ledger's {@code ConwayGenesis} ({@code cgUpgradePParams} plus the initial constitutional
+ * committee). Without it a from-genesis node cannot run RATIFY at all, which is why the deposits of
+ * enacted governance actions were never returned on the from-genesis producer.
+ *
+ * <p>The document shape (cardano-node's Conway genesis; only the fields RATIFY reads are modelled,
+ * everything else — the constitution, the Plutus v3 cost model, {@code minFeeRefScriptCostPerByte} —
+ * is ignored here because no rule in {@code RatifyLoop} consults it):
+ *
+ * <pre>
+ *   "poolVotingThresholds":  { "motionNoConfidence": …, "committeeNormal": …, … }
+ *   "dRepVotingThresholds":  { "motionNoConfidence": …, "committeeNormal": …, … }
+ *   "committeeMinSize":      &lt;uint&gt;          (also accepted: "minCommitteeSize")
+ *   "committeeMaxTermLength":&lt;uint&gt;
+ *   "govActionLifetime":     &lt;uint&gt;
+ *   "govActionDeposit":      &lt;uint&gt;
+ *   "dRepDeposit":           &lt;uint&gt;
+ *   "dRepActivity":          &lt;uint&gt;
+ *   "committee": { "members": { "keyHash-&lt;hex&gt;" | "scriptHash-&lt;hex&gt;" : &lt;expiryEpoch&gt; },
+ *                  "threshold": {"numerator": n, "denominator": d} | &lt;decimal&gt; }
+ * </pre>
+ *
+ * <p><b>Thresholds are parsed exactly.</b> A JSON decimal becomes the rational the ledger means
+ * ({@code 0.51 → 51/100}) via {@link BigDecimal}, not a lossy approximation over a fixed
+ * denominator: these values decide whether an action ratifies, so an off-by-one-ulp threshold
+ * changes the enacted set.
+ *
+ * <p><b>Hot keys are not here.</b> Committee members authorize a hot credential later, with an
+ * {@code auth_committee_hot} certificate, and a committee vote is cast only under that hot
+ * credential. The membership below is therefore half of the {@code CommitteeState} RATIFY needs;
+ * the other half is folded off the chain by {@code GovernanceTracker}.
+ */
+public record ConwayGenesis(
+    Map<Credential, Long> committeeMembers,
+    Ratio committeeThreshold,
+    long committeeMinSize,
+    long committeeMaxTermLength,
+    long govActionLifetime,
+    long govActionDeposit,
+    long dRepDeposit,
+    long dRepActivity,
+    List<Ratio> poolVotingThresholds,
+    List<Ratio> dRepVotingThresholds) {
+
+  /** The sibling file name a node's shelley-genesis path resolves against. */
+  public static final String FILE_NAME = "conway-genesis.json";
+
+  /** {@code govActionLifetime}'s "the document does not carry one" marker (0 is a real value). */
+  private static final long ABSENT = -1L;
+
+  /** {@code pool_voting_thresholds} keys, in the CDDL order {@code RatifyThresholds} decodes. */
+  private static final List<String> POOL_THRESHOLD_KEYS =
+      List.of(
+          "motionNoConfidence",
+          "committeeNormal",
+          "committeeNoConfidence",
+          "hardForkInitiation",
+          "ppSecurityGroup");
+
+  /** {@code drep_voting_thresholds} keys, in the CDDL order {@code RatifyThresholds} decodes. */
+  private static final List<String> DREP_THRESHOLD_KEYS =
+      List.of(
+          "motionNoConfidence",
+          "committeeNormal",
+          "committeeNoConfidence",
+          "updateToConstitution",
+          "hardForkInitiation",
+          "ppNetworkGroup",
+          "ppEconomicGroup",
+          "ppTechnicalGroup",
+          "ppGovGroup",
+          "treasuryWithdrawal");
+
+  public ConwayGenesis {
+    committeeMembers = Map.copyOf(committeeMembers);
+    poolVotingThresholds = List.copyOf(poolVotingThresholds);
+    dRepVotingThresholds = List.copyOf(dRepVotingThresholds);
+    requireGroupSize(poolVotingThresholds, POOL_THRESHOLD_KEYS.size(), "pool_voting_thresholds");
+    requireGroupSize(dRepVotingThresholds, DREP_THRESHOLD_KEYS.size(), "drep_voting_thresholds");
+    if (govActionLifetime < ABSENT) {
+      throw new IllegalArgumentException(
+          "govActionLifetime must be non-negative (or " + ABSENT + " for absent)");
+    }
+  }
+
+  /** A threshold group is either absent (empty) or complete; a partial group is a corrupt file. */
+  private static void requireGroupSize(List<Ratio> group, int expected, String what) {
+    if (!group.isEmpty() && group.size() != expected) {
+      throw new IllegalArgumentException(
+          what + " needs " + expected + " entries, got " + group.size());
+    }
+  }
+
+  /**
+   * Whether this document carries everything RATIFY needs: both voting-threshold groups. A
+   * governance seed is all-or-nothing — ratifying against a <em>default</em> threshold would enact
+   * a different set than the network did, and an enacted action's deposit is stake — so a document
+   * without them arms no monitor at all and the deposits fall back to the expiry return.
+   *
+   * <p>The narrower sibling that only carries {@code govActionLifetime} (bean's own earlier
+   * fixture, and the minimal file some operators ship) is exactly this case: it still seeds
+   * proposal-deposit TRACKING, it just cannot seed ratification.
+   */
+  public boolean ratifyCapable() {
+    return poolVotingThresholds.size() == POOL_THRESHOLD_KEYS.size()
+        && dRepVotingThresholds.size() == DREP_THRESHOLD_KEYS.size();
+  }
+
+  /**
+   * Read {@code conway-genesis.json} from beside the given shelley genesis — the musashi /
+   * {@code create-testnet-data} convention the node already uses for {@code dijkstra-genesis.json}.
+   * Absent or unreadable yields {@link Optional#empty()}; a present-but-unparsable file throws, so
+   * a corrupt governance seed is loud rather than silently degrading RATIFY.
+   */
+  public static Optional<ConwayGenesis> readSibling(Path shelleyGenesisFile) throws IOException {
+    if (shelleyGenesisFile == null) {
+      return Optional.empty();
+    }
+    Path file = shelleyGenesisFile.resolveSibling(FILE_NAME);
+    if (!Files.isReadable(file)) {
+      return Optional.empty();
+    }
+    return Optional.of(parse(Files.readString(file)));
+  }
+
+  /** Parse a Conway genesis document. */
+  public static ConwayGenesis parse(String json) {
+    Map<?, ?> root = asObject(DiagnosticsJson.parse(json));
+    Map<Credential, Long> members = new LinkedHashMap<>();
+    Ratio threshold = Ratio.ZERO;
+    if (root.get("committee") instanceof Map<?, ?> committee) {
+      if (committee.get("members") instanceof Map<?, ?> rawMembers) {
+        for (Map.Entry<?, ?> e : rawMembers.entrySet()) {
+          members.put(credential((String) e.getKey()), ((Number) e.getValue()).longValue());
+        }
+      }
+      threshold = rational(committee.get("threshold"));
+    }
+    return new ConwayGenesis(
+        members,
+        threshold,
+        // Both spellings are in the wild for the same ledger field (ucppCommitteeMinSize);
+        // accepting either is cheaper than guessing wrong and silently ratifying with minSize 0.
+        uint(root, "committeeMinSize", uint(root, "minCommitteeSize", 0L)),
+        uint(root, "committeeMaxTermLength", 0L),
+        uint(root, "govActionLifetime", ABSENT),
+        uint(root, "govActionDeposit", 0L),
+        uint(root, "dRepDeposit", 0L),
+        uint(root, "dRepActivity", 0L),
+        thresholds(root.get("poolVotingThresholds"), POOL_THRESHOLD_KEYS),
+        thresholds(root.get("dRepVotingThresholds"), DREP_THRESHOLD_KEYS));
+  }
+
+  /**
+   * {@code govActionLifetime}, or empty when the document does not carry one. {@code -1} is the
+   * absent marker rather than {@code 0}, because a genesis that really says {@code 0} means a
+   * lifetime of zero epochs and must still seed {@code LedgerState}'s proposal-deposit tracking.
+   */
+  public java.util.OptionalLong govActionLifetimeIfPresent() {
+    return govActionLifetime >= 0
+        ? java.util.OptionalLong.of(govActionLifetime)
+        : java.util.OptionalLong.empty();
+  }
+
+  /**
+   * The Conway positional {@code PParams} array RATIFY reads, at the given protocol version.
+   *
+   * <p>Every field {@code RatifyLoop} consults comes from genesis: the two threshold groups (indices
+   * 22/23, {@code RatifyThresholds.decode}), {@code committeeMinSize} (24), {@code
+   * govActionLifetime} (26), {@code govActionDeposit} (27), {@code dRepDeposit} (28), {@code
+   * dRepActivity} (29), and the protocol version (12, which decides the CIP-1694 bootstrap phase).
+   * The remaining slots — cost models, execution prices, the fee scalars — are the node's built-in
+   * deployed-Conway baseline, which is exactly what this boot already serves over N2C when there is
+   * no snapshot ({@code LocalStateQueryDispatcher.protocolParameters}); no ratification rule reads
+   * them.
+   *
+   * <p>Built with {@link Enact#applyParameterChange} and {@link Enact#applyHardFork} — the same two
+   * operations enactment itself uses — rather than a second pparams encoder, so the array can only
+   * ever have the shape the enactment path produces.
+   */
+  public byte[] conwayPParams(long protocolMajor, long protocolMinor) {
+    if (!ratifyCapable()) {
+      throw new IllegalStateException(
+          "conway-genesis carries no voting thresholds — it cannot seed RATIFY");
+    }
+    if (govActionLifetime < 0) {
+      throw new IllegalStateException(
+          "conway-genesis carries voting thresholds but no govActionLifetime");
+    }
+    byte[] update =
+        new CborWriter()
+            .writeMapHeader(8)
+            .writeUInt(25) // → idx 22 pool_voting_thresholds
+            .writeEncoded(thresholdArray(poolVotingThresholds))
+            .writeUInt(26) // → idx 23 drep_voting_thresholds
+            .writeEncoded(thresholdArray(dRepVotingThresholds))
+            .writeUInt(27) // → idx 24 committeeMinSize
+            .writeUInt(committeeMinSize)
+            .writeUInt(28) // → idx 25 committeeMaxTermLength
+            .writeUInt(committeeMaxTermLength)
+            .writeUInt(29) // → idx 26 govActionLifetime
+            .writeUInt(govActionLifetime)
+            .writeUInt(30) // → idx 27 govActionDeposit
+            .writeUInt(govActionDeposit)
+            .writeUInt(31) // → idx 28 dRepDeposit
+            .writeUInt(dRepDeposit)
+            .writeUInt(32) // → idx 29 dRepActivity
+            .writeUInt(dRepActivity)
+            .toByteArray();
+    return Enact.applyHardFork(
+        Enact.applyParameterChange(ConwayProtocolParams.pparams(), update),
+        new Governance.ProtocolVersion(protocolMajor, protocolMinor));
+  }
+
+  private static byte[] thresholdArray(List<Ratio> thresholds) {
+    CborWriter w = new CborWriter().writeArrayHeader(thresholds.size());
+    for (Ratio t : thresholds) {
+      w.writeTag(30).writeArrayHeader(2).writeUInt(t.numerator().longValueExact())
+          .writeUInt(t.denominator().longValueExact());
+    }
+    return w.toByteArray();
+  }
+
+  /** A threshold group, or the empty list when the document omits it entirely. */
+  private static List<Ratio> thresholds(Object group, List<String> keys) {
+    if (group == null) {
+      return List.of();
+    }
+    Map<?, ?> m = asObject(group);
+    return keys.stream()
+        .map(
+            k -> {
+              Object v = m.get(k);
+              if (v == null) {
+                throw new IllegalArgumentException("conway-genesis threshold group misses " + k);
+              }
+              return rational(v);
+            })
+        .toList();
+  }
+
+  /** A {@code {numerator, denominator}} object or a JSON decimal → the exact {@link Ratio}. */
+  private static Ratio rational(Object value) {
+    if (value instanceof Map<?, ?> r) {
+      return Ratio.of(
+          ((Number) r.get("numerator")).longValue(), ((Number) r.get("denominator")).longValue());
+    }
+    if (value instanceof Number n) {
+      BigDecimal d = new BigDecimal(n.toString());
+      return d.scale() <= 0
+          ? Ratio.of(d.longValueExact(), 1L)
+          : Ratio.of(
+              d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+    }
+    throw new IllegalArgumentException("conway-genesis: not a rational: " + value);
+  }
+
+  private static long uint(Map<?, ?> root, String key, long fallback) {
+    return root.get(key) instanceof Number n ? n.longValue() : fallback;
+  }
+
+  /** {@code keyHash-<hex>} → key credential, {@code scriptHash-<hex>} → script credential. */
+  private static Credential credential(String tagged) {
+    int dash = tagged.indexOf('-');
+    if (dash < 0) {
+      throw new IllegalArgumentException("malformed committee credential: " + tagged);
+    }
+    byte[] hash = HexFormat.of().parseHex(tagged.substring(dash + 1));
+    return switch (tagged.substring(0, dash)) {
+      case "keyHash" -> Credential.keyHash(hash);
+      case "scriptHash" -> Credential.scriptHash(hash);
+      default -> throw new IllegalArgumentException("unknown credential kind: " + tagged);
+    };
+  }
+
+  private static Map<?, ?> asObject(Object o) {
+    if (o instanceof Map<?, ?> m) {
+      return m;
+    }
+    throw new IllegalArgumentException("expected a JSON object, got " + o);
+  }
+}

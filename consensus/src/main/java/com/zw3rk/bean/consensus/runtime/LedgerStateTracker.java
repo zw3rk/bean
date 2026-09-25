@@ -105,9 +105,20 @@ public final class LedgerStateTracker
 
   // #31: epoch → the GovActionIds ratified-and-enacted entering that epoch, whose deposits must be
   // returned to their return accounts (the enact counterpart of the expiry return done in
-  // LedgerState.tickEpoch). Default empty — the shipped monitor-only behaviour; FullNodeMain wires
-  // RatifyMonitor::enactedIdsForEpoch ONLY when the soak-verified recurring enact is enabled
-  // (-Dcardano.bean.ratify.enact), exactly mirroring the enact-pparams sink's gating.
+  // LedgerState.tickEpoch).
+  //
+  // WHO WIRES IT (K-ENACTSEED corrected this comment; it named the wrong condition twice, and the
+  // wrong one at :818 below — the divergence is what let the real gap hide): FullNodeMain installs
+  // RatifyMonitor::enactedIdsForEpoch iff it could build a RatifyMonitor at all, which needs a
+  // governance tracker and a RATIFY seed — a snapshot's decoded gov state, or a conway-genesis
+  // beside the shelley genesis carrying the voting thresholds. It is NOT gated on
+  // -Dcardano.bean.ratify.enact: that flag gates only whether the candidate PPARAMS are applied to
+  // consensus-visible state, while upstream returns an enacted action's deposit regardless
+  // (Conway Epoch.hs:314-335). Before K-ENACTSEED the condition was "a snapshot exists", so a
+  // from-genesis producer silently kept the default below and never returned an enacted deposit.
+  //
+  // The default is the honest fail-closed case — a boot with no seed knows of no enactments — and
+  // then the deposit is returned later, by the expiry pass, instead of never.
   private LongFunction<Collection<Governance.GovActionId>> enactedIdsForEpoch = e -> List.of();
 
   /**
@@ -814,11 +825,15 @@ public final class LedgerStateTracker
               : null;
       // #31: return the deposits of gov actions ENACTED entering this epoch — the ratification
       // counterpart of tickEpoch's expiry return. Either way it is inside this block's undo frame
-      // (reorg-reversible — advanceEpochTo runs between beginBlock and commitBlock), and
-      // enactedIdsForEpoch is LIVE, not inert: FullNodeMain wires the supplier unconditionally
-      // (sigma-8a) and RatifyMonitor returns the candidate's real ids even in monitor mode. So the
-      // W36 pre-tick evaluation below is real behaviour on the deployed producer, not a no-op —
-      // an earlier draft of this comment claimed the opposite and was wrong.
+      // (reorg-reversible — advanceEpochTo runs between beginBlock and commitBlock).
+      //
+      // enactedIdsForEpoch is LIVE, not inert, on any boot that has a RATIFY seed (see the field's
+      // javadoc for the exact condition): RatifyMonitor returns the candidate's real ids even in
+      // monitor mode, so the W36 pre-tick evaluation below is real behaviour. K-ENACTSEED corrected
+      // "unconditionally" here: until it landed, the wiring required a SNAPSHOT, so on the
+      // from-genesis magic-164 producer this call really was a no-op and 2 × 100 000 ADA of enacted
+      // deposits were never returned. Two earlier drafts of this comment each named a different
+      // wrong condition; the field's javadoc is now the single statement of it.
       //
       // WHERE it sits relative to the freeze is the network's EPOCH rule (see LedgerState.tickEpoch
       // for both revisions). The epoch ARGUMENT is the same in both arms — the epoch being entered

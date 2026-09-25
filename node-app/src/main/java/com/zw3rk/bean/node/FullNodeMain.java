@@ -45,6 +45,7 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -76,6 +77,7 @@ import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
+import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
@@ -489,8 +491,15 @@ public final class FullNodeMain {
     // the conway genesis sits NEXT TO the shelley one as conway-genesis.json (true for the musashi
     // supervisor and the upstream testnet config); absent or unparsable leaves the lifetime
     // unseeded, the prior behaviour.
+    // K-ENACTSEED widens that read from the single lifetime scalar to the WHOLE governance seed
+    // (committee, voting thresholds, the governance scalars): from genesis this file is the only
+    // source of everything RATIFY needs that is not folded off the chain, and without it the
+    // recurring monitor -- and with it the ENACTMENT deposit return -- could never be armed.
+    Optional<ConwayGenesis> conwayGenesis = loadConwayGenesis(shelleyGenesisFile);
     java.util.OptionalLong genesisGovActionLifetime =
-        loadGenesisGovActionLifetime(shelleyGenesisFile);
+        conwayGenesis
+            .map(ConwayGenesis::govActionLifetimeIfPresent)
+            .orElse(java.util.OptionalLong.empty());
     Optional<ShelleyGenesis> shelleyGenesis =
         shelleyGenesisJson == null
             ? Optional.empty()
@@ -1136,7 +1145,9 @@ public final class FullNodeMain {
                 return tracker == null
                     ? 0L
                     : tracker.ledgerState().pots().map(Pots::treasury).orElse(0L);
-              });
+              },
+              conwayGenesis,
+              shelleyGenesis);
       SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
       GovernanceTracker governanceTracker = govWiring.governanceTracker();
       ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
@@ -1541,7 +1552,7 @@ public final class FullNodeMain {
 
       RatifyMonitor ratifyMonitor =
           buildRatifyMonitor(
-              govSeed,
+              govWiring.ratifySeed(),
               governanceTracker,
               ledgerStateTracker,
               snapshotQueryState,
@@ -3132,10 +3143,23 @@ public final class FullNodeMain {
 
   /**
    * Boot stage: the HE-B1 recurring-RATIFY monitor (and, behind its flag, the enact sink).
-   * Extracted verbatim from {@link #run}.
+   *
+   * <p><b>K-ENACTSEED.</b> This block used to be guarded by {@code govSeed != null && … &&
+   * snapshotQueryState != null} — i.e. by a SNAPSHOT — and the guard also covered the single line
+   * that installs {@link LedgerStateTracker#setEnactedIdsForEpoch}. From genesis {@code govSeed} is
+   * always null ({@code snapshotStateBytes} is null, so {@code decodeGovernanceSeed} is never
+   * called), so the tracker kept its default {@code e -> List.of()} and the deposit of an ENACTED
+   * governance action was never returned to its return account. Two things are separated here:
+   *
+   * <ul>
+   *   <li>the <b>monitor</b> — armed from whichever {@link RatifySeed} this boot has (snapshot or
+   *       conway-genesis) — and with it the enacted-ids source the deposit return needs;
+   *   <li>the <b>pparam-enact sink</b> and the enacted-protocol-major supplier, which write into
+   *       the N2C-served state and the block validator and therefore still require a snapshot.
+   * </ul>
    */
-  private static RatifyMonitor buildRatifyMonitor(
-      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+  static RatifyMonitor buildRatifyMonitor(
+      RatifySeed ratifySeed,
       GovernanceTracker governanceTracker,
       LedgerStateTracker ledgerStateTracker,
       SnapshotNodeQueryState snapshotQueryState,
@@ -3151,120 +3175,138 @@ public final class FullNodeMain {
     // the soak (enacting wrong pparams forks the node). See RatifyMonitor / the
     // conway-governance-
     // pparam-enactment sub-plan. The live DRep-stake + SPO inputs come from the governance/ledger
-    // trackers; the committee/expiry inputs are the snapshot-seeded best-effort (buildInputs).
-    RatifyMonitor ratifyMonitor = null;
-    if (govSeed != null
-        && governanceTracker != null
-        && ledgerStateTracker != null
-        && snapshotQueryState != null) {
-      final LedgerStateTracker lst = ledgerStateTracker;
-      final SnapshotLedgerStateFactory.GovernanceSeed seed = govSeed;
-      // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
-      // the
-      // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
-      // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
-      // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-
-      // for-byte first — enacting wrong pparams forks the node); off by default → monitor-only.
-      boolean ratifyEnact = Boolean.getBoolean("cardano.bean.ratify.enact");
-      // In lock-step: with recurring enactment applying, enforce ProposalDepositIncorrect on the
-      // follow path (the served govActionDeposit now tracks the network — carve-out removed).
-      if (blockValidatorForEnact != null) {
-        blockValidatorForEnact.setRatifyEnact(ratifyEnact);
-        // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather
-        // than
-        // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
-        // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
-        // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
-        // (bean's CONS-10 note records that trusting it already produced a false positive on
-        // Preview signalling PV12 over enacted PV11).
-        final SnapshotNodeQueryState pvSource = snapshotQueryState;
-        if (pvSource != null) {
-          blockValidatorForEnact.setEnactedProtocolMajor(
-              () -> {
-                try {
-                  byte[] served = pvSource.protocolParametersCbor();
-                  return served == null
-                      ? null
-                      : Math.toIntExact(Enact.protocolVersionOf(served).major());
-                } catch (RuntimeException unreadable) {
-                  return null; // fall back to the compiled-in default rather than guess
-                }
-              });
-        }
+    // trackers; the committee/expiry inputs are the seed's best-effort (RatifySeed.bestEffortInputs).
+    if (ratifySeed == null || governanceTracker == null || ledgerStateTracker == null) {
+      if (ledgerStateTracker != null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚖️  no RATIFY seed (no snapshot governance state, and no conway-genesis voting"
+                + " thresholds beside the shelley genesis) — the recurring monitor stays OFF and"
+                + " an ENACTED governance action's deposit is returned only when the action later"
+                + " EXPIRES, not at enactment (K-ENACTSEED). sigma is low by those deposits until"
+                + " then.");
       }
-      final SnapshotNodeQueryState sqs = snapshotQueryState;
-      java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
-          ratifyEnact
-              ? (effectiveEpoch, pp) -> {
-                sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
-                ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
-                if (blockValidatorForEnact != null) {
-                  blockValidatorForEnact.refreshProtocolParams(
-                      effectiveEpoch, en); // phase-1 validation + fork history
-                }
-                if (mempoolForEnact != null) {
-                  mempoolForEnact.setProtocolParams(en); // mempool admission
-                  // BEAN-AR2-26: and the enacted MAJOR, not just the scalars. -41 threaded it
-                  // through the block path only, so the mempool kept costing phase-2 scripts at
-                  // the compiled-in constant — admitting (or refusing) on different terms than
-                  // the block path would then apply. Same source as the pparams beside it.
-                  try {
-                    mempoolForEnact.setProtocolMajor(
-                        Math.toIntExact(Enact.protocolVersionOf(pp).major()));
-                  } catch (RuntimeException unreadable) {
-                    // Leave the previous major in place rather than guess; the block path's own
-                    // supplier falls back the same way.
-                  }
+      return null;
+    }
+    final LedgerStateTracker lst = ledgerStateTracker;
+    final RatifySeed seed = ratifySeed;
+    // HE-B1 flip (default OFF, like phase-2 enforce): -Dcardano.bean.ratify.enact=true makes
+    // the
+    // recurring monitor APPLY each boundary's candidate enacted pparams to the served state +
+    // phase-1 validation + mempool (the same consumers the one-shot GovernanceEnactor feeds),
+    // instead of only logging. Gated on the soak (the candidate must match a node oracle byte-
+    // for-byte first — enacting wrong pparams forks the node); off by default → monitor-only.
+    boolean ratifyEnact = Boolean.getBoolean("cardano.bean.ratify.enact");
+    // In lock-step: with recurring enactment applying, enforce ProposalDepositIncorrect on the
+    // follow path (the served govActionDeposit now tracks the network — carve-out removed).
+    if (blockValidatorForEnact != null) {
+      blockValidatorForEnact.setRatifyEnact(ratifyEnact);
+      // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather
+      // than
+      // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
+      // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
+      // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
+      // (bean's CONS-10 note records that trusting it already produced a false positive on
+      // Preview signalling PV12 over enacted PV11).
+      final SnapshotNodeQueryState pvSource = snapshotQueryState;
+      if (pvSource != null) {
+        blockValidatorForEnact.setEnactedProtocolMajor(
+            () -> {
+              try {
+                byte[] served = pvSource.protocolParametersCbor();
+                return served == null
+                    ? null
+                    : Math.toIntExact(Enact.protocolVersionOf(served).major());
+              } catch (RuntimeException unreadable) {
+                return null; // fall back to the compiled-in default rather than guess
+              }
+            });
+      }
+    }
+    final SnapshotNodeQueryState sqs = snapshotQueryState;
+    // The enact sink writes the candidate pparams into the CONSENSUS-VISIBLE consumers, so it stays
+    // gated on both the flip flag AND a snapshot (there is nothing to write into without one).
+    java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
+        ratifyEnact && sqs != null
+            ? (effectiveEpoch, pp) -> {
+              sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
+              ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
+              if (blockValidatorForEnact != null) {
+                blockValidatorForEnact.refreshProtocolParams(
+                    effectiveEpoch, en); // phase-1 validation + fork history
+              }
+              if (mempoolForEnact != null) {
+                mempoolForEnact.setProtocolParams(en); // mempool admission
+                // BEAN-AR2-26: and the enacted MAJOR, not just the scalars. -41 threaded it
+                // through the block path only, so the mempool kept costing phase-2 scripts at
+                // the compiled-in constant — admitting (or refusing) on different terms than
+                // the block path would then apply. Same source as the pparams beside it.
+                try {
+                  mempoolForEnact.setProtocolMajor(
+                      Math.toIntExact(Enact.protocolVersionOf(pp).major()));
+                } catch (RuntimeException unreadable) {
+                  // Leave the previous major in place rather than guess; the block path's own
+                  // supplier falls back the same way.
                 }
               }
-              : (effectiveEpoch, pp) -> {
-                /* monitor-only (default): apply nothing */
-              };
-      ratifyMonitor =
-          RatifyMonitor.pointAware(
-              seed.epochs(),
-              seed.bootstrapEpoch(),
-              seed.seed().govRelation(),
-              governanceTracker::govState,
-              governanceTracker::delegationState,
-              c -> lst.ledgerState().utxoStakeOf(c) + lst.ledgerState().rewardBalanceOf(c),
-              () -> livePoolStakes(lst),
-              snapshotQueryState::protocolParametersCbor,
-              epoch ->
-                  SnapshotGovStateLoader.buildInputs(
-                      seed.seed(),
-                      seed.committeeHotAuthorizations(),
-                      epoch,
-                      seed.committeeMinSize(),
-                      // L-RAT: the real treasury pot, fail-closed to 0 before pots are seeded — a
-                      // stalled withdrawal is re-ratified next boundary, an over-draw is not.
-                      lst.ledgerState().pots().map(Pots::treasury).orElse(0L)),
-              ratifyEnactSink);
-      {
-        // sigma-8a (#31): return the deposits of the actions enacted each boundary
-        // UNCONDITIONALLY — credited to each return account's reward balance inside the
-        // boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze), the enact
-        // counterpart of tickEpoch's expiry return. This is NOT the pparam-application flip
-        // (which stays behind -Dcardano.bean.ratify.enact): upstream returns a removed action's
-        // deposit at the removal boundary regardless of anything (Epoch.hs:314-335), and the old
-        // "returned later when the action expires" consolation was DOUBLY false — an enacted
-        // action is REMOVED, so the expiry pass never reaches it, and the from-genesis path
-        // never tracked the deposit at all (sigma-8b). Measured on musashi: the two enacted
-        // actions' 2e11 in never-returned deposits deflated bean's total active stake 0.24%,
-        // under-paying EVERY pool's rewards every epoch until weight-adjacent seats transposed.
-        // Double-return-safe: returnEnactedProposalDeposits removes the tracked entry, so the
-        // expiry pass finds nothing.
-        final RatifyMonitor rm = ratifyMonitor;
-        lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
-      }
-      LOG.log(
-          System.Logger.Level.WARNING,
-          ratifyEnact
-              ? "⚖️  recurring-RATIFY ENACT armed (HE-B1, -Dcardano.bean.ratify.enact) — APPLYING"
-                  + " candidate pparams each boundary"
-              : "🔬 recurring-RATIFY monitor armed (HE-B1, monitor-only — logs candidate pparams"
-                  + " for the cardano-node soak)");
+            }
+            : (effectiveEpoch, pp) -> {
+              /* monitor-only (default): apply nothing consensus-visible */
+            };
+    // …but the seed always sees the candidate, so a from-genesis boot's own pparams chain advances
+    // with its ratification chain (see RatifySeed.adoptCandidatePParams). A no-op on the snapshot
+    // arm, so this composition leaves that path byte-identical.
+    final java.util.function.BiConsumer<Long, byte[]> consensusSink = ratifyEnactSink;
+    final java.util.function.BiConsumer<Long, byte[]> sink =
+        (effectiveEpoch, pp) -> {
+          seed.adoptCandidatePParams().accept(pp);
+          consensusSink.accept(effectiveEpoch, pp);
+        };
+    RatifyMonitor ratifyMonitor =
+        RatifyMonitor.pointAware(
+            seed.epochs(),
+            seed.bootstrapEpoch(),
+            seed.initialRelation(),
+            governanceTracker::govState,
+            governanceTracker::delegationState,
+            c -> lst.ledgerState().utxoStakeOf(c) + lst.ledgerState().rewardBalanceOf(c),
+            () -> livePoolStakes(lst),
+            seed.currentPParams(),
+            seed.bestEffortInputs(),
+            sink);
+    {
+      // sigma-8a (#31): return the deposits of the actions enacted each boundary
+      // UNCONDITIONALLY — credited to each return account's reward balance inside the
+      // boundary's undo frame (LedgerStateTracker.advanceEpochTo, after the freeze), the enact
+      // counterpart of tickEpoch's expiry return. This is NOT the pparam-application flip
+      // (which stays behind -Dcardano.bean.ratify.enact): upstream returns a removed action's
+      // deposit at the removal boundary regardless of anything (Epoch.hs:314-335), and the old
+      // "returned later when the action expires" consolation was DOUBLY false — an enacted
+      // action is REMOVED, so the expiry pass never reaches it, and the from-genesis path
+      // never tracked the deposit at all (sigma-8b). Measured on musashi: the two enacted
+      // actions' 2e11 in never-returned deposits deflated bean's total active stake 0.24%,
+      // under-paying EVERY pool's rewards every epoch until weight-adjacent seats transposed.
+      // Double-return-safe: returnEnactedProposalDeposits removes the tracked entry, so the
+      // expiry pass finds nothing.
+      //
+      // K-ENACTSEED: this is now installed on the from-genesis boot too. It used to sit inside a
+      // snapshot-only guard, which made "UNCONDITIONALLY" true of the epoch-boundary CALL and
+      // false of the WIRING — the from-genesis producer that this comment's own musashi
+      // measurement came from never had a source installed at all.
+      final RatifyMonitor rm = ratifyMonitor;
+      lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
     }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            ratifyEnact && sqs != null
+                ? "⚖️  recurring-RATIFY ENACT armed from the %s seed (HE-B1,"
+                    + " -Dcardano.bean.ratify.enact) — APPLYING candidate pparams each boundary;"
+                    + " enacted gov-action deposits are returned at enactment"
+                : "🔬 recurring-RATIFY monitor armed from the %s seed (HE-B1, monitor-only — logs"
+                    + " candidate pparams for the cardano-node soak); enacted gov-action deposits"
+                    + " are returned at enactment",
+            seed.origin()));
     return ratifyMonitor;
   }
 
@@ -4362,15 +4404,66 @@ public final class FullNodeMain {
     FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
   }
 
-  /** The governance wiring a boot assembles: seed, tracker, enactors, schedule and seeds. */
-  private record GovernanceWiring(
+  /**
+   * The governance wiring a boot assembles: seed, tracker, enactors, schedule and seeds.
+   *
+   * <p>Package-visible (with {@link #buildGovernance} / {@link #buildRatifyMonitor} / {@link
+   * RatifySeed}) so a test can drive the real from-genesis boot wiring rather than a reconstruction
+   * of it — K-ENACTSEED was a defect IN this wiring that every state-level test missed, because
+   * they all fed the enacted ids to {@code LedgerState} directly.
+   */
+  record GovernanceWiring(
       SnapshotLedgerStateFactory.GovernanceSeed govSeed,
       GovernanceTracker governanceTracker,
       ProtocolVersionEnactor pvEnactor,
       GovernanceEnactor govEnactor,
       EpochSchedule govEpochs,
       java.util.function.LongSupplier liveGovActionLifetime,
-      VoteDelegationState seedVoteDelegation) {}
+      VoteDelegationState seedVoteDelegation,
+      RatifySeed ratifySeed) {}
+
+  /**
+   * K-ENACTSEED — everything {@link RatifyMonitor} needs that does <b>not</b> come from the live
+   * trackers, in the one shape both boots can supply.
+   *
+   * <p>The recurring monitor used to be gated on {@code govSeed != null && snapshotQueryState !=
+   * null}, i.e. on a <b>snapshot</b>. That guard also gated the single line that installs {@code
+   * LedgerStateTracker.setEnactedIdsForEpoch}, so a from-genesis producer kept the tracker's
+   * default {@code e -> List.of()} and never returned the deposit of an ENACTED governance action —
+   * measured on magic-164 as 2 × 100 000 ADA missing from an owner's reward account, deflating
+   * total active stake ~0.055 % and under-paying every pool every epoch through the
+   * apparent-performance denominator.
+   *
+   * <p>What the monitor actually needs is this record. A snapshot builds it from the decoded
+   * {@code ConwayGovState}/{@code VState}; a from-genesis boot builds it from {@code
+   * conway-genesis.json} plus the live folded state. Neither is a "fake seed" for the other: each
+   * is the authoritative source of these values on its own boot path.
+   *
+   * @param epochs the network's epoch schedule
+   * @param bootstrapEpoch the last epoch NOT monitored ({@code +1} is the first boundary)
+   * @param initialRelation the per-purpose enacted-action chain entering the first boundary
+   * @param currentPParams the pparams RATIFY reads (the served ones, or the monitor's own chain)
+   * @param bestEffortInputs epoch → committee / DRep-expiry / per-action expiry / treasury; the
+   *     distributions in it are placeholders that {@code LiveRatifyInputs} replaces
+   * @param adoptCandidatePParams where each boundary's candidate pparams go so {@link
+   *     #currentPParams} stays self-consistent across boundaries. The snapshot arm discards them
+   *     (the SERVED pparams are authoritative, and writing them into consensus-visible state stays
+   *     behind {@code -Dcardano.bean.ratify.enact}); the from-genesis arm threads them into its own
+   *     holder, because the alternative — ratifying epoch 40 against the epoch-0 genesis protocol
+   *     version — would ignore every hard fork and parameter change the chain has enacted. Nothing
+   *     consensus-visible reads that holder: a snapshot-less boot has no BlockValidator, no served
+   *     pparams and a relaxed mempool.
+   * @param origin a short word for the boot banner, so a log says which seed armed the monitor
+   */
+  record RatifySeed(
+      EpochSchedule epochs,
+      long bootstrapEpoch,
+      com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+      java.util.function.Supplier<byte[]> currentPParams,
+      java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+          bestEffortInputs,
+      java.util.function.Consumer<byte[]> adoptCandidatePParams,
+      String origin) {}
 
   /**
    * Assemble the governance wiring: decode the snapshot's governance seed, build the epoch schedule
@@ -4381,7 +4474,7 @@ public final class FullNodeMain {
    * consumer captures the effectively-final params directly — run() keeps its own final copies for
    * the RatifyMonitor block).
    */
-  private static GovernanceWiring buildGovernance(
+  static GovernanceWiring buildGovernance(
       byte[] snapshotStateBytes,
       SnapshotNodeQueryState snapshotQueryState,
       String network,
@@ -4391,7 +4484,9 @@ public final class FullNodeMain {
       Optional<LedgerCheckpointResume.Validated> ledgerResume,
       BlockValidator blockValidator,
       Mempool mempool,
-      java.util.function.LongSupplier treasury) {
+      java.util.function.LongSupplier treasury,
+      Optional<ConwayGenesis> conwayGenesis,
+      Optional<ShelleyGenesis> shelleyGenesis) {
     // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
     // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
     // failure disables governance enactment but never stops the node following.
@@ -4419,11 +4514,32 @@ public final class FullNodeMain {
     // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
     // enacted params at the action.
     final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
+    // K-ENACTSEED: from genesis there is no served pparams, so the authoritative Conway parameters
+    // are the genesis ones threaded forward by the monitor's own ratification chain. The holder is
+    // seeded with conway-genesis + the shelley-genesis protocol version and advanced by the
+    // monitor's sink below; nothing else reads it (from genesis there is no BlockValidator, no
+    // mempool pparams and no N2C-served state), so this cannot apply a candidate parameter to
+    // anything consensus-visible — it only keeps RATIFY self-consistent across boundaries.
+    final java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams =
+        new java.util.concurrent.atomic.AtomicReference<>(
+            snapshotStateBytes == null
+                ? conwayGenesis
+                    .filter(ConwayGenesis::ratifyCapable)
+                    .map(
+                        conway ->
+                            conway.conwayPParams(
+                                shelleyGenesis.map(ShelleyGenesis::protocolMajor).orElse(0),
+                                shelleyGenesis.map(ShelleyGenesis::protocolMinor).orElse(0)))
+                    .orElse(null)
+                : null);
     final java.util.function.LongSupplier liveGovActionLifetime =
         snapshotQueryState != null
             ? () ->
                 SnapshotLoader.loadGovActionLifetime(snapshotQueryState.protocolParametersCbor())
-            : () -> -1L;
+            : () -> {
+              byte[] pp = genesisPParams.get();
+              return pp == null ? -1L : SnapshotLoader.loadGovActionLifetime(pp);
+            };
     // Seed the vote-delegation state from the snapshot DState (staker → DRep) so
     // GetFilteredVoteDelegatees (28) reflects delegations made BEFORE the snapshot point, not
     // just
@@ -4467,8 +4583,21 @@ public final class FullNodeMain {
                       seedVoteDelegation,
                       govEpochs::epochOf,
                       liveGovActionLifetime)
-                  : new GovernanceTracker())
+                  // K-ENACTSEED: from genesis, wire the SAME slot→epoch + live-lifetime meta
+                  // capture. Without it a from-genesis tracker records no gasExpiresAfter, so
+                  // RATIFY cannot tell an expired action from a live one (and GetProposals served
+                  // meta-less proposals). The lifetime supplier reads the genesis pparams above.
+                  : new GovernanceTracker(
+                      GovState.EMPTY,
+                      VoteDelegationState.EMPTY,
+                      govEpochs::epochOf,
+                      liveGovActionLifetime))
               : null;
+    }
+    // The snapshot's VState authorizations seed the committee fold; from genesis there are none and
+    // every authorization is folded off the chain (GovernanceTracker.applyCommitteeCerts).
+    if (governanceTracker != null && govSeed != null) {
+      governanceTracker.seedCommitteeHotAuthorizations(govSeed.committeeHotAuthorizations());
     }
 
     // Keep the served pparams' protocol version current with the followed chain (increment 6
@@ -4538,7 +4667,137 @@ public final class FullNodeMain {
         govEnactor,
         govEpochs,
         liveGovActionLifetime,
-        seedVoteDelegation);
+        seedVoteDelegation,
+        buildRatifySeed(
+            govSeed,
+            snapshotQueryState,
+            governanceTracker,
+            conwayGenesis,
+            genesisPParams,
+            govEpochs,
+            basePoint,
+            treasury));
+  }
+
+  /**
+   * K-ENACTSEED — assemble the {@link RatifySeed} from whichever source this boot actually has.
+   *
+   * <p><b>Snapshot arm</b> (unchanged inputs): the decoded {@code GovernanceSeed} + the served
+   * pparams.
+   *
+   * <p><b>From-genesis arm</b>: {@code conway-genesis.json} is the governance seed. The committee
+   * membership and its quorum come from the file, each member's HOT credential from the chain fold
+   * ({@code GovernanceTracker.committeeHotAuthorizations}), each action's expiry from the live
+   * {@code GovState} meta, and the treasury bound from the live pots — so nothing here is invented.
+   * It arms only when the file carries the voting thresholds; without them ratification would run
+   * against a DEFAULT threshold and could enact a set the network did not, and an enacted action's
+   * deposit is stake. Fail-closed there means the deposit is returned late (at expiry) rather than
+   * wrongly, which is the recoverable direction.
+   *
+   * <p><b>DRep expiry is the one input with no from-genesis source.</b> Nothing on the live path
+   * tracks {@code drepExpiry} (only the snapshot's {@code DRepState} carries it), so this seed
+   * reports every DRep as NOT expired. That is exact for the first {@code dRepActivity} epochs of a
+   * fresh network and conservative afterwards: a stale DRep stays in the tally's DENOMINATOR as a
+   * No, which makes an action harder to ratify, never easier. Under-ratifying costs a late deposit
+   * return; over-ratifying would credit stake the network never credited.
+   */
+  private static RatifySeed buildRatifySeed(
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      SnapshotNodeQueryState snapshotQueryState,
+      GovernanceTracker governanceTracker,
+      Optional<ConwayGenesis> conwayGenesis,
+      java.util.concurrent.atomic.AtomicReference<byte[]> genesisPParams,
+      EpochSchedule govEpochs,
+      LedgerPoint basePoint,
+      java.util.function.LongSupplier treasury) {
+    if (govSeed != null && snapshotQueryState != null) {
+      final SnapshotLedgerStateFactory.GovernanceSeed seed = govSeed;
+      return new RatifySeed(
+          seed.epochs(),
+          seed.bootstrapEpoch(),
+          seed.seed().govRelation(),
+          snapshotQueryState::protocolParametersCbor,
+          epoch ->
+              SnapshotGovStateLoader.buildInputs(
+                  seed.seed(),
+                  seed.committeeHotAuthorizations(),
+                  epoch,
+                  seed.committeeMinSize(),
+                  // L-RAT: the real treasury pot, fail-closed to 0 before pots are seeded — a
+                  // stalled withdrawal is re-ratified next boundary, an over-draw is not.
+                  treasury.getAsLong()),
+          candidate -> {
+            /* the served pparams are authoritative on a snapshot boot */
+          },
+          "snapshot");
+    }
+    if (governanceTracker == null || genesisPParams.get() == null || basePoint == null) {
+      return null; // no governance state, no genesis seed, or no point to date the boot from
+    }
+    ConwayGenesis conway = conwayGenesis.orElseThrow(); // implied by a non-null genesisPParams
+    final GovernanceTracker gov = governanceTracker;
+    return new RatifySeed(
+        govEpochs,
+        govEpochs.epochOf(basePoint.slot()),
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation.ROOT,
+        genesisPParams::get,
+        epoch -> genesisRatifyInputs(conway, gov, epoch, treasury.getAsLong()),
+        genesisPParams::set,
+        "conway-genesis");
+  }
+
+  /**
+   * The from-genesis best-effort RATIFY inputs — the genesis counterpart of {@link
+   * SnapshotGovStateLoader#buildInputs}, and deliberately the same shape, so the two arms differ only
+   * in where each field comes from.
+   *
+   * <p>{@code enteringEpoch - 1} is upstream's {@code reCurrentEpoch} (the epoch that just
+   * COMPLETED); every comparison below uses it, exactly as {@code buildInputs} does — feeding the
+   * entering epoch would expire every action and every committee term one boundary early.
+   *
+   * <p>The three distribution fields are placeholders: {@code RatifyMonitor} replaces them with the
+   * live ones via {@code LiveRatifyInputs.assemble}, which reads only {@code dRepExpired}, {@code
+   * committee}, {@code expiresAfter} and {@code treasury} back out of this base.
+   */
+  private static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs genesisRatifyInputs(
+      ConwayGenesis conway, GovernanceTracker governanceTracker, long enteringEpoch, long treasury) {
+    long ratifyEpoch = enteringEpoch - 1;
+    java.util.Map<Credential, Optional<Credential>> hot =
+        governanceTracker.committeeHotAuthorizations();
+    List<com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember> members =
+        new java.util.ArrayList<>(conway.committeeMembers().size());
+    long active = 0;
+    for (Map.Entry<Credential, Long> e : conway.committeeMembers().entrySet()) {
+      Optional<Credential> hotKey = hot.getOrDefault(e.getKey(), Optional.empty());
+      boolean counts = ratifyEpoch <= e.getValue() && hotKey.isPresent();
+      if (counts) {
+        active++;
+      }
+      members.add(
+          new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember(
+              hotKey, counts));
+    }
+    boolean elected = !conway.committeeMembers().isEmpty();
+    com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState committee =
+        new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState(
+            members,
+            conway.committeeThreshold(),
+            elected,
+            elected && active >= conway.committeeMinSize());
+    GovState live = governanceTracker.govState();
+    return new com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs(
+        new com.zw3rk.bean.ledger.conway.DRepStakeDistribution(Map.of()),
+        cred -> false, // no from-genesis drepExpiry source — see buildRatifySeed's javadoc
+        List.of(),
+        0L,
+        committee,
+        id ->
+            live.proposalMeta(id)
+                .map(GovState.ProposalMeta::expiresAfter)
+                // The same "cannot expire" default buildInputs uses for an id it has no meta for:
+                // a proposal whose expiry we do not know must not be swept as expired.
+                .orElse(ratifyEpoch + 1_000_000L),
+        treasury);
   }
 
   /**
@@ -4633,40 +4892,45 @@ public final class FullNodeMain {
   }
 
   /**
-   * sigma-8b: resolve the CONWAY genesis (conway-genesis.json beside the shelley genesis, the
-   * musashi/upstream-testnet convention) and parse govActionLifetime from it, warning on an
-   * unparsable file. Absent, unreadable, unparsable, or a null shelley genesis path all yield
-   * OptionalLong.empty() — the lifetime stays unseeded, the prior behaviour. Extracted verbatim
-   * from the boot sequence (GOD-2); behaviour-identical.
+   * sigma-8b / K-ENACTSEED: resolve the CONWAY genesis (conway-genesis.json beside the shelley
+   * genesis, the musashi/upstream-testnet convention) and parse it. sigma-8b needed only {@code
+   * govActionLifetime} from it (proposal-deposit TRACKING); K-ENACTSEED needs the rest — committee,
+   * voting thresholds, governance scalars — because on a snapshot-less boot this file is the entire
+   * governance seed, and without it RATIFY cannot run and an enacted action's deposit is never
+   * returned.
+   *
+   * <p>Absent, unreadable, unparsable, or a null shelley genesis path all yield {@link
+   * Optional#empty()}: the lifetime stays unseeded and no monitor is armed, which is the prior
+   * behaviour. Unparsable is logged, never thrown — a corrupt sibling must not stop the node
+   * following.
    */
-  private static java.util.OptionalLong loadGenesisGovActionLifetime(Path shelleyGenesisFile)
-      throws IOException {
-    java.util.OptionalLong genesisGovActionLifetime = java.util.OptionalLong.empty();
-    if (shelleyGenesisFile != null) {
-      Path conwayGenesisFile = shelleyGenesisFile.resolveSibling("conway-genesis.json");
-      if (Files.isReadable(conwayGenesisFile)) {
-        try {
-          Object root =
-              com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(
-                  Files.readString(conwayGenesisFile));
-          if (root instanceof java.util.Map<?, ?> m
-              && m.get("govActionLifetime") instanceof Number n) {
-            genesisGovActionLifetime = java.util.OptionalLong.of(n.longValue());
-            LOG.log(
-                System.Logger.Level.WARNING,
-                String.format(
-                    "🏛️  conway-genesis: govActionLifetime=%d seeded from %s (proposal-deposit"
-                        + " tracking armed from genesis)",
-                    n.longValue(), conwayGenesisFile));
-          }
-        } catch (RuntimeException e) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
-        }
-      }
+  private static Optional<ConwayGenesis> loadConwayGenesis(Path shelleyGenesisFile) {
+    try {
+      Optional<ConwayGenesis> parsed = ConwayGenesis.readSibling(shelleyGenesisFile);
+      parsed.ifPresent(
+          conway ->
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "🏛️  conway-genesis: govActionLifetime=%s seeded from %s (proposal-deposit"
+                          + " tracking armed from genesis); %d committee member(s), voting"
+                          + " thresholds %s",
+                      conway
+                          .govActionLifetimeIfPresent()
+                          .stream()
+                          .mapToObj(Long::toString)
+                          .findFirst()
+                          .orElse("absent"),
+                      shelleyGenesisFile.resolveSibling(ConwayGenesis.FILE_NAME),
+                      conway.committeeMembers().size(),
+                      conway.ratifyCapable() ? "present" : "ABSENT (no RATIFY seed)")));
+      return parsed;
+    } catch (IOException | RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🏛️  conway-genesis unparsable (" + e + ") — proposal-deposit tracking stays off");
+      return Optional.empty();
     }
-    return genesisGovActionLifetime;
   }
 
   /** The snapshot-path validators: phase-1/2 block validation + the Praos header monitor. */
