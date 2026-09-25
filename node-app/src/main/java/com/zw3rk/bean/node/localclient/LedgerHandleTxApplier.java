@@ -227,7 +227,9 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // is where the cryptographic half of BlsKeyPossessionProofInvalidPOOL is supplied — the same
     // structural/cryptographic split as PoolParameters.encodeLeiosKey vs
     // LeiosOperatorBlsKey.verifiedRegistrationSlot. This is the only production construction site
-    // of the validator, so wiring it here covers both mempool admission and block apply.
+    // of THIS validator, i.e. Gate B. Mempool admission and block apply run LedgerValidator, which
+    // reaches the same rule (LeiosKeyRegistrationRule) through the verifier FullNodeMain installs
+    // at boot (D-POP).
     validator.setLeiosPossessionProofVerifier(BlsVote::verifyPossessionProof);
     if (requireLiveState) {
       validator.requireCertState();

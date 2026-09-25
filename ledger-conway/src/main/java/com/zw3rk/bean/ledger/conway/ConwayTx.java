@@ -1021,8 +1021,10 @@ public final class ConwayTx {
    * <p>The support below is therefore <b>inert, not load-bearing</b>: it can only ever fire on a
    * transaction no network produces, and the {@code pool_params} slot remains the real key source
    * (see {@code LeiosBlsStakeLoader.join}, which prefers the dedicated map only when it holds an
-   * active key). Its one residual cost is that bean's mempool would ADMIT a tag-19 transaction the
-   * network rejects. Removing it is a real change — five test classes, a ledger-state map and a
+   * active key). Its one residual cost used to be that bean's mempool would ADMIT a tag-19
+   * transaction whose proof of possession the network rejects; since D-POP {@link LedgerValidator}
+   * runs the shared {@link LeiosKeyRegistrationRule} proof check at admission and block apply. The
+   * pool-registered half still runs only in Gate B. Removing the support is a real change — five test classes, a ledger-state map and a
    * checkpoint-format field — so it is left standing and recorded here rather than half-removed;
    * re-verify against the merged era before anything is built on it.
    */

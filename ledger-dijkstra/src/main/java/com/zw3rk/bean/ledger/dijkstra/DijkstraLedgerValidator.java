@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
+import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
@@ -193,18 +194,10 @@ public final class DijkstraLedgerValidator {
   private boolean certStateRequired;
   private boolean govStateRequired;
 
-  private static final System.Logger LOG =
-      System.getLogger(DijkstraLedgerValidator.class.getName());
-
-  private static final java.util.HexFormat HEX = java.util.HexFormat.of();
-
   /**
-   * Injected proof-of-possession verifier for tag-19 certificates; null => the check is skipped.
+   * Injected proof-of-possession verifier for tag-19 certificates; null => the process-wide one.
    */
   private LeiosPossessionProofVerifier leiosPopVerifier;
-
-  /** One warning per validator when a tag-19 certificate arrives with no verifier wired. */
-  private boolean warnedAboutMissingLeiosPopVerifier;
 
   /** Validate against {@code view} alone (no fee/size/network rules — the bare test path). */
   public DijkstraLedgerValidator(UtxoView view) {
@@ -267,17 +260,19 @@ public final class DijkstraLedgerValidator {
    * its classpath, supplies {@code BlsVote::verifyPossessionProof}. Same split as {@code
    * PoolParameters.encodeLeiosKey} (structural) versus {@code
    * LeiosOperatorBlsKey.verifiedRegistrationSlot} (cryptographic).
+   *
+   * <p>D-POP: a specialisation of the shared {@link LeiosKeyRegistrationRule.PossessionProofVerifier},
+   * kept so existing callers and lambdas keep compiling.
    */
   @FunctionalInterface
-  public interface LeiosPossessionProofVerifier {
-    /** Whether {@code blsPop} is a valid proof of possession for {@code blsPubKey}. */
-    boolean verifies(byte[] blsPubKey, byte[] blsPop);
-  }
+  public interface LeiosPossessionProofVerifier
+      extends LeiosKeyRegistrationRule.PossessionProofVerifier {}
 
   /**
    * Wire the proof-of-possession verifier the tag-19 certificate rule needs ({@code
-   * BlsKeyPossessionProofInvalidPOOL}). Leaving it unset <b>skips</b> the cryptographic half of the
-   * rule — deliberately fail-open, and logged the first time it matters.
+   * BlsKeyPossessionProofInvalidPOOL}). Leaving it unset falls back to the process-wide verifier
+   * {@link LeiosKeyRegistrationRule#install} provides; with neither, the cryptographic half of the
+   * rule is <b>skipped</b> — deliberately fail-open, and logged the first time it matters.
    *
    * <p>Fail-open is the wrong default for a validity rule, and it is chosen anyway: fail-closed
    * would mean that a single unwired call site turns every valid key registration on chain into a
@@ -1115,51 +1110,23 @@ public final class DijkstraLedgerValidator {
    * </ol>
    *
    * <p>Both make the <em>transaction</em> invalid — a change from the w30 {@code pool_params} slot,
-   * where a bad proof merely produced a keyless committee seat. bean must apply the same rule at
-   * both mempool admission and block apply, or its transaction validity (and with it every
-   * downstream state hash) diverges from the network.
+   * where a bad proof merely produced a keyless committee seat. The one implementation is {@link
+   * LeiosKeyRegistrationRule}, which {@link LedgerValidator} shares for mempool admission and block
+   * apply (D-POP).
    *
    * <p>Each half degrades to a skip when the state it needs is not wired: no {@link CertState}
-   * means the registration check cannot run, and no {@link LeiosPossessionProofVerifier} means the
-   * proof check cannot. Both are logged. See {@link #setLeiosPossessionProofVerifier} for why the
-   * missing-verifier case is fail-open rather than fail-closed.
+   * means the registration check cannot run, and no verifier (neither this validator's nor the
+   * process-wide installed one) means the proof check cannot. The latter is logged. See {@link
+   * #setLeiosPossessionProofVerifier} for why the missing-verifier case is fail-open.
    *
    * <p><b>#6048 is still open.</b> The predicate names and their wire tags may move; the two rules
    * themselves are the stable part.
    */
   private void requireLeiosKeyRegistrations(Transaction level) {
-    for (com.zw3rk.bean.ledger.conway.Cert cert : level.certificates().certs()) {
-      if (!(cert instanceof com.zw3rk.bean.ledger.conway.Cert.LeiosKeyRegister registration)) {
-        continue;
-      }
-      String poolIdHex = HEX.formatHex(registration.poolId());
-      if (certState != null && !certState.isPoolRegistered(poolIdHex)) {
-        throw new ValidationException(
-            "bls_key_registration_cert for pool "
-                + poolIdHex
-                + " whose stake pool is not registered (StakePoolNotRegisteredOnKeyPOOL)");
-      }
-      if (leiosPopVerifier == null) {
-        if (!warnedAboutMissingLeiosPopVerifier) {
-          warnedAboutMissingLeiosPopVerifier = true;
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "a bls_key_registration_cert (tag 19) was admitted WITHOUT verifying its proof of"
-                  + " possession: no verifier is wired into this DijkstraLedgerValidator. bean may"
-                  + " therefore accept a transaction the network rejects"
-                  + " (BlsKeyPossessionProofInvalidPOOL). Wire"
-                  + " setLeiosPossessionProofVerifier(BlsVote::verifyPossessionProof)");
-        }
-        continue;
-      }
-      if (!leiosPopVerifier.verifies(registration.blsPubKey(), registration.blsPop())) {
-        throw new ValidationException(
-            "bls_key_registration_cert for pool "
-                + poolIdHex
-                + " carries a proof of possession that does not verify against its bls_pubkey"
-                + " (BlsKeyPossessionProofInvalidPOOL)");
-      }
-    }
+    LeiosKeyRegistrationRule.require(
+        level,
+        certState == null ? null : certState::isPoolRegistered,
+        leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
   }
 
   /**
