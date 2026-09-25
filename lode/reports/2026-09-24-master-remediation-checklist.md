@@ -103,13 +103,13 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 
 ## Medium-High — from the review's prioritized register (15)
 
-- [ ] **L-EXU** — Med-High — `C` — **New in bb245a21f:** block path prices ex-units before capping → `ArithmeticException` escapes (single-peer wedge) or negative minFee  
+- [x] **L-EXU** — Med-High— `C` — **FIXED `2e8d1712e`** — requireExUnits hoisted above requireMinFee AND the minimum computed in BigInteger; the reorder alone is insufficient because maxTxExUnits is unset on tool params and requireFeeAndSize runs no cap. Also fixed the same escape in the tiered ref-script term — **New in bb245a21f:** block path prices ex-units before capping → `ArithmeticException` escapes (single-peer wedge) or negative minFee  
       _ledger-conway · activation: default; SPO block_
 - [ ] **L-FEE-DJ** — Med-High — `C` — L-FEE not applied on the Dijkstra path (Gate B): 2-arg `requireFeeAndSize` prices no script term  
       _ledger-dijkstra · activation: magic-164_
 - [ ] **L-ENACT2** — Med-High — `C` — L-RAT retry no-ops after a partial fan-out; validator/mempool stay on stale pparams, boundary marked done  
       _node-app · activation: default, snapshot boot_
-- [ ] **L-PRET** — Med-High — `C` — Pool-retirement epoch bound never validated; `ProtocolParams` has no `eMax`  
+- [x] **L-PRET** — Med-High— `C` — **FIXED `f639d1353`** — and the review's pparam index is WRONG: it says key 8, but 8 is nOpt and eMax is 7 (SnapshotLoader:329-331). Key 8 would have bounded retirement against the desired-pool-count (500 on mainnet) instead of eMax (18) — Pool-retirement epoch bound never validated; `ProtocolParams` has no `eMax`  
       _ledger-conway · activation: default_
 - [ ] **L-RWPP** — Med-High — `C` — ρ/τ/a₀/nOpt frozen at boot; no enact sink refreshes them  
       _ledger-conway / node-app · activation: default; latent until enacted_
@@ -140,7 +140,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: latent (all nets 0.05)_
 - [ ] **K-ETASWALLOW** — Medium — `C` — From-genesis η engine swallows a fold failure; block stays adopted, VRF contribution lost  
       _node-app · activation: magic-164 producer_
-- [ ] **F-SINKROLL** — Medium — `C` — `CompositeBlockSink.rollbackTo/begin/endReorgBatch` fan out with no containment (unlike `applyBlock`)  
+- [x] **F-SINKROLL** — Medium— `C` — **FIXED `2e51e33fb`** — fanOutContained runs every child then rethrows the first fault with the rest suppressed; the coordinator still sees the failure and still rolls the chain store back — `CompositeBlockSink.rollbackTo/begin/endReorgBatch` fan out with no containment (unlike `applyBlock`)  
       _consensus · activation: structural_
 - [ ] **N-BFPRE** — Medium — `C` — BlockFetch preflight reads up to 4096 bodies / 8 MiB then answers `MsgNoBlocks`  
       _network-protocols · activation: inbound N2N_
@@ -170,7 +170,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: non-public nets_
 - [ ] **L-GOVPRUNE** — Medium — `C` — Live `GovState` never drops enacted/expired proposals; post-snapshot proposals never expire  
       _ledger-conway / node-app · activation: default snapshot boot_
-- [ ] **L-PLEDGE** — Medium — `C` — Pledge decoded unranged, compared signed → `2^64−1` pledge paid full rewards  
+- [x] **L-PLEDGE** — Medium— `C` — **FIXED `481e04329`** — and the review points at the wrong file: there is NO comparison in StakeDelegationCerts, only the decode. The signed comparison is Rewards.poolPotExact:197, plus a SECOND unnamed one in optimalRewardExact. The decode was deliberately NOT range-checked: coin is a CDDL uint and upstream decodes Word64→Integer, so a check there would false-reject a canonical block — Pledge decoded unranged, compared signed → `2^64−1` pledge paid full rewards  
       _ledger-conway · activation: default_
 - [x] **P-CASECONST** — Medium — `P` → **CONFIRMED** — **FIXED `c73ba65be`** (upstream installs `unavailableCaserBuiltin` below `vanRossemPV` for V1/V2/V3 alike, so the gate keys on the semantics variant: available iff D or E; default stays E so the corpus's 26 `term/constant-case` cases are untouched; plutus-uplc 1533/0, ConformanceTest 999/0 unchanged) — `case` on a builtin constant gated by UPLC version only, no PV/variant gate  
       _plutus-uplc · activation: V3 PV9–10_
@@ -181,9 +181,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 
 ## Low-Medium / Low — from the review's prioritized register (24)
 
-- [ ] **K-GOVGUARD** — Low-Med — `C` — `GovernanceTracker` idempotency guard is slot-only  
+- [x] **K-GOVGUARD** — Low-Med— `C` — **FIXED `58376b6b7`** — LedgerStateTracker's DEF-3 guard mirrored verbatim (`slot == current && !point.equals(current)` throws). The three G1 re-delivery tolerance cases passed before AND after, which is the point — `GovernanceTracker` idempotency guard is slot-only  
       _consensus · activation: same-slot fork_
-- [ ] **K-COMPOSITE3** — Low-Med — `C` — `CompositeBlockSink` does not override 3-arg `applyBlock` / `applyCertifiedBlock` (decorator contract)  
+- [x] **K-COMPOSITE3** — Low-Med— `C` — **FIXED `b8d862489`** — the 3-arg applyBlock and applyCertifiedBlock now share applyAtomically, inheriting the A1/STATE-01 reverse rewind verbatim — `CompositeBlockSink` does not override 3-arg `applyBlock` / `applyCertifiedBlock` (decorator contract)  
       _consensus · activation: latent_
 - [ ] **K-OBSOLETE** — Low-Med — `C` — `MAX_SUPPORTED_PROTOCOL_MAJOR = 11` while forging 12; no accept-side ObsoleteNode halt  
       _node-app · activation: —_
@@ -201,15 +201,15 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway / consensus · activation: tx wire_
 - [ ] **D-BODYREQ** — Low-Med — `C` — `transaction_body` has no required-key check (0/1/2)  
       _ledger-conway · activation: mempool / EB_
-- [ ] **M-PACKQ** — Low-Med — `P` — `BlockPacker` re-encodes the whole body per candidate, no early exit (instrument first)  
+- [x] **M-PACKQ** — Low-Med— `P` — **FIXED `4cc6efd94` — MEASURED, finding CONFIRMED not retracted.** JMH harness (default-off) at deployed maxBlockBodySize: allocation per pack went 4.35 GB → 76.7 MB at 10k mempool depth and 22.0 GB → 105.0 MB at 50k. The 250-candidate control row is unchanged (60 B of 44 MB), proving the removed work was exactly the non-fitting re-encodes. Residual 44 MB at a full block is the per-accepted-tx re-encode doubled by BlockBody's defensive clone — structural, not depth-dependent, left alone — `BlockPacker` re-encodes the whole body per candidate, no early exit (instrument first)  
       _consensus · activation: deep mempool_
 - [ ] **M-BATCH2** — Low — `C` — Undecodable block inside a batch does not `null`-poison the spent union  
       _node-app · activation: R1 armed_
-- [ ] **M-HASTX** — Low-Med — `C` — `hasTx` takes the mempool monitor per announced txid (the convoy `sizeLockFree` removed)  
+- [x] **M-HASTX** — Low-Med— `C` — **FIXED `0473880de`** — lock-free key-set mirror; deliberately not copied in refreshForgeSnapshot, where a Set.copyOf would reintroduce the O(mempool) copy PERF-10 removed — `hasTx` takes the mempool monitor per announced txid (the convoy `sizeLockFree` removed)  
       _ledger-conway · activation: inbound peers_
 - [ ] **S-LSM-RUNCRC** — Low-Med — `C` — LSM run files and MANIFEST carry no checksum (acknowledged in-code)  
       _storage · activation: media fault_
-- [ ] **S-UTXO-STAGE** — Low-Med — `C` — Overlay bookkeeping mutated before the failure-capable flush  
+- [x] **S-UTXO-STAGE** — Low-Med— `C` — **FIXED `c68693249`** — fold first, then drain volatilePoints/recordFoldedUndo, the order MultiForkUtxoSink.persistUpTo already used. Red exposed that a single transient flush failure PERMANENTLY disabled durable settling — Overlay bookkeeping mutated before the failure-capable flush  
       _consensus · activation: flush error_
 - [ ] **S-IMM-FORCEORDER** — Low — `C` — Forced append fsyncs the new segment before the older dirty one  
       _storage · activation: latent_
