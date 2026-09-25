@@ -496,15 +496,11 @@ public final class LedgerValidator implements AdmissionRules {
     requireCollateralInputs(tx);
     // RUL-03. Reached from the Dijkstra hierarchy driver's top level as well as Conway.
     //
-    // Dijkstra's rule is NOT this one: it is RUL-81, `batchNonDistinctRefScriptsSize` against the
-    // governance-updatable `maxRefScriptSizePerTx` (pparam 35), scoped to the whole batch rather
-    // than one level. Applying Conway's hardcoded 204_800 there is nevertheless correct TODAY and
-    // not a false-reject risk, because bean's Dijkstra path reuses Conway's ProtocolParams, which
-    // does not model pparams 34-37 and so treats the bound at its default — the same 204_800.
-    // When a Dijkstra parameter type lands (see DijkstraLedgerValidator's `// CLAUDE:` marker on
-    // the ref-script fee tiering), this call must become the governance-driven batch-scoped
-    // measure, or a governance raise above 204_800 turns it into a false reject on a live
-    // producer. Tracked as RUL-81.
+    // RUL-81: the bound is the parameter set's governed `maxRefScriptSizePerTx` (pparam 35) when
+    // its served array carries one (Dijkstra), else Conway's constant 204_800 — so a governance
+    // raise relaxes it instead of turning into a false reject on the live producer. For a
+    // hierarchy this measures the PARENT level alone, which never exceeds the batch total; the
+    // Dijkstra driver adds the batch-scoped `batchNonDistinctRefScriptsSize` check itself.
     requireRefScriptSizeCap(tx);
   }
 
@@ -1360,18 +1356,50 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>{@link #totalReferenceScriptsSize} already had both properties right, so this is a missing
    * comparison rather than missing machinery.
+   *
+   * <p>RUL-81: the bound is {@link #refScriptSizeCap()} — Conway's constant unless the parameter
+   * set carries Dijkstra's governed {@code maxRefScriptSizePerTx}.
    */
   private void requireRefScriptSizeCap(Transaction tx) {
-    long measured = totalReferenceScriptsSize(tx);
-    if (measured > MAX_REF_SCRIPT_SIZE_PER_TX) {
+    requireRefScriptsWithinCap(totalReferenceScriptsSize(tx), tx);
+  }
+
+  /**
+   * RUL-81: the per-transaction reference-script cap in force — the parameter set's governed
+   * {@code maxRefScriptSizePerTx} when its served array carries one (Dijkstra), else Conway's
+   * {@link #MAX_REF_SCRIPT_SIZE_PER_TX}. See {@link ProtocolParams#refScriptSizeCapPerTx()}.
+   */
+  private long refScriptSizeCap() {
+    return pparams == null ? MAX_REF_SCRIPT_SIZE_PER_TX : pparams.refScriptSizeCapPerTx();
+  }
+
+  /**
+   * {@code txNonDistinctRefScriptsSize} of {@code tx} against this validator's UTxO — the measure
+   * the reference-script cap and the min-fee surcharge are both taken over. Public so the Dijkstra
+   * hierarchy driver can sum it across levels ({@code batchNonDistinctRefScriptsSize}, RUL-81),
+   * each level measured by the validator that holds that level's resolved inputs.
+   */
+  public long referenceScriptsSize(Transaction tx) {
+    return totalReferenceScriptsSize(tx);
+  }
+
+  /**
+   * Compare an already-measured reference-script total against the cap in force ({@code <=}
+   * accepts), reporting {@code RefScriptsSizeTooBig(measured, cap)} against {@code tx}. The
+   * Dijkstra hierarchy driver calls this with the whole batch's total (RUL-81); every other path
+   * reaches it through {@link #requireRefScriptSizeCap} with one transaction's.
+   */
+  public void requireRefScriptsWithinCap(long measured, Transaction tx) {
+    long cap = refScriptSizeCap();
+    if (measured > cap) {
       throw new ValidationException(
           "reference scripts total "
               + measured
               + " bytes, above the "
-              + MAX_REF_SCRIPT_SIZE_PER_TX
+              + cap
               + "-byte per-transaction cap, for tx "
               + id(tx),
-          new ConwayApplyTxErr.RefScriptsSizeTooBig(measured, MAX_REF_SCRIPT_SIZE_PER_TX));
+          new ConwayApplyTxErr.RefScriptsSizeTooBig(measured, cap));
     }
   }
 
