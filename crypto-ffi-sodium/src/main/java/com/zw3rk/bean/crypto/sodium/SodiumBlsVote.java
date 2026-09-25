@@ -149,10 +149,13 @@ public final class SodiumBlsVote implements BlsVote.Backend {
    * {@code validG1}/{@code validG2} (and the hash-to-G1 output), NEVER to caller-supplied bytes.
    * The equivalence with {@code finalVerify} does NOT hold for arbitrary Fp12 input — {@code
    * finalVerify(0, 0)} is false while {@code fp12Equal(finalExp(0), finalExp(0))} is true — and
-   * the subgroup guard is load-bearing on both paths: without it a cofactor-malleated {@code sig +
-   * T1}, a {@code pk + T2} key, or identity points pair like genuine ones. Keep both guards here;
-   * {@code DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails if either
-   * is dropped.
+   * {@code validG1} is load-bearing on both paths: without it a cofactor-malleated {@code sig +
+   * T1}, or identity points, pair like genuine ones. A {@code pk + T2} key does not (the ate
+   * Miller loop is not bilinear off G2), so {@code validG2} is defence in depth here, as it is in
+   * {@code verifyUnderDst}; it becomes attacker-facing if committee keys ever come from on-chain
+   * registration. Keep both guards.
+   * {@code DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails when
+   * {@code validG1} is dropped; no verdict-level test can observe {@code validG2} alone.
    */
   @Override
   public BlsVote.DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
