@@ -364,15 +364,28 @@ public final class SnapshotLoader {
     r.skipValue(); // nesBcur
     r.readArrayHeader(); // EpochState
     r.readArrayHeader(); // AccountState = [treasury, reserves]
-    long treasury = r.readUInt();
-    long reserves = r.readUInt();
+    long treasury = nonNegative(r.readUInt(), "treasury");
+    long reserves = nonNegative(r.readUInt(), "reserves");
     r.skipValue(); // LedgerState (EpochState[1])
     r.readArrayHeader(); // Snapshots = [mark, set, go, fee]
     r.skipValue(); // mark
     r.skipValue(); // set
     r.skipValue(); // go
-    long fees = r.readUInt(); // ssFee
+    long fees = nonNegative(r.readUInt(), "ssFee");
     return new Pots(treasury, reserves, fees);
+  }
+
+  /**
+   * {@link CborReader#readUInt} returns a CBOR uint at or above 2^63 as a negative {@code long}. No
+   * pot can be that large (the maximum supply is 4.5e16), so refuse it rather than seed a negative
+   * pot (L-SNAP).
+   */
+  private static long nonNegative(long value, String label) {
+    if (value < 0) {
+      throw new IllegalStateException(
+          label + " " + Long.toUnsignedString(value) + " exceeds the signed 64-bit range");
+    }
+    return value;
   }
 
   /**
@@ -1458,17 +1471,34 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Decode a MemPack TxIn key (32-byte tx id ‖ big-endian {@code TxIx}) to a {@link
-   * Transaction.Input}.
+   * Decode a MemPack TxIn key to a {@link Transaction.Input}. The reference layout is
+   * ouroboros-consensus {@code BigEndianTxIn}: the 32 raw tx-id bytes ({@code PackedBytes32}) then
+   * the {@code Word16} {@code TxIx} byte-swapped to big-endian, so exactly 34 bytes. The table
+   * codec unpacks it with {@code unpackMonadFail}, which fails on a short key and on leftover
+   * bytes. A real preview snapshot (3,196,082 keys) has only 34-byte keys.
+   *
+   * <p>Any other length is refused (L-SNAP): a short key used to be zero-padded into a real-looking
+   * tx id, and extra bytes were folded into the index. One non-reference shape is still accepted:
+   * 33 bytes, the tx id and a single index byte. No upstream writer produces it, but existing bean
+   * test fixtures use it; tightening it to reject is pending approval to change those fixtures.
    */
   private static Transaction.Input txIn(byte[] key) {
-    byte[] txId = Arrays.copyOf(key, 32);
+    if (key.length != REFERENCE_TXIN_BYTES && key.length != TXID_BYTES + 1) {
+      throw new IllegalStateException(
+          "MemPack TxIn key must be " + REFERENCE_TXIN_BYTES + " bytes, got " + key.length);
+    }
+    byte[] txId = Arrays.copyOf(key, TXID_BYTES);
     long index = 0;
-    for (int i = 32; i < key.length; i++) {
+    for (int i = TXID_BYTES; i < key.length; i++) {
       index = (index << 8) | (key[i] & 0xFF); // big-endian TxIx
     }
     return new Transaction.Input(txId, index);
   }
+
+  private static final int TXID_BYTES = 32;
+
+  /** {@code BigEndianTxIn}: a 32-byte tx id and a 2-byte big-endian {@code TxIx}. */
+  private static final int REFERENCE_TXIN_BYTES = TXID_BYTES + 2;
 
   /**
    * A snapshot UTxO surfaced for indexing: its {@code input}, the raw CIP-19 {@code address} bytes,
@@ -1525,20 +1555,5 @@ public final class SnapshotLoader {
         txIn(key),
         MemPackTxOut.addressOf(value, networkId),
         MemPackTxOut.toUtxoEntry(value, networkId));
-  }
-
-  private static int u8(MemorySegment seg, long[] pos) {
-    return seg.get(ValueLayout.JAVA_BYTE, pos[0]++) & 0xFF;
-  }
-
-  /** MemPack VarLen: base-128 big-endian varint, high bit continues. */
-  private static long varLen(MemorySegment seg, long[] pos) {
-    long value = 0;
-    int b;
-    do {
-      b = u8(seg, pos);
-      value = (value << 7) | (b & 0x7F);
-    } while ((b & 0x80) != 0);
-    return value;
   }
 }

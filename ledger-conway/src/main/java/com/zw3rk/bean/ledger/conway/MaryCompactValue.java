@@ -63,15 +63,22 @@ public final class MaryCompactValue {
    */
   public static Transaction.Value decodeValue(MemorySegment seg, long[] pos) {
     int valueTag = u8(seg, pos);
-    long coin = varLen(seg, pos);
+    long coin = MemPackVarLen.word63(seg, pos, "CompactValue coin");
     if (valueTag == 0) {
       return new Transaction.Value(coin, MultiAsset.EMPTY); // ada-only
     }
     if (valueTag != 1) {
       throw new IllegalStateException("unknown CompactValue tag " + valueTag);
     }
-    int n = (int) varLen(seg, pos); // number of asset entries
-    long repLen = varLen(seg, pos); // byte length of the rep blob
+    long count = MemPackVarLen.word32(seg, pos, "CompactValue asset count");
+    int repLen = MemPackVarLen.length(seg, pos, "CompactValue rep");
+    // Regions A-C take 12 bytes per entry, so a count the rep cannot hold is malformed. Checking it
+    // here also keeps the count well inside int range: it can never become negative (L-SNAP).
+    if (count > repLen / 12) {
+      throw new IllegalStateException(
+          "CompactValue asset count " + count + " does not fit its " + repLen + "-byte rep");
+    }
+    int n = (int) count;
     long repBase = pos[0];
     MultiAsset assets = decodeRep(seg, repBase, repLen, n);
     pos[0] += repLen; // advance past the rep
@@ -129,17 +136,6 @@ public final class MaryCompactValue {
 
   private static int u16(MemorySegment seg, long offset) {
     return seg.get(SHORT_NATIVE, offset) & 0xFFFF;
-  }
-
-  /** MemPack VarLen: base-128 big-endian varint, high bit continues. */
-  private static long varLen(MemorySegment seg, long[] pos) {
-    long value = 0;
-    int b;
-    do {
-      b = u8(seg, pos);
-      value = (value << 7) | (b & 0x7F);
-    } while ((b & 0x80) != 0);
-    return value;
   }
 
   private static byte[] slice(MemorySegment seg, long offset, int length) {
