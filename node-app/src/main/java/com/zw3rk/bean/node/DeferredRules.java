@@ -104,7 +104,7 @@ public final class DeferredRules {
                   + " mainnet/preprod/preview txs); the block path counts and logs mismatches"
                   + " (scriptIntegrityDivergenceCount) and rejects only with"
                   + " -Dcardano.bean.scriptIntegrity.blockEnforce=true, pending a follow soak",
-              "L-SDH block path monitor-only until a follow soak shows zero mismatches",
+              "HE-C3 (L-SDH): block path monitor-only until a follow soak shows zero mismatches",
               posture -> true),
           new Candidate(
               "governance vote semantics",
