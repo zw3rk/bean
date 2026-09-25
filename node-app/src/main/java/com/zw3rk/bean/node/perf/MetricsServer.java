@@ -54,22 +54,38 @@ public final class MetricsServer implements AutoCloseable {
   private final Supplier<String> peersJson;
 
   /**
-   * Lock-free mempool depth for {@code /metrics}. {@code txs} is {@link Mempool#sizeLockFree()};
-   * {@code bytes} is the sum of {@link Mempool.Tx#size()} on {@link Mempool#servedView()}, never
-   * {@link Mempool#byteSize()} (that method takes the ingest monitor).
+   * O-PEERS: whether this server answers {@code /peers} at all. True on a loopback bind (the
+   * tunnelled deployment the endpoint was built for) and, off-box, only under the separate {@code
+   * --peers-expose} opt-in.
+   */
+  private final boolean peersServed;
+
+  /**
+   * Lock-free mempool depth for {@code /metrics}, read from the published {@link Mempool.Served}
+   * view — never {@link Mempool#byteSize()}, which takes the ingest monitor.
+   *
+   * <p><b>O(1) per scrape (O-GAUGE).</b> This used to sum {@link Mempool.Tx#size()} over the served
+   * view, so every Prometheus scrape walked the whole mempool — a full pass over 42k transactions
+   * under the magic-164 flood, for a running total the mempool already maintains per admit and per
+   * eviction. It also read the depth and the byte sum as two separate lock-free reads, which could
+   * pair a count with a different publish's bytes. Both come from one published object now.
    */
   public record MempoolGauges(long txs, long bytes) {
     public static final MempoolGauges EMPTY = new MempoolGauges(0, 0);
 
     public static MempoolGauges of(Mempool mempool) {
-      if (mempool == null) {
-        return EMPTY;
-      }
-      long bytes = 0;
-      for (Mempool.Tx tx : mempool.servedView().transactions()) {
-        bytes += tx.size();
-      }
-      return new MempoolGauges(mempool.sizeLockFree(), bytes);
+      return mempool == null ? EMPTY : ofView(mempool.servedView());
+    }
+
+    /**
+     * As above from an already-read published view — the seam a test can hand a counting list.
+     *
+     * <p>Named distinctly rather than overloading {@code of}: {@code of(null)} is an existing call
+     * and must keep resolving, not become ambiguous.
+     */
+    public static MempoolGauges ofView(Mempool.Served view) {
+      // transactions().size() is O(1) on the published PrefixList; the elements are never touched.
+      return view == null ? EMPTY : new MempoolGauges(view.transactions().size(), view.bytes());
     }
   }
 
@@ -113,8 +129,8 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
-   * Canonical constructor: {@code /metrics} plus {@code /peers} JSON on the same loopback-default
-   * server. {@code mempool} must be lock-free (see {@link MempoolGauges#of(Mempool)}).
+   * As the canonical constructor, with {@code /peers} left at its safe default — served on a
+   * loopback bind, withheld off-box.
    */
   public MetricsServer(
       int port,
@@ -123,6 +139,34 @@ public final class MetricsServer implements AutoCloseable {
       TxIngestActivity ingest,
       Supplier<MempoolGauges> mempool,
       Supplier<String> peersJson)
+      throws IOException {
+    this(port, bindHost, snapshot, ingest, mempool, peersJson, false);
+  }
+
+  /**
+   * Canonical constructor: {@code /metrics} plus {@code /peers} JSON on the same loopback-default
+   * server. {@code mempool} must be lock-free (see {@link MempoolGauges#of(Mempool)}).
+   *
+   * <p><b>{@code /peers} does not inherit the metrics bind (O-PEERS).</b> It used to: the context
+   * was registered on this same server with no independent control, so an operator who set {@code
+   * --metrics-bind <private address>} — as the pool deployment does — thereby published every peer
+   * id, connection age, per-peer RTT and candidate tip of a block producer, unauthenticated, with
+   * no config change of their own. That is the topology disclosure a targeted eclipse needs, and
+   * the design is explicit that {@code /peers} takes the STRICTER bind of the two, never the
+   * looser (lode/plan/remote-node-observability.md). So off-box it answers {@code 403} and
+   * discloses nothing unless {@code peersExposeOffBox} — the separate {@code --peers-expose} opt-in
+   * — says the operator meant it.
+   *
+   * @param peersExposeOffBox publish {@code /peers} even when the bind is not loopback
+   */
+  public MetricsServer(
+      int port,
+      String bindHost,
+      Supplier<Snapshot> snapshot,
+      TxIngestActivity ingest,
+      Supplier<MempoolGauges> mempool,
+      Supplier<String> peersJson,
+      boolean peersExposeOffBox)
       throws IOException {
     this.ingest = ingest;
     this.mempool = mempool == null ? () -> MempoolGauges.EMPTY : mempool;
@@ -133,6 +177,16 @@ public final class MetricsServer implements AutoCloseable {
                 ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port)
                 : new InetSocketAddress(bindHost.trim(), port),
             0);
+    this.peersServed =
+        peersExposeOffBox || server.getAddress().getAddress().isLoopbackAddress();
+    if (!this.peersServed) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "🔒 /peers WITHHELD on "
+              + endpoint()
+              + " — the bind is not loopback and /peers publishes this node's peer topology."
+              + " Tunnel the scrape, or pass --peers-expose to publish it deliberately.");
+    }
     server.createContext(
         "/metrics",
         exchange -> {
@@ -169,6 +223,18 @@ public final class MetricsServer implements AutoCloseable {
         "/peers",
         exchange -> {
           try {
+            if (!this.peersServed) {
+              // Refuse in the open rather than 404: an operator reading the response must be able
+              // to tell "withheld by policy" from "this build has no /peers". The body names the
+              // reason and nothing about the topology it is protecting.
+              byte[] refused = PEERS_WITHHELD.getBytes(StandardCharsets.UTF_8);
+              exchange.getResponseHeaders().add("Content-Type", "application/json");
+              exchange.sendResponseHeaders(403, refused.length);
+              try (OutputStream os = exchange.getResponseBody()) {
+                os.write(refused);
+              }
+              return;
+            }
             byte[] body = this.peersJson.get().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, body.length);
@@ -216,6 +282,19 @@ public final class MetricsServer implements AutoCloseable {
   public boolean exposedOffBox() {
     return !server.getAddress().getAddress().isLoopbackAddress();
   }
+
+  /**
+   * Whether {@code /peers} answers on this server (O-PEERS). Exposed so the startup line states
+   * what is actually served rather than assuming, and so a test asserts the posture without HTTP.
+   */
+  public boolean peersServed() {
+    return peersServed;
+  }
+
+  /** The {@code 403} body for a withheld {@code /peers} — a reason, never a peer. */
+  static final String PEERS_WITHHELD =
+      "{\"error\":\"peers-withheld\",\"reason\":\"/peers publishes this node's peer topology"
+          + " and the metrics bind is not loopback; pass --peers-expose to publish it\"}";
 
   public void start() {
     server.start();

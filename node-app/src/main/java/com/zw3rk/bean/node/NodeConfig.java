@@ -47,6 +47,14 @@ public record NodeConfig(
     // endpoint binds. null ⇒ loopback only (the default; A-MED-19 — it used to bind the wildcard
     // address while advertising localhost). Naming an interface is the explicit off-box opt-in.
     String metricsBind,
+    // --peers-expose (env BEAN_PEERS_EXPOSE=true): publish the /peers topology JSON on an OFF-BOX
+    // metrics bind. false ⇒ /peers is served on a LOOPBACK bind only and refused (403) otherwise,
+    // whatever --metrics-bind says (O-PEERS). /peers is strictly more sensitive than /metrics —
+    // every peer id, connection age, per-peer RTT and candidate tip of a block producer, which is
+    // what a targeted eclipse needs — so it does not ride along on the metrics opt-in; the design
+    // (lode/plan/remote-node-observability.md) requires it to take the STRICTER bind, never the
+    // looser. Turning this on is a separate, deliberate act.
+    boolean peersExpose,
     String targetSpec,
     AdmissionMode admissionMode,
     boolean forgeSpinToBoundary,
@@ -352,6 +360,10 @@ public record NodeConfig(
     // interface (e.g. a private-vSwitch address like 20.0.0.21, or 0.0.0.0 for every interface),
     // and the startup line then states the REAL bind address plus an unauthenticated warning.
     String metricsBind = trimToNull(System.getenv("BEAN_METRICS_BIND"));
+    // --peers-expose (env BEAN_PEERS_EXPOSE=true): the SEPARATE opt-in that publishes the /peers
+    // topology JSON on an off-box metrics bind (O-PEERS). Default false: an operator who moves
+    // /metrics to a private vSwitch address must not thereby publish their producer's peer graph.
+    boolean peersExpose = "true".equalsIgnoreCase(trimToNull(System.getenv("BEAN_PEERS_EXPOSE")));
     // --target host:port:magic overrides the named-network relay — to follow a specific relay or a
     // local devnet (e.g. 127.0.0.1:3001:42), as the multi-node perf-cluster harness does. --network
     // stays the label (db dir + era config); without --snapshot a devnet target is follow-only.
@@ -518,6 +530,7 @@ public record NodeConfig(
         case "--listen" -> listenPort = parsePortFlag("--listen", args[++i]);
         case "--metrics-port" -> metricsPort = parsePortFlag("--metrics-port", args[++i]);
         case "--metrics-bind" -> metricsBind = trimToNull(args[++i]);
+        case "--peers-expose" -> peersExpose = true;
         case "--snapshot" -> snapshotState = Path.of(args[++i]);
         case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
         case "--leadership-ical" -> leadershipIcal = Path.of(args[++i]);
@@ -629,6 +642,7 @@ public record NodeConfig(
         listenPort,
         metricsPort,
         metricsBind,
+        peersExpose,
         targetSpec,
         admissionMode,
         forgeSpinToBoundary,

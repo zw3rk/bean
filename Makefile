@@ -46,7 +46,7 @@ help:
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
-	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR)' \
+	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR [PUBKEY=hex96])' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -307,15 +307,21 @@ install-hooks:
 # reads cold.vkey/opcert.cert and leios-bls.skey and prints bytes. It does NOT build, sign, or
 # submit a transaction — the cold SIGNING key is not something this repository handles.
 #
-#   make leios-key-cert POOL_KEYS=~/bean/keys-leios/bean2 [OUT=bean2-tag19.hex]
+#   make leios-key-cert POOL_KEYS=~/bean/keys-leios/bean2 [PUBKEY=<hex96>] [OUT=bean2-tag19.hex]
 #
 # Add POP_DST=pop at the respin, once the release confirms the cardano-base#695 flip; the default
 # is today's pre-#695 domain-separation tag and the command says so in its output.
+#
+# PUBKEY selects one key when the pool holds a prototype-2026w38 rotation PAIR. The tool prints
+# every key it finds and refuses to choose, because a pool certificate is a full replacement of
+# leios_key: registering the superseded half rolls the pool back onto an expiring key and mutes it
+# with no error anywhere (L-KEYREG1ST). Run it once without PUBKEY to read the keys, then again
+# naming the one to register.
 leios-key-cert:
 	@test -n "$(POOL_KEYS)" || { printf 'set POOL_KEYS=<pool key directory>\n' >&2; exit 1; }
 	@gradle --no-daemon :node-app:leiosKeyCert \
 	  $(if $(POP_DST),-Dcardano.bean.leios.pop.dst=$(POP_DST),) \
-	  -PleiosKeyCertArgs="--pool-keys $(POOL_KEYS)$(if $(OUT), --out $(OUT),)"
+	  -PleiosKeyCertArgs="--pool-keys $(POOL_KEYS)$(if $(PUBKEY), --pubkey $(PUBKEY),)$(if $(OUT), --out $(OUT),)"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2

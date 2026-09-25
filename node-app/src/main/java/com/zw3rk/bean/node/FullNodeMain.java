@@ -995,8 +995,10 @@ public final class FullNodeMain {
                   ingest,
                   () -> MetricsServer.MempoolGauges.of(mempool),
                   () ->
-                      PeersJson.render(
-                          consumers, sharedRtt, ingest, peerCandidates.get()))
+                      PeersJson.render(consumers, sharedRtt, ingest, peerCandidates.get()),
+                  // O-PEERS: /peers does NOT inherit --metrics-bind. Off-box it is withheld
+                  // unless the operator opted in separately with --peers-expose.
+                  cfg.peersExpose())
               : null;
       if (liveMetrics != null) {
         liveMetrics.start();
@@ -1012,8 +1014,13 @@ public final class FullNodeMain {
               System.Logger.Level.WARNING,
               String.format(
                   "⚠ metrics endpoint %s is UNAUTHENTICATED and reachable off-box (--metrics-bind)"
-                      + " — firewall it to the scraper",
-                  metricsServer.endpoint()));
+                      + " — firewall it to the scraper%s",
+                  metricsServer.endpoint(),
+                  metricsServer.peersServed()
+                      // O-PEERS: say which of the two is published, never assume the operator
+                      // knows /peers rode along with the metrics bind.
+                      ? ", and --peers-expose PUBLISHES this producer's peer topology there"
+                      : " (/peers is withheld; --peers-expose publishes it)"));
         }
       }
       Path servedSocket = socket;
@@ -4061,7 +4068,10 @@ public final class FullNodeMain {
                     + ScriptPurposePlan.ENFORCE_PROPERTY
                     + "=true only after settled-history clearance)"));
     // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
-    DeferredRules.print();
+    // F-DEFERRED: report the node's OWN posture, not a hand-maintained constant. The gov-state
+    // and CertState wiring already ran (wireLedgerStateIntoMempool + requireGovState), so a rule
+    // this node actually enforces no longer appears in its own honesty banner.
+    DeferredRules.print(DeferredRules.Posture.observe(blockValidator));
   }
 
   /**

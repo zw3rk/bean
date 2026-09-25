@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
  * The node's honest self-report of validation rules it <b>decodes but does not yet enforce</b>
@@ -25,8 +27,23 @@ import java.util.List;
  *
  * <p>Each entry is the audit output of "decode-but-don't-validate" sites — chiefly a validity-
  * relevant field consumed at parse time but not checked, or a state-dependent rule deferred until
- * its backing state is maintained — paired with the plan step that closes it. The list shrinks to
+ * its backing state is maintained — paired with the plan step that owns it. The list shrinks to
  * empty as those steps land; an empty list is the end-state ("nothing deferred").
+ *
+ * <h2>Why it is derived and not hand-listed (F-DEFERRED)</h2>
+ *
+ * This used to be one {@code List.of(...)} constant annotated "verified against the code, 2026-06".
+ * By 2026-09 it was wrong in both directions: it still listed governance vote semantics and
+ * pool-registration conservation, which the boot now <em>requires</em> ({@code
+ * FullNodeMain.wireLedgerStateIntoMempool}, {@code blockValidator.requireGovState()}), and it
+ * omitted rules that really are open. A banner whose whole job is honesty had become the least
+ * trustworthy line of the startup log, and nothing could notice.
+ *
+ * <p>So every rule that has a runtime switch now carries a {@link Predicate} over the live {@link
+ * Posture}, read off the node's own objects — arm the rule and the entry disappears by itself. The
+ * few with no switch are constants in the catalogue and are <b>test-pinned</b> instead: {@code
+ * Regression_f_deferred_the_banner_is_derived_not_hand_listed} exercises the rule and fails the day
+ * it starts being enforced, which forces this file to be updated with it.
  */
 public final class DeferredRules {
 
@@ -34,52 +51,146 @@ public final class DeferredRules {
 
   private DeferredRules() {}
 
-  /** One deferred rule: a stable id, why it is deferred, and the plan step that closes it. */
+  /**
+   * One deferred rule: a stable id, why it is deferred, and the plan step that owns the work
+   * closing it.
+   */
   public record Deferred(String rule, String reason, String closedBy) {}
 
   /**
-   * The current deferred set (verified against the code, 2026-06). Update this as steps land so the
-   * startup banner stays truthful — it is the single place the node admits what it does not
-   * enforce.
+   * The live enforcement facts the deferred set is derived from — read from the wired objects, so
+   * this record is a view of the node's state and never a second copy of the truth.
    */
-  public static final List<Deferred> CURRENT =
+  public record Posture(
+      boolean govStateRequired,
+      boolean certStateRequired,
+      boolean ratifyEnact,
+      boolean strictWireEnforce) {
+
+    /**
+     * Nothing wired: the conservative superset. Used where no node objects are in scope, so an
+     * unwired caller over-reports rather than claiming enforcement it cannot see.
+     */
+    public static final Posture UNWIRED = new Posture(false, false, false, false);
+
+    /** Read the posture off the live validator and the process-wide strict-wire gate. */
+    public static Posture observe(BlockValidator blockValidator) {
+      return new Posture(
+          blockValidator != null && blockValidator.govStateRequired(),
+          blockValidator != null && blockValidator.validationCertStateRequired(),
+          blockValidator != null && blockValidator.ratifyEnact(),
+          StrictWireValidation.enforcementConfigured());
+    }
+  }
+
+  /** A candidate rule plus the live predicate that says whether it is STILL deferred. */
+  private record Candidate(
+      String rule, String reason, String closedBy, Predicate<Posture> deferredUnder) {}
+
+  /**
+   * Every rule that has ever been deferred, with the condition under which it still is. Adding a
+   * rule here is safe; the predicate decides whether an operator ever sees it.
+   *
+   * <p>Not listed, because they are CLOSED unconditionally: phase-2 {@code is_valid} on the block
+   * path (the HE-C6 flip, 2026-06-27 — default-on under the enforce posture, HE-C5 discharged) and
+   * the receive-side {@code block_body_size} CEILING, which now binds the declared field on both
+   * follow paths and the actual body as well (AR4-02 + F-TARGETSIZE).
+   */
+  private static final List<Candidate> CATALOGUE =
       List.of(
-          // phase-2 is_valid (block path) — CLOSED by the HE-C6 flip (2026-06-27): now default-on
-          // under the enforce posture (HE-C5 discharged, from-genesis is_valid byte-exact all-era).
-          new Deferred(
+          new Candidate(
               "script_data_hash",
               "the recompute mechanism is landed + byte-exact-tested (ScriptIntegrity: language"
                   + " views + Blake2b256 over redeemers‖datums‖views); the live MATCH is gated —"
-                  + " it needs the original-wire redeemer/datum bytes retained through decode and"
+                  + " ConwayTx still skips tx_body key 11, so nothing compares the declared hash."
+                  + " It needs the original-wire redeemer/datum bytes retained through decode and"
                   + " the live cost-model vectors (skipped in SnapshotLoader today), then runs"
                   + " monitor-only before the flip",
-              "HE-C3 (ScriptIntegrity landed); live match gated like HE-C6"),
-          new Deferred(
+              "HE-C3 (ScriptIntegrity landed); live match gated like HE-C6",
+              posture -> true),
+          new Candidate(
               "governance vote semantics",
               "DisallowedVoters / GovActionsDoNotExist / InvalidPrevGovActionId /"
-                  + " VotingOnExpiredGovAction deferred until the live gov/cert state is"
-                  + " authoritative",
-              "HE-B2 + HE-B3 (CertState + gov-state checks)"),
-          new Deferred(
+                  + " VotingOnExpiredGovAction defer until the live gov/cert state is"
+                  + " authoritative and armed",
+              "HE-B2 + HE-B3 (CertState + gov-state checks)",
+              posture -> !posture.govStateRequired()),
+          new Candidate(
               "pool-registration conservation",
               "the deposit IS accounted when a live CertState is wired (HE-B4 landed); until the"
-                  + " CertState seed (B2.6) the carve-out is the default, so pool-reg txs skip ADA"
-                  + " conservation",
-              "HE-B2.6 (snapshot CertState seed) enables the HE-B4 accounting live"),
-          new Deferred(
+                  + " CertState seed (B2.6) is armed the carve-out is the default, so pool-reg txs"
+                  + " skip ADA conservation",
+              "HE-B2.6 (snapshot CertState seed) enables the HE-B4 accounting live",
+              posture -> !posture.certStateRequired()),
+          new Candidate(
               "ProposalDepositIncorrect (follow path)",
-              "monitor-only on the follow path until per-epoch governance pparam enactment is"
-                  + " recurring; the mempool still enforces it",
-              "HE-B1 (recurring gov pparam enactment)"));
+              "monitor-only on the follow path until the recurring per-epoch governance pparam"
+                  + " enactment is APPLYING (a stale govActionDeposit would false-reject); the"
+                  + " mempool still enforces it",
+              "HE-B1 (recurring gov pparam enactment, -Dcardano.bean.ratify.enact)",
+              posture -> !posture.ratifyEnact()),
+          new Candidate(
+              "auxiliary_data_hash (block path)",
+              "the binding is enforced at mempool admission, but on the FOLLOW path it lives only"
+                  + " in StrictWireValidation.inspectBlock, which is owner-gated and default off."
+                  + " A followed block whose tx declares a hash its auxiliary data does not produce"
+                  + " is applied, and the network rejects that block",
+              "HE-B5 residue — the H-06 strict-wire enforce flip"
+                  + " (-Dcardano.bean.strict-wire.enforce)",
+              posture -> !posture.strictWireEnforce()),
+          new Candidate(
+              "segregated body vector arity (block path)",
+              "the cross-segment invariants (StrictBlockVectorCheck) sit behind the same owner-gated"
+                  + " strict-wire boundary, so by default a short witness vector is padded rather"
+                  + " than refused",
+              "HE-B5 residue — the H-06 strict-wire enforce flip"
+                  + " (-Dcardano.bean.strict-wire.enforce)",
+              posture -> !posture.strictWireEnforce()),
+          new Candidate(
+              "block_body_size declared-equals-actual",
+              "the CEILING half is closed (the declared field and the actual body are both bounded"
+                  + " by maxBlockBodySize on both follow paths); the EQUALITY half —"
+                  + " WrongBlockBodySizeBBODY, declared == actual — is not implemented, and real"
+                  + " fixtures falsify the naive form, so it stays open",
+              "HE-B5 residue — 2026-09-21 review D-BSIZE (ceiling half closed)",
+              posture -> true),
+          new Candidate(
+              "validCommitteeTerm",
+              "RatifyLoop takes it as satisfied (it is only an UpdateCommittee concern and affects"
+                  + " no served pparam), so an UpdateCommittee action with an out-of-range term is"
+                  + " ratified by bean's fold",
+              "HE-B5 residue — 2026-09-21 review (RatifyLoop takes it as satisfied)",
+              posture -> true));
+
+  /** The rules still deferred under {@code posture}, in catalogue order. */
+  public static List<Deferred> deferred(Posture posture) {
+    return CATALOGUE.stream()
+        .filter(c -> c.deferredUnder().test(posture))
+        .map(c -> new Deferred(c.rule(), c.reason(), c.closedBy()))
+        .toList();
+  }
+
+  /**
+   * The deferred set with <b>nothing wired</b> — the conservative superset, for callers with no
+   * node objects in scope. The running node reports {@link #deferred(Posture)} over its OWN
+   * posture, which is a subset of this.
+   */
+  public static final List<Deferred> CURRENT = deferred(Posture.UNWIRED);
+
+  /** Render the deferred-rules banner for the unwired superset. */
+  public static String banner() {
+    return banner(Posture.UNWIRED);
+  }
 
   /** Render the deferred-rules banner (empty list ⇒ a one-line "nothing deferred"). */
-  public static String banner() {
-    if (CURRENT.isEmpty()) {
+  public static String banner(Posture posture) {
+    List<Deferred> deferred = deferred(posture);
+    if (deferred.isEmpty()) {
       return "✓ deferred-validation: none — every decoded rule is enforced";
     }
     StringBuilder b = new StringBuilder();
     b.append("⚠ deferred validation (decoded but NOT yet enforced) — honest gap list:\n");
-    for (Deferred d : CURRENT) {
+    for (Deferred d : deferred) {
       b.append("   • ")
           .append(d.rule())
           .append(" — ")
@@ -92,8 +203,13 @@ public final class DeferredRules {
     return b.toString();
   }
 
-  /** Print the deferred-rules banner to stdout (the startup self-report). */
+  /** Print the unwired superset — for callers with no validator in scope. */
   public static void print() {
-    LOG.log(System.Logger.Level.INFO, banner());
+    print(Posture.UNWIRED);
+  }
+
+  /** Print the deferred-rules banner for the node's OWN posture (the startup self-report). */
+  public static void print(Posture posture) {
+    LOG.log(System.Logger.Level.INFO, banner(posture));
   }
 }

@@ -1038,21 +1038,28 @@ public final class Mempool {
 
   /**
    * PERF-13: the served view as ONE immutable object — the transactions, the indexing generation
-   * they are numbered by, and the content version they reflect.
+   * they are numbered by, the content version they reflect, and their total byte size.
    *
-   * <p>Reading those three separately is a correctness bug, not a style problem. {@code store()}
-   * bumps the change version and signals every peer loop BEFORE {@code admit}'s {@code finally}
+   * <p>Reading those separately is a correctness bug, not a style problem. {@code store()} bumps
+   * the change version and signals every peer loop BEFORE {@code admit}'s {@code finally}
    * republishes, so a loop woken in that window could read the new version together with the old
    * snapshot, find nothing to announce, and record the new version as fully served. A drain never
    * bumps the version — only an accept does — so on a quiet node that peer would never be told
    * about the transaction at all. That is the LF-7 / #186 silent-diffusion drop, made permanent.
    *
-   * <p>Publishing the triple atomically makes the pairing impossible to get wrong: whatever version
-   * a reader records, it belongs to the very list it just scanned.
+   * <p>Publishing them atomically makes the pairing impossible to get wrong: whatever version a
+   * reader records, it belongs to the very list it just scanned.
+   *
+   * <p>O-GAUGE: {@code bytes} is {@link #byteSize()} as of this publish — the running total the
+   * held set already maintains per admit and per eviction, carried here so an observer does not
+   * have to re-derive it. Summing {@link Tx#size()} over {@code transactions} is {@code
+   * O(mempool)}, which on a 42k-transaction flood is a full pass per Prometheus scrape for a number
+   * the mempool is already keeping; and read on its own it could be paired with a different
+   * publish's list.
    */
-  public record Served(List<Tx> transactions, long generation, long version) {}
+  public record Served(List<Tx> transactions, long generation, long version, long bytes) {}
 
-  private volatile Served served = new Served(List.of(), 0, -1);
+  private volatile Served served = new Served(List.of(), 0, -1, 0);
 
   /** {@link VersionedIdSet#version} the published local-origin mirror reflects. */
   private long cachedLocalOriginVersion = -1;
@@ -4135,7 +4142,7 @@ public final class Mempool {
     cachedSnapshotVersion = contentVersion;
     // PERF-13: publish the triple LAST and as one object, so no reader can pair a version with a
     // view that predates it.
-    served = new Served(cachedSnapshot, publishGeneration, contentVersion);
+    served = new Served(cachedSnapshot, publishGeneration, contentVersion, bytes);
   }
 
   /**
@@ -4209,8 +4216,8 @@ public final class Mempool {
   }
 
   /**
-   * PERF-13: the atomically published {@link Served} triple — the only correct way for the N2N
-   * serve path to read the snapshot together with its version and indexing generation.
+   * PERF-13: the atomically published {@link Served} view — the only correct way for the N2N serve
+   * path to read the snapshot together with its version, indexing generation and byte total.
    */
   public Served servedView() {
     return served; // single volatile read; no lock
