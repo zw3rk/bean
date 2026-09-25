@@ -739,6 +739,8 @@ final class LedgerAccountingGovernanceStateTest {
         writeRatios(writer, 10);
       } else if (index == 24) {
         writer.writeUInt(1L);
+      } else if (index == 25) {
+        writer.writeUInt(100L);
       } else {
         writer.writeUInt(0L);
       }
