@@ -68,16 +68,18 @@ final class Regression_crit01_discriminant_uint64_alias {
     return a;
   }
 
-  /** A minimal Conway body {0: [one input], 2: fee, 4: certificates} with caller-written certs. */
+  /** A minimal Conway body {0: [one input], 1: [], 2: fee, 4: certificates} with caller certs. */
   private static byte[] bodyWithCerts(Consumer<CborWriter> certs) {
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0) // inputs
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeBytes(filled(32, 0x01))
             .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2) // fee
             .writeUInt(170_000)
             .writeUInt(4); // certificates

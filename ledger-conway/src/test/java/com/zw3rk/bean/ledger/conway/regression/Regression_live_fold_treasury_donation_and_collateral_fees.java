@@ -59,13 +59,15 @@ final class Regression_live_fold_treasury_donation_and_collateral_fees {
     return a;
   }
 
-  /** A body {@code {0: [], 2: fee, 22: donation}} — the Conway treasury-donation field. */
+  /** A body {@code {0: [], 1: [], 2: fee, 22: donation}} — the Conway treasury-donation field. */
   private static Transaction donationTx(long fee, long donation) {
     return ConwayTx.decodeBody(
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1)
+            .writeArrayHeader(0) // outputs
             .writeUInt(2)
             .writeUInt(fee)
             .writeUInt(22)
@@ -74,15 +76,17 @@ final class Regression_live_fold_treasury_donation_and_collateral_fees {
   }
 
   /**
-   * A body {@code {0: [], 2: fee, 13: [collateral input], 16: collateral return, 17: total}} — the
-   * shape a phase-2-invalid transaction forfeits its collateral through.
+   * A body {@code {0: [], 1: [], 2: fee, 13: [collateral input], 16: collateral return, 17: total}}
+   * — the shape a phase-2-invalid transaction forfeits its collateral through.
    */
   private static Transaction invalidCollateralTx(long totalCollateral) {
     return ConwayTx.decodeBody(
         new CborWriter()
-            .writeMapHeader(5)
+            .writeMapHeader(6)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1)
+            .writeArrayHeader(0) // outputs
             .writeUInt(2)
             .writeUInt(170_000) // fee (NOT collected for a phase-2-invalid tx)
             .writeUInt(13) // collateral inputs

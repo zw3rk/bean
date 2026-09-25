@@ -398,9 +398,13 @@ final class ParallelSettledReplayTest {
 
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -414,9 +418,13 @@ final class ParallelSettledReplayTest {
 
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)
@@ -470,7 +478,12 @@ final class ParallelSettledReplayTest {
     for (byte[] body : txBodies) {
       b.writeEncoded(body);
     }
-    return b.writeArrayHeader(0).writeMapHeader(0).writeArrayHeader(0).toByteArray();
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    b.writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      b.writeMapHeader(0);
+    }
+    return b.writeMapHeader(0).writeArrayHeader(0).toByteArray();
   }
 
   private static byte[] conwayBlockWithTx(byte[] txBody) {
@@ -515,7 +528,7 @@ final class ParallelSettledReplayTest {
   }
 
   private static byte[] txBody(List<Transaction.Input> spends, List<byte[]> outs) {
-    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(spends.size());
+    CborWriter w = new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(spends.size());
     for (Transaction.Input s : spends) {
       w.writeArrayHeader(2).writeBytes(s.txId()).writeUInt(s.index());
     }
@@ -523,6 +536,7 @@ final class ParallelSettledReplayTest {
     for (byte[] o : outs) {
       w.writeEncoded(o);
     }
+    w.writeUInt(2).writeUInt(0); // fee (D-BODYREQ: a required key)
     return w.toByteArray();
   }
 

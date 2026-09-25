@@ -305,6 +305,28 @@ public final class ConwayTx {
     return txs;
   }
 
+  /**
+   * D-BODYREQ: which {@code SparseKeyed} {@code requiredFields} list a body is held to.
+   *
+   * <p>The list is era-stable from Allegra on and Shelley's is a superset of it, so one top-level
+   * entry covers every era bean folds (cardano-ledger {@code a8202cd7f3}: Shelley {@code
+   * TxBody.hs:138-142} {@code [(0,"inputs"),(1,"outputs"),(2,"fee"),(3,"ttl")]}; Allegra/Mary
+   * {@code TxBody.hs:149-153}, Alonzo {@code :484-490}, Babbage {@code :564-571}, Conway {@code
+   * :258-265} all {@code [(0,"inputs"),(1,"outputs"),(2,"fee")]}). Only Dijkstra splits the list,
+   * and only by dropping the fee.
+   */
+  public enum BodyLevel {
+    /** {@code transaction_body} — keys 0, 1 and 2 are all required. */
+    TOP_LEVEL,
+    /**
+     * Dijkstra's {@code sub_transaction_body} — {@code SSubTx -> [(0,"inputs"),(1,"outputs")]}
+     * ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:469-471}). A sub-transaction
+     * carries no fee of its own (key 2 is forbidden there by presence), so requiring it would
+     * refuse every legal sub-transaction.
+     */
+    SUB_TRANSACTION
+  }
+
   /** Decode one transaction_body (its raw bytes also give the transaction id) — strict Conway. */
   public static Transaction decodeBody(byte[] body) {
     return decodeBody(body, false);
@@ -315,9 +337,14 @@ public final class ConwayTx {
    * #decodeBodies(byte[], boolean)}).
    */
   public static Transaction decodeBody(byte[] body, boolean preConway) {
+    return decodeBody(body, preConway, BodyLevel.TOP_LEVEL);
+  }
+
+  /** {@link #decodeBody(byte[], boolean)} against an explicit required-field list (D-BODYREQ). */
+  public static Transaction decodeBody(byte[] body, boolean preConway, BodyLevel level) {
     if (BODY_DUMP_ON_FAILURE) {
       try {
-        return decodeBody0(body, preConway);
+        return decodeBody0(body, preConway, level);
       } catch (RuntimeException failed) {
         // MEASUREMENT ONLY, failure path only. A wire shape we cannot decode stops the follow
         // dead, and the exception alone names the field but not the BYTES -- which is exactly what
@@ -339,7 +366,15 @@ public final class ConwayTx {
         throw failed;
       }
     }
-    return decodeBody0(body, preConway);
+    return decodeBody0(body, preConway, level);
+  }
+
+  /** The {@code unusedRequiredKeys} verdict for one missing {@code transaction_body} field. */
+  private static void requireBodyKey(boolean present, int key, String field) {
+    if (!present) {
+      throw new IllegalStateException(
+          "transaction_body is missing the required field " + field + " with key " + key);
+    }
   }
 
   /**
@@ -354,8 +389,13 @@ public final class ConwayTx {
   private static final int BODY_DUMP_MAX_BYTES =
       Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
 
-  private static Transaction decodeBody0(byte[] body, boolean preConway) {
+  private static Transaction decodeBody0(byte[] body, boolean preConway, BodyLevel level) {
     CborReader r = new CborReader(MemorySegment.ofArray(body));
+    // D-BODYREQ: SparseKeyed checks its requiredFields list AFTER the map is consumed
+    // (decodeSparse, libs/cardano-ledger-binary/.../Decoding/Coders.hs:552-559 →
+    // unusedRequiredKeys; the PV-12 engine's decodeSparseKeyed says "Missing required field(s)").
+    // It is a PRESENCE check, not a non-default one: `{0: []}` counts as inputs supplied.
+    boolean[] required = new boolean[3]; // 0 inputs, 1 outputs, 2 fee
     List<Transaction.Input> inputs = new ArrayList<>();
     List<Transaction.Output> outputs = new ArrayList<>();
     long[] fee = {0};
@@ -398,6 +438,9 @@ public final class ConwayTx {
     forEachMapEntryNoDuplicateKeys(
         r,
         key -> {
+          if (key >= 0 && key <= 2) {
+            required[key] = true;
+          }
           switch (key) {
             case 0 -> inputs.addAll(decodeInputs(r, preConway));
             case 1 -> outputs.addAll(decodeOutputs(r, preConway));
@@ -537,6 +580,12 @@ public final class ConwayTx {
     // the internal envelope path (readRawItem bounds the body to one item); guards public callers.
     if (r.hasRemaining()) {
       throw new IllegalStateException("trailing bytes after transaction_body");
+    }
+    // D-BODYREQ: the requiredFields verdict, after the map (see the `required` declaration above).
+    requireBodyKey(required[0], 0, "inputs");
+    requireBodyKey(required[1], 1, "outputs");
+    if (level == BodyLevel.TOP_LEVEL) {
+      requireBodyKey(required[2], 2, "fee");
     }
     Transaction.Collateral collateral =
         collateralInputs.isEmpty()

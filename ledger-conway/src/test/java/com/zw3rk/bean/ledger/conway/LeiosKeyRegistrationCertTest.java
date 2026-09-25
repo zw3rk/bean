@@ -72,7 +72,13 @@ final class LeiosKeyRegistrationCertTest {
         new LeiosKeyRegistrationCert(filled(28, 0x11), filled(96, 0x22), filled(48, 0x33));
     CborWriter body =
         new CborWriter()
-            .writeMapHeader(1)
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
             .writeUInt(4) // certificates
             .writeArrayHeader(1);
     cert.writeTo(body);

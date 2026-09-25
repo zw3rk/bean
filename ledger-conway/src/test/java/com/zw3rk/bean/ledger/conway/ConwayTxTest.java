@@ -237,13 +237,16 @@ final class ConwayTxTest {
   void capturesScriptCertificateCredentialAndGovernanceFlag() {
     // TX-9/TX-10: a script-credential certificate's hash is captured into requiredScriptWitnesses,
     // and the presence of voting_procedures (key 19) sets hasGovernanceActions for the extraneous
-    // check's guard. Body { 0: inputs, 2: fee, 4: [ stake_dereg [1, [1, scriptHash]] ], 19: {} }.
+    // check's guard. Body { 0: inputs, 1: outputs, 2: fee, 4: [ stake_dereg [1, [1, scriptHash]] ],
+    // 19: {} }.
     byte[] certScript = filled(28, 0x55);
     byte[] body =
         new CborWriter()
-            .writeMapHeader(4)
+            .writeMapHeader(5)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(4) // certificates
@@ -270,9 +273,11 @@ final class ConwayTxTest {
     byte[] guardrail = filled(28, 0x72);
     byte[] body =
         new CborWriter()
-            .writeMapHeader(4)
+            .writeMapHeader(5)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(19) // voting_procedures = { [3, drepScript] => {} }
@@ -358,9 +363,11 @@ final class ConwayTxTest {
     byte[] rewardAccount = filled(29, 0xE0);
     byte[] body =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(20) // proposal_procedures
@@ -387,9 +394,11 @@ final class ConwayTxTest {
     byte[] withdrawTo = filled(29, 0xE1);
     byte[] body =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000) // fee
             .writeUInt(20) // proposal_procedures

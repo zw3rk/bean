@@ -52,13 +52,15 @@ final class Regression_duplicate_withdrawal_reward_account {
     return a;
   }
 
-  /** A body {@code {0: [], 2: 0, 5: { account => coin, ... }}}. */
+  /** A body {@code {0: [], 1: [], 2: 0, 5: { account => coin, ... }}}. */
   private static byte[] bodyWithWithdrawals(byte[]... accountsInWireOrder) {
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0)
             .writeArrayHeader(0) // inputs
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(0) // fee
             .writeUInt(5) // withdrawals

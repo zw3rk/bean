@@ -180,7 +180,17 @@ final class LedgerStateEventProjectionTest {
 
   @Test
   void exactBodyProjectionRejectsTrailingBytesAndHonorsPhaseTwoValidity() {
-    byte[] emptyBody = new CborWriter().writeMapHeader(0).toByteArray();
+    // Empty but for the required keys 0 (inputs), 1 (outputs) and 2 (fee).
+    byte[] emptyBody =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
 
     assertEquals(List.of(), LedgerStateEventProjection.fromBody(emptyBody, true).vote());
     assertEquals(List.of(), LedgerStateEventProjection.fromBody(emptyBody, false).vote());

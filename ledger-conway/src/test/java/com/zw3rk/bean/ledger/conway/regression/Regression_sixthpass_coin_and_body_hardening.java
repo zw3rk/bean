@@ -57,15 +57,17 @@ final class Regression_sixthpass_coin_and_body_hardening {
     return a;
   }
 
-  /** A minimal Conway body {0: [one input], 2: fee} plus one extra coin key holding {@code value}. */
+  /** A minimal Conway body {0: [one input], 1: [], 2: fee} plus one extra coin key. */
   private static byte[] bodyWithCoinKey(int key, BigInteger value) {
     return new CborWriter()
-        .writeMapHeader(3)
+        .writeMapHeader(4)
         .writeUInt(0) // inputs
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(filled(32, 0x01))
         .writeUInt(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
         .writeUInt(2) // fee
         .writeUInt(170_000)
         .writeUInt(key)
@@ -76,12 +78,14 @@ final class Regression_sixthpass_coin_and_body_hardening {
   /** A minimal body whose fee itself is {@code fee}. */
   private static byte[] bodyWithFee(BigInteger fee) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(3)
         .writeUInt(0)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(filled(32, 0x01))
         .writeUInt(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
         .writeUInt(2)
         .writeInteger(fee)
         .toByteArray();

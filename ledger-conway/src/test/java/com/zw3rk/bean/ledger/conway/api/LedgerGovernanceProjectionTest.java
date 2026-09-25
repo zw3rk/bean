@@ -165,7 +165,17 @@ final class LedgerGovernanceProjectionTest {
 
   @Test
   void mapsEveryVoterRoleAndVoteValueInWireOrder() {
-    CborWriter body = new CborWriter().writeMapHeader(1).writeUInt(19).writeMapHeader(5);
+    CborWriter body =
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
+            .writeUInt(19)
+            .writeMapHeader(5);
     for (int role = 0; role < 5; role++) {
       voter(body, role, 0x40 + role);
       body.writeMapHeader(1);
@@ -191,8 +201,10 @@ final class LedgerGovernanceProjectionTest {
   private static byte[] governanceBody() {
     CborWriter body =
         new CborWriter()
-            .writeMapHeader(4)
+            .writeMapHeader(5)
             .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
             .writeArrayHeader(0)
             .writeUInt(2)
             .writeUInt(170_000)

@@ -164,9 +164,11 @@ final class ConwayCredentialDecodeTest {
   /** A tx body {0: [], 2: fee, 4: [ [certTag, <credential>] ]} with a raw credential encoding. */
   private static byte[] certBody(int certTag, byte[] credential) {
     return new CborWriter()
-        .writeMapHeader(3)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0) // inputs
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
         .writeUInt(2)
         .writeUInt(170_000) // fee
         .writeUInt(4) // certificates

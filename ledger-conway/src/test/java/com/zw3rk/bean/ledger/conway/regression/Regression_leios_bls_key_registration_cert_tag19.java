@@ -73,16 +73,18 @@ final class Regression_leios_bls_key_registration_cert_tag19 {
     return out;
   }
 
-  /** A minimal Conway body {@code {0: inputs, 2: fee, 4: certificates}}. */
+  /** A minimal Conway body {@code {0: inputs, 1: outputs, 2: fee, 4: certificates}}. */
   private static byte[] bodyWithCerts(Consumer<CborWriter> certs) {
     CborWriter w =
         new CborWriter()
-            .writeMapHeader(3)
+            .writeMapHeader(4)
             .writeUInt(0) // inputs
             .writeArrayHeader(1)
             .writeArrayHeader(2)
             .writeBytes(filled(32, 0x01))
             .writeUInt(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
             .writeUInt(2) // fee
             .writeUInt(170_000)
             .writeUInt(4); // certificates

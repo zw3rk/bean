@@ -61,9 +61,13 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
   /** pool_registration cert body (type 3) — the cert that makes a pool VRF-electable. */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)
@@ -83,7 +87,15 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
   }
 
   private static byte[] plainBody() {
-    return new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .toByteArray();
   }
 
   /** A Dijkstra (arm-8) ranking block wrapping the given tx bodies (cf. LedgerStateTrackerTest). */
@@ -116,6 +128,11 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -124,7 +141,7 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
         .writeArrayHeader(7)
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray())
-        .writeEncoded(emptyArray)
+        .writeEncoded(witSeg.toByteArray())
         .writeEncoded(emptyMap)
         .writeEncoded(emptyArray)
         .writeNull()

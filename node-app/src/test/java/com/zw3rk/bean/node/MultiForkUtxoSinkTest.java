@@ -358,7 +358,7 @@ final class MultiForkUtxoSinkTest {
 
   /** A tx body spending {@code spends} (key 0) and creating {@code outs} (key 1). */
   private static byte[] txBody(List<Transaction.Input> spends, List<byte[]> outs) {
-    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(spends.size());
+    CborWriter w = new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(spends.size());
     for (Transaction.Input s : spends) {
       w.writeArrayHeader(2).writeBytes(s.txId()).writeUInt(s.index());
     }
@@ -366,6 +366,7 @@ final class MultiForkUtxoSinkTest {
     for (byte[] o : outs) {
       w.writeEncoded(o);
     }
+    w.writeUInt(2).writeUInt(0); // fee (D-BODYREQ: a required key)
     return w.toByteArray();
   }
 

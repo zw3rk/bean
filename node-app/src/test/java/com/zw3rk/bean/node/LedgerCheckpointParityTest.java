@@ -395,9 +395,13 @@ final class LedgerCheckpointParityTest {
 
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -411,9 +415,13 @@ final class LedgerCheckpointParityTest {
 
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)
@@ -467,7 +475,12 @@ final class LedgerCheckpointParityTest {
     for (byte[] body : txBodies) {
       b.writeEncoded(body);
     }
-    return b.writeArrayHeader(0).writeMapHeader(0).writeArrayHeader(0).toByteArray();
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    b.writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      b.writeMapHeader(0);
+    }
+    return b.writeMapHeader(0).writeArrayHeader(0).toByteArray();
   }
 
   private static byte[] bareHeader() {

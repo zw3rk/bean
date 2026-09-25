@@ -44,7 +44,13 @@ final class LedgerGovernanceProjectionBoundaryTest {
   void phaseTwoInvalidBodyIsStillStrictlyDecodedBeforeReturningEmptyGovernance() {
     byte[] valid =
         new CborWriter()
-            .writeMapHeader(1)
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
             .writeUInt(20)
             .writeArrayHeader(1)
             .writeArrayHeader(4)
@@ -64,7 +70,13 @@ final class LedgerGovernanceProjectionBoundaryTest {
 
     byte[] malformed =
         new CborWriter()
-            .writeMapHeader(1)
+            .writeMapHeader(4)
+            .writeUInt(0) // inputs
+            .writeArrayHeader(0)
+            .writeUInt(1) // outputs
+            .writeArrayHeader(0)
+            .writeUInt(2) // fee
+            .writeUInt(0)
             .writeUInt(20)
             .writeArrayHeader(1)
             .writeArrayHeader(4)
@@ -80,7 +92,17 @@ final class LedgerGovernanceProjectionBoundaryTest {
 
   @Test
   void rejectsTrailingCborAndGovernanceUnderPreConwaySemantics() {
-    byte[] empty = new CborWriter().writeMapHeader(0).toByteArray();
+    // The minimal body: only the required keys 0 (inputs), 1 (outputs) and 2 (fee).
+    byte[] empty =
+        new CborWriter()
+            .writeMapHeader(3)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .toByteArray();
     assertEquals(
         java.util.List.of(),
         LedgerGovernanceProjection.fromBody(
@@ -88,7 +110,17 @@ final class LedgerGovernanceProjectionBoundaryTest {
             .proposals());
 
     byte[] governance =
-        new CborWriter().writeMapHeader(1).writeUInt(19).writeMapHeader(0).toByteArray();
+        new CborWriter()
+            .writeMapHeader(4)
+            .writeUInt(0)
+            .writeArrayHeader(0)
+            .writeUInt(1)
+            .writeArrayHeader(0)
+            .writeUInt(2)
+            .writeUInt(0)
+            .writeUInt(19)
+            .writeMapHeader(0)
+            .toByteArray();
     assertThrows(
         IllegalArgumentException.class,
         () ->
