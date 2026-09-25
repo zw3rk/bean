@@ -143,6 +143,16 @@ public final class SodiumBlsVote implements BlsVote.Backend {
    * once per keyring (lazily), so comparing one signature against every key is one pairing plus
    * cheap GT equality tests. The point validation is the same {@link #validG1}/{@link #validG2},
    * and a key that fails it verifies nothing — as {@code verifyUnderDst} returns {@code false}.
+   *
+   * <p><b>INVARIANT the split depends on</b> (L-VFLOOD crypto review, 2026-09-25): {@code
+   * finalExp}/{@code fp12Equal} are applied ONLY to Miller-loop outputs over points that passed
+   * {@code validG1}/{@code validG2} (and the hash-to-G1 output), NEVER to caller-supplied bytes.
+   * The equivalence with {@code finalVerify} does NOT hold for arbitrary Fp12 input — {@code
+   * finalVerify(0, 0)} is false while {@code fp12Equal(finalExp(0), finalExp(0))} is true — and
+   * the subgroup guard is load-bearing on both paths: without it a cofactor-malleated {@code sig +
+   * T1}, a {@code pk + T2} key, or identity points pair like genuine ones. Keep both guards here;
+   * {@code DemoVoteKeyringDifferentialTest.subgroupGuardIsLoadBearingOnBothPaths} fails if either
+   * is dropped.
    */
   @Override
   public BlsVote.DemoVoteKeyring demoVoteKeyring(List<byte[]> publicKeys, byte[] message) {
