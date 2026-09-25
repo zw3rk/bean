@@ -402,6 +402,10 @@ final class ProducerWiring {
    * <p>The surviving set is re-packed so {@code rawTxs}/{@code bodySize}/exec-units describe what
    * will actually be signed. A subset of a set that already fit cannot exceed a limit, so that
    * second pass drops nothing further.
+   *
+   * <p>{@code snapshot} doubles as the recheck's view of "the mempool", so it must hold every held
+   * ancestor of every candidate. A pre-filtered list must first pass {@link
+   * #withholdDescendantsOfWithheld} (M-FORGEDEP).
    */
   static BlockPacker.Packed<Mempool.Tx> packForForgeRechecked(
       List<Mempool.Tx> snapshot,
@@ -471,6 +475,77 @@ final class ProducerWiring {
                         + ") — forging it would build a block every node rejects"
                         + " (BEAN-AR-20260818-04)"));
       }
+    }
+    return kept;
+  }
+
+  /**
+   * M-FORGEDEP — drop every candidate that spends (or references) an output of a held transaction
+   * that is not a candidate, transitively.
+   *
+   * <p>{@code candidates} is {@code held} after the pre-pack filters (EB reservation, poison bench,
+   * {@link #retainValidAtForgeSlot}). Each filter judges one transaction alone, so it can withhold
+   * a parent and keep the child that spends it. The child was admitted against the overlay that
+   * <em>included</em> the parent's outputs; without the parent in the body its input exists
+   * nowhere, and the block fails {@code BadInputsUTxO} on every stock node. {@link
+   * Mempool#retainForgeable} cannot see this: it tells mempool-produced inputs from chain ones by
+   * the list it is given, and a withheld parent is absent from that list. So the withholding is
+   * closed here, against the <b>unfiltered</b> held set, before packing and before the EB overflow
+   * split.
+   *
+   * <p>Iterates to a fixpoint, so the result does not depend on arrival order (a re-admitted parent
+   * can sit after its child). Order of the survivors is preserved.
+   */
+  static List<Mempool.Tx> withholdDescendantsOfWithheld(
+      List<Mempool.Tx> held, List<Mempool.Tx> candidates, long slot, ForgeTelemetrySink sink) {
+    if (candidates.size() == held.size()) {
+      return candidates; // a filter of held that dropped nothing withholds nothing
+    }
+    java.util.Set<String> withheld = new java.util.HashSet<>();
+    for (Mempool.Tx tx : held) {
+      withheld.add(HexFormat.of().formatHex(tx.transaction().txId()));
+    }
+    for (Mempool.Tx tx : candidates) {
+      withheld.remove(HexFormat.of().formatHex(tx.transaction().txId()));
+    }
+    List<Mempool.Tx> kept = candidates;
+    boolean changed = true;
+    while (changed) {
+      changed = false;
+      List<Mempool.Tx> next = new java.util.ArrayList<>(kept.size());
+      for (Mempool.Tx tx : kept) {
+        String parent = null;
+        for (Transaction.Input in : tx.transaction().readInputs()) {
+          String producer = HexFormat.of().formatHex(in.txId());
+          if (withheld.contains(producer)) {
+            parent = producer;
+            break;
+          }
+        }
+        if (parent == null) {
+          next.add(tx);
+          continue;
+        }
+        String id = HexFormat.of().formatHex(tx.transaction().txId());
+        withheld.add(id);
+        changed = true;
+        if (sink != null) {
+          String parentId = parent;
+          sink.submit(
+              () ->
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      "⚒️  withholding tx "
+                          + id.substring(0, 12)
+                          + " at slot "
+                          + slot
+                          + ": it spends an output of "
+                          + parentId.substring(0, 12)
+                          + ", which this forge withholds — packing it alone is BadInputsUTxO"
+                          + " (M-FORGEDEP)"));
+        }
+      }
+      kept = next;
     }
     return kept;
   }
@@ -617,6 +692,10 @@ final class ProducerWiring {
       // forge re-checks it (revalidate runs on adoption events only), so a short-TTL transaction held
       // across a quiet window is otherwise signed into a block every stock node rejects.
       forgeSnapshot = retainValidAtForgeSlot(forgeSnapshot, slot, sink);
+      // M-FORGEDEP: every filter above can withhold a PARENT whose child it keeps. Judged against
+      // the unfiltered held set, such a child is withheld too — before packing AND before the EB
+      // overflow split, so it rides neither the RB body nor bean's own announced EB.
+      forgeSnapshot = withholdDescendantsOfWithheld(heldSnapshot, forgeSnapshot, slot, sink);
       if (forgeSnapshot.isEmpty()) {
         capturedEbOverflow.set(List.of());
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
