@@ -1589,10 +1589,28 @@ public final class Mempool {
     if (certStatePass != null) {
       v.setCertState(certStatePass);
     }
+    // L-PRET: the POOL retirement-epoch bound needs the network's slot → epoch map. Null until the
+    // composition root wires it, which leaves the rule inert (never a false reject).
+    v.setEpochOfSlot(epochOfSlot);
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
     return v;
+  }
+
+  /**
+   * L-PRET: the network's absolute-slot → epoch map, forwarded to every validator this mempool
+   * builds ({@link #newValidator}). Set once during node wiring, alongside the other network
+   * anchors; {@code null} leaves the pool-retirement bound inert.
+   */
+  private volatile java.util.function.LongUnaryOperator epochOfSlot;
+
+  /** Wire the slot → epoch map (see {@link #epochOfSlot}); rebuilds nothing, read per validator. */
+  public synchronized void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
+    this.epochOfSlot = epochOfSlot;
+    if (validator != null) {
+      validator.setEpochOfSlot(epochOfSlot);
+    }
   }
 
   /**
@@ -4442,6 +4460,11 @@ public final class Mempool {
       // expired/not-yet-valid
       // txs). Side-effect-free, so run before applyTransaction mutates the working UTxO.
       validator.requireValidityInterval(tx.transaction(), effectiveSlot());
+      // L-PRET: a pool_retirement certificate's epoch must lie in (cepoch, cepoch + eMax]. Bound
+      // here as well as on the follow path, or bean admits, diffuses and packs a certificate the
+      // network refuses — and reaps the pool locally at the next boundary, taking every delegation
+      // to it out of bean's own σ denominator. Side-effect-free, so it runs beside TX-4.
+      validator.requirePoolRetirementEpoch(tx.transaction(), effectiveSlot());
       // The min-fee and max-size rules bind in the mempool too — otherwise we admit a transaction
       // the network will reject (and then never prune). applyTransaction omits them; enforce them
       // here, sized over the block-transaction (3-element min-fee) form, BEFORE applyTransaction

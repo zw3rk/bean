@@ -133,6 +133,18 @@ public final class BlockValidator {
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
 
+  /**
+   * L-PRET: the network's absolute-slot → epoch map, for the POOL pool-retirement bound. Wired
+   * after construction (FullNodeMain knows the network's {@code EpochSchedule}); null until then,
+   * in which case the bound is inert and nothing is rejected that was not rejected before.
+   */
+  private java.util.function.LongUnaryOperator epochOfSlot;
+
+  /** Wire the slot → epoch map the pool-retirement bound needs (see {@link #epochOfSlot}). */
+  public void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
+    this.epochOfSlot = epochOfSlot;
+  }
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -373,6 +385,8 @@ public final class BlockValidator {
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes nothing
     // on paths that have no served pparams to read.
     validator.setProtocolMajor(enactedProtocolMajorOrDefault());
+    // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
+    validator.setEpochOfSlot(epochOfSlot);
     // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE
     // Conway validator — it has the decoded Conway projection, not the Dijkstra body, so there is
     // no per-transaction prototype to thread and this is one of the composition roots that falls

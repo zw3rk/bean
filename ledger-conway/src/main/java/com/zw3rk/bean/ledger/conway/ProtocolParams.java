@@ -22,10 +22,11 @@ import java.math.BigInteger;
  * The protocol parameters M2 phase-1 validation needs, read positionally from the Conway PParams
  * array (order per cardano-ledger {@code EncCBOR (ConwayPParams Identity)}): the linear min-fee
  * coefficients (idx 0/1), the block-body size limit (idx 2), the max transaction size (idx 3), the
- * stake-key / pool deposits (idx 5/6), coins-per-UTxO-byte (idx 14), the execution-unit prices (idx
- * 16, a {@code [priceMem, priceSteps]} rational pair), the transaction execution-unit limit (idx
- * 17), the block execution-unit limit (idx 18), and the reference-script cost per byte (idx 30, the
- * last Conway field).
+ * stake-key / pool deposits (idx 5/6), the pool-retirement horizon {@code eMax} (idx 7),
+ * coins-per-UTxO-byte (idx 14), the execution-unit prices (idx 16, a {@code [priceMem,
+ * priceSteps]} rational pair), the transaction execution-unit limit (idx 17), the block
+ * execution-unit limit (idx 18), and the reference-script cost per byte (idx 30, the last Conway
+ * field).
  *
  * <p>{@code priceMem}/{@code priceSteps} are the Plutus execution-unit prices (lovelace per memory
  * unit / per CPU step) as exact rationals — the cardanoscan {@code priceMem}/{@code priceSteps}
@@ -60,7 +61,41 @@ public record ProtocolParams(
     long maxBlockBodySize,
     long maxBlockExUnitsMem,
     long maxBlockExUnitsSteps,
-    long drepDeposit) {
+    long drepDeposit,
+    long eMax) {
+
+  /**
+   * Compat overload: the pre-L-PRET 20-arg canonical signature (no {@code eMax}). {@code eMax = 0}
+   * is "unset", which the pool-retirement bound treats as "do not enforce" — the same posture
+   * {@code keyDeposit}/{@code govActionDeposit}/{@code drepDeposit} take on a tool/test path.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxBlockBodySize,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps,
+      long drepDeposit) {
+    this(
+        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
+        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
+        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, 0L);
+  }
 
   /**
    * Compat overload: the pre-AR4-01 19-arg canonical signature (no {@code drepDeposit}). Every

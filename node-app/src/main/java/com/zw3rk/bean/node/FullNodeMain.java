@@ -4704,6 +4704,22 @@ public final class FullNodeMain {
     // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
     // unit) so time-checking validators agree with the network.
     blockValidator.setSlotTime(SlotTime.forNetwork(network));
+    // L-PRET: the POOL rule bounds a pool_retirement certificate's epoch against the CURRENT epoch
+    // (cepoch < e <= cepoch + eMax), the one piece of chain context neither rule sequence already
+    // had. Both the follow path and admission resolve it from the slot they already judge at. An
+    // unnamed network leaves both inert — the bound must accept when its context is unknown, never
+    // reject (#156).
+    try {
+      EpochSchedule retirementEpochs = EpochSchedule.forNetwork(network);
+      blockValidator.setEpochOfSlot(retirementEpochs::epochOf);
+      mempool.setEpochOfSlot(retirementEpochs::epochOf);
+    } catch (IllegalArgumentException unknownNetwork) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "pool-retirement epoch bound: no epoch schedule for network '"
+              + network
+              + "' — the POOL eMax bound stays off");
+    }
     // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
     // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
     // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid

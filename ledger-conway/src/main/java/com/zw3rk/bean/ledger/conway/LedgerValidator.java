@@ -154,6 +154,28 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * L-PRET — the network's absolute-slot → epoch map, or {@code null} when the composition root has
+   * not wired one.
+   *
+   * <p>The POOL rule bounds a {@code pool_retirement} certificate's declared epoch against the
+   * <em>current</em> epoch, which no other rule in this validator needs, so it is the one piece of
+   * chain context that has to be supplied. It is a function of the slot rather than a fixed epoch
+   * because the slot is already threaded through both rule sequences (the block's own slot on the
+   * follow path, the mempool's effective slot at admission) — one seam, no second thing to keep in
+   * step with the tip.
+   *
+   * <p>{@code null} leaves {@link #requirePoolRetirementEpoch} inert, the same posture every other
+   * optional context here takes ({@code certState}, {@code govState}). It is never a licence to
+   * skip the rule: the worst an unwired root can do is accept what it accepted before.
+   */
+  private java.util.function.LongUnaryOperator epochOfSlot;
+
+  /** Wire the slot → epoch map the pool-retirement bound needs (see {@link #epochOfSlot}). */
+  public void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
+    this.epochOfSlot = epochOfSlot;
+  }
+
+  /**
    * Which amount test the withdrawal rule applies. See {@link
    * #requireWithdrawals(Transaction, RewardAccountView.AccountFacts, WithdrawalRule)}.
    */
@@ -697,6 +719,10 @@ public final class LedgerValidator implements AdmissionRules {
     // and independently of the phase-2 outcome, exactly like the min-fee rule above, so it binds on
     // the chain-invalid branch too (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
+    // L-PRET: the POOL retirement-epoch bound. A CERTS/POOL failure, decided before and
+    // independently of the phase-2 outcome, so it binds on the chain-invalid branch too — the same
+    // reasoning requireCertificateDeposits above carries.
+    requirePoolRetirementEpoch(tx, slot);
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     requireRefScriptSizeCap(tx); // RUL-03 ConwayTxRefScriptsSizeTooBig
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
@@ -2202,6 +2228,79 @@ public final class LedgerValidator implements AdmissionRules {
    * check is ({@link #requireGovernanceProposals}): an unset parameter on a tool/test path is not
    * evidence that the declared coin is wrong.
    */
+  /**
+   * L-PRET ({@code StakePoolRetirementWrongEpochPOOL}) — a {@code pool_retirement} certificate's
+   * declared epoch must satisfy the POOL rule's two-sided bound
+   *
+   * <pre>{@code cepoch < e && e <= cepoch + eMax}</pre>
+   *
+   * (cardano-ledger {@code Shelley/Rules/Pool.hs poolDelegationTransition}, which Conway's CERT
+   * rule reuses unchanged; {@code eMax} is {@code pp ^. ppEMaxL}, Conway pparams index 7).
+   *
+   * <p>bean checked neither half. {@code LedgerState.applyStakeCerts} scheduled whatever epoch the
+   * certificate named, so {@code (4, poolId, 0)} — legal on the wire, signed only by the pool's own
+   * cold key — was accepted, and the next boundary's {@code reapRetiredPools} (which reaps at
+   * {@code retiring <= newEpoch}) dropped the pool and cleared every delegation to it. The network
+   * rejected that transaction, so on chain the pool stays registered: bean's {@code nesPd} and its
+   * σ denominator diverge from the network two epochs later, silently. On the admission side bean
+   * packs and forges a transaction every stock node refuses.
+   *
+   * <p><b>Fail-open, and deliberately.</b> Both inputs must be present before the bound binds: a
+   * wired {@link #epochOfSlot}, a positive {@code eMax}, and a known slot. Any of them missing
+   * leaves the rule inert. This is the #156 discipline — a tightening whose context is not
+   * established must accept, never reject. Within the bound there is no false-reject room: it is
+   * upstream's predicate verbatim, over the enacted {@code eMax} and the epoch of the very slot
+   * the transaction is judged at, so a certificate the network accepted satisfies it by
+   * construction. The residual is a <em>stale</em> {@code eMax} after a governance change — no
+   * public network has ever changed it (mainnet/preprod/preview all run 18) and bean refreshes
+   * pparams on enactment, but a decrease bean had not yet applied would reject a retirement
+   * scheduled beyond the new horizon.
+   */
+  private void requirePoolRetirementEpoch(Transaction tx, OptionalLong slot) {
+    if (epochOfSlot == null
+        || pparams == null
+        || pparams.eMax() <= 0
+        || slot.isEmpty()
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    long currentEpoch = epochOfSlot.applyAsLong(slot.getAsLong());
+    long eMax = pparams.eMax();
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRetire retire)) {
+        continue;
+      }
+      long declared = retire.epoch();
+      if (currentEpoch < declared && declared <= currentEpoch + eMax) {
+        continue;
+      }
+      // firstInvalidEpoch is the wire's third field: the first epoch the upper bound excludes.
+      throw new ValidationException(
+          "pool retirement epoch "
+              + declared
+              + " outside ("
+              + currentEpoch
+              + ", "
+              + (currentEpoch + eMax)
+              + "] (StakePoolRetirementWrongEpochPOOL) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.StakePoolRetirementWrongEpoch(
+              currentEpoch, declared, currentEpoch + eMax + 1));
+    }
+  }
+
+  /**
+   * L-PRET on the admission path (TX-4's sibling): {@code slot} is the mempool's effective slot. A
+   * negative slot means "unknown" and is a no-op. Side-effect-free, like {@link
+   * #requireValidityInterval(Transaction, long)} beside which it runs.
+   */
+  public void requirePoolRetirementEpoch(Transaction tx, long slot) {
+    if (slot < 0) {
+      return;
+    }
+    requirePoolRetirementEpoch(tx, OptionalLong.of(slot));
+  }
+
   private void requireCertificateDeposits(Transaction tx) {
     if (pparams == null
         || (pparams.keyDeposit() <= 0 && pparams.drepDeposit() <= 0)
