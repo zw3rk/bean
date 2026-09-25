@@ -50,6 +50,44 @@ final class AdoptionSinkCoordinator implements BlockSink {
     }
   }
 
+  /**
+   * L-A3 — adopt a locally forged block only if it is still on the selected chain, deciding and
+   * applying under the one adoption lock.
+   *
+   * <p>{@code ForgeLoop} links the block into the {@code ChainDb} outside this lock, and a reorg
+   * switches the {@code ChainDb} outside it too. So a delayed self-adoption can find its block
+   * already displaced, and applying it would fold an orphan into every derived state. Checking
+   * membership <em>before</em> taking the lock is not enough: the reorg's sink phase could complete
+   * between the check and the apply.
+   *
+   * <p>Under the lock the check is sound in both orders. Every reorg switches the {@code ChainDb}
+   * first and then needs this lock for its sink phase. If the switch came before the check, the
+   * block is no longer selected and is discarded. If it comes after, the reorg's sink phase waits
+   * for this method to return and then rolls the sinks back to the fork point, which lies below the
+   * block — so the block is unwound. {@code afterApply} (the mempool drain of the block's
+   * transactions) runs inside the lock for the same reason: a rollback that re-admits drained
+   * transactions must never run between the apply and the drain.
+   *
+   * @return whether the block was applied; {@code false} means it was displaced and nothing ran
+   */
+  boolean adoptLocal(
+      LedgerPoint point,
+      byte[] rawBlock,
+      java.util.function.BooleanSupplier stillSelected,
+      Runnable afterApply) {
+    lock.lock();
+    try {
+      if (!stillSelected.getAsBoolean()) {
+        return false;
+      }
+      delegate.applyBlock(point, rawBlock);
+      afterApply.run();
+      return true;
+    } finally {
+      lock.unlock();
+    }
+  }
+
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
     lock.lock();

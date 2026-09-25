@@ -182,6 +182,56 @@ final class Regression_l_a3_delayed_self_adopt_never_folds_an_orphan {
     }
   }
 
+  /**
+   * (−) the decision itself goes stale: a reorg switches the ChainDb while the "still selected"
+   * check is being answered (the check answered {@code true} a moment earlier). A check taken
+   * outside the adoption lock would let the reorg's whole sink phase run before F's apply and leave
+   * F folded on top of C. Under the lock the reorg's sink phase is held until the adoption is done,
+   * and then unwinds F. The reorg is started from inside the check and proven parked on the
+   * adoption lock before the check returns.
+   */
+  @Test
+  void aReorgRacingTheSelectionCheckCannotSlipBetweenTheCheckAndTheApply(@TempDir Path dir)
+      throws Exception {
+    try (ChainDb db = open(dir)) {
+      Recording recording = new Recording();
+      AdoptionSinkCoordinator adoption = new AdoptionSinkCoordinator(recording);
+      seedParent(db, recording);
+      forgeOnParent(db);
+      AtomicReference<Throwable> reorgFailure = new AtomicReference<>();
+      AtomicReference<Thread> reorg = new AtomicReference<>();
+
+      boolean adopted =
+          adoption.adoptLocal(
+              new LedgerPoint(400, F_HASH),
+              raw(4),
+              () -> {
+                reorg.set(
+                    start(
+                        () ->
+                            new ReorgCoordinator(db, adoption)
+                                .reorg(P_HASH, P_POINT, List.of(competitor())),
+                        reorgFailure));
+                awaitCondition(
+                    () ->
+                        java.util.Arrays.equals(C_HASH, db.tip().orElseThrow().hash())
+                            && java.util.concurrent.locks.LockSupport.getBlocker(reorg.get())
+                                instanceof java.util.concurrent.locks.AbstractQueuedSynchronizer,
+                    "the reorg has switched the ChainDb and is parked on the adoption lock");
+                return true; // the answer F was selected, now stale
+              },
+              () -> recording.record("drain 400"));
+      reorg.get().join(TimeUnit.SECONDS.toMillis(WAIT_S));
+
+      assertEquals(null, reorgFailure.get(), "the reorg succeeds");
+      assertTrue(adopted);
+      assertEquals(
+          List.of("apply 300", "apply 400", "drain 400", "rollback 300", "apply 390"),
+          recording.events(),
+          "the reorg's sink phase runs only after the adoption, and unwinds F");
+    }
+  }
+
   /** (+) no reorg: the delayed callback applies the still-canonical block and drains it. */
   @Test
   void aStillCanonicalDelayedCallbackApplies(@TempDir Path dir) {

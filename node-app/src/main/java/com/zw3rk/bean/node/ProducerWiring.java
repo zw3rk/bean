@@ -380,7 +380,11 @@ final class ProducerWiring {
     };
   }
 
-  /** Apply a just-forged block through the same state sink used by network adoption. */
+  /**
+   * Apply a just-forged block through the same state sink used by network adoption, with <b>no</b>
+   * canonical check. Production uses {@link #selfAdoptForged(BlockSink, ForgeLoop.Forged, ChainDb,
+   * Runnable)}, which refuses a block a reorg has displaced (L-A3).
+   */
   static void selfAdoptForged(BlockSink adoptionSink, ForgeLoop.Forged forged) {
     if (adoptionSink == null) {
       return;
@@ -389,12 +393,56 @@ final class ProducerWiring {
         new LedgerPoint(forged.slot(), forged.hash()), forged.cardanoBlock());
   }
 
-  /** L-A3 seam (RED step): unchanged behaviour — applies unconditionally, then runs the drain. */
+  /**
+   * L-A3 — adopt a just-forged block locally only while it is still on {@code chainDb}'s selected
+   * chain, and run {@code afterApply} (the mempool drain of its transactions) only if it was.
+   *
+   * <p>{@code ForgeLoop} links the block into the chain store and this runs later, from {@code
+   * onForged}. A reorg can land in between: chain selection switches to a competing block and rolls
+   * the sinks back. Applying the forged block after that folds an orphan — ledger, rewards,
+   * governance and nonce state advanced by a block the network will never adopt — and draining its
+   * transactions strands them. Slot-based idempotency guards cannot catch it when the competitor has
+   * the lower slot.
+   *
+   * <p>"Still selected" means the selected chain holds this exact hash at this block number. With
+   * the production {@link AdoptionSinkCoordinator} the check, the apply and the drain run under its
+   * adoption lock, which every reorg's sink phase also needs — see {@link
+   * AdoptionSinkCoordinator#adoptLocal} for why that closes the race in both orders. With any other
+   * sink (or none) there is nothing to serialize against, so it is checked and applied in turn.
+   *
+   * @return whether the block was adopted; {@code false} means a reorg displaced it
+   */
   static boolean selfAdoptForged(
       BlockSink adoptionSink, ForgeLoop.Forged forged, ChainDb chainDb, Runnable afterApply) {
-    selfAdoptForged(adoptionSink, forged);
-    afterApply.run();
-    return true;
+    java.util.Objects.requireNonNull(chainDb, "chainDb");
+    LedgerPoint point = new LedgerPoint(forged.slot(), forged.hash());
+    java.util.function.BooleanSupplier selected =
+        () ->
+            chainDb
+                .atNumber(forged.blockNo())
+                .map(b -> java.util.Arrays.equals(b.hash(), forged.hash()))
+                .orElse(false);
+    boolean adopted;
+    if (adoptionSink instanceof AdoptionSinkCoordinator coordinator) {
+      adopted = coordinator.adoptLocal(point, forged.cardanoBlock(), selected, afterApply);
+    } else if (selected.getAsBoolean()) {
+      if (adoptionSink != null) {
+        adoptionSink.applyBlock(point, forged.cardanoBlock());
+      }
+      afterApply.run();
+      adopted = true;
+    } else {
+      adopted = false;
+    }
+    if (!adopted) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚒️  forged block %d at slot %d was displaced by a reorg before local adoption —"
+                  + " NOT applied to the ledger and its transactions stay in the mempool (L-A3)",
+              forged.blockNo(), forged.slot()));
+    }
+    return adopted;
   }
 
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
@@ -2058,10 +2106,6 @@ final class ProducerWiring {
               if (forgeAdoption != null) {
                 forgeAdoption.onForged(forged.blockNo(), forged.slot(), forged.hash());
               }
-              // M-04: ForgeLoop has already linked this block into ChainDb. Advance every derived
-              // state through the SAME sink used by follow before pruning/logging locally, so the
-              // exact-tip readiness point names this forged block before another led slot.
-              selfAdoptForged(localAdoptionSink, forged);
               // Defect B2: drain the txs that are ACTUALLY in the forged block — decoded from its
               // bytes — never the per-tick `capturedBody` snapshot. On a CERTIFYING RB (empty body)
               // or a v2 forge where the body supplier was not consulted this tick, capturedBody
@@ -2077,15 +2121,34 @@ final class ProducerWiring {
                 spec.poisonBench()
                     .onForged(forged.blockNo(), forged.slot(), forged.hash(), confirmed);
               }
-              if (!confirmed.isEmpty()) {
-                int before = mempool.size();
-                mempool.remove(confirmed, forged.slot());
-                int drained = before - mempool.size();
-                if (drained > 0) {
-                  LOG.log(
-                      System.Logger.Level.INFO,
-                      String.format("⚒️  block %d carried %d tx(s)", forged.blockNo(), drained));
-                }
+              // M-04: ForgeLoop has already linked this block into ChainDb. Advance every derived
+              // state through the SAME sink used by follow before pruning/logging locally, so the
+              // exact-tip readiness point names this forged block before another led slot.
+              // L-A3: only while the block is still selected — a reorg may have displaced it since
+              // the append. The drain runs inside the same adoption step, so a displaced block's
+              // transactions are never drained, and a reorg landing mid-adoption rolls back after
+              // the drain and re-admits them.
+              boolean adopted =
+                  selfAdoptForged(
+                      localAdoptionSink,
+                      forged,
+                      chainDb,
+                      () -> {
+                        if (confirmed.isEmpty()) {
+                          return;
+                        }
+                        int before = mempool.size();
+                        mempool.remove(confirmed, forged.slot());
+                        int drained = before - mempool.size();
+                        if (drained > 0) {
+                          LOG.log(
+                              System.Logger.Level.INFO,
+                              String.format(
+                                  "⚒️  block %d carried %d tx(s)", forged.blockNo(), drained));
+                        }
+                      });
+              if (!adopted) {
+                return; // displaced: bean's seats must not vote on an orphan's announcement either
               }
               // WP6: the EB is now forged + announced INSIDE the RB forge (the ForgeLoop's
               // announce source, from the tick's mempool overflow) — the old post-forge
