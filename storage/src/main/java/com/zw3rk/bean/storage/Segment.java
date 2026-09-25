@@ -46,6 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 final class Segment implements AutoCloseable {
 
+  private static final System.Logger LOG = System.getLogger(Segment.class.getName());
+
   /** A record's identity and byte locations within this segment, handed to the manager's index. */
   record Located(
       long blockNo,
@@ -81,6 +83,7 @@ final class Segment implements AutoCloseable {
   private final AtomicInteger inflight = new AtomicInteger();
 
   private long appendOffset;
+  private long pendingHealOffset = -1; // S-IMM-ENOSPC: torn-tail length recorded by #scan, or -1
   private long count;
   private long firstBlock = -1;
   private long lastBlock = -1;
@@ -88,6 +91,20 @@ final class Segment implements AutoCloseable {
   private long lastSlot = -1;
   private volatile boolean retired;
   private boolean dirty;
+
+  /**
+   * S-IMM-FSYNCERR — set once a durability force on this segment has failed, and never cleared.
+   *
+   * <p>A failed {@code fsync} is not a transient condition to retry. Since Linux 4.13 the kernel
+   * reports a writeback error <em>once</em> and then drops the dirty pages; a second {@code force}
+   * therefore returns success on data that no longer exists anywhere. Leaving {@code dirty} set and
+   * letting the next cadence retry — which is what this did — converts "the disk lost your blocks"
+   * into "everything is durable", and {@code ImmutableDb.sync()} then publishes {@code durableTip =
+   * tip} for records that are not on disk. That is the frontier the UTxO-overlay checkpoint is
+   * clamped to. Durability for this segment cannot be re-established in this process, so it is
+   * refused from here on and an operator has to intervene.
+   */
+  private boolean fsyncFailed;
 
   /** Open (creating if absent) the segment file. The caller must {@link #scan} before appending. */
   Segment(int id, Path file) {
@@ -194,7 +211,12 @@ final class Segment implements AutoCloseable {
       if (!readOnly && dirty) {
         // Deferred appends must not outlive the descriptor that buffered them: force with the same
         // durability close() would have given them, so releasing is never weaker than closing.
-        c.force(true);
+        try {
+          c.force(true);
+        } catch (IOException | RuntimeException failure) {
+          poisonDurability(failure); // S-IMM-FSYNCERR: still unrecoverable when it happens here
+          throw failure;
+        }
         dirty = false;
       }
       channel = null;
@@ -208,6 +230,79 @@ final class Segment implements AutoCloseable {
   /** Descriptors opened process-wide — the test seam that pins the laziness (-20). */
   static final java.util.concurrent.atomic.AtomicLong CHANNEL_OPENS =
       new java.util.concurrent.atomic.AtomicLong();
+
+  /**
+   * Test seam (S-IMM-FORCEORDER): when non-null, every durability force records the segment id it
+   * just made durable, in order. Null in production — a volatile null check per fsync, which is
+   * free next to the fsync itself — and the only way to observe a barrier whose whole content is
+   * the ORDER of two syscalls.
+   */
+  @SuppressWarnings("NonFinalStaticField")
+  static volatile java.util.function.IntConsumer forceRecorderForTest;
+
+  /**
+   * The one place a durability force is issued (S-IMM-FSYNCERR). Refuses outright once a previous
+   * force on this segment has failed, and poisons the segment when this one does.
+   */
+  private void forceForDurability() throws IOException {
+    requireDurable();
+    try {
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_FSYNC);
+      channel().force(false);
+    } catch (IOException | RuntimeException failure) {
+      poisonDurability(failure);
+      throw failure;
+    }
+  }
+
+  /** Refuse any durability claim on a segment whose force has already failed once. */
+  private void requireDurable() {
+    if (fsyncFailed) {
+      throw new StorageException(
+          "segment "
+              + file
+              + " has an unrecoverable fsync failure; its durability cannot be re-established"
+              + " (S-IMM-FSYNCERR) — the settled store must not advance its durable frontier");
+    }
+  }
+
+  /** Mark durability permanently lost for this segment, loudly and exactly once. */
+  private void poisonDurability(Throwable cause) {
+    if (fsyncFailed) {
+      return;
+    }
+    fsyncFailed = true;
+    LOG.log(
+        System.Logger.Level.ERROR,
+        "✗ fsync of settled segment "
+            + file
+            + " FAILED — the pages it covered may have been dropped by the kernel and cannot be"
+            + " re-written; this store will not advance its durable frontier again"
+            + " (S-IMM-FSYNCERR)",
+        cause);
+  }
+
+  /**
+   * Raise the {@link IOException} a failing filesystem would have raised, when the module's fault
+   * harness has armed {@link
+   * RollbackUtxoStoreSupport.FaultPoint#IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE}. A no-op otherwise.
+   */
+  private static void injectedWriteFailure() throws IOException {
+    try {
+      RollbackUtxoStoreSupport.fault(
+          RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE);
+    } catch (RuntimeException injected) {
+      throw new IOException("injected segment write failure", injected);
+    }
+  }
+
+  /** Note a completed durability force for {@link #forceRecorderForTest}. */
+  private void recordForce() {
+    java.util.function.IntConsumer recorder = forceRecorderForTest;
+    if (recorder != null) {
+      recorder.accept(id);
+    }
+  }
 
   /** Whether this segment currently holds an open descriptor (test seam, -20). */
   synchronized boolean hasOpenChannel() {
@@ -485,17 +580,21 @@ final class Segment implements AutoCloseable {
             "truncated or corrupt settled record tail in " + file + " at " + pos + "/" + fileSize);
       }
       appendOffset = pos;
-      // Heal the torn tail ON DISK, not only in memory. Setting appendOffset alone leaves the
-      // half-written bytes past pos in the file: while this segment is still the tail nothing
+      // The torn tail must be healed ON DISK, not only in memory. Setting appendOffset alone leaves
+      // the half-written bytes past pos in the file: while this segment is still the tail nothing
       // notices (this scan is the lenient one), but the moment it is SEALED every later open scans
       // it with requireCompleteTail and throws above — on every boot, forever, until an operator
       // deletes the segment by hand. Re-appending does not reliably cover them either: a shorter
-      // record leaves stale bytes between the new end and the old one. force(true) because the
-      // length is metadata, so the shortened file must be durable before anything is appended past
-      // it. EbTxStore.scan already does exactly this (BEAN-AR-20260818-07).
+      // record leaves stale bytes between the new end and the old one (BEAN-AR-20260818-07).
+      //
+      // S-IMM-ENOSPC: the heal is only RECORDED here, not performed. Shortening a file is
+      // irreversible, and this scan runs BEFORE the caller checks record identity and block
+      // continuity — so a store that is about to be rejected would have been silently shortened
+      // first, leaving the operator with less data than they had and an open that still fails.
+      // {@link #healTornTail} performs it, and the caller runs it once it has accepted the scan.
+      // {@link #append} also runs it first, so no writer can ever land a record in front of one.
       if (!readOnly && pos < fileSize) {
-        channel().truncate(pos);
-        channel().force(true);
+        pendingHealOffset = pos;
       }
       return out;
     } catch (IOException e) {
@@ -519,6 +618,7 @@ final class Segment implements AutoCloseable {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot append");
     }
+    healTornTail(); // never write a record in front of a recorded torn tail (S-IMM-ENOSPC)
     try {
       ByteBuffer prefix = ByteBuffer.allocate(RECORD_PREFIX);
       prefix.putLong(blockNo).putLong(slotNo).putInt(hash.length).flip();
@@ -529,6 +629,7 @@ final class Segment implements AutoCloseable {
       // the last complete record. Recovery must heal that on disk, not only in memory (see #scan).
       RollbackUtxoStoreSupport.fault(
           RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_APPEND_IDENTITY);
+      injectedWriteFailure(); // S-IMM-ENOSPC seam: a filesystem error with the record part-written
       long headerOffset = p + Integer.BYTES;
       long bodyOffset = headerOffset + header.length + Integer.BYTES;
       ByteBuffer suffix =
@@ -536,8 +637,9 @@ final class Segment implements AutoCloseable {
       suffix.putInt(header.length).put(header).putInt(body.length).put(body).flip();
       appendOffset = writeFullyAt(suffix, p);
       if (fsync) {
-        channel().force(false); // fsync the settled block so a crash cannot lose it (C-2)
+        forceForDurability(); // fsync the settled block so a crash cannot lose it (C-2)
         dirty = false;
+        recordForce();
       } else {
         dirty = true;
       }
@@ -549,8 +651,56 @@ final class Segment implements AutoCloseable {
       return new Located(
           blockNo, slotNo, hash.clone(), headerOffset, header.length, bodyOffset, body.length);
     } catch (IOException e) {
-      throw new StorageException("appending block " + blockNo + " to " + file + " failed", e);
+      // S-IMM-ENOSPC: the write failed with the record part-written and THIS PROCESS STILL RUNNING,
+      // so the append cleans up after itself. `appendOffset` is only advanced by the final write
+      // above, so it still names the end of the last complete record; shortening the file to it
+      // undoes the partial record entirely. Without this, the next (shorter) record does not cover
+      // the leftover bytes and a suffix of the failed body survives past the new end — which the
+      // lenient tail scan can later emit as a record whenever its length fields happen to fit,
+      // making the store unopenable on `discontinuous immutable block numbers`.
+      //
+      // force(true) because the length is metadata: the shortened file must be durable before
+      // anything is appended past it. A failure to heal is added as a suppressed cause rather than
+      // replacing the original — the write error is the diagnosis, the failed heal is a detail.
+      StorageException failure =
+          new StorageException("appending block " + blockNo + " to " + file + " failed", e);
+      try {
+        channel().truncate(appendOffset);
+        channel().force(true);
+      } catch (IOException | RuntimeException healFailed) {
+        failure.addSuppressed(healFailed);
+      }
+      throw failure;
     }
+  }
+
+  /**
+   * Perform the torn-tail heal {@link #scan} recorded, if any: shorten the file to its last
+   * complete record and make that length durable. A no-op when nothing is pending or the segment is
+   * read-only.
+   *
+   * <p>Separate from {@code scan} on purpose (S-IMM-ENOSPC): truncation cannot be undone, so it
+   * must not happen until the caller has accepted the records the scan returned. {@link ImmutableDb}
+   * calls it once its identity and continuity checks have passed; {@link #append} calls it before
+   * writing, so the heal can never be skipped by a writer.
+   */
+  void healTornTail() {
+    if (readOnly || pendingHealOffset < 0) {
+      return;
+    }
+    long healTo = pendingHealOffset;
+    try {
+      channel().truncate(healTo);
+      channel().force(true); // the length is metadata: durable before anything is appended past it
+    } catch (IOException e) {
+      throw new StorageException("healing the torn tail of segment " + file + " failed", e);
+    }
+    pendingHealOffset = -1;
+  }
+
+  /** Whether {@link #scan} found a torn tail that {@link #healTornTail} has still to remove. */
+  boolean hasPendingHeal() {
+    return pendingHealOffset >= 0;
   }
 
   /** Force buffered appends to disk — call after a batch of {@code append(..., false)}. */
@@ -558,16 +708,18 @@ final class Segment implements AutoCloseable {
     if (readOnly) {
       throw new IllegalStateException("read-only immutable segment cannot sync");
     }
+    requireDurable(); // refuse before the dirty check: a poisoned segment is never "clean"
     if (!dirty) {
       return false;
     }
     try {
-      channel().force(false);
-      dirty = false;
-      return true;
+      forceForDurability();
     } catch (IOException e) {
       throw new StorageException("fsync of segment " + file + " failed", e);
     }
+    dirty = false;
+    recordForce();
+    return true;
   }
 
   /**
@@ -640,7 +792,12 @@ final class Segment implements AutoCloseable {
     }
     try {
       if (!readOnly) {
-        c.force(true);
+        try {
+          c.force(true);
+        } catch (IOException | RuntimeException failure) {
+          poisonDurability(failure); // S-IMM-FSYNCERR
+          throw failure;
+        }
       }
       c.close();
     } catch (IOException e) {

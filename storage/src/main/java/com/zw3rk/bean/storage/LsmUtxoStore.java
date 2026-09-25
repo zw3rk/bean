@@ -65,6 +65,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
+  private static final System.Logger LOG = System.getLogger(LsmUtxoStore.class.getName());
+
   /** Default compaction fanout: a level is merged once it holds this many runs. */
   public static final int DEFAULT_FANOUT = 4;
 
@@ -678,21 +680,61 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * Discard <b>all</b> state — every run and the whole memtable — leaving an empty store with an
    * empty manifest. The live-UTxO layer uses this for a hard reset: rebuilding the live set from
    * the snapshot base when a resumed overlay's point cannot be aligned to the chain.
-   * Flush/compaction- exclusive; the empty run set is committed to the manifest before the
+   * Flush/compaction-exclusive; the empty run set is committed to the manifest before the
    * superseded files are deleted, so a crash mid-truncate still opens to a consistent (empty)
    * store.
+   *
+   * <p><b>S-LSM-TRUNCATE.</b> This used to rewind {@code nextRunSeq} to 0 and then let a failing
+   * {@code deleteRunFiles} escape. An IO error there left {@code run-00000000.*} on disk with the
+   * sequence pointing back at that name, so the very next flush hit {@link UtxoRun}'s "refusing to
+   * replace existing run files" and the live overlay was wedged until restart — and the throw
+   * escaped {@code SnapshotUtxoLsm.reset} before {@code head}/{@code volatilePoints}/{@code
+   * undoLog} were reset. Three things keep that shut, in order of how much they carry:
+   *
+   * <ul>
+   *   <li>{@code nextRunSeq} is <b>never rewound</b>. Run names stay monotone for the life of the
+   *       store, so a file that outlives its manifest entry can never collide with a future run.
+   *       This alone removes the wedge, whatever the delete does.
+   *   <li>The in-memory reset runs in a {@code finally}, so a manifest failure cannot leave a
+   *       populated memtable sitting behind an emptied run set.
+   *   <li>The delete is <b>post-commit cleanup and best-effort</b>. Once the empty manifest is
+   *       published these files are orphans by definition — precisely what {@code
+   *       deleteRunFilesNotIn} sweeps at the next open — so failing to unlink them costs disk
+   *       space, not correctness, and must not be reported as a failed reset.
+   * </ul>
+   *
+   * <p>Note the manifest is still committed <em>before</em> the delete, not after: the manifest is
+   * the authority, and deleting first would mean a crash in the middle leaves it naming run files
+   * that no longer exist — a store that does not open at all.
    */
   public synchronized void truncate() throws IOException {
     List<RunRef> old = runs.get();
-    runs.set(List.of());
-    nextRunSeq = 0;
-    highestFlushedSlot = -1;
-    persistManifest(); // commit the empty run set first
-    for (RunRef rr : old) {
-      closeQuietly(rr.run());
-      deleteRunFiles(rr.name());
+    try {
+      runs.set(List.of());
+      highestFlushedSlot = -1;
+      persistManifest(); // commit the empty run set first — the manifest is the authority
+    } finally {
+      for (RunRef rr : old) {
+        closeQuietly(rr.run());
+      }
+      memtable.clear();
     }
-    memtable.clear();
+    List<String> orphaned = new ArrayList<>();
+    for (RunRef rr : old) {
+      try {
+        deleteRunFiles(rr.name());
+      } catch (IOException | RuntimeException cleanupFailed) {
+        orphaned.add(rr.name());
+      }
+    }
+    if (!orphaned.isEmpty()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ could not unlink superseded LSM run files after a reset: "
+              + orphaned
+              + " — they are orphans (the manifest no longer names them) and the next open sweeps"
+              + " them; the store is usable and run names stay monotone (S-LSM-TRUNCATE)");
+    }
   }
 
   private void compactSegment(List<RunRef> cur, int start, int end, int level) throws IOException {
@@ -701,11 +743,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     long minSlot = segment.stream().mapToLong(RunRef::minSlot).min().orElse(0);
     long maxSlot = segment.stream().mapToLong(RunRef::maxSlot).max().orElse(0);
 
+    // S-LSM-COMPACT-HEAP: stream the merge. mergeIterator already emits strictly ascending,
+    // deduplicated keys, so the unsorted UtxoRun.build that used to be here was buffering an index
+    // record per key (~100 B) purely to sort a stream that was already sorted — synchronously, on
+    // the fold thread, under this monitor. A from-genesis node has no snapshot base, so its entire
+    // live set passes through one bottom-level merge: > 1 GB at mainnet scale, in one burst, and
+    // identically again on every retry. The count is not known until the stream is drained
+    // (shadowed entries and dropped tombstones are only discovered on the way through), hence the
+    // count-TOLERANT builder; the bound is the sum of the inputs, since the merge can only ever
+    // emit fewer records than it consumes.
+    long mergedUpperBound = 0;
+    for (RunRef rr : segment) {
+      mergedUpperBound = Math.addExact(mergedUpperBound, rr.entryCount());
+    }
     UtxoRun merged =
-        UtxoRun.build(
+        UtxoRun.buildSortedUpTo(
             providerDirectory,
             runName(nextRunSeq),
             mergeIterator(segment, dropTombstones, baseFloor),
+            mergedUpperBound,
             bitsPerKey);
     try {
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);

@@ -136,7 +136,20 @@ final class RollbackUtxoStoreSupport {
     // Fires immediately after a segment record's IDENTITY bytes (blockNo/slotNo/hashLen/hash) are
     // written and before its header/body — the exact position at which a crash leaves a torn tail
     // that recovery has to heal on disk, not just in memory.
-    IMMUTABLE_SEGMENT_APPEND_IDENTITY;
+    IMMUTABLE_SEGMENT_APPEND_IDENTITY,
+    // Fires immediately after the directory fsync that makes a NEWLY CREATED segment file's
+    // directory entry durable, and therefore before that segment's first record (S-IMM-DIRSYNC).
+    IMMUTABLE_SEGMENT_DIRECTORY_FSYNC,
+    // Fires immediately BEFORE a segment's durability force. Injecting here models the Linux >= 4.13
+    // contract that an fsync error is reported once and the dirty pages are then dropped: the first
+    // force fails, the retry "succeeds" on data that is gone (S-IMM-FSYNCERR).
+    IMMUTABLE_SEGMENT_FSYNC,
+    // Fires where a FILESYSTEM error (the ENOSPC of 2026-09-13) aborts a record append whose front
+    // is already on disk. Distinct from IMMUTABLE_SEGMENT_APPEND_IDENTITY, which models a crash:
+    // there the process is gone and only recovery can heal, here the append is still on the stack
+    // and must clean up after itself, so the harness's failure is converted to the IOException the
+    // write itself would have raised (S-IMM-ENOSPC).
+    IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE;
 
     static List<FaultPoint> settlementPoints() {
       return List.of(

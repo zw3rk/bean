@@ -94,6 +94,23 @@ public final class UtxoRun implements AutoCloseable {
    * the benefit and the per-lookup key confirmation already guards correctness:
    * {@code -Dcardano.bean.utxorun.skipSortCheck=true}.
    */
+  /**
+   * Index records the UNSORTED {@link #build} has held on heap, process-wide (S-LSM-COMPACT-HEAP).
+   *
+   * <p>{@code build} must collect a {@code Rec} per entry — key, offset and length, ~100 B once the
+   * array headers are counted — because it has to sort them before it can write the index. That is
+   * the whole reason a caller with an already-sorted stream must use {@link #buildSorted} or {@link
+   * #buildSortedUpTo} instead. Counted once per build rather than per record, so it costs one
+   * atomic add on a path that has just written a whole run.
+   */
+  private static final java.util.concurrent.atomic.AtomicLong HEAP_BUFFERED_INDEX_RECORDS =
+      new java.util.concurrent.atomic.AtomicLong();
+
+  /** @see #HEAP_BUFFERED_INDEX_RECORDS */
+  public static long heapBufferedIndexRecords() {
+    return HEAP_BUFFERED_INDEX_RECORDS.get();
+  }
+
   private static final boolean SKIP_SORT_CHECK =
       Boolean.getBoolean("cardano.bean.utxorun.skipSortCheck");
 
@@ -199,6 +216,7 @@ public final class UtxoRun implements AutoCloseable {
         }
       }
 
+      HEAP_BUFFERED_INDEX_RECORDS.addAndGet(recs.size());
       recs.sort((a, b) -> compareKey(a.key, b.key));
 
       BloomFilter bloom = BloomFilter.create(recs.size(), bitsPerKey);
@@ -290,6 +308,7 @@ public final class UtxoRun implements AutoCloseable {
           }
         }
       }
+      HEAP_BUFFERED_INDEX_RECORDS.addAndGet(recs.size());
       recs.sort((left, right) -> compareKey(left.key, right.key));
       BloomFilter bloom = BloomFilter.create(recs.size(), bitsPerKey);
       for (Rec record : recs) {
@@ -448,9 +467,52 @@ public final class UtxoRun implements AutoCloseable {
       long expectedCount,
       int bitsPerKey)
       throws IOException {
-    if (expectedCount < 0) {
+    return buildSortedInternal(directory, name, sortedEntries, expectedCount, true, bitsPerKey);
+  }
+
+  /**
+   * Count-tolerant sibling of {@link #buildSorted}: the caller knows only an UPPER BOUND on how many
+   * records the sorted stream will yield (S-LSM-COMPACT-HEAP).
+   *
+   * <p>This is what an LSM compaction has. {@code mergeIterator} already emits strictly ascending,
+   * deduplicated keys, but how many it will emit is not known until it has been drained: shadowed
+   * entries and dropped tombstones are only discovered on the way through. Before this existed,
+   * compaction therefore used the unsorted {@link #build}, which buffers an index record per key
+   * (~100 B) purely so it can sort a stream that was already sorted — on the fold thread, under the
+   * store monitor, with a from-genesis node's entire live set in one bottom-level merge. That is a
+   * deterministic OOM cliff that repeats on every retry.
+   *
+   * <p>The trick is small: write a placeholder count into the index header, stream the records
+   * exactly as {@link #buildSorted} does, then patch the header with the drained count before the
+   * index is fsync'd. Heap is bounded by the bloom filter (sized for {@code maximumCount}, a few
+   * bits per key) plus the current entry. The strict-ascending check is unchanged — an out-of-order
+   * or duplicate key is still refused, which is what keeps a corrupt merge from becoming a silently
+   * misrouted binary search.
+   *
+   * @param maximumCount an upper bound on the stream's length; exceeding it is refused
+   */
+  static UtxoRun buildSortedUpTo(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      String name,
+      Iterator<Entry> sortedEntries,
+      long maximumCount,
+      int bitsPerKey)
+      throws IOException {
+    return buildSortedInternal(directory, name, sortedEntries, maximumCount, false, bitsPerKey);
+  }
+
+  private static UtxoRun buildSortedInternal(
+      RollbackUtxoStoreSupport.SecureDirectory directory,
+      String name,
+      Iterator<Entry> sortedEntries,
+      long declaredCount,
+      boolean exactCount,
+      int bitsPerKey)
+      throws IOException {
+    if (declaredCount < 0) {
       throw new IllegalArgumentException("expectedCount must be non-negative");
     }
+    long expectedCount = declaredCount;
     String datName = name + ".dat";
     String idxName = name + ".idx";
     String bloomName = name + ".bloom";
@@ -503,10 +565,16 @@ public final class UtxoRun implements AutoCloseable {
           bloom.add(h1(key), h2(key));
           count++;
         }
-        if (count != expectedCount) {
+        if (exactCount && count != expectedCount) {
           throw new StorageException(
               "sorted run input count " + count + " != declared " + expectedCount);
         }
+      }
+      if (!exactCount) {
+        // Patch the placeholder with the drained count, before the index is fsync'd below. The
+        // header is 16 B (magic ‖ version ‖ count), so the count lives at offset 8 and nothing
+        // after it moves — the record region was written at its final size.
+        patchProviderIndexCount(directory, idxName, count);
       }
       try (DataOutputStream out =
           new DataOutputStream(new BufferedOutputStream(directory.createOutput(bloomName)))) {
@@ -535,6 +603,22 @@ public final class UtxoRun implements AutoCloseable {
           idxCreated ? idxName : null,
           bloomCreated ? bloomName : null);
       throw failure;
+    }
+  }
+
+  /** Overwrite the record count in an already-written run index header (see buildSortedUpTo). */
+  private static void patchProviderIndexCount(
+      RollbackUtxoStoreSupport.SecureDirectory directory, String idxName, long count)
+      throws IOException {
+    try (FileChannel channel =
+        directory.openFileChannel(idxName, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+      java.nio.ByteBuffer header = java.nio.ByteBuffer.allocate(Long.BYTES).putLong(count).flip();
+      while (header.hasRemaining()) {
+        int written = channel.write(header, 8L + header.position());
+        if (written <= 0) {
+          throw new IOException("no progress patching the run index count of " + idxName);
+        }
+      }
     }
   }
 

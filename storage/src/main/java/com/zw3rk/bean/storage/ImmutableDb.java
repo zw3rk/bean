@@ -379,19 +379,25 @@ public final class ImmutableDb implements AutoCloseable {
     // Roll over to a fresh segment when the active one has reached its seal limit. The just-sealed
     // segment stays open for reads; only the tail moves.
     if (sealPolicy.shouldSeal(active.byteLen(), active.firstSlot(), slotNo)) {
-      active = openSegment(active.id() + 1);
-      active.scan();
+      active = createSegmentDurably(active.id() + 1);
+    }
+    if (fsync) {
+      // OLDER SEGMENTS FIRST (S-IMM-FORCEORDER). A forced append can follow deferred appends in a
+      // segment that was just sealed, and those must be on disk BEFORE the new record, not after:
+      // forcing the new segment first leaves a window in which a crash makes the newest record
+      // durable while a predecessor is not — a hole in the middle of the very prefix `durableTip`
+      // is about to declare whole, which recovery then meets as a discontinuity. `segments` is a
+      // NavigableMap keyed by segment id, so this iterates in chain order; the active (tail)
+      // segment is excluded because the append below forces it, and that force must come last.
+      for (Segment segment : segments.values()) {
+        if (segment != active && segment.sync()) {
+          fsyncs.incrementAndGet();
+        }
+      }
     }
     indexLocated(active.id(), active.append(blockNo, slotNo, hash, header, body, fsync));
     if (fsync) {
       fsyncs.incrementAndGet();
-      // A forced append can follow deferred appends in a segment that was just sealed. Force those
-      // older dirty segments too before publishing a chain-wide durable prefix.
-      for (Segment segment : segments.values()) {
-        if (segment.sync()) {
-          fsyncs.incrementAndGet();
-        }
-      }
       durableTip = tip;
     }
   }
@@ -582,16 +588,35 @@ public final class ImmutableDb implements AutoCloseable {
    */
   @Override
   public synchronized void close() {
+    RuntimeException failure = null;
     try {
       if (!readOnly) {
         sync();
         writeIndex(); // persist the segment-aware index so the next open skips the scan
       }
+    } catch (IOException e) {
+      failure = new StorageException("closing ImmutableDb at " + dir + " failed", e);
+    } catch (RuntimeException e) {
+      // S-IMM-FSYNCERR: an unrecoverable segment fsync failure arrives here out of sync(). The
+      // index sidecar is a CLAIM that every indexed record is on disk at the recorded offsets, so
+      // it must not be published for a store whose durability has failed — the next open then
+      // rebuilds from what the segments actually contain. The descriptors are still released
+      // below, and the failure still reaches the caller.
+      failure = e;
+    }
+    try {
       for (Segment seg : segments.values()) {
         seg.close();
       }
-    } catch (IOException e) {
-      throw new StorageException("closing ImmutableDb at " + dir + " failed", e);
+    } catch (RuntimeException e) {
+      if (failure == null) {
+        failure = e;
+      } else {
+        failure.addSuppressed(e);
+      }
+    }
+    if (failure != null) {
+      throw failure;
     }
   }
 
@@ -855,8 +880,7 @@ public final class ImmutableDb implements AutoCloseable {
     List<Integer> ids = listSegmentIds(dir, readOnly, maximumSegmentCount(maxBlocks));
     if (ids.isEmpty()) {
       if (!readOnly) {
-        active = openSegment(0);
-        active.scan();
+        active = createSegmentDurably(0);
       }
       return;
     }
@@ -938,6 +962,38 @@ public final class ImmutableDb implements AutoCloseable {
       }
     }
     active = segments.get(ids.get(ids.size() - 1)); // highest id is the tail
+    // S-IMM-ENOSPC: only NOW, past every identity and continuity check above, is the torn-tail heal
+    // allowed to run — it shortens the file irreversibly, and a store this open is about to reject
+    // must be handed back to the operator with every byte it had. Only the tail can carry one: a
+    // sealed segment is scanned with requireCompleteTail, which throws instead of recording a heal.
+    active.healTornTail();
+  }
+
+  /**
+   * Create segment {@code id} and make the <em>directory entry</em> that names it durable before
+   * anything is written into it (S-IMM-DIRSYNC).
+   *
+   * <p>{@code channel.force} on the segment makes its <em>contents</em> durable; it says nothing
+   * about the link that lets the file be found again. A crash after {@link #sync()} returned but
+   * before the new file's directory entry reached the platter therefore loses the entire segment —
+   * up to a full seal limit of settled blocks — while {@code durableTip} had already published them
+   * as durable. Reopen then succeeds with a silently regressed tip, and the UTxO-overlay checkpoint
+   * that was clamped to that tip sits above the store: a pointer-only {@code REALIGN_TO_TIP} with
+   * no value undo. Every sibling store in the module already takes this barrier after a create or
+   * an unlink ({@code UtxoRun}, {@code LsmUtxoStore}, {@code VolatileFragmentStore}, {@code
+   * EbTxStore}); the settled store took it only for the index-sidecar rename.
+   *
+   * <p>{@link Segment#scan()} is what materialises the file — the descriptor is opened lazily (-20)
+   * — so the barrier belongs after it and before the caller's first {@code append}. Cost is one
+   * directory fsync per seal (512 MiB of chain by default), not per block.
+   */
+  private Segment createSegmentDurably(int id) {
+    Segment segment = openSegment(id);
+    segment.scan(); // opens the descriptor with CREATE, so the file exists from here
+    forceDirectory(dir);
+    RollbackUtxoStoreSupport.fault(
+        RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_DIRECTORY_FSYNC);
+    return segment;
   }
 
   private Segment openSegment(int id) {
