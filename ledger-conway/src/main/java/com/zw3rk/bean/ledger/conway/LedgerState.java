@@ -26,6 +26,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -1569,6 +1570,17 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Replace the pots and the frozen fee snapshot together, verbatim — the restore seam for a caller
+   * that captured both (an undo record). Unlike {@link #seedPots}, it does not re-derive the frozen
+   * value from the fee pot: that re-derivation is a bootstrap stand-in, and applied on a rollback
+   * it would overwrite the real frozen {@code ssFee} with the live pot (L-CKPT).
+   */
+  public void restorePots(Pots pots, long rewardFeeSnapshot) {
+    this.pots = pots;
+    this.rewardFeeSnapshot = rewardFeeSnapshot;
+  }
+
+  /**
    * sigma-7b: the fee pot FROZEN at the last epoch boundary -- upstream's {@code ssFee}, recorded
    * by SNAP ({@code Snap.hs:96-102}) and the only fee value the reward update may consume ({@code
    * rPot = ssFee <> deltaR1}, {@code PulsingReward.hs:139}). The live {@code pots.fees()} keeps
@@ -2803,7 +2815,61 @@ public final class LedgerState implements RewardAccountView {
       // every donation accrued so far that epoch and the treasury comes up short by exactly that
       // sum
       // at the next boundary. Not derivable from anything else in the checkpoint.
-      long pendingTreasuryDonation) {
+      long pendingTreasuryDonation,
+      // The fee pot FROZEN at the last boundary (upstream ssFee, see #rewardFeeSnapshot()), which
+      // the next reward update consumes. It differs from pots.fees() by every fee accrued since
+      // that boundary, so it cannot be re-derived from the pot (L-CKPT). Empty = not carried (a
+      // checkpoint written before v8, or a construction site that predates the field): restore()
+      // then falls back to pots.fees(), the pre-L-CKPT behaviour.
+      OptionalLong rewardFeeSnapshot) {
+
+    /**
+     * Without the frozen fee snapshot — the pre-v8 shape. Kept so every existing construction site
+     * (and every checkpoint written before the field travelled) still means the same thing: restore
+     * re-derives the frozen value from the live fee pot.
+     */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+        Map<String, LeiosKeyState> poolLeiosKeys,
+        long pendingTreasuryDonation) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          poolLeiosKeys,
+          pendingTreasuryDonation,
+          OptionalLong.empty());
+    }
 
     /**
      * Without the pending treasury donation — the pre-v6 shape. Kept so every existing construction
@@ -2923,6 +2989,7 @@ public final class LedgerState implements RewardAccountView {
       currentPoolParams = Map.copyOf(currentPoolParams);
       proposalDeposits = Map.copyOf(proposalDeposits);
       poolLeiosKeys = Map.copyOf(poolLeiosKeys);
+      rewardFeeSnapshot = rewardFeeSnapshot == null ? OptionalLong.empty() : rewardFeeSnapshot;
     }
   }
 
@@ -2958,7 +3025,9 @@ public final class LedgerState implements RewardAccountView {
         govActionLifetime,
         proposalDeposits,
         poolLeiosKeys,
-        pendingTreasuryDonation);
+        pendingTreasuryDonation,
+        // Carried with the pots it was frozen from: no pots, no frozen fee value.
+        pots == null ? OptionalLong.empty() : OptionalLong.of(rewardFeeSnapshot));
   }
 
   /**
@@ -2977,11 +3046,11 @@ public final class LedgerState implements RewardAccountView {
     rewardBalances.putAll(snap.rewardBalances());
     bumpAccountsVersion();
     pots = snap.pots().orElse(null);
-    // sigma-7b: the checkpoint format does not (yet) carry the frozen fee snapshot, so a restore
-    // re-derives it from the restored pot -- the same stand-in seedPots uses. It overstates by the
-    // fees accrued since the last boundary BEFORE the checkpoint was cut; the imprecision is
-    // confined to the first post-restore boundary and self-corrects at the next freeze.
-    rewardFeeSnapshot = pots == null ? 0 : pots.fees();
+    // sigma-7b / L-CKPT: the frozen fee snapshot travels with the checkpoint (v8). A checkpoint
+    // that does not carry it (pre-v8) re-derives it from the restored pot -- the same stand-in
+    // seedPots uses, and exactly the pre-v8 behaviour. That stand-in overstates by the fees accrued
+    // since the last boundary before the checkpoint was cut, until the next freeze.
+    rewardFeeSnapshot = snap.rewardFeeSnapshot().orElse(pots == null ? 0 : pots.fees());
     rewardParams = snap.rewardParams().orElse(null);
     poolParams.clear();
     poolParams.putAll(snap.poolParams());

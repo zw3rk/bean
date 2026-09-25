@@ -1087,9 +1087,12 @@ public final class LedgerAccountingProvider {
                 () ->
                     new IllegalStateException(
                         "cannot transfer treasury donations without exact pots"));
-    ledger.seedPots(
+    // restorePots, not seedPots: a donation moves only the treasury and must leave the frozen
+    // ssFee alone (seedPots would re-derive it from the live fee pot).
+    ledger.restorePots(
         new Pots(
-            Math.addExact(pots.treasury(), pendingTreasuryDonation), pots.reserves(), pots.fees()));
+            Math.addExact(pots.treasury(), pendingTreasuryDonation), pots.reserves(), pots.fees()),
+        ledger.rewardFeeSnapshot());
     pendingTreasuryDonation = 0;
   }
 
@@ -1181,6 +1184,7 @@ public final class LedgerAccountingProvider {
         copy(lastBlockFingerprint),
         pendingTreasuryDonation,
         ledger.pots(),
+        ledger.rewardFeeSnapshot(),
         ledger.poolDeposit(),
         preConwayState == null ? null : preConwayState.snapshot(),
         Map.copyOf(priorOutputCoins),
@@ -1203,7 +1207,9 @@ public final class LedgerAccountingProvider {
     governanceState = undo.governanceState();
     lastBlockFingerprint = copy(undo.lastBlockFingerprint());
     pendingTreasuryDonation = undo.pendingTreasuryDonation();
-    undo.pots().ifPresent(ledger::seedPots);
+    // Restore the frozen ssFee captured with the pots; seedPots would re-derive it from the live
+    // fee pot and a rollback would silently move it (L-CKPT).
+    undo.pots().ifPresent(p -> ledger.restorePots(p, undo.rewardFeeSnapshot()));
     ledger.seedPoolDeposit(undo.poolDeposit());
     if (preConwayState != null && undo.preConwaySnapshot() != null) {
       preConwayState.restore(undo.preConwaySnapshot());
@@ -1679,6 +1685,7 @@ public final class LedgerAccountingProvider {
       byte[] lastBlockFingerprint,
       long pendingTreasuryDonation,
       Optional<Pots> pots,
+      long rewardFeeSnapshot,
       long poolDeposit,
       LedgerAccountingPreConwayState.Snapshot preConwaySnapshot,
       Map<Transaction.Input, Long> priorOutputCoins,
