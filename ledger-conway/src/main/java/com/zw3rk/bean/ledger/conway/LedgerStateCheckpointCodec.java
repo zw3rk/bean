@@ -28,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -106,6 +107,17 @@ public final class LedgerStateCheckpointCodec {
    * bean, which is what the bump is for: that reader would demand a 3-element snapshot and fail
    * loudly rather than misread one.
    *
+   * <p>v8 (L-CKPT) carries the <b>frozen fee snapshot</b> ({@link LedgerState#rewardFeeSnapshot()}
+   * — cardano-ledger's {@code ssFee}), the fee value the next reward update consumes. It differs
+   * from the live fee pot by every fee accrued since the last boundary, so a mid-epoch checkpoint
+   * that omits it resumes with a reward pot one epoch of fees too large. It rides inside the pots
+   * entry, which grows from {@code [treasury, reserves, fees]} to {@code [treasury, reserves, fees,
+   * feeSnapshot]} and, like the stake snapshot since v7, is self-describing in that count ({@link
+   * #readOptionalPots}). The top-level arity is again unchanged. A v2–v7 checkpoint decodes with no
+   * frozen value, and {@link LedgerState#restore} re-derives it from the live pot, which is exactly
+   * the pre-bump behaviour, so a producer restart needs no wipe. A v8 checkpoint cannot be read by
+   * an older bean: its version check refuses 8, and its pots reader demands 3 elements.
+   *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
    * different mechanics: this codec already versions itself and reads every prior version, so
@@ -113,9 +125,11 @@ public final class LedgerStateCheckpointCodec {
    * introducing versioning where none exists — its own workstream, on its own recorded trigger.
    * Coupling them would have parked this correctness fix behind that one.
    */
-  public static final int FORMAT_VERSION = 7;
+  public static final int FORMAT_VERSION = 8;
 
-  /** The prior versions v7 still decodes (see the version history above). */
+  /** The prior versions v8 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V7 = 7;
+
   private static final int FORMAT_VERSION_V6 = 6;
 
   private static final int FORMAT_VERSION_V5 = 5;
@@ -127,8 +141,9 @@ public final class LedgerStateCheckpointCodec {
   private static final int FORMAT_VERSION_V2 = 2;
 
   /**
-   * Top-level array arity: {@code [magic, version, <19 payload fields>]}. Shared by v6 and v7 —
-   * v7's addition is nested inside each stake snapshot, not a new top-level field.
+   * Top-level array arity: {@code [magic, version, <19 payload fields>]}. Shared by v6, v7 and v8 —
+   * v7's addition is nested inside each stake snapshot and v8's inside the pots entry, not new
+   * top-level fields.
    */
   private static final int TOP_ARITY = 21;
 
@@ -141,12 +156,12 @@ public final class LedgerStateCheckpointCodec {
   /**
    * The arity each accepted version carries. Version and arity are checked as a PAIR: a stream
    * claiming one version with another's arity is malformed, not merely old, and reading it would
-   * silently misalign every field after the divergence. v6 and v7 map to the same value — v7 adds
-   * its field inside the stake snapshot, so the top level did not grow.
+   * silently misalign every field after the divergence. v6, v7 and v8 map to the same value — v7
+   * and v8 add their fields inside nested entries, so the top level did not grow.
    */
   private static long expectedArity(int version) {
     return switch (version) {
-      case FORMAT_VERSION, FORMAT_VERSION_V6 -> TOP_ARITY;
+      case FORMAT_VERSION, FORMAT_VERSION_V7, FORMAT_VERSION_V6 -> TOP_ARITY;
       case FORMAT_VERSION_V5 -> TOP_ARITY_V5;
       default -> TOP_ARITY_LEGACY;
     };
@@ -172,7 +187,7 @@ public final class LedgerStateCheckpointCodec {
     w.writeArrayHeader(TOP_ARITY).writeText(MAGIC).writeUInt(FORMAT_VERSION);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
-    writeOptionalPots(w, s.pots());
+    writeOptionalPots(w, s.pots(), s.rewardFeeSnapshot());
     writeOptionalRewardParams(w, s.rewardParams());
     writePoolParamsMap(w, s.poolParams());
     writeStrBytesMap(w, s.registeredPools());
@@ -227,13 +242,20 @@ public final class LedgerStateCheckpointCodec {
     }
   }
 
-  private static void writeOptionalPots(CborWriter w, Optional<Pots> pots) {
+  private static void writeOptionalPots(
+      CborWriter w, Optional<Pots> pots, OptionalLong feeSnapshot) {
     if (pots.isEmpty()) {
       w.writeNull();
       return;
     }
     Pots p = pots.get();
-    w.writeArrayHeader(3).writeUInt(p.treasury()).writeUInt(p.reserves()).writeUInt(p.fees());
+    // v8: [treasury, reserves, fees, feeSnapshot]; a snapshot that does not carry the frozen value
+    // keeps the 3-element form, so it round-trips as "not carried".
+    w.writeArrayHeader(feeSnapshot.isPresent() ? 4 : 3)
+        .writeUInt(p.treasury())
+        .writeUInt(p.reserves())
+        .writeUInt(p.fees());
+    feeSnapshot.ifPresent(w::writeUInt);
   }
 
   private static void writeOptionalRewardParams(CborWriter w, Optional<RewardParams> rp) {
@@ -424,6 +446,7 @@ public final class LedgerStateCheckpointCodec {
     }
     int version = Math.toIntExact(r.readUInt());
     if (version != FORMAT_VERSION
+        && version != FORMAT_VERSION_V7
         && version != FORMAT_VERSION_V6
         && version != FORMAT_VERSION_V5
         && version != FORMAT_VERSION_V4
@@ -437,7 +460,7 @@ public final class LedgerStateCheckpointCodec {
     }
     Optional<LedgerState.Snapshot.Snapshots> snapshots = readSnapshots(r);
     Map<Credential, Long> rewardBalances = readCredLongMap(r);
-    Optional<Pots> pots = readOptionalPots(r);
+    PotsEntry potsEntry = readOptionalPots(r);
     Optional<RewardParams> rewardParams = readOptionalRewardParams(r);
     Map<String, PoolParameters> poolParams = readPoolParamsMap(r);
     Map<String, byte[]> registeredPools = readStrBytesMap(r);
@@ -464,7 +487,7 @@ public final class LedgerStateCheckpointCodec {
     return new LedgerState.Snapshot(
         snapshots,
         rewardBalances,
-        pots,
+        potsEntry.pots(),
         rewardParams,
         poolParams,
         registeredPools,
@@ -480,7 +503,8 @@ public final class LedgerStateCheckpointCodec {
         govActionLifetime,
         proposalDeposits,
         poolLeiosKeys,
-        pendingTreasuryDonation);
+        pendingTreasuryDonation,
+        potsEntry.feeSnapshot());
   }
 
   private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {
@@ -539,12 +563,25 @@ public final class LedgerStateCheckpointCodec {
     return new StakeSnapshot(stake, delegations, poolVrfs, poolParams);
   }
 
-  private static Optional<Pots> readOptionalPots(CborReader r) {
+  /** The pots entry: the pots, and the frozen fee snapshot a v8 writer carries beside them. */
+  private record PotsEntry(Optional<Pots> pots, OptionalLong feeSnapshot) {}
+
+  /**
+   * Self-describing in its element count, not gated on the version word: 3 elements carry no frozen
+   * fee snapshot (every pre-v8 writer), 4 carry it. The same discipline as {@link
+   * #readStakeSnapshot}.
+   */
+  private static PotsEntry readOptionalPots(CborReader r) {
     if (readNullIfPresent(r)) {
-      return Optional.empty();
+      return new PotsEntry(Optional.empty(), OptionalLong.empty());
     }
-    requireArray(r, 3, "pots");
-    return Optional.of(new Pots(r.readUInt(), r.readUInt(), r.readUInt()));
+    long fields = r.readArrayHeader();
+    if (fields != 3 && fields != 4) {
+      throw new IllegalStateException("pots has " + fields + " fields, expected 3 or 4");
+    }
+    Pots pots = new Pots(r.readUInt(), r.readUInt(), r.readUInt());
+    OptionalLong feeSnapshot = fields == 4 ? OptionalLong.of(r.readUInt()) : OptionalLong.empty();
+    return new PotsEntry(Optional.of(pots), feeSnapshot);
   }
 
   private static Optional<RewardParams> readOptionalRewardParams(CborReader r) {

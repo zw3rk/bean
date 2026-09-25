@@ -77,8 +77,8 @@ public final class MemPackTxOut {
     int tag = u8(v, pos);
     return switch (tag) {
       case 0, 1, 4, 5 -> {
-        long addrLen = varLen(v, pos);
-        yield slice(v, pos[0], (int) addrLen);
+        int addrLen = MemPackVarLen.length(v, pos, "CompactAddr");
+        yield slice(v, pos[0], addrLen);
       }
       case 2, 3 -> reconstructBaseAddress(v, pos, networkId);
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
@@ -95,16 +95,19 @@ public final class MemPackTxOut {
     Transaction.Value value;
     switch (tag) {
       case 0, 1, 4, 5 -> {
-        long addrLen = varLen(v, pos);
-        address = slice(v, pos[0], (int) addrLen);
+        int addrLen = MemPackVarLen.length(v, pos, "CompactAddr");
+        address = slice(v, pos[0], addrLen);
         pos[0] += addrLen;
         value = MaryCompactValue.decodeValue(v, pos); // advances pos to the datum/script appendix
       }
       case 2, 3 -> {
         address =
             reconstructBaseAddress(v, pos, networkId); // advances pos past stake + Addr28Extra
-        u8(v, pos); // CompactForm Coin tag (0x00)
-        value = Transaction.Value.ada(varLen(v, pos));
+        int coinTag = u8(v, pos); // CompactForm Coin carries tag 0 (Coin.hs unknownTagM otherwise)
+        if (coinTag != 0) {
+          throw new IllegalStateException("unknown CompactForm Coin tag " + coinTag);
+        }
+        value = Transaction.Value.ada(MemPackVarLen.word63(v, pos, "CompactForm Coin"));
       }
       default -> throw new IllegalStateException("unknown MemPack TxOut tag " + tag);
     }
@@ -213,8 +216,8 @@ public final class MemPackTxOut {
    * A MemPack {@code BinaryData}: a VarLen length then that many raw bytes (the plutus_data CBOR).
    */
   private static byte[] readBinaryData(MemorySegment v, long[] pos) {
-    long len = varLen(v, pos);
-    byte[] data = slice(v, pos[0], (int) len);
+    int len = MemPackVarLen.length(v, pos, "BinaryData");
+    byte[] data = slice(v, pos[0], len);
     pos[0] += len;
     return data;
   }
@@ -317,16 +320,5 @@ public final class MemPackTxOut {
 
   private static int u8(MemorySegment seg, long[] pos) {
     return seg.get(ValueLayout.JAVA_BYTE, pos[0]++) & 0xFF;
-  }
-
-  /** MemPack VarLen: base-128 big-endian varint, high bit continues. */
-  private static long varLen(MemorySegment seg, long[] pos) {
-    long value = 0;
-    int b;
-    do {
-      b = u8(seg, pos);
-      value = (value << 7) | (b & 0x7F);
-    } while ((b & 0x80) != 0);
-    return value;
   }
 }
