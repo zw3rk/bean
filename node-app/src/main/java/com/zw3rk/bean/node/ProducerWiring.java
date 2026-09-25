@@ -1240,6 +1240,9 @@ final class ProducerWiring {
       // it supplies the system-start, epoch schedule, stability window, active-slot coeff and the
       // genesis (neutral) η/epoch — the consensus seed the snapshot would otherwise carry.
       Optional<ShelleyGenesis> shelleyGenesis,
+      // K-FPARAM / C-KESGEN: the node's one set of Praos constants (f, ⌈4k/f⌉, KES bounds) — the
+      // SAME instance the follow validators were built with, so forge and validator agree.
+      PraosParams praos,
       java.util.function.Supplier<byte[]> servedPParams,
       Mempool mempool,
       BlockSink localAdoptionSink,
@@ -1369,6 +1372,7 @@ final class ProducerWiring {
     var headerMonitor = spec.headerMonitor();
     var snapshotStateBytes = spec.snapshotStateBytes();
     var shelleyGenesis = spec.shelleyGenesis();
+    var praos = spec.praos();
     var servedPParams = spec.servedPParams();
     var mempool = spec.mempool();
     var localAdoptionSink = spec.localAdoptionSink();
@@ -1862,8 +1866,8 @@ final class ProducerWiring {
         MultiPeerFollower.resolvePartitionConfirmFires(
             System.getProperty(MultiPeerFollower.PARTITION_CONFIRM_FIRES_PROP));
     double vetoDensity =
-        HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF.numerator().doubleValue()
-            / HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF.denominator().doubleValue();
+        praos.activeSlotCoeff().numerator().doubleValue()
+            / praos.activeSlotCoeff().denominator().doubleValue();
     LOG.log(
         System.Logger.Level.INFO,
         partitionVetoConfigEcho(partitionVetoMode, resolvedConfirmFires, vetoDensity));
@@ -1907,8 +1911,8 @@ final class ProducerWiring {
     // genesis devnet they are derived from the shelley-genesis instead:
     //  - epoch schedule = slot/epochLength (no Byron prefix) — blocker 2 (EpochSchedule.forNetwork
     //    only knows the named networks);
-    //  - active-slot coeff f, security param k, and the randomness-stabilisation window ⌈4k/f⌉ from
-    //    the genesis — blocker 2 (the per-magic HeaderMonitor tables only know Preview/Preprod);
+    //  - active-slot coeff f and the randomness-stabilisation window ⌈4k/f⌉ come from the node's
+    //    one PraosParams on EVERY path (K-FPARAM), not only from genesis;
     //  - η/epoch: the genesis epoch nonce is the NEUTRAL nonce (proto-devnet extraEntropy
     //    NeutralNonce) and the epoch is 0 — blocker 4 (SnapshotLoader.loadNonces/loadEpoch throw on
     //    a null snapshot). The producer self-maintains η from here (followEpochNonce null on the
@@ -1918,17 +1922,16 @@ final class ProducerWiring {
         fromGenesis
             ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
             : EpochSchedule.forNetwork(network);
-    Ratio forgeActiveSlotCoeff =
-        fromGenesis
-            ? Ratio.fromDouble(shelleyGenesis.get().activeSlotsCoeff())
-            : HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF;
-    long forgeStabilityWindow =
-        fromGenesis
-            // ⌈4k/f⌉ = 4·k·(1/f) — generalises HeaderMonitor's 80·k (which assumes f = 1/20) to the
-            // genesis k + f. Proto-devnet (k=2160, f=1/20) → 172800, the same as 80·k.
-            ? 4 * shelleyGenesis.get().securityParam() * shelleyGenesis.get().slotCoeffInverse()
-            : HeaderMonitor.randomnessStabilisationWindow(
-                HeaderMonitor.securityParam(target.magic()));
+    // K-FPARAM: ONE f for the whole process. It used to be Ratio.fromDouble(genesis f) here on a
+    // from-genesis net — the binary double nearest 0.05, not 1/20 — and the compiled 1/20 on the
+    // snapshot path, while the follow validators used 1/20 everywhere. Now the forge, the schedule
+    // and the validators share the exact genesis rational, and the wiring asserts it.
+    Ratio forgeActiveSlotCoeff = praos.activeSlotCoeff();
+    if (headerMonitor != null) {
+      praos.requireSameActiveSlotCoeff(
+          headerMonitor.activeSlotCoeff(), "the single-peer follow validator (HeaderMonitor)");
+    }
+    long forgeStabilityWindow = praos.randomnessStabilisationWindow();
     // η/epoch seed: the genesis neutral nonce at epoch 0 (blocker 4) vs the snapshot's PraosState.
     PraosNonces seedNonces =
         fromGenesis
@@ -2185,8 +2188,8 @@ final class ProducerWiring {
                     keys,
                     forgeEpochs,
                     forgeSlotClock,
-                    HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                    HeaderMonitor.MAX_KES_EVOLUTIONS,
+                    praos.slotsPerKesPeriod(), // C-KESGEN: the genesis KES bounds, not mainnet's
+                    praos.maxKesEvolutions(),
                     protocolMajor,
                     seedNonces,
                     seedEpoch,

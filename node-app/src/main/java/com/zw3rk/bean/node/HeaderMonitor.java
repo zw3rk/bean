@@ -215,7 +215,11 @@ public final class HeaderMonitor {
   private long
       futureProtocolVersions; // headers whose protocol major exceeds what bean supports (CONS-10)
 
-  /** Slots-per-KES-period and the genesis maxKESEvolutions Cardano networks enforce. */
+  /**
+   * The {@code slotsPerKESPeriod} the public Cardano networks publish. The node validates and
+   * forges with the genesis value ({@link PraosParams}, C-KESGEN); this survives for offline
+   * tools and tests pinned to a public network.
+   */
   public static final long SLOTS_PER_KES_PERIOD = 129_600;
 
   public static final int MAX_KES_EVOLUTIONS = 62;
@@ -228,14 +232,19 @@ public final class HeaderMonitor {
    */
   public static final long MAX_SUPPORTED_PROTOCOL_MAJOR = 11;
 
-  /** The active-slot coefficient f for the public networks (0.05 = 1/20). */
+  /**
+   * The active-slot coefficient f the public networks publish (0.05 = 1/20). The node validates
+   * and forges with the genesis f ({@link PraosParams}, K-FPARAM); this survives for offline tools
+   * and tests pinned to a public network.
+   */
   public static final Ratio MAINNET_ACTIVE_SLOT_COEFF = Ratio.of(1, 20);
 
   /**
    * The Praos randomness-stabilisation window {@code ⌈4k/f⌉} (cardano-ledger {@code
    * computeRandomnessStabilisationWindow}) — the slots before an epoch end at which the candidate
    * nonce freezes. With f = 1/20 this is {@code 80·k}: Preview (k=432) → 34560, Preprod/Mainnet
-   * (k=2160) → 172800.
+   * (k=2160) → 172800. <b>Only valid at f = 1/20</b>: the node uses {@link
+   * PraosParams#randomnessStabilisationWindow()}, which takes f from the genesis (K-FPARAM).
    */
   public static long randomnessStabilisationWindow(long securityParam) {
     return 80 * securityParam; // ceil(4k / (1/20)) = 4k·20 = 80k
@@ -288,7 +297,15 @@ public final class HeaderMonitor {
     this.randomnessStabilisationWindow = randomnessStabilisationWindow;
     this.slotsPerKesPeriod = slotsPerKesPeriod;
     this.maxKesEvolutions = maxKesEvolutions;
-    this.maxHistory = Math.max(1, Math.toIntExact(randomnessStabilisationWindow / 80));
+    // k recovered from the window ⌈4k/f⌉ as ⌊window·f/4⌋ (exact: the ceiling adds < 1 slot, i.e.
+    // < f/4 < 1 after scaling). It was window/80, which is k only when f = 1/20 (K-FPARAM).
+    this.maxHistory =
+        Math.max(
+            1,
+            java.math.BigInteger.valueOf(randomnessStabilisationWindow)
+                .multiply(activeSlotCoeff.numerator())
+                .divide(activeSlotCoeff.denominator().multiply(java.math.BigInteger.valueOf(4)))
+                .intValueExact());
     this.headerCheck = headerCheck;
     this.stakeByPoolId = new HashMap<>();
     for (PoolDistribution.PoolStake p : poolDistribution.pools()) {
@@ -297,6 +314,26 @@ public final class HeaderMonitor {
     this.ocertCounters = new HashMap<>(initialOcertCounters);
     this.nonceVerifyStateFile = System.getProperty("cardano.bean.nonce.verify.statefile");
     this.nonceVerifySlot = Long.getLong("cardano.bean.nonce.verify.slot", -1L);
+  }
+
+  /** The active-slot coefficient f this monitor checks the leader threshold with. */
+  Ratio activeSlotCoeff() {
+    return activeSlotCoeff;
+  }
+
+  /** The randomness-stabilisation window (slots) at which this monitor freezes the candidate η. */
+  long randomnessStabilisationWindow() {
+    return randomnessStabilisationWindow;
+  }
+
+  /** The {@code slotsPerKESPeriod} this monitor checks op-cert windows with. */
+  long slotsPerKesPeriod() {
+    return slotsPerKesPeriod;
+  }
+
+  /** The {@code maxKESEvolutions} this monitor checks op-cert windows with. */
+  int maxKesEvolutions() {
+    return maxKesEvolutions;
   }
 
   /** Private isolated copy used only while validating a candidate branch. */

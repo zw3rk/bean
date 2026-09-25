@@ -156,6 +156,7 @@ tasks.test {
     filter {
         excludeTestsMatching("*BootHarnessTest")
         excludeTestsMatching("*Regression_k_kparam_*")
+        excludeTestsMatching("*Regression_k_fparam_*")
     }
 }
 
@@ -206,6 +207,8 @@ tasks.register<Test>("bootHarnessTest") {
         includeTestsMatching("*BootHarnessTest")
         // K-KPARAM: boots the real node six times to read the k each network's store is bounded by.
         includeTestsMatching("*Regression_k_kparam_*")
+        // K-FPARAM / C-KESGEN: boots the real node to read the f and KES bounds the validator uses.
+        includeTestsMatching("*Regression_k_fparam_*")
     }
     // Same daemon-vs-forked-JVM gotcha as tasks.test: forward the native paths the boot needs.
     listOf(
