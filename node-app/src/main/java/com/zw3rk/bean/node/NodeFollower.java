@@ -1110,7 +1110,10 @@ public final class NodeFollower {
       for (int i = 0; i < batch.size() && clean; i++) {
         BufferedHeader bh = batch.get(i);
         try {
-          out.add(validateFetchedBlock(networkMagic, blocks.get(i), bh.header(), bh.point()));
+          // F-TARGETSIZE: pass the live ceiling, as the multi-peer path already does.
+          out.add(
+              validateFetchedBlock(
+                  networkMagic, blocks.get(i), bh.header(), bh.point(), blockValidator));
         } catch (RuntimeException corrupt) {
           lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
           badPoint = bh.point();
@@ -1567,12 +1570,56 @@ public final class NodeFollower {
 
   /**
    * As above, attributing the {@code bean.block.Fetched} event to {@code networkMagic} (A5 of the
-   * de-static plan).
+   * de-static plan). The body-size ceiling is left unwired (0 ⇒ not enforced) — this overload is
+   * for callers with no protocol parameters in scope; the follow path uses the {@link
+   * BlockValidator} overload below.
    */
   static DecodedBlock validateFetchedBlock(
       long networkMagic, byte[] raw, BlockHeader expectedHeader, Point point) {
+    return validateFetchedBlock(networkMagic, raw, expectedHeader, point, 0L);
+  }
+
+  /**
+   * F-TARGETSIZE: the live-follow overload, enforcing the receive-side body-size ceiling (AR4-02)
+   * from the wired protocol parameters.
+   *
+   * <p>The {@code --target} path used to call the 3-argument {@code FetchedBlockVerifier.verify},
+   * whose {@code maxBlockBodySize} is 0 — the "unwired/tool path" value that DISABLES the check —
+   * while the multi-peer path passed the live parameter. Same follow loop, same adversary, one of
+   * the two with the ceiling off. The rule is upstream's Praos header rule on the declared {@code
+   * block_body_size}, so it can never reject a canonical block the network already accepted; what
+   * it stops is an adversarial leader announcing an oversized body to make us fetch it.
+   *
+   * @param blockValidator the live validator whose parameters carry the ceiling, or null ⇒ unwired
+   */
+  static DecodedBlock validateFetchedBlock(
+      long networkMagic,
+      byte[] raw,
+      BlockHeader expectedHeader,
+      Point point,
+      BlockValidator blockValidator) {
+    return validateFetchedBlock(
+        networkMagic, raw, expectedHeader, point, receiveBodyCeiling(blockValidator));
+  }
+
+  /**
+   * The receive-side body-size ceiling this follow is validating against: the live {@code
+   * maxBlockBodySize}, or 0 when no parameters are wired (⇒ the ceiling is not enforced, the same
+   * posture the unwired tool paths take). Re-read on every fetched block, so a governance
+   * enactment that changed it binds the next one.
+   */
+  static long receiveBodyCeiling(BlockValidator blockValidator) {
+    return blockValidator == null ? 0L : blockValidator.maxBlockBodySize();
+  }
+
+  private static DecodedBlock validateFetchedBlock(
+      long networkMagic,
+      byte[] raw,
+      BlockHeader expectedHeader,
+      Point point,
+      long maxBlockBodySize) {
     FetchedBlockVerifier.VerifiedBlock verified =
-        FetchedBlockVerifier.verify(raw, expectedHeader, point);
+        FetchedBlockVerifier.verify(raw, expectedHeader, point, maxBlockBodySize);
     return decodedVerifiedFetchedBlock(networkMagic, verified.view(), raw.length);
   }
 
