@@ -83,6 +83,20 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
   private final LongSupplier tipSlot; // the live chain-tip absolute slot (< 0 ⇒ no block yet)
   private long lastFoldedSlot = Long.MIN_VALUE; // idempotency guard (re-delivery)
   private long foldedBlocks = 0L;
+  private final EpochSchedule epochs;
+
+  /**
+   * K-ETASWALLOW: slots of adopted blocks whose VRF contribution is NOT in the fold — a fold that
+   * threw, or a post-Byron era the fold cannot read. A hole in epoch e leaves η for epochs ≤ e
+   * exact (they froze from earlier blocks) but taints every η after e, so {@link #forEpoch} refuses
+   * those until a store refold closes the hole. Kept rather than thrown: this sink sits inside the
+   * all-or-nothing {@code CompositeBlockSink}, and a deterministic fold failure that rejected the
+   * block would wedge adoption on every re-delivery (and fail the boot rebuild).
+   */
+  private final java.util.TreeSet<Long> holes = new java.util.TreeSet<>();
+
+  /** A hole was recorded on the live path; the next live block retries a store refold once. */
+  private boolean healPending = false;
 
   /**
    * #198b: refold η from the local canonical chain at every epoch rollover, and forge with THAT.
@@ -136,6 +150,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       double activeSlotCoeff,
       LongSupplier tipSlot) {
     this.replay = new GenesisVrfReplay(initialNonce, epochs, securityParam, activeSlotCoeff);
+    this.epochs = epochs;
     this.tipSlot = tipSlot;
     // Undo depth: reorgs are bounded by k BLOCKS (ChainDb.switchToFork); 2k+16 steps is ample and
     // tiny (each step shares the immutable PraosNonces). #198.
@@ -177,6 +192,15 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     if (point.slot() <= lastFoldedSlot) {
       return;
     }
+    if (healPending && !bulkFolding && chainDbForRefold != null) {
+      // K-ETASWALLOW: one heal attempt per new hole, on the next live block — by now the hole's
+      // block is committed, and its STORED bytes may fold where the delivered bytes did not.
+      healPending = false;
+      healFromStore();
+      if (point.slot() <= lastFoldedSlot) {
+        return; // the refold already folded this block from the store
+      }
+    }
     try {
       // Decode via BlockView — the SAME decoder #117's CertState replay uses, proven on these exact
       // ChainDb blocks. It (a) strips the BlockFetch tag-24 wrapper that FETCHED blocks are stored
@@ -193,10 +217,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       // all at fixed positions, so fold from the already-decoded header.
       BlockView block = BlockView.decode(rawBlock);
       if (!block.isParsed()) {
-        // A recognised-but-not-parsed era (Byron..Babbage). A Dijkstra/Conway-from-genesis chain
-        // (magic-164) never hits this; a multi-era from-genesis chain with a pre-Conway prefix
-        // would
-        // need the TPraos path (GenesisVrfReplay's genesis-sync domain). Skip without advancing.
+        // A recognised-but-not-parsed era. Byron (arms 0-1) has no VRF and contributes nothing to
+        // the Praos nonce, so skipping it is exact. Shelley..Babbage (arms 2-6) DO contribute, and
+        // this fold cannot read them (that needs GenesisVrfReplay's TPraos path): a hole, not a
+        // silent skip (K-ETASWALLOW). A Dijkstra/Conway-from-genesis chain (magic-164) never hits
+        // either.
+        if (block.eraIndex() > BYRON_MAIN_ARM) {
+          recordHole(point.slot(), "an unparsed era (cardanoBlock arm " + block.eraIndex() + ")");
+        }
         return;
       }
       BlockHeader h = block.header();
@@ -213,14 +241,57 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       foldedBlocks++;
       maybeReconcileAtEpochRollover();
     } catch (RuntimeException e) {
-      // A trusted, already-followed block should always decode/fold; a failure here would silently
-      // skew the nonce, so make it loud. Do not advance lastFoldedSlot (the follow may re-deliver).
+      // A trusted, already-followed block should always decode/fold. It stays adopted, so its
+      // missing contribution is recorded as a hole that vetoes the η it taints (K-ETASWALLOW)
+      // instead of being logged and forgotten. Do not advance lastFoldedSlot (the follow may
+      // re-deliver).
+      recordHole(point.slot(), e.toString());
+    }
+  }
+
+  /** Byron's main-block arm; arms at or below it carry no Praos nonce contribution. */
+  private static final int BYRON_MAIN_ARM = 1;
+
+  private void recordHole(long slot, String why) {
+    boolean isNew = holes.add(slot);
+    if (!bulkFolding) {
+      healPending = true;
+    }
+    if (isNew) {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "⚠ from-genesis η: could not fold block at slot %d into the nonce chain: %s",
-              point.slot(), e));
+              "⚠ from-genesis η: block at slot %d (epoch %d) is adopted but NOT folded into the"
+                  + " nonce chain (%s). η for epochs after %d is VETOED for forging until a store"
+                  + " refold heals it — %d unfolded block(s) (K-ETASWALLOW)",
+              slot, epochs.epochOf(slot), why, epochs.epochOf(slot), holes.size()));
     }
+  }
+
+  /** Refold the store to close the holes; say whether it worked. */
+  private void healFromStore() {
+    int before = holes.size();
+    refoldFromStore();
+    if (holes.isEmpty()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "✓ from-genesis η: store refold healed %d unfolded block(s) — forging on η resumes"
+                  + " (K-ETASWALLOW)",
+              before));
+    } else {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ from-genesis η: store refold left %d unfolded block(s) (first at slot %d) — η"
+                  + " after epoch %d stays vetoed (K-ETASWALLOW)",
+              holes.size(), holes.first(), epochs.epochOf(holes.first())));
+    }
+  }
+
+  /** The number of adopted blocks whose VRF contribution is missing from η (K-ETASWALLOW). */
+  public synchronized int unfoldedBlocks() {
+    return holes.size();
   }
 
   @Override
@@ -232,6 +303,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // inside the candidate window corrupted the NEXT epoch's η (the live leios ep17 0/187-adopted
     // incident): losing contributions stayed folded, overlapping-slot winners were guard-skipped.
     long target = point.slot();
+    holes.tailSet(target, false).clear(); // K-ETASWALLOW: those blocks are rolled away
     if (lastFoldedSlot <= target) {
       return; // at/behind the rollback point already — nothing folded above it
     }
@@ -271,6 +343,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     lastFoldedSlot = Long.MIN_VALUE;
     foldedBlocks = 0L;
     steps.clear();
+    holes.clear(); // re-recorded by the refold if a stored block still cannot fold
     boolean outer = bulkFolding;
     bulkFolding = true;
     try {
@@ -317,6 +390,10 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       return;
     }
     lastReconciledEpoch = cur;
+    if (!holes.isEmpty()) {
+      healFromStore(); // K-ETASWALLOW: a hole is a known drift — heal regardless of the opt-out
+      return;
+    }
     if (!Boolean.parseBoolean(System.getProperty(BOUNDARY_RECONCILE_PROPERTY, "true"))) {
       return;
     }
@@ -397,6 +474,14 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       bulkFolding = outer;
     }
     lastReconciledEpoch = replay.currentEpoch();
+    if (!holes.isEmpty()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ from-genesis: η rebuilt with %d unfolded block(s) (first at slot %d) — η after"
+                  + " epoch %d is vetoed for forging (K-ETASWALLOW)",
+              holes.size(), holes.first(), epochs.epochOf(holes.first())));
+    }
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
@@ -424,6 +509,11 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   @Override
   public synchronized byte[] forEpoch(long epoch) {
+    if (!holes.isEmpty() && epoch > epochs.epochOf(holes.first())) {
+      // K-ETASWALLOW: η for this epoch is missing an adopted block's VRF contribution. A block
+      // forged with it is rejected network-wide; skipping the slot costs only the slot.
+      return null;
+    }
     long cur = replay.currentEpoch();
     // The epoch the fold's last block sits in: its η is live.
     if (epoch == cur) {
