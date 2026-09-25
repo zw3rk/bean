@@ -99,6 +99,14 @@ public final class LeiosVoteTally {
   private int resolvedVotes;
 
   /**
+   * L-VFLOOD-instr: BLS pairing checks spent resolving signer identity on this tally — the cost
+   * the vote-flood finding is about, as a machine-independent count (each check is a hash-to-G1,
+   * two Miller loops and a final exponentiation). {@code signatureCheckCount() / resolvedCount()}
+   * is the mean pairing cost per vote.
+   */
+  private long signatureChecks;
+
+  /**
    * The seat this node stamped on its OWN vote, or {@code -1} if it has not voted here.
    *
    * <p>Every peer vote arrives keyed by the wire {@code voter_id} — the NETWORK's seat — so its
@@ -281,12 +289,13 @@ public final class LeiosVoteTally {
    * #DRIFT_STAKE_TOLERANCE_PPM} of the claimed seat's stake.
    */
   private Resolution resolveSignerSeat(int voterId, byte[] signature) {
+    signatureChecks++;
     if (BlsVote.verifyDemoVote(committeeKeys.get(voterId), preimage, signature)) {
       return new Resolution(voterId, voterId); // fast path: bean's order agrees with the network
     }
     long claimedStake = committee.member(voterId).map(LeiosCommittee.Member::stake).orElse(0L);
     for (int seat = 0; seat < committeeKeys.size(); seat++) {
-      if (seat != voterId && BlsVote.verifyDemoVote(committeeKeys.get(seat), preimage, signature)) {
+      if (seat != voterId && verifyCounted(seat, signature)) {
         long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
         // Same predicate, same verdict as before — the seat now rides out either way so the drop
         // line can name the pool that signed (observability only; nothing about acceptance moves).
@@ -298,6 +307,12 @@ public final class LeiosVoteTally {
       }
     }
     return new Resolution(RESOLVE_INVALID, -1);
+  }
+
+  /** One counted pairing check of {@code signature} under {@code seat}'s key (L-VFLOOD-instr). */
+  private boolean verifyCounted(int seat, byte[] signature) {
+    signatureChecks++;
+    return BlsVote.verifyDemoVote(committeeKeys.get(seat), preimage, signature);
   }
 
   /** Max relative stake gap a σ-drift permutation can span (parts-per-million of the stake). */
@@ -474,6 +489,11 @@ public final class LeiosVoteTally {
    */
   public int resolvedCount() {
     return resolvedVotes;
+  }
+
+  /** L-VFLOOD-instr: pairing checks spent on signer resolution so far (see the field). */
+  public long signatureCheckCount() {
+    return signatureChecks;
   }
 
   /** Number of accepted votes so far. */
