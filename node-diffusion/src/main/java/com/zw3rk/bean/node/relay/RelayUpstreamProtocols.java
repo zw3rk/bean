@@ -68,4 +68,18 @@ public final class RelayUpstreamProtocols {
           MiniProtocolId.RELAY_BLOCK_PUSH.number(),
           DemoLeiosNotify.MINI_PROTOCOL_ID,
           DemoLeiosFetch.MINI_PROTOCOL_ID);
+
+  /**
+   * N-PROMO: the ids an authenticating relay admits <em>before</em> it promotes the bearer to
+   * {@link #PROTOCOLS} — the handshake and the relay-auth challenge, nothing else. It equals the
+   * relay listener's own pre-auth allowlist.
+   *
+   * <p>The producer reads the other direction of the same fact: the relay sends only on these ids
+   * until it has promoted, and starts its KeepAlive probe and its chain follow only after. So the
+   * first SDU the producer receives on an id outside this set proves promotion, and only then may
+   * the producer start an initiator of its own ({@code MsgInit} on mini-protocol 4, the KeepAlive
+   * prober, the block push). See {@link RelayUpstreamClient}.
+   */
+  public static final Set<Integer> PRE_AUTH_PROTOCOLS =
+      Set.of(MiniProtocolId.HANDSHAKE.number(), MiniProtocolId.RELAY_UPSTREAM_AUTH.number());
 }

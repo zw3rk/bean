@@ -22,6 +22,7 @@ import java.net.Socket;
 import java.net.SocketOption;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -158,6 +159,11 @@ public final class Mux implements AutoCloseable {
   // The owning socket when built by connectTcp — lets a caller retune the read timeout after
   // construction (e.g. a short handshake gate raised to the steady-state timeout once connected).
   private volatile Socket socket;
+  // N-PROMO: the pending one-shot watch for the first delivered SDU outside an excluded id set
+  // (see firstIngressOutside); null when none is pending. One volatile read per SDU when idle.
+  private volatile IngressWatch ingressWatch;
+
+  private record IngressWatch(Set<Integer> excluded, CompletableFuture<Integer> seen) {}
 
   public Mux(MuxBearer bearer) {
     this(bearer, DEFAULT_WRITE_TIMEOUT_MILLIS);
@@ -192,6 +198,55 @@ public final class Mux implements AutoCloseable {
    */
   public void allowedProtocols(Set<Integer> allowedProtocols) {
     this.allowedProtocols = allowedProtocols == null ? null : Set.copyOf(allowedProtocols);
+  }
+
+  /**
+   * N-PROMO — a future that completes with the protocol id of the first SDU this bearer
+   * <em>delivers</em> (it passed every ingress check) whose id is <em>not</em> in {@code excluded}.
+   * It fails with a {@link MuxException} as soon as the bearer tears down first, or at once if it
+   * already has.
+   *
+   * <p>This is how a dialer learns, from the wire alone, that its peer has left a restricted phase.
+   * The authenticated relay backhaul is the user: the relay admits only the pre-auth ids until it
+   * promotes the bearer, and {@code RelayAuth} carries no acknowledgement, so the producer must not
+   * start an initiator before it sees the relay speak on a post-auth id. Only SDUs that arrive
+   * after the call count, so register before sending the message that ends the restricted phase.
+   *
+   * <p>One watch per bearer at a time: a second call while one is pending is refused.
+   */
+  public CompletableFuture<Integer> firstIngressOutside(Set<Integer> excluded) {
+    IngressWatch watch = new IngressWatch(Set.copyOf(excluded), new CompletableFuture<>());
+    synchronized (this) {
+      if (ingressWatch != null) {
+        throw new IllegalStateException("an ingress watch is already pending on this bearer");
+      }
+      ingressWatch = watch;
+    }
+    // close()/ingress teardown set closed BEFORE they read ingressWatch; we set ingressWatch
+    // BEFORE we read closed. Both are volatile, so at least one side sees the other: the watch is
+    // never left pending on a dead bearer.
+    if (closed) {
+      failIngressWatch();
+    }
+    return watch.seen();
+  }
+
+  /** Complete the pending watch if {@code protocolId} is outside its excluded set. */
+  private void noteIngress(int protocolId) {
+    IngressWatch watch = ingressWatch;
+    if (watch != null && !watch.excluded().contains(protocolId)) {
+      ingressWatch = null;
+      watch.seen().complete(protocolId);
+    }
+  }
+
+  /** Fail the pending watch (if any): the bearer is gone, so the evidence can never arrive. */
+  private void failIngressWatch() {
+    IngressWatch watch = ingressWatch;
+    if (watch != null) {
+      ingressWatch = null;
+      watch.seen().completeExceptionally(new MuxException("bearer closed (" + peerLabel + ")"));
+    }
   }
 
   /**
@@ -591,6 +646,7 @@ public final class Mux implements AutoCloseable {
         // continuing on a now-desynchronised stream (which a peer could re-seed into a zombie
         // channel and keep buffering into).
         target.deliver(payload, 0, payload.length);
+        noteIngress(protocolId);
         // N-SINK: the AGGREGATE backlog bound. Each channel's own cap is correct, but a peer simply
         // uses many: ten admitted ids in two directions came to ~119 MiB per inbound connection,
         // never drained, held open with a KeepAlive inside the steady-state read timeout. This is
@@ -657,6 +713,7 @@ public final class Mux implements AutoCloseable {
       egress.shutdown();
       channels.values().forEach(MuxChannel::closeChannel);
       bearer.close();
+      failIngressWatch();
     }
   }
 
@@ -854,5 +911,6 @@ public final class Mux implements AutoCloseable {
       // best-effort
     }
     channels.values().forEach(MuxChannel::closeChannel);
+    failIngressWatch();
   }
 }
