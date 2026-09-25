@@ -19,11 +19,13 @@ package com.zw3rk.bean.consensus;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.util.Arrays;
@@ -291,8 +293,8 @@ public final class HeaderValidator {
       byte[] kesSignature) {}
 
   /**
-   * Decode {@code [header_body, kes_signature]} and the 10-field {@code header_body} into the
-   * fields {@link #verify} needs. Empty when the header is structurally malformed — the
+   * Decode {@code [header_body, kes_signature]} and the 10- or 12-field {@code header_body} into
+   * the fields {@link #verify} needs. Empty when the header is structurally malformed — the
    * decode-boundary checks, kept apart from the cryptographic trust-chain checks.
    *
    * <p><b>This method must be TOTAL over peer-supplied bytes</b> (BEAN-AR-20260818-09 / AR2-09).
@@ -338,6 +340,15 @@ public final class HeaderValidator {
    * ever wrong about one, the resulting {@code false} is what the follow path's fail-open machinery
    * is built to detect and alert on, whereas today's escaping throw is silent.
    */
+  /**
+   * Whether {@code header} passes {@link #verify}'s structural decode — the wire-shape half of the
+   * verdict, apart from every cryptographic check. For tests that pin real headers as well-formed
+   * without holding the epoch nonce their VRF proof needs.
+   */
+  static boolean isWellFormed(byte[] header) {
+    return decodeHeader(header).isPresent();
+  }
+
   private static Optional<DecodedHeader> decodeHeader(byte[] header) {
     try {
       return readHeaderFields(header);
@@ -346,15 +357,27 @@ public final class HeaderValidator {
     }
   }
 
-  /** {@link #decodeHeader}'s body; raises {@link CborException} on bytes that are not a header. */
+  /**
+   * {@link #decodeHeader}'s body; raises {@link CborException} on bytes that are not a header.
+   *
+   * <p>Every array arity is enforced (review finding D-HDRARITY), by the same rules as {@code
+   * BlockHeader.readPraosFields}: the header, {@code vrf_cert}, {@code operational_cert} and {@code
+   * protocol_version} are {@code decodeRecordNamed} records of 2 / 2 / 4 / 2, and {@code
+   * header_body} has 10 or 12 fields ({@link BlockHeader#readHeaderBodyArity}). Otherwise a field
+   * appended inside the KES-signed region passes every cryptographic check below and the header
+   * verifies, although no upstream node can decode it.
+   */
   private static Optional<DecodedHeader> readHeaderFields(byte[] header) {
     CborReader r = new CborReader(MemorySegment.ofArray(header));
-    r.readArrayHeader(); // [header_body, kes_signature]
+    StrictCborReader sr = new StrictCborReader(r);
+    boolean headerIndefinite = sr.readRecordHeader(2); // [header_body, kes_signature]
     byte[] headerBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     byte[] kesSignature = CborSegments.bytes(r.readByteString());
+    sr.readRecordEnd(headerIndefinite);
 
     CborReader h = new CborReader(MemorySegment.ofArray(headerBody));
-    h.readArrayHeader(); // 10-field header_body
+    StrictCborReader sh = new StrictCborReader(h);
+    long bodyArity = BlockHeader.readHeaderBodyArity(h); // 10- or 12-field header_body
     h.readUInt(); // 0 block_number
     long slot = h.readUInt(); // 1 slot
     if (slot < 0) {
@@ -367,12 +390,13 @@ public final class HeaderValidator {
     }
     byte[] issuerVkey = CborSegments.bytes(h.readByteString()); // 3 (cold vkey)
     byte[] vrfVkey = CborSegments.bytes(h.readByteString()); // 4
-    h.readArrayHeader(); // 5 vrf_cert = [output, proof]
+    boolean vrfIndefinite = sh.readRecordHeader(2); // 5 vrf_cert = [output, proof]
     byte[] vrfOutput = CborSegments.bytes(h.readByteString());
     byte[] vrfProof = CborSegments.bytes(h.readByteString());
+    sh.readRecordEnd(vrfIndefinite);
     h.readUInt(); // 6 block_body_size
     h.readByteString(); // 7 block_body_hash
-    h.readArrayHeader(); // 8 operational_cert
+    boolean ocertIndefinite = sh.readRecordHeader(4); // 8 operational_cert
     byte[] hotKesVkey = CborSegments.bytes(h.readByteString());
     if (hotKesVkey.length != Sum6Kes.VERIFICATION_KEY_SIZE) {
       // `kes_vkey = bytes .size 32` — a structural rule, not a cryptographic judgement. Refused
@@ -383,7 +407,13 @@ public final class HeaderValidator {
     long counter = h.readUInt();
     long ocertKesPeriod = h.readUInt();
     byte[] ocertSigma = CborSegments.bytes(h.readByteString());
-    // field 9 (protocol_version) is not needed here.
+    sh.readRecordEnd(ocertIndefinite);
+    // field 9 (protocol_version) is not needed here, but its shape is part of the header's.
+    boolean versionIndefinite = sh.readRecordHeader(2);
+    h.readUInt(); // major
+    h.readUInt(); // minor
+    sh.readRecordEnd(versionIndefinite);
+    BlockHeader.readHeaderBodyTail(h, bodyArity); // 10-11 the Leios extension, when present
     return Optional.of(
         new DecodedHeader(
             slot,
