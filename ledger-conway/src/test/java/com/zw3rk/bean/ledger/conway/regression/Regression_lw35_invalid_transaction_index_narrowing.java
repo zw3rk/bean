@@ -198,24 +198,28 @@ final class Regression_lw35_invalid_transaction_index_narrowing {
   @Test
   void theTopOfTheUint32DomainDecodesAsItselfAndNeverAsAnInRangeIndex() {
     // 2^32-1 is inside the domain, so it must decode — and it must decode as 4294967295, not as
-    // `(int) -1` and not as 0. With one transaction in the block, nothing is invalidated.
-    ConwayBlockBody bb = ConwayBlockBody.decodeNonSegregated(w35Body(1, false, true, 0xFFFF_FFFFL));
-
-    assertEquals(1, bb.transactions().size());
+    // `(int) -1` and not as 0. With one transaction in the block it names no transaction, so the
+    // range check (D-IDXRANGE) refuses it, reporting the index as itself.
+    IllegalStateException ex =
+        assertThrows(
+            IllegalStateException.class,
+            () -> ConwayBlockBody.decodeNonSegregated(w35Body(1, false, true, 0xFFFF_FFFFL)));
     assertTrue(
-        bb.transactions().get(0).valid(),
-        "index 2^32-1 is not index 0: transaction 0 must stay valid");
+        ex.getMessage().contains("4294967295"),
+        "index 2^32-1 is refused as itself, not aliased onto index 0: " + ex.getMessage());
   }
 
   @Test
-  void anIndexAboveTheSixteenBitCddlDomainIsStillAccepted() {
-    // bean tracks the HASKELL decoder's leniency, not the CDDL's `.size 2`: upstream decodes the
-    // index as a wider numeric type and rejects it by the 0..numTxs-1 range check, not by a
-    // 16-bit width. Refusing 65536 here would be stricter than the node at the DECODE step.
-    ConwayBlockBody bb = ConwayBlockBody.decodeNonSegregated(w35Body(1, false, true, 65_536L));
-
-    assertEquals(1, bb.transactions().size());
-    assertTrue(bb.transactions().get(0).valid());
+  void anIndexAboveTheSixteenBitCddlDomainIsRefusedByTheRangeCheck() {
+    // Upstream refuses 65536 twice over: w35's decodeInvalidTxs reads each index as
+    // `decCBOR @Word16`, which fails on 65536 outright, and the 0..numTxs-1 range check would
+    // refuse it next (cardano-ledger d97c6dcaf0^,
+    // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:212-227). bean keeps
+    // its wider uint32 read (L-W35) and applies only the range check, the weaker of the two, so
+    // 65536 decodes as an index and is then refused for naming no transaction.
+    assertThrows(
+        IllegalStateException.class,
+        () -> ConwayBlockBody.decodeNonSegregated(w35Body(1, false, true, 65_536L)));
   }
 
   @Test

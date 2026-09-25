@@ -493,7 +493,49 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       // callers that index transactions by block position need just as much. See #pair.
       transactions.add(pair(bodyBytes, witnessBytes, auxBytes, valid, false));
     }
+    requireInvalidIndicesInRange(invalid, transactions.size());
     return new ConwayBlockBody(transactions);
+  }
+
+  /**
+   * D-IDXRANGE: every w35 {@code invalid_transactions} index must name a transaction this body
+   * actually carries. Without this the loop above asked only {@code invalid.contains((long) i)} for
+   * {@code i ∈ [0, txCount)}, so an index past the last transaction named nothing and was silently
+   * dropped — {@code {7}} on a three-transaction body left <b>all three valid</b>, and bean spends
+   * the inputs where the network takes collateral, with nothing on the wire to announce the fork.
+   *
+   * <p>Upstream's w35 body decoder does exactly this, and in this order — the count is only known
+   * once the transactions are decoded (cardano-ledger {@code d97c6dcaf0^}, the generation before
+   * {@code is_valid} moved onto each transaction, {@code
+   * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/BlockBody/Internal.hs:223-227}):
+   *
+   * <pre>{@code
+   * let txsLength = Seq.length txs
+   *     inRange x = 0 <= x && x < txsLength
+   * forM_ (IntSet.toList invalidTxs) $ \i ->
+   *   unless (inRange i) . fail $ "index is out of range: " <> show i
+   * }</pre>
+   *
+   * It is not a w35 novelty either: the Alonzo segwit decoder's {@code unless (all inRange
+   * isValIdxs)} is the same rule ({@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244}).
+   *
+   * <p><b>Width stays lenient, range does not.</b> Upstream reads each index as {@code decCBOR
+   * @Word16}, narrower than the {@code uint .size 4} {@link #decodeInvalidTransactionIndices}
+   * accepts; that leniency is L-W35's settled verdict and is left alone. The range check is
+   * strictly the weaker refusal — no block holds 65 536 transactions — so it can never turn away an
+   * index upstream would have admitted.
+   */
+  private static void requireInvalidIndicesInRange(Set<Long> invalid, int transactionCount) {
+    for (long index : invalid) {
+      if (index < 0 || index >= transactionCount) {
+        throw new IllegalStateException(
+            "invalid_transactions index "
+                + index
+                + " is out of range: 0 .. "
+                + (transactionCount - 1));
+      }
+    }
   }
 
   /**
