@@ -180,44 +180,9 @@ final class ExMemory {
      * {@code B} leaf. ({@code equalsData}, {@code serialiseData}.)
      */
     static long dataSize(byte[] cbor) {
-        return dataSize(cbor, 0);
-    }
-
-    // Depth-guarded recursion (PLUTUS-4): fail closed on pathological nesting rather than
-    // StackOverflow, mirroring the sibling Data walkers' MAX_DATA_DEPTH backstop. Within-cap Data
-    // measures identically to the prior unguarded code.
-    private static long dataSize(byte[] cbor, int depth) {
-        if (depth > MAX_DATA_DEPTH) {
-            throw new CekMachine.CekException("dataSize: Data nesting exceeds " + MAX_DATA_DEPTH);
-        }
-        return switch (Builtins.classifyData(cbor)) {
-            case 4 -> 4 + memInteger(Builtins.decodeCborInteger(cbor));            // I
-            case 5 -> 4 + byteStringWords(Builtins.decodeCborByteString(cbor).length); // B
-            case 3 -> { // List
-                long s = 4;
-                for (var e : Builtins.decodeCborList(cbor).elements()) {
-                    s += dataSize(dataBytes(e), depth + 1);
-                }
-                yield s;
-            }
-            case 2 -> { // Map: key + value per entry
-                long s = 4;
-                for (var e : Builtins.decodeCborMap(cbor).elements()) {
-                    var p = (UplcAst.Const.ProtoPair) e;
-                    s += dataSize(dataBytes(p.fst()), depth + 1) + dataSize(dataBytes(p.snd()), depth + 1);
-                }
-                yield s;
-            }
-            case 1 -> { // Constr (the tag is not a node)
-                long s = 4;
-                var fields = (UplcAst.Const.ProtoList) Builtins.decodeCborConstr(cbor).snd();
-                for (var e : fields.elements()) {
-                    s += dataSize(dataBytes(e), depth + 1);
-                }
-                yield s;
-            }
-            default -> 4;
-        };
+        // P-EQ: one pass over the encoding (BuiltinCbor.dataSizeOnePass). The per-node recursion
+        // this replaced re-decoded every child and cost O(bytes x depth).
+        return BuiltinCbor.dataSizeOnePass(cbor);
     }
 
     /** {@code DataNodeCount}: the number of {@code Data} nodes (1 per node). ({@code unValueData}.) */
@@ -225,7 +190,7 @@ final class ExMemory {
         return dataNodeCount(cbor, 0);
     }
 
-    // Depth-guarded recursion (PLUTUS-4): see {@link #dataSize(byte[], int)}.
+    // Depth-guarded recursion (PLUTUS-4), the same MAX_DATA_DEPTH backstop as dataSize.
     private static long dataNodeCount(byte[] cbor, int depth) {
         if (depth > MAX_DATA_DEPTH) {
             throw new CekMachine.CekException("dataNodeCount: Data nesting exceeds " + MAX_DATA_DEPTH);

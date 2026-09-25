@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -730,7 +731,15 @@ final class BuiltinCbor {
     if (cbor.length == 0) {
       throw new CekMachine.CekException("classifyData: empty CBOR is not a valid Data shape");
     }
-    int initial = cbor[0] & 0xFF;
+    return classifyAt(cbor, 0);
+  }
+
+  /** {@link #classifyData} for the item at {@code pos} of {@code cbor} (P-EQ's one-pass walks). */
+  private static int classifyAt(byte[] cbor, int pos) {
+    if (pos >= cbor.length) {
+      throw new CekMachine.CekException("classifyData: truncated Data");
+    }
+    int initial = cbor[pos] & 0xFF;
     int majorType = initial >> 5;
     int additional = initial & 0x1F;
 
@@ -750,7 +759,7 @@ final class BuiltinCbor {
         // settled for array lengths.
         long tag;
         try {
-          tag = decodeCborLength(cbor, new int[] {1}, additional);
+          tag = decodeCborLength(cbor, new int[] {pos + 1}, additional);
         } catch (RuntimeException e) {
           throw new CekMachine.CekException(
               "classifyData: truncated/unrecognised CBOR tag encoding is not a valid Data shape");
@@ -943,6 +952,225 @@ final class BuiltinCbor {
     if (additional == 26) return 4;
     if (additional == 27) return 8;
     return 0;
+  }
+
+  // ===========================================================================
+  // P-EQ: single-pass Data walks
+  // ===========================================================================
+  //
+  // The per-node decoders above copy every child into its own byte[] (and find its end by
+  // skipCborValue, which walks the child's whole subtree). A recursive measure or comparison built
+  // on them re-reads each byte once per enclosing level: O(bytes x depth). Measured on a 16 KB
+  // nested list (EqualsDataScalingMeasurement): 0.83 s for the dataSize charge and 0.82 s for the
+  // comparison, per equalsData call, scaling x4 per doubling. The walks below read each byte once,
+  // advancing one cursor, and apply the same per-node rules as the decoders they replace:
+  // classifyData's shapes, decodeCborInteger / decodeCborByteString for leaves, a mandatory break
+  // for indefinite lists and maps, the length and truncation checks of decodeCborArrayElements and
+  // decodeCborMap, and the Constr tag ranges and tag-102 [index, fields] form of decodeCborConstr.
+
+  /** {@link ExMemory#dataSize} in one pass: 4 per node plus each leaf's words. */
+  static long dataSizeOnePass(byte[] cbor) {
+    return sizeAt(cbor, new int[] {0}, 0);
+  }
+
+  private static long sizeAt(byte[] b, int[] p, int depth) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("dataSize: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    return switch (classifyAt(b, p[0])) {
+      case 4 -> 4 + ExMemory.memInteger(decodeCborInteger(b, p)); // I
+      case 5 -> 4 + ExMemory.byteStringWords(decodeCborByteString(b, p).length); // B
+      case 1 -> { // Constr: the tag is not a node
+        constrIndexAt(b, p);
+        yield 4 + sizeOfItems(b, p, openArray(b, p), false, depth);
+      }
+      case 3 -> 4 + sizeOfItems(b, p, openArray(b, p), false, depth); // List
+      case 2 -> 4 + sizeOfItems(b, p, openMap(b, p), true, depth); // Map: key + value per entry
+      default -> 4; // unreachable: classifyAt returns 1..5 or throws
+    };
+  }
+
+  private static long sizeOfItems(byte[] b, int[] p, long count, boolean pairs, int depth) {
+    long s = 0;
+    for (Items it = new Items(b, p, count); it.next(); ) {
+      s += sizeAt(b, p, depth + 1);
+      if (pairs) {
+        s += sizeAt(b, p, depth + 1);
+      }
+    }
+    return s;
+  }
+
+  /** Structural {@code Data} equality (derived {@code Eq Data}) in one lockstep pass. */
+  static boolean dataEqualsOnePass(byte[] a, byte[] b) {
+    return equalAt(a, new int[] {0}, b, new int[] {0}, 0);
+  }
+
+  private static boolean equalAt(byte[] a, int[] pa, byte[] b, int[] pb, int depth) {
+    if (depth > MAX_DATA_DEPTH) {
+      throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
+    }
+    int kind = classifyAt(a, pa[0]);
+    if (kind != classifyAt(b, pb[0])) {
+      return false;
+    }
+    return switch (kind) {
+      case 4 -> decodeCborInteger(a, pa).equals(decodeCborInteger(b, pb));
+      case 5 -> Arrays.equals(decodeCborByteString(a, pa), decodeCborByteString(b, pb));
+      case 1 ->
+          constrIndexAt(a, pa).equals(constrIndexAt(b, pb))
+              && itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth);
+      case 3 -> itemsEqual(a, pa, openArray(a, pa), b, pb, openArray(b, pb), false, depth);
+      case 2 -> itemsEqual(a, pa, openMap(a, pa), b, pb, openMap(b, pb), true, depth);
+      default -> false; // unreachable: classifyAt returns 1..5 or throws
+    };
+  }
+
+  /** Positional equality of two item sequences; unequal lengths are unequal. */
+  private static boolean itemsEqual(
+      byte[] a,
+      int[] pa,
+      long countA,
+      byte[] b,
+      int[] pb,
+      long countB,
+      boolean pairs,
+      int depth) {
+    Items ia = new Items(a, pa, countA);
+    Items ib = new Items(b, pb, countB);
+    while (true) {
+      boolean hasA = ia.next();
+      boolean hasB = ib.next();
+      if (hasA != hasB) {
+        return false;
+      }
+      if (!hasA) {
+        return true;
+      }
+      if (!equalAt(a, pa, b, pb, depth + 1)) {
+        return false;
+      }
+      if (pairs && !equalAt(a, pa, b, pb, depth + 1)) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Read a Constr head at {@code p} (tag 121..127, 1280..1400, or 102 {@code [index, ...}) and
+   * return its index, leaving {@code p} at the field array — {@link #decodeCborConstr}'s rules.
+   */
+  private static BigInteger constrIndexAt(byte[] b, int[] p) {
+    int additional = b[p[0]] & 0x1F;
+    p[0]++;
+    long tag;
+    try {
+      tag = decodeCborLength(b, p, additional);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("unConstrData: invalid tag encoding");
+    }
+    if (tag >= 121 && tag <= 127) {
+      return BigInteger.valueOf(tag - 121);
+    }
+    if (tag >= 1280 && tag <= 1400) {
+      return BigInteger.valueOf(tag - 1280 + 7);
+    }
+    if (tag == 102) {
+      if (p[0] >= b.length) {
+        throw new IllegalArgumentException(
+            "unConstrData: unexpected end of data for general constructor");
+      }
+      int arrHeader = b[p[0]++] & 0xFF;
+      if ((arrHeader >> 5) != 4 || (arrHeader & 0x1F) != 2) {
+        throw new IllegalArgumentException("unConstrData: general constructor must have array of 2");
+      }
+      return decodeCborInteger(b, p);
+    }
+    throw new IllegalArgumentException("unConstrData: not a constructor (tag " + tag + ")");
+  }
+
+  /**
+   * Read an array head at {@code p}: its element count, or {@code -1} when indefinite —
+   * {@link #decodeCborArrayElements}'s rules. Leaves {@code p} at the first element.
+   */
+  private static long openArray(byte[] b, int[] p) {
+    if (p[0] >= b.length) {
+      throw new IllegalArgumentException("expected CBOR array but the data ends");
+    }
+    int initial = b[p[0]++] & 0xFF;
+    if ((initial >> 5) != 4) {
+      throw new IllegalArgumentException("expected CBOR array, got major type " + (initial >> 5));
+    }
+    int additional = initial & 0x1F;
+    if (additional == 31) {
+      return -1;
+    }
+    if (additional > 27) {
+      throw new IllegalArgumentException("unConstrData: invalid array length encoding");
+    }
+    long n;
+    try {
+      n = decodeCborLength(b, p, additional);
+    } catch (RuntimeException e) {
+      throw new IllegalArgumentException("unConstrData: invalid array length encoding");
+    }
+    if (n < 0) {
+      throw new IllegalArgumentException(
+          "unConstrData: array length exceeds the signed 64-bit bound");
+    }
+    return n;
+  }
+
+  /** Read a map head at {@code p}: its pair count, or {@code -1} when indefinite. */
+  private static long openMap(byte[] b, int[] p) {
+    int additional = b[p[0]++] & 0x1F;
+    if (additional == 31) {
+      return -1;
+    }
+    long n = decodeCborLength(b, p, additional);
+    if (n < 0) {
+      throw new IllegalArgumentException("unMapData: map length exceeds the signed 64-bit bound");
+    }
+    return n;
+  }
+
+  /**
+   * The items of an array or map whose head was just read: {@code count} of them, or up to a break
+   * when {@code count < 0}. Running out of input is a failure either way, as upstream's {@code
+   * decodeSequenceLenN} / {@code decodeSequenceLenIndef} fail on end of input.
+   */
+  private static final class Items {
+    private final byte[] b;
+    private final int[] p;
+    private long remaining;
+
+    Items(byte[] b, int[] p, long count) {
+      this.b = b;
+      this.p = p;
+      this.remaining = count;
+    }
+
+    /** Whether another item follows; consumes the break that ends an indefinite sequence. */
+    boolean next() {
+      if (remaining < 0) {
+        if (p[0] >= b.length) {
+          throw new IllegalArgumentException("indefinite-length CBOR sequence is not terminated");
+        }
+        if ((b[p[0]] & 0xFF) == 0xFF) {
+          p[0]++;
+          return false;
+        }
+        return true;
+      }
+      if (remaining == 0) {
+        return false;
+      }
+      if (p[0] >= b.length) {
+        throw new IllegalArgumentException("CBOR sequence claims more items than the data holds");
+      }
+      remaining--;
+      return true;
+    }
   }
 
   // ===========================================================================
