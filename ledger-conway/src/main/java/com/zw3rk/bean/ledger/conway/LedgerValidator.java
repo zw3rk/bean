@@ -712,15 +712,19 @@ public final class LedgerValidator implements AdmissionRules {
     // sequence means adding it to the seam too, else the Dijkstra per-level path drops it.
     requireValueSize(tx); // OutputTooBigUTxO
     requireCollateralInputs(tx); // TooManyCollateralInputs
-    // A certificate declaring the wrong deposit/refund coin is a CERTS/DELEG failure — decided
-    // before
-    // and independently of the phase-2 outcome, exactly like the min-fee rule above, so it binds on
-    // the chain-invalid branch too (BEAN-AR-20260818-04).
-    requireCertificateDeposits(tx);
-    // L-PRET: the POOL retirement-epoch bound. A CERTS/POOL failure, decided before and
-    // independently of the phase-2 outcome, so it binds on the chain-invalid branch too — the same
-    // reasoning requireCertificateDeposits above carries.
-    requirePoolRetirementEpoch(tx, slot);
+    // A certificate declaring the wrong deposit/refund coin (BEAN-AR-20260818-04) and a pool
+    // retirement outside (cepoch, cepoch + eMax] (L-PRET) are CERTS failures — DELEG and POOL.
+    // Upstream runs CERTS only on the Phase2Valid arm of LEDGER (cardano-ledger a8202cd7f3,
+    // Conway/Rules/Ledger.hs:377, `certStateAfterCERTS <- trans @(EraRule "CERTS" era)` inside
+    // `if tx ^. isPhase2ValidTxL == Phase2Valid`; Alonzo/Babbage gate DELEGS the same way at
+    // Alonzo/Rules/Ledger.hs:122-134), so neither binds on a chain-invalid tx (RUL-03-ISVALID).
+    // Upstream's unconditional UTXO conservation prices deposits from pparams, not from the
+    // declared coin, so it does not reach them either. Kept at this position so a chain-valid tx
+    // reports them in the same order as before.
+    if (blockTx.valid()) {
+      requireCertificateDeposits(tx);
+      requirePoolRetirementEpoch(tx, slot);
+    }
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     //
     // RUL-03 ConwayTxRefScriptsSizeTooBig — chain-VALID only (RUL-03-ISVALID). It is a LEDGER
