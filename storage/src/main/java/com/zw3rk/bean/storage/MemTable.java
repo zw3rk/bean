@@ -97,6 +97,16 @@ public final class MemTable {
     return e.tombstone ? UtxoLookup.TOMBSTONE : new UtxoLookup.Present(e.value);
   }
 
+  /**
+   * Whether {@code (txId, ix)} holds a present value written strictly after {@code slot}. {@link
+   * LsmUtxoStore#delete} asks this with the flushed frontier: only such an entry is known never to
+   * have reached a run.
+   */
+  public boolean isPresentWrittenAfter(byte[] txId, long ix, long slot) {
+    Entry e = map.get(new UtxoKey(txId, ix));
+    return e != null && !e.tombstone && e.slot > slot;
+  }
+
   /** A 40-byte key paired with its lookup state — the unit of a sorted memtable scan. */
   public record KeyLookup(byte[] key, UtxoLookup value) {}
 
