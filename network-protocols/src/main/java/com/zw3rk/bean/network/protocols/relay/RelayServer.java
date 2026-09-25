@@ -204,6 +204,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   // unchanged; a present-but-malformed header is rejected. Off ⇒ the label is the socket address,
   // exactly as before (the WG/socat/test paths).
   private final boolean expectProxyHeader;
+
+  /**
+   * N-PXSPOOF: the source addresses allowed to prepend a PROXY header. Empty = the built-in default
+   * set ({@link #isDefaultTrustedForwarder}); a non-empty list REPLACES it. Volatile because an
+   * operator may set it between construction and {@link #start()}, and the accept threads read it.
+   */
+  private volatile List<Cidr> proxyTrustedCidrs = List.of();
+
   private volatile LeiosServable leiosStore; // nullable: when set, also serve the Leios layer
   private final Semaphore connectionSlots;
   private final ConcurrentHashMap<InetAddress, Integer> connectionsPerIp =
@@ -340,6 +348,131 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   /** Total connections refused by the per-IP cap since start (diagnostics / tests). */
   public long refusedPerIpCount() {
     return refusedPerIp.get();
+  }
+
+  /**
+   * N-PXSPOOF — restrict which peer addresses may prepend a PROXY protocol header.
+   *
+   * <p>With {@code expectProxyHeader} on, the header was read from <em>every</em> inbound socket, so
+   * any direct peer could name itself whatever it liked. The label is not cosmetic: it keys the
+   * consumer registry ({@code putIfAbsent}/{@code remove}, so a collision evicts a legitimate peer's
+   * entry) and all telemetry attribution. This is the {@code set_real_ip_from} rule every reverse
+   * proxy has — believe the header only from a forwarder you trust.
+   *
+   * <p>The default (an empty or {@code null} list) is loopback plus the private / link-local ranges,
+   * which is where a balancer fronting this node sits: the #96 rationale is precisely that a proxied
+   * external peer "arrives from the balancer's private-network address". An operator whose forwarder
+   * is on a public address names it here; a non-empty list REPLACES the default rather than adding
+   * to it, so the trusted set is always exactly what the operator can see.
+   *
+   * <p>An untrusted source is simply served as a direct peer — its socket address stays its
+   * identity, exactly as on a listener with no PROXY parsing. It is not refused: the trust decision
+   * is about the header, not the peer.
+   *
+   * @param cidrs forwarder networks in {@code address/prefix} form (IPv4 or IPv6)
+   * @throws IllegalArgumentException if a CIDR cannot be parsed — a silently ignored typo here
+   *     would leave the listener believing every peer's header
+   */
+  public void proxyTrustedSources(List<String> cidrs) {
+    if (cidrs == null || cidrs.isEmpty()) {
+      this.proxyTrustedCidrs = List.of();
+      return;
+    }
+    List<Cidr> parsed = new java.util.ArrayList<>(cidrs.size());
+    for (String cidr : cidrs) {
+      parsed.add(Cidr.parse(cidr));
+    }
+    this.proxyTrustedCidrs = List.copyOf(parsed);
+  }
+
+  /**
+   * Whether {@code source} may prepend a PROXY header on this listener (N-PXSPOOF). Package-private:
+   * the trust decision is unit-tested directly, because the interesting cases are public addresses a
+   * loopback test cannot originate from.
+   */
+  boolean acceptsProxyHeaderFrom(InetAddress source) {
+    if (source == null) {
+      return false;
+    }
+    List<Cidr> configured = proxyTrustedCidrs;
+    if (configured.isEmpty()) {
+      return isDefaultTrustedForwarder(source);
+    }
+    for (Cidr cidr : configured) {
+      if (cidr.contains(source)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * The default trusted-forwarder set: loopback, the RFC1918 / RFC4193 private ranges, and
+   * link-local. A load balancer or sidecar that prepends a PROXY header for this node reaches it
+   * over one of these; a peer arriving from a routable public address is, by construction, not our
+   * forwarder.
+   */
+  private static boolean isDefaultTrustedForwarder(InetAddress address) {
+    if (address.isLoopbackAddress()
+        || address.isAnyLocalAddress()
+        || address.isLinkLocalAddress()
+        || address.isSiteLocalAddress()) {
+      return true;
+    }
+    // IPv6 unique-local (fc00::/7) has no InetAddress predicate; isSiteLocalAddress only covers the
+    // deprecated fec0::/10. A modern private IPv6 fabric uses fd00::/8, so check it explicitly.
+    byte[] bytes = address.getAddress();
+    return bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC;
+  }
+
+  /**
+   * One trusted-forwarder network. Matching is a prefix compare on the raw address bytes, so an
+   * IPv4 CIDR never matches an IPv6 peer (or vice versa) — the family is part of the identity.
+   */
+  private record Cidr(byte[] network, int prefixBits) {
+
+    static Cidr parse(String spec) {
+      int slash = spec.indexOf('/');
+      if (slash < 0) {
+        throw new IllegalArgumentException("trusted proxy source must be address/prefix: " + spec);
+      }
+      InetAddress address;
+      try {
+        address = InetAddress.getByName(spec.substring(0, slash).trim());
+      } catch (java.net.UnknownHostException notAnAddress) {
+        throw new IllegalArgumentException("not an IP address: " + spec, notAnAddress);
+      }
+      int bits;
+      try {
+        bits = Integer.parseInt(spec.substring(slash + 1).trim());
+      } catch (NumberFormatException notANumber) {
+        throw new IllegalArgumentException("not a prefix length: " + spec, notANumber);
+      }
+      byte[] network = address.getAddress();
+      if (bits < 0 || bits > network.length * 8) {
+        throw new IllegalArgumentException("prefix length out of range for the family: " + spec);
+      }
+      return new Cidr(network, bits);
+    }
+
+    boolean contains(InetAddress candidate) {
+      byte[] other = candidate.getAddress();
+      if (other.length != network.length) {
+        return false; // a v4 CIDR never contains a v6 peer
+      }
+      int wholeBytes = prefixBits / 8;
+      for (int i = 0; i < wholeBytes; i++) {
+        if (network[i] != other[i]) {
+          return false;
+        }
+      }
+      int remainder = prefixBits % 8;
+      if (remainder == 0) {
+        return true;
+      }
+      int mask = 0xFF << (8 - remainder);
+      return (network[wholeBytes] & mask) == (other[wholeBytes] & mask);
+    }
   }
 
   // Memory-governor soft cap (RelayMemoryGovernor, node-app) on FUTURE accepts: defaults to the
@@ -950,6 +1083,53 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             });
   }
 
+  /**
+   * N-SINK — the mini-protocol ids this listener will actually start a responder for, resolved from
+   * the live wiring.
+   *
+   * <p>{@link Mux#N2N_PROTOCOLS} is the set an N2N bearer may <em>carry</em>; this is the set we
+   * <em>answer</em>. The difference is what a peer could fill and leave: LeiosAnnounce(16) and
+   * LeiosBlockNotify(17) are admitted by the N2N set but have no responder on the inbound path at
+   * all — bean speaks them only as an outbound client — so each was a 16 MiB buffer a peer could
+   * park bytes in and never be read from.
+   *
+   * <p>Resolved fresh per connection, before the mux is built, and then fixed: the optional
+   * responders (tx-submission2, peer-sharing, the Leios pair) depend on wiring an operator may set
+   * between construction and {@link #start()}, and on which network answers the handshake, so the
+   * set is the UNION over every binding this listener owns. Fixing it up front rather than
+   * promoting it after the handshake is deliberate — a promoted allowlist is exactly the N-PROMO
+   * race, where a peer pipelines its first mini-protocol SDU behind the handshake and is torn down
+   * for it.
+   *
+   * <p>Handshake, ChainSync, BlockFetch and KeepAlive are unconditional: every accepted connection
+   * starts those four.
+   */
+  private Set<Integer> servedInboundProtocols() {
+    Set<Integer> served = new java.util.HashSet<>();
+    served.add(MiniProtocolId.HANDSHAKE.number());
+    served.add(MiniProtocolId.CHAIN_SYNC.number());
+    served.add(MiniProtocolId.BLOCK_FETCH.number());
+    served.add(MiniProtocolId.KEEP_ALIVE.number());
+    List<NetworkBinding> candidates = new java.util.ArrayList<>(bindings.values());
+    candidates.add(effectiveBinding(networkMagic)); // the primary, with its live volatiles overlaid
+    for (NetworkBinding binding : candidates) {
+      if (binding == null) {
+        continue;
+      }
+      if (binding.txConsumer() != null) {
+        served.add(MiniProtocolId.TX_SUBMISSION2.number());
+      }
+      if (binding.peerSource() != null) {
+        served.add(MiniProtocolId.PEER_SHARING.number());
+      }
+      if (binding.leiosStore() != null) {
+        served.add(DemoLeiosNotify.MINI_PROTOCOL_ID);
+        served.add(DemoLeiosFetch.MINI_PROTOCOL_ID);
+      }
+    }
+    return Set.copyOf(served);
+  }
+
   private void serve(Socket socket) {
     // The socket IP is the per-IP flow-control key: it is what acceptLoop reserved a slot against
     // (tryAcquireIp) and what the finally releases, so it MUST stay the socket address even when a
@@ -985,7 +1165,15 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       // #89 gauge blind spot). A direct private-network sibling / loopback peer reaches the same
       // listener with no header ⇒ Absent (bytes pushed back) ⇒ keep the socket address; a
       // malformed/truncated/over-long/too-slow header ⇒ reject this connection, logged.
-      if (expectProxyHeader) {
+      // N-PXSPOOF: only a TRUSTED FORWARDER may prepend a PROXY header. Parsing it on every inbound
+      // socket let any direct peer choose its own identity — and that identity keys the consumer
+      // registry (putIfAbsent/remove, so a collision evicts a legitimate peer's entry) and all
+      // telemetry attribution. This is the set_real_ip_from rule: from anyone else the header is not
+      // read at all and the socket address stays the identity, exactly as on a listener with no
+      // PROXY parsing. The peer is not refused — the trust decision is about the header, not the
+      // peer — so its header bytes simply reach the mux, where they are an ordinary framing
+      // violation, attributable and torn down like any other.
+      if (expectProxyHeader && acceptsProxyHeaderFrom(peerIp)) {
         PushbackInputStream pin = new PushbackInputStream(muxInput, ProxyProtocolHeader.PEEK_BYTES);
         muxInput = pin;
         try {
@@ -1009,11 +1197,22 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       }
       // MUX-A2: an inbound N2N peer may only address N2N mini-protocols — an SDU for an N2C
       // protocol (or any other id) is rejected at the framing layer, not buffered into a channel.
+      //
+      // N-SINK: and only the N2N ids this listener actually RESPONDS to. Mux.N2N_PROTOCOLS admits
+      // LeiosAnnounce(16) and LeiosBlockNotify(17), which have no responder anywhere on the inbound
+      // path (they exist only as outbound clients), so a peer could fill a 16 MiB reassembly buffer
+      // on each and leave it there. The set is resolved per connection from the responders this
+      // listener will start, and fixed for the connection's whole life — no promotion, so no
+      // N-PROMO-shaped race with a peer that pipelines behind the handshake.
       mux =
           new Mux(
               new StreamBearer(muxInput, socket.getOutputStream()),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
-              Mux.N2N_PROTOCOLS);
+              servedInboundProtocols());
+      // N-SINK: every mini-protocol here is served through responderChannel — we answer the peer's
+      // M=0 requests with M=1 — so an inbound SDU carrying M=1 addresses an initiator channel this
+      // bearer never reads. Refuse it at the framing layer instead of buffering into a sink.
+      mux.servedRole(Mux.ServedRole.RESPONDER);
       // Register before serving so close() can find and tear down this connection. The `!running`
       // re-check closes the race with a concurrent close(): close() sets running=false then closes
       // every tracked mux, so either it sees ours (and closes it) or we see running==false here

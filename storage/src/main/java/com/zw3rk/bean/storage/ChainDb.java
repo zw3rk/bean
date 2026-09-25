@@ -1409,6 +1409,25 @@ public final class ChainDb implements AutoCloseable {
   }
 
   /**
+   * The stored body size of the block with header hash {@code hash}, resolved from the in-memory
+   * indices alone — the volatile fragment (already resident) then the settled store's heap index
+   * ({@link ImmutableDb#bodySize}) — <b>without reading any block body from disk</b> (N-BFPRE,
+   * the same index-only discipline as {@link #blockNumberOf}).
+   *
+   * <p>Same recent-first membership as {@link #get}, so it agrees with {@code
+   * get(hash).map(b -> b.body().length)} on which block a hash names, at zero I/O. This is what
+   * lets BlockFetch's range preflight charge a batch against its byte budget without materialising
+   * every body an unauthenticated peer named.
+   */
+  public java.util.OptionalLong bodySize(byte[] hash) {
+    StoredBlock v;
+    synchronized (this) {
+      v = fragment.byHash(hash);
+    }
+    return v != null ? java.util.OptionalLong.of(v.body().length) : immutable.bodySize(hash);
+  }
+
+  /**
    * The block after {@code afterHash} (or the first block when {@code afterHash} is {@code null}),
    * spanning the volatile/immutable boundary.
    */

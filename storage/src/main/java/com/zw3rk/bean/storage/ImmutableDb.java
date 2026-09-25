@@ -438,6 +438,21 @@ public final class ImmutableDb implements AutoCloseable {
   }
 
   /**
+   * The stored body length of the block with header hash {@code hash}, from the heap index alone —
+   * <b>no segment read</b>, so {@link #bodyReadCount()} is untouched (N-BFPRE, the same index-only
+   * discipline as {@link #blockNo}).
+   *
+   * <p>BlockFetch's range preflight needs each body's size to charge a batch against its byte
+   * budget. Materialising the body to measure it turned a ~70-byte {@code MsgRequestRange} into
+   * thousands of disk reads for a range the responder then refused. The index already carries the
+   * length; this hands it over.
+   */
+  public OptionalLong bodySize(byte[] hash) {
+    Entry e = byHash.get(new HashKey(hash));
+    return e == null ? OptionalLong.empty() : OptionalLong.of(e.bodyLen());
+  }
+
+  /**
    * The block immediately after {@code afterHash} in the chain, or — when {@code afterHash} is
    * {@code null} (the origin) — the first retained block. Empty if {@code afterHash} is unknown or
    * is the tip.
