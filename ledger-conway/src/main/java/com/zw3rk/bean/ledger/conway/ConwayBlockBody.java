@@ -281,6 +281,24 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * the node's replay shares — one decoder set.
    */
   public static ConwayBlockBody decode(List<byte[]> segments, boolean preConway) {
+    // D-BVEC: the three cross-segment invariants, unconditionally. This used to run only behind the
+    // default-off `cardano.bean.strict-wire.enforce` gate, so bean padded a short witness vector
+    // with an EMPTY witness set, truncated a long one, and never looked at an auxiliary-data or
+    // invalid-transaction index past the last body. A slot leader could therefore ship 1 body and 3
+    // witness sets — block_body_hash matches, because he chose the segments — and bean would adopt
+    // a block cardano-node fails at deserialization; in the other direction a transaction reached
+    // the fold unwitnessed.
+    //
+    // It is not a posture question: no valid block can violate these. The node's own body decoder
+    // fails all three (cardano-ledger a8202cd7f3,
+    // eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:220-244 — `unless
+    // (bodiesLength == witsLength)`, `unless (all inRange isValIdxs)`, and auxDataSeqDecoder's
+    // "Some Auxiliarydata index is not in the range"), and Shelley's carries the b == w guard and
+    // the auxiliary-index range already (Shelley/BlockBody/Internal.hs:232-238, 259-271), so they
+    // bind on every segwit era this decoder serves. StrictBlockVectorCheck IS that rule, quoted and
+    // source-verified; it stays the single implementation and is simply no longer optional.
+    StrictBlockVectorCheck.inspect(segments);
+
     List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
     List<byte[]> witnessBytes = ConwayTx.rawItems(segments.get(1));
     Map<Integer, byte[]> auxByIndex =
@@ -290,7 +308,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
 
     List<BlockTransaction> transactions = new ArrayList<>(bodies.size());
     for (int i = 0; i < bodies.size(); i++) {
-      byte[] rawWitness = i < witnessBytes.size() ? witnessBytes.get(i) : EMPTY_WITNESS_SET_BYTES;
+      // The witness vector is indexed directly: b == w is now an invariant, so there is no missing
+      // tail to substitute for. The old `i < witnessBytes.size() ? … : EMPTY_WITNESS_SET_BYTES`
+      // fallback WAS the padding D-BVEC describes.
+      byte[] rawWitness = witnessBytes.get(i);
       // One refused transaction is contained here, keeping its POSITION: invalid_transactions is a
       // set of block-relative indices, so an entry dropped from this list would slide every later
       // transaction's validity flag onto the wrong transaction. See #pair.

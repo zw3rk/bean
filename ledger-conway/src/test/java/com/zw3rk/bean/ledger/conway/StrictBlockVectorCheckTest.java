@@ -62,8 +62,7 @@ final class StrictBlockVectorCheckTest {
     // tail (ConwayBlockBody: EMPTY_WITNESS_SET_BYTES) and accepts; the node rejects (b=2 != w=1).
     List<byte[]> segments = List.of(bodies(2), witnesses(1), auxSet(new int[0]), invalidSet());
 
-    ConwayBlockBody decoded = assertDoesNotThrow(() -> ConwayBlockBody.decode(segments));
-    assertEquals(2, decoded.transactions().size(), "lenient accepts, filling the missing witness");
+    assertThrows(CborException.class, () -> ConwayBlockBody.decode(segments));
 
     CborException fired =
         assertThrows(CborException.class, () -> StrictBlockVectorCheck.inspect(segments));
@@ -79,7 +78,7 @@ final class StrictBlockVectorCheckTest {
     // the node rejects ("Some Auxiliarydata index is not in the range: 0 .. 0").
     List<byte[]> segments = List.of(bodies(1), witnesses(1), auxSet(new int[] {1}), invalidSet());
 
-    assertDoesNotThrow(() -> ConwayBlockBody.decode(segments));
+    assertThrows(CborException.class, () -> ConwayBlockBody.decode(segments));
     assertThrows(CborException.class, () -> StrictBlockVectorCheck.inspect(segments));
   }
 
@@ -91,7 +90,7 @@ final class StrictBlockVectorCheckTest {
     // invalid.contains(0), so it accepts; the node rejects ("Some IsValid index is not in range").
     List<byte[]> segments = List.of(bodies(1), witnesses(1), auxSet(new int[0]), invalidSet(1));
 
-    assertDoesNotThrow(() -> ConwayBlockBody.decode(segments));
+    assertThrows(CborException.class, () -> ConwayBlockBody.decode(segments));
     assertThrows(CborException.class, () -> StrictBlockVectorCheck.inspect(segments));
   }
 
