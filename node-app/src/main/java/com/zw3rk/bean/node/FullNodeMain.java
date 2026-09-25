@@ -525,8 +525,7 @@ public final class FullNodeMain {
     // mempool admission, block apply, forge retention, dry-run — and every DijkstraLedgerValidator
     // without its own. ledger-conway cannot depend on the BLS binding, so the composition root
     // supplies it, once, before any validator is built.
-    com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule.install(
-        com.zw3rk.bean.crypto.BlsVote::verifyPossessionProof);
+    com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
     // HOW THIS NODE FOLDS A TRANSACTION'S LEVELS. `consensus` and `ledger-dijkstra` are both
     // ADR-0009 layer 4, so a consensus fold may not call the Dijkstra decoder; it calls the
     // ledger-conway TxLevelProjection seam instead, and this is where the composition root supplies

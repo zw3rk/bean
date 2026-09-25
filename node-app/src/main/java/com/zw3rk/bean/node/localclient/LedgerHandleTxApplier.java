@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.localclient;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.consensus.leios.LeiosEbApplicator;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
-import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -230,7 +229,8 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // of THIS validator, i.e. Gate B. Mempool admission and block apply run LedgerValidator, which
     // reaches the same rule (LeiosKeyRegistrationRule) through the verifier FullNodeMain installs
     // at boot (D-POP).
-    validator.setLeiosPossessionProofVerifier(BlsVote::verifyPossessionProof);
+    validator.setLeiosPossessionProofVerifier(
+        com.zw3rk.bean.node.leios.LeiosPopVerifier::verifies);
     if (requireLiveState) {
       validator.requireCertState();
       validator.requireGovState();
