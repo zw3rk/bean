@@ -722,7 +722,19 @@ public final class LedgerValidator implements AdmissionRules {
     // reasoning requireCertificateDeposits above carries.
     requirePoolRetirementEpoch(tx, slot);
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
-    requireRefScriptSizeCap(tx); // RUL-03 ConwayTxRefScriptsSizeTooBig
+    //
+    // RUL-03 ConwayTxRefScriptsSizeTooBig — chain-VALID only (RUL-03-ISVALID). It is a LEDGER
+    // rule, not a UTXO rule, and upstream runs it inside the Phase2Valid arm
+    // (cardano-ledger a8202cd7f3, Conway/Rules/Ledger.hs:377-381; Dijkstra :419-423):
+    //   if tx ^. isPhase2ValidTxL == Phase2Valid
+    //     then do ... runTest $ validateRefScriptSize pp (utxoState ^. utxoL) tx
+    // A canonical block may carry an is_valid=false tx over the cap; checking it here rejected a
+    // block every stock node adopts (the #156 false-reject class). Kept at this position so a
+    // chain-valid tx still reports it first. Admission keeps it unconditionally: the mempool
+    // refuses is_valid=false outright (M-ISVALID), so every admitted tx is on the valid arm.
+    if (blockTx.valid()) {
+      requireRefScriptSizeCap(tx);
+    }
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
     // the is_valid split in UTXOS), but bean ran them only on the chain-VALID branch below — so a
     // chain-invalid tx skipped bad-inputs (spend∪ref existence), input-set-empty, wrong-network and
