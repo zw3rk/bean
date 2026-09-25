@@ -610,34 +610,71 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
    * MemTable#removeSettled} drops the keys, so a concurrent reader always finds a settled key in at
    * least one source. {@link #scanLive} captures its two sources in the mirror-image order for the
    * same reason — see the note there.
+   *
+   * <p><b>S-FLUSH: stage, commit, then publish.</b> The manifest write is the step that can fail
+   * (write, fsync, rename, directory fsync), so nothing in memory changes until it has returned:
+   * the new run is not in {@link #runs} and {@link #highestFlushedSlot} has not moved. This used to
+   * publish the run and advance the frontier first. A failed manifest then left the run visible
+   * while its keys were still memtable {@code Present}, and the next spend of such a key removed
+   * the memtable copy (see {@link #delete}) and uncovered the run's copy: a spent UTxO read as live
+   * on the same store the overlay checkpoint loop keeps using after it catches the error. On
+   * failure:
+   *
+   * <ul>
+   *   <li>the run's name stays spent — {@code nextRunSeq} advanced as soon as its files existed —
+   *       so the retry never collides with those files (the S-LSM-TRUNCATE rule);
+   *   <li>its files are left on disk, not deleted. A failure after the rename can leave the new
+   *       manifest on disk naming them; deleting would make that manifest unopenable. Whichever
+   *       manifest survives, the next open sweeps whatever it does not name;
+   *   <li>a torn manifest temporary is removed, or every later manifest write refuses to run.
+   * </ul>
    */
   @Override
   public synchronized UtxoRun flush(long settledSlot) throws IOException {
     List<UtxoRun.Entry> settled = memtable.collectSettled(settledSlot);
+    long flushedSlot = Math.max(highestFlushedSlot, settledSlot);
     if (settled.isEmpty()) {
-      highestFlushedSlot = Math.max(highestFlushedSlot, settledSlot);
-      persistManifest();
+      commitManifest(runs.get(), flushedSlot, null);
+      highestFlushedSlot = flushedSlot;
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE);
       return null;
     }
     long minSlot = highestFlushedSlot + 1;
     UtxoRun run =
         UtxoRun.build(providerDirectory, runName(nextRunSeq), settled.iterator(), bitsPerKey);
-    try {
-      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
-    } catch (RuntimeException failure) {
-      closeQuietly(run);
-      throw failure;
-    }
-    nextRunSeq++;
-    RunRef ref = new RunRef(run, 0, minSlot, settledSlot, run.size());
-    runs.updateAndGet(
-        old -> prepend(ref, old)); // newest-first, published before the keys are dropped
-    highestFlushedSlot = Math.max(highestFlushedSlot, settledSlot);
-    persistManifest();
+    nextRunSeq++; // the name is spent once its files exist, whether or not the commit succeeds
+    List<RunRef> next = prepend(new RunRef(run, 0, minSlot, settledSlot, run.size()), runs.get());
+    commitManifest(next, flushedSlot, run);
+    runs.set(next); // newest-first, published before the keys are dropped
+    highestFlushedSlot = flushedSlot;
     RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE);
     memtable.removeSettled(settledSlot);
     return run;
+  }
+
+  /**
+   * Durably write the manifest for {@code nextRuns} at {@code flushedSlot} without touching the
+   * in-memory state; on failure close {@code staged} (if any) and remove a torn manifest temporary,
+   * then rethrow. See {@link #flush}.
+   */
+  private void commitManifest(List<RunRef> nextRuns, long flushedSlot, UtxoRun staged)
+      throws IOException {
+    try {
+      if (staged != null) {
+        RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
+      }
+      persistManifest(nextRuns, flushedSlot);
+    } catch (IOException | RuntimeException | Error failure) {
+      if (staged != null) {
+        closeQuietly(staged);
+      }
+      try {
+        providerDirectory.deleteIfExists(Manifest.FILE + ".tmp", false);
+      } catch (IOException | RuntimeException cleanupFailed) {
+        failure.addSuppressed(cleanupFailed);
+      }
+      throw failure;
+    }
   }
 
   // --------------------------------------------------------------- compaction
@@ -930,14 +967,19 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
   // ----------------------------------------------------------------- internals
 
   private void persistManifest() throws IOException {
+    persistManifest(runs.get(), highestFlushedSlot);
+  }
+
+  /** Write the manifest for an explicit run set and frontier (the current {@code nextRunSeq}). */
+  private void persistManifest(List<RunRef> runSet, long flushedSlot) throws IOException {
     List<Manifest.Entry> entries =
-        runs.get().stream()
+        runSet.stream()
             .map(
                 r ->
                     new Manifest.Entry(
                         r.name(), r.level(), r.minSlot(), r.maxSlot(), r.entryCount()))
             .toList();
-    Manifest manifest = new Manifest(nextRunSeq, highestFlushedSlot, entries);
+    Manifest manifest = new Manifest(nextRunSeq, flushedSlot, entries);
     manifest.write(providerDirectory);
   }
 
