@@ -133,7 +133,7 @@ public final class ForgeServeMain {
     seedMempool(mempool, args.length > 5 ? args[5] : null);
     Path n2cSocket = Path.of(args.length > 6 ? args[6] : "db/node.socket");
 
-    PoolKeys keys = PoolKeys.loadFrom(poolDir);
+    PoolKeys keys = PoolKeys.loadForForging(poolDir); // C-KESOC: kes.skey must match the op-cert
     Vrf.KeyPair vrf = new Vrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
 
     Path dbDir = Files.createTempDirectory("cardano-bean-forge-serve");

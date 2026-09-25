@@ -2022,7 +2022,11 @@ final class ProducerWiring {
     java.util.List<String> watchedPools = new java.util.ArrayList<>(); // σ-drift monitor (#35)
     for (Path keysDir : keyDirs) {
       try {
-        PoolKeys keys = PoolKeys.loadFrom(keysDir);
+        // C-KESOC: the forging load refuses a kes.skey the op-cert does not authorize, or an op-cert
+        // whose cold signature does not verify — either makes every forged block invalid. The
+        // IOException lands in the per-pool catch below: this pool is disabled loudly, the others
+        // keep forging, and requireStartedPools fails the boot if none is left.
+        PoolKeys keys = PoolKeys.loadForForging(keysDir);
         String beanPoolId = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
         watchedPools.add(beanPoolId);
         // This pool's live relative stake σ for an epoch, from the maintained pool distribution
