@@ -73,7 +73,31 @@ public final class GovernanceEnactment {
       long totalActiveStake,
       CommitteeState committee,
       ToLongFunction<GovActionId> expiresAfter,
-      long treasury) {
+      long treasury,
+      DRepYesProof dRepYesProof) {
+
+    /**
+     * Without a {@link DRepYesProof}: every Yes counts, and {@code dRepExpired} alone decides who
+     * is tallied — the shape every caller with an exact DRep electorate uses.
+     */
+    public Inputs(
+        DRepStakeDistribution dRepDistribution,
+        Predicate<Credential> dRepExpired,
+        List<SpoStake> spoStakes,
+        long totalActiveStake,
+        CommitteeState committee,
+        ToLongFunction<GovActionId> expiresAfter,
+        long treasury) {
+      this(
+          dRepDistribution,
+          dRepExpired,
+          spoStakes,
+          totalActiveStake,
+          committee,
+          expiresAfter,
+          treasury,
+          DRepYesProof.ALWAYS);
+    }
 
     /**
      * L-RAT: there is deliberately <b>no</b> treasury-defaulting overload. One used to exist and
@@ -85,6 +109,18 @@ public final class GovernanceEnactment {
      * direction.
      */
     public Inputs {}
+  }
+
+  /**
+   * L-RATFRZ: whether a DRep's Yes on an action can be proven to come from a DRep that is not
+   * expired at ratification ({@link VoteTally#dRepAcceptedRatio(DRepStakeDistribution, Map,
+   * boolean, Predicate, Predicate)}). A caller whose electorate is exact uses {@link #ALWAYS}.
+   */
+  @FunctionalInterface
+  public interface DRepYesProof {
+    DRepYesProof ALWAYS = (dRep, action) -> true;
+
+    boolean provablyActive(Credential dRep, GovActionId action);
   }
 
   /**
@@ -122,7 +158,11 @@ public final class GovernanceEnactment {
 
       Ratio dRepRatio =
           VoteTally.dRepAcceptedRatio(
-              inputs.dRepDistribution(), votes.dRepVotes(), noConfidence, inputs.dRepExpired());
+              inputs.dRepDistribution(),
+              votes.dRepVotes(),
+              noConfidence,
+              inputs.dRepExpired(),
+              dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
       Ratio spoRatio =
           VoteTally.spoAcceptedRatio(
               poolVotes(inputs.spoStakes(), votes.poolVotes()),
@@ -271,7 +311,11 @@ public final class GovernanceEnactment {
       boolean hardFork = action instanceof GovAction.HardForkInitiation;
       Ratio dRepRatio =
           VoteTally.dRepAcceptedRatio(
-              inputs.dRepDistribution(), votes.dRepVotes(), noConfidence, inputs.dRepExpired());
+              inputs.dRepDistribution(),
+              votes.dRepVotes(),
+              noConfidence,
+              inputs.dRepExpired(),
+              dRep -> inputs.dRepYesProof().provablyActive(dRep, id));
       Ratio spoRatio =
           VoteTally.spoAcceptedRatio(
               poolVotes(inputs.spoStakes(), votes.poolVotes()),

@@ -3305,9 +3305,12 @@ public final class FullNodeMain {
             // siblings and descendants) from the live governance state, reorg-exactly. Not behind
             // -Dcardano.bean.ratify.enact: like the deposit return below, it follows the monitor's
             // enacted chain, and leaving a removed action tabled lets it ratify again.
-            (point, outcome) ->
-                governanceTracker.pruneRatified(
-                    point, outcome.enactedIds(), outcome.expiredIds()));
+            (point, outcome) -> {
+              // L-RATFRZ: a committee change the chain just enacted must reach the NEXT boundary's
+              // committee. Read the enacted actions before the prune below removes them.
+              seed.adoptOutcome().accept(governanceTracker.govState(), outcome);
+              governanceTracker.pruneRatified(point, outcome.enactedIds(), outcome.expiredIds());
+            });
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
       // UNCONDITIONALLY — credited to each return account's reward balance inside the
@@ -4500,7 +4503,9 @@ public final class FullNodeMain {
       java.util.function.LongFunction<com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
           bestEffortInputs,
       java.util.function.Consumer<byte[]> adoptCandidatePParams,
-      String origin) {}
+      String origin,
+      java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+          adoptOutcome) {}
 
   /**
    * Assemble the governance wiring: decode the snapshot's governance seed, build the epoch schedule
@@ -4620,9 +4625,15 @@ public final class FullNodeMain {
     VoteDelegationState seedVoteDelegation = VoteDelegationState.EMPTY;
     if (snapshotStateBytes != null) {
       try {
+        // L-RATFRZ: WITH the DRep registrations of the snapshot's VState. ofDelegations left the
+        // registered set empty, so DRepStakeDistribution.from dropped every DRep registered before
+        // the snapshot from the recurring monitor's live distribution — its tally saw only DReps
+        // registered afterwards (and those it then called expired, being absent from the seed).
         seedVoteDelegation =
-            VoteDelegationState.ofDelegations(
-                SnapshotLoader.loadVoteDelegations(snapshotStateBytes));
+            VoteDelegationState.restore(
+                SnapshotLoader.loadVoteDelegations(snapshotStateBytes),
+                SnapshotGovStateLoader.decodeRegisteredDReps(
+                    SnapshotLoader.rawVState(snapshotStateBytes)));
       } catch (RuntimeException e) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -4744,6 +4755,7 @@ public final class FullNodeMain {
         seedVoteDelegation,
         buildRatifySeed(
             govSeed,
+            snapshotStateBytes,
             snapshotQueryState,
             governanceTracker,
             conwayGenesis,
@@ -4756,8 +4768,12 @@ public final class FullNodeMain {
   /**
    * K-ENACTSEED — assemble the {@link RatifySeed} from whichever source this boot actually has.
    *
-   * <p><b>Snapshot arm</b> (unchanged inputs): the decoded {@code GovernanceSeed} + the served
-   * pparams.
+   * <p><b>Snapshot arm</b>: the decoded {@code GovernanceSeed} + the served pparams. Since L-RATFRZ
+   * the seed supplies only what has no live source — the boot committee membership and quorum, each
+   * snapshot proposal's expiry and {@code gasProposedIn} — and the electorate itself is live, as on
+   * the from-genesis arm ({@link #recurringRatifyInputs}). The one-shot {@code GovernanceEnactor}
+   * still ratifies the first boundary on the snapshot's frozen pulser, whose electorate and
+   * distribution come from the same instant.
    *
    * <p><b>From-genesis arm</b>: {@code conway-genesis.json} is the governance seed. The committee
    * membership and its quorum come from the file, each member's HOT credential from the chain fold
@@ -4768,15 +4784,16 @@ public final class FullNodeMain {
    * deposit is stake. Fail-closed there means the deposit is returned late (at expiry) rather than
    * wrongly, which is the recoverable direction.
    *
-   * <p><b>DRep expiry is the one input with no from-genesis source.</b> Nothing on the live path
-   * tracks {@code drepExpiry} (only the snapshot's {@code DRepState} carries it), so this seed
-   * reports every DRep as NOT expired. That is exact for the first {@code dRepActivity} epochs of a
-   * fresh network and conservative afterwards: a stale DRep stays in the tally's DENOMINATOR as a
-   * No, which makes an action harder to ratify, never easier. Under-ratifying costs a late deposit
-   * return; over-ratifying would credit stake the network never credited.
+   * <p><b>DRep expiry has no exact live source on either arm.</b> Nothing on the live path tracks
+   * {@code drepExpiry}. K-ENACTSEED reported every DRep as NOT expired, which keeps a stale No in
+   * the denominator (conservative) but also counts a stale YES (not conservative once an action
+   * can outlive {@code dRepActivity}). L-RATFRZ keeps "not expired" and additionally requires each
+   * Yes to be provably live — see {@link #recurringRatifyInputs}. Under-ratifying costs a late
+   * deposit return; over-ratifying would credit stake the network never credited.
    */
   private static RatifySeed buildRatifySeed(
       SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      byte[] snapshotStateBytes,
       SnapshotNodeQueryState snapshotQueryState,
       GovernanceTracker governanceTracker,
       Optional<ConwayGenesis> conwayGenesis,
@@ -4784,94 +4801,242 @@ public final class FullNodeMain {
       EpochSchedule govEpochs,
       LedgerPoint basePoint,
       java.util.function.LongSupplier treasury) {
+    if (governanceTracker == null) {
+      return null; // RATIFY needs the live governance state on either arm
+    }
+    final GovernanceTracker gov = governanceTracker;
     if (govSeed != null && snapshotQueryState != null) {
       final SnapshotLedgerStateFactory.GovernanceSeed seed = govSeed;
+      Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> proposedIn = Map.of();
+      try {
+        proposedIn =
+            SnapshotGovStateLoader.decodeProposedIn(
+                SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+      } catch (RuntimeException e) {
+        // Without it no Yes on a snapshot proposal is provable: the tally only gets harder.
+        LOG.log(System.Logger.Level.WARNING, "snapshot gasProposedIn unavailable: " + e);
+      }
+      LiveCommittee committee =
+          new LiveCommittee(
+              seed.seed().committeeMembers(),
+              seed.seed().committeeThreshold(),
+              !seed.seed().committeeMembers().isEmpty());
+      final Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn =
+          proposedIn;
+      final long seedActivity = dRepActivityOf(snapshotQueryState.protocolParametersCbor());
       return new RatifySeed(
           seed.epochs(),
           seed.bootstrapEpoch(),
           seed.seed().govRelation(),
           snapshotQueryState::protocolParametersCbor,
           epoch ->
-              SnapshotGovStateLoader.buildInputs(
-                  seed.seed(),
-                  seed.committeeHotAuthorizations(),
-                  epoch,
+              recurringRatifyInputs(
+                  committee,
+                  gov,
                   seed.committeeMinSize(),
+                  epoch,
                   // L-RAT: the real treasury pot, fail-closed to 0 before pots are seeded — a
                   // stalled withdrawal is re-ratified next boundary, an over-draw is not.
-                  treasury.getAsLong()),
+                  treasury.getAsLong(),
+                  id -> seed.seed().expiresAfter().getOrDefault(id, epoch - 1 + 1_000_000L),
+                  seedProposedIn,
+                  Math.min(
+                      seedActivity, dRepActivityOf(snapshotQueryState.protocolParametersCbor()))),
           candidate -> {
             /* the served pparams are authoritative on a snapshot boot */
           },
-          "snapshot");
+          "snapshot",
+          committee::adopt);
     }
-    if (governanceTracker == null || genesisPParams.get() == null || basePoint == null) {
-      return null; // no governance state, no genesis seed, or no point to date the boot from
+    if (genesisPParams.get() == null || basePoint == null) {
+      return null; // no genesis seed, or no point to date the boot from
     }
     ConwayGenesis conway = conwayGenesis.orElseThrow(); // implied by a non-null genesisPParams
-    final GovernanceTracker gov = governanceTracker;
+    LiveCommittee committee =
+        new LiveCommittee(
+            conway.committeeMembers(),
+            conway.committeeThreshold(),
+            !conway.committeeMembers().isEmpty());
     return new RatifySeed(
         govEpochs,
         govEpochs.epochOf(basePoint.slot()),
         com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation.ROOT,
         genesisPParams::get,
-        epoch -> genesisRatifyInputs(conway, gov, epoch, treasury.getAsLong()),
+        epoch ->
+            recurringRatifyInputs(
+                committee,
+                gov,
+                conway.committeeMinSize(),
+                epoch,
+                treasury.getAsLong(),
+                // The same "cannot expire" default as the snapshot arm for an id without meta: a
+                // proposal whose expiry we do not know must not be swept as expired.
+                id -> epoch - 1 + 1_000_000L,
+                Map.of(), // every proposal is folded from genesis, so its meta carries proposedIn
+                Math.min(conway.dRepActivity(), dRepActivityOf(genesisPParams.get()))),
         genesisPParams::set,
-        "conway-genesis");
+        "conway-genesis",
+        committee::adopt);
+  }
+
+  /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */
+  private static long dRepActivityOf(byte[] pparams) {
+    try {
+      return pparams == null
+          ? 0L
+          : com.zw3rk.bean.ledger.conway.PParamsScalars.decode(pparams)
+              .scalars()
+              .get("dRepActivity");
+    } catch (RuntimeException unreadable) {
+      return 0L; // proves no Yes: the tally only gets harder
+    }
   }
 
   /**
-   * The from-genesis best-effort RATIFY inputs — the genesis counterpart of {@link
-   * SnapshotGovStateLoader#buildInputs}, and deliberately the same shape, so the two arms differ only
-   * in where each field comes from.
-   *
-   * <p>{@code enteringEpoch - 1} is upstream's {@code reCurrentEpoch} (the epoch that just
-   * COMPLETED); every comparison below uses it, exactly as {@code buildInputs} does — feeding the
-   * entering epoch would expire every action and every committee term one boundary early.
-   *
-   * <p>The three distribution fields are placeholders: {@code RatifyMonitor} replaces them with the
-   * live ones via {@code LiveRatifyInputs.assemble}, which reads only {@code dRepExpired}, {@code
-   * committee}, {@code expiresAfter} and {@code treasury} back out of this base.
+   * L-RATFRZ — the constitutional committee as the monitor's own enacted chain has evolved it. The
+   * seed (snapshot {@code ConwayGovState} or conway-genesis) describes the committee at the boot;
+   * an enacted {@code UpdateCommittee} or {@code NoConfidence} replaces it (upstream {@code
+   * Conway/Rules/Enact.hs:104-134}), and before this the recurring monitor kept tallying against
+   * the boot committee for ever. Like the monitor's enacted {@code relation}, it is monitor-local:
+   * it is not rolled back by a reorg and restarts from the seed.
    */
-  private static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs genesisRatifyInputs(
-      ConwayGenesis conway, GovernanceTracker governanceTracker, long enteringEpoch, long treasury) {
+  static final class LiveCommittee {
+    private Map<Credential, Long> members;
+    private com.zw3rk.bean.ledger.conway.Ratio quorum;
+    private boolean present;
+
+    LiveCommittee(
+        Map<Credential, Long> members,
+        com.zw3rk.bean.ledger.conway.Ratio quorum,
+        boolean present) {
+      this.members = Map.copyOf(members);
+      this.quorum = quorum;
+      this.present = present;
+    }
+
+    /** Apply the committee half of an outcome's enacted actions, read from {@code gov}. */
+    synchronized void adopt(GovState gov, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome o) {
+      for (com.zw3rk.bean.ledger.conway.Governance.GovActionId id : o.enactedIds()) {
+        var action = gov.proposal(id).map(p -> p.action()).orElse(null);
+        if (action
+            instanceof com.zw3rk.bean.ledger.conway.Governance.GovAction.NoConfidence) {
+          members = Map.of(); // ensCommittee .~ SNothing
+          present = false;
+        } else if (action
+            instanceof com.zw3rk.bean.ledger.conway.Governance.GovAction.UpdateCommittee uc) {
+          // updatedCommittee: Map.union added (current `withoutKeys` removed); from SNothing only
+          // the added members.
+          Map<Credential, Long> next = new java.util.LinkedHashMap<>(present ? members : Map.of());
+          uc.removed().forEach(next::remove);
+          uc.added().forEach(m -> next.put(m.coldCredential(), m.epoch()));
+          members = Map.copyOf(next);
+          quorum =
+              new com.zw3rk.bean.ledger.conway.Ratio(
+                  uc.quorum().numerator(), uc.quorum().denominator());
+          present = true;
+        }
+      }
+    }
+
+    synchronized Map<Credential, Long> members() {
+      return members;
+    }
+
+    synchronized com.zw3rk.bean.ledger.conway.Ratio quorum() {
+      return quorum;
+    }
+
+    synchronized boolean present() {
+      return present;
+    }
+  }
+
+  /**
+   * The recurring monitor's best-effort RATIFY inputs, one shape for both seeds (L-RATFRZ). The
+   * three distribution fields are placeholders: {@code RatifyMonitor} replaces them with the live
+   * ones via {@code LiveRatifyInputs.assemble}, which reads only {@code dRepExpired}, {@code
+   * committee}, {@code expiresAfter}, {@code treasury} and {@code dRepYesProof} back out of this
+   * base. {@code enteringEpoch - 1} is upstream's {@code reCurrentEpoch}.
+   *
+   * <p><b>The electorate is live, like the distribution it is tallied against.</b> The DRep stake
+   * distribution is computed from the live delegations and registrations; the electorate used to
+   * be the snapshot's frozen {@code psDRepState}, which called every DRep registered after the
+   * snapshot expired (dropping its Yes AND its No) and never saw a DRep renew. The committee used
+   * the snapshot's frozen hot keys and the boot membership. Now:
+   *
+   * <ul>
+   *   <li><b>committee</b> — the membership as the monitor's enacted chain has evolved it ({@link
+   *       LiveCommittee}), each member's hot key from the live fold ({@code
+   *       GovernanceTracker.committeeHotAuthorizations}, seeded from the snapshot VState), term
+   *       checked against {@code reCurrentEpoch};
+   *   <li><b>DRep expiry</b> — nothing on the live path tracks {@code drepExpiry} exactly (it moves
+   *       with every vote, {@code update_drep} and dormant epoch), so no registered DRep is called
+   *       expired, and instead each <em>Yes</em> must be PROVEN to come from an unexpired DRep:
+   *       upstream's RATIFY reads the stored {@code drepExpiry}, which a DRep's vote sets to {@code
+   *       voteEpoch + dRepActivity} (the dormant counter is 0 while any proposal is active, because
+   *       submitting one resets it and an active one stops it growing). A vote is cast no earlier
+   *       than the action's {@code gasProposedIn}, and the expiry only grows afterwards, so a Yes
+   *       is provably live when {@code reCurrentEpoch <= proposedIn + dRepActivity}. A Yes that is
+   *       not provable is ignored; a No or a non-vote from a DRep that is really expired stays in
+   *       the total. Both errors only LOWER the ratio: this tally may under-ratify, it cannot
+   *       over-ratify. {@code dRepActivity} is the smaller of the seed's and the current value, so
+   *       a later increase cannot widen the proof.
+   * </ul>
+   */
+  static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs
+      recurringRatifyInputs(
+          LiveCommittee committee,
+          GovernanceTracker governanceTracker,
+          long committeeMinSize,
+          long enteringEpoch,
+          long treasury,
+          java.util.function.ToLongFunction<
+                  com.zw3rk.bean.ledger.conway.Governance.GovActionId>
+              seedExpiry,
+          Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn,
+          long dRepActivity) {
     long ratifyEpoch = enteringEpoch - 1;
     java.util.Map<Credential, Optional<Credential>> hot =
         governanceTracker.committeeHotAuthorizations();
-    List<com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember> members =
-        new java.util.ArrayList<>(conway.committeeMembers().size());
+    Map<Credential, Long> members = committee.members();
+    List<com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember> seats =
+        new java.util.ArrayList<>(members.size());
     long active = 0;
-    for (Map.Entry<Credential, Long> e : conway.committeeMembers().entrySet()) {
+    for (Map.Entry<Credential, Long> e : members.entrySet()) {
       Optional<Credential> hotKey = hot.getOrDefault(e.getKey(), Optional.empty());
       boolean counts = ratifyEpoch <= e.getValue() && hotKey.isPresent();
       if (counts) {
         active++;
       }
-      members.add(
+      seats.add(
           new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember(
               hotKey, counts));
     }
-    boolean elected = !conway.committeeMembers().isEmpty();
-    com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState committee =
+    boolean elected = committee.present();
+    com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState committeeState =
         new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState(
-            members,
-            conway.committeeThreshold(),
-            elected,
-            elected && active >= conway.committeeMinSize());
+            seats, committee.quorum(), elected, elected && active >= committeeMinSize);
     GovState live = governanceTracker.govState();
     return new com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs(
         new com.zw3rk.bean.ledger.conway.DRepStakeDistribution(Map.of()),
-        cred -> false, // no from-genesis drepExpiry source — see buildRatifySeed's javadoc
+        cred -> false, // see the javadoc: expiry is handled by the Yes proof, conservatively
         List.of(),
         0L,
-        committee,
+        committeeState,
         id ->
             live.proposalMeta(id)
                 .map(GovState.ProposalMeta::expiresAfter)
-                // The same "cannot expire" default buildInputs uses for an id it has no meta for:
-                // a proposal whose expiry we do not know must not be swept as expired.
-                .orElse(ratifyEpoch + 1_000_000L),
-        treasury);
+                .orElseGet(() -> seedExpiry.applyAsLong(id)),
+        treasury,
+        (dRep, action) -> {
+          Long proposedIn =
+              live.proposalMeta(action)
+                  .map(GovState.ProposalMeta::proposedIn)
+                  .orElse(seedProposedIn.get(action));
+          return proposedIn != null
+              && dRepActivity > 0
+              && ratifyEpoch <= proposedIn + dRepActivity;
+        });
   }
 
   /**

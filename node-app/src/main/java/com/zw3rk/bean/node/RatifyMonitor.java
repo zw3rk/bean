@@ -292,6 +292,17 @@ public final class RatifyMonitor implements BlockSink {
             // committee and expiry do. Dropping it here is what let a withdrawal ratify against
             // Long.MAX_VALUE instead of the real pot.
             base.treasury());
+    // L-RATFRZ: the DRep-Yes proof travels with the per-epoch base like the committee and expiry.
+    live =
+        new Inputs(
+            live.dRepDistribution(),
+            live.dRepExpired(),
+            live.spoStakes(),
+            live.totalActiveStake(),
+            live.committee(),
+            live.expiresAfter(),
+            live.treasury(),
+            base.dRepYesProof());
     return GovernanceEnactment.enactForEpoch(gov, currentPParams.get(), relation, epoch, live);
   }
 
