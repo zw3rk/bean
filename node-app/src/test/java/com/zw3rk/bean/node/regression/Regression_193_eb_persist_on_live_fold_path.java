@@ -184,6 +184,11 @@ final class Regression_193_eb_persist_on_live_fold_path {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -192,7 +197,7 @@ final class Regression_193_eb_persist_on_live_fold_path {
         .writeArrayHeader(7)
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray())
-        .writeEncoded(emptyArray)
+        .writeEncoded(witSeg.toByteArray())
         .writeEncoded(emptyMap)
         .writeEncoded(emptyArray)
         .writeNull()

@@ -354,6 +354,11 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArr = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -362,7 +367,7 @@ final class Regression_137_from_genesis_eta_and_stake_credit {
         .writeArrayHeader(7)
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray())
-        .writeEncoded(emptyArr)
+        .writeEncoded(witSeg.toByteArray())
         .writeEncoded(emptyMap)
         .writeEncoded(emptyArr)
         .writeNull()

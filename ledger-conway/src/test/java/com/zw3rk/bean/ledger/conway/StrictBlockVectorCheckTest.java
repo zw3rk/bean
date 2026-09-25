@@ -29,9 +29,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Unit proofs for the block-level {@link StrictBlockVectorCheck} (review workstream B1 / CBOR-01),
  * crafted from synthetic block-body segments whose expected outcome is known by construction. Each
- * negative case is a block the <b>lenient</b> {@link ConwayBlockBody#decode(List)} <em>accepts</em>
- * (so it is genuinely a monitor-mode accept-vs-reject split, not a shared reject) but the node's
- * {@code AlonzoTxSeq} decoder would reject — the strict check must fire on exactly those.
+ * negative case is a block the node's {@code AlonzoTxSeq} decoder rejects. Since D-BVEC, {@link
+ * ConwayBlockBody#decode(List)} runs this check unconditionally, so each negative case asserts that
+ * both the check itself and the production decoder refuse the block.
  *
  * <p>The invariants mirrored (cardano-ledger {@code Cardano.Ledger.Alonzo.TxSeq}, the {@code DecCBOR
  * (Annotator (TxSeq era))} instance, reused by Conway): {@code b == w} (bodies vs witness sets),
@@ -48,7 +48,7 @@ final class StrictBlockVectorCheckTest {
     List<byte[]> segments =
         List.of(bodies(2), witnesses(2), auxSet(new int[] {0, 1}), invalidSet(1));
 
-    // The lenient decoder accepts it, and so must the strict check (they agree on valid history).
+    // The production decoder accepts it, and so does the check it runs.
     ConwayBlockBody decoded = assertDoesNotThrow(() -> ConwayBlockBody.decode(segments));
     assertEquals(2, decoded.transactions().size());
     assertDoesNotThrow(() -> StrictBlockVectorCheck.inspect(segments));
@@ -58,8 +58,8 @@ final class StrictBlockVectorCheckTest {
 
   @Test
   void firesWhenWitnessVectorIsShorterThanBodyVector() {
-    // 2 bodies, 1 witness. The lenient decoder substitutes an empty witness set for the missing
-    // tail (ConwayBlockBody: EMPTY_WITNESS_SET_BYTES) and accepts; the node rejects (b=2 != w=1).
+    // 2 bodies, 1 witness. The node rejects (b=2 != w=1), and so does ConwayBlockBody.decode: it no
+    // longer pads the missing tail with an empty witness set.
     List<byte[]> segments = List.of(bodies(2), witnesses(1), auxSet(new int[0]), invalidSet());
 
     assertThrows(CborException.class, () -> ConwayBlockBody.decode(segments));
@@ -74,8 +74,8 @@ final class StrictBlockVectorCheckTest {
   @Test
   void firesWhenAuxIndexEqualsBodyCount() {
     // 1 body, 1 witness (b == w, so cardinality is fine), but aux index {1} == b — out of [0,1).
-    // The lenient decoder never consults index 1 (it only asks auxByIndex.get(0)), so it accepts;
-    // the node rejects ("Some Auxiliarydata index is not in the range: 0 .. 0").
+    // The node rejects ("Some Auxiliarydata index is not in the range: 0 .. 0"), and so does
+    // ConwayBlockBody.decode, which checks every index rather than only asking for index 0.
     List<byte[]> segments = List.of(bodies(1), witnesses(1), auxSet(new int[] {1}), invalidSet());
 
     assertThrows(CborException.class, () -> ConwayBlockBody.decode(segments));
@@ -86,8 +86,8 @@ final class StrictBlockVectorCheckTest {
 
   @Test
   void firesWhenInvalidIndexIsOutOfRange() {
-    // 1 body, 1 witness, invalid index {1} == b — out of [0,1). The lenient decoder only ever asks
-    // invalid.contains(0), so it accepts; the node rejects ("Some IsValid index is not in range").
+    // 1 body, 1 witness, invalid index {1} == b — out of [0,1). The node rejects ("Some IsValid
+    // index is not in range"), and so does ConwayBlockBody.decode, which checks every index.
     List<byte[]> segments = List.of(bodies(1), witnesses(1), auxSet(new int[0]), invalidSet(1));
 
     assertThrows(CborException.class, () -> ConwayBlockBody.decode(segments));

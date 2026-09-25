@@ -478,7 +478,12 @@ final class ParallelSettledReplayTest {
     for (byte[] body : txBodies) {
       b.writeEncoded(body);
     }
-    return b.writeArrayHeader(0).writeMapHeader(0).writeArrayHeader(0).toByteArray();
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    b.writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      b.writeMapHeader(0);
+    }
+    return b.writeMapHeader(0).writeArrayHeader(0).toByteArray();
   }
 
   private static byte[] conwayBlockWithTx(byte[] txBody) {

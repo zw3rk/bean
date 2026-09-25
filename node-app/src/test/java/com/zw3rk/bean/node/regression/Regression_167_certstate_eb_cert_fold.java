@@ -174,6 +174,11 @@ final class Regression_167_certstate_eb_cert_fold {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -182,7 +187,7 @@ final class Regression_167_certstate_eb_cert_fold {
         .writeArrayHeader(7) // header + six segregated-witness body segments
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
-        .writeEncoded(emptyArray) // 1 transaction_witness_sets
+        .writeEncoded(witSeg.toByteArray()) // 1 transaction_witness_sets
         .writeEncoded(emptyMap) // 2 auxiliary_data_set
         .writeEncoded(emptyArray) // 3 invalid_transactions
         .writeNull() // 4 leios_cert (StrictMaybe = null)

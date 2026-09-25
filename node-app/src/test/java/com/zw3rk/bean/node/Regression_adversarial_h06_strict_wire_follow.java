@@ -34,14 +34,18 @@ import org.junit.jupiter.api.Test;
 final class Regression_adversarial_h06_strict_wire_follow {
 
   @Test
-  void defaultOffDoesNotRejectTheLegacyLenientShape() {
+  void defaultOffStillRejectsMismatchedParallelVectors() {
+    // D-BVEC: b == w is no longer a strict-wire option. ConwayBlockBody.decode runs
+    // StrictBlockVectorCheck unconditionally, as cardano-node's body decoder does, so the gate's
+    // default-off posture no longer admits one body with zero witness sets.
     assertFalse(
         StrictWireValidation.enforcementConfigured(),
         "the strict-wire enforce property must be absent/false in the shipped test posture");
     byte[] raw = conwayBlock(mismatchedVectors());
     BlockView view = BlockView.decode(raw);
 
-    assertDoesNotThrow(
+    assertThrows(
+        CborException.class,
         () ->
             NodeFollower.validateFetchedBlock(
                 raw, view.headerHash(), Point.at(view.header().slot(), view.headerHash())));

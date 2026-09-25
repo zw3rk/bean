@@ -221,7 +221,13 @@ final class Regression_state01_single_peer_block_apply_atomic {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
-    return dijkstraBlockWithHeaderAndBodySegment(header, txSeg.toByteArray());
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
+    return dijkstraBlockWithHeaderAndBodySegment(
+        header, txSeg.toByteArray(), witSeg.toByteArray());
   }
 
   /** The valid 10-field Praos header these blocks share. */
@@ -260,11 +266,12 @@ final class Regression_state01_single_peer_block_apply_atomic {
   private static byte[] dijkstraBlockWithRawBodySegment(
       long slot, byte[] issuerVkey, byte[] bodiesSegment) {
     byte[] header = praosHeader(slot, issuerVkey);
-    return dijkstraBlockWithHeaderAndBodySegment(header, bodiesSegment);
+    byte[] noWitnesses = new CborWriter().writeArrayHeader(0).toByteArray();
+    return dijkstraBlockWithHeaderAndBodySegment(header, bodiesSegment, noWitnesses);
   }
 
   private static byte[] dijkstraBlockWithHeaderAndBodySegment(
-      byte[] header, byte[] bodiesSegment) {
+      byte[] header, byte[] bodiesSegment, byte[] witnessesSegment) {
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -273,7 +280,7 @@ final class Regression_state01_single_peer_block_apply_atomic {
         .writeArrayHeader(7)
         .writeEncoded(header)
         .writeEncoded(bodiesSegment) // 0 transaction_bodies
-        .writeEncoded(emptyArray) // 1 transaction_witness_sets
+        .writeEncoded(witnessesSegment) // 1 transaction_witness_sets
         .writeEncoded(emptyMap) // 2 auxiliary_data_set
         .writeEncoded(emptyArray) // 3 invalid_transactions
         .writeNull() // 4 leios_cert

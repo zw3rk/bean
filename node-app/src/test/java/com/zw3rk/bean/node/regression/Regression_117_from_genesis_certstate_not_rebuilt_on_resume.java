@@ -128,6 +128,11 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -136,7 +141,7 @@ final class Regression_117_from_genesis_certstate_not_rebuilt_on_resume {
         .writeArrayHeader(7)
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray())
-        .writeEncoded(emptyArray)
+        .writeEncoded(witSeg.toByteArray())
         .writeEncoded(emptyMap)
         .writeEncoded(emptyArray)
         .writeNull()
