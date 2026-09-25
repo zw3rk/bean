@@ -48,10 +48,10 @@ import java.util.concurrent.atomic.AtomicReference;
  * mapping); it simply retries with the fresh run list, which no longer contains that run.
  *
  * <p><b>Writes</b> ({@link #put}/{@link #delete}) are single-writer (the block-application thread).
- * A delete of a key still present-and-unflushed in the memtable just removes it; otherwise it
- * writes a tombstone shadowing the value in an older run. The store assumes the UTxO
- * insert-once/delete-once invariant (a {@code TxIn} is unique; flushed keys are settled and cannot
- * be rolled back and re-created), on which that fast path depends.
+ * A delete of a key present in the memtable and written above the flushed frontier just removes it;
+ * otherwise it writes a tombstone shadowing the value in an older run (see {@link #delete}). The
+ * store assumes the UTxO insert-once/delete-once invariant (a {@code TxIn} is unique; flushed keys
+ * are settled and cannot be rolled back and re-created), on which that fast path depends.
  *
  * <p><b>Flush and compaction</b> are mutually excluded ({@code synchronized}); reads never block on
  * them. {@link #flush} moves the settled prefix of the memtable into a new level-0 run. {@link
@@ -387,13 +387,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     memtable.remove(txId, ix);
   }
 
-  /** Spend {@code (txId, ix)} at {@code slot}. Single writer. */
+  /**
+   * Spend {@code (txId, ix)} at {@code slot}. Single writer.
+   *
+   * <p><b>S-FLUSH.</b> A memtable {@code Present} is removed outright only when it was written
+   * above the flushed frontier; at or below it the spend is a tombstone. "Present in the memtable"
+   * used to be taken as proof of "never flushed", which it is not. A re-put at or below the
+   * frontier (a below-frontier restore writes at the rollback target), or a flush that published
+   * its run without dropping the memtable, leaves a second copy beneath in a run or in the base.
+   * Removing the memtable entry then uncovers that copy and the spent output reads as live. Every
+   * run holds only entries written at or below the frontier, so an entry above it is the only copy,
+   * and the plain create-then-spend inside the volatile window still cancels out with no tombstone.
+   * A tombstone where one was not needed costs one record; it is never wrong.
+   */
   @Override
   public void delete(byte[] txId, long ix, long slot) {
-    if (memtable.get(txId, ix) instanceof UtxoLookup.Present) {
+    if (memtable.isPresentWrittenAfter(txId, ix, highestFlushedSlot)) {
       memtable.remove(txId, ix); // an unflushed create cancels out — no tombstone needed
     } else {
-      memtable.delete(txId, ix, slot); // shadow the value living in an older run
+      memtable.delete(txId, ix, slot); // shadow the value in an older run or the base
     }
   }
 
@@ -645,8 +657,10 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     nextRunSeq++; // the name is spent once its files exist, whether or not the commit succeeds
     List<RunRef> next = prepend(new RunRef(run, 0, minSlot, settledSlot, run.size()), runs.get());
     commitManifest(next, flushedSlot, run);
-    runs.set(next); // newest-first, published before the keys are dropped
+    // The frontier moves before the run is published: a writer that can see the run then also
+    // sees the frontier covering its keys, so delete() tombstones them rather than removing.
     highestFlushedSlot = flushedSlot;
+    runs.set(next); // newest-first, published before the keys are dropped
     RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_MANIFEST_WRITE);
     memtable.removeSettled(settledSlot);
     return run;
