@@ -66,11 +66,15 @@ final class SnapshotLoaderForEachTest {
               + "1111111111111111111111111111111111111111111111111111111111111111"
               + "010004deadbeef");
 
-  /** A 33-byte MemPack TxIn key: 32-byte tx id (all {@code idByte}) ‖ one big-endian index byte. */
+  /**
+   * A 34-byte MemPack TxIn key ({@code BigEndianTxIn}): 32-byte tx id (all {@code idByte}) ‖ the
+   * 2-byte big-endian index.
+   */
   private static byte[] txInKey(int idByte, int index) {
-    byte[] k = new byte[33];
+    byte[] k = new byte[34];
     Arrays.fill(k, 0, 32, (byte) idByte);
-    k[32] = (byte) index;
+    k[32] = (byte) (index >>> 8);
+    k[33] = (byte) index;
     return k;
   }
 

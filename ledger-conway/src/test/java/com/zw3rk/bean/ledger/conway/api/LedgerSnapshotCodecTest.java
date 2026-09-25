@@ -39,15 +39,16 @@ final class LedgerSnapshotCodecTest {
       "1d60986cdecfc4f555a8605d621505a4a82c25c574f59fd0b79e2acdaf02";
 
   @Test
-  void canonicalizesInlineDatumSemanticallyInsteadOfCopyingItsRawEncoding() {
-    // Inline datum is the non-canonical/indefinite semantic value [_ 0], not canonical bytes.
+  void exposesInlineDatumVerbatimInsteadOfReEncodingIt() {
+    // Inline datum [_ 0] in its non-canonical/indefinite on-chain encoding: upstream keeps these
+    // exact bytes (BinaryData), and the datum hash is Blake2b-256 of them, so they pass through.
     byte[] memPack = HEX.parseHex("04" + ENTERPRISE + "0001" + "049f1800ff");
     LedgerSnapshotReader.Output output = LedgerSnapshotCodec.decodeOutput(memPack, 0, generous());
     LedgerSnapshotReader.InlineDatum datum = (LedgerSnapshotReader.InlineDatum) output.datum();
 
-    assertArrayEquals(HEX.parseHex("8100"), datum.cbor());
-    assertFalse(contains(output.canonicalTxOutCbor(), HEX.parseHex("9f1800ff")));
-    assertTrue(contains(output.canonicalTxOutCbor(), HEX.parseHex("d818428100")));
+    assertArrayEquals(HEX.parseHex("9f1800ff"), datum.cbor());
+    assertFalse(contains(output.canonicalTxOutCbor(), HEX.parseHex("d818428100")));
+    assertTrue(contains(output.canonicalTxOutCbor(), HEX.parseHex("d818449f1800ff")));
   }
 
   @Test

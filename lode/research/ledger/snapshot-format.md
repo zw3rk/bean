@@ -18,7 +18,10 @@ Epochs 646/647/648 are published. We use **epoch 646**:
 Fetched to `snapshots/preview/<point>/` (gitignored; ~222 MB gz, ~400 MB on disk).
 
 Tarball contents:
-- `meta` (69 B): `{"backend":"utxohd-mem","checksum":<crc32 of state>,"tablesCodecVersion":1}`
+- `meta` (69 B): `{"backend":"utxohd-mem","checksum":<crc>,"tablesCodecVersion":1}`. A real
+  node writes `crc = crcOfConcat(crc32(state), crc32(tables))`: the CRC-32 of the two CRCs as
+  ASCII decimal, concatenated (ouroboros-consensus `V2/InMemory.hs`, `Util/CRC.hs`). Verified on
+  preview e1431 (node 11.1.2): `1513168799 = crc32("376451221" ++ "4019612950")`.
 - `state` (~9.3 MB): `ExtLedgerState` CBOR — the `[1,[ledgerState,headerState]]`
   wrapper, **with an empty UTxO map** (UTxO-HD splits it out).
 - `tables/` (~369 MB): the UTxO, a MemPack map (the InMemory backing store dump).
@@ -35,7 +38,8 @@ arbitrary recent point.)
 snapshot boundary for split consumers. `open(snapshotDir, networkId, limits)`
 requires regular non-symlink `meta` and `state` files plus either
 `tables/tvar` or the legacy flat `tables`; it checks `utxohd-mem`, table codec
-1, the state CRC, and configured state/table/allocation bounds before
+1, the checksum (the node's `crcOfConcat` form, or the older state-only CRC),
+and configured state/table/allocation bounds before
 publishing values.
 
 The byte contract is deliberately asymmetric:
@@ -45,11 +49,14 @@ The byte contract is deliberately asymmetric:
   need the snapshot's deployed positional-array representation.
 - `Output.canonicalTxOutCbor` is **not** a captured or verbatim table value.
   MemPack is decoded to copied address/value/datum/reference-script semantics,
-  nested datum CBOR is decoded and canonicalized, assets are sorted
-  deterministically, and a fresh Conway TxOut map is encoded. Reference
-  scripts retain their exact source bytes inside that fresh outer encoding,
-  because script identity is Blake2b-224 of the language tag plus those exact
-  bytes; both native and Plutus values expose that owned 28-byte hash.
+  an inline datum is validated as one well-formed data item but exposed as its
+  **exact on-chain bytes** (upstream `BinaryData`; order and repeated map keys
+  untouched), so Blake2b-256 of `InlineDatum.cbor()` is the datum hash; assets are sorted
+  deterministically, and a fresh Conway TxOut map is encoded. Inline datums and
+  reference scripts retain their exact source bytes inside that fresh outer encoding,
+  because their identities are hashes of those exact bytes (a datum: Blake2b-256;
+  a script: Blake2b-224 of the language tag plus the bytes); both native and
+  Plutus values expose that owned 28-byte script hash.
 
 Outputs are read through one active, forward-only, creator-thread-confined
 cursor. The cursor reports a declared count for definite maps and a consumed
@@ -84,15 +91,15 @@ Outer is CBOR, contents are MemPack:
 ```
 tvar      = array(1) [ utxo-map ]
 utxo-map  = { * txin_bytes => txout_bytes }    ; CBOR map (indefinite on disk: 81 bf …)
-txin_bytes  = CBOR bstr wrapping  MemPack(TxIn)  = 32 raw txid bytes ++ MemPack(TxIx)  (observed 34 B)
+txin_bytes  = CBOR bstr wrapping  BigEndianTxIn  = 32 raw txid bytes ++ 2-byte big-endian TxIx  (always 34 B)
 txout_bytes = CBOR bstr wrapping  MemPack(CardanoTxOut) (era-tagged; Conway→Babbage TxOut)
 ```
 So iterate with our CBOR reader (array(1), then map of bstr=>bstr), then MemPack-
 decode each key/value. **MemPack TxIn**: easy (32 + small index). **MemPack
 TxOut**: `packTagM tag` then compact-address + compact-value — the fiddly bit
 (tag 0 `[addr,val]`, 1 `+datumHash`, 4 `+inlineData`, 5 `+datum+script`, 2/3
-Ada-only). Gate on `tablesCodecVersion==1`; validate `meta.checksum` (CRC32 of
-`state`).
+Ada-only). Gate on `tablesCodecVersion==1`; validate `meta.checksum` (see `meta`
+above).
 
 ## Hashes (all Blake2b-256) — CONFIRMED live in M2 task 14
 

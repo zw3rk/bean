@@ -102,6 +102,16 @@ final class LedgerSnapshotCodec {
     return crc.getValue();
   }
 
+  /**
+   * ouroboros-consensus {@code crcOfConcat} ({@code Util/CRC.hs}): the CRC-32 of the two CRCs
+   * rendered as ASCII decimal ({@code word32Dec}) and concatenated. A {@code utxohd-mem} snapshot's
+   * metadata checksum is {@code crcOfConcat(crc(state), crc(tables))} ({@code V2/InMemory.hs}).
+   */
+  static long crcOfConcat(long first, long second) {
+    return crc32(
+        (Long.toString(first) + Long.toString(second)).getBytes(StandardCharsets.US_ASCII));
+  }
+
   static Metadata decodeMetadata(byte[] bytes) {
     try {
       Object decoded = new JsonParser(strictUtf8(bytes)).parse();
@@ -322,21 +332,16 @@ final class LedgerSnapshotCodec {
       try {
         MemorySegment key = readDefiniteByteString("transaction input");
         long keyLength = key.byteSize();
-        if (keyLength < 33 || keyLength > 40) {
-          throw new DecodeException("MemPack TxIn must be 33..40 bytes, got " + keyLength);
+        // ouroboros-consensus BigEndianTxIn: the 32-byte tx id, then the Word16 TxIx byte-swapped
+        // to big-endian — always 34 bytes, so TxIx 1 is txid||00||01. The table codec unpacks it
+        // with unpackMonadFail, which fails on a short key and on leftover bytes (L-SNAP).
+        if (keyLength != 34) {
+          throw new DecodeException("MemPack TxIn must be 34 bytes, got " + keyLength);
         }
         byte[] transactionId = key.asSlice(0, 32).toArray(ValueLayout.JAVA_BYTE);
-        if (keyLength > 33 && key.get(ValueLayout.JAVA_BYTE, 32) == 0) {
-          throw new DecodeException("MemPack TxIn index has a non-canonical leading zero");
-        }
-        long index = 0;
-        for (long i = 32; i < keyLength; i++) {
-          int next = key.get(ValueLayout.JAVA_BYTE, i) & 0xFF;
-          if (index > (Long.MAX_VALUE - next) / 256L) {
-            throw new DecodeException("MemPack TxIn index exceeds signed 64-bit range");
-          }
-          index = index * 256L + next;
-        }
+        long index =
+            ((key.get(ValueLayout.JAVA_BYTE, 32) & 0xFFL) << 8)
+                | (key.get(ValueLayout.JAVA_BYTE, 33) & 0xFFL);
 
         MemorySegment packed = readDefiniteByteString("MemPack TxOut");
         if (packed.byteSize() > limits.maxMemPackTxOutBytes()) {
@@ -616,12 +621,11 @@ final class LedgerSnapshotCodec {
   private static LedgerSnapshotReader.InlineDatum inlineDatum(
       PackReader reader, LedgerSnapshotReader.Limits limits) {
     byte[] source = reader.binaryData(limits.maxDatumBytes(), "inline datum");
-    byte[] canonical = canonicalItem(source, "inline datum");
-    if (canonical.length > limits.maxDatumBytes()) {
-      throw new DecodeException(
-          "canonical inline datum exceeds maxDatumBytes=" + limits.maxDatumBytes());
-    }
-    return new LedgerSnapshotReader.InlineDatum(canonical);
+    // Validate the structure (canonicalItem refuses what is not one well-formed data item), but
+    // expose the SOURCE bytes: upstream keeps an inline datum verbatim (cardano-ledger BinaryData)
+    // and its hash is Blake2b-256 of exactly those bytes, so any re-encoding would change the hash.
+    canonicalItem(source, "inline datum");
+    return new LedgerSnapshotReader.InlineDatum(source);
   }
 
   private static LedgerSnapshotReader.ReferenceScript decodeReferenceScript(
@@ -786,6 +790,10 @@ final class LedgerSnapshotCodec {
         yield writer.toByteArray();
       }
       case 5 -> {
+        // A Plutus-data map is an ORDERED list of pairs that may repeat a key (plutus-core
+        // PlutusCore.Data: Map [(Data, Data)], decodeMap reads the pairs in source order with no
+        // uniqueness check). Keep the source order and every entry: sorting produced a different
+        // Plutus value, and refusing a repeated key refused a valid on-chain datum (L-SNAP).
         long count = reader.readMapHeader();
         List<CanonicalMapEntry> entries = new ArrayList<>();
         if (count < 0) {
@@ -803,12 +811,6 @@ final class LedgerSnapshotCodec {
                     canonicalItem(reader, source, depth + 1)));
           }
         }
-        entries.sort((left, right) -> CANONICAL_BYTES.compare(left.key(), right.key()));
-        for (int i = 1; i < entries.size(); i++) {
-          if (Arrays.equals(entries.get(i - 1).key(), entries.get(i).key())) {
-            throw new DecodeException("semantic CBOR map has a duplicate key");
-          }
-        }
         writer.writeMapHeader(entries.size());
         entries.forEach(entry -> writer.writeEncoded(entry.key()).writeEncoded(entry.value()));
         yield writer.toByteArray();
@@ -816,10 +818,8 @@ final class LedgerSnapshotCodec {
       case 6 -> {
         long tag = reader.readTag();
         if (tag == 2 || tag == 3) {
+          // An empty magnitude is 0, as cborg's uintegerFromBytes reads it (L-SNAP).
           byte[] magnitude = CborSegments.bytes(reader.readByteString());
-          if (magnitude.length == 0) {
-            throw new DecodeException("bignum magnitude is empty");
-          }
           BigInteger unsigned = new BigInteger(1, magnitude);
           BigInteger value = tag == 2 ? unsigned : BigInteger.valueOf(-1).subtract(unsigned);
           yield writer.writeInteger(value).toByteArray();

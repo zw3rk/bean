@@ -443,8 +443,8 @@ final class LedgerSnapshotReaderTest {
       assertEquals(OptionalLong.of(1), failure.ordinal());
     }
 
-    byte[] multiByte = concat(filled(1, 32), HEX.parseHex("010000"));
-    byte[] maximum = concat(filled(2, 32), HEX.parseHex("7fffffffffffffff"));
+    byte[] multiByte = concat(filled(1, 32), HEX.parseHex("0100"));
+    byte[] maximum = concat(filled(2, 32), HEX.parseHex("ffff"));
     Path valid =
         writeSnapshot(
             temp.resolve("txin-range"),
@@ -453,8 +453,8 @@ final class LedgerSnapshotReaderTest {
             true);
     try (LedgerSnapshotReader reader = LedgerSnapshotReader.open(valid, 0, LIMITS);
         LedgerSnapshotReader.OutputCursor cursor = reader.openOutputs()) {
-      assertEquals(65_536, cursor.next().reference().index());
-      assertEquals(Long.MAX_VALUE, cursor.next().reference().index());
+      assertEquals(256, cursor.next().reference().index());
+      assertEquals(65_535, cursor.next().reference().index()); // Word16 TxIx maximum
       assertFalse(cursor.hasNext());
     }
 
@@ -462,7 +462,8 @@ final class LedgerSnapshotReaderTest {
         writeSnapshot(
             temp.resolve("txin-leading-zero"),
             state,
-            rawTable(concat(filled(3, 32), HEX.parseHex("0001")), TAG0),
+            // The old variable-length 1-byte index: not the reference 2-byte BigEndianTxIx.
+            rawTable(concat(filled(3, 32), HEX.parseHex("01")), TAG0),
             true);
     assertCursorFormat(leadingZero, LIMITS, 0);
   }
@@ -637,14 +638,9 @@ final class LedgerSnapshotReaderTest {
     return writer.toByteArray();
   }
 
+  /** A 34-byte {@code BigEndianTxIn} key: the tx id ‖ the 2-byte big-endian index. */
   private static byte[] txIn(int fill, long index) {
-    byte[] indexBytes;
-    if (index <= 0xFF) {
-      indexBytes = new byte[] {(byte) index};
-    } else {
-      indexBytes = new byte[] {(byte) (index >>> 8), (byte) index};
-    }
-    return concat(filled(fill, 32), indexBytes);
+    return concat(filled(fill, 32), new byte[] {(byte) (index >>> 8), (byte) index});
   }
 
   private static byte[] stateOrigin(byte[] pparams) {
