@@ -86,7 +86,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _plutus-uplc · activation: default, all versions_
 - [x] **P-DATACOST** — High — `C` — **FIXED `1ba501bb6`** (per-model read-mask: a size no cost function reads is never computed; charge byte-identical, proven by a mask-soundness sweep over every builtin of every variant; measured 4210 µs → 1.8 µs per `unConstrData` costing on a 1.1 KB / 300-deep Data; plutus-uplc 1529/0, ConformanceTest 999/0 unchanged) — Constant-cost Data builtins do an unbudgeted O(bytes×depth) re-decoding walk  
       _plutus-uplc · activation: default; mempool + follow_
-- [ ] **D-BVEC** — High — `C` — Segregated body vectors not length-checked; short witness vector padded with an empty set  
+- [x] **D-BVEC** — High— `C` — **FIXED `41867a445` + `2262fe284`** — StrictBlockVectorCheck is now unconditional (b==w, aux/invalid indices in range), per Alonzo BlockBody/Internal.hs:220-244; owner-approved inversion of 3 StrictBlockVectorCheckTest asserts and h06, plus 24 synthetic fixtures that carried N bodies and 0 witness sets. Real-chain guard 7/0 throughout — Segregated body vectors not length-checked; short witness vector padded with an empty set  
       _ledger-conway · activation: default follow_
 - [x] **D-AUX** — High— `C` — **FIXED `d4bce74e9`** — block path now enforces the aux-data hash binding; the 64-byte metadatum bound is gated to PV>2, because at PV2 an over-long leaf is canonical Shelley history — `auxiliary_data_hash` and metadatum bounds enforced only in the mempool, never on the block path  
       _ledger-conway · activation: default follow / Gate B_
@@ -146,7 +146,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _network-protocols · activation: inbound N2N_
 - [x] **N-ACCLOG** — Medium — `C` — **FIXED `0c7d4140c`** — One unthrottled WARNING per refused connection, pre-handshake (disk-full precedent)  
       _network-protocols · activation: inbound_
-- [ ] **D-IDXRANGE** — Medium — `C` — `invalid_transactions` indices never range-checked; out-of-range = every tx valid  
+- [x] **D-IDXRANGE** — Medium— `C` — **FIXED `2e21cc019`** — invalid_transactions range-checked against the body count; bean keeps its wider Word32 read and adds only the range check. Also corrected a wrong comment claiming refusing 65536 was stricter than the node (upstream reads Word16 and fails on it outright) — `invalid_transactions` indices never range-checked; out-of-range = every tx valid  
       _ledger-conway · activation: W35 / segwit follow_
 - [ ] **D-REFTYPE** — Medium — `C` — `script_ref` type and block/header era discriminants still `(int) readUInt()` (L-W35 class, every block)  
       _ledger-conway / network-protocols · activation: every block_
@@ -199,7 +199,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _network-protocols · activation: default off_
 - [ ] **D-ENV** — Low-Med — `C` — Indefinite-length tx envelope mis-read two ways (`ConwayTx` rejects; `StandaloneTxEnvelope` reads `is_valid=true`)  
       _ledger-conway / consensus · activation: tx wire_
-- [ ] **D-BODYREQ** — Low-Med — `C` — `transaction_body` has no required-key check (0/1/2)  
+- [x] **D-BODYREQ** — Low-Med— `C` — **FIXED `0e1375c24`** — required body keys 0/1/2 in every era, fee dropped for Dijkstra SSubTx; owner-approved repair of 82 fixtures via 66 shared-builder sites, adding exactly the values the old decoder defaulted so every body decodes to the same tx — `transaction_body` has no required-key check (0/1/2)  
       _ledger-conway · activation: mempool / EB_
 - [x] **M-PACKQ** — Low-Med— `P` — **FIXED `4cc6efd94` — MEASURED, finding CONFIRMED not retracted.** JMH harness (default-off) at deployed maxBlockBodySize: allocation per pack went 4.35 GB → 76.7 MB at 10k mempool depth and 22.0 GB → 105.0 MB at 50k. The 250-candidate control row is unchanged (60 B of 44 MB), proving the removed work was exactly the non-fitting re-encodes. Residual 44 MB at a full block is the per-accepted-tx re-encode doubled by BlockBody's defensive clone — structural, not depth-dependent, left alone — `BlockPacker` re-encodes the whole body per candidate, no early exit (instrument first)  
       _consensus · activation: deep mempool_
@@ -239,12 +239,12 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [x] **L-A1** — **FIXED `22ca13fcf`** — the gate reconstructs the ledger at the exact common ancestor (new AnchoredBranchLedger, extracted from SinglePeerValidationWindow); anything not retained at that point stays STATE_UNAVAILABLE so ENFORCE would refuse it. Default stays MONITOR. (was: High — OPEN; re-ranked — the blocker is wiring, not machinery (F-P2MULTI note))
 - [ ] **L-SDH** — High — OPEN (`ConwayTx.java:457` still `skipValue`)
 - [x] **L-A3** — **FIXED `10ba0ed24`** — the self-adopt checks the forged block is still on the selected chain, then applies and drains, all under the one adoption lock a reorg must also take. Race tests are deterministic (LockSupport.getBlocker, no sleeps). (was: High — OPEN (`ProducerWiring.java:384-390` unchanged))
-- [ ] **L-SNAP** — High — OPEN (not re-derived this pass)
+- [x] **L-SNAP** — **PARTIALLY REAL — FIXED `a9eed2151`.** Verified against cardano-ledger and a real 3.2M-entry preview Mithril snapshot: the decoder failed open on MALFORMED bytes (short key zero-padded, over-long VarLen wrapping, asset count 2^31 going negative) but no real snapshot reaches those paths, so the bootstrap UTxO was never corrupted. The review's proposed fix (share LedgerSnapshotCodec's TxIn decoder) was WRONG — that decoder fails the real snapshot at output 0. Follow-ups (34-byte keys, LedgerSnapshotReader) owner-approved and in progress. (was: High — OPEN (not re-derived this pass))
 - [ ] **N-W3** — High — OPEN
-- [ ] **S-FLUSH** — High — OPEN; new twin at `SnapshotUtxoLsm.restoreSettled:782-788`
+- [x] **S-FLUSH** — **FIXED `f81efaf57` + `5f27f53d4` + `c4545fee9`** (incl. the restoreSettled twin) — a failed commit publishes nothing; a memtable Present at or below the flushed frontier is tombstoned. Also closed two wedges the review did not name: nextRunSeq advancing after the AFTER_RUN_WRITE fault point, and a torn MANIFEST.tmp blocking every later manifest write. (was: High — OPEN; new twin at `SnapshotUtxoLsm.restoreSettled:782-788`)
 - [ ] **P-PEEL** — High — OPEN
 - [ ] **A-ERA** — High — OPEN; era discriminants also narrowed off the wire (D-REFTYPE)
-- [ ] **L-CKPT** — High — OPEN (`rewardFeeSnapshot`); S-4 `byte[]`/`ArrayList` half FIXED, `HashMap` pre-size half OPEN (Low — behind the container SHA-256)
+- [x] **L-CKPT** — **FIXED `d015c8fc5`** — checkpoint carries rewardFeeSnapshot; also fixed LedgerAccountingProvider overwriting the frozen value with the live fee pot on every rollback. FORMAT_VERSION 7→8, v2–v7 still load. (was: High — OPEN (`rewardFeeSnapshot`); S-4 `byte[]`/`ArrayList` half FIXED, `HashMap` pre-size half OPEN (Low — behind the container SHA-256))
 - [ ] **L-TERM** — Med-High — OPEN
 
 ### Medium, OPEN, unchanged (one grouped row in the review)
