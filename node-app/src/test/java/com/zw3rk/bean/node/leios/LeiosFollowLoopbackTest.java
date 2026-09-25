@@ -111,10 +111,10 @@ final class LeiosFollowLoopbackTest {
   @Test
   @Timeout(20)
   void followsAnnouncedEbAndVotes() throws IOException, InterruptedException {
-    byte[] ebHash = h(7);
     EndorserBlock eb =
         new EndorserBlock(
             List.of(new EndorserBlock.TxRef(h(1), 10), new EndorserBlock.TxRef(h(2), 20)));
+    byte[] ebHash = eb.id(); // served under its real id (N-W3 rejects unrequested blocks)
     List<byte[]> ebTxs = List.of(new byte[] {1, 1}, new byte[] {2, 2});
 
     LeiosAnnounceServer.Source announceSource =
