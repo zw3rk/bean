@@ -743,11 +743,25 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
     long minSlot = segment.stream().mapToLong(RunRef::minSlot).min().orElse(0);
     long maxSlot = segment.stream().mapToLong(RunRef::maxSlot).max().orElse(0);
 
+    // S-LSM-COMPACT-HEAP: stream the merge. mergeIterator already emits strictly ascending,
+    // deduplicated keys, so the unsorted UtxoRun.build that used to be here was buffering an index
+    // record per key (~100 B) purely to sort a stream that was already sorted — synchronously, on
+    // the fold thread, under this monitor. A from-genesis node has no snapshot base, so its entire
+    // live set passes through one bottom-level merge: > 1 GB at mainnet scale, in one burst, and
+    // identically again on every retry. The count is not known until the stream is drained
+    // (shadowed entries and dropped tombstones are only discovered on the way through), hence the
+    // count-TOLERANT builder; the bound is the sum of the inputs, since the merge can only ever
+    // emit fewer records than it consumes.
+    long mergedUpperBound = 0;
+    for (RunRef rr : segment) {
+      mergedUpperBound = Math.addExact(mergedUpperBound, rr.entryCount());
+    }
     UtxoRun merged =
-        UtxoRun.build(
+        UtxoRun.buildSortedUpTo(
             providerDirectory,
             runName(nextRunSeq),
             mergeIterator(segment, dropTombstones, baseFloor),
+            mergedUpperBound,
             bitsPerKey);
     try {
       RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.AFTER_RUN_WRITE);
