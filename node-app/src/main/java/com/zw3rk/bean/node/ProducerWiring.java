@@ -389,6 +389,14 @@ final class ProducerWiring {
         new LedgerPoint(forged.slot(), forged.hash()), forged.cardanoBlock());
   }
 
+  /** L-A3 seam (RED step): unchanged behaviour — applies unconditionally, then runs the drain. */
+  static boolean selfAdoptForged(
+      BlockSink adoptionSink, ForgeLoop.Forged forged, ChainDb chainDb, Runnable afterApply) {
+    selfAdoptForged(adoptionSink, forged);
+    afterApply.run();
+    return true;
+  }
+
   static BlockPacker.Packed<Mempool.Tx> packMempoolSnapshotForForge(
       List<Mempool.Tx> snapshot, BlockPacker.Limits limits, long extraBodyBytes) {
     return BlockPacker.pack(snapshot, tx -> tx.toRawTx().orElse(null), limits, extraBodyBytes);
