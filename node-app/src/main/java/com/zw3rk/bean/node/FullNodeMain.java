@@ -3300,7 +3300,14 @@ public final class FullNodeMain {
             () -> livePoolStakes(lst),
             seed.currentPParams(),
             seed.bestEffortInputs(),
-            sink);
+            sink,
+            // L-GOVPRUNE: the boundary removes the enacted/expired proposals (and upstream's
+            // siblings and descendants) from the live governance state, reorg-exactly. Not behind
+            // -Dcardano.bean.ratify.enact: like the deposit return below, it follows the monitor's
+            // enacted chain, and leaving a removed action tabled lets it ratify again.
+            (point, outcome) ->
+                governanceTracker.pruneRatified(
+                    point, outcome.enactedIds(), outcome.expiredIds()));
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
       // UNCONDITIONALLY — credited to each return account's reward balance inside the

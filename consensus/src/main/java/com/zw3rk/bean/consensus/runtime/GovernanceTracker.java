@@ -105,7 +105,13 @@ public final class GovernanceTracker implements BlockSink {
           priorVotes,
       java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> priorDelegations,
       java.util.Map<Credential, Boolean> priorRegistered,
-      java.util.Map<Credential, java.util.Optional<Credential>> priorCommitteeHot) {}
+      java.util.Map<Credential, java.util.Optional<Credential>> priorCommitteeHot,
+      // L-GOVPRUNE: the whole GovState immediately before a boundary prune at this point, or null.
+      // The deltas above restore every pruned id's CONTENT; this restores its POSITION. GovState is
+      // insertion-ordered and RATIFY breaks priority ties by tabling order, so a pruned proposal
+      // re-appended at the end by a rollback would be ratified in the wrong order. Retained only
+      // while this checkpoint is (at most one epoch boundary per k blocks), shared structure.
+      GovState prePrune) {}
 
   private final GovState seedGovState;
   private final VoteDelegationState seedDelegationState;
@@ -485,6 +491,10 @@ public final class GovernanceTracker implements BlockSink {
    * without assembling a full block (cf. {@code applyTxBody}).
    */
   synchronized void commitCheckpoint(LedgerPoint point) {
+    commitCheckpoint(point, null);
+  }
+
+  private void commitCheckpoint(LedgerPoint point, GovState prePrune) {
     history.addLast(
         new Checkpoint(
             point,
@@ -493,7 +503,8 @@ public final class GovernanceTracker implements BlockSink {
             pendingVotes,
             pendingDelegations,
             pendingRegistered,
-            pendingCommitteeHot));
+            pendingCommitteeHot,
+            prePrune));
     while (history.size() > maxHistory) {
       history.removeFirst();
     }
@@ -564,6 +575,79 @@ public final class GovernanceTracker implements BlockSink {
       pendingCommitteeHot.computeIfAbsent(
           c.cold(), cold -> java.util.Optional.ofNullable(committeeHotKeys.get(cold)));
     }
+  }
+
+  /**
+   * L-GOVPRUNE: remove what the epoch boundary at {@code point} removes from the proposal set — the
+   * {@code enacted} and {@code expired} ids RATIFY decided, plus the siblings and descendants
+   * upstream's {@code proposalsApplyEnactment} drops with them ({@link
+   * GovState#idsRemovedByEnactment}). Without this nothing ever left the tabled set on the live
+   * path: an enacted {@code TreasuryWithdrawals} or {@code InfoAction} (no prev-action chain to
+   * stop it) stayed eligible to be ratified again every boundary, and N2C {@code GetProposals}
+   * served actions the network removed epochs ago.
+   *
+   * <p>Reorg-exact. The removal is recorded in the checkpoint of {@code point} — the block the
+   * boundary fires on, which this tracker has normally just committed — as the same first-touch
+   * undo delta a fold records, plus the pre-prune state for ordering (see {@link
+   * Checkpoint#prePrune}); a rollback below {@code point} restores every removed proposal, its
+   * votes and meta, at its original position. A {@code point} this tracker is already past is
+   * refused (nothing removed): pruning out of order could not be undone precisely.
+   *
+   * @return the ids actually removed
+   */
+  public synchronized java.util.Set<Governance.GovActionId> pruneRatified(
+      LedgerPoint point,
+      java.util.List<Governance.GovActionId> enacted,
+      java.util.Collection<Governance.GovActionId> expired) {
+    java.util.Set<Governance.GovActionId> removed =
+        govState.idsRemovedByEnactment(enacted, expired);
+    if (removed.isEmpty()) {
+      return removed;
+    }
+    boolean atNewestCheckpoint =
+        currentPoint != null
+            && currentPoint.equals(point)
+            && !history.isEmpty()
+            && history.peekLast().point().equals(point);
+    if (!atNewestCheckpoint && currentPoint != null && point.slot() <= currentPoint.slot()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: refusing to prune ratified proposals at "
+              + point
+              + " — the tracker is at "
+              + currentPoint
+              + "; the proposals stay tabled");
+      return java.util.Set.of();
+    }
+    GovState before = govState;
+    Checkpoint newest = atNewestCheckpoint ? history.removeLast() : null;
+    java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>> tabled =
+        newest != null ? newest.priorTabled() : pendingTabled;
+    java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>> meta =
+        newest != null ? newest.priorMeta() : pendingMeta;
+    java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>> votes =
+        newest != null ? newest.priorVotes() : pendingVotes;
+    for (Governance.GovActionId id : removed) {
+      tabled.computeIfAbsent(id, govState::proposal);
+      meta.computeIfAbsent(id, govState::proposalMeta);
+      votes.computeIfAbsent(id, govState::votesFor);
+    }
+    govState = govState.removeProposals(removed);
+    if (newest != null) {
+      history.addLast(
+          new Checkpoint(
+              newest.point(),
+              tabled,
+              meta,
+              votes,
+              newest.priorDelegations(),
+              newest.priorRegistered(),
+              newest.priorCommitteeHot(),
+              newest.prePrune() != null ? newest.prePrune() : before));
+    } else {
+      commitCheckpoint(point, before); // a boundary block this tracker did not fold (see javadoc)
+    }
+    return removed;
   }
 
   /**
@@ -701,8 +785,12 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
     java.util.Map<Credential, java.util.Optional<Credential>> committeeOverrides =
         new java.util.LinkedHashMap<>();
+    GovState orderBase = null; // L-GOVPRUNE: the OLDEST undone pre-prune state, if any
     while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
       Checkpoint c = history.removeLast();
+      if (c.prePrune() != null) {
+        orderBase = c.prePrune();
+      }
       tabledOverrides.putAll(c.priorTabled());
       metaOverrides.putAll(c.priorMeta());
       votesOverrides.putAll(c.priorVotes());
@@ -718,7 +806,12 @@ public final class GovernanceTracker implements BlockSink {
       delegationState = seedDelegationState;
       committeeHotKeys = new java.util.LinkedHashMap<>(seedCommitteeHotKeys);
     } else {
-      govState = reconstructGovState(tabledOverrides, metaOverrides, votesOverrides);
+      govState =
+          reconstructGovState(
+              orderBase != null ? orderBase : govState,
+              tabledOverrides,
+              metaOverrides,
+              votesOverrides);
       delegationState = reconstructDelegationState(delegationOverrides, registeredOverrides);
       // The committee authorizations undo the same way as every other delta: restore each touched
       // cold credential to the value it held immediately before the undone range.
@@ -756,6 +849,7 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
         votesOverrides = new java.util.LinkedHashMap<>();
     boolean found = false;
+    GovState orderBase = null; // L-GOVPRUNE: as in rollbackTo
     for (java.util.Iterator<Checkpoint> it = history.descendingIterator(); it.hasNext(); ) {
       Checkpoint checkpoint = it.next();
       if (checkpoint.point().equals(point)) {
@@ -765,6 +859,9 @@ public final class GovernanceTracker implements BlockSink {
       if (checkpoint.point().slot() <= point.slot()) {
         break;
       }
+      if (checkpoint.prePrune() != null) {
+        orderBase = checkpoint.prePrune();
+      }
       tabledOverrides.putAll(checkpoint.priorTabled());
       metaOverrides.putAll(checkpoint.priorMeta());
       votesOverrides.putAll(checkpoint.priorVotes());
@@ -773,7 +870,11 @@ public final class GovernanceTracker implements BlockSink {
       return java.util.Optional.empty();
     }
     return java.util.Optional.of(
-        reconstructGovState(tabledOverrides, metaOverrides, votesOverrides));
+        reconstructGovState(
+            orderBase != null ? orderBase : govState,
+            tabledOverrides,
+            metaOverrides,
+            votesOverrides));
   }
 
   /**
@@ -784,6 +885,7 @@ public final class GovernanceTracker implements BlockSink {
    * already relies on.
    */
   private GovState reconstructGovState(
+      GovState base,
       java.util.Map<Governance.GovActionId, java.util.Optional<Governance.ProposalProcedure>>
           tabledOverrides,
       java.util.Map<Governance.GovActionId, java.util.Optional<GovState.ProposalMeta>>
@@ -791,10 +893,10 @@ public final class GovernanceTracker implements BlockSink {
       java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
           votesOverrides) {
     if (tabledOverrides.isEmpty() && metaOverrides.isEmpty() && votesOverrides.isEmpty()) {
-      return govState; // nothing above the target touched governance
+      return base; // nothing above the target touched governance
     }
     java.util.Map<Governance.GovActionId, Governance.ProposalProcedure> tabled =
-        new java.util.LinkedHashMap<>(govState.tabledProposals());
+        new java.util.LinkedHashMap<>(base.tabledProposals());
     tabledOverrides.forEach(
         (id, prior) -> {
           if (prior.isPresent()) {
@@ -805,8 +907,8 @@ public final class GovernanceTracker implements BlockSink {
         });
     java.util.Map<Governance.GovActionId, GovState.ProposalMeta> meta =
         new java.util.LinkedHashMap<>();
-    for (Governance.GovActionId id : govState.postSnapshotProposalIds()) {
-      govState.proposalMeta(id).ifPresent(m -> meta.put(id, m));
+    for (Governance.GovActionId id : base.postSnapshotProposalIds()) {
+      base.proposalMeta(id).ifPresent(m -> meta.put(id, m));
     }
     metaOverrides.forEach(
         (id, prior) -> {
@@ -817,7 +919,7 @@ public final class GovernanceTracker implements BlockSink {
           }
         });
     java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>> votes =
-        new java.util.LinkedHashMap<>(govState.votes());
+        new java.util.LinkedHashMap<>(base.votes());
     votesOverrides.forEach(
         (id, priorVotes) -> {
           if (priorVotes.isEmpty()) {
