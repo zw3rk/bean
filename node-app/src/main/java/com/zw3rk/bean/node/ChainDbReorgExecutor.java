@@ -79,6 +79,18 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch);
 
     /**
+     * As {@link #validate(boolean, List)}, also given the exact common ancestor (L-A1), so an
+     * implementation that can reconstruct ancestor state judges a fork below the tip against it
+     * rather than refusing it as unjudgeable. {@code ancestor} is null on bootstrap (an empty
+     * chain store: the branch extends the snapshot anchor). The executor calls this overload; the
+     * default ignores the ancestor.
+     */
+    default Verdict validate(
+        LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+      return validate(forwardExtend, branch);
+    }
+
+    /**
      * {@code refuse} is the only thing the executor acts on. A monitoring configuration reports
      * {@code INVALID} or {@code STATE_UNAVAILABLE} with {@code refuse=false} — persist-only, and
      * deliberately not the same thing as having validated the branch.
@@ -601,7 +613,7 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     BranchLedgerValidator ledgerGate = branchLedgerValidator;
     if (ledgerGate != null) {
       BranchLedgerValidator.Verdict verdict =
-          ledgerGate.validate(!bootstrap && rollbackDepth == 0, built.get());
+          ledgerGate.validate(ancestorPoint, !bootstrap && rollbackDepth == 0, built.get());
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted.

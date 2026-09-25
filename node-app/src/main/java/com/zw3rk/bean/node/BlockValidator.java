@@ -140,6 +140,11 @@ public final class BlockValidator {
    */
   private java.util.function.LongUnaryOperator epochOfSlot;
 
+  /** The wired slot → epoch map, or null when none is (an unnamed network). */
+  java.util.function.LongUnaryOperator epochOfSlot() {
+    return epochOfSlot;
+  }
+
   /** Wire the slot → epoch map the pool-retirement bound needs (see {@link #epochOfSlot}). */
   public void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
     this.epochOfSlot = epochOfSlot;
@@ -189,6 +194,11 @@ public final class BlockValidator {
    * {@link #enforcing}; the FullNodeMain wiring sets it from the enforce posture by default (HE-C6
    * flipped 2026-06-27, HE-C5 discharged). Also set directly by tests.
    */
+  /** Whether a phase-2 divergence rejects (see {@link #setPhase2Enforce}). */
+  public boolean phase2Enforce() {
+    return phase2Enforce;
+  }
+
   public void setPhase2Enforce(boolean phase2Enforce) {
     this.phase2Enforce = phase2Enforce;
   }
@@ -492,6 +502,48 @@ public final class BlockValidator {
   }
 
   /**
+   * A branch's phase-1 AND phase-2 divergences, kept apart because their postures differ ({@code
+   * enforce} vs {@link #phase2Enforce}). Each entry is prefixed with its block's slot.
+   */
+  public record BranchJudgement(List<String> phase1, List<String> phase2) {
+    public BranchJudgement {
+      phase1 = List.copyOf(phase1);
+      phase2 = List.copyOf(phase2);
+    }
+
+    public boolean clean() {
+      return phase1.isEmpty() && phase2.isEmpty();
+    }
+  }
+
+  /**
+   * As {@link #branchDivergences}, and also recomputes phase-2 (F-P2MULTI). Phase-2 for block
+   * {@code i} is judged against the threaded view <em>before</em> block {@code i} is applied, which
+   * is the UTxO its scripts spend from. The same caveat applies: {@code ancestorView} must be the
+   * state at the branch's common ancestor.
+   */
+  public BranchJudgement judgeBranch(
+      Map<Transaction.Input, UtxoEntry> ancestorView, List<BranchBlock> branch) {
+    OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+    List<String> phase1 = new ArrayList<>();
+    List<String> phase2 = new ArrayList<>();
+    for (BranchBlock b : branch) {
+      for (String d : phase2DivergencesOver(threaded, b.body())) {
+        phase2.add("slot " + b.slot() + ": " + d);
+      }
+      for (String d : divergencesOver(threaded, b.slot(), b.body())) {
+        phase1.add("slot " + b.slot() + ": " + d);
+      }
+    }
+    return new BranchJudgement(phase1, phase2);
+  }
+
+  /** As {@link #judgeBranch}, against the live view — forward extensions only. */
+  public BranchJudgement judgeBranchFromLiveTip(List<BranchBlock> branch) {
+    return judgeBranch(liveView, branch);
+  }
+
+  /**
    * The decoded transactions of {@code body}, in block order — the ones there is anything to
    * validate about. See {@link #undecodableSkipped}.
    */
@@ -579,12 +631,17 @@ public final class BlockValidator {
    * spends is a follow-up.
    */
   public List<String> phase2Divergences(ConwayBlockBody body) {
+    return phase2DivergencesOver(liveView, body);
+  }
+
+  /** As {@link #phase2Divergences}, resolving scripts against {@code view} (never mutated). */
+  List<String> phase2DivergencesOver(Map<Transaction.Input, UtxoEntry> view, ConwayBlockBody body) {
     List<String> out = new ArrayList<>();
     // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
     // pre-block liveView such a spent input is absent, so findScript yields "no Plutus script found
     // (tag=SPEND)". OverlayUtxoMap overlays liveView without mutating it.
-    Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(liveView);
+    Map<Transaction.Input, UtxoEntry> working = new OverlayUtxoMap(view);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.decoded()) {
         continue; // nothing decoded to evaluate — see #undecodableSkipped
