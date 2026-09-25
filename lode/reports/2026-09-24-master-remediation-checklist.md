@@ -274,7 +274,8 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ## Filed since the review
 
-- [ ] **K-ENACTSEED — ROOT CAUSE of the σ drift that blocks L-VOTEID. High.**
+- [x] **K-ENACTSEED — ROOT CAUSE of the σ drift that blocks L-VOTEID. High. FIXED 2026-09-25,**
+      **branch `fix/k-enactseed`; see the closing note at the end of this entry.**
       *Measured, not inferred; RCA 2026-09-24 against kleioscan `musashi` vs bean's own
       `committee seats:` log lines, epochs 25-69, bundle `22ca59b37`.*
 
@@ -330,6 +331,51 @@ These are the ten the 09-23 checklist would have you skip entirely.
       **Unclosed residual**: an IOG1-specific extra ≈ −0.0013 %/epoch (~0.5 ADA) beyond the
       `T_bean/T_net` prediction; the pledge term predicts the opposite sign. Not order-relevant.
       Cause unknown.
+
+      **CLOSED 2026-09-25 — and the RCA under-scoped it.** The enacted-ids wiring was the *last*
+      missing piece, not the only one. Three of `RatifyMonitor`'s nine inputs had no from-genesis
+      source at all, so splitting the guard alone would have armed a monitor that could never
+      ratify anything:
+
+      1. **pparams.** `snapshotQueryState` is null from genesis, so there was no pparams array to
+         run RATIFY against. Now built from `conway-genesis.json` + the shelley-genesis protocol
+         version through `Enact.applyParameterChange`/`applyHardFork` over
+         `ConwayProtocolParams.pparams()` — every slot RATIFY reads (12, 22-29) comes from genesis,
+         the rest is the baseline this boot already serves for `GetCurrentPParams`. The monitor
+         threads its own candidate forward each boundary, monitor-locally: nothing
+         consensus-visible reads it (no BlockValidator, no served state, relaxed mempool).
+      2. **Committee membership + quorum.** From `conway-genesis.json`'s `committee` block.
+         `ConwayGenesisCommittee` in `node.replay` already parsed this and is QUARANTINED off the
+         production path, so it was not reused — `node.genesis.ConwayGenesis` is a new parser
+         beside `ShelleyGenesis`/`DijkstraGenesis`, and parses thresholds EXACTLY (`0.51 → 51/100`)
+         rather than the quarantined class's `×1e6` approximation.
+      3. **Committee HOT keys.** Nothing on the live path decoded `auth_committee_hot` (14) or
+         `resign_committee_cold` (15) — only the snapshot's `VState` carried them. A committee vote
+         is cast under the hot credential, so without this every genesis member was permanently
+         "no hot credential", the committee could never accept, and no committee-gated action
+         (both of magic-164's) could ratify. Now folded by `GovernanceTracker` with the same
+         per-touch undo delta as its other state.
+
+      **One input still has no from-genesis source: DRep expiry.** The seed reports every DRep as
+      NOT expired — exact for the first `dRepActivity` epochs of a fresh network, conservative
+      afterwards (a stale DRep stays in the tally's denominator as a No, which makes an action
+      harder to ratify, never easier). Under-ratifying costs a late deposit return; over-ratifying
+      would credit stake the network never credited. Tracking `drepExpiry` live is the follow-up,
+      and it is the same shape as **L-REFUND-DREPSEED** below.
+
+      **Fail-closed when the seed is incomplete.** A `conway-genesis.json` without both voting
+      threshold groups arms no monitor and logs why. Ratifying against a DEFAULT threshold would
+      enact a set the network did not, and an enacted deposit is stake.
+
+      **Operational, unchanged and now the blocker**: darwin-2 must have `conway-genesis.json`
+      beside its shelley genesis, and the fix only applies from the boundary it is deployed for —
+      the retained state keeps the −200B until bean's own expiry pass at e122/e124, and the ~−2B
+      already accrued in pool reward accounts never self-corrects. A from-genesis re-sync is still
+      the only way to match `nesPd` exactly before then.
+
+      **Evidence**: red proven twice (with the snapshot-only seed condition: monitor null; with the
+      snapshot-only `setEnactedIdsForEpoch`: `expected: <100000000000> but was: <0>` — the measured
+      symptom exactly). Green: ledger-conway 1650/0/0, consensus 678/0/0, node-app 2728/0/0.
 
 - [ ] **L-REFUND-DREPSEED** — a snapshot boot seeds stake deposits but NOT DRep deposits, so every
       pre-snapshot DRep falls back to the parameter bound instead of the exact recorded-deposit

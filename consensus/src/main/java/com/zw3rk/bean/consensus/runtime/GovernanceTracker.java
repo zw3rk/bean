@@ -66,8 +66,10 @@ import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
  * previously blocked serving from this state across a reorg (plan {@code
  * lode/plan/chain-selection-multi-peer.md} §B2). A rollback below the bounded history (a &gt; {@code
  * k} reorg, which the {@code ChainDb}/{@code ReorgCoordinator} already refuse) restores the seed
- * state. The DRep-stake / committee inputs to enactment come from elsewhere; this tracker owns only
- * the governance + vote-delegation accumulators.
+ * state. The DRep-stake and committee <em>membership</em> inputs to enactment come from
+ * elsewhere (a snapshot's pulser, or the Conway genesis); this tracker owns the governance,
+ * vote-delegation and committee hot-key accumulators — everything RATIFY needs that is folded
+ * off the chain.
  */
 public final class GovernanceTracker implements BlockSink {
 
@@ -102,7 +104,8 @@ public final class GovernanceTracker implements BlockSink {
       java.util.Map<Governance.GovActionId, java.util.Map<Governance.Voter, Governance.Vote>>
           priorVotes,
       java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> priorDelegations,
-      java.util.Map<Credential, Boolean> priorRegistered) {}
+      java.util.Map<Credential, Boolean> priorRegistered,
+      java.util.Map<Credential, java.util.Optional<Credential>> priorCommitteeHot) {}
 
   private final GovState seedGovState;
   private final VoteDelegationState seedDelegationState;
@@ -123,6 +126,25 @@ public final class GovernanceTracker implements BlockSink {
   private java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> pendingDelegations =
       new java.util.LinkedHashMap<>();
   private java.util.Map<Credential, Boolean> pendingRegistered = new java.util.LinkedHashMap<>();
+
+  /**
+   * K-ENACTSEED: the live committee <b>cold → hot</b> authorizations folded off the chain (tags 14 /
+   * 15). A snapshot boot seeds these from the snapshot's {@code VState}; a from-genesis boot has no
+   * snapshot, and RATIFY counts a committee member's vote only through its hot credential — so
+   * without this fold every genesis committee member is permanently "no hot credential", the
+   * committee can never accept, and no committee-gated action can be ratified. Absent = the member
+   * has not authorized a hot key (or has resigned its cold credential).
+   */
+  private java.util.Map<Credential, Credential> committeeHotKeys;
+
+  /**
+   * The seeded authorizations {@link #rollbackTo} restores when a reorg is deeper than the retained
+   * history — the committee twin of {@code seedGovState} / {@code seedDelegationState}.
+   */
+  private java.util.Map<Credential, Credential> seedCommitteeHotKeys = java.util.Map.of();
+
+  private java.util.Map<Credential, java.util.Optional<Credential>> pendingCommitteeHot =
+      new java.util.LinkedHashMap<>();
 
   /**
    * task #27 — every transaction whose governance/delegation certs {@link #applyBlock}/{@link
@@ -237,6 +259,34 @@ public final class GovernanceTracker implements BlockSink {
     this.maxHistory = maxHistory;
     this.slotToEpoch = slotToEpoch;
     this.govActionLifetime = govActionLifetime;
+    this.committeeHotKeys = new java.util.LinkedHashMap<>();
+  }
+
+  /**
+   * Seed the committee cold→hot authorizations a boot already knows (the snapshot's {@code VState});
+   * the fold then adds every later {@code auth_committee_hot} / removes every
+   * {@code resign_committee_cold} on top. A from-genesis boot seeds nothing and folds everything.
+   *
+   * <p>Call before the first {@link #applyBlock}: this is a seed, not a fold, so it takes no undo
+   * delta and a rollback below the retained history restores the empty map rather than this seed.
+   */
+  public synchronized void seedCommitteeHotAuthorizations(
+      java.util.Map<Credential, java.util.Optional<Credential>> authorizations) {
+    committeeHotKeys = new java.util.LinkedHashMap<>();
+    authorizations.forEach((cold, hot) -> hot.ifPresent(h -> committeeHotKeys.put(cold, h)));
+    seedCommitteeHotKeys = java.util.Map.copyOf(committeeHotKeys);
+  }
+
+  /**
+   * The live committee cold → hot authorizations, in the {@code Optional}-valued shape {@code
+   * SnapshotGovStateLoader.buildInputs} consumes (a cold credential with no hot key maps to {@link
+   * java.util.Optional#empty()} there by lookup default). A defensive copy.
+   */
+  public synchronized java.util.Map<Credential, java.util.Optional<Credential>>
+      committeeHotAuthorizations() {
+    java.util.Map<Credential, java.util.Optional<Credential>> out = new java.util.LinkedHashMap<>();
+    committeeHotKeys.forEach((cold, hot) -> out.put(cold, java.util.Optional.of(hot)));
+    return out;
   }
 
   @Override
@@ -363,6 +413,9 @@ public final class GovernanceTracker implements BlockSink {
     }
     govState = govState.applyAll(govs);
     delegationState = delegationState.applyAll(dels);
+    for (DelegationCerts.TxDelegations d : dels) {
+      applyCommitteeCerts(d); // K-ENACTSEED: the live cold → hot committee authorizations
+    }
     commitCheckpoint(point);
   }
 
@@ -415,8 +468,13 @@ public final class GovernanceTracker implements BlockSink {
   synchronized void commitCheckpoint(LedgerPoint point) {
     history.addLast(
         new Checkpoint(
-            point, pendingTabled, pendingMeta, pendingVotes, pendingDelegations,
-            pendingRegistered));
+            point,
+            pendingTabled,
+            pendingMeta,
+            pendingVotes,
+            pendingDelegations,
+            pendingRegistered,
+            pendingCommitteeHot));
     while (history.size() > maxHistory) {
       history.removeFirst();
     }
@@ -425,6 +483,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingVotes = new java.util.LinkedHashMap<>();
     pendingDelegations = new java.util.LinkedHashMap<>();
     pendingRegistered = new java.util.LinkedHashMap<>();
+    pendingCommitteeHot = new java.util.LinkedHashMap<>();
     currentPoint = point;
   }
 
@@ -443,7 +502,8 @@ public final class GovernanceTracker implements BlockSink {
               + c.priorMeta().size()
               + c.priorVotes().size()
               + c.priorDelegations().size()
-              + c.priorRegistered().size();
+              + c.priorRegistered().size()
+              + c.priorCommitteeHot().size();
     }
     return total;
   }
@@ -480,6 +540,25 @@ public final class GovernanceTracker implements BlockSink {
     }
     for (Credential cred : d.dRepUnregistrations()) {
       pendingRegistered.computeIfAbsent(cred, delegationState::isRegistered);
+    }
+    for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
+      pendingCommitteeHot.computeIfAbsent(
+          c.cold(), cold -> java.util.Optional.ofNullable(committeeHotKeys.get(cold)));
+    }
+  }
+
+  /**
+   * Fold one transaction's committee certificates into {@link #committeeHotKeys}, in certificate
+   * order: an {@code auth_committee_hot} binds (or rebinds) the cold credential's hot key, a
+   * {@code resign_committee_cold} removes it.
+   */
+  private void applyCommitteeCerts(DelegationCerts.TxDelegations d) {
+    for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
+      if (c.hot().isPresent()) {
+        committeeHotKeys.put(c.cold(), c.hot().get());
+      } else {
+        committeeHotKeys.remove(c.cold());
+      }
     }
   }
 
@@ -538,6 +617,7 @@ public final class GovernanceTracker implements BlockSink {
       if (!delegations.isEmpty()) {
         recordPendingDelTouches(delegations);
         delegationState = delegationState.applyTx(delegations);
+        applyCommitteeCerts(delegations); // K-ENACTSEED, as in applyBlock
       }
     } catch (RuntimeException e) {
       recordDrop("delegation certs", epoch >= 0 ? ("epoch " + epoch) : "epoch unknown", e);
@@ -600,6 +680,8 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides =
         new java.util.LinkedHashMap<>();
     java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, java.util.Optional<Credential>> committeeOverrides =
+        new java.util.LinkedHashMap<>();
     while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
       Checkpoint c = history.removeLast();
       tabledOverrides.putAll(c.priorTabled());
@@ -607,6 +689,7 @@ public final class GovernanceTracker implements BlockSink {
       votesOverrides.putAll(c.priorVotes());
       delegationOverrides.putAll(c.priorDelegations());
       registeredOverrides.putAll(c.priorRegistered());
+      committeeOverrides.putAll(c.priorCommitteeHot());
     }
     if (history.isEmpty()) {
       // Nothing survives (the target is at/below the seed, i.e. a reorg deeper than our bounded
@@ -614,9 +697,20 @@ public final class GovernanceTracker implements BlockSink {
       // restore the seed state directly, exactly as before #28.
       govState = seedGovState;
       delegationState = seedDelegationState;
+      committeeHotKeys = new java.util.LinkedHashMap<>(seedCommitteeHotKeys);
     } else {
       govState = reconstructGovState(tabledOverrides, metaOverrides, votesOverrides);
       delegationState = reconstructDelegationState(delegationOverrides, registeredOverrides);
+      // The committee authorizations undo the same way as every other delta: restore each touched
+      // cold credential to the value it held immediately before the undone range.
+      committeeOverrides.forEach(
+          (cold, hot) -> {
+            if (hot.isPresent()) {
+              committeeHotKeys.put(cold, hot.get());
+            } else {
+              committeeHotKeys.remove(cold);
+            }
+          });
     }
     currentPoint = point;
     // Any not-yet-committed delta was captured against the now-superseded pre-rollback state.
@@ -625,6 +719,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingVotes = new java.util.LinkedHashMap<>();
     pendingDelegations = new java.util.LinkedHashMap<>();
     pendingRegistered = new java.util.LinkedHashMap<>();
+    pendingCommitteeHot = new java.util.LinkedHashMap<>();
   }
 
   /**

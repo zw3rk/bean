@@ -47,8 +47,19 @@ import java.util.List;
  * drep_credential, coin)} unregister, {@code (18, drep_credential, anchor/nil)} update (metadata
  * only — no membership or delegation change, so ignored here). {@code credential = [0, addr_keyhash
  * // 1, script_hash]}; {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]} (2 =
- * always-abstain, 3 = always-no-confidence). All other certificate tags are consumed but not
- * modelled (they carry no DRep delegation).
+ * always-abstain, 3 = always-no-confidence).
+ *
+ * <p><b>K-ENACTSEED</b> also extracts the constitutional committee's hot-key lifecycle, because a
+ * from-genesis node has no snapshot {@code VState} to seed it from and RATIFY counts a committee
+ * member's vote only through its <em>hot</em> credential:
+ *
+ * <pre>
+ *   (14, committee_cold_credential, committee_hot_credential)   auth_committee_hot
+ *   (15, committee_cold_credential, anchor/nil)                 resign_committee_cold
+ * </pre>
+ *
+ * <p>All other certificate tags are consumed but not modelled (they carry neither a DRep delegation
+ * nor a committee authorization).
  */
 public final class DelegationCerts {
 
@@ -73,19 +84,47 @@ public final class DelegationCerts {
   public record VoteDelegation(Credential staker, DRep target) {}
 
   /**
-   * The DRep-relevant certificate content of one transaction body: the vote delegations it casts
-   * and the DRep registrations/unregistrations it performs (in certificate order).
+   * One committee cold credential's hot-key change, in certificate order: {@code hot} present is an
+   * {@code auth_committee_hot} (tag 14) binding that hot credential, {@code hot} empty is a {@code
+   * resign_committee_cold} (tag 15) removing whatever was bound. Both live in <b>one ordered
+   * list</b> rather than two, so a transaction that resigns and re-authorizes the same cold
+   * credential folds in the ledger's certificate order instead of an invented one.
+   *
+   * <p>The hot credential is the only one a committee vote is cast under, so RATIFY cannot count a
+   * member without it.
+   */
+  public record CommitteeCert(Credential cold, java.util.Optional<Credential> hot) {}
+
+  /**
+   * The DRep- and committee-relevant certificate content of one transaction body: the vote
+   * delegations it casts, the DRep registrations/unregistrations it performs, and the committee
+   * hot-key authorizations / cold resignations it records (all in certificate order).
    */
   public record TxDelegations(
       List<VoteDelegation> voteDelegations,
       List<Credential> dRepRegistrations,
-      List<Credential> dRepUnregistrations) {
+      List<Credential> dRepUnregistrations,
+      List<CommitteeCert> committeeCerts) {
+
+    /**
+     * The DRep-only form. Kept as a secondary constructor so the many callers that predate the
+     * committee field — and the tests that pin DRep behaviour — read unchanged; a transaction with
+     * no committee certificates is exactly this case.
+     */
+    public TxDelegations(
+        List<VoteDelegation> voteDelegations,
+        List<Credential> dRepRegistrations,
+        List<Credential> dRepUnregistrations) {
+      this(voteDelegations, dRepRegistrations, dRepUnregistrations, List.of());
+    }
+
     public static final TxDelegations EMPTY = new TxDelegations(List.of(), List.of(), List.of());
 
     public boolean isEmpty() {
       return voteDelegations.isEmpty()
           && dRepRegistrations.isEmpty()
-          && dRepUnregistrations.isEmpty();
+          && dRepUnregistrations.isEmpty()
+          && committeeCerts.isEmpty();
     }
   }
 
@@ -119,6 +158,7 @@ public final class DelegationCerts {
     List<VoteDelegation> delegations = new ArrayList<>();
     List<Credential> registrations = new ArrayList<>();
     List<Credential> unregistrations = new ArrayList<>();
+    List<CommitteeCert> committeeCerts = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -152,6 +192,16 @@ public final class DelegationCerts {
               delegations.add(new VoteDelegation(staker, drep));
               read += 3; // coin consumed by the trailing skip
             }
+            case 14 -> { // (14, committee_cold_credential, committee_hot_credential)
+              Credential cold = readCredential(r);
+              Credential hot = readCredential(r);
+              committeeCerts.add(new CommitteeCert(cold, java.util.Optional.of(hot)));
+              read += 2;
+            }
+            case 15 -> { // (15, committee_cold_credential, anchor/nil)
+              committeeCerts.add(new CommitteeCert(readCredential(r), java.util.Optional.empty()));
+              read += 1; // anchor consumed by the trailing skip
+            }
             case 16 -> { // (16, drep_credential, coin, anchor/nil)
               registrations.add(readCredential(r));
               read += 1; // coin + anchor consumed by the trailing skip
@@ -160,8 +210,8 @@ public final class DelegationCerts {
               unregistrations.add(readCredential(r));
               read += 1; // coin consumed by the trailing skip
             }
-            // tag 18 (drep_update) and every other certificate carry no DRep delegation: skip
-            // whole.
+            // tag 18 (drep_update) and every other certificate carry neither a DRep
+            // delegation nor a committee authorization: skip whole.
             default -> {}
           }
           // Consume any fields of this certificate we did not read, to leave the reader aligned.
@@ -169,7 +219,7 @@ public final class DelegationCerts {
             r.skipValue();
           }
         });
-    return new TxDelegations(delegations, registrations, unregistrations);
+    return new TxDelegations(delegations, registrations, unregistrations, committeeCerts);
   }
 
   /** {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]}. */
