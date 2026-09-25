@@ -47,24 +47,40 @@ public record HeaderFacts(
   /** A conservative ceiling above every currently supported Praos-family wire header. */
   public static final int MAX_HEADER_BYTES = 4 * 1024;
 
-  /** Praos-family eras identified by their HFC telescope index and cardanoBlock wire arm. */
+  /**
+   * Praos-family eras identified by their HFC telescope index and cardanoBlock wire arm.
+   *
+   * <p>This is a JDK-only projection of the canonical era registry ({@link
+   * com.zw3rk.bean.network.protocols.era.Era}), not a second source of truth (A-ERA): each
+   * constant names a registry era, and its telescope index, block arm and header family (via
+   * {@link ConsensusProtocol#forEra}) are read from there. A constant without a registry
+   * counterpart fails class initialisation.
+   */
   public enum Era {
-    SHELLEY(1, 2, Family.TPRAOS),
-    ALLEGRA(2, 3, Family.TPRAOS),
-    MARY(3, 4, Family.TPRAOS),
-    ALONZO(4, 5, Family.TPRAOS),
-    BABBAGE(5, 6, Family.PRAOS),
-    CONWAY(6, 7, Family.PRAOS),
-    DIJKSTRA(7, 8, Family.PRAOS);
+    SHELLEY,
+    ALLEGRA,
+    MARY,
+    ALONZO,
+    BABBAGE,
+    CONWAY,
+    DIJKSTRA;
 
     private final int telescopeIndex;
     private final int blockArm;
     private final Family family;
 
-    Era(int telescopeIndex, int blockArm, Family family) {
-      this.telescopeIndex = telescopeIndex;
-      this.blockArm = blockArm;
-      this.family = family;
+    Era() {
+      com.zw3rk.bean.network.protocols.era.Era canonical =
+          com.zw3rk.bean.network.protocols.era.Era.valueOf(name());
+      this.telescopeIndex = canonical.telescopeIndex();
+      this.blockArm = canonical.blockArm();
+      this.family =
+          switch (ConsensusProtocol.forEra(canonical)) {
+            case TPRAOS -> Family.TPRAOS;
+            case PRAOS -> Family.PRAOS;
+            case BYRON_OBFT ->
+                throw new IllegalStateException(name() + " has no Praos-family header");
+          };
     }
 
     private static Era fromWireIndex(int index, boolean telescope) {

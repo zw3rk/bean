@@ -16,6 +16,10 @@ dependencies {
     testImplementation(project(":ledger-byron"))
     // Shared test support, incl. CddlSupport (CDDL conformance gate for the ledger wire format).
     testImplementation(project(":testkit"))
+    // A-ERA: the accounting provider's protocol-major table is checked against the canonical era
+    // registry (network-protocols Era) for every major. Test scope only; production stays
+    // independent of network protocols (LedgerConwayDependencyBoundaryTest).
+    testImplementation(project(":network-protocols"))
     // Existing block-vector integration harnesses decode network BlockView values. Keep that
     // dependency test-only; ledger production remains independent of network protocols.
     "integrationTestImplementation"(project(":network-protocols"))
