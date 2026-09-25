@@ -79,9 +79,13 @@ final class Regression_lgov_governance_follows_dijkstra_and_certified_ebs {
    */
   private static byte[] proposalBody(long deposit) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0) // inputs
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(20)
         .writeArrayHeader(1)
         .writeArrayHeader(4)
@@ -95,12 +99,19 @@ final class Regression_lgov_governance_follows_dijkstra_and_certified_ebs {
         .toByteArray();
   }
 
-  /** {@code transaction_body { 0: inputs, 4: certificates [ (9, stake_credential, drep) ] }}. */
+  /**
+   * {@code transaction_body { 0: inputs, 1: [], 2: 0, 4: certificates [ (9, stake_credential, drep)
+   * ] }}.
+   */
   private static byte[] voteDelegationBody(byte[] staker, byte[] dRep) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -120,9 +131,13 @@ final class Regression_lgov_governance_follows_dijkstra_and_certified_ebs {
    */
   private static byte[] voteBody(byte[] actionTxId, int actionIndex, byte[] voterHash) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(19)
         .writeMapHeader(1)
         .writeArrayHeader(2)

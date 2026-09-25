@@ -67,9 +67,9 @@ class UtxoBlockDiffTest {
         .toByteArray();
   }
 
-  /** A tx body {@code { 0: [inputs], 1: [outputs] }} (raw output bytes verbatim). */
+  /** A tx body {@code { 0: [inputs], 1: [outputs], 2: 0 }} (raw output bytes verbatim). */
   private static byte[] body(List<Transaction.Input> inputs, List<byte[]> outputs) {
-    CborWriter w = new CborWriter().writeMapHeader(2).writeUInt(0).writeArrayHeader(inputs.size());
+    CborWriter w = new CborWriter().writeMapHeader(3).writeUInt(0).writeArrayHeader(inputs.size());
     for (Transaction.Input in : inputs) {
       w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());
     }
@@ -77,6 +77,7 @@ class UtxoBlockDiffTest {
     for (byte[] o : outputs) {
       w.writeEncoded(o);
     }
+    w.writeUInt(2).writeUInt(0); // fee (D-BODYREQ: a required key)
     return w.toByteArray();
   }
 
@@ -89,7 +90,7 @@ class UtxoBlockDiffTest {
       List<byte[]> regularOutputs,
       List<Transaction.Input> collateralInputs,
       byte[] collateralReturn) {
-    int entries = 2 + 1 + (collateralReturn != null ? 1 : 0);
+    int entries = 3 + 1 + (collateralReturn != null ? 1 : 0);
     CborWriter w = new CborWriter().writeMapHeader(entries);
     w.writeUInt(0).writeArrayHeader(regularInputs.size());
     for (Transaction.Input in : regularInputs) {
@@ -99,6 +100,7 @@ class UtxoBlockDiffTest {
     for (byte[] o : regularOutputs) {
       w.writeEncoded(o);
     }
+    w.writeUInt(2).writeUInt(0); // fee (D-BODYREQ: a required key)
     w.writeUInt(13).writeArrayHeader(collateralInputs.size());
     for (Transaction.Input in : collateralInputs) {
       w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index());

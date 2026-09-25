@@ -56,12 +56,16 @@ final class LedgerStateTrackerTest {
     return a;
   }
 
-  /** transaction_body { 0: inputs, 4: certificates [ (2, [0, staker], poolId) ] }. */
+  /** transaction_body { 0: inputs, 1: [], 2: 0, 4: certificates [ (2, [0, staker], poolId) ] }. */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0) // inputs
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -75,7 +79,15 @@ final class LedgerStateTrackerTest {
 
   /** A body with no certificates (just inputs). */
   private static byte[] plainBody() {
-    return new CborWriter().writeMapHeader(1).writeUInt(0).writeArrayHeader(0).toByteArray();
+    return new CborWriter()
+        .writeMapHeader(3)
+        .writeUInt(0)
+        .writeArrayHeader(0)
+        .writeUInt(1)
+        .writeArrayHeader(0)
+        .writeUInt(2)
+        .writeUInt(0)
+        .toByteArray();
   }
 
   /** A CIP-19 base address (testnet): header 0x00 ‖ 28 payment ‖ 28 stake. */
@@ -199,6 +211,11 @@ final class LedgerStateTrackerTest {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -207,7 +224,7 @@ final class LedgerStateTrackerTest {
         .writeArrayHeader(7) // header + six segregated-witness body segments
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
-        .writeEncoded(emptyArray) // 1 transaction_witness_sets
+        .writeEncoded(witSeg.toByteArray()) // 1 transaction_witness_sets
         .writeEncoded(emptyMap) // 2 auxiliary_data_set
         .writeEncoded(emptyArray) // 3 invalid_transactions
         .writeNull() // 4 leios_cert (StrictMaybe = null)
@@ -233,14 +250,18 @@ final class LedgerStateTrackerTest {
   }
 
   /**
-   * transaction_body { 0: inputs, 4: certs [ (3, op, vrf, pledge, cost, margin, reward, owners, [])
-   * ] }.
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (3, op, vrf, pledge, cost, margin, reward,
+   * owners, []) ] }.
    */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0) // inputs
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(10)
