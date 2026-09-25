@@ -49,14 +49,14 @@ The byte contract is deliberately asymmetric:
   need the snapshot's deployed positional-array representation.
 - `Output.canonicalTxOutCbor` is **not** a captured or verbatim table value.
   MemPack is decoded to copied address/value/datum/reference-script semantics,
-  nested datum CBOR is decoded and re-encoded with definite lengths and minimal
-  integers — but every Plutus-data map keeps its entry ORDER and any repeated
-  key, as upstream's `Map [(Data, Data)]` does (so the bytes can differ from the
-  on-chain datum, and a hash of them is not the datum hash) — assets are sorted
-  deterministically, and a fresh Conway TxOut map is encoded. Reference
-  scripts retain their exact source bytes inside that fresh outer encoding,
-  because script identity is Blake2b-224 of the language tag plus those exact
-  bytes; both native and Plutus values expose that owned 28-byte hash.
+  an inline datum is validated as one well-formed data item but exposed as its
+  **exact on-chain bytes** (upstream `BinaryData`; order and repeated map keys
+  untouched), so Blake2b-256 of `InlineDatum.cbor()` is the datum hash; assets are sorted
+  deterministically, and a fresh Conway TxOut map is encoded. Inline datums and
+  reference scripts retain their exact source bytes inside that fresh outer encoding,
+  because their identities are hashes of those exact bytes (a datum: Blake2b-256;
+  a script: Blake2b-224 of the language tag plus the bytes); both native and
+  Plutus values expose that owned 28-byte script hash.
 
 Outputs are read through one active, forward-only, creator-thread-confined
 cursor. The cursor reports a declared count for definite maps and a consumed

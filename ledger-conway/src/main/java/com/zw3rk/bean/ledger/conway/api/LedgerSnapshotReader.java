@@ -43,7 +43,7 @@ import java.util.zip.CRC32;
  * protocol-parameter array is the one exception to semantic re-encoding: it is copied exactly from
  * {@code state}, because consumers must be able to re-serve that source item byte-for-byte. Output
  * CBOR is instead freshly encoded from decoded semantics, with a deterministic outer map and exact
- * reference-script source bytes so their hashes remain valid.
+ * reference-script and inline-datum source bytes so their hashes remain valid.
  *
  * <p>A reader permits one active {@link OutputCursor} at a time. Reader operations and cursor
  * operations are confined to their creator threads; {@link #close()} is the exception so an owner
@@ -555,9 +555,9 @@ public final class LedgerSnapshotReader implements AutoCloseable {
   }
 
   /**
-   * Inline Plutus-data CBOR, re-encoded with definite lengths and minimal integers. Map entries
-   * keep their source order and any repeated key, as plutus-core's {@code Map [(Data, Data)]} does.
-   * These are NOT necessarily the on-chain bytes, so a Blake2b-256 of them is not the datum hash.
+   * Inline Plutus-data CBOR: the exact on-chain bytes, as cardano-ledger's {@code BinaryData} keeps
+   * them (validated as one well-formed data item, never re-encoded). Blake2b-256 of these bytes is
+   * the datum hash.
    */
   public record InlineDatum(byte[] cbor) implements Datum {
     public InlineDatum {

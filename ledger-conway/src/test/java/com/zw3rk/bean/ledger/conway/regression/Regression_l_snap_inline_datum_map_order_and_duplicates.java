@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.regression;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.api.LedgerSnapshotReader;
@@ -82,26 +83,40 @@ final class Regression_l_snap_inline_datum_map_order_and_duplicates {
           1 << 20, 1 << 20, 100, 1 << 16, 1 << 16, 100, 1 << 16, 1 << 16);
 
   @Test
-  void aRealDatumWithARepeatedMapKeyDecodesKeepingBothEntriesInOrder() throws IOException {
-    // Same semantic value, definite-length: a2 (0 -> 0) (0 -> 1). Never refused, never collapsed.
-    assertArrayEquals(HEX.parseHex("a200000001"), inlineDatum(DUP_KEY, DUP_TXOUT));
+  void aRealDatumWithARepeatedMapKeyDecodesVerbatim() throws IOException {
+    // Accepted, and exposed as the exact on-chain bytes: both (0 -> 0) and (0 -> 1), in order.
+    assertArrayEquals(HEX.parseHex("bf00000001ff"), inlineDatum(DUP_KEY, DUP_TXOUT));
   }
 
   @Test
   void aRealDatumWithOutOfOrderMapKeysKeepsItsEntryOrder() throws IOException {
-    // Already definite and minimal, so the order-preserving encoding is the source itself.
+    // Exposed verbatim, so the entry order is the on-chain order.
     assertArrayEquals(HEX.parseHex(ORDER_DATUM), inlineDatum(ORDER_KEY, ORDER_TXOUT));
   }
 
   @Test
-  void anEmptyBignumMagnitudeIsZeroAsUpstreamReadsIt() throws IOException {
+  void anEmptyBignumMagnitudeIsAcceptedAsUpstreamReadsIt() throws IOException {
     // Enterprise address, 1 ADA-ish coin, inline datum c2 40 (tag 2, empty magnitude) = I 0.
     String txout =
         "04"
             + "1d60986cdecfc4f555a8605d621505a4a82c25c574f59fd0b79e2acdaf"
             + "0200eedd01"
             + "02c240";
-    assertArrayEquals(HEX.parseHex("00"), inlineDatum(DUP_KEY, txout));
+    assertArrayEquals(HEX.parseHex("c240"), inlineDatum(DUP_KEY, txout)); // accepted, verbatim
+  }
+
+  @Test
+  void verbatimExposureStillRefusesMalformedDatums() throws IOException {
+    // Passing bytes through must not skip validation: a text string is not Plutus data, a
+    // truncated item is not CBOR, and trailing bytes are not one item.
+    String prefix =
+        "04" + "1d60986cdecfc4f555a8605d621505a4a82c25c574f59fd0b79e2acdaf" + "0200eedd01";
+    for (String datum : new String[] {"026161", "028201", "020000"}) {
+      assertThrows(
+          LedgerSnapshotReader.SnapshotFormatException.class,
+          () -> inlineDatum(DUP_KEY, prefix + datum),
+          "datum " + datum);
+    }
   }
 
   private byte[] inlineDatum(String keyHex, String txoutHex) throws IOException {

@@ -621,12 +621,11 @@ final class LedgerSnapshotCodec {
   private static LedgerSnapshotReader.InlineDatum inlineDatum(
       PackReader reader, LedgerSnapshotReader.Limits limits) {
     byte[] source = reader.binaryData(limits.maxDatumBytes(), "inline datum");
-    byte[] canonical = canonicalItem(source, "inline datum");
-    if (canonical.length > limits.maxDatumBytes()) {
-      throw new DecodeException(
-          "canonical inline datum exceeds maxDatumBytes=" + limits.maxDatumBytes());
-    }
-    return new LedgerSnapshotReader.InlineDatum(canonical);
+    // Validate the structure (canonicalItem refuses what is not one well-formed data item), but
+    // expose the SOURCE bytes: upstream keeps an inline datum verbatim (cardano-ledger BinaryData)
+    // and its hash is Blake2b-256 of exactly those bytes, so any re-encoding would change the hash.
+    canonicalItem(source, "inline datum");
+    return new LedgerSnapshotReader.InlineDatum(source);
   }
 
   private static LedgerSnapshotReader.ReferenceScript decodeReferenceScript(
