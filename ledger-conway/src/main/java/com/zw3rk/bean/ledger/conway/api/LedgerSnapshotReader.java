@@ -33,6 +33,7 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.zip.CRC32;
 
 /**
  * Bounded, forward-only reader for a cardano-node {@code utxohd-mem} ledger snapshot.
@@ -86,7 +87,8 @@ public final class LedgerSnapshotReader implements AutoCloseable {
    *
    * <p>{@code state}, {@code meta}, and either {@code tables/tvar} or the legacy flat {@code
    * tables} must be regular files and not symbolic links. Metadata must name backend {@code
-   * utxohd-mem}, table codec version 1, and the exact IEEE CRC-32 of {@code state}.
+   * utxohd-mem}, table codec version 1, and a checksum: either the node's {@code
+   * crcOfConcat(crc(state), crc(tables))} or the IEEE CRC-32 of {@code state} alone.
    *
    * @throws IOException for filesystem I/O failures
    * @throws SnapshotFormatException for a present but unsupported, corrupt, or out-of-bounds
@@ -138,16 +140,25 @@ public final class LedgerSnapshotReader implements AutoCloseable {
           null,
           OptionalLong.empty());
     }
-    long actualChecksum = LedgerSnapshotCodec.crc32(state);
-    if (decodedMeta.checksum() != actualChecksum) {
-      throw format(
-          statePath,
-          "state CRC-32 mismatch: metadata="
-              + Long.toUnsignedString(decodedMeta.checksum())
-              + ", actual="
-              + Long.toUnsignedString(actualChecksum),
-          null,
-          OptionalLong.empty());
+    // A real node writes crcOfConcat(crc(state), crc(tables)) (ouroboros-consensus V2/InMemory.hs
+    // implTakeSnapshot), and its loader checks exactly that. The state-only form is kept for
+    // snapshots written that way before (bean's own fixtures); it needs no table read. Only when it
+    // does not match is the table CRC computed.
+    long stateChecksum = LedgerSnapshotCodec.crc32(state);
+    if (decodedMeta.checksum() != stateChecksum) {
+      long nodeChecksum = LedgerSnapshotCodec.crcOfConcat(stateChecksum, crc32(tablePath));
+      if (decodedMeta.checksum() != nodeChecksum) {
+        throw format(
+            statePath,
+            "snapshot CRC-32 mismatch: metadata="
+                + Long.toUnsignedString(decodedMeta.checksum())
+                + ", crcOfConcat(state, tables)="
+                + Long.toUnsignedString(nodeChecksum)
+                + ", state="
+                + Long.toUnsignedString(stateChecksum),
+            null,
+            OptionalLong.empty());
+      }
     }
     try {
       Header header = LedgerSnapshotCodec.decodeHeader(state);
@@ -228,6 +239,20 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     if (Thread.currentThread() != creator) {
       throw new IllegalStateException("snapshot reader is confined to its creator thread");
     }
+  }
+
+  /** The IEEE CRC-32 of a whole file, streamed in 1 MiB chunks (the table can be gigabytes). */
+  private static long crc32(Path file) throws IOException {
+    CRC32 crc = new CRC32();
+    ByteBuffer buffer = ByteBuffer.allocateDirect(1 << 20);
+    try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+      while (channel.read(buffer) >= 0) {
+        buffer.flip();
+        crc.update(buffer);
+        buffer.clear();
+      }
+    }
+    return crc.getValue();
   }
 
   private static Path resolveTable(Path snapshotDir) throws IOException {

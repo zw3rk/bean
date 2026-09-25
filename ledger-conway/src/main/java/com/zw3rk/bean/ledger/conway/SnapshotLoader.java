@@ -1492,12 +1492,10 @@ public final class SnapshotLoader {
    * bytes. A real preview snapshot (3,196,082 keys) has only 34-byte keys.
    *
    * <p>Any other length is refused (L-SNAP): a short key used to be zero-padded into a real-looking
-   * tx id, and extra bytes were folded into the index. One non-reference shape is still accepted:
-   * 33 bytes, the tx id and a single index byte. No upstream writer produces it, but existing bean
-   * test fixtures use it; tightening it to reject is pending approval to change those fixtures.
+   * tx id, and extra bytes were folded into the index.
    */
   private static Transaction.Input txIn(byte[] key) {
-    if (key.length != REFERENCE_TXIN_BYTES && key.length != TXID_BYTES + 1) {
+    if (key.length != REFERENCE_TXIN_BYTES) {
       throw new IllegalStateException(
           "MemPack TxIn key must be " + REFERENCE_TXIN_BYTES + " bytes, got " + key.length);
     }

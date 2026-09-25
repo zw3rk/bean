@@ -18,7 +18,10 @@ Epochs 646/647/648 are published. We use **epoch 646**:
 Fetched to `snapshots/preview/<point>/` (gitignored; ~222 MB gz, ~400 MB on disk).
 
 Tarball contents:
-- `meta` (69 B): `{"backend":"utxohd-mem","checksum":<crc32 of state>,"tablesCodecVersion":1}`
+- `meta` (69 B): `{"backend":"utxohd-mem","checksum":<crc>,"tablesCodecVersion":1}`. A real
+  node writes `crc = crcOfConcat(crc32(state), crc32(tables))`: the CRC-32 of the two CRCs as
+  ASCII decimal, concatenated (ouroboros-consensus `V2/InMemory.hs`, `Util/CRC.hs`). Verified on
+  preview e1431 (node 11.1.2): `1513168799 = crc32("376451221" ++ "4019612950")`.
 - `state` (~9.3 MB): `ExtLedgerState` CBOR — the `[1,[ledgerState,headerState]]`
   wrapper, **with an empty UTxO map** (UTxO-HD splits it out).
 - `tables/` (~369 MB): the UTxO, a MemPack map (the InMemory backing store dump).
@@ -35,7 +38,8 @@ arbitrary recent point.)
 snapshot boundary for split consumers. `open(snapshotDir, networkId, limits)`
 requires regular non-symlink `meta` and `state` files plus either
 `tables/tvar` or the legacy flat `tables`; it checks `utxohd-mem`, table codec
-1, the state CRC, and configured state/table/allocation bounds before
+1, the checksum (the node's `crcOfConcat` form, or the older state-only CRC),
+and configured state/table/allocation bounds before
 publishing values.
 
 The byte contract is deliberately asymmetric:
@@ -84,15 +88,15 @@ Outer is CBOR, contents are MemPack:
 ```
 tvar      = array(1) [ utxo-map ]
 utxo-map  = { * txin_bytes => txout_bytes }    ; CBOR map (indefinite on disk: 81 bf …)
-txin_bytes  = CBOR bstr wrapping  MemPack(TxIn)  = 32 raw txid bytes ++ MemPack(TxIx)  (observed 34 B)
+txin_bytes  = CBOR bstr wrapping  BigEndianTxIn  = 32 raw txid bytes ++ 2-byte big-endian TxIx  (always 34 B)
 txout_bytes = CBOR bstr wrapping  MemPack(CardanoTxOut) (era-tagged; Conway→Babbage TxOut)
 ```
 So iterate with our CBOR reader (array(1), then map of bstr=>bstr), then MemPack-
 decode each key/value. **MemPack TxIn**: easy (32 + small index). **MemPack
 TxOut**: `packTagM tag` then compact-address + compact-value — the fiddly bit
 (tag 0 `[addr,val]`, 1 `+datumHash`, 4 `+inlineData`, 5 `+datum+script`, 2/3
-Ada-only). Gate on `tablesCodecVersion==1`; validate `meta.checksum` (CRC32 of
-`state`).
+Ada-only). Gate on `tablesCodecVersion==1`; validate `meta.checksum` (see `meta`
+above).
 
 ## Hashes (all Blake2b-256) — CONFIRMED live in M2 task 14
 
