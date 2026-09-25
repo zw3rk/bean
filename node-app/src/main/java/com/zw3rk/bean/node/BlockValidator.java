@@ -254,6 +254,15 @@ public final class BlockValidator {
     this.govStateRequired = true;
   }
 
+  /**
+   * Whether the live governance-state checks are ARMED (F-DEFERRED). Read by {@link DeferredRules}
+   * so the startup self-report derives what is deferred from this object rather than from a
+   * hand-maintained list that goes stale the day the rule is wired.
+   */
+  public boolean govStateRequired() {
+    return govStateRequired;
+  }
+
   /** Wire the atomic targeted parent certificate snapshot used by {@link LedgerValidator}. */
   public void setValidationCertStateSource(CertStateSource validationCertStateSource) {
     this.validationCertStateSource = validationCertStateSource;
@@ -262,6 +271,19 @@ public final class BlockValidator {
   /** Arm fail-closed pool-registration validation after the production source is wired. */
   public void requireValidationCertState() {
     this.validationCertStateRequired = true;
+  }
+
+  /** Whether pool-registration value conservation is ARMED (F-DEFERRED; see above). */
+  public boolean validationCertStateRequired() {
+    return validationCertStateRequired;
+  }
+
+  /**
+   * Whether the recurring RATIFY enactment is applying, which removes the {@code
+   * ProposalDepositIncorrect} follow-path carve-out (HE-B1). Read by {@link DeferredRules}.
+   */
+  public boolean ratifyEnact() {
+    return ratifyEnact;
   }
 
   /**

@@ -4026,7 +4026,10 @@ public final class FullNodeMain {
                     + ScriptPurposePlan.ENFORCE_PROPERTY
                     + "=true only after settled-history clearance)"));
     // HE-B5: and the honest list of rules bean decodes but does not yet enforce.
-    DeferredRules.print();
+    // F-DEFERRED: report the node's OWN posture, not a hand-maintained constant. The gov-state
+    // and CertState wiring already ran (wireLedgerStateIntoMempool + requireGovState), so a rule
+    // this node actually enforces no longer appears in its own honesty banner.
+    DeferredRules.print(DeferredRules.Posture.observe(blockValidator));
   }
 
   /**
