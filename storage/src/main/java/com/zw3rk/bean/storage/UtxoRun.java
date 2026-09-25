@@ -65,8 +65,26 @@ import java.util.List;
 public final class UtxoRun implements AutoCloseable {
 
   private static final int MAGIC = 0x4252554E; // "BRUN"
-  private static final int VERSION = 1;
+
+  /**
+   * Index format version. <b>2</b> appends a CRC32C trailer over the record region (S-LSM-RUNCRC);
+   * <b>1</b>, which is still read, has no trailer.
+   *
+   * <p>The checksum covers the records — key, offset and length — and not the 16-byte header. The
+   * header's count is pinned instead by requiring the file to be exactly {@code HEADER_BYTES +
+   * count · RECORD_BYTES + CHECKSUM_BYTES} long, which is a stronger statement than a checksum over
+   * a number that must anyway agree with the file size; and keeping the header out of the digest is
+   * what lets {@link #buildSortedUpTo} patch the count in after the records are written.
+   *
+   * <p>The {@code .dat} value bytes are deliberately NOT covered: the data file is mapped and read
+   * on demand, and digesting it would mean reading all of it at every open. See the note at {@link
+   * #get} — binding the value bytes is a separate decision with its own cost.
+   */
+  private static final int VERSION = 2;
+
+  private static final int LEGACY_VERSION_NO_CHECKSUM = 1;
   private static final int HEADER_BYTES = 16; // magic(4) ‖ version(4) ‖ count(8)
+  private static final int CHECKSUM_BYTES = 4; // CRC32C trailer, version >= 2
   private static final int KEY_BYTES = 40; // txId(32) ‖ ix(8 BE)
   private static final int RECORD_BYTES = 52; // key(40) ‖ offset(8) ‖ len(4)
 
@@ -114,12 +132,28 @@ public final class UtxoRun implements AutoCloseable {
   private static final boolean SKIP_SORT_CHECK =
       Boolean.getBoolean("cardano.bean.utxorun.skipSortCheck");
 
-  private UtxoRun(String name, Arena arena, MemorySegment index, MemorySegment data, long count) {
+  private UtxoRun(
+      String name,
+      Arena arena,
+      MemorySegment index,
+      MemorySegment data,
+      long count,
+      boolean checksummed) {
     this.name = name;
     this.arena = arena;
     this.index = index;
     this.data = data;
     this.count = count;
+    // S-LSM-RUNCRC. Shares the SKIP_SORT_CHECK gate with the ascending scan below because it is the
+    // same trade: one sequential O(n) pass over the index at open, which the huge from-genesis
+    // analytics index opts out of. The two checks catch different things and neither replaces the
+    // other — the CRC covers every byte including the offsets and lengths the ordering scan cannot
+    // see, while the ordering scan catches a builder that produced a self-consistent but mis-sorted
+    // index. The CRC is much the cheaper of the two (a chunked digest against two 40-byte array
+    // allocations per record), so it runs first.
+    if (!SKIP_SORT_CHECK && checksummed) {
+      verifyIndexChecksum(name, index, count);
+    }
     if (!SKIP_SORT_CHECK && count > 1) {
       byte[] prev = keyAt(0);
       for (long i = 1; i < count; i++) {
@@ -236,11 +270,12 @@ public final class UtxoRun implements AutoCloseable {
         out.writeInt(MAGIC);
         out.writeInt(VERSION);
         out.writeLong(recs.size());
+        java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+        byte[] scratch = new byte[RECORD_BYTES];
         for (Rec r : recs) {
-          out.write(r.key);
-          out.writeLong(r.offset);
-          out.writeInt(r.len);
+          writeRecord(out, checksum, scratch, r.key, r.offset, r.len);
         }
+        out.writeInt((int) checksum.getValue());
       }
 
       try (DataOutputStream out =
@@ -321,11 +356,12 @@ public final class UtxoRun implements AutoCloseable {
         out.writeInt(MAGIC);
         out.writeInt(VERSION);
         out.writeLong(recs.size());
+        java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+        byte[] scratch = new byte[RECORD_BYTES];
         for (Rec record : recs) {
-          out.write(record.key);
-          out.writeLong(record.offset);
-          out.writeInt(record.len);
+          writeRecord(out, checksum, scratch, record.key, record.offset, record.len);
         }
+        out.writeInt((int) checksum.getValue());
       }
       try (DataOutputStream out =
           new DataOutputStream(new BufferedOutputStream(directory.createOutput(bloomName)))) {
@@ -396,6 +432,8 @@ public final class UtxoRun implements AutoCloseable {
       index.writeInt(MAGIC);
       index.writeInt(VERSION);
       index.writeLong(expectedCount);
+      java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+      byte[] scratch = new byte[RECORD_BYTES];
       while (sortedEntries.hasNext()) {
         if (count >= expectedCount) {
           throw new StorageException("sorted run input exceeds declared count " + expectedCount);
@@ -418,9 +456,7 @@ public final class UtxoRun implements AutoCloseable {
           data.write(value);
           offset = Math.addExact(offset, value.length);
         }
-        index.write(key);
-        index.writeLong(valueOffset);
-        index.writeInt(length);
+        writeRecord(index, checksum, scratch, key, valueOffset, length);
         bloom.add(h1(key), h2(key));
         count++;
       }
@@ -428,6 +464,7 @@ public final class UtxoRun implements AutoCloseable {
         throw new StorageException(
             "sorted run input count " + count + " != declared " + expectedCount);
       }
+      index.writeInt((int) checksum.getValue());
     } catch (IOException | RuntimeException | Error failure) {
       deleteBuildFile(datPath);
       deleteBuildFile(idxPath);
@@ -537,6 +574,8 @@ public final class UtxoRun implements AutoCloseable {
         index.writeInt(MAGIC);
         index.writeInt(VERSION);
         index.writeLong(expectedCount);
+        java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+        byte[] scratch = new byte[RECORD_BYTES];
         while (sortedEntries.hasNext()) {
           if (count >= expectedCount) {
             throw new StorageException("sorted run input exceeds declared count " + expectedCount);
@@ -559,9 +598,7 @@ public final class UtxoRun implements AutoCloseable {
             data.write(value);
             offset = Math.addExact(offset, value.length);
           }
-          index.write(key);
-          index.writeLong(valueOffset);
-          index.writeInt(length);
+          writeRecord(index, checksum, scratch, key, valueOffset, length);
           bloom.add(h1(key), h2(key));
           count++;
         }
@@ -569,6 +606,7 @@ public final class UtxoRun implements AutoCloseable {
           throw new StorageException(
               "sorted run input count " + count + " != declared " + expectedCount);
         }
+        index.writeInt((int) checksum.getValue());
       }
       if (!exactCount) {
         // Patch the placeholder with the drained count, before the index is fsync'd below. The
@@ -658,6 +696,28 @@ public final class UtxoRun implements AutoCloseable {
     }
   }
 
+  /**
+   * Write one index record and fold it into the run's CRC32C (S-LSM-RUNCRC). The 52 bytes are
+   * assembled in a caller-owned scratch array so the digest sees exactly the bytes that reach the
+   * file, and so the record costs one buffered write rather than three.
+   */
+  private static void writeRecord(
+      DataOutputStream out,
+      java.util.zip.CRC32C checksum,
+      byte[] scratch,
+      byte[] key,
+      long offset,
+      int length)
+      throws IOException {
+    java.nio.ByteBuffer record =
+        java.nio.ByteBuffer.wrap(scratch).put(key).putLong(offset).putInt(length);
+    if (record.position() != RECORD_BYTES) {
+      throw new StorageException("run index record is not " + RECORD_BYTES + " bytes");
+    }
+    checksum.update(scratch, 0, RECORD_BYTES);
+    out.write(scratch, 0, RECORD_BYTES);
+  }
+
   private record Rec(byte[] key, long offset, int len) {}
 
   // ----------------------------------------------------------------- opening
@@ -679,10 +739,11 @@ public final class UtxoRun implements AutoCloseable {
       int magic = idx.get(INT_BE, 0);
       int version = idx.get(INT_BE, 4);
       long count = idx.get(LONG_BE, 8);
-      if (magic != MAGIC || version != VERSION) {
+      if (magic != MAGIC || (version != VERSION && version != LEGACY_VERSION_NO_CHECKSUM)) {
         throw new StorageException(
             "run index " + idxPath + " bad header (magic/version): " + magic + "/" + version);
       }
+      boolean checksummed = version >= VERSION;
       // count is disk-derived: a negative or overflowing count must not wrap the size check (which
       // would let a bogus count through and drive out-of-bounds mmap reads). Compute with checked
       // arithmetic so any implausible count fails closed here (STORE-01).
@@ -699,10 +760,22 @@ public final class UtxoRun implements AutoCloseable {
         throw new StorageException(
             "run index " + idxPath + " is short: " + idx.byteSize() + " < " + expect);
       }
+      // A checksummed index must be EXACTLY header + records + trailer. That is what pins the
+      // declared count, which the digest itself deliberately does not cover (see VERSION).
+      if (checksummed && idx.byteSize() != expect + CHECKSUM_BYTES) {
+        throw new StorageException(
+            "run index "
+                + idxPath
+                + " length "
+                + idx.byteSize()
+                + " does not match its declared "
+                + count
+                + " records plus a checksum");
+      }
       long dataSize = regularFileSize(datPath);
       MemorySegment dat = dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, datPath);
       BloomFilter.open(mapReadOnly(arena, bloomPath));
-      return new UtxoRun(name, arena, idx, dat, count);
+      return new UtxoRun(name, arena, idx, dat, count, checksummed);
     } catch (IOException | RuntimeException e) {
       arena.close();
       throw e;
@@ -723,10 +796,11 @@ public final class UtxoRun implements AutoCloseable {
       int magic = idx.get(INT_BE, 0);
       int version = idx.get(INT_BE, 4);
       long count = idx.get(LONG_BE, 8);
-      if (magic != MAGIC || version != VERSION) {
+      if (magic != MAGIC || (version != VERSION && version != LEGACY_VERSION_NO_CHECKSUM)) {
         throw new StorageException(
             "run index " + idxName + " bad header (magic/version): " + magic + "/" + version);
       }
+      boolean checksummed = version >= VERSION;
       if (count < 0) {
         throw new StorageException("run index " + idxName + " has negative count: " + count);
       }
@@ -740,6 +814,16 @@ public final class UtxoRun implements AutoCloseable {
         throw new StorageException(
             "run index " + idxName + " is short: " + idx.byteSize() + " < " + expect);
       }
+      if (checksummed && idx.byteSize() != expect + CHECKSUM_BYTES) {
+        throw new StorageException(
+            "run index "
+                + idxName
+                + " length "
+                + idx.byteSize()
+                + " does not match its declared "
+                + count
+                + " records plus a checksum");
+      }
       long dataSize = directory.regularFileSize(datName);
       MemorySegment dat =
           dataSize == 0 ? MemorySegment.NULL : mapReadOnly(arena, directory, datName);
@@ -747,7 +831,7 @@ public final class UtxoRun implements AutoCloseable {
       directory.requireRegular(idxName);
       directory.requireRegular(datName);
       directory.requireRegular(bloomName);
-      return new UtxoRun(name, arena, idx, dat, count);
+      return new UtxoRun(name, arena, idx, dat, count, checksummed);
     } catch (IOException | RuntimeException failure) {
       arena.close();
       throw failure;
@@ -782,6 +866,30 @@ public final class UtxoRun implements AutoCloseable {
   }
 
   // ----------------------------------------------------------------- reading
+
+  /** Verify a version-2 index against its CRC32C trailer, in one chunked sequential pass. */
+  private static void verifyIndexChecksum(String name, MemorySegment index, long count) {
+    long region = count * RECORD_BYTES;
+    java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+    byte[] chunk = new byte[1 << 16];
+    long at = HEADER_BYTES;
+    long remaining = region;
+    while (remaining > 0) {
+      int n = (int) Math.min(chunk.length, remaining);
+      MemorySegment.copy(index, ValueLayout.JAVA_BYTE, at, chunk, 0, n);
+      checksum.update(chunk, 0, n);
+      at += n;
+      remaining -= n;
+    }
+    int stored = index.get(INT_BE, HEADER_BYTES + region);
+    if ((int) checksum.getValue() != stored) {
+      throw new StorageException(
+          "UtxoRun index "
+              + name
+              + " failed its CRC32C checksum — the index is corrupt (a flipped key, offset or"
+              + " length silently returns the wrong UTxO); rebuild the run");
+    }
+  }
 
   /** The 3-state lookup at {@code (txId, ix)}: present value, tombstone, or absent. */
   public UtxoLookup get(byte[] txId, long ix) {

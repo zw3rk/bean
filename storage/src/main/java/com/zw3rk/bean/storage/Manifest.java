@@ -43,7 +43,20 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
   static final String FILE = "MANIFEST";
 
   private static final int MAGIC = 0x424D414E; // "BMAN"
-  private static final int VERSION = 1;
+
+  /**
+   * Manifest format version. <b>2</b> carries a CRC32C trailer (S-LSM-RUNCRC); <b>1</b>, which is
+   * still read, does not.
+   *
+   * <p>This file is the store's single source of truth for which run files are live, so a flipped
+   * byte in it points the store at the wrong run set, or at a {@code highestFlushedSlot} the runs
+   * do not support, with nothing to notice. It was written with {@code writeAtomicRaw} while the
+   * CRC32C {@code writeAtomic} sat right beside it in the same class.
+   */
+  private static final int VERSION = 2;
+
+  private static final int LEGACY_VERSION_NO_CHECKSUM = 1;
+  private static final int CHECKSUM_BYTES = 4; // CRC32C trailer, version >= 2
 
   // Fixed bytes read before the per-entry section: magic(4) ‖ version(4) ‖ nextRunSeq(8) ‖
   // highestFlushedSlot(8) ‖ count(4). Used to bound the declared entry count against the file size.
@@ -69,7 +82,7 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
   }
 
   void write(RollbackUtxoStoreSupport.SecureDirectory directory) {
-    directory.writeAtomicRaw(
+    directory.writeAtomic( // writeAtomic, not writeAtomicRaw: it appends the CRC32C (S-LSM-RUNCRC)
         FILE,
         FILE + ".tmp",
         encode(),
@@ -167,12 +180,13 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
     return true;
   }
 
-  private static Manifest decode(Path dir, String label, byte[] encoded) {
+  private static Manifest decode(Path dir, String label, byte[] rawBytes) {
+    byte[] encoded = verifiedBody(label, rawBytes);
     long fileSize = encoded.length;
     try (DataInputStream in = new DataInputStream(new java.io.ByteArrayInputStream(encoded))) {
       int magic = in.readInt();
       int version = in.readInt();
-      if (magic != MAGIC || version != VERSION) {
+      if (magic != MAGIC || (version != VERSION && version != LEGACY_VERSION_NO_CHECKSUM)) {
         throw new StorageException("manifest " + label + " bad header: " + magic + "/" + version);
       }
       long nextRunSeq = in.readLong();
@@ -210,6 +224,36 @@ record Manifest(long nextRunSeq, long highestFlushedSlot, List<Entry> runs) {
     } catch (IOException impossible) {
       throw new StorageException("manifest " + label + " could not be decoded", impossible);
     }
+  }
+
+  /**
+   * Strip and verify the CRC32C trailer of a version-2 manifest, returning the body the decoder
+   * parses (S-LSM-RUNCRC). A version-1 manifest — written by the previous release — has no trailer
+   * and is returned unchanged; the header check in {@link #decode} rejects any other version.
+   */
+  private static byte[] verifiedBody(String label, byte[] raw) {
+    if (raw.length < 8) {
+      return raw; // too short to carry a version; decode's header check reports it
+    }
+    int version = ByteBuffer.wrap(raw).getInt(4);
+    if (version != VERSION) {
+      return raw;
+    }
+    if (raw.length < CHECKSUM_BYTES) {
+      throw new StorageException("manifest " + label + " is truncated");
+    }
+    byte[] body = java.util.Arrays.copyOf(raw, raw.length - CHECKSUM_BYTES);
+    java.util.zip.CRC32C checksum = new java.util.zip.CRC32C();
+    checksum.update(body, 0, body.length);
+    int stored = ByteBuffer.wrap(raw).getInt(raw.length - CHECKSUM_BYTES);
+    if ((int) checksum.getValue() != stored) {
+      throw new StorageException(
+          "manifest "
+              + label
+              + " failed its CRC32C checksum — the live run set cannot be trusted; the store must"
+              + " not open against it");
+    }
+    return body;
   }
 
   /**
