@@ -62,7 +62,62 @@ public record ProtocolParams(
     long maxBlockExUnitsMem,
     long maxBlockExUnitsSteps,
     long drepDeposit,
-    long eMax) {
+    long eMax,
+    long maxRefScriptSizePerTx) {
+
+  /**
+   * {@link #maxRefScriptSizePerTx} when the served array does not carry the field — every Conway
+   * (31-entry) array. The per-transaction reference-script cap then falls back to Conway's
+   * hardcoded {@link LedgerValidator#MAX_REF_SCRIPT_SIZE_PER_TX}.
+   */
+  public static final long MAX_REF_SCRIPT_SIZE_PER_TX_UNSET = -1L;
+
+  /**
+   * Compat overload: the pre-RUL-81 21-arg canonical signature (no {@code maxRefScriptSizePerTx}).
+   * The field is {@link #MAX_REF_SCRIPT_SIZE_PER_TX_UNSET}: only a Dijkstra-shaped served array
+   * carries it (positional index 32, update key 35), and Conway's bound is not a parameter.
+   */
+  public ProtocolParams(
+      long minFeeA,
+      long minFeeB,
+      long keyDeposit,
+      long poolDeposit,
+      long maxTxSize,
+      long coinsPerUtxoByte,
+      Ratio minFeeRefScriptCostPerByte,
+      long collateralPercentage,
+      long maxValSize,
+      long maxCollateralInputs,
+      long maxTxExUnitsMem,
+      long maxTxExUnitsSteps,
+      long govActionDeposit,
+      CostModels costModels,
+      Ratio priceMem,
+      Ratio priceSteps,
+      long maxBlockBodySize,
+      long maxBlockExUnitsMem,
+      long maxBlockExUnitsSteps,
+      long drepDeposit,
+      long eMax) {
+    this(
+        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
+        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
+        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, eMax,
+        MAX_REF_SCRIPT_SIZE_PER_TX_UNSET);
+  }
+
+  /**
+   * RUL-81: the per-transaction reference-script cap this parameter set imposes. Dijkstra's is the
+   * governance-updatable {@code maxRefScriptSizePerTx} (cardano-ledger {@code 9edd1c66} {@code
+   * Dijkstra/PParams.hs:584}); Conway's is the constant {@code 200 * 1024} ({@code
+   * Conway/PParams.hs:980}), which applies whenever the served array does not carry the field.
+   */
+  public long refScriptSizeCapPerTx() {
+    return maxRefScriptSizePerTx >= 0
+        ? maxRefScriptSizePerTx
+        : LedgerValidator.MAX_REF_SCRIPT_SIZE_PER_TX;
+  }
 
   /**
    * Compat overload: the pre-L-PRET 20-arg canonical signature (no {@code eMax}). {@code eMax = 0}

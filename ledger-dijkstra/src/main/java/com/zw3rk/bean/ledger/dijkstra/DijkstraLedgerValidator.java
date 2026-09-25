@@ -142,7 +142,9 @@ import java.util.Optional;
  * standalone-tx phase-1 vector at the pinned commit exercises non-default tiering, so this is not a
  * false-reject risk today — pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds
  * no surcharge for a tx with no reference scripts, and a tx validated with protocol parameters is
- * accepted.)
+ * accepted.) Key 35 alone is now modelled (RUL-81): {@link ProtocolParams#maxRefScriptSizePerTx}
+ * is decoded from a Dijkstra-shaped served array and bounds the batch-scoped reference-script
+ * size; 34, 36 and 37 remain at their defaults.
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or, in a later CDDL, a Plutus V4 witness-set key — makes the typed
@@ -853,6 +855,9 @@ public final class DijkstraLedgerValidator {
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
     requireLevelAdmissionRules(parentValidator, parentConway, parentWits, true);
+    // RUL-81: batchNonDistinctRefScriptsSize — the parent's txNonDistinctRefScriptsSize plus each
+    // sub level's, every level measured against the ORIGINAL UTxO (Dijkstra/UTxO.hs:262-275).
+    long batchRefScriptsSize = parentValidator.referenceScriptsSize(parentConway);
 
     // Per-level UTXO + UTXOW for each sub-transaction, against the SAME read-only view. Each sub-tx
     // is folded with its own guards and validated against its own body id; a sub-tx witness novelty
@@ -880,8 +885,14 @@ public final class DijkstraLedgerValidator {
       // The sub level's own share of the admission rules (SubUtxo.hs runs the output rules at every
       // level; the fee/size, ex-unit and collateral rules are the parent's alone — see below).
       requireLevelAdmissionRules(subValidator, subConway, subWits, false);
+      batchRefScriptsSize += subValidator.referenceScriptsSize(subConway);
       subConways.add(subConway);
     }
+
+    // RUL-81 — Dijkstra/Rules/Ledger.hs validateAllRefScriptSize (:315-330, run at :397): the whole
+    // batch against the governed maxRefScriptSizePerTx (pparam 35), not one level against Conway's
+    // constant. Reported against the parent, which is the transaction upstream judges.
+    parentValidator.requireRefScriptsWithinCap(batchRefScriptsSize, parentConway);
 
     // Ordering semantics (CONFIRMED FORBIDDEN, M9.2 P1 — see the class Javadoc): the per-level
     // inputs-exist checks above already resolve every level against the SAME constant original
