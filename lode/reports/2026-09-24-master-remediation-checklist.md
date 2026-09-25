@@ -96,9 +96,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-diffusion · activation: relay backhaul_
 - [!] **L-VOTEID** — High — `C` — **BLOCKED ON AN OWNER DECISION** (regression committed, `ff64d2138`; fix is 2 hunks, measured and reverted) — `voter_id` unauthenticated; recovery scan accepts a re-stamped vote → invalid cert or suppressed own certification  
       _consensus/leios · activation: magic-164, any peer_
-- [ ] **L-VFLOOD** — High — `C` — O(committee) BLS pairings per junk vote; 65 536 per message; on the drain thread under the RB monitor  
+- [x] **L-VFLOOD** — **FIXED `545612bfc` + `0acd830d1` + `c7491aa91` + `c8be9c7c7`, merged `08b8de836`.** Recovery scan split at the final exponentiation: one pairing per vote plus GT equality per key. Independent crypto review SATISFIED; `validG1` is the load-bearing guard, `validG2` defence in depth. (was: High — `C` — O(committee) BLS pairings per junk vote; 65 536 per message; on the drain thread under the RB monitor  
       _consensus / network-protocols · activation: magic-164, any peer_
-- [ ] **L-GOVPARAM** — High — `C` — Leios params (committee size, τ, EB limits) read once from the genesis file; enacted changes ignored  
+- [x] **L-GOVPARAM** — **FIXED `f9eab6a77`, merged `08b8de836`** — Leios parameters follow enacted changes per epoch. (was: High — `C` — Leios params (committee size, τ, EB limits) read once from the genesis file; enacted changes ignored  
       _node-app · activation: magic-164_
 
 ## Medium-High — from the review's prioritized register (15)
@@ -240,7 +240,7 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [ ] **L-SDH** — High — OPEN (`ConwayTx.java:457` still `skipValue`)
 - [x] **L-A3** — **FIXED `10ba0ed24`** — the self-adopt checks the forged block is still on the selected chain, then applies and drains, all under the one adoption lock a reorg must also take. Race tests are deterministic (LockSupport.getBlocker, no sleeps). (was: High — OPEN (`ProducerWiring.java:384-390` unchanged))
 - [x] **L-SNAP** — **PARTIALLY REAL — FIXED `a9eed2151`.** Verified against cardano-ledger and a real 3.2M-entry preview Mithril snapshot: the decoder failed open on MALFORMED bytes (short key zero-padded, over-long VarLen wrapping, asset count 2^31 going negative) but no real snapshot reaches those paths, so the bootstrap UTxO was never corrupted. The review's proposed fix (share LedgerSnapshotCodec's TxIn decoder) was WRONG — that decoder fails the real snapshot at output 0. Follow-ups (34-byte keys, LedgerSnapshotReader) owner-approved and in progress. (was: High — OPEN (not re-derived this pass))
-- [ ] **N-W3** — High — OPEN
+- [x] **N-W3** — **FIXED `51e4736cd` + `7ac424ef5` (+ fixture `43a0ff1d0`, owner-approved), merged `08b8de836`** — the CIP LeiosFetch block collect is bounded and an unrequested block is rejected. (was: High — OPEN)
 - [x] **S-FLUSH** — **FIXED `f81efaf57` + `5f27f53d4` + `c4545fee9`** (incl. the restoreSettled twin) — a failed commit publishes nothing; a memtable Present at or below the flushed frontier is tombstoned. Also closed two wedges the review did not name: nextRunSeq advancing after the AFTER_RUN_WRITE fault point, and a torn MANIFEST.tmp blocking every later manifest write. (was: High — OPEN; new twin at `SnapshotUtxoLsm.restoreSettled:782-788`)
 - [ ] **P-PEEL** — High — OPEN
 - [ ] **A-ERA** — High — OPEN; era discriminants also narrowed off the wire (D-REFTYPE)
