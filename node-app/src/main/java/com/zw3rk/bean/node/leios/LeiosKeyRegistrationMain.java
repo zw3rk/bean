@@ -62,7 +62,7 @@ import java.util.Locale;
  * boundary the pair exists to cover — the same silent muting an omitted {@code leios_key} causes,
  * visible only as votes stopping.
  *
- * <p>The proof is created under the {@linkplain BlsVote#activePopDst() active} PoP
+ * <p>The proof is created under the {@linkplain LeiosPopVerifier#activePopDst() generation} PoP
  * domain-separation tag, which is printed. Before the cardano-base#695 flip that is the pre-#695
  * tag and the certificate is for <em>today's</em> network; at the respin it must be the post-#695
  * one ({@code -Dcardano.bean.leios.pop.dst=pop}), or the ledger rejects the transaction. Reading
@@ -163,7 +163,7 @@ public final class LeiosKeyRegistrationMain {
     out.println("pool_keyhash          " + HEX.formatHex(poolId));
     out.println("bls_pubkey            " + HEX.formatHex(cert.blsPubKey()));
     out.println("bls_possession_proof  " + HEX.formatHex(cert.blsPop()));
-    out.println("pop_dst               " + BlsVote.activePopDst());
+    out.println("pop_dst               " + LeiosPopVerifier.activePopDst());
     out.println("certificate           " + certHex);
     out.println();
     out.println(
@@ -172,7 +172,7 @@ public final class LeiosKeyRegistrationMain {
             + " — no script witness is possible, and the certificate carries no deposit. The pool"
             + " must already be registered. The key becomes committee-visible two epoch boundaries"
             + " after the transaction is accepted.");
-    if (BlsVote.activePopDst() == BlsVote.PopDst.SIGNING_SUITE) {
+    if (LeiosPopVerifier.activePopDst() == BlsVote.PopDst.SIGNING_SUITE) {
       out.println();
       out.println(
           "WARNING: the proof above uses the PRE-cardano-base#695 domain-separation tag. That is"

@@ -16,8 +16,10 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.consensus.leios.LeiosPopDst;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationRule;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 
 /**
  * The one tag-19 proof-of-possession predicate every ledger path in this process binds: Gate B
@@ -29,9 +31,24 @@ public final class LeiosPopVerifier {
 
   private LeiosPopVerifier() {}
 
-  /** Whether {@code blsPop} is a valid proof of possession for {@code blsPubKey}. */
+  /**
+   * Whether {@code blsPop} is a valid proof of possession for {@code blsPubKey}, under the tag the
+   * running Leios generation uses.
+   *
+   * <p>L-POPDST: the tag is {@link LeiosPopDst#forPrototype} of the armed generation (W35 →
+   * SIGNING_SUITE, W36 → POP_SUITE, cardano-base {@code fbfb3f05} {@code Internal.hs:255-259}),
+   * resolved per call — the same resolution the W36 committee uses and our own registrations are
+   * made under ({@code LeiosOperatorBlsKey}). It used to be the two-argument {@code
+   * BlsVote.verifyPossessionProof}, whose tag defaults to SIGNING_SUITE unless {@code
+   * -Dcardano.bean.leios.pop.dst=pop} is set, so on the W36 chain every valid proof failed.
+   */
   public static boolean verifies(byte[] blsPubKey, byte[] blsPop) {
-    return BlsVote.verifyPossessionProof(blsPubKey, blsPop);
+    return BlsVote.verifyPossessionProof(blsPubKey, blsPop, activePopDst());
+  }
+
+  /** The proof-of-possession tag of the armed generation, with the operator override honoured. */
+  public static BlsVote.PopDst activePopDst() {
+    return LeiosPopDst.forPrototype(LeiosPrototype.active());
   }
 
   /** Install {@link #verifies} as the process-wide verifier. Call once at boot. */

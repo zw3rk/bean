@@ -576,6 +576,11 @@ public final class BlsVote {
    * The PoP tag the no-argument {@link #possessionProof(BigInteger)} / {@link
    * #verifyPossessionProof(byte[], byte[])} use. Read once at class initialisation from {@link
    * #POP_DST_PROPERTY}; defaults to {@link PopDst#SIGNING_SUITE}.
+   *
+   * <p><b>Not generation-aware</b> (L-POPDST): this module cannot see the Leios prototype. No
+   * production path may verify or create a registration proof through these overloads; they route
+   * through {@code LeiosPopDst.forPrototype(LeiosPrototype.active())} with an explicit tag. The
+   * overloads remain for tests and tools that pin the pre-#695 behaviour.
    */
   private static final PopDst ACTIVE_POP_DST = resolvePopDst(System.getProperty(POP_DST_PROPERTY));
 
