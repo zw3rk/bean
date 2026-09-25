@@ -92,7 +92,13 @@ public final class FixtureTxLevels implements TxLevelProjection {
   /** A level whose id hashes {@code rawBody} but whose fields come from {@code decodable}. */
   private static TxLevel level(byte[] rawBody, byte[] decodable, boolean feeBearing) {
     byte[] txId = Blake2b.hash256(rawBody);
-    Transaction conway = ConwayTx.decodeBody(decodable);
+    // A sub level is held to Dijkstra's SSubTx required-field list, which has no fee key, exactly
+    // as the real projection decodes it (SubTransaction -> DijkstraTx.decodeBody(raw, true)).
+    Transaction conway =
+        ConwayTx.decodeBody(
+            decodable,
+            false,
+            feeBearing ? ConwayTx.BodyLevel.TOP_LEVEL : ConwayTx.BodyLevel.SUB_TRANSACTION);
     return new TxLevel(
         txId, rawBody, withId(conway, txId), ConwayTx.rawOutputs(rawBody), feeBearing);
   }

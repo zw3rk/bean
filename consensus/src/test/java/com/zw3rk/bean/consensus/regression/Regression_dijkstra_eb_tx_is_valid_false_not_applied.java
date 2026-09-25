@@ -84,19 +84,20 @@ final class Regression_dijkstra_eb_tx_is_valid_false_not_applied {
         .toByteArray();
   }
 
-  /** A body with regular inputs/outputs plus collateral inputs and a collateral return. */
+  /** A body with regular inputs/outputs, a zero fee, collateral inputs and a collateral return. */
   private static byte[] collateralBody(
       Transaction.Input regularInput,
       byte[] regularOutput,
       Transaction.Input collateralInput,
       byte[] collateralReturn) {
-    CborWriter w = new CborWriter().writeMapHeader(4);
+    CborWriter w = new CborWriter().writeMapHeader(5);
     w.writeUInt(0)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
         .writeBytes(regularInput.txId())
         .writeUInt(regularInput.index());
     w.writeUInt(1).writeArrayHeader(1).writeEncoded(regularOutput);
+    w.writeUInt(2).writeUInt(0); // fee (D-BODYREQ: a required key)
     w.writeUInt(13)
         .writeArrayHeader(1)
         .writeArrayHeader(2)

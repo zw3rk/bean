@@ -74,12 +74,16 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
 
   private static final byte[] ADDRESS = filled(29, 0x00);
 
-  /** transaction_body { 0: inputs, 4: certificates [ (2, [0, staker], poolId) ] }. */
+  /** transaction_body { 0: inputs, 1: [], 2: 0, 4: certificates [ (2, [0, staker], poolId) ] }. */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -197,6 +201,11 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -205,7 +214,7 @@ final class Regression_rb_sub_transactions_body_does_not_wedge_adoption {
         .writeArrayHeader(7)
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
-        .writeEncoded(emptyArray) // 1 transaction_witness_sets
+        .writeEncoded(witSeg.toByteArray()) // 1 transaction_witness_sets
         .writeEncoded(emptyMap) // 2 auxiliary_data_set
         .writeEncoded(emptyArray) // 3 invalid_transactions
         .writeNull() // 4 leios_cert

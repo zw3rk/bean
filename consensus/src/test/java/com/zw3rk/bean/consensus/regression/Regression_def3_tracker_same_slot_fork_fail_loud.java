@@ -55,12 +55,16 @@ final class Regression_def3_tracker_same_slot_fork_fail_loud {
     return a;
   }
 
-  /** transaction_body { 0: inputs, 4: certificates [ (2, [0, staker], poolId) ] }. */
+  /** transaction_body { 0: inputs, 1: [], 2: 0, 4: certificates [ (2, [0, staker], poolId) ] }. */
   private static byte[] delegationBody(byte[] staker, byte[] poolId) {
     return new CborWriter()
-        .writeMapHeader(2)
+        .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(0)
+        .writeUInt(1) // outputs
+        .writeArrayHeader(0)
+        .writeUInt(2) // fee
+        .writeUInt(0)
         .writeUInt(4)
         .writeArrayHeader(1)
         .writeArrayHeader(3)
@@ -105,6 +109,11 @@ final class Regression_def3_tracker_same_slot_fork_fail_loud {
     for (byte[] b : txBodies) {
       txSeg.writeEncoded(b);
     }
+    // transaction_witness_sets: one empty witness set per body (b == w, D-BVEC).
+    CborWriter witSeg = new CborWriter().writeArrayHeader(txBodies.length);
+    for (int i = 0; i < txBodies.length; i++) {
+      witSeg.writeMapHeader(0);
+    }
     byte[] emptyArray = new CborWriter().writeArrayHeader(0).toByteArray();
     byte[] emptyMap = new CborWriter().writeMapHeader(0).toByteArray();
     return new CborWriter()
@@ -113,7 +122,7 @@ final class Regression_def3_tracker_same_slot_fork_fail_loud {
         .writeArrayHeader(7) // header + six segregated-witness body segments
         .writeEncoded(header)
         .writeEncoded(txSeg.toByteArray()) // 0 transaction_bodies
-        .writeEncoded(emptyArray) // 1 transaction_witness_sets
+        .writeEncoded(witSeg.toByteArray()) // 1 transaction_witness_sets
         .writeEncoded(emptyMap) // 2 auxiliary_data_set
         .writeEncoded(emptyArray) // 3 invalid_transactions
         .writeNull() // 4 leios_cert (StrictMaybe = null)
