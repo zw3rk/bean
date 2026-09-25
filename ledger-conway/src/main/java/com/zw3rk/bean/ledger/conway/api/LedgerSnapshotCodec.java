@@ -791,6 +791,10 @@ final class LedgerSnapshotCodec {
         yield writer.toByteArray();
       }
       case 5 -> {
+        // A Plutus-data map is an ORDERED list of pairs that may repeat a key (plutus-core
+        // PlutusCore.Data: Map [(Data, Data)], decodeMap reads the pairs in source order with no
+        // uniqueness check). Keep the source order and every entry: sorting produced a different
+        // Plutus value, and refusing a repeated key refused a valid on-chain datum (L-SNAP).
         long count = reader.readMapHeader();
         List<CanonicalMapEntry> entries = new ArrayList<>();
         if (count < 0) {
@@ -808,12 +812,6 @@ final class LedgerSnapshotCodec {
                     canonicalItem(reader, source, depth + 1)));
           }
         }
-        entries.sort((left, right) -> CANONICAL_BYTES.compare(left.key(), right.key()));
-        for (int i = 1; i < entries.size(); i++) {
-          if (Arrays.equals(entries.get(i - 1).key(), entries.get(i).key())) {
-            throw new DecodeException("semantic CBOR map has a duplicate key");
-          }
-        }
         writer.writeMapHeader(entries.size());
         entries.forEach(entry -> writer.writeEncoded(entry.key()).writeEncoded(entry.value()));
         yield writer.toByteArray();
@@ -821,10 +819,8 @@ final class LedgerSnapshotCodec {
       case 6 -> {
         long tag = reader.readTag();
         if (tag == 2 || tag == 3) {
+          // An empty magnitude is 0, as cborg's uintegerFromBytes reads it (L-SNAP).
           byte[] magnitude = CborSegments.bytes(reader.readByteString());
-          if (magnitude.length == 0) {
-            throw new DecodeException("bignum magnitude is empty");
-          }
           BigInteger unsigned = new BigInteger(1, magnitude);
           BigInteger value = tag == 2 ? unsigned : BigInteger.valueOf(-1).subtract(unsigned);
           yield writer.writeInteger(value).toByteArray();

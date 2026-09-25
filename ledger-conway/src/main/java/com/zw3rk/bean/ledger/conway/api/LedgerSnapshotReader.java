@@ -554,7 +554,11 @@ public final class LedgerSnapshotReader implements AutoCloseable {
     }
   }
 
-  /** Canonically encoded inline Plutus-data CBOR. */
+  /**
+   * Inline Plutus-data CBOR, re-encoded with definite lengths and minimal integers. Map entries
+   * keep their source order and any repeated key, as plutus-core's {@code Map [(Data, Data)]} does.
+   * These are NOT necessarily the on-chain bytes, so a Blake2b-256 of them is not the datum hash.
+   */
   public record InlineDatum(byte[] cbor) implements Datum {
     public InlineDatum {
       cbor = Objects.requireNonNull(cbor, "cbor").clone();
