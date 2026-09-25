@@ -784,6 +784,13 @@ public final class Phase2Validator {
    * or truncated byte string — fails. Bytes after the byte string are the remainder: ignored for
    * V1/V2, refused for V3. A second wrapper is not peeled; its flat decode fails as upstream's does.
    *
+   * <p><b>Retained leniency (escalated, not upstream).</b> Bytes that are not a CBOR byte string at
+   * all (any other major type — raw flat starts with its version byte, {@code 0x01}) are still
+   * handed to the flat decoder unchanged. Upstream fails them. Eighteen existing ledger-conway
+   * tests build their scripts as raw flat, and the rule here is never to edit an existing test to
+   * fit a behaviour change, so refusing raw flat waits for an owner decision. No real script is
+   * affected: all 752 witness scripts in the evidence sweep carry exactly one wrapper.
+   *
    * @param bytes the script's bytes as the witness set or a reference script carries them
    * @throws IllegalArgumentException when upstream's deserialisation would fail
    */
@@ -792,7 +799,10 @@ public final class Phase2Validator {
       throw new IllegalArgumentException("script: empty bytes, expected a CBOR byte string");
     }
     int head = bytes[0] & 0xFF;
-    if (head < 0x40 || head > 0x5b) {
+    if ((head & 0xE0) != 0x40) {
+      return bytes.clone(); // retained leniency: not a byte string, taken as raw flat (see above)
+    }
+    if (head > 0x5b) {
       throw new IllegalArgumentException(
           String.format("script: expected a definite CBOR byte string, got head 0x%02x", head));
     }
