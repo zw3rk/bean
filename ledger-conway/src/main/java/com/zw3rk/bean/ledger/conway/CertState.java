@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -442,7 +443,7 @@ public record CertState(
     for (long i = 0; i < n; i++) {
       r.readArrayHeader();
       Credential c = readCred(r);
-      int kind = (int) r.readUInt();
+      int kind = new StrictCborReader(r).readSmallTag(2); // D-REFTYPE: checked, not narrowed
       Cert.DRep drep =
           switch (kind) {
             case 0 -> new Cert.DRep.Cred(readCred(r));
@@ -456,7 +457,8 @@ public record CertState(
   }
 
   private static Credential readCred(CborReader r) {
-    int tag = (int) r.readUInt();
+    // D-REFTYPE: encode() writes 1 (key) or 2 (script); 0x1_0000_0002 used to read as script.
+    int tag = new StrictCborReader(r).readSmallTag(2);
     byte[] hash = CborSegments.bytes(r.readByteString());
     return tag == 2 ? Credential.scriptHash(hash) : Credential.keyHash(hash);
   }

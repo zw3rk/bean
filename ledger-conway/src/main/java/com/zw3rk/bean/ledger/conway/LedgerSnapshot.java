@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -163,7 +164,9 @@ public final class LedgerSnapshot {
       byte[] txId = CborSegments.bytes(r.readByteString());
       long index = r.readUInt();
       long coin = r.readUInt();
-      int credTag = (int) r.readUInt();
+      // D-REFTYPE: every tag and length of this format is checked before narrowing, bounded by
+      // what encode() writes, so a corrupt snapshot fails the load instead of aliasing.
+      int credTag = new StrictCborReader(r).readSmallTag(2);
       byte[] credHash = CborSegments.bytes(r.readByteString());
       Credential cred =
           switch (credTag) {
@@ -195,10 +198,12 @@ public final class LedgerSnapshot {
   // entry with its reference script (HE-C1). Mirrors {@link #writeRefScript}.
   private static UtxoEntry readEntryV2(CborReader r, long coin, Credential cred, MultiAsset ma) {
     r.readArrayHeader(); // [tag, cbor, hash, size]
-    int tag = (int) r.readUInt();
+    int tag = new StrictCborReader(r).readSmallTag(4);
     byte[] scriptCbor = CborSegments.bytes(r.readByteString());
     byte[] scriptHash = CborSegments.bytes(r.readByteString());
-    int size = (int) r.readUInt();
+    // A LENGTH: every writer emits an int refScriptSize >= 0, so a non-negative int is lossless.
+    // The narrowing cast reloaded 0x1_0000_0003 as 3, undercharging the TX-3 surcharge.
+    int size = new StrictCborReader(r).readSmallTag(Integer.MAX_VALUE);
     return switch (tag) {
       case 0 -> new UtxoEntry(coin, cred, ma);
       case 1, 2, 3 ->
@@ -228,11 +233,12 @@ public final class LedgerSnapshot {
     if (r.readArrayHeader() != 5) {
       throw new IllegalStateException("invalid payment-address snapshot tuple");
     }
-    int tag = (int) r.readUInt();
+    StrictCborReader sr = new StrictCborReader(r);
+    int tag = sr.readSmallTag(3);
     byte[] rootOrRaw = CborSegments.bytes(r.readByteString());
     byte[] attributes = CborSegments.bytes(r.readByteString());
-    int addressType = (int) r.readUInt();
-    int networkId = (int) r.readUInt();
+    int addressType = sr.readSmallTag(2); // Byron address type: 0 or 2 (Addresses)
+    int networkId = sr.readSmallTag(1); // Shelley network id derived from the attributes
     return switch (tag) {
       case 0 -> Addresses.UNKNOWN_PAYMENT_ADDRESS;
       case 1 ->

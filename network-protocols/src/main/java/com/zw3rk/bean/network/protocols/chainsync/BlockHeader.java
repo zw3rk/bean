@@ -183,8 +183,12 @@ public record BlockHeader(
       r = new CborReader(r.readCborInCbor());
     }
     // [eraIndex, eraHeader]: upstream's decodeNS is `enforceSize "decodeNS" 2`, a definite pair.
-    new StrictCborReader(r).readArrayHeaderExact(2);
-    int era = (int) r.readUInt();
+    StrictCborReader sr = new StrictCborReader(r);
+    sr.readArrayHeaderExact(2);
+    // D-REFTYPE: upstream decodeNS reads the era with decodeWord8 (fails above 255). Checked
+    // before narrowing, so 0x1_0000_0006 no longer dispatches as Conway; an unknown small era
+    // still yields the skip sentinel.
+    int era = sr.readSmallTag(255);
     // Conway and Dijkstra (Leios) both carry a Praos-shaped header_body, positionally identical for
     // the fields a follower reads (block/slot/prev/issuer/vrf/bodySize/bodyHash/opcert/protocol);
     // any Leios header extensions sit after field 9 and are ignored. Parse both; other/unknown eras

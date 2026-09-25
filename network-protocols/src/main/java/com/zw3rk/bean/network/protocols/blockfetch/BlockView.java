@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.blockfetch;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -193,7 +194,10 @@ public record BlockView(
       r = new CborReader(r.readCborInCbor());
     }
     r.readArrayHeader(); // cardanoBlock = [eraIdx, eraBlock]
-    int era = (int) r.readUInt();
+    // D-REFTYPE: upstream decodeNS reads the era with decodeWord8 (fails above 255). Checked
+    // before narrowing, so 0x1_0000_0006 no longer dispatches as Conway; an unknown small era
+    // still yields the skip sentinel.
+    int era = new StrictCborReader(r).readSmallTag(255);
     if (era != CONWAY_BLOCK && era != DIJKSTRA_BLOCK) {
       // A recognised-but-not-yet-parsed era (Byron..Babbage backward, or a future arm) or an
       // unknown one: header is null, empty headerCbor, no body segments — a follower can identify
