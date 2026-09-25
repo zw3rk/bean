@@ -37,11 +37,12 @@ package com.zw3rk.bean.node;
  *       #resolvePhase2Enforce}; default-on under {@code enforce} since the HE-C6 flip, overridable
  *       per-layer via {@code -Dcardano.bean.phase2.enforce}); the mempool always enforces.
  *   <li><b>Ledger admission on the multi-peer path</b> (L-A1, 2026-09-18) — {@code
- *       BlockValidator.check}, the thing the phase-1/phase-2 rows describe, runs in {@code
- *       NodeFollower} and {@code SinglePeerValidationWindow}: the <em>single-peer</em> sink. On
- *       {@code --peers} the only ledger stage before canonical publication is {@link
- *       MultiPeerBranchLedgerGate}, and it is MONITOR by default. The banner therefore gives it its
- *       own row and, under the enforce posture, says plainly that the posture does not cover it.
+ *       BlockValidator.check}, the thing the phase-1/phase-2 "follow" column describes, runs in
+ *       {@code NodeFollower} and {@code SinglePeerValidationWindow}: the <em>single-peer</em> sink.
+ *       On {@code --peers} the only ledger stage before canonical publication is {@link
+ *       MultiPeerBranchLedgerGate} (phase-1 and phase-2), and it is MONITOR by default. The banner
+ *       therefore gives it its own row, adds a multi-peer column to each phase row (F-P2MULTI), and
+ *       under the enforce posture says plainly that the posture does not cover it.
  * </ul>
  *
  * <p>Pure and deterministic so it is unit-tested directly; {@link #print} is the I/O wrapper.
@@ -249,8 +250,27 @@ public final class EnforcementPosture {
         .append("  |  multi-peer ")
         .append(headerMulti)
         .append('\n');
-    b.append(" phase-1  : follow ").append(phase1Follow).append("  |  mempool enforce\n");
-    b.append(" phase-2  : follow ").append(phase2Follow).append("  |  mempool enforce\n");
+    // F-P2MULTI: on --peers the branch gate, not the follow sink, is the ledger stage. Say on each
+    // phase row what it does with that phase, so the claim never depends on the caveat line below.
+    String gateOff =
+        !blockValidatorWired
+            ? "multi-peer NOT EVALUATED (no validator)"
+            : ledgerGateMode == MultiPeerBranchLedgerGate.Mode.OFF
+                ? "multi-peer NOT EVALUATED (gate off)"
+                : null;
+    String gateLogs = "multi-peer gate MONITOR (logs, adopts)";
+    String gateRefuses = "multi-peer gate enforce (refuses)";
+    String phase1Multi = gateOff != null ? gateOff : ledgerGateEnforcing ? gateRefuses : gateLogs;
+    String phase2Multi =
+        gateOff != null
+            ? gateOff
+            : !ledgerGateEnforcing
+                ? gateLogs
+                : phase2Enforce ? gateRefuses : "multi-peer gate MONITOR-only (logs, adopts)";
+    b.append(" phase-1  : follow ").append(phase1Follow).append("  |  mempool enforce");
+    b.append(multiPeer ? "  |  " + phase1Multi : "").append('\n');
+    b.append(" phase-2  : follow ").append(phase2Follow).append("  |  mempool enforce");
+    b.append(multiPeer ? "  |  " + phase2Multi : "").append('\n');
     if (multiPeer) {
       // Only meaningful on --peers: off the multi-peer path this gate is never consulted.
       b.append(" ledger   : multi-peer branch gate ")
@@ -278,8 +298,8 @@ public final class EnforcementPosture {
           .append(" — so a header/body-consistent branch whose transactions break a ledger rule")
           .append(" still becomes canonical. Arm it with -D")
           .append(MultiPeerBranchLedgerGate.MODE_PROPERTY)
-          .append("=enforce, which then also refuses every branch it cannot judge (bootstrap, and")
-          .append(" any fork below our tip).\n");
+          .append("=enforce, which then also refuses every branch it cannot judge (a fork or")
+          .append(" bootstrap branch whose exact ancestor ledger state is not retained).\n");
     }
     if (enforce) {
       b.append(" note     : ")
