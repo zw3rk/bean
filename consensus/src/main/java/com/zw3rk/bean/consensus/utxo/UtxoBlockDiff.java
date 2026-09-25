@@ -243,10 +243,10 @@ public final class UtxoBlockDiff {
 
   /**
    * Open an EB closure entry far enough to name its body bytes and its {@code is_valid}, <b>without
-   * decoding the body</b> — the only way to see a body this era's Conway decoder refuses. Mirrors
-   * {@code ConwayTx.decodeTransaction}'s envelope arithmetic exactly: an array is the standalone
-   * form (4 elements carry the deprecated {@code is_valid}, 3 do not — Dijkstra moved it to block
-   * level), a map is a bare body and is always valid. A malformed envelope throws, and the caller's
+   * decoding the body</b> — the only way to see a body this era's Conway decoder refuses. An array
+   * is the standalone form (a boolean after the witness set is the deprecated {@code is_valid};
+   * Dijkstra moved validity to block level, so its 3-element form has none), a map is a bare body
+   * and is always valid. A malformed envelope throws, and the caller's
    * #172-B best-effort skip logs it, exactly as it would have logged the decode failure.
    */
   private static Envelope openEnvelope(byte[] ebTx) {
@@ -254,10 +254,12 @@ public final class UtxoBlockDiff {
       return new Envelope(ebTx, true);
     }
     CborReader r = new CborReader(MemorySegment.ofArray(ebTx));
-    long n = r.readArrayHeader();
+    r.readArrayHeader();
     byte[] rawBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     r.readRawItem(); // witness_set
-    return new Envelope(rawBody, n < 4 || r.readBool());
+    // is_valid is present iff the next token is a boolean (upstream peekTokenType), never judged
+    // by the count: an indefinite envelope has none, and `n < 4` read its `false` as valid (D-ENV).
+    return new Envelope(rawBody, !r.atBool() || r.readBool());
   }
 
   /**

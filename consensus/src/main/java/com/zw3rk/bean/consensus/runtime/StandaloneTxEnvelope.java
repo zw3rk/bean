@@ -72,18 +72,24 @@ final class StandaloneTxEnvelope {
   }
 
   /**
-   * The {@code is_valid} of a standalone transaction, read structurally: a 4-element envelope
-   * carries the deprecated flag, a 3-element one does not (Dijkstra moved it to block level), and a
-   * bare body map is always valid. Same arithmetic as {@code ConwayTx.decodeTransaction}.
+   * The {@code is_valid} of a standalone transaction, read structurally: the flag is present when
+   * the item after the witness set is a boolean, and a bare body map is always valid (Dijkstra moved
+   * validity to block level, so its 3-element envelope carries no flag).
+   *
+   * <p>Presence is decided by the next <b>token</b>, as upstream's {@code peekTokenType >>= \case
+   * TypeBool} does ({@code AlonzoTx} / {@code DijkstraTx} decoders, cardano-ledger {@code
+   * a8202cd7f3}), never by the element count (review finding D-ENV): an indefinite envelope reports
+   * no count, so {@code n < 4 || readBool()} read {@code 9F body wits F4 aux FF} — a
+   * phase-2-invalid transaction — as valid. For a definite envelope the two rules agree.
    */
   static boolean isValid(byte[] payload) {
     if (!isCborArray(payload)) {
       return true;
     }
     CborReader r = new CborReader(MemorySegment.ofArray(payload));
-    long n = r.readArrayHeader();
+    r.readArrayHeader();
     r.readRawItem(); // body
     r.readRawItem(); // witness_set
-    return n < 4 || r.readBool();
+    return !r.atBool() || r.readBool();
   }
 }
