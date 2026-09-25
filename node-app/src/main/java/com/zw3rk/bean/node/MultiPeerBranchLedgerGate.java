@@ -124,6 +124,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   private final AtomicLong validated = new AtomicLong();
   private final AtomicLong divergent = new AtomicLong();
+  private final AtomicLong phase2Divergent = new AtomicLong();
   private final AtomicLong unavailable = new AtomicLong();
   private final AtomicLong refused = new AtomicLong();
 
@@ -230,6 +231,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return divergent.get();
   }
 
+  /** Branches with at least one phase-2 ({@code is_valid}) divergence — soak evidence. */
+  public long phase2DivergentBranches() {
+    return phase2Divergent.get();
+  }
+
   public long unavailableBranches() {
     return unavailable.get();
   }
@@ -270,31 +276,55 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), body));
     }
 
-    List<String> divergences;
+    BlockValidator.BranchJudgement judgement;
     try {
-      divergences = validator.branchDivergencesFromLiveTip(blocks);
+      judgement = validator.judgeBranchFromLiveTip(blocks);
     } catch (RuntimeException thrown) {
       // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
       // inability to judge, so it maps to INVALID rather than STATE_UNAVAILABLE.
-      return invalidVerdict("validation threw: " + thrown);
+      return invalidVerdict("validation threw: " + thrown, true);
     }
-    if (divergences.isEmpty()) {
+    return verdictOf(judgement);
+  }
+
+  /**
+   * Map a judgement to a verdict (F-P2MULTI). The gate mode is the outer authority: MONITOR never
+   * refuses. Under ENFORCE a phase-1 divergence refuses, and a phase-2 divergence refuses only when
+   * the validator's phase-2 posture enforces — the single-peer semantics, so {@code
+   * -Dcardano.bean.phase2.enforce=false} is the phase-2 kill-switch here too.
+   */
+  private Verdict verdictOf(BlockValidator.BranchJudgement judgement) {
+    if (judgement.clean()) {
       validated.incrementAndGet();
       return Verdict.valid();
     }
-    return invalidVerdict(String.join("; ", divergences));
+    if (!judgement.phase2().isEmpty()) {
+      phase2Divergent.incrementAndGet();
+    }
+    List<String> detail = new ArrayList<>(judgement.phase1());
+    for (String d : judgement.phase2()) {
+      detail.add("phase-2 " + d);
+    }
+    boolean refusable =
+        !judgement.phase1().isEmpty()
+            || (validator.phase2Enforce() && !judgement.phase2().isEmpty());
+    return invalidVerdict(String.join("; ", detail), refusable);
   }
 
-  private Verdict invalidVerdict(String detail) {
+  private Verdict invalidVerdict(String detail, boolean refusable) {
     divergent.incrementAndGet();
-    boolean refuse = mode == Mode.ENFORCE;
+    boolean refuse = refusable && mode == Mode.ENFORCE;
     if (refuse) {
       refused.incrementAndGet();
     }
     LOG.log(
         System.Logger.Level.WARNING,
         "⚠ multi-peer branch ledger divergence ("
-            + (refuse ? "REFUSING adoption" : "monitor-only, adopting anyway")
+            + (refuse
+                ? "REFUSING adoption"
+                : mode == Mode.ENFORCE
+                    ? "phase-2 monitor-only, adopting anyway"
+                    : "monitor-only, adopting anyway")
             + "): "
             + detail);
     return new Verdict(Decision.INVALID, refuse, detail);
