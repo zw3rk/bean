@@ -52,11 +52,11 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       **Owner decision outstanding:** `ScriptValidityTagTest.standaloneFalseIsRejectedOnlyWhenOwnerGateIsEnabled`
       asserts the pre-fix behaviour (gate cleared ⇒ Accepted) and now fails. It was not edited;
       renaming it and inverting that assertion is a deliberate change to a test's meaning.
-- [ ] **M-FORGEDEP** — High — `C` — Forge dependency oracle receives the *filtered* snapshot; a child of a TTL- or EB-reserved parent is packed → `BadInputsUTxO`  
+- [x] **M-FORGEDEP** — High— `C` — **FIXED `f0e62aca5`** — withholdDescendantsOfWithheld runs after every pre-pack filter and before both packing and the EB overflow split. The review's suggested fix alone was incomplete: ebOverflowShare would still have put the orphaned child into bean's own EB — Forge dependency oracle receives the *filtered* snapshot; a child of a TTL- or EB-reserved parent is packed → `BadInputsUTxO`  
       _node-app / ledger-conway · activation: default (TTL); Leios producer (EB)_
 - [x] **K-KPARAM** — High — `C` — **FIXED `e4a4597be`** (k now from genesis; owner decision: fails closed for EVERY network, see the blocking deploy item) — k compiled to 2160; magic-164 k = 108, Preview 432 → 20× / 5× over-deep rollback, no deep-fork ban  
       _consensus / node-app · activation: default, non-mainnet_
-- [ ] **F-P2MULTI** — High — `C` — Phase-2 never evaluated on `--peers`; banner prints `phase-2 : follow enforce (halts)`; caveat vanishes when the ledger gate is armed  
+- [x] **F-P2MULTI** — High— `C` — **FIXED `1bbd5ea63`** — the --peers gate now evaluates phase-2 against the ancestor state, block by block; the banner now states per row what the multi-peer path actually does. Default stays MONITOR (no enforce flip). See the blocking pre-deploy latency item — Phase-2 never evaluated on `--peers`; banner prints `phase-2 : follow enforce (halts)`; caveat vanishes when the ledger gate is armed  
       _node-app · activation: default `--peers`_
 - [x] **L-REFUND** — High — `C` — **FIXED `7137663f3` + `989c101`** (ledger-conway 1635/0, consensus 674/0, node-app 2725/0, ledger-dijkstra 196/0; owner-approved magnitude repair of the `ar04` cross-tx refund fixture in `243541a90`) — Cross-tx `unreg_cert` refund credited unbounded to value conservation → arbitrary mint in bean's view  
       _ledger-conway · activation: default_  
@@ -236,9 +236,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 
 These are the ten the 09-23 checklist would have you skip entirely.
 
-- [ ] **L-A1** — High — OPEN; re-ranked — the blocker is wiring, not machinery (F-P2MULTI note)
+- [x] **L-A1** — **FIXED `22ca13fcf`** — the gate reconstructs the ledger at the exact common ancestor (new AnchoredBranchLedger, extracted from SinglePeerValidationWindow); anything not retained at that point stays STATE_UNAVAILABLE so ENFORCE would refuse it. Default stays MONITOR. (was: High — OPEN; re-ranked — the blocker is wiring, not machinery (F-P2MULTI note))
 - [ ] **L-SDH** — High — OPEN (`ConwayTx.java:457` still `skipValue`)
-- [ ] **L-A3** — High — OPEN (`ProducerWiring.java:384-390` unchanged)
+- [x] **L-A3** — **FIXED `10ba0ed24`** — the self-adopt checks the forged block is still on the selected chain, then applies and drains, all under the one adoption lock a reorg must also take. Race tests are deterministic (LockSupport.getBlocker, no sleeps). (was: High — OPEN (`ProducerWiring.java:384-390` unchanged))
 - [ ] **L-SNAP** — High — OPEN (not re-derived this pass)
 - [ ] **N-W3** — High — OPEN
 - [ ] **S-FLUSH** — High — OPEN; new twin at `SnapshotUtxoLsm.restoreSettled:782-788`
@@ -431,6 +431,17 @@ These are the ten the 09-23 checklist would have you skip entirely.
       explicitly did not verify this pass (`SnapshotLoader` MemPack not re-derived).
 
 ## Operational, not code
+
+- [ ] **BLOCKING BEFORE DEPLOY — measure the multi-peer gate's adoption-latency cost.** F-P2MULTI
+      (`1bbd5ea63`) made the `--peers` branch gate evaluate phase-2 script verdicts. The gate
+      defaults to MONITOR, and only OFF skips evaluation, so **every multi-peer node — including the
+      mainnet producer — now runs phase-2 on the follow thread before each adoption**, even though
+      MONITOR never refuses. Nobody has measured it. Adoption latency drives forge freshness, and on
+      mainnet the pool draws ~3 leader slots per epoch, so an orphan is the costliest failure it
+      has. Time adoption with the gate in MONITOR on a soak node against the current bundle before
+      deploying. If it is material, either make phase-2 evaluation under MONITOR opt-in or run the
+      node with the gate OFF until the ENFORCE soak is planned. (Merged regardless: nothing is
+      deployed from this branch, so the cost only exists once someone deploys it.)
 
 - [ ] **BLOCKING BEFORE ANY DEPLOY — node-1 must be given a mainnet genesis.** Owner decision
       2026-09-24 made k fail closed for **every** network: `SecurityParam.published()` returns empty
