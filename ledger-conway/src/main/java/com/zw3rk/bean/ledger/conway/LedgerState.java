@@ -670,10 +670,10 @@ public final class LedgerState implements RewardAccountView {
    * BlsKeyPossessionProofInvalidPOOL}). Both are transaction-validity rules ({@link
    * LeiosKeyRegistrationRule}), judged by the validator that runs before this fold — not by this
    * fold. The proof is checked at mempool admission, block apply (chain-valid transactions only)
-   * and in Gate B, by the verifier node-app installs at boot, because {@code ledger-conway} does not
-   * (and must not) depend on {@code crypto-ffi-sodium}; with none installed it is skipped and
-   * logged. The pool-registered half runs only in Gate B. This method is the state effect of a
-   * certificate the validator accepted.
+   * and in Gate B, by the verifier node-app installs at boot, because {@code ledger-conway} does
+   * not (and must not) depend on {@code crypto-ffi-sodium}; with none installed it is skipped and
+   * logged. The pool-registered half runs at admission (when a cert state is wired) and in Gate B.
+   * This method is the state effect of a certificate the validator accepted.
    */
   private void putPoolLeiosKey(String poolIdHex, byte[] blsPubKey, byte[] blsPop) {
     LeiosKeyState prior = poolLeiosKeys.get(poolIdHex);

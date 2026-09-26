@@ -51,8 +51,32 @@ public final class LeiosPopVerifier {
     return LeiosPopDst.forPrototype(LeiosPrototype.active());
   }
 
-  /** Install {@link #verifies} as the process-wide verifier. Call once at boot. */
-  public static void installProcessWide() {
+  /**
+   * Install {@link #verifies} as the process-wide verifier, and fail NOW if it could fail later.
+   * Call once at boot, after the generation is armed.
+   *
+   * <p>A bad {@code -Dcardano.bean.leios.pop.dst} makes the tag resolution throw {@code
+   * IllegalArgumentException}, and a missing BLS backend throws {@code IllegalStateException}.
+   * Raised on the first tag-19 certificate inside {@code applyBlockTransaction}, neither is a
+   * {@code ValidationException} — the only exception {@code BlockValidator} catches — so both are
+   * forced here: the tag is resolved, and one proof is created and verified under it.
+   *
+   * @return the resolved proof-of-possession tag, for the boot line
+   * @throws IllegalArgumentException on an unrecognised operator override
+   * @throws IllegalStateException when no BLS backend is available or the round trip fails
+   */
+  public static BlsVote.PopDst installProcessWide() {
+    BlsVote.PopDst dst = activePopDst();
+    java.math.BigInteger probe = BlsVote.secretKeyFromIetfKeygen(new byte[32]);
+    if (!BlsVote.verifyPossessionProof(
+        BlsVote.publicKey(probe), BlsVote.possessionProof(probe, dst), dst)) {
+      throw new IllegalStateException(
+          "the BLS backend failed a proof-of-possession round trip under " + dst);
+    }
     LeiosKeyRegistrationRule.install(LeiosPopVerifier::verifies);
+    if (LeiosKeyRegistrationRule.installed() == null) {
+      throw new IllegalStateException("the tag-19 proof-of-possession verifier did not install");
+    }
+    return dst;
   }
 }

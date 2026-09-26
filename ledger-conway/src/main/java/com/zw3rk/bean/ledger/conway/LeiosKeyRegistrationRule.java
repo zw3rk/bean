@@ -16,7 +16,9 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -38,11 +40,12 @@ import java.util.function.Predicate;
  * diffused and packed a registration the network refuses, and the follow stored its key unverified.
  *
  * <p><b>The cryptographic half is injected.</b> {@code ledger-conway} must not depend on {@code
- * crypto-ffi-sodium} ({@code LedgerConwayDependencyBoundaryTest}), and the proof's domain-separation
- * tag is decided by the Leios wire generation, which {@code consensus} resolves. So {@code node-app}
- * installs the verifier once at boot ({@link #install}); a validator may also be given its own. A
- * process-wide default exists because {@link LedgerValidator} is constructed at five production
- * sites, and a rule that each site must remember to wire is the bypass class D-POP is.
+ * crypto-ffi-sodium} ({@code LedgerConwayDependencyBoundaryTest}), and the proof's
+ * domain-separation tag is decided by the Leios wire generation, which {@code consensus} resolves.
+ * So {@code node-app} installs the verifier once at boot ({@link #install}); a validator may also
+ * be given its own. A process-wide default exists because {@link LedgerValidator} is constructed
+ * at five production sites, and a rule that each site must remember to wire is the bypass class
+ * D-POP is.
  *
  * <p><b>With no verifier, the proof check is skipped and logged</b> — fail-open, deliberately: a
  * fail-closed default would turn one unwired process into a rejection of every valid key
@@ -100,12 +103,21 @@ public final class LeiosKeyRegistrationRule {
    */
   public static void require(
       Transaction tx, Predicate<String> poolRegistered, PossessionProofVerifier verifier) {
+    // CERTS folds certificates in order: a pool registered by an EARLIER certificate of this
+    // transaction is registered by the time a later tag-19 certificate is judged.
+    Set<String> registeredInTx = new HashSet<>();
     for (Cert cert : tx.certificates().certs()) {
+      if (cert instanceof Cert.PoolRegister pool) {
+        registeredInTx.add(HEX.formatHex(pool.poolId()));
+        continue;
+      }
       if (!(cert instanceof Cert.LeiosKeyRegister registration)) {
         continue;
       }
       String poolIdHex = HEX.formatHex(registration.poolId());
-      if (poolRegistered != null && !poolRegistered.test(poolIdHex)) {
+      if (poolRegistered != null
+          && !registeredInTx.contains(poolIdHex)
+          && !poolRegistered.test(poolIdHex)) {
         throw new ValidationException(
             "bls_key_registration_cert for pool "
                 + poolIdHex

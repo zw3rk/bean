@@ -38,6 +38,13 @@ import com.zw3rk.bean.ledger.conway.LeiosPrototype;
  * ({@code :577-586}). Leios is the min-sig variant (signatures in G1, keys in G2), so the tag is
  * the {@code G1} spelling.
  *
+ * <p><b>Release pin chain</b> (verified in the L-POPDST crypto review, 2026-09-26), so nobody has
+ * to re-derive it: ouroboros-leios {@code prototype-2026w36} {@code flake.lock} → cardano-node
+ * {@code afa091b4} → its {@code cabal.project} pins cardano-base {@code fbfb3f05}. The W38 and
+ * W38a releases resolve to the same cardano-base. The earlier node {@code leios-prototype} pin,
+ * cardano-base {@code 9c6078d9}, is pre-#695 ({@code Internal.hs:129-130} {@code minSigPoPDST},
+ * the {@code BLS_SIG_} tag) — the W35 generation.
+ *
  * <p>The <em>signing</em> tag is byte-identical across the change ({@code signatureDST}, {@code
  * :247-251}), so votes and certificate signatures are unaffected. <b>Only PoPs break</b> — and they
  * break in both directions, with no overlap window: a proof made under one tag never verifies under

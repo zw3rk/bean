@@ -261,8 +261,9 @@ public final class DijkstraLedgerValidator {
    * PoolParameters.encodeLeiosKey} (structural) versus {@code
    * LeiosOperatorBlsKey.verifiedRegistrationSlot} (cryptographic).
    *
-   * <p>D-POP: a specialisation of the shared {@link LeiosKeyRegistrationRule.PossessionProofVerifier},
-   * kept so existing callers and lambdas keep compiling.
+   * <p>D-POP: a specialisation of the shared {@link
+   * LeiosKeyRegistrationRule.PossessionProofVerifier}, kept so existing callers and lambdas keep
+   * compiling.
    */
   @FunctionalInterface
   public interface LeiosPossessionProofVerifier
@@ -515,7 +516,7 @@ public final class DijkstraLedgerValidator {
       // applyTransaction below never runs it: its only caller with a slot is the BLOCK path
       // (applyBlockTransaction), which Dijkstra does not use.
       conwayValidator.requireValidityInterval(conway, slot);
-      // L-FEE-DJ: the three-argument form, so the declared execution units are priced (txscriptfee).
+      // L-FEE-DJ: the three-argument form, so declared execution units are priced (txscriptfee).
       // Upstream prices totExUnits of this transaction's own redeemers (getConwayMinFeeTx).
       conwayValidator.requireFeeAndSize(conway, witnessSet, canonicalStandaloneSize(decoded));
       // #204: Dijkstra reuses Conway's rule set verbatim, including the withdrawal drain rule, so

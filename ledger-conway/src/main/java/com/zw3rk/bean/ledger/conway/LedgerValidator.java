@@ -812,7 +812,7 @@ public final class LedgerValidator implements AdmissionRules {
       // D-POP: the tag-19 proof of possession is a CERTS rule, and LEDGER runs CERTS only for
       // IsValid True (Conway Rules/Ledger.hs:361, Dijkstra :392). Judging it on a chain-invalid
       // transaction would reject a block the network accepts.
-      requireLeiosPossessionProofs(tx);
+      requireLeiosKeyRegistrations(tx, false);
       if (!blockTx.witnessSet().redeemers().isEmpty()) {
         requireCollateralRules(tx);
       } else {
@@ -1519,19 +1519,22 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * D-POP: the proof-of-possession half of the tag-19 rule ({@link LeiosKeyRegistrationRule}),
-   * with this validator's own verifier or else the process-wide installed one. The registration
-   * half ({@code StakePoolNotRegisteredOnKeyPOOL}) is not run here: this validator's {@link
-   * CertState} is optional and pass-local, and judging registration against an absent or partial
-   * one would reject canonical blocks. Gate B, which requires live certificate state, runs both.
+   * D-POP: the tag-19 rule ({@link LeiosKeyRegistrationRule}), with this validator's own verifier
+   * or else the process-wide installed one.
+   *
+   * <p>The registration half ({@code StakePoolNotRegisteredOnKeyPOOL}) runs on the ADMISSION path
+   * only, and only when a {@link CertState} is wired: admission judges against the parent state. On
+   * the block path this validator's cert state is optional and pass-local, and judging
+   * registration against an absent or partial one would reject canonical blocks — there only the
+   * proof is judged. Gate B, which requires live certificate state, runs both.
    */
-  private void requireLeiosPossessionProofs(Transaction tx) {
+  private void requireLeiosKeyRegistrations(Transaction tx, boolean admission) {
     if (tx.certificates().certs().isEmpty()) {
       return;
     }
     LeiosKeyRegistrationRule.require(
         tx,
-        null,
+        admission && certState != null ? certState::isPoolRegistered : null,
         leiosPopVerifier != null ? leiosPopVerifier : LeiosKeyRegistrationRule.installed());
   }
 
@@ -2094,7 +2097,7 @@ public final class LedgerValidator implements AdmissionRules {
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
-    requireLeiosPossessionProofs(tx); // D-POP: CERT BlsKeyPossessionProofInvalidPOOL
+    requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
     // path — the node rejects a below-min output (OutputTooSmallUTxO) at admission, so bean must
