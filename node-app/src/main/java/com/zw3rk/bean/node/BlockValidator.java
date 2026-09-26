@@ -705,6 +705,13 @@ public final class BlockValidator {
     }
     validator.setVkeyWitnessesPreVerified(Witnessing.allVkeyWitnessesValid(witnessBatch));
     List<String> out = new ArrayList<>();
+    // ISVALID-GAPS item 4: the BBODY reference-script cap, over the parent UTxO the validator
+    // still holds (no transaction applied yet). Monitor-only unless its rule is enforced.
+    try {
+      validator.checkBlockRefScriptSize(body.transactions());
+    } catch (ValidationException rejected) {
+      out.add("block: " + rejected.getMessage());
+    }
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (undecodableSkipped(bt, slot)) {
         continue;

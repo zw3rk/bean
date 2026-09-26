@@ -1826,22 +1826,107 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private long totalReferenceScriptsSize(Transaction tx) {
+    return nonDistinctRefScriptsSize(tx, utxo::get);
+  }
+
+  /**
+   * {@code txNonDistinctRefScriptsSize} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/UTxO.hs:166-170}): the reference scripts on {@code referenceInputs ∪ inputs}, resolved
+   * through {@code lookup}, each input counted once and each script as often as it appears.
+   */
+  private static long nonDistinctRefScriptsSize(
+      Transaction tx, java.util.function.Function<Transaction.Input, UtxoEntry> lookup) {
     long total = 0;
     Set<Transaction.Input> counted = new HashSet<>();
-    for (Transaction.Input in : tx.inputs()) {
-      if (counted.add(in)) {
-        UtxoEntry e = utxo.get(in);
-        if (e != null) {
-          total += e.refScriptSize();
+    for (List<Transaction.Input> group : List.of(tx.inputs(), tx.referenceInputs())) {
+      for (Transaction.Input in : group) {
+        if (counted.add(in)) {
+          UtxoEntry e = lookup.apply(in);
+          if (e != null) {
+            total += e.refScriptSize();
+          }
         }
       }
     }
-    for (Transaction.Input in : tx.referenceInputs()) {
-      if (counted.add(in)) {
-        UtxoEntry e = utxo.get(in);
-        if (e != null) {
-          total += e.refScriptSize();
+    return total;
+  }
+
+  /**
+   * ISVALID-GAPS item 4: Conway's cap on the reference scripts one block resolves. Upstream's
+   * {@code ppMaxRefScriptSizePerBlockG} is {@code L.to . const $ 1024 * 1024} ({@code
+   * Conway/PParams.hs:983}): a constant, not a governed parameter.
+   */
+  public static final long MAX_REF_SCRIPT_SIZE_PER_BLOCK = 1024L * 1024L;
+
+  /**
+   * ISVALID-GAPS item 4: {@code BodyRefScriptsSizeTooBig}, the block-level reference-script cap.
+   * Call it once per block, <b>before</b> any of the block's transactions is applied: upstream's
+   * {@code conwayBbodyTransition} runs before LEDGERS, against the block's parent UTxO, which is
+   * what this validator holds at that point. Monitor-only ({@link
+   * MonitoredRule#REF_SCRIPT_BLOCK_CAP}).
+   *
+   * <p>Conway only: Dijkstra's cap is the governed {@code maxRefScriptSizePerBlock} (pparam 34),
+   * which bean's {@link ProtocolParams} does not model, so a Dijkstra block is not judged. An
+   * undecodable transaction cannot be measured and adds nothing.
+   */
+  public void checkBlockRefScriptSize(List<ConwayBlockBody.BlockTransaction> txs) {
+    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR || protocolMajor >= DIJKSTRA_FIRST_MAJOR) {
+      return;
+    }
+    long total = totalRefScriptSizeInBlock(protocolMajor, txs, utxo::get);
+    blockMonitored(
+        MonitoredRule.REF_SCRIPT_BLOCK_CAP,
+        () -> {
+          if (total > MAX_REF_SCRIPT_SIZE_PER_BLOCK) {
+            throw new ValidationException(
+                "the block's transactions resolve "
+                    + total
+                    + " bytes of reference scripts, above the "
+                    + MAX_REF_SCRIPT_SIZE_PER_BLOCK
+                    + "-byte per-block cap (BodyRefScriptsSizeTooBig)");
+          }
+        });
+  }
+
+  /**
+   * {@code totalRefScriptSizeInBlock} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Bbody.hs:366-379}). Every transaction counts, chain-invalid ones included. Up to
+   * protocol version 10 each is measured against the parent UTxO alone, so an output created
+   * earlier in the block resolves to nothing. From 11 the UTxO grows as the block goes: a valid
+   * transaction adds its outputs, an invalid one its collateral return, and nothing is removed
+   * ({@code Map.union}, left-biased, so the parent's entry wins).
+   */
+  static long totalRefScriptSizeInBlock(
+      int protocolMajor,
+      List<ConwayBlockBody.BlockTransaction> txs,
+      java.util.function.Function<Transaction.Input, UtxoEntry> parent) {
+    boolean accumulate = protocolMajor > 10;
+    Map<Transaction.Input, UtxoEntry> added = new HashMap<>();
+    java.util.function.Function<Transaction.Input, UtxoEntry> view =
+        accumulate
+            ? in -> {
+              UtxoEntry e = parent.apply(in);
+              return e != null ? e : added.get(in);
+            }
+            : parent;
+    long total = 0;
+    for (ConwayBlockBody.BlockTransaction bt : txs) {
+      if (!bt.decoded()) {
+        continue;
+      }
+      Transaction tx = bt.tx();
+      total += nonDistinctRefScriptsSize(tx, view);
+      if (!accumulate) {
+        continue;
+      }
+      if (bt.valid()) {
+        for (int i = 0; i < tx.outputs().size(); i++) {
+          added.putIfAbsent(new Transaction.Input(tx.txId(), i), entryOf(tx.outputs().get(i)));
         }
+      } else if (tx.collateral().returnOutput() != null) {
+        added.putIfAbsent(
+            new Transaction.Input(tx.txId(), tx.outputs().size()),
+            entryOf(tx.collateral().returnOutput()));
       }
     }
     return total;

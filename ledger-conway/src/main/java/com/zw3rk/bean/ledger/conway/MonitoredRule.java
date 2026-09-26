@@ -47,7 +47,14 @@ public enum MonitoredRule {
    * they sit above the is_valid split: value conservation ({@code Babbage/Rules/Utxo.hs:393}) and
    * the full witness set ({@code Babbage/Rules/Utxow.hs}). bean checked only the collateral half.
    */
-  INVALID_TX_RULES("cardano.bean.invalidTxRules.blockEnforce");
+  INVALID_TX_RULES("cardano.bean.invalidTxRules.blockEnforce"),
+
+  /**
+   * {@code BodyRefScriptsSizeTooBig}: the Conway BBODY cap on the reference scripts a whole block
+   * resolves, chain-invalid transactions included ({@code Conway/Rules/Bbody.hs:323}, {@code
+   * :339-379}).
+   */
+  REF_SCRIPT_BLOCK_CAP("cardano.bean.refScriptBlockCap.blockEnforce");
 
   private final String property;
 
