@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -196,6 +197,12 @@ public final class HeaderMonitor {
   private long implausibleSlots; // headers refused unexamined for a far-future slot (see check)
   private boolean loggedImplausibleSlot;
   private long sameSlotConflicts; // conflicting headers at an already-folded slot, no rollback
+  private long obsoleteNodeHeaders; // headers that extended a ledger with an enacted major too high
+  private boolean loggedObsoleteNode;
+
+  // K-OBSOLETE: the ENACTED protocol major of the ledger the followed headers extend, or null when
+  // this network serves no enacted pparams (then there is no accept-side ObsoleteNode check).
+  private java.util.function.LongSupplier enactedProtocolMajor;
 
   /**
    * Cap on tracked divergent header hashes — a healthy chain records none; bounds a pathological
@@ -225,12 +232,40 @@ public final class HeaderMonitor {
   public static final int MAX_KES_EVOLUTIONS = 62;
 
   /**
-   * The highest protocol major bean's header/ledger validation is known-good for (van-Rossem PV11
-   * on the public networks). A followed header beyond this is from a hard fork bean does not
-   * implement — bean cannot validate its rules (the consensus {@code ObsoleteNode} condition).
-   * <b>Bump this when bean's validation gains the next protocol version.</b>
+   * The highest protocol major bean can follow and forge: the top of the last era bean forges
+   * (Dijkstra, 12), from the {@link Era} registry. It is upstream's {@code MaxMajorProtVer}: one
+   * value that ouroboros-consensus takes from {@code cardanoProtocolVersion} for both the forged
+   * header and the {@code ObsoleteNode} envelope check. It was a compiled 11 while bean forged 12
+   * on magic-164 (K-OBSOLETE). An ENACTED major above it halts the follow ({@link
+   * #setEnactedProtocolMajor}); a header that only SIGNALS a higher major is normal (CONS-10).
    */
-  public static final long MAX_SUPPORTED_PROTOCOL_MAJOR = 11;
+  public static final long MAX_SUPPORTED_PROTOCOL_MAJOR = Era.highestForgeableProtocolMajor();
+
+  /**
+   * Upstream's {@code ObsoleteNode} condition ({@code envelopeCheck} in ouroboros-consensus {@code
+   * Shelley/Protocol/EnvelopeChecks.hs}): the ledger this header extends has ENACTED a protocol
+   * major above what this node supports, so the node cannot validate the chain any more. It is
+   * decided by the enacted version, never by the header's own (signalled) major.
+   */
+  static boolean obsoleteNode(long enactedMajor) {
+    return enactedMajor > MAX_SUPPORTED_PROTOCOL_MAJOR;
+  }
+
+  /**
+   * The enacted protocol major from {@code source}, or -1 when there is no source or it cannot be
+   * read. An unreadable enacted major must not halt the node: the forge side has its own guard, and
+   * a read failure is not evidence of a hard fork.
+   */
+  static long enactedMajorOrUnknown(java.util.function.LongSupplier source) {
+    if (source == null) {
+      return -1L;
+    }
+    try {
+      return source.getAsLong();
+    } catch (RuntimeException e) {
+      return -1L;
+    }
+  }
 
   /**
    * The active-slot coefficient f the public networks publish (0.05 = 1/20). The node validates
@@ -349,6 +384,7 @@ public final class HeaderMonitor {
     this.headerCheck = source.headerCheck;
     this.liveDistribution = source.liveDistribution;
     this.enforce = source.enforce;
+    this.enactedProtocolMajor = source.enactedProtocolMajor;
     this.nonces = state.nonces();
     this.currentEpoch = state.currentEpoch();
     this.lastFoldedSlot = state.lastFoldedSlot();
@@ -389,6 +425,21 @@ public final class HeaderMonitor {
    */
   void setEnforce(boolean enforce) {
     this.enforce = enforce;
+  }
+
+  /**
+   * Wire the ENACTED protocol major (the served pparams) for the accept-side {@code ObsoleteNode}
+   * check (K-OBSOLETE). While it exceeds {@link #MAX_SUPPORTED_PROTOCOL_MAJOR}, enforce mode
+   * refuses every header, so the follow halts at the last block bean can validate, as upstream's
+   * envelope check does; monitor mode logs and counts. Unwired (null) disables the check.
+   */
+  void setEnactedProtocolMajor(java.util.function.LongSupplier source) {
+    this.enactedProtocolMajor = source;
+  }
+
+  /** The enacted protocol major the ObsoleteNode check reads, or -1 when unwired or unreadable. */
+  long enactedProtocolMajor() {
+    return enactedMajorOrUnknown(enactedProtocolMajor);
   }
 
   /**
@@ -503,6 +554,36 @@ public final class HeaderMonitor {
                 slot, lastFoldedSlot));
       }
       return false;
+    }
+
+    // K-OBSOLETE: upstream's ObsoleteNode envelope check. The ledger has ENACTED a major bean does
+    // not support, so bean cannot validate this header's chain. Enforce refuses it here, before the
+    // tick, so there is nothing to unwind; monitor logs and continues (the block is adopted anyway,
+    // and the nonce must follow the adopted chain).
+    long enactedMajor = enactedMajorOrUnknown(enactedProtocolMajor);
+    if (obsoleteNode(enactedMajor)) {
+      obsoleteNodeHeaders++;
+      if (!loggedObsoleteNode) {
+        loggedObsoleteNode = true;
+        LOG.log(
+            System.Logger.Level.ERROR,
+            String.format(
+                "[hdrmon] OBSOLETE NODE: the chain has enacted protocol major %d but bean supports"
+                    + " at most %d (slot %d) — upgrade bean; %s (K-OBSOLETE)",
+                enactedMajor,
+                MAX_SUPPORTED_PROTOCOL_MAJOR,
+                slot,
+                enforce ? "refusing every header until then" : "monitor mode, not refusing"));
+      }
+      if (enforce) {
+        throw new HeaderValidationException(
+            slot,
+            raw,
+            "ObsoleteNode: enacted protocol major "
+                + enactedMajor
+                + " exceeds bean's supported "
+                + MAX_SUPPORTED_PROTOCOL_MAJOR);
+      }
     }
 
     // BEAN-AR-20260818-09 (single-peer arm) — capture the pre-tick nonce state for the ENFORCE undo
@@ -1068,5 +1149,13 @@ public final class HeaderMonitor {
    */
   public long futureProtocolVersionCount() {
     return futureProtocolVersions;
+  }
+
+  /**
+   * Headers that extended a ledger whose ENACTED protocol major exceeds bean's supported max
+   * (K-OBSOLETE, upstream's {@code ObsoleteNode}). Zero unless bean is too old for the chain.
+   */
+  public long obsoleteNodeCount() {
+    return obsoleteNodeHeaders;
   }
 }

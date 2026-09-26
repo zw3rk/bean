@@ -873,6 +873,11 @@ public final class FullNodeMain {
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();
+    // K-OBSOLETE: the single-peer header monitor refuses (enforce) every header once the ledger has
+    // ENACTED a protocol major bean does not support — upstream's ObsoleteNode envelope check.
+    if (headerMonitor != null && snapshotQueryState != null) {
+      headerMonitor.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryState));
+    }
 
     AtomicBoolean running = new AtomicBoolean(true);
     AtomicBoolean relayHealthReady =
@@ -6064,6 +6069,9 @@ public final class FullNodeMain {
                   epochs,
                   praos); // f, ⌈4k/f⌉, KES bounds and history depth k (KGP-RESIDUE)
           v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
+          if (snapshotQueryStateForOcert != null) { // K-OBSOLETE: upstream's ObsoleteNode check
+            v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
+          }
           return v;
         };
     if (nonceCheckpointer != null) {
@@ -7031,6 +7039,15 @@ public final class FullNodeMain {
         snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
         MAX_LOVELACE_SUPPLY,
         undoDepthK);
+  }
+
+  /**
+   * The ENACTED protocol major of the served pparams, for the accept-side {@code ObsoleteNode}
+   * check (K-OBSOLETE). Governance keeps the served pparams current ({@code GovernanceEnactor}); a
+   * header's own major is only a signal and is never read here.
+   */
+  static java.util.function.LongSupplier enactedProtocolMajor(SnapshotNodeQueryState served) {
+    return () -> Enact.protocolVersionOf(served.protocolParametersCbor()).major();
   }
 
   /**

@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -107,5 +108,20 @@ final class Regression_k_fparam_kgp_residue_boot_wiring {
     BootProbe probe = bootPreviewSnapshot(dir, "0.05");
     assertNotNull(probe.ledgerStateTracker());
     assertEquals(20L, probe.ledgerStateTracker().slotCoeffInverse());
+  }
+
+  /**
+   * (−) K-OBSOLETE: the header monitor reads the snapshot's enacted protocol major for its
+   * ObsoleteNode check. Red before the fix: the check did not exist (unwired reads -1), and a
+   * supported enacted major must of course not trip it.
+   */
+  @Test
+  void theHeaderMonitorReadsTheEnactedMajor(@TempDir Path dir) throws Exception {
+    HeaderMonitor monitor = bootPreviewSnapshot(dir, "0.05").headerMonitor();
+    assertNotNull(monitor, "the snapshot boot wires the Praos header monitor");
+    long enacted = monitor.enactedProtocolMajor();
+    assertTrue(
+        enacted >= 9 && enacted <= HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR,
+        "the served enacted major is wired and supported, got " + enacted);
   }
 }

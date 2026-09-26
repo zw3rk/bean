@@ -244,6 +244,21 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.liveDistribution = Optional.ofNullable(source);
   }
 
+  // K-OBSOLETE: the ENACTED protocol major of the ledger the candidate headers extend, or null
+  // when this network serves no enacted pparams (then there is no accept-side ObsoleteNode check).
+  private java.util.function.LongSupplier enactedProtocolMajor;
+  private boolean loggedObsoleteNode;
+
+  /**
+   * Wire the ENACTED protocol major (the served pparams) for upstream's {@code ObsoleteNode}
+   * envelope check (K-OBSOLETE; see {@link HeaderMonitor#obsoleteNode}). While it exceeds {@link
+   * HeaderMonitor#MAX_SUPPORTED_PROTOCOL_MAJOR} every header is refused, as upstream refuses them,
+   * so the follow holds at the last block bean can validate.
+   */
+  public void setEnactedProtocolMajor(java.util.function.LongSupplier source) {
+    this.enactedProtocolMajor = source;
+  }
+
   /** The undo journal's depth in headers (k for a production validator, KGP-RESIDUE). */
   int maxHistory() {
     return maxHistory;
@@ -407,6 +422,23 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     // unreachable — but this is a public HeaderVerifier that anything may wire, and the undo log
     // below only unwinds a header we chose to examine.
     if (!HeaderSlotBound.plausible(slot, lastFoldedSlot, lastFoldedSlot >= 0)) {
+      return false;
+    }
+
+    // K-OBSOLETE: upstream's ObsoleteNode envelope check, before any state changes. It judges the
+    // ENACTED major (a header may signal a higher one; that is normal, CONS-10).
+    long enactedMajor = HeaderMonitor.enactedMajorOrUnknown(enactedProtocolMajor);
+    if (HeaderMonitor.obsoleteNode(enactedMajor)) {
+      if (!loggedObsoleteNode) {
+        loggedObsoleteNode = true;
+        LOG.log(
+            System.Logger.Level.ERROR,
+            String.format(
+                "[multipeer] OBSOLETE NODE: the chain has enacted protocol major %d but bean"
+                    + " supports at most %d (slot %d) — refusing every header; upgrade bean"
+                    + " (K-OBSOLETE)",
+                enactedMajor, HeaderMonitor.MAX_SUPPORTED_PROTOCOL_MAJOR, slot));
+      }
       return false;
     }
 
