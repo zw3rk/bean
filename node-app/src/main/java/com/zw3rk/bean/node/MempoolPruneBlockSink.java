@@ -350,6 +350,16 @@ public final class MempoolPruneBlockSink implements BlockSink {
       }
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "mempool-prune: skipping block whose body failed to decode: " + e);
+      if (batching) {
+        // M-BATCH2: the same discipline as an unenumerable block above. This block's spends were
+        // never seen, so the chunk's union is incomplete: poison it to force the full pass at the
+        // flush. Advance the chunk's slot as well, so a chunk whose only block failed still
+        // flushes instead of reading as a pure rollback, and clear the pending tip so the flush
+        // stays fail-closed on readiness, as the per-block path below does.
+        pendingSpentInputs = null;
+        pendingMaxSlot = Math.max(pendingMaxSlot, point.slot());
+        pendingTip = null;
+      }
       // Reconciliation did not complete, so the held set describes no known tip. Fail closed: the
       // forge must not build on a block whose effects never reached the mempool.
       publishReadiness(null);
