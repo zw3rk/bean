@@ -202,7 +202,10 @@ public final class ForgeLoop {
     FORGE_VETO,
     TIP_MOVED,
     BLOCK_TOO_LARGE,
-    /** Led, but the protocol major to stamp names no known era: nothing signed (A-ERA-FORGE). */
+    /**
+     * Led, but the protocol major to stamp names no era bean forges (none, or a pre-Conway one), so
+     * nothing was signed (A-ERA-FORGE).
+     */
     ERA_NOT_FORGEABLE
   }
 
@@ -1076,23 +1079,25 @@ public final class ForgeLoop {
     long keyPeriod = plan.keyPeriod();
     long tVrf = plan.tVrf();
     // 2b. Which era do we forge? Resolve the protocol major we are about to stamp through the Era
-    //     registry, ONCE, before anything irreversible (the KES evolve below). A major no era
-    //     covers (e.g. 13, the era after Dijkstra) refuses: the old `.orElse(false)` read
-    //     "unknown" as "not Dijkstra" and forged a Conway block every peer rejects (A-ERA-FORGE).
-    //     The producer-spine gate refuses a too-new ENACTED major only when served pparams exist;
-    //     this check covers every path, because it judges the major actually signed. A known
-    //     pre-Conway major still takes the Conway path, as before (test harnesses forge at 0).
+    //     registry, ONCE, before anything irreversible (the KES evolve below). bean forges only
+    //     the forge-implemented eras (Conway 9-11, Dijkstra 12). A major no era covers (e.g. 13,
+    //     the era after Dijkstra) or a pre-Conway major (0-8, owner decision 2026-09-26) refuses:
+    //     the old `.orElse(false)` read either as "not Dijkstra" and forged a Conway block every
+    //     peer rejects (A-ERA-FORGE). The producer-spine gate refuses a too-new ENACTED major only
+    //     when served pparams exist; this check covers every path, because it judges the major
+    //     actually signed.
     int protocolMajor = protocolMajorForForge.getAsInt();
-    Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor);
+    Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor).filter(Era::forgeImplemented);
     if (forgeEra.isEmpty()) {
       LOG.log(
           System.Logger.Level.WARNING,
           String.format(
-              "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d names no known era"
-                  + " — refusing rather than forging a block of the wrong era",
+              "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d is not a forgeable"
+                  + " era (%s) — refusing rather than forging a block of the wrong era",
               poolLabel,
               slot,
-              protocolMajor));
+              protocolMajor,
+              Era.forProtocolMajor(protocolMajor).map(Era::displayName).orElse("no known era")));
       lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
       return Optional.empty();
     }
