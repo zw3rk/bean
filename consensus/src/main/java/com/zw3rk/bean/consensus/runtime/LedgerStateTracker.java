@@ -906,6 +906,11 @@ public final class LedgerStateTracker
     return ledgerState.currentEpoch();
   }
 
+  /** The reward calculation's {@code 1/f}, as the composition root wired it (KGP-RESIDUE). */
+  public long slotCoeffInverse() {
+    return slotCoeffInverse;
+  }
+
   /**
    * #159 — a consistent snapshot of the live incremental per-credential UTxO stake (a defensive
    * copy taken under the fold monitor, so a concurrent {@code applyBlock} cannot mutate it

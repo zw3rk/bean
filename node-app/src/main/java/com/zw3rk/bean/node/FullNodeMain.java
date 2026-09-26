@@ -169,11 +169,6 @@ public final class FullNodeMain {
   /** Total ada supply in lovelace (45e9 ADA) — the reward calculation's {@code maxSupply}. */
   private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
 
-  /**
-   * Inverse of the active-slot coefficient f = 1/20 (Preview/Preprod/mainnet) for the reward calc.
-   */
-  private static final long SLOT_COEFF_INVERSE = 20L;
-
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
@@ -2504,7 +2499,7 @@ public final class FullNodeMain {
             network,
             snapshotStateBytes,
             snapshotPoint,
-            praos.securityParam(), // K-KPARAM: the genesis k, not the per-magic table
+            praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
             chainDb,
             dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
             // reads)
@@ -6067,11 +6062,7 @@ public final class FullNodeMain {
                   leadershipGateEpoch,
                   poolDistr,
                   epochs,
-                  activeSlotCoeff,
-                  stabilityWindow,
-                  praos.slotsPerKesPeriod(), // C-KESGEN
-                  praos.maxKesEvolutions(),
-                  2160);
+                  praos); // f, ⌈4k/f⌉, KES bounds and history depth k (KGP-RESIDUE)
           v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
           return v;
         };
@@ -7037,9 +7028,31 @@ public final class FullNodeMain {
         networkSystemStart(magic).isPresent(),
         genesisBootstrap,
         resume,
-        SLOT_COEFF_INVERSE,
+        snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
         MAX_LOVELACE_SUPPLY,
         undoDepthK);
+  }
+
+  /**
+   * The reward calculation's {@code 1/f} on the snapshot (and TRUST-resume) path, from the genesis
+   * f (KGP-RESIDUE). It was a compiled 20. Zero when there is no snapshot: the factory then reads
+   * the genesis bootstrap's own value and never looks at this one.
+   *
+   * @throws IllegalStateException on a snapshot boot without a genesis (K-KPARAM: no network has an
+   *     assumable constant), or when the genesis f is not {@code 1/n}
+   */
+  static long snapshotRewardSlotCoeffInverse(
+      byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis) {
+    if (snapshotStateBytes == null) {
+      return 0L;
+    }
+    ShelleyGenesis genesis =
+        shelleyGenesis.orElseThrow(
+            () ->
+                new IllegalStateException(
+                    "no shelley genesis, so the reward calculation's active-slot coefficient is"
+                        + " unknown (KGP-RESIDUE). Pass --shelley-genesis for this network."));
+    return PraosParams.rewardSlotCoeffInverse(genesis.activeSlotCoeffRatio());
   }
 
   /**

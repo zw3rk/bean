@@ -244,6 +244,11 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
     this.liveDistribution = Optional.ofNullable(source);
   }
 
+  /** The undo journal's depth in headers (k for a production validator, KGP-RESIDUE). */
+  int maxHistory() {
+    return maxHistory;
+  }
+
   /**
    * Where an inbound header that fails crypto validation is logged + counted — attributed to the
    * issuing pool (the only peer identity at the header layer). The owner directive: a KES / VRF /
@@ -317,6 +322,12 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
   /**
    * Build a production validator seeded from a snapshot, wiring {@link HeaderValidator#verify} as
    * the crypto chain. {@code stakeByPoolId} is derived from {@code poolDistr} once.
+   *
+   * <p>Every Praos constant comes from the one genesis-resolved {@link PraosParams} (K-FPARAM,
+   * C-KESGEN, KGP-RESIDUE): f, the stabilisation window {@code ⌈4k/f⌉}, the KES bounds, and the
+   * retained-history depth, which is k. The depth used to be a separate argument that the only
+   * caller filled with mainnet's 2160, so on a k=108 network the per-peer undo log was twenty times
+   * deeper than any legal rollback.
    */
   public static PeerHeaderValidator forSnapshot(
       PraosNonces seedNonces,
@@ -325,11 +336,10 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
       long snapshotEpoch,
       PoolDistribution poolDistr,
       EpochSchedule epochs,
-      Ratio activeSlotCoeff,
-      long randomnessStabilisationWindow,
-      long slotsPerKesPeriod,
-      int maxKesEvolutions,
-      int maxHistory) {
+      PraosParams praos) {
+    Ratio activeSlotCoeff = praos.activeSlotCoeff();
+    long slotsPerKesPeriod = praos.slotsPerKesPeriod();
+    int maxKesEvolutions = praos.maxKesEvolutions();
     Map<String, PoolDistribution.PoolStake> byPool = new HashMap<>();
     for (PoolDistribution.PoolStake p : poolDistr.pools()) {
       byPool.put(HEX.formatHex(p.poolId()), p);
@@ -352,9 +362,9 @@ public final class PeerHeaderValidator implements CandidateFragment.HeaderVerifi
         snapshotEpoch,
         byPool,
         epochs,
-        randomnessStabilisationWindow,
+        praos.randomnessStabilisationWindow(),
         crypto,
-        maxHistory,
+        praos.securityParam(),
         LEADERSHIP_MODE,
         activeSlotCoeff);
   }

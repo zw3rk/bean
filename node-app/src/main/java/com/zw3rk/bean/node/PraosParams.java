@@ -117,6 +117,25 @@ public record PraosParams(
   }
 
   /**
+   * {@code 1/f} as the integer the reward calculation takes ({@code
+   * LedgerState.computeRewardUpdate} divides the expected block count by it). The snapshot path
+   * used a compiled 20 — a third copy of f beside the validators' and the forge's (KGP-RESIDUE).
+   *
+   * @throws IllegalStateException when f is not {@code 1/n}: the reward engine cannot represent any
+   *     other f, and truncating {@code 1/f} would compute every pool's expected blocks, and so its
+   *     rewards, wrong without a word
+   */
+  public static long rewardSlotCoeffInverse(Ratio activeSlotCoeff) {
+    if (!activeSlotCoeff.numerator().equals(BigInteger.ONE)) {
+      throw new IllegalStateException(
+          "the reward calculation needs f = 1/n, but the genesis declares f = "
+              + describe(activeSlotCoeff)
+              + " (KGP-RESIDUE)");
+    }
+    return activeSlotCoeff.denominator().longValueExact();
+  }
+
+  /**
    * Fail the boot unless {@code other} — the f some other component was wired with — is exactly
    * this node's f. Two values of f in one process mean the forge elects itself on slots its own
    * validator (and every peer) rejects, or the reverse.
