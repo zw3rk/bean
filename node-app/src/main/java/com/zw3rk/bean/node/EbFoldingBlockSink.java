@@ -270,6 +270,18 @@ public final class EbFoldingBlockSink implements BlockSink {
      * @return the verdict, including {@link CertVerdict#UNVERIFIABLE} when no check was possible
      */
     CertVerdict verify(byte[] certBytes, byte[] parentAnnounceHash);
+
+    /**
+     * Verify with the announcing parent's slot, which fixes the committee's epoch (L-CERTFOLLOW:
+     * upstream checks a CertRB against the committee of the parent's pre-tick ledger state). The
+     * sink always calls this form. A verifier that holds a single committee ignores the slot.
+     *
+     * @param parentSlot the announcing parent RB's slot, or {@code -1} when the sink does not know
+     *     the parent
+     */
+    default CertVerdict verify(byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+      return verify(certBytes, parentAnnounceHash);
+    }
   }
 
   @FunctionalInterface
@@ -797,6 +809,7 @@ public final class EbFoldingBlockSink implements BlockSink {
       announcers.put(HexFormat.of().formatHex(point.hash()), facts.announced());
       pruneAnnouncers(point.slot());
     }
+    Announced certParent = null;
     if (facts != null) {
       if (!facts.certified() && facts.leiosCert().isPresent()) {
         throw new LeiosCertValidationException(
@@ -824,7 +837,12 @@ public final class EbFoldingBlockSink implements BlockSink {
                   + point.slot()
                   + ") has no parent hash to verify certificate against");
         }
-        CertVerdict verdict = certVerifier.verify(certBytes, facts.prevHash());
+        // L-CERTFOLLOW: the committee is the announcing parent's epoch, so the verifier needs the
+        // parent's slot. The parent is resolved once here and reused by the fold below.
+        certParent = resolveParentAnnouncement(facts.prevHash());
+        CertVerdict verdict =
+            certVerifier.verify(
+                certBytes, facts.prevHash(), certParent == null ? -1 : certParent.announceSlot());
         if (verdict == CertVerdict.INVALID) {
           throw new LeiosCertValidationException(
               "cert block "
@@ -868,7 +886,8 @@ public final class EbFoldingBlockSink implements BlockSink {
       }
     }
     if (facts != null && facts.certified()) {
-      Announced parent = resolveParentAnnouncement(facts.prevHash());
+      Announced parent =
+          certParent != null ? certParent : resolveParentAnnouncement(facts.prevHash());
       if (parent == null) {
         // UNOBTAINABLE, not a disagreement: the announced EB was never even identified, so there is
         // nothing to fold on the certificate's authority. Behaviour is deliberately unchanged here

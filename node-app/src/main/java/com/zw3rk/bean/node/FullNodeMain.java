@@ -83,6 +83,7 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosFollowerCertVerifier;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
@@ -1962,12 +1963,33 @@ public final class FullNodeMain {
         // node shape L-CERT exists to defend, since the attacker in that finding IS a producer and
         // the victims are followers. Verifying a certificate needs the committee and τ, not a
         // forging seat.
+        //
+        // L-CERTFOLLOW: with no producer, verify against a committee built from this node's own
+        // ledger state — the producer's derivation, for the announcing parent's epoch. A local
+        // failure there is UNVERIFIABLE, never INVALID: see LeiosFollowerCertVerifier.
+        final EbFoldingBlockSink.CertVerifier followerCertVerifier =
+            followerCertVerifier(
+                ledgerStateTracker,
+                snapshotStateBytes == null && shelleyGenesis.isPresent(),
+                shelleyGenesis,
+                network,
+                leiosParamsForEpoch);
         final EbFoldingBlockSink.CertVerifier liveCertVerifier =
-            (certBytes, parentAnnounceHash) -> {
-              LeiosProducerService lp = leiosProducerRef.get();
-              return lp == null
-                  ? EbFoldingBlockSink.CertVerdict.UNVERIFIABLE
-                  : lp.verifyCert(certBytes, parentAnnounceHash);
+            new EbFoldingBlockSink.CertVerifier() {
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(
+                  byte[] certBytes, byte[] parentAnnounceHash) {
+                return verify(certBytes, parentAnnounceHash, -1);
+              }
+
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(
+                  byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+                LeiosProducerService lp = leiosProducerRef.get();
+                return lp == null
+                    ? followerCertVerifier.verify(certBytes, parentAnnounceHash, parentSlot)
+                    : lp.verifyCert(certBytes, parentAnnounceHash);
+              }
             };
         utxoFoldSink.setCertVerifier(liveCertVerifier);
         utxoFoldSink.setClosureDivergence(closureDivergence);
@@ -6984,6 +7006,44 @@ public final class FullNodeMain {
                 LeiosVotingKeys.maxKeyAgeEpochs(
                     g.maxKesEvolutions(), g.slotsPerKesPeriod(), g.epochLength()))
         .orElse(Long.MAX_VALUE);
+  }
+
+  /**
+   * L-CERTFOLLOW: the certificate verifier a node uses when it does not produce. It builds each
+   * epoch's committee from {@code tracker} exactly as {@link #buildLeiosProducerService} does (same
+   * distribution, same {@code leios_key} join, same epoch schedule), without local pools. With no
+   * tracker, or a schedule that cannot be resolved, it is {@link
+   * EbFoldingBlockSink.CertVerifier#NOT_WIRED} — every certificate UNVERIFIABLE, as before.
+   */
+  static EbFoldingBlockSink.CertVerifier followerCertVerifier(
+      LedgerStateTracker tracker,
+      boolean fromGenesisSeedPresent,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      String network,
+      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch) {
+    if (tracker == null) {
+      return EbFoldingBlockSink.CertVerifier.NOT_WIRED;
+    }
+    final EpochSchedule epochs;
+    try {
+      epochs = followEpochSchedule(fromGenesisSeedPresent, shelleyGenesis, network);
+    } catch (RuntimeException noSchedule) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios follower: no epoch schedule, certificates stay UNVERIFIABLE: " + noSchedule);
+      return EbFoldingBlockSink.CertVerifier.NOT_WIRED;
+    }
+    long maxKeyAge = leiosMaxKeyAgeEpochs(shelleyGenesis);
+    return new LeiosFollowerCertVerifier(
+        epochs::epochOf,
+        LeiosFollowerCertVerifier.fromLedger(
+            () -> tracker.ledgerState().currentEpoch(),
+            epoch ->
+                tracker
+                    .poolDistributionForEpoch(epoch)
+                    .filter(pd -> !pd.pools().isEmpty())
+                    .flatMap(pd -> leiosW32Distribution(tracker, pd, epoch, maxKeyAge)),
+            leiosParamsForEpoch));
   }
 
   private static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
