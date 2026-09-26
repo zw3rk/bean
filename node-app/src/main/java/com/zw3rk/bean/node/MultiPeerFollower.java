@@ -4552,6 +4552,7 @@ public final class MultiPeerFollower {
     // .everyMultiPeerFetchRangeIsBudgetedOrTheAdapterDelegation +
     // Regression_125_reorg_fetch_budget.
     synchronized (selectionMonitor) {
+      long tickStartNanos = System.nanoTime();
       SelectView ourTip = chainDbTipView().orElse(GENESIS_FLOOR);
       Map<String, SelectView> tips = registry.candidateTips();
       // #133: refresh the producer's best-validated-candidate cache from THIS snapshot (off the
@@ -4702,6 +4703,14 @@ public final class MultiPeerFollower {
           // was about to pull it off — the #183 wedge, re-entered through the fall-through. So a
           // held re-anchor ends the tick, exactly as it did before DEF-01.
           if (trustedSeedReanchorHeld) {
+            return;
+          }
+          // F-TICK: the fall-through must not multiply the #125 lock-hold bound. A budget timeout
+          // is a CANNOT_FETCH too, so N hung candidates used to hold selectionMonitor for N x 4 s
+          // (the ticker AND every peer thread's flush wait on it). Once this tick has spent one
+          // fetch budget, end it; the remaining candidates are retried next tick. Fast refusals
+          // still fall through in the same tick, as DEF-01 intends.
+          if ((System.nanoTime() - tickStartNanos) / 1_000_000 >= REORG_FETCH_BUDGET_MILLIS) {
             return;
           }
           remainingTips.remove(peer);
