@@ -132,6 +132,20 @@ public final class Mux implements AutoCloseable {
    */
   public static final long DEFAULT_MAX_INGRESS_BUFFERED_BYTES = 32L << 20;
 
+  /**
+   * N-SDU — the time one inbound SDU may take, from its first header byte to its last payload byte:
+   * ouroboros-network's {@code sduTimeout} (30 s, {@code Ouroboros.Network.ConnectionHandler}),
+   * applied the same way as its socket bearer ({@code Network.Mux.Bearer.Socket.readSocket}). The
+   * wait for the <em>first</em> header byte has no deadline — an idle bearer is bounded by the
+   * socket read timeout and the protocols' own time limits instead. One deadline covers the rest
+   * of the header and the whole payload, and it interrupts a read that is blocked: when it expires
+   * a watchdog closes the bearer, so the blocked read throws. A per-read {@code SO_TIMEOUT} cannot
+   * do this — it resets on every byte, and N2C Unix-socket streams ignore it altogether.
+   *
+   * <p>A full 65 535-byte SDU in 30 s is about 17 kbit/s, so no conforming peer reaches it.
+   */
+  public static final int DEFAULT_SDU_READ_TIMEOUT_MILLIS = 30_000;
+
   private final MuxBearer bearer;
   private final ConcurrentHashMap<Integer, MuxChannel> channels = new ConcurrentHashMap<>();
   // Priority-aware egress gate (replaces the plain egress-lock monitor): serializes bearer writes
@@ -145,6 +159,10 @@ public final class Mux implements AutoCloseable {
   // N-SINK: the direction(s) this side serves, and the bearer-wide un-decoded-byte ceiling.
   private volatile ServedRole servedRole = ServedRole.BOTH;
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
+  // N-SDU: the deadline for one SDU, from its first header byte to its last payload byte.
+  private volatile int sduReadTimeoutMillis = DEFAULT_SDU_READ_TIMEOUT_MILLIS;
+  // Set by the SDU watchdog when it closes the bearer, so the read failure names the deadline.
+  private volatile boolean sduTimedOut;
   private volatile boolean running;
   private volatile boolean closed;
   // True once WE tore the bearer down (close() / the write watchdog) — so the drop log can tell a
@@ -272,6 +290,15 @@ public final class Mux implements AutoCloseable {
   }
 
   /**
+   * N-SDU — override the per-SDU read deadline (ms; see {@link #DEFAULT_SDU_READ_TIMEOUT_MILLIS}).
+   * A non-positive value disables it. Set it before {@link #start()}.
+   */
+  Mux sduReadTimeoutMillis(int millis) {
+    this.sduReadTimeoutMillis = millis;
+    return this;
+  }
+
+  /**
    * The un-decoded bytes every channel on this bearer is holding, totalled (N-SINK). Lock-free: each
    * channel publishes its own backlog volatile, so this costs one read per open channel and never
    * contends with a reader draining one.
@@ -362,6 +389,7 @@ public final class Mux implements AutoCloseable {
    * overwhelming majority of writes that complete in microseconds. The reference is final and the
    * service holds no per-connection state — each write closes over its own bearer. Safe to share
    * across co-resident networks: holds no per-network state; sizing is process-wide by design.
+   * The per-SDU read deadline (N-SDU) arms its watchdog on the same scheduler, for the same reason.
    */
   private static final ScheduledThreadPoolExecutor WRITE_WATCHDOG = newWriteWatchdog();
 
@@ -581,61 +609,11 @@ public final class Mux implements AutoCloseable {
     long bytes = 0;
     try {
       while (running) {
-        bearer.readFully(header, 0, SduHeader.SIZE);
-        SduHeader sdu = SduHeader.decode(header, 0);
+        Sdu in = readSdu(header);
+        SduHeader sdu = in.header();
         int protocolId = sdu.protocolId();
-        // MUX-1 / MUX-A2: refuse an SDU naming a mini-protocol that is not valid on THIS bearer —
-        // an unassigned id, or (when the bearer's id set is known) an id for the other direction
-        // (e.g. an N2C protocol on an N2N bearer). A peer could otherwise force a per-id channel
-        // (each with a buffer) for ids we never serve — a pre-auth heap-exhaustion DoS. A bad id is
-        // a fatal framing violation: tear the whole connection down (propagates to the outer
-        // catch). The trusted path (allowedProtocols == null) admits every assigned id plus the
-        // provisional Leios range [LEIOS_PROTOCOL_MIN, LEIOS_PROTOCOL_MAX] (CIP-0164).
-        boolean valid =
-            allowedProtocols != null
-                ? allowedProtocols.contains(protocolId)
-                : protocolId <= MAX_KNOWN_PROTOCOL
-                    || (protocolId >= LEIOS_PROTOCOL_MIN && protocolId <= LEIOS_PROTOCOL_MAX);
-        if (!valid) {
-          throw new MuxException(
-              "SDU for mini-protocol " + protocolId + " not valid on this bearer");
-        }
-        // N-SINK / MUX-A3: refuse an SDU whose M-bit names a direction this bearer does not serve.
-        // The M-bit is the SENDER's role, so we route it to our OPPOSITE-direction channel; on a
-        // bearer that runs responders only, an M=1 SDU therefore lands in an initiator channel
-        // created on demand that no thread here will ever read — a pure sink, ~55 MiB per inbound
-        // connection across the admitted ids. Checked BEFORE the channel is created and before the
-        // payload is allocated, and fatal like any other framing violation.
-        ServedRole role = servedRole;
         boolean fromResponder = sdu.responder();
-        if ((role == ServedRole.RESPONDER && fromResponder)
-            || (role == ServedRole.INITIATOR && !fromResponder)) {
-          throw new MuxException(
-              "SDU with M="
-                  + (fromResponder ? 1 : 0)
-                  + " for mini-protocol "
-                  + protocolId
-                  + " names a direction this bearer does not serve (serving "
-                  + role
-                  + ")");
-        }
-        // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
-        // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
-        // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
-        int sduCap = MuxChannel.ingressCapFor(protocolId);
-        if (sdu.length() > sduCap) {
-          throw new MuxException(
-              "SDU length "
-                  + sdu.length()
-                  + " for mini-protocol "
-                  + protocolId
-                  + " exceeds cap "
-                  + sduCap);
-        }
-        byte[] payload = new byte[sdu.length()];
-        if (sdu.length() > 0) {
-          bearer.readFully(payload, 0, sdu.length());
-        }
+        byte[] payload = in.payload();
         sdus++;
         bytes += SduHeader.SIZE + sdu.length();
         // The M-bit marks the sender's role; we receive it on our opposite-direction channel.
@@ -715,6 +693,103 @@ public final class Mux implements AutoCloseable {
       bearer.close();
       failIngressWatch();
     }
+  }
+
+  /** One inbound SDU: its decoded header and its payload. */
+  private record Sdu(SduHeader header, byte[] payload) {}
+
+  /**
+   * Read and admit one SDU (N-SDU). The wait for its first header byte has no deadline; from that
+   * byte on, the rest of the header and the whole payload share one {@link #sduReadTimeoutMillis}
+   * deadline, as in ouroboros-network's socket bearer. When the deadline expires a watchdog closes
+   * the bearer, which interrupts the blocked read. The framing checks (MUX-1/MUX-A2, N-SINK,
+   * MUX-A1) run in between, before the payload is allocated.
+   */
+  private Sdu readSdu(byte[] header) {
+    int got = bearer.readSome(header, 0, SduHeader.SIZE);
+    int timeoutMillis = sduReadTimeoutMillis;
+    ScheduledFuture<?> watchdog =
+        timeoutMillis > 0
+            ? WRITE_WATCHDOG.schedule(
+                this::sduDeadlineExpired, timeoutMillis, TimeUnit.MILLISECONDS)
+            : null;
+    try {
+      if (got < SduHeader.SIZE) {
+        bearer.readFully(header, got, SduHeader.SIZE - got);
+      }
+      SduHeader sdu = SduHeader.decode(header, 0);
+      int protocolId = sdu.protocolId();
+      // MUX-1 / MUX-A2: refuse an SDU naming a mini-protocol that is not valid on THIS bearer —
+      // an unassigned id, or (when the bearer's id set is known) an id for the other direction
+      // (e.g. an N2C protocol on an N2N bearer). A peer could otherwise force a per-id channel
+      // (each with a buffer) for ids we never serve — a pre-auth heap-exhaustion DoS. A bad id is
+      // a fatal framing violation: tear the whole connection down (propagates to the outer
+      // catch). The trusted path (allowedProtocols == null) admits every assigned id plus the
+      // provisional Leios range [LEIOS_PROTOCOL_MIN, LEIOS_PROTOCOL_MAX] (CIP-0164).
+      boolean valid =
+          allowedProtocols != null
+              ? allowedProtocols.contains(protocolId)
+              : protocolId <= MAX_KNOWN_PROTOCOL
+                  || (protocolId >= LEIOS_PROTOCOL_MIN && protocolId <= LEIOS_PROTOCOL_MAX);
+      if (!valid) {
+        throw new MuxException(
+            "SDU for mini-protocol " + protocolId + " not valid on this bearer");
+      }
+      // N-SINK / MUX-A3: refuse an SDU whose M-bit names a direction this bearer does not serve.
+      // The M-bit is the SENDER's role, so we route it to our OPPOSITE-direction channel; on a
+      // bearer that runs responders only, an M=1 SDU therefore lands in an initiator channel
+      // created on demand that no thread here will ever read — a pure sink, ~55 MiB per inbound
+      // connection across the admitted ids. Checked BEFORE the channel is created and before the
+      // payload is allocated, and fatal like any other framing violation.
+      ServedRole role = servedRole;
+      boolean fromResponder = sdu.responder();
+      if ((role == ServedRole.RESPONDER && fromResponder)
+          || (role == ServedRole.INITIATOR && !fromResponder)) {
+        throw new MuxException(
+            "SDU with M="
+                + (fromResponder ? 1 : 0)
+                + " for mini-protocol "
+                + protocolId
+                + " names a direction this bearer does not serve (serving "
+                + role
+                + ")");
+      }
+      // MUX-A1: a single SDU cannot legitimately exceed the protocol's reassembly cap (the node's
+      // per-protocol ingress queue bounds it the same way), so reject an over-cap SDU before
+      // allocating its payload — a conformant SDU is at most the egress SDU size, under the cap.
+      int sduCap = MuxChannel.ingressCapFor(protocolId);
+      if (sdu.length() > sduCap) {
+        throw new MuxException(
+            "SDU length "
+                + sdu.length()
+                + " for mini-protocol "
+                + protocolId
+                + " exceeds cap "
+                + sduCap);
+      }
+      byte[] payload = new byte[sdu.length()];
+      if (sdu.length() > 0) {
+        bearer.readFully(payload, 0, sdu.length());
+      }
+      return new Sdu(sdu, payload);
+    } catch (MuxException e) {
+      if (sduTimedOut) {
+        throw new MuxException(
+            "SDU read exceeded the " + timeoutMillis + " ms deadline (peer stalled mid-SDU)", e);
+      }
+      throw e;
+    } finally {
+      if (watchdog != null) {
+        watchdog.cancel(false);
+      }
+    }
+  }
+
+  /** The SDU deadline expired: close the bearer so the blocked read throws (N-SDU). */
+  private void sduDeadlineExpired() {
+    sduTimedOut = true;
+    closedLocally = true; // our teardown (peer stalled mid-SDU), not a peer reset
+    bearer.close();
   }
 
   /**
