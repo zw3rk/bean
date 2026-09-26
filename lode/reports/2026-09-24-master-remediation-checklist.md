@@ -105,7 +105,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 
 - [x] **L-EXU** — Med-High— `C` — **FIXED `2e8d1712e`** — requireExUnits hoisted above requireMinFee AND the minimum computed in BigInteger; the reorder alone is insufficient because maxTxExUnits is unset on tool params and requireFeeAndSize runs no cap. Also fixed the same escape in the tiered ref-script term — **New in bb245a21f:** block path prices ex-units before capping → `ArithmeticException` escapes (single-peer wedge) or negative minFee  
       _ledger-conway · activation: default; SPO block_
-- [ ] **L-FEE-DJ** — Med-High — `C` — L-FEE not applied on the Dijkstra path (Gate B): 2-arg `requireFeeAndSize` prices no script term  
+- [x] **L-FEE-DJ** — **FIXED `393d76b5e`, merged `47d428c9e` (green 9,374)** — both Dijkstra sites price execution units from the witness set, as upstream `getConwayMinFeeTx`. (was: Med-High — `C` — L-FEE not applied on the Dijkstra path (Gate B): 2-arg `requireFeeAndSize` prices no script term  )
       _ledger-dijkstra · activation: magic-164_
 - [ ] **L-ENACT2** — Med-High — `C` — L-RAT retry no-ops after a partial fan-out; validator/mempool stay on stale pparams, boundary marked done  
       _node-app · activation: default, snapshot boot_
@@ -131,14 +131,14 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _storage · activation: default; crash_
 - [x] **S-IMM-ENOSPC** — Med-High— `C` — **FIXED `8fa4914f3`** — a failed append's partial record is truncated; the tail heals only once the open is accepted — Failed append leaves an untruncated partial record; scan heals in place before continuity checks → unopenable store  
       _storage · activation: default; disk full_
-- [ ] **C-KESOC** — Med-High — `C` — `PoolKeys.loadFrom` never checks `kes.skey` ↔ op-cert hot key nor the op-cert cold signature → silent 100 % orphans  
+- [x] **C-KESOC** — **FIXED `a62769160`, merged `cf205b766` (green 9,448 on `798fb72d8`)** — `PoolKeys.loadForForging` checks kes vkey == op-cert hot key and the cold signature; a bad pool is disabled loudly. 54/54 local key sets accepted (independent OpenSSL check agrees). DEPLOY: check darwin-2 keys before rollout. (was: Med-High — `C` — `PoolKeys.loadFrom` never checks `kes.skey` ↔ op-cert hot key nor the op-cert cold signature → silent 100 % orphans  )
       _node-app · activation: default producer_
 
 ## Medium — from the review's prioritized register (21)
 
-- [ ] **K-FPARAM** — Medium — `C` — f = 1/20 hardcoded on the multi-peer validator; forge reads genesis  
+- [x] **K-FPARAM** — **FIXED `c3818e9ce`, merged `cf205b766`** — one genesis `PraosParams` feeds validators, schedule and forge; wiring asserts validator-f == forge-f. Also fixed a live split: the forge used `fromDouble(0.05)` ≠ exactly 1/20. (was: Medium — `C` — f = 1/20 hardcoded on the multi-peer validator; forge reads genesis  )
       _node-app · activation: latent (all nets 0.05)_
-- [ ] **K-ETASWALLOW** — Medium — `C` — From-genesis η engine swallows a fold failure; block stays adopted, VRF contribution lost  
+- [x] **K-ETASWALLOW** — **FIXED `a6c2921fc`, merged `cf205b766`** — fold failures are counted holes; η for later epochs is vetoed until a refold heals; count-and-veto chosen over rethrow (a rethrow would wedge the all-or-nothing sink). (was: Medium — `C` — From-genesis η engine swallows a fold failure; block stays adopted, VRF contribution lost  )
       _node-app · activation: magic-164 producer_
 - [x] **F-SINKROLL** — Medium— `C` — **FIXED `2e51e33fb`** — fanOutContained runs every child then rethrows the first fault with the rest suppressed; the coordinator still sees the failure and still rolls the chain store back — `CompositeBlockSink.rollbackTo/begin/endReorgBatch` fan out with no containment (unlike `applyBlock`)  
       _consensus · activation: structural_
@@ -166,7 +166,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _storage · activation: reset path_
 - [x] **S-IMM-FSYNCERR** — Medium— `P` — **FIXED `a66f425f9`** — a failed segment fsync is fatal for durability — Failed segment fsync retried then believed; `durableTip` advances over dropped pages  
       _storage · activation: fsync error_
-- [ ] **C-KESGEN** — Medium — `C` — `slotsPerKESPeriod`/`maxKESEvolutions` compiled (129 600 / 62); devnet genesis says 60  
+- [x] **C-KESGEN** — **FIXED `c3818e9ce`, merged `cf205b766`** — `PraosParams` reads slotsPerKESPeriod/maxKESEvolutions from genesis, fails closed. (was: Medium — `C` — `slotsPerKESPeriod`/`maxKESEvolutions` compiled (129 600 / 62); devnet genesis says 60  )
       _node-app · activation: non-public nets_
 - [x] **L-GOVPRUNE** — Medium— `C` — **FIXED `bb2c5c346`** — GovState prunes per upstream proposalsApplyEnactment, rollback-safe. Before this an enacted TreasuryWithdrawals could be ratified AGAIN at every boundary — Live `GovState` never drops enacted/expired proposals; post-snapshot proposals never expire  
       _ledger-conway / node-app · activation: default snapshot boot_
@@ -237,12 +237,12 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 These are the ten the 09-23 checklist would have you skip entirely.
 
 - [x] **L-A1** — **FIXED `22ca13fcf`** — the gate reconstructs the ledger at the exact common ancestor (new AnchoredBranchLedger, extracted from SinglePeerValidationWindow); anything not retained at that point stays STATE_UNAVAILABLE so ENFORCE would refuse it. Default stays MONITOR. (was: High — OPEN; re-ranked — the blocker is wiring, not machinery (F-P2MULTI note))
-- [ ] **L-SDH** — High — OPEN (`ConwayTx.java:457` still `skipValue`)
+- [x] **L-SDH** — **FIXED `ebb801fb7` + `a52b9532a`, merged `798fb72d8`** — script_data_hash computed per upstream; equals the declared hash on 3,450/3,450 real txs (mainnet/preprod/preview, PV8–11, V1/V2/V3). Mempool enforces; block path COUNTS only (`-Dcardano.bean.scriptIntegrity.blockEnforce=true` to reject) pending a follow soak. (was: High — OPEN (`ConwayTx.java:457` still `skipValue`))
 - [x] **L-A3** — **FIXED `10ba0ed24`** — the self-adopt checks the forged block is still on the selected chain, then applies and drains, all under the one adoption lock a reorg must also take. Race tests are deterministic (LockSupport.getBlocker, no sleeps). (was: High — OPEN (`ProducerWiring.java:384-390` unchanged))
 - [x] **L-SNAP** — **PARTIALLY REAL — FIXED `a9eed2151`.** Verified against cardano-ledger and a real 3.2M-entry preview Mithril snapshot: the decoder failed open on MALFORMED bytes (short key zero-padded, over-long VarLen wrapping, asset count 2^31 going negative) but no real snapshot reaches those paths, so the bootstrap UTxO was never corrupted. The review's proposed fix (share LedgerSnapshotCodec's TxIn decoder) was WRONG — that decoder fails the real snapshot at output 0. Follow-ups (34-byte keys, LedgerSnapshotReader) owner-approved and in progress. (was: High — OPEN (not re-derived this pass))
 - [x] **N-W3** — **FIXED `51e4736cd` + `7ac424ef5` (+ fixture `43a0ff1d0`, owner-approved), merged `08b8de836`** — the CIP LeiosFetch block collect is bounded and an unrequested block is rejected. (was: High — OPEN)
 - [x] **S-FLUSH** — **FIXED `f81efaf57` + `5f27f53d4` + `c4545fee9`** (incl. the restoreSettled twin) — a failed commit publishes nothing; a memtable Present at or below the flushed frontier is tombstoned. Also closed two wedges the review did not name: nextRunSeq advancing after the AFTER_RUN_WRITE fault point, and a torn MANIFEST.tmp blocking every later manifest write. (was: High — OPEN; new twin at `SnapshotUtxoLsm.restoreSettled:782-788`)
-- [ ] **P-PEEL** — High — OPEN
+- [x] **P-PEEL** — **FIXED `9224ba349` + `87872d79f`, merged `798fb72d8`** — one definite byte-string wrapper as the pinned deserializer; V3 rejects trailing bytes. Owner decision: also refuse raw-flat scripts (fixture repair approved) — in progress on `fix/script-integrity-strict`. (was: High — OPEN)
 - [x] **A-ERA** — **FIXED `ecca411e8`, merged `08b9a6205`** — `LedgerAccountingProvider.eraForProtocol` maps 9–11 to Conway and refuses 12+ (was `default -> CONWAY`, so a Dijkstra block folded with Conway rules); `HeaderFacts.Era` now derives from the canonical registry; `Regression_a_era_single_era_identity` guards drift and shows 8 real blocks dispatch unchanged. Owner decision: `codecsImplemented` stays false, doc-only (nothing reads it). Deferred, filed as A-ERA-FORGE: `ForgeLoop:1117`/`ProducerWiring:830` forge Conway for an unknown major when `servedPParams` is unset; `NodeFollower:1659`, `N2cWiring:106`, `FullNodeMain:5502` default the tip era to Conway. (was: High — OPEN; era discriminants also narrowed off the wire (D-REFTYPE)
 - [x] **L-CKPT** — **FIXED `d015c8fc5`** — checkpoint carries rewardFeeSnapshot; also fixed LedgerAccountingProvider overwriting the frozen value with the live fee pot on every rollback. FORMAT_VERSION 7→8, v2–v7 still load. (was: High — OPEN (`rewardFeeSnapshot`); S-4 `byte[]`/`ArrayList` half FIXED, `HashMap` pre-size half OPEN (Low — behind the container SHA-256))
 - [x] **L-TERM** — **FIXED `4f0e94a0d`** — validCommitteeTerm enforced at RATIFY, inclusive, max term read from the pparams as they evolve within the boundary; unreadable ⇒ refuse (conservative). Owner-approved fixture value (committeeMaxTermLength 0→100) in LedgerAccountingGovernanceStateTest. (was: Med-High — OPEN)
@@ -252,8 +252,8 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [ ] **L-A4r** — Medium
 - [ ] **L-TRACK** — Medium
 - [ ] **N-SDU** — Medium
-- [ ] **P-FLAT** — Medium — sharpened: a 4096-bit RSA modulus zigzags to 4097 bits and is false-rejected by `MAX_NATURAL_BITS`
-- [ ] **P-EQ** — Medium
+- [x] **P-FLAT** — **FIXED `d9dc3ba3e`, merged `798fb72d8`** — filler grammar, UTF-8 strictness, PV11 bounds. The sharpened 4096-bit RSA claim was REFUTED (cap is 4,102 bits). Owner decision: enforce missing-filler and lift the integer cap to match upstream — in progress on `fix/script-integrity-strict`. (was: Medium — sharpened: a 4096-bit RSA modulus zigzags to 4097 bits and is false-rejected by `MAX_NATURAL_BITS`)
+- [x] **P-EQ** — **FIXED `7095fbade` + `be1ba2b41`, merged `798fb72d8`** — measured first: 834.7 ms/816.6 ms quadratic → 0.29 ms/1.16 ms linear; old code kept as the test oracle. ConformanceTest 999/0 before and after. (was: Medium)
 - [ ] **M-GOD2** — Medium
 - [ ] **M-EBTTL** — Medium
 - [ ] **N-HS** — Medium
@@ -422,10 +422,18 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [ ] **L-CERTFOLLOW** — High — a pure follower cannot derive the Leios committee, so L-CERT's common
       case is MONITOR/body-only rather than verified. `CommitteeState` is entangled with the
       producer's state machine. Does not affect darwin-2, which produces.
-- [ ] **RUL-81** — Dijkstra's `batchNonDistinctRefScriptsSize` against governance-updatable pparam 35,
+- [x] **RUL-81** — **FIXED `2a93c0a55`, merged `47d428c9e` (green 9,374)** — cap = governed `maxRefScriptSizePerTx` (Dijkstra pparam index 32), summed over parent + sub-txs; Conway keeps 204,800. Limit: raise binds only if bean holds a Dijkstra-length pparam array on magic-164 (unverified); pparams 34/36/37 still defaults. (was: Dijkstra's `batchNonDistinctRefScriptsSize` against governance-updatable pparam 35,)
       batch-scoped. Conway's hardcoded 204 800 is correct there only while bean treats pparams 34-37
       as defaults.
 - [ ] **S-FLUSH twin** — `SnapshotUtxoLsm.restoreSettled:782-788`, reported alongside S-FLUSH.
+
+- [x] **RUL-03-ISVALID** — found by the L-FEE-DJ agent 2026-09-25. **FIXED `615745f22` + `3a3d16ca8`, merged `d6d8cf4b0` (green 9,448 on `798fb72d8`).** The block path applied the ref-script cap, the certificate-deposit check and the pool-retirement-epoch check to `is_valid=false` txs; upstream runs them only under `Phase2Valid` (Conway `Rules/Ledger.hs:376-381`, Dijkstra `:418-423`). A canonical block with such a tx would have been falsely rejected (#156 class). `3a3d16ca8` reverses BEAN-AR-20260818-04 / L-PRET's claim that these apply to invalid txs.
+- [ ] **ISVALID-GAPS** — bean checks LESS than upstream (not over-strict): `validateTreasuryValue` and `validateWithdrawalsDelegated` are unimplemented; on the invalid branch bean skips value conservation and checks collateral key witnesses only (upstream runs both before the split); block-level `maxRefScriptSizePerBlock` (`Conway/Rules/Bbody.hs`) is unimplemented and must count INVALID txs too.
+- [ ] **A-ERA-FORGE** — `ForgeLoop:1117` / `ProducerWiring:830` forge a Conway block for an unknown protocol major when `servedPParams` is unset; `NodeFollower:1659`, `N2cWiring:106`, `FullNodeMain:5502` default the tip era to Conway. Needs a new forge outcome reason.
+- [ ] **KGP-RESIDUE** — hardcoded consensus constants left by C-KESGEN/K-FPARAM: `PeerHeaderValidator.forSnapshot` history depth 2160; snapshot reward `SLOT_COEFF_INVERSE = 20`; `ForgeServeMain` 129600/62 (takes no genesis); turbo residue boot 80·k window.
+- [ ] **D-ENV-CONWAYTX** — `ConwayTx.decodeTransaction` rejects an indefinite-length tx envelope that upstream (`peekTokenType`) accepts. **Owner decision 2026-09-26: keep rejecting**; no such envelope is known on chain. Revisit if one appears.
+- [ ] **L-SDH-BLOCKENFORCE** — L-SDH counts block-path script-integrity mismatches but does not reject; flip `-Dcardano.bean.scriptIntegrity.blockEnforce` default after a follow soak shows 0 divergences.
+- [ ] **POP-KEYREG-GEN** — `LeiosKeyRegistrationMain` defaults to W35 → `SIGNING_SUITE` unless a flag is passed; the deployed network is W36+ (`POP_SUITE`). In progress on `fix/keyreg-generation` (conditional refusal on a Leios network). The wallet's PoP code lives outside this repo.
 
 ## Not findings — tracked so they are not rediscovered
 
