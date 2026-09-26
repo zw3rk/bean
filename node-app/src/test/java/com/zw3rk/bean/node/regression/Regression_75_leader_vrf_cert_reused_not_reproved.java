@@ -86,8 +86,10 @@ final class Regression_75_leader_vrf_cert_reused_not_reproved {
     ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2160);
     // 8-arg constructor: (…, slotsPerKesPeriod, protocolMajor, protocolMinor); maxKesEvolutions
     // defaults to Sum6Kes.PERIODS, so any led slot in [0, 3000) is inside the opcert's KES window.
+    // Protocol major 9 (Conway): bean refuses to forge at a pre-Conway major (A-ERA-FORGE), and
+    // the major plays no part in the leader-VRF cert reuse this test pins.
     return new ForgeLoop(
-        chainDb, keys.vrf(), keys.coldVkey(), keys.opcert(), kes, SLOTS_PER_KES_PERIOD, 0, 0);
+        chainDb, keys.vrf(), keys.coldVkey(), keys.opcert(), kes, SLOTS_PER_KES_PERIOD, 9, 0);
   }
 
   @Test
