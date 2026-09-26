@@ -130,28 +130,28 @@ public final class PeerSharing {
   public static PeerAddress decodePeerAddress(CborReader r) {
     long arity = r.readArrayHeader();
     long disc = r.readUInt();
-    return switch ((int) disc) {
-      case 0 -> {
-        if (arity != 3) {
-          throw new ProtocolException("IPv4 peerAddress expected arity 3, got " + arity);
-        }
-        long addr = ipv4Swap(readWord32(r, "ipv4 addr"));
-        int port = readPort(r);
-        yield new PeerAddress.Ipv4(addr, port);
+    // Compare the whole discriminator: an (int) narrowing would read 2^32 as IPv4.
+    if (disc == 0) {
+      if (arity != 3) {
+        throw new ProtocolException("IPv4 peerAddress expected arity 3, got " + arity);
       }
-      case 1 -> {
-        if (arity != 6) {
-          throw new ProtocolException("IPv6 peerAddress expected arity 6, got " + arity);
-        }
-        long w1 = readWord32(r, "ipv6 w1");
-        long w2 = readWord32(r, "ipv6 w2");
-        long w3 = readWord32(r, "ipv6 w3");
-        long w4 = readWord32(r, "ipv6 w4");
-        int port = readPort(r);
-        yield new PeerAddress.Ipv6(w1, w2, w3, w4, port);
+      long addr = ipv4Swap(readWord32(r, "ipv4 addr"));
+      int port = readPort(r);
+      return new PeerAddress.Ipv4(addr, port);
+    }
+    if (disc == 1) {
+      if (arity != 6) {
+        throw new ProtocolException("IPv6 peerAddress expected arity 6, got " + arity);
       }
-      default -> throw new ProtocolException("unexpected peerAddress discriminator " + disc);
-    };
+      long w1 = readWord32(r, "ipv6 w1");
+      long w2 = readWord32(r, "ipv6 w2");
+      long w3 = readWord32(r, "ipv6 w3");
+      long w4 = readWord32(r, "ipv6 w4");
+      int port = readPort(r);
+      return new PeerAddress.Ipv6(w1, w2, w3, w4, port);
+    }
+    throw new ProtocolException(
+        "unexpected peerAddress discriminator " + Long.toUnsignedString(disc));
   }
 
   /** A request the responder handles in {@code StIdle}: share more peers, or done. */
@@ -167,25 +167,26 @@ public final class PeerSharing {
   public static Request decodeRequest(CborReader r) {
     long arity = r.readArrayHeader();
     long tag = r.readUInt();
-    return switch ((int) tag) {
-      case 0 -> {
-        if (arity != 2) {
-          throw new ProtocolException("MsgShareRequest expected arity 2, got " + arity);
-        }
-        long amount = r.readUInt();
-        if (amount > 0xFF) {
-          throw new ProtocolException("MsgShareRequest amount out of word8 range: " + amount);
-        }
-        yield new Request.ShareRequest((int) amount);
+    // Compare the whole tag: an (int) narrowing would read 2^32 as MsgShareRequest.
+    if (tag == 0) {
+      if (arity != 2) {
+        throw new ProtocolException("MsgShareRequest expected arity 2, got " + arity);
       }
-      case 2 -> {
-        if (arity != 1) {
-          throw new ProtocolException("MsgDone expected arity 1, got " + arity);
-        }
-        yield new Request.Done();
+      long amount = r.readUInt();
+      if (amount < 0 || amount > 0xFF) {
+        throw new ProtocolException(
+            "MsgShareRequest amount out of word8 range: " + Long.toUnsignedString(amount));
       }
-      default -> throw new ProtocolException("unexpected PeerSharing request tag " + tag);
-    };
+      return new Request.ShareRequest((int) amount);
+    }
+    if (tag == 2) {
+      if (arity != 1) {
+        throw new ProtocolException("MsgDone expected arity 1, got " + arity);
+      }
+      return new Request.Done();
+    }
+    throw new ProtocolException(
+        "unexpected PeerSharing request tag " + Long.toUnsignedString(tag));
   }
 
   // ---- decode helpers: reject non-conformant wire values as protocol errors ---------------
