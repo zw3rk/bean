@@ -169,11 +169,6 @@ public final class FullNodeMain {
   /** Total ada supply in lovelace (45e9 ADA) — the reward calculation's {@code maxSupply}. */
   private static final long MAX_LOVELACE_SUPPLY = 45_000_000_000_000_000L;
 
-  /**
-   * Inverse of the active-slot coefficient f = 1/20 (Preview/Preprod/mainnet) for the reward calc.
-   */
-  private static final long SLOT_COEFF_INVERSE = 20L;
-
   /** Default mempool byte budget (4 MiB), matching cardano-node's default. */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
 
@@ -882,6 +877,11 @@ public final class FullNodeMain {
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();
+    // K-OBSOLETE: the single-peer header monitor refuses (enforce) every header once the ledger has
+    // ENACTED a protocol major bean does not support — upstream's ObsoleteNode envelope check.
+    if (headerMonitor != null && snapshotQueryState != null) {
+      headerMonitor.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryState));
+    }
 
     AtomicBoolean running = new AtomicBoolean(true);
     AtomicBoolean relayHealthReady =
@@ -2517,7 +2517,7 @@ public final class FullNodeMain {
             network,
             snapshotStateBytes,
             snapshotPoint,
-            praos.securityParam(), // K-KPARAM: the genesis k, not the per-magic table
+            praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
             chainDb,
             dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
             // reads)
@@ -5555,6 +5555,8 @@ public final class FullNodeMain {
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
     // era exactly like the N2N diffusion era arm and the N2C served-era supplier below.
+    // A-ERA-FORGE: an unknown tip era reads as "not Dijkstra", which is harmless: it only decides
+    // whether a submitted tx is reshaped, and the mempool still validates the result.
     mempool.setDijkstraTip(
         () ->
             chainDb
@@ -6094,12 +6096,11 @@ public final class FullNodeMain {
                   leadershipGateEpoch,
                   poolDistr,
                   epochs,
-                  activeSlotCoeff,
-                  stabilityWindow,
-                  praos.slotsPerKesPeriod(), // C-KESGEN
-                  praos.maxKesEvolutions(),
-                  2160);
+                  praos); // f, ⌈4k/f⌉, KES bounds and history depth k (KGP-RESIDUE)
           v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
+          if (snapshotQueryStateForOcert != null) { // K-OBSOLETE: upstream's ObsoleteNode check
+            v.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryStateForOcert));
+          }
           return v;
         };
     if (nonceCheckpointer != null) {
@@ -7064,9 +7065,40 @@ public final class FullNodeMain {
         networkSystemStart(magic).isPresent(),
         genesisBootstrap,
         resume,
-        SLOT_COEFF_INVERSE,
+        snapshotRewardSlotCoeffInverse(snapshotStateBytes, shelleyGenesis),
         MAX_LOVELACE_SUPPLY,
         undoDepthK);
+  }
+
+  /**
+   * The ENACTED protocol major of the served pparams, for the accept-side {@code ObsoleteNode}
+   * check (K-OBSOLETE). Governance keeps the served pparams current ({@code GovernanceEnactor}); a
+   * header's own major is only a signal and is never read here.
+   */
+  static java.util.function.LongSupplier enactedProtocolMajor(SnapshotNodeQueryState served) {
+    return () -> Enact.protocolVersionOf(served.protocolParametersCbor()).major();
+  }
+
+  /**
+   * The reward calculation's {@code 1/f} on the snapshot (and TRUST-resume) path, from the genesis
+   * f (KGP-RESIDUE). It was a compiled 20. Zero when there is no snapshot: the factory then reads
+   * the genesis bootstrap's own value and never looks at this one.
+   *
+   * @throws IllegalStateException on a snapshot boot without a genesis (K-KPARAM: no network has an
+   *     assumable constant), or when the genesis f is not {@code 1/n}
+   */
+  static long snapshotRewardSlotCoeffInverse(
+      byte[] snapshotStateBytes, Optional<ShelleyGenesis> shelleyGenesis) {
+    if (snapshotStateBytes == null) {
+      return 0L;
+    }
+    ShelleyGenesis genesis =
+        shelleyGenesis.orElseThrow(
+            () ->
+                new IllegalStateException(
+                    "no shelley genesis, so the reward calculation's active-slot coefficient is"
+                        + " unknown (KGP-RESIDUE). Pass --shelley-genesis for this network."));
+    return PraosParams.rewardSlotCoeffInverse(genesis.activeSlotCoeffRatio());
   }
 
   /**

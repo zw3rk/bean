@@ -1651,6 +1651,12 @@ public final class NodeFollower {
    * <p>Package-visible so the multi-peer follow path ({@code FullNodeMain} → {@code
    * MultiPeerFollower.tcpFactory}) threads the identical live-tip era arm (LF-8, #187) — a leios
    * producer under {@code --peers} diffuses through {@code MultiPeerFollower}, not this class.
+   *
+   * <p>A-ERA-FORGE: the Conway default is deliberate and harmless. The tip era is empty only for an
+   * empty chain or an ns8 index beyond every known era, and the follower never stores a header of
+   * an era it cannot parse. The value only tags the txids/txs this node diffuses; a wrong tag makes
+   * a peer refuse the tx, which is the same outcome as not diffusing it. No block is validated or
+   * forged from it. Throwing here instead would end the tx-submission session.
    */
   static int currentEraIndex(ChainDb chainDb) {
     return chainDb

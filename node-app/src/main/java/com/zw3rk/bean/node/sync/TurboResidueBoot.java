@@ -25,6 +25,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.HeaderMonitor;
+import com.zw3rk.bean.node.PraosParams;
 import com.zw3rk.bean.node.TurboResidueNonceCheckpoint;
 import com.zw3rk.bean.node.replay.DalekBatchVerifier;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
@@ -180,7 +181,8 @@ public final class TurboResidueBoot {
    * @param network the network name (for the epoch schedule the nonce fold ticks over)
    * @param snapshotStateBytes the loaded snapshot state (null ⇒ not a snapshot boot ⇒ skip)
    * @param snapshotPoint the snapshot chain point S (the seed the settled fold starts from)
-   * @param securityParam k — the settled/volatile boundary depth (blocks)
+   * @param praos the genesis Praos constants: k is the settled/volatile boundary depth (blocks),
+   *     and the nonce checkpoint freezes the candidate nonce at their {@code ⌈4k/f⌉} (KGP-RESIDUE)
    * @param chainDb the live block store to advance (its tip after the run IS the handoff point)
    * @param dbDir the per-node state dir — the checkpoint lives at {@code <dbDir>/praos-nonce}, the
    *     same path {@code followMultiPeer} reads (honouring {@code --db-dir}, FX4)
@@ -192,7 +194,7 @@ public final class TurboResidueBoot {
       String network,
       byte[] snapshotStateBytes,
       Point snapshotPoint,
-      long securityParam,
+      PraosParams praos,
       ChainDb chainDb,
       Path dbDir,
       LiveUtxo snapshotUtxo) {
@@ -237,19 +239,20 @@ public final class TurboResidueBoot {
           new ResidueLedgerStore(
               chainDb, lsm, ResidueLedgerStore.batchVerifier(replay), raw -> {}, snapshotPoint);
       TurboResidueCatchUp.Config cfg =
-          TurboResidueCatchUp.Config.forNetwork(fetchPeers, networkMagic, 21600, securityParam);
+          TurboResidueCatchUp.Config.forNetwork(
+              fetchPeers, networkMagic, 21600, praos.securityParam());
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
               "[turbo-residue] EXPERIMENTAL multi-peer bulk catch-up over the settled residue from"
                   + " snapshot slot %d via %d peer(s) (k=%d)",
-              snapshotPoint.slotNo(), fetchPeers.size(), securityParam));
+              snapshotPoint.slotNo(), fetchPeers.size(), praos.securityParam()));
       TurboResidueCatchUp.Result result = new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
       if (!result.ran() || store.storedBlocks() == 0) {
         return; // nothing settled to hand off — the follower does the whole gap + its own seed
       }
       writeMultiPeerNonceCheckpoint(
-          chainDb, dbDir, network, securityParam, snapshotStateBytes, snapshotPoint.hash());
+          chainDb, dbDir, network, praos, snapshotStateBytes, snapshotPoint.hash());
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -269,14 +272,15 @@ public final class TurboResidueBoot {
       ChainDb chainDb,
       Path dbDir,
       String network,
-      long securityParam,
+      PraosParams praos,
       byte[] snapshotStateBytes,
       byte[] snapshotHash) {
     PraosNonces snapNonces = SnapshotLoader.loadNonces(snapshotStateBytes);
     long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
     Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
     EpochSchedule epochs = EpochSchedule.forNetwork(network);
-    long stabilityWindow = HeaderMonitor.randomnessStabilisationWindow(securityParam);
+    // KGP-RESIDUE: ⌈4k/f⌉ from the genesis f — it was 80·k, which is the window only at f = 1/20.
+    long stabilityWindow = praos.randomnessStabilisationWindow();
     Path checkpointFile = PraosNonceCheckpoint.defaultPath(dbDir);
     TurboResidueNonceCheckpoint.writeAtHandoff(
         chainDb,

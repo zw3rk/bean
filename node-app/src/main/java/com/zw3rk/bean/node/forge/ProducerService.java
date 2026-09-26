@@ -1579,6 +1579,7 @@ public final class ProducerService {
       case FORGE_VETO -> BlockProducer.OutcomeReason.FORGE_VETO;
       case TIP_MOVED -> BlockProducer.OutcomeReason.TIP_MOVED;
       case BLOCK_TOO_LARGE -> BlockProducer.OutcomeReason.BLOCK_TOO_LARGE;
+      case ERA_NOT_FORGEABLE -> BlockProducer.OutcomeReason.ERA_NOT_FORGEABLE;
       case NOT_LED -> producerReason;
     };
   }
@@ -1588,7 +1589,14 @@ public final class ProducerService {
       return scheduledLeader;
     }
     return switch (reason) {
-      case FORGED, KES_EXPIRED, FORGE_VETO, TIP_MOVED, BLOCK_TOO_LARGE, EXCEPTION -> Boolean.TRUE;
+      case FORGED,
+          KES_EXPIRED,
+          FORGE_VETO,
+          TIP_MOVED,
+          BLOCK_TOO_LARGE,
+          ERA_NOT_FORGEABLE,
+          EXCEPTION ->
+          Boolean.TRUE;
       case NOT_LED -> Boolean.FALSE;
       case NO_ETA, NO_SIGMA, CHAIN_VETO, LOCAL_SLOT_SUPPRESSED -> null;
     };

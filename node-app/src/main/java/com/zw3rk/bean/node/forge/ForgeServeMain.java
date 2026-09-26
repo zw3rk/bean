@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.BlockForge;
-import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.crypto.Vrf;
@@ -25,6 +24,8 @@ import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.node.PraosParams;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
 import com.zw3rk.bean.node.relay.MempoolTxConsumer;
@@ -39,6 +40,8 @@ import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -51,9 +54,11 @@ import java.util.regex.Pattern;
  * election against the real ledger.
  *
  * <p>Args: {@code <pool-keys-dir> <epoch-nonce-hex> [port] [testnet-magic] [activeSlotsCoeff-den]
- * [tx-file] [n2c-socket]}. The epoch nonce is the genesis epoch's (from {@code cardano-cli query
- * protocol-state}); a fresh relay node on the same genesis computes the same nonce. Forges block 0
- * (prev_hash null, the genesis successor) at the first slot the pool leads, then serves it.
+ * [tx-file] [n2c-socket]}. k, f and the KES bounds are read from {@code
+ * <pool-keys-dir>/../../shelley-genesis.json}; {@code activeSlotsCoeff-den}, when given, must agree
+ * with it. The epoch nonce is the genesis epoch's (from {@code cardano-cli query protocol-state});
+ * a fresh relay node on the same genesis computes the same nonce. Forges block 0 (prev_hash null,
+ * the genesis successor) at the first slot the pool leads, then serves it.
  *
  * <p>Beyond the M3.5 cross-check it now runs a shared {@link Mempool}: peers' transactions arrive
  * over N2N TxSubmission2 and a local client's (e.g. {@code cardano-cli transaction submit
@@ -66,17 +71,6 @@ public final class ForgeServeMain {
   private static final System.Logger LOG = System.getLogger(ForgeServeMain.class.getName());
 
   private ForgeServeMain() {}
-
-  /**
-   * The security parameter k — <b>mainnet's</b>.
-   *
-   * <p>K-KPARAM residual: this genesis-devnet forge/serve harness takes a bare {@code magic}
-   * argument and no genesis, so it cannot resolve the devnet's real k the way {@link
-   * com.zw3rk.bean.node.FullNodeMain} does via {@code SecurityParam}. Its store therefore
-   * tolerates a deeper roll than a small-k devnet permits — acceptable for a single-pool devnet
-   * harness that never follows a public chain.
-   */
-  private static final int SECURITY_PARAM_K = ConsensusConstants.MAINNET_SECURITY_PARAM_K;
 
   /** Default mempool byte budget (4 MiB). */
   private static final long DEFAULT_MEMPOOL_BYTES = 4L << 20;
@@ -114,16 +108,23 @@ public final class ForgeServeMain {
       LOG.log(
           System.Logger.Level.WARNING,
           "usage: ForgeServeMain <pool-keys-dir> <epoch-nonce-hex> [port=4001] [magic=42]"
-              + " [f-den=10] [tx-file] [n2c-socket=db/node.socket]");
+              + " [f-den, a cross-check: f comes from the genesis] [tx-file]"
+              + " [n2c-socket=db/node.socket]");
       System.exit(2);
     }
     Path poolDir = Path.of(args[0]);
     byte[] epochNonce = HexFormat.of().parseHex(args[1].trim());
     int port = args.length > 2 ? Integer.parseInt(args[2]) : 4001;
     long magic = args.length > 3 ? Long.parseLong(args[3]) : 42L;
-    Ratio f = Ratio.of(1, args.length > 4 ? Long.parseLong(args[4]) : 10);
+    // KGP-RESIDUE: k, f and the KES bounds come from the devnet's shelley-genesis (the sibling
+    // file the system start is read from), never from compiled mainnet constants.
+    PraosParams praos =
+        praosFromGenesis(
+            siblingGenesis(poolDir),
+            magic,
+            args.length > 4 ? OptionalLong.of(Long.parseLong(args[4])) : OptionalLong.empty());
+    Ratio f = praos.activeSlotCoeff();
     Ratio sigma = Ratio.of(1, 1); // the sole pool holds all active stake
-    long slotsPerKesPeriod = 129_600;
 
     // The shared mempool: seeded from the optional tx-file (one standalone tx CBOR hex per line),
     // fed by N2N TxSubmission2 (peers) and N2C LocalTxSubmission (cardano-cli), and drained by the
@@ -137,7 +138,8 @@ public final class ForgeServeMain {
     Vrf.KeyPair vrf = new Vrf.KeyPair(keys.vrfVerificationKey(), keys.vrfSecretKey());
 
     Path dbDir = Files.createTempDirectory("cardano-bean-forge-serve");
-    ChainDb chainDb = new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), SECURITY_PARAM_K);
+    ChainDb chainDb =
+        new ChainDb(new ImmutableDb(dbDir.resolve("immutable")), praos.securityParam());
     // The forge loop below runs forever, so on a graceful shutdown (SIGTERM/SIGINT) close
     // (flush + fsync) the chain DB (C-2) and delete the temp DB directory (which we would
     // otherwise leak, M-8).
@@ -149,11 +151,9 @@ public final class ForgeServeMain {
                   deleteRecursively(dbDir);
                 },
                 "forge-shutdown"));
-    // The genesis maxKESEvolutions the network enforces on operational certificates (62 on Cardano
-    // mainnet/preview/preprod) — the forge must stop at this bound, not the KES scheme's structural
-    // 64, or it would produce a block the network rejects as KESAfterEndOCERT near KES end-of-life
-    // (CONS-7).
-    int maxKesEvolutions = 62;
+    // The genesis maxKESEvolutions the network enforces on operational certificates — the forge
+    // must stop at this bound, not the KES scheme's structural 64, or it would produce a block the
+    // network rejects as KESAfterEndOCERT near KES end-of-life (CONS-7, C-KESGEN).
     ForgeLoop loop =
         new ForgeLoop(
             chainDb,
@@ -161,8 +161,8 @@ public final class ForgeServeMain {
             keys.coldVerificationKey(),
             keys.opcert(),
             keys.kes(),
-            slotsPerKesPeriod,
-            maxKesEvolutions,
+            praos.slotsPerKesPeriod(),
+            praos.maxKesEvolutions(),
             // protocol_version: the major is chain-specific (devnet default, overridable per
             // network
             // via the system property — on a real network it must equal the enacted major); the
@@ -273,9 +273,42 @@ public final class ForgeServeMain {
     System.out.printf("seeded %d transaction(s) into the mempool from %s%n", seeded, file);
   }
 
+  /** The devnet genesis: {@code <pool-keys-dir>/../../shelley-genesis.json}. */
+  static Path siblingGenesis(Path poolDir) {
+    return poolDir.toAbsolutePath().getParent().getParent().resolve("shelley-genesis.json");
+  }
+
+  /**
+   * Resolve the devnet's Praos constants from its genesis (KGP-RESIDUE, K-KPARAM).
+   *
+   * <p>The harness used to forge with mainnet's k = 2160, {@code slotsPerKESPeriod} 129 600 and
+   * {@code maxKESEvolutions} 62, and with f from an argument. On a devnet with other values it
+   * signed blocks that every other node rejects. It already required the sibling genesis for the
+   * system start, so it now reads its constants from the same file instead of taking a second
+   * argument. There is no fallback: a missing or unreadable genesis refuses the start, as {@code
+   * SecurityParam} does for the node.
+   *
+   * @param fDenominatorArg the legacy {@code [f-den]} argument, if given. Existing invocations
+   *     still parse, but the value is only a cross-check now: one that contradicts the genesis
+   *     refuses the start, because with two values of f the forge elects itself on slots that every
+   *     validator rejects
+   * @throws java.io.IOException when the genesis cannot be read
+   * @throws IllegalStateException when the genesis is invalid or contradicts {@code [f-den]}
+   */
+  static PraosParams praosFromGenesis(Path genesis, long magic, OptionalLong fDenominatorArg)
+      throws java.io.IOException {
+    PraosParams praos =
+        PraosParams.resolve(magic, Optional.of(ShelleyGenesis.parse(Files.readString(genesis))));
+    if (fDenominatorArg.isPresent()) {
+      praos.requireSameActiveSlotCoeff(
+          Ratio.of(1, fDenominatorArg.getAsLong()), "the ForgeServeMain [f-den] argument");
+    }
+    return praos;
+  }
+
   /** The chain's system start (UTC) from the sibling {@code shelley-genesis.json}. */
   private static Instant readSystemStart(Path poolDir) throws java.io.IOException {
-    Path genesis = poolDir.getParent().getParent().resolve("shelley-genesis.json");
+    Path genesis = siblingGenesis(poolDir);
     Matcher m =
         Pattern.compile("\"systemStart\"\\s*:\\s*\"([^\"]+)\"").matcher(Files.readString(genesis));
     if (!m.find()) {
