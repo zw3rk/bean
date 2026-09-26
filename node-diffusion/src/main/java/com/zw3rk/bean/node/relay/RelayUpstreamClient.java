@@ -282,8 +282,10 @@ public final class RelayUpstreamClient {
                 READ_TIMEOUT_MILLIS,
                 RelayUpstreamProtocols.PROTOCOLS,
                 AGGRESSIVE_KEEPALIVE_SECONDS);
+        // N-HS: initiatorOnly=false. This bearer runs the responder bundle below (the relay
+        // follows our chain over it), so it is InitiatorAndResponderDiffusionMode.
         HandshakeResult handshake =
-            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic);
+            HandshakeClient.negotiate(mux.channel(MiniProtocolId.HANDSHAKE), networkMagic, false);
         if (handshake instanceof HandshakeResult.Accepted) {
           // N-PROMO: watch for promotion evidence BEFORE the response goes out, so the relay's
           // first post-promotion SDU cannot slip past the watch.
