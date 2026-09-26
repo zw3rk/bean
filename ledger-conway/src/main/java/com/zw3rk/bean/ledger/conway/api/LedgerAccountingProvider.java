@@ -705,7 +705,7 @@ public final class LedgerAccountingProvider {
           foldValidOutputs(transaction);
           pendingTreasuryDonation = Math.addExact(pendingTreasuryDonation, transaction.donation());
           TxStakeCerts certificates = effects.stakeCertificates();
-          if (!certificates.isEmpty()) {
+          if (certificates.hasLedgerEffect()) {
             ledger.applyStakeCerts(certificates);
           }
           if (effects.bodyFormat() == LedgerStateEventProjection.BodyFormat.CONWAY) {

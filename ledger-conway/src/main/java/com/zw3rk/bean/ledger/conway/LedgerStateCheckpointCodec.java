@@ -127,6 +127,20 @@ public final class LedgerStateCheckpointCodec {
    * entries and are independent: each reader decides from its own entry's count. A v2–v7 stream
    * must still carry exactly 5 there.
    *
+   * <p>v9 (L-REFUND-DREPSEED) appends the <b>recorded DRep deposits</b> ({@link
+   * LedgerState.Snapshot#drepDeposits()} — upstream's {@code DRepState.drepDeposit} per registered
+   * DRep), a twentieth top-level field: the top-level arity grows from 21 to 22, and the
+   * version/arity pair check keeps a v9 stream from being read as a v6–v8 one. A v2–v8 checkpoint
+   * decodes with no deposits, so every DRep falls back to the refund rule's parameter bound — the
+   * pre-bump behaviour — and a producer restart needs no wipe.
+   *
+   * <p><b>A state with no recorded DRep deposit is written as v8</b>, byte-identical to what the
+   * v8 writer produced. This is the same minimal-encoding rule the self-describing entries already
+   * follow (an unstaged reward-params entry keeps its v7 five elements): the version word names the
+   * layout the stream actually uses, never more. A v8 reader can therefore still read such a
+   * stream, correctly — it lacks nothing — while a stream that does carry DRep deposits is v9 and
+   * refused by a v8 reader, which is what the bump is for.
+   *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
    * different mechanics: this codec already versions itself and reads every prior version, so
@@ -134,9 +148,11 @@ public final class LedgerStateCheckpointCodec {
    * introducing versioning where none exists — its own workstream, on its own recorded trigger.
    * Coupling them would have parked this correctness fix behind that one.
    */
-  public static final int FORMAT_VERSION = 8;
+  public static final int FORMAT_VERSION = 9;
 
-  /** The prior versions v8 still decodes (see the version history above). */
+  /** The prior versions v9 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V8 = 8;
+
   private static final int FORMAT_VERSION_V7 = 7;
 
   private static final int FORMAT_VERSION_V6 = 6;
@@ -154,7 +170,10 @@ public final class LedgerStateCheckpointCodec {
    * v7's addition is nested inside each stake snapshot and v8's inside the pots entry, not new
    * top-level fields.
    */
-  private static final int TOP_ARITY = 21;
+  private static final int TOP_ARITY_V8 = 21;
+
+  /** The v9 top-level arity: v8's plus the recorded DRep deposits. */
+  private static final int TOP_ARITY = 22;
 
   /** The v5 top-level arity ({@code <18 payload fields>}), still decodable. */
   private static final int TOP_ARITY_V5 = 20;
@@ -170,7 +189,8 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
-      case FORMAT_VERSION, FORMAT_VERSION_V7, FORMAT_VERSION_V6 -> TOP_ARITY;
+      case FORMAT_VERSION -> TOP_ARITY;
+      case FORMAT_VERSION_V8, FORMAT_VERSION_V7, FORMAT_VERSION_V6 -> TOP_ARITY_V8;
       case FORMAT_VERSION_V5 -> TOP_ARITY_V5;
       default -> TOP_ARITY_LEGACY;
     };
@@ -193,7 +213,12 @@ public final class LedgerStateCheckpointCodec {
   /** Serialize a checkpoint to a self-describing, deterministically-ordered CBOR byte string. */
   public static byte[] encode(LedgerState.Snapshot s) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(TOP_ARITY).writeText(MAGIC).writeUInt(FORMAT_VERSION);
+    // v9 only when there is a DRep deposit to carry; otherwise exactly the v8 layout (see
+    // FORMAT_VERSION).
+    boolean v9 = !s.drepDeposits().isEmpty();
+    w.writeArrayHeader(v9 ? TOP_ARITY : TOP_ARITY_V8)
+        .writeText(MAGIC)
+        .writeUInt(v9 ? FORMAT_VERSION : FORMAT_VERSION_V8);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
     writeOptionalPots(w, s.pots(), s.rewardFeeSnapshot());
@@ -216,6 +241,10 @@ public final class LedgerStateCheckpointCodec {
     writeLeiosKeys(w, s.poolLeiosKeys());
     // v6: the mid-epoch treasury_donation accumulator.
     w.writeUInt(s.pendingTreasuryDonation());
+    // v9: the recorded DRep deposits.
+    if (v9) {
+      writeCredLongMap(w, s.drepDeposits());
+    }
     return w.toByteArray();
   }
 
@@ -457,11 +486,16 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY && topArity != TOP_ARITY_V5 && topArity != TOP_ARITY_LEGACY) {
+    if (topArity != TOP_ARITY
+        && topArity != TOP_ARITY_V8
+        && topArity != TOP_ARITY_V5
+        && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
               + TOP_ARITY
               + " (or the older "
+              + TOP_ARITY_V8
+              + " / "
               + TOP_ARITY_V5
               + " / "
               + TOP_ARITY_LEGACY
@@ -474,6 +508,7 @@ public final class LedgerStateCheckpointCodec {
     }
     int version = Math.toIntExact(r.readUInt());
     if (version != FORMAT_VERSION
+        && version != FORMAT_VERSION_V8
         && version != FORMAT_VERSION_V7
         && version != FORMAT_VERSION_V6
         && version != FORMAT_VERSION_V5
@@ -491,7 +526,7 @@ public final class LedgerStateCheckpointCodec {
     PotsEntry potsEntry = readOptionalPots(r);
     Map<Long, RewardParams> stagedRewardParams = new HashMap<>();
     Optional<RewardParams> rewardParams =
-        readOptionalRewardParams(r, version >= FORMAT_VERSION ? stagedRewardParams : null);
+        readOptionalRewardParams(r, version >= FORMAT_VERSION_V8 ? stagedRewardParams : null);
     Map<String, PoolParameters> poolParams = readPoolParamsMap(r);
     Map<String, byte[]> registeredPools = readStrBytesMap(r);
     Map<Credential, byte[]> delegations = readCredBytesMap(r);
@@ -513,6 +548,8 @@ public final class LedgerStateCheckpointCodec {
     // v6: the mid-epoch treasury_donation accumulator; absent (and zero) before v6, which is the
     // pre-bump behaviour exactly — an older checkpoint restores as it always did.
     long pendingTreasuryDonation = version >= FORMAT_VERSION_V6 ? r.readUInt() : 0L;
+    // v9: the recorded DRep deposits; absent (and empty) before v9 — the parameter-bound fallback.
+    Map<Credential, Long> drepDeposits = version >= FORMAT_VERSION ? readCredLongMap(r) : Map.of();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -535,7 +572,8 @@ public final class LedgerStateCheckpointCodec {
         poolLeiosKeys,
         pendingTreasuryDonation,
         potsEntry.feeSnapshot(),
-        stagedRewardParams);
+        stagedRewardParams,
+        drepDeposits);
   }
 
   private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {

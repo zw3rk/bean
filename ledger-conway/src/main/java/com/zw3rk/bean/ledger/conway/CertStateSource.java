@@ -34,7 +34,12 @@ public interface CertStateSource {
   /** Return one parent-state snapshot covering every requested credential and pool, or null. */
   CertState snapshot(Collection<Credential> credentials, Collection<String> poolIds);
 
-  /** Stake credentials whose parent membership can affect these transactions. */
+  /**
+   * Credentials whose parent state can affect these transactions: stake credentials (membership
+   * and deposit) and, since L-REFUND-DREPSEED, DRep credentials (the recorded deposit a {@code
+   * unreg_drep_cert} must refund exactly). One collection serves both: a projection resolves each
+   * requested credential against the stake and the DRep records independently.
+   */
   static Set<Credential> credentialsFor(Collection<Transaction> transactions) {
     Set<Credential> credentials = new LinkedHashSet<>();
     for (Transaction tx : transactions) {
@@ -43,6 +48,8 @@ public interface CertStateSource {
           case Cert.RegStaking registration -> credentials.add(registration.stake());
           case Cert.RegDeleg registration -> credentials.add(registration.stake());
           case Cert.UnRegStaking deregistration -> credentials.add(deregistration.stake());
+          case Cert.RegDRep registration -> credentials.add(registration.drep());
+          case Cert.UnRegDRep deregistration -> credentials.add(deregistration.drep());
           default -> {
             // Other certificate kinds do not change stake-account registration membership.
           }

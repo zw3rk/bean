@@ -297,7 +297,7 @@ public final class MultiEraStakingReplay {
       mutated = true; // everything below mutates; a throw past here cannot be treated as a no-op
       ls.applyTransaction(tx);
       ls.accrueFees(tx.fee());
-      if (!certs.isEmpty()) {
+      if (certs.hasLedgerEffect()) {
         ls.applyStakeCerts(certs);
       }
       // Fold the committee hot-key authorizations from the already-decoded certs (no extra decode).
@@ -354,7 +354,7 @@ public final class MultiEraStakingReplay {
         }
         ls.accrueTreasuryDonation(level.tx());
         StakeDelegationCerts.TxStakeCerts certs = certsPerLevel.get(i);
-        if (!certs.isEmpty()) {
+        if (certs.hasLedgerEffect()) {
           ls.applyStakeCerts(certs);
         }
         foldCommitteeCerts(level.tx().certificates().certs(), committeeSink);

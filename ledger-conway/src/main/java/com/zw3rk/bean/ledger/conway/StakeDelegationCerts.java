@@ -91,7 +91,31 @@ public final class StakeDelegationCerts {
           PoolRegistration,
           PoolRetirement,
           LeiosKeyRegistration,
+          DRepRegistration,
+          DRepDeregistration,
           MirMove {}
+
+  /**
+   * A DRep registration ({@code reg_drep_cert}, tag 16) and the deposit it recorded. L-REFUND-DREPSEED:
+   * upstream stores {@code drepDeposit = ppDRepDeposit} in the new {@code DRepState}, and a
+   * chain-valid tag 16 declares exactly that parameter ({@code ConwayDRepIncorrectDeposit}
+   * otherwise — {@code Conway/Rules/GovCert.hs:210-232}), so the declared coin IS the recorded one.
+   */
+  public record DRepRegistration(Credential drep, long deposit) implements StakeCert {
+    public DRepRegistration {
+      java.util.Objects.requireNonNull(drep, "drep");
+    }
+  }
+
+  /**
+   * A DRep deregistration ({@code unreg_drep_cert}, tag 17): the DRep leaves {@code vsDReps} and
+   * its recorded deposit is refunded ({@code Conway/Rules/GovCert.hs:234-255}).
+   */
+  public record DRepDeregistration(Credential drep) implements StakeCert {
+    public DRepDeregistration {
+      java.util.Objects.requireNonNull(drep, "drep");
+    }
+  }
 
   /**
    * A stake-credential registration (Conway {@code reg_cert} 7 / deprecated {@code
@@ -269,14 +293,51 @@ public final class StakeDelegationCerts {
       List<PoolRetirement> poolRetirements,
       java.util.Map<Credential, Long> registrationDeposits,
       List<MirMove> mirMoves,
-      List<StakeCert> ordered) {
+      List<StakeCert> ordered,
+      // L-REFUND-DREPSEED: the DRep registrations (16) and deregistrations (17), in wire order. Kept
+      // out of `ordered` and of isEmpty(): they bind no stake, pool or pot — they touch only the
+      // recorded-DRep-deposit map, which no stake certificate touches, so folding them after
+      // `ordered` is order-equivalent to upstream's single in-order CERTS fold.
+      List<StakeCert> drepCerts) {
 
     /**
-     * {@code ordered} is normalised to an immutable copy (never {@code null}); the type-bucketed
-     * lists keep their existing (uncopied) semantics.
+     * {@code ordered} and {@code drepCerts} are normalised to immutable copies (never {@code
+     * null}); the type-bucketed lists keep their existing (uncopied) semantics.
      */
     public TxStakeCerts {
       ordered = ordered == null ? List.of() : List.copyOf(ordered);
+      drepCerts = drepCerts == null ? List.of() : List.copyOf(drepCerts);
+    }
+
+    /** Without DRep certificates — the pre-L-REFUND-DREPSEED shape. */
+    public TxStakeCerts(
+        List<PoolDelegation> poolDelegations,
+        List<Credential> stakeRegistrations,
+        List<Credential> stakeDeregistrations,
+        List<PoolRegistration> poolRegistrations,
+        List<PoolRetirement> poolRetirements,
+        java.util.Map<Credential, Long> registrationDeposits,
+        List<MirMove> mirMoves,
+        List<StakeCert> ordered) {
+      this(
+          poolDelegations,
+          stakeRegistrations,
+          stakeDeregistrations,
+          poolRegistrations,
+          poolRetirements,
+          registrationDeposits,
+          mirMoves,
+          ordered,
+          List.of());
+    }
+
+    /**
+     * Whether folding this transaction changes {@link LedgerState} at all: a stake/pool/pot effect
+     * ({@code !isEmpty()}) or a DRep deposit record. The gate every fold site must use — {@link
+     * #isEmpty()} alone would skip a transaction whose only certificate is a DRep registration.
+     */
+    public boolean hasLedgerEffect() {
+      return !isEmpty() || !drepCerts.isEmpty();
     }
 
     public static final TxStakeCerts EMPTY =
@@ -442,6 +503,7 @@ public final class StakeDelegationCerts {
     // in lock-step for callers that only need presence. A combined register+delegate cert (11/13)
     // appends a StakeRegistration then a PoolDelegation, mirroring registerStakeKey >> delegate.
     List<StakeCert> ordered = new ArrayList<>();
+    List<StakeCert> drepCerts = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -600,8 +662,18 @@ public final class StakeDelegationCerts {
               ordered.add(mir);
               read += 1; // the nested move_instantaneous_reward array (cert element index 1)
             }
-            // tag 5 (genesis_key_delegation), 9 (vote-only), 14–18 (committee/DRep) carry no
-            // stake/pool/pot binding: skip whole.
+            case 16 -> { // (16, drep_credential, coin, anchor / null) — reg_drep_cert
+              Credential drep = readCredential(r);
+              drepCerts.add(new DRepRegistration(drep, r.readUInt()));
+              read += 2; // the anchor is consumed by the trailing skip
+            }
+            case 17 -> { // (17, drep_credential, coin) — unreg_drep_cert
+              drepCerts.add(new DRepDeregistration(readCredential(r)));
+              read += 1; // the refund is consumed by the trailing skip
+            }
+            // tag 5 (genesis_key_delegation), 9 (vote-only), 14/15 (committee) and 18
+            // (update_drep: expiry + anchor only, no deposit) carry no stake/pool/pot/deposit
+            // binding: skip whole.
             default -> {}
           }
           // Consume any fields of this certificate we did not read, to leave the reader aligned.
@@ -617,7 +689,8 @@ public final class StakeDelegationCerts {
         poolRetirements,
         registrationDeposits,
         mirMoves,
-        ordered);
+        ordered,
+        drepCerts);
   }
 
   /**

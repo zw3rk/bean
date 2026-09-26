@@ -365,6 +365,31 @@ public final class SnapshotGovStateLoader {
    * keys) — the CURRENT registrations at the snapshot point, which the live vote-delegation fold
    * continues from. (The pulser's {@code psDRepState} is the same map frozen a boundary earlier.)
    */
+  public static Map<Credential, Long> decodeDRepDeposits(byte[] rawVState) {
+    // L-REFUND-DREPSEED: each registered DRep -> its recorded deposit, DRepState field 2 of the
+    // snapshot's VState (DRepState = [drepExpiry, drepAnchor, drepDeposit, drepDelegs], upstream
+    // DRep.hs EncCBOR DRepState; the deposit is a CompactForm Coin, a uint on the wire).
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
+    Map<Credential, Long> out = new LinkedHashMap<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          Credential drep = readCredential(r);
+          long n = r.readArrayHeader(); // DRepState
+          if (n < 3) {
+            throw new IllegalStateException("DRepState has " + n + " fields, expected 4");
+          }
+          r.skipValue(); // drepExpiry
+          r.skipValue(); // drepAnchor
+          out.put(drep, r.readUInt()); // drepDeposit
+          for (long i = 3; i < n; i++) {
+            r.skipValue(); // drepDelegs
+          }
+        });
+    return out;
+  }
+
   public static java.util.Set<Credential> decodeRegisteredDReps(byte[] rawVState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
     r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]
