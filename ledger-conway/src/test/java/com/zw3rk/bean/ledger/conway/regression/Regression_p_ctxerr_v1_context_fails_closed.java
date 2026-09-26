@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -196,7 +197,8 @@ final class Regression_p_ctxerr_v1_context_fails_closed {
                         new UplcAst.Term.Constant(
                             new UplcAst.Const.IntegerValue(BigInteger.ZERO))))));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V1, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V1,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   private static WitnessSet wsV1(WitnessSet.Redeemer... redeemers) {
@@ -224,7 +226,8 @@ final class Regression_p_ctxerr_v1_context_fails_closed {
                             new UplcAst.Const.IntegerValue(BigInteger.ZERO))))));
     WitnessSet.PlutusScript v2 =
         new WitnessSet.PlutusScript(
-            WitnessSet.PlutusScript.Language.V2, UplcFlatEncoder.encode(p));
+            WitnessSet.PlutusScript.Language.V2,
+            new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
     return new WitnessSet(
         List.of(), List.of(), List.of(), List.of(v2), List.of(), List.of(), List.of(spend(0)));
   }

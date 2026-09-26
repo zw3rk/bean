@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -69,7 +70,8 @@ final class Regression_phase2_multi_mint_script_pairing {
                 UplcAst.Name.deBruijn(0),
                 new UplcAst.Term.Constant(new UplcAst.Const.IntegerValue(BigInteger.valueOf(k)))));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   /** A V3 validator {@code (lam ctx error)} — ignores its context and always fails. */
@@ -79,7 +81,8 @@ final class Regression_phase2_multi_mint_script_pairing {
             new UplcAst.Version(1, 1, 0),
             new UplcAst.Term.Lambda(UplcAst.Name.deBruijn(0), new UplcAst.Term.Error()));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   private static WitnessSet.Redeemer mint(int index) {

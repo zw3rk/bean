@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -76,7 +77,8 @@ final class Regression_ar2_26_phase2_uses_enacted_protocol_major {
   private static WitnessSet.PlutusScript v3Script(String program) {
     UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse(program));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   /**

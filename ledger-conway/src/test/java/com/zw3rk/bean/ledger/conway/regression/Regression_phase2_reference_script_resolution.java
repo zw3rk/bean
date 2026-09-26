@@ -66,7 +66,8 @@ final class Regression_phase2_reference_script_resolution {
   private static WitnessSet.PlutusScript alwaysSucceedsV3() {
     var prog = UplcParser.toDeBruijn(UplcParser.parse("(program 1.1.0 (lam ctx (con unit ())))"));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(prog));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(prog)).toByteArray());
   }
 
   /** A Conway post-alonzo TxOut {0:addr, 1:coin, 3:#6.24([type, scriptbytes])}. */

@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.regression;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -72,7 +73,8 @@ final class Regression_led1_mempool_exunits_before_phase2 {
   private static WitnessSet.PlutusScript v3Script(String program) {
     UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse(program));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   private static byte[] id(int n) {

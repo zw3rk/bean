@@ -90,17 +90,21 @@ final class ScriptValidityTagTest {
           WitnessSet.PlutusScript pass =
               new WitnessSet.PlutusScript(
                   WitnessSet.PlutusScript.Language.V3,
-                  UplcFlatEncoder.encode(
-                      UplcParser.toDeBruijn(
-                          UplcParser.parse("(program 1.0.0 (lam ctx (con unit ())))"))));
+                  new CborWriter()
+                      .writeBytes(
+                          UplcFlatEncoder.encode(
+                              UplcParser.toDeBruijn(UplcParser.parse("(program 1.0.0 (lam ctx (con unit ())))"))))
+                      .toByteArray());
           assertThrows(ValidationException.class, () -> applyFalsePlutus(pass, 10));
 
           WitnessSet.PlutusScript failing =
               new WitnessSet.PlutusScript(
                   WitnessSet.PlutusScript.Language.V3,
-                  UplcFlatEncoder.encode(
-                      UplcParser.toDeBruijn(
-                          UplcParser.parse("(program 1.0.0 (lam ctx (error)))"))));
+                  new CborWriter()
+                      .writeBytes(
+                          UplcFlatEncoder.encode(
+                              UplcParser.toDeBruijn(UplcParser.parse("(program 1.0.0 (lam ctx (error)))"))))
+                      .toByteArray());
           LedgerValidator applied = applyFalsePlutus(failing, 20);
           assertFalse(
               applied.contains(new Transaction.Input(filled(32, 21), 0)),

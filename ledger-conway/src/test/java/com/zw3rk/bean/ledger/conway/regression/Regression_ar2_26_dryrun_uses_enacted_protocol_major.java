@@ -80,7 +80,8 @@ final class Regression_ar2_26_dryrun_uses_enacted_protocol_major {
   private static WitnessSet.PlutusScript v3Script(String source) {
     UplcAst.Program program = UplcParser.toDeBruijn(UplcParser.parse(source));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(program));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(program)).toByteArray());
   }
 
   /** Succeeds, but mentions a builtin PlutusV3 only gets at PV11. */
