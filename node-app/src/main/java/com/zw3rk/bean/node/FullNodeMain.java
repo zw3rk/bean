@@ -930,18 +930,26 @@ public final class FullNodeMain {
     // is
     // our UTxO-overlay checkpoint slot, so we never prune the point a restart resumes from.
     final LiveUtxo overlayForPrune = snapshotUtxo;
-    HistoryRetention.startPruner(
-        HistoryRetention.policy(cfg.historyRetention(), target),
-        chainDb,
-        // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net).
-        // Without this it is the one store that never sheds history while the chain does, so its
-        // file and its per-record in-memory index grow monotonically for the process lifetime.
-        ebTxStore,
+    final java.util.function.LongSupplier foldFrontierSlot =
         () ->
             overlayForPrune != null && overlayForPrune.currentPoint() != null
                 ? overlayForPrune.currentPoint().slot()
-                : Long.MAX_VALUE,
+                : Long.MAX_VALUE;
+    HistoryRetention.startPruner(
+        HistoryRetention.policy(cfg.historyRetention(), target),
+        chainDb,
+        // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net), so
+        // a non-archival node drops certified and uncertified EB history with the blocks.
+        ebTxStore,
+        foldFrontierSlot,
         running::get);
+    // S-EBTX-GROW: under ANY retention, including the archival default, collect the EBs no settled
+    // CertRB certified — upstream's volatile LeiosDb partition. Certified closures stay, like
+    // upstream's immutable partition and like the settled blocks that reference them. Inert off a
+    // Leios net, and until the boot re-fold has rebuilt the certified set.
+    if (ebTxStore != null) {
+      HistoryRetention.startEbTxCollector(ebTxStore, chainDb, foldFrontierSlot, running::get);
+    }
     // The shared ConsumerRegistry + DiffusionTracker are constructed EARLIER (before
     // startRelayClients, A2) so the relay-egress serve path is instrumented too — the serve paths
     // (RelayServer inbound + MultiPeerFollower outbound duplex + the producer→relay egress) feed
@@ -4410,6 +4418,9 @@ public final class FullNodeMain {
     EbFoldingBlockSink.ClosureResolver bootEbTxs =
         (slot, ebHash) -> {
           if (ebTxStore != null) {
+            // S-EBTX-GROW: the replay asks only for certified EBs' closures (the parent a CertRB
+            // certifies), so this is where the whole local chain's certified set is rebuilt.
+            ebTxStore.markCertified(slot, ebHash);
             Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
             if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
               return sidecar;
@@ -4467,6 +4478,12 @@ public final class FullNodeMain {
               }
             };
     FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+    if (ebTxStore != null) {
+      // S-EBTX-GROW: the replay walked every block the local chain holds and marked the EB each
+      // CertRB certifies, so the in-memory certified set is now complete for the chain on disk.
+      // Only now may the sidecar collect uncertified EBs; the live fold marks the rest.
+      ebTxStore.markCertifiedSetComplete();
+    }
   }
 
   /**

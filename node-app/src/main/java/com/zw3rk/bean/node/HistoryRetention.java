@@ -100,11 +100,11 @@ public final class HistoryRetention {
    * As {@link #startPruner(RetentionPolicy, ChainDb, LongSupplier, BooleanSupplier)} but also pruning
    * the Leios EB transaction sidecar on the same horizon.
    *
-   * <p>{@code ebTxStore} is {@code null} off a Leios network. When present it is append-only and its
-   * in-memory {@code (slot, ebHash) -> offset} index grows one entry per record for the process
-   * lifetime, so without this it is the one store that never sheds history while {@link ChainDb} does
-   * — disk and heap climb monotonically on a long-running Leios node. Driving both from one horizon
-   * keeps the sidecar aligned with the settled chain it annotates.
+   * <p>{@code ebTxStore} is {@code null} off a Leios network. Under a non-archival policy this drops
+   * EB history — certified and uncertified — below the same horizon as the blocks, keeping the
+   * sidecar aligned with the settled chain it annotates. Under the archival default this starts
+   * nothing; the sidecar is then bounded by {@link #startEbTxCollector}, which runs under every
+   * policy.
    */
   public static Thread startPruner(
       RetentionPolicy policy,
@@ -133,5 +133,87 @@ public final class HistoryRetention {
             safeCheckpointSlot,
             PRUNE_INTERVAL);
     return pruner.start(running);
+  }
+
+  /**
+   * Start the uncertified-EB collector for the Leios EB transaction sidecar (S-EBTX-GROW), under
+   * every retention policy including the archival default. Returns the collector thread.
+   *
+   * <p><b>The bound, and why it matches upstream.</b> The sidecar persists the closure of every EB
+   * the node observes, and most never get certified. The Haskell node splits its LeiosDb the same
+   * way this does: a volatile partition that its ChainDB GC evicts by slot once an EB is older than
+   * the immutable tip and no cert-RB pinned it, and an immutable partition that keeps the closure
+   * of every EB an immutable cert-RB certifies, for ledger replay, and grows with the chain
+   * (ouroboros-consensus#2261, {@code leiosDbGarbageCollect} / {@code leiosDbPromoteToImmutable}).
+   * So an archival node keeps certified closures as long as it keeps the blocks, and nothing else.
+   *
+   * <p><b>Frontier.</b> A record is collected when its announce slot is below {@code min(settled
+   * tip slot, fold frontier)} and the fold never asked for it as a certified closure. Below that
+   * frontier, an announcing block on our chain has its successor — the only block that can
+   * certify it — at or below a block the fold has already applied, so its certification (if any)
+   * was already seen. {@code foldFrontierSlot} is the UTxO overlay's current point: on a restart
+   * the follow resumes from the EARLIER of the chain tip and that point, and everything above it
+   * is still to be re-folded, so nothing above it is collected.
+   */
+  public static Thread startEbTxCollector(
+      EbTxStore ebTxStore, ChainDb chainDb, LongSupplier foldFrontierSlot, BooleanSupplier running) {
+    LongSupplier settledSlot = () -> chainDb.settledTip().map(StoredBlock::slotNo).orElse(0L);
+    java.util.concurrent.atomic.AtomicBoolean announcedWaiting =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    Thread t =
+        Thread.ofVirtual()
+            .name("eb-tx-collector")
+            .unstarted(
+                () -> {
+                  while (running.getAsBoolean()) {
+                    try {
+                      collectUncertifiedEbTxs(
+                          ebTxStore, settledSlot, foldFrontierSlot, announcedWaiting);
+                    } catch (RuntimeException e) {
+                      LOG.log(
+                          System.Logger.Level.WARNING,
+                          "eb-tx-collector tick failed (continuing): " + e);
+                    }
+                    try {
+                      Thread.sleep(PRUNE_INTERVAL);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                      return;
+                    }
+                  }
+                });
+    t.start();
+    return t;
+  }
+
+  /**
+   * One collector tick: drop the sidecar's uncertified EBs below {@code min(settledSlot,
+   * foldFrontierSlot)}, returning how many were removed. A no-op, logged once, until the store's
+   * certified set is complete (the boot re-fold rebuilds it; a node that never runs one keeps every
+   * observed EB, as before). Package-visible for tests.
+   */
+  static long collectUncertifiedEbTxs(
+      EbTxStore ebTxStore,
+      LongSupplier settledSlot,
+      LongSupplier foldFrontierSlot,
+      java.util.concurrent.atomic.AtomicBoolean announcedWaiting) {
+    if (!ebTxStore.certifiedSetComplete()) {
+      if (announcedWaiting.compareAndSet(false, true)) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            "📦 eb-txs: uncertified-EB collection waits for the from-genesis re-fold to rebuild the"
+                + " certified set; until then every observed EB is kept");
+      }
+      return 0;
+    }
+    long frontier = Math.min(settledSlot.getAsLong(), foldFrontierSlot.getAsLong());
+    long removed = ebTxStore.pruneUncertifiedBelow(frontier);
+    if (removed > 0) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🧹 eb-txs: collected %d uncertified EB record(s) below slot %d", removed, frontier));
+    }
+    return removed;
   }
 }

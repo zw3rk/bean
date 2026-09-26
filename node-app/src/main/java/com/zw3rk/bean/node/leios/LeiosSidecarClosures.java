@@ -53,6 +53,10 @@ public final class LeiosSidecarClosures {
    * memory and write through (#193 — this is what makes the boot re-fold replayable), else read the
    * sidecar back. {@code sidecar == null} (non-Leios, no store) ⇒ the bare in-memory resolver,
    * behaviour-identical to the historical wiring.
+   *
+   * <p>Every lookup also marks {@code (slot, ebHash)} certified in the sidecar ({@link
+   * EbTxStore#markCertified}): a resolver is only ever asked for a certified EB's closure, and
+   * the mark is what keeps that closure out of the sidecar's uncertified-EB collection.
    */
   public static EbFoldingBlockSink.ClosureResolver live(
       EbFoldingBlockSink.ClosureResolver inMemory, EbTxStore sidecar) {
@@ -60,6 +64,12 @@ public final class LeiosSidecarClosures {
       return inMemory;
     }
     return (slot, ebHash) -> {
+      // S-EBTX-GROW: every caller of a ClosureResolver asks for the closure of a CERTIFIED EB (the
+      // one a CertRB's parent announced: EbFoldingBlockSink.heldClosure, MempoolPruneBlockSink).
+      // Record that before anything else — including when the closure is not held yet — so the
+      // sidecar's uncertified-EB collection never drops a closure the chain references, even one
+      // a repair lands later for a CertRB that was conceded body-only.
+      sidecar.markCertified(slot, ebHash);
       Optional<List<byte[]>> resolved = inMemory.resolve(slot, ebHash);
       if (resolved.isPresent() && !resolved.get().isEmpty()) {
         // #193 persist-through: first-writer-wins per (slot, EB hash) — an EB's closure is

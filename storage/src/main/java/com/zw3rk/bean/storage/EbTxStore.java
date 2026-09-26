@@ -31,7 +31,9 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import java.util.zip.CRC32;
 
 /**
@@ -86,13 +88,29 @@ import java.util.zip.CRC32;
  * <b>last-write-wins</b> (the newest complete record); an EB at a given point is immutable, so that
  * is a rewrite of identical content.
  *
- * <p><b>Retention.</b> {@link #pruneBelow} drops every record announced below a horizon slot and
- * <em>reclaims the disk</em> by rewriting the survivors, so a long-running Leios node's sidecar and
- * its in-memory index stay bounded instead of growing monotonically for the process lifetime. The
- * horizon has the same meaning as {@link ImmutableDb#pruneBelow}'s and comes from the same {@link
- * RetentionPolicy#horizonSlot}, so block history and EB history retire together (the boot re-fold
- * only ever reads EB txs for blocks the {@link ImmutableDb} still holds). Granularity is one
- * record, not one segment, so unlike the block store nothing rounds up.
+ * <p><b>Retention (S-EBTX-GROW).</b> Every observed EB is persisted, and most are never certified.
+ * Two collections bound the file and its in-memory index; both reclaim the disk by rewriting the
+ * survivors, one record at a time (nothing rounds up to a segment).
+ *
+ * <ul>
+ *   <li>{@link #pruneUncertifiedBelow} runs under <b>every</b> retention policy, including the
+ *       archival default. It drops the EBs below a frontier that the fold never asked for as a
+ *       certified closure ({@link #markCertified}). Certified closures stay for as long as the
+ *       store does: the boot re-fold and the settled replay need them, exactly as upstream keeps
+ *       them in its immutable LeiosDb partition while its volatile partition is collected. So on
+ *       an archival node the sidecar grows with the certified EBs of the chain it holds — like the
+ *       {@link ImmutableDb} beside it — and not with every EB ever seen.
+ *   <li>{@link #pruneBelow} runs only under a non-archival {@code --history-retention}. It drops
+ *       every record announced below the horizon, certified or not; the horizon comes from the
+ *       same {@link RetentionPolicy#horizonSlot} as {@link ImmutableDb#pruneBelow}'s, so block
+ *       history and EB history retire together.
+ * </ul>
+ *
+ * <p>The certified marks live in memory only. A restart therefore forgets them, and {@link
+ * #pruneUncertifiedBelow} collects nothing until {@link #markCertifiedSetComplete} says the set is
+ * whole again — the node says so after the from-genesis boot re-fold, which walks every block the
+ * chain holds and marks each certified EB. Legacy (slot-only) records are never collected by it:
+ * their certification cannot be told.
  *
  * <p><b>Concurrency.</b> {@link #put} and {@link #pruneBelow} are {@code synchronized} (append /
  * rewrite + fsync + index publish under the monitor); {@link #get} is lock-free — it reads the
@@ -138,6 +156,19 @@ public final class EbTxStore implements AutoCloseable {
   private final Path dir;
   private final Path dataFile;
 
+  /**
+   * EBs the fold has asked for as certified closures in this process (S-EBTX-GROW). A key may be
+   * marked before its record exists (the fold asks, a repair delivers later); it still protects
+   * the record once it lands. Trimmed by {@link #pruneBelow}.
+   */
+  private final Set<EbKey> certified = ConcurrentHashMap.newKeySet();
+
+  /** True once {@link #certified} covers every certified EB the chain holds; see the class doc. */
+  private volatile boolean certifiedSetComplete;
+
+  /** Set by {@link #close}; a closed store refuses writes instead of healing itself back open. */
+  private volatile boolean closed;
+
   /** Written only under {@code this} (open / prune); read without the monitor by {@link #get}. */
   private volatile Snapshot snapshot;
 
@@ -182,6 +213,7 @@ public final class EbTxStore implements AutoCloseable {
    * mutation cannot corrupt the store.
    */
   public synchronized void put(long slot, byte[] ebHash, List<byte[]> txBodies) {
+    requireOpen("append");
     byte[] hash = ebHash == null ? new byte[0] : ebHash.clone();
     if (hash.length > MAX_EB_HASH_LEN) {
       throw new StorageException("implausible EB hash length " + hash.length + " at slot " + slot);
@@ -375,11 +407,68 @@ public final class EbTxStore implements AutoCloseable {
    * A prune that would remove nothing is a no-op (no rewrite, no fsync), so ticking often is cheap.
    */
   public synchronized long pruneBelow(long horizonSlot) {
+    long removed = retainAll(key -> key.slot() < horizonSlot, "below slot " + horizonSlot);
+    certified.removeIf(key -> key.slot() < horizonSlot); // keeps the mark set bounded too
+    return removed;
+  }
+
+  /**
+   * Record that the fold asked for the closure of the EB {@code ebHash} announced at {@code slot}
+   * as a <b>certified</b> closure — a CertRB on the chain the fold follows certifies it. Such a
+   * record is never collected by {@link #pruneUncertifiedBelow}. Idempotent, lock-free, and
+   * independent of whether the record exists yet. In memory only (see the class doc).
+   */
+  public void markCertified(long slot, byte[] ebHash) {
+    certified.add(key(slot, ebHash == null ? new byte[0] : ebHash));
+  }
+
+  /**
+   * Declare the certified set complete: every EB certified by a block the chain store holds has
+   * been {@linkplain #markCertified marked} in this process. Until this is called {@link
+   * #pruneUncertifiedBelow} collects nothing.
+   */
+  public void markCertifiedSetComplete() {
+    certifiedSetComplete = true;
+  }
+
+  /** Whether {@link #markCertifiedSetComplete} has been called on this instance. */
+  public boolean certifiedSetComplete() {
+    return certifiedSetComplete;
+  }
+
+  /**
+   * Collect the EBs announced strictly below {@code frontierSlot} that were never {@linkplain
+   * #markCertified marked certified}, from the index and from disk, returning how many records were
+   * removed (S-EBTX-GROW). Collects nothing until the certified set is {@linkplain
+   * #markCertifiedSetComplete complete}, and never a legacy slot-only record.
+   *
+   * <p>The caller chooses a frontier below which every certification on its chain has already been
+   * folded (and so marked); the node uses {@code min(settled tip slot, fold frontier)}. Same crash
+   * behaviour as {@link #pruneBelow}: the previous complete file survives a crash mid-rewrite.
+   */
+  public synchronized long pruneUncertifiedBelow(long frontierSlot) {
+    if (!certifiedSetComplete) {
+      return 0;
+    }
+    return retainAll(
+        key ->
+            key.slot() < frontierSlot
+                && !key.ebHashHex().isEmpty() // a legacy record's certification cannot be told
+                && !certified.contains(key),
+        "uncertified below slot " + frontierSlot);
+  }
+
+  /**
+   * Drop every record whose key matches {@code drop}, rewriting the survivors (see {@link
+   * #pruneBelow}). Returns the number removed. Caller holds the monitor.
+   */
+  private long retainAll(Predicate<EbKey> drop, String what) {
+    requireOpen("prune");
     Snapshot current = snapshot;
     List<Map.Entry<EbKey, long[]>> survivors = new ArrayList<>();
     long removed = 0;
     for (Map.Entry<EbKey, long[]> entry : current.index().entrySet()) {
-      if (entry.getKey().slot() < horizonSlot) {
+      if (drop.test(entry.getKey())) {
         removed++;
       } else {
         survivors.add(entry);
@@ -447,10 +536,15 @@ public final class EbTxStore implements AutoCloseable {
       snapshot = rewritten;
       current.channel().close(); // only now: a reader caught on it retries on the fresh snapshot
     } catch (IOException e) {
-      throw new StorageException(
-          "pruning EB tx bodies below slot " + horizonSlot + " in " + dir, e);
+      throw new StorageException("pruning EB tx bodies " + what + " in " + dir, e);
     }
     return removed;
+  }
+
+  private void requireOpen(String operation) {
+    if (closed) {
+      throw new StorageException("EbTxStore at " + dir + " is closed; refusing to " + operation);
+    }
   }
 
   /**
@@ -463,6 +557,7 @@ public final class EbTxStore implements AutoCloseable {
    */
   @Override
   public synchronized void close() {
+    closed = true; // before the channel goes: a later put must refuse, not heal the store open
     Snapshot current = snapshot;
     try {
       current.channel().force(true);
@@ -551,10 +646,23 @@ public final class EbTxStore implements AutoCloseable {
                 + " does not match the requested key");
       }
     }
+    // The same bounds scan() applies before it indexes a record. The CRC was checked, but a record
+    // rewritten in place after the scan could carry any count, and each drives an allocation.
     int txCount = buf.getInt();
-    List<byte[]> txs = new ArrayList<>(txCount);
+    if (txCount < 0 || txCount > MAX_TX_COUNT) {
+      throw new StorageException(
+          "corrupt EB record at slot " + expectedSlot + ": implausible tx count " + txCount);
+    }
+    List<byte[]> txs = new ArrayList<>(Math.min(txCount, 1024));
     for (int i = 0; i < txCount; i++) {
+      if (buf.remaining() < 4 + CRC_LEN) {
+        throw new StorageException("corrupt EB record at slot " + expectedSlot + ": truncated");
+      }
       int len = buf.getInt();
+      if (len < 0 || len > MAX_TX_LEN || len > buf.remaining() - CRC_LEN) {
+        throw new StorageException(
+            "corrupt EB record at slot " + expectedSlot + ": implausible tx length " + len);
+      }
       byte[] tx = new byte[len];
       buf.get(tx);
       txs.add(tx);

@@ -232,6 +232,13 @@ LeiosClosureMissing`. bean has no `LeiosDb` at all (its Leios store is `db/<net>
 changelog states there is **no serialization or wire-format change** — so this is not a respin and
 w37/w38 peers stay interoperable. Do not wipe darwin-2 for this release.
 
+**`eb-txs` retention follows the same split (S-EBTX-GROW).** bean keeps the closures of certified
+EBs (upstream's `leios.imm.db`) and collects every other EB once it is below `min(settled tip,
+UTxO fold point)` (upstream's `leios.vol.db` GC). This runs under the archival default. The
+certified marks are in memory, so after each restart nothing is collected until the from-genesis
+boot re-fold finishes (log line `eb-txs: uncertified-EB collection waits ...` until then). The file
+was 2.05 GB on 2026-08-28 and 3.0 GB on 2026-09-16 before this change.
+
 Expect **Leios lulls while the network upgrades**: every `cardano-node` operator who takes w38 must
 wipe and re-sync, which removes them from the announcing/voting set for the duration. A lull with
 `eb_announcement_hash: null` across the recent chain is the network, not bean — see §6.
