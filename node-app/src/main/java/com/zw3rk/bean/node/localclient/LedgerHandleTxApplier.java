@@ -278,17 +278,26 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // transaction's parent-level certificates and proposals while its UTxO handle did not — every
     // later closure entry would then be judged against effects of a transaction that was never
     // applied. Computing the levels first makes the refusal land while both are still untouched.
+    //
+    // L-PARTIAL: the same contract covers the handle and the two overlays against each other. Every
+    // successor is computed into a local first and the fields are assigned only once nothing below
+    // can throw, so a throw from state.apply or from either overlay fold leaves all three as they
+    // were.
     Transaction projected = DijkstraLedgerValidator.conwayProjection(decoded);
+    LedgerHandle next = state.apply(diff, slot);
+    CertState nextCertState = certState;
     if (certState != null && pparams != null && !projected.certificates().isEmpty()) {
-      certState =
+      nextCertState =
           certState.applyCertificates(
               projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
     }
+    GovState nextGovState = govState;
     if (govState != null && !projected.governance().isEmpty()) {
-      govState = govState.applyTx(projected.txId(), projected.governance());
+      nextGovState = govState.applyTx(projected.txId(), projected.governance());
     }
-
-    return state.apply(diff, slot);
+    certState = nextCertState;
+    govState = nextGovState;
+    return next;
   }
 
   /**
