@@ -4280,9 +4280,26 @@ public final class Mempool {
     this.protocolMajor = enactedMajor;
   }
 
-  /** The enacted protocol major currently in force for phase-2 costing. */
+  /**
+   * The Dijkstra era's protocol major. Upstream pins each era's range ({@code
+   * Cardano/Ledger/Internal/Definition/Era.hs}: {@code ProtVerLow DijkstraEra = 12 = ProtVerHigh}),
+   * so a Dijkstra tip IS enacted major 12 whatever was seeded.
+   */
+  private static final int DIJKSTRA_PROTOCOL_MAJOR = 12;
+
+  /**
+   * The enacted protocol major currently in force for phase-2 costing: 12 on a Dijkstra tip, else
+   * the seeded/enacted value ({@link #setProtocolMajor}). BEAN-AR2-26: the era rule is what reaches
+   * a from-genesis magic-164 producer, which has no served pparams and no recurring-enact sink to
+   * carry the ratified PV12 hard fork; within Conway (PV 9..11) the era cannot pin the version, so
+   * the seeded/enacted value stands.
+   */
   public synchronized int protocolMajor() {
-    return protocolMajor;
+    return effectiveProtocolMajor();
+  }
+
+  private int effectiveProtocolMajor() {
+    return dijkstraTip.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
   }
 
   /**
@@ -4300,7 +4317,8 @@ public final class Mempool {
       return Optional.of(
           Reject.text("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)"));
     }
-    return evaluatePhase2(tx, pparams, working, slotTime, protocolMajor, scriptPlanEnforce);
+    return evaluatePhase2(
+        tx, pparams, working, slotTime, effectiveProtocolMajor(), scriptPlanEnforce);
   }
 
   /**
@@ -4589,7 +4607,7 @@ public final class Mempool {
             tx.rawWitnessSet(),
             languages,
             pparams == null ? null : pparams.costModels(),
-            protocolMajor)
+            effectiveProtocolMajor())
         .map(
             mismatch ->
                 new Reject(

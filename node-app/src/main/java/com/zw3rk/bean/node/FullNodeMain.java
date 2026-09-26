@@ -3299,11 +3299,13 @@ public final class FullNodeMain {
     java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
         ratifyEnact && sqs != null
             ? (effectiveEpoch, pp) -> {
-              sqs.enact(pp); // N2C-served pparams (GetCurrentPParams)
+              // L-ENACT2: decode first and commit the N2C-served blob LAST (below), exactly like
+              // the one-shot sink, so a partial fan-out never serves pparams that validation and
+              // admission do not use. RatifyMonitor re-delivers the same candidate on a throw.
+              ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
               // L-RWPP: and the reward calculation's rho/tau/a0/nOpt, for the reward of the epoch
               // these pparams are in force for (upstream's prevPParams) — not the next update.
               lst.stageEnactedRewardParams(effectiveEpoch, pp);
-              ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
               if (blockValidatorForEnact != null) {
                 blockValidatorForEnact.refreshProtocolParams(
                     effectiveEpoch, en); // phase-1 validation + fork history
@@ -3322,6 +3324,7 @@ public final class FullNodeMain {
                   // supplier falls back the same way.
                 }
               }
+              sqs.enact(pp); // N2C-served pparams (GetCurrentPParams) — committed last
             }
             : (effectiveEpoch, pp) -> {
               /* monitor-only (default): apply nothing consensus-visible */
@@ -4770,23 +4773,8 @@ public final class FullNodeMain {
                 // supplier reads 0 until it exists — which stalls a withdrawal rather than
                 // over-drawing against Long.MAX_VALUE.
                 treasury,
-                // L-ENACT2: every write below is absolute, so the enactor re-delivers the SAME
-                // latched outcome to all of them when any one throws. The order narrows the split
-                // a failure leaves behind: the pure decode runs before anything is written, and the
-                // N2C-served blob — the one consumer the node advertises — is committed last, so it
-                // never announces pparams that validation and admission do not yet use.
-                (effectiveEpoch, pp) -> {
-                  ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
-                  if (blockValidator != null) {
-                    blockValidator.refreshProtocolParams(
-                        effectiveEpoch, enacted); // phase-1 validation + fork history
-                  }
-                  if (mempool != null) {
-                    mempool.setProtocolParams(enacted); // mempool admission
-                  }
-                  rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
-                  snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
-                })
+                oneShotEnactSink(
+                    blockValidator, mempool, rewardParamsSink, snapshotQueryState::enact))
             : null;
     if (govSeed != null) {
       LOG.log(
@@ -4817,6 +4805,52 @@ public final class FullNodeMain {
             govEpochs,
             basePoint,
             treasury));
+  }
+
+  /**
+   * The one-shot {@link GovernanceEnactor}'s enact consumer: one enacted pparams blob fanned into
+   * every consumer. Package-visible for the regression test.
+   *
+   * <p>L-ENACT2: every write is absolute, so the enactor re-delivers the SAME latched outcome to
+   * all of them when any one throws. The order narrows the split a failure leaves behind: the pure
+   * decodes run before anything is written, and the N2C-served blob — the one consumer the node
+   * advertises — is committed last, so it never announces pparams that validation and admission do
+   * not yet use.
+   *
+   * <p>BEAN-AR2-26: the mempool also takes the enacted protocol MAJOR, so a ratified hard fork
+   * reaches phase-2 costing at admission, not only the scalars beside it.
+   */
+  static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      java.util.function.Consumer<byte[]> served) {
+    return (effectiveEpoch, pp) -> {
+      ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
+      int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
+      if (blockValidator != null) {
+        blockValidator.refreshProtocolParams(
+            effectiveEpoch, enacted); // phase-1 validation + fork history
+      }
+      if (mempool != null) {
+        mempool.setProtocolParams(enacted); // mempool admission
+        mempool.setProtocolMajor(enactedMajor); // mempool phase-2 costing
+      }
+      rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
+      served.accept(pp); // N2C-served pparams (GetCurrentPParams) — committed last
+    };
+  }
+
+  /**
+   * BEAN-AR2-26: seed the mempool's phase-2 protocol major from the pparams a boot starts on (the
+   * snapshot's served pparams, or the genesis version from genesis). Without it the mempool costs
+   * scripts under the compiled-in PV11 until an enactment happens to reach it. Unreadable leaves
+   * the default rather than guessing. Package-visible for the regression test.
+   */
+  static void seedMempoolProtocolMajor(Mempool mempool, int enactedMajor) {
+    if (mempool != null && enactedMajor > 0) {
+      mempool.setProtocolMajor(enactedMajor);
+    }
   }
 
   /**
@@ -5256,6 +5290,20 @@ public final class FullNodeMain {
     // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
     mempool.setFullValidation(
         snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
+    // BEAN-AR2-26: and the snapshot's enacted protocol major (served pparams index 12).
+    try {
+      seedMempoolProtocolMajor(
+          mempool,
+          Math.toIntExact(
+              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes))
+                  .major()));
+    } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "snapshot protocol version unreadable; the mempool costs phase-2 at the compiled-in"
+              + " default until an enactment reaches it: "
+              + unreadable);
+    }
     BlockValidator blockValidator =
         new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
     blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
@@ -6507,6 +6555,10 @@ public final class FullNodeMain {
         pparams,
         networkId,
         SlotTime.of(genesis.systemStartInstant().toEpochMilli(), 0));
+    // BEAN-AR2-26: the genesis protocol major. A later Dijkstra tip overrides it with 12 inside the
+    // mempool (the Dijkstra era is exactly PV12), which is how a from-genesis magic-164 producer
+    // reaches PV12 without a served pparams or a recurring-enact sink.
+    seedMempoolProtocolMajor(mempool, genesis.protocolMajor());
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
