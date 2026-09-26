@@ -825,7 +825,8 @@ public final class LedgerValidator implements AdmissionRules {
     // The chain-INVALID branch needs neither arm: applyInvalid runs requireCollateralRules
     // unconditionally (see its javadoc), which subsumes both.
     ScriptPurposePlan.Plan scriptPlan =
-        ScriptPurposePlan.enforce(tx, blockTx.witnessSet(), utxo, scriptPlanEnforce);
+        ScriptPurposePlan.enforce(
+            tx, blockTx.witnessSet(), utxo, scriptPlanEnforce, protocolMajor);
     // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
@@ -2107,7 +2108,7 @@ public final class LedgerValidator implements AdmissionRules {
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
-    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce);
+    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
@@ -2180,7 +2181,7 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireInputsAndWitnesses(Transaction tx, WitnessSet witnessSet) {
     requireInputs(tx);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
-    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce);
+    ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
   }

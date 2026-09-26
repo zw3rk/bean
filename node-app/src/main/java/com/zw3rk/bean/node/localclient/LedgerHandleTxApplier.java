@@ -250,6 +250,16 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // the one `slot` of their environment. The Dijkstra validator had no slot at all, so Gate B
     // admitted expired and not-yet-valid transactions the network rejects. This applier has always
     // had a slot (it stamps every handle layer with it); pass it, so the rule can run.
+    //
+    // R-GATEBSLOT (settled from upstream, 2026-09-26): for Gate B this slot is the EB's ANNOUNCE
+    // slot, and that is the slot the network uses. ouroboros-consensus leios-prototype b56977baa
+    // (the rev ouroboros-leios 11be7159 pins for magic-164) judges EB transactions in exactly one
+    // place: the announcing producer's mempool, ticked to its forge slot (NodeKernel/Forge.hs
+    // partitionMempool at currentSlot = the announce slot). At certification the closure is folded
+    // with `ruleApplyTxValidation @"LEDGER" ValidateNone` (Shelley/Ledger/Leios.hs
+    // applyLeiosClosure), which runs no validity-interval check, in a mempool env whose slot is
+    // getTipSlot of the parent state, and a CertRB's parent is the announcing RB. So no rule is
+    // ever judged at the certifying RB's slot.
     validator.validate(decoded, slot);
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
@@ -278,17 +288,26 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // transaction's parent-level certificates and proposals while its UTxO handle did not — every
     // later closure entry would then be judged against effects of a transaction that was never
     // applied. Computing the levels first makes the refusal land while both are still untouched.
+    //
+    // L-PARTIAL: the same contract covers the handle and the two overlays against each other. Every
+    // successor is computed into a local first and the fields are assigned only once nothing below
+    // can throw, so a throw from state.apply or from either overlay fold leaves all three as they
+    // were.
     Transaction projected = DijkstraLedgerValidator.conwayProjection(decoded);
+    LedgerHandle next = state.apply(diff, slot);
+    CertState nextCertState = certState;
     if (certState != null && pparams != null && !projected.certificates().isEmpty()) {
-      certState =
+      nextCertState =
           certState.applyCertificates(
               projected.certificates(), pparams.keyDeposit(), pparams.poolDeposit(), 0L);
     }
+    GovState nextGovState = govState;
     if (govState != null && !projected.governance().isEmpty()) {
-      govState = govState.applyTx(projected.txId(), projected.governance());
+      nextGovState = govState.applyTx(projected.txId(), projected.governance());
     }
-
-    return state.apply(diff, slot);
+    certState = nextCertState;
+    govState = nextGovState;
+    return next;
   }
 
   /**

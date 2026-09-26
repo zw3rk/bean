@@ -98,7 +98,8 @@ public final class Phase2Validator {
       SlotTime slotTime,
       int protocolMajor) {
     ScriptPurposePlan.Plan plan =
-        ScriptPurposePlan.enforce(tx, witnessSet, utxo, ScriptPurposePlan.enforcementConfigured());
+        ScriptPurposePlan.enforce(
+            tx, witnessSet, utxo, ScriptPurposePlan.enforcementConfigured(), protocolMajor);
     return evaluateScripts(tx, witnessSet, pparams, utxo, slotTime, protocolMajor, plan);
   }
 

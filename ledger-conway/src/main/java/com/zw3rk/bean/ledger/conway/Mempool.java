@@ -4327,7 +4327,8 @@ public final class Mempool {
                   working,
                   slotTime,
                   protocolMajor, // BEAN-AR2-26: the ENACTED major, not the compiled-in constant
-                  ScriptPurposePlan.build(tx.transaction(), tx.witnessSet(), working))
+                  ScriptPurposePlan.build(
+                      tx.transaction(), tx.witnessSet(), working, protocolMajor))
               : Phase2Validator.evaluateScripts(
                   tx.transaction(),
                   tx.witnessSet(),
