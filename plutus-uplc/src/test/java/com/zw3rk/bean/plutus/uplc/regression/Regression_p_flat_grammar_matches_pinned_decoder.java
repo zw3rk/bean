@@ -46,9 +46,9 @@ import org.junit.jupiter.api.Test;
  *       {@code mbConstr = 1024} and {@code mbHeader = 32} from protocol 11; {@code
  *       SerialisedScript.hs scriptCBORDecoder} rejects a constr with more fields or a constant
  *       whose type ({@code defaultUniSize}) is larger. bean checked neither.
- *   <li><b>Integer literals.</b> The 2026-09-21 review says a 4096-bit RSA modulus zigzags to 4097
- *       bits and is refused by {@code MAX_NATURAL_BITS}. The cap is counted in 7-bit chunks, and
- *       4097 bits fit in its 586 chunks, so that literal decodes; the case below pins it.
+ *   <li><b>Integer literals.</b> Upstream's {@code dUnsigned} has no width bound for {@code
+ *       Integer}; bean's former 4096-bit cap is gone (owner decision 2026-09-26), so a 4096-bit RSA
+ *       modulus and a 20 000-bit literal both decode, bounded only by the script's own bytes.
  * </ul>
  */
 final class Regression_p_flat_grammar_matches_pinned_decoder {

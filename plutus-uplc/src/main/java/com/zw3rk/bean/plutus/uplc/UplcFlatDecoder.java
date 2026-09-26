@@ -100,30 +100,6 @@ public final class UplcFlatDecoder {
   static final int MAX_TERM_DEPTH = 100_000;
 
   /**
-   * The maximum bit width {@link FlatReader#readNatural()} accumulates before failing closed
-   * (C-HIGH-02). {@code readNaturalWord64}/{@code readNaturalLong} narrow further (64/63 bits), but
-   * {@code decodeZigzag} — the INTEGER constant path — calls {@code readNatural()} directly with no
-   * cap at all: a crafted run of continuation bits ({@code more=1}) previously forced an unbounded
-   * {@code BigInteger} allocation, with O(n) big-integer add/multiply work on every chunk, before
-   * any bound applied. 4096 is not an arbitrary "generous" pick: it is the widest signed integer
-   * literal any real on-chain builtin ever needs — {@code BuiltinBls.MSM_SCALAR_MAX}/{@code
-   * MSM_SCALAR_MIN} (CIP-133) admit exactly {@code [-2^4095, 2^4095-1]}, whose zigzag encoding tops
-   * out at a 4096-bit natural — so this cap cannot reject any value the ledger itself treats as
-   * legal, while still bounding decode work to a fixed, cheap amount for a hostile stream. The
-   * check runs INSIDE the accumulation loop, from the chunk count alone (no BigInteger inspection
-   * needed), so it fires before an over-cap chunk is even read, let alone added.
-   */
-  static final int MAX_NATURAL_BITS = 4096;
-
-  /**
-   * {@link #MAX_NATURAL_BITS} in 7-bit flat chunks, rounded up so a natural of exactly {@code
-   * MAX_NATURAL_BITS} bits (the CIP-133 MSM-scalar boundary) still decodes: 4096 bits needs 586
-   * chunks (585 chunks only cover 4095 bits), so the cap must be expressed in whole chunks, not a
-   * raw bit count that falls mid-chunk.
-   */
-  private static final int MAX_NATURAL_CHUNKS = (MAX_NATURAL_BITS + 6) / 7;
-
-  /**
    * P-FLAT: the protocol version from which the ledger decoder bounds constr fields and constant
    * types — plutus {@code 252301cb}, {@code PlutusLedgerApi/Common/Versions.hs maxBoundsByPV}:
    * {@code if pv >= vanRossemPV then MaxBounds {mbHeader = 32, mbConstr = 1024} else maxBound}.
@@ -277,29 +253,50 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * Decode a variable-length natural number, failing closed past {@link #MAX_NATURAL_BITS}
-     * (C-HIGH-02) so a hostile run of continuation bits cannot force an unbounded allocation.
+     * Decode a variable-length natural: 7-bit chunks, least significant first, each preceded by a
+     * "more" bit ({@code PlutusCore/Flat/Decoder/Strict.hs dUnsigned}).
+     *
+     * <p><b>No width cap</b> (P-FLAT, owner decision 2026-09-26). Upstream decodes an {@code
+     * Integer} or {@code Natural} with {@code dUnsigned}, whose only bound is {@code bitSizeMaybe}
+     * — {@code Nothing} for these types — so any literal the script's bytes can hold is legal. The
+     * former 4096-bit cap refused such literals. What the cap really guarded against (C-HIGH-02) was
+     * work, not size: the old loop multiplied a growing {@code BigInteger} per chunk, O(n^2). This
+     * one collects the chunks and builds the value once, O(n), and every chunk consumes 8 input bits,
+     * so both work and memory are bounded by the script's own length — itself bounded by the
+     * transaction size, as upstream's is. Fixed-width fields narrow afterwards ({@link
+     * #readNaturalWord64}, {@link #readNaturalLong}).
      */
     BigInteger readNatural() {
-      BigInteger result = BigInteger.ZERO;
-      BigInteger power = BigInteger.ONE;
-      BigInteger base = BigInteger.valueOf(128);
-      int chunks = 0;
+      byte[] chunks = new byte[10];
+      int n = 0;
       boolean more = true;
       while (more) {
-        // Checked BEFORE consuming the next chunk: a plain int compare, so the cap is enforced
-        // without ever growing `result` past MAX_NATURAL_BITS.
-        if (chunks >= MAX_NATURAL_CHUNKS) {
-          throw new IllegalArgumentException(
-              "flat: natural number exceeds " + MAX_NATURAL_BITS + " bits");
-        }
         more = readBit() == 1;
-        long chunk = readBits(7);
-        result = result.add(BigInteger.valueOf(chunk).multiply(power));
-        chunks++;
-        if (more) power = power.multiply(base);
+        if (n == chunks.length) {
+          chunks = java.util.Arrays.copyOf(chunks, n * 2);
+        }
+        chunks[n++] = (byte) readBits(7);
       }
-      return result;
+      if (n <= 9) { // up to 63 bits: fits a long
+        long v = 0;
+        for (int i = n - 1; i >= 0; i--) {
+          v = (v << 7) | chunks[i];
+        }
+        return BigInteger.valueOf(v);
+      }
+      // Pack the 7-bit chunks into a big-endian magnitude in one pass.
+      int bits = 7 * n;
+      byte[] magnitude = new byte[(bits + 7) / 8];
+      for (int i = 0; i < n; i++) {
+        int chunk = chunks[i];
+        for (int b = 0; b < 7; b++) {
+          if (((chunk >> b) & 1) != 0) {
+            int bit = 7 * i + b;
+            magnitude[magnitude.length - 1 - (bit >>> 3)] |= (byte) (1 << (bit & 7));
+          }
+        }
+      }
+      return new BigInteger(1, magnitude);
     }
 
     /**
@@ -334,19 +331,8 @@ public final class UplcFlatDecoder {
      * filler}) under {@code strictDecoder}, which fails unless the cursor then sits at the end of
      * the input on a byte boundary ({@code PlutusCore/Flat/Decoder/Run.hs}). So a filler of ones, a
      * filler that stops short of the boundary, a missing filler and trailing bytes all fail.
-     *
-     * <p><b>Retained leniency (escalated, not upstream).</b> When the program ends mid-way through
-     * the last byte and every remaining bit is zero, the input is accepted, as bean always did.
-     * Upstream fails it (the filler never finds its one bit). {@code FlatDecoderDepthTest}'s
-     * nested-Force fixture has exactly this shape, and an existing test is not edited to fit a
-     * behaviour change; the owner decides. The encoder always writes a proper filler.
      */
     void requireEndAfterFiller() {
-      if (bitPos != 0 && bytePos == buf.length - 1 && (buf[bytePos] & (0xFF >>> bitPos)) == 0) {
-        bitPos = 0;
-        bytePos++;
-        return;
-      }
       readFiller();
       if (bitPos != 0) {
         throw new IllegalArgumentException("flat: filler does not end on a byte boundary");
