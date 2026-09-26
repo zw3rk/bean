@@ -70,16 +70,19 @@ public final class SodiumBlake2b implements Blake2b.Backend {
    * owning thread. Per-connection <em>virtual</em> threads use a fresh confined arena per call
    * instead — see {@link #hash}.
    */
-  private static final class Scratch {
+  static final class Scratch {
     final Arena arena = Arena.ofAuto();
     final MemorySegment out = arena.allocate(64); // Blake2b-512 is the largest digest
-    MemorySegment in = arena.allocate(1024);
+    // The growable input lives in its OWN automatic arena: an automatic arena frees its segments
+    // only together, so a buffer grown on the shared arena would pin every one it superseded for
+    // the thread's life (C-SCRATCH). Dropping the old reference makes it reclaimable.
+    MemorySegment in = Arena.ofAuto().allocate(1024);
     long inCapacity = 1024;
 
     MemorySegment input(int length) {
       if (length > inCapacity) {
         long cap = Math.max(length, inCapacity * 2);
-        in = arena.allocate(cap);
+        in = Arena.ofAuto().allocate(cap);
         inCapacity = cap;
       }
       return in;
