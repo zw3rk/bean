@@ -101,19 +101,51 @@ public final class ScriptPurposePlan {
     return Boolean.getBoolean(ENFORCE_PROPERTY);
   }
 
-  /** Build and validate the plan only when the owner gate is enabled. */
+  /**
+   * "No protocol version supplied": the version-gated rules then bind (fail closed). Only the
+   * unversioned overloads use it; every production caller passes the enacted major.
+   */
+  static final int PROTOCOL_MAJOR_UNKNOWN = -1;
+
+  /**
+   * {@link #enforce(Transaction, WitnessSet, Map, boolean, int)} with no protocol version, so the
+   * version-gated rules bind. For fixtures that judge a transaction with no notion of version.
+   */
   public static Plan enforce(
       Transaction tx,
       WitnessSet witnesses,
       Map<Transaction.Input, UtxoEntry> utxo,
       boolean enforce) {
-    return enforce ? build(tx, witnesses, utxo) : null;
+    return enforce(tx, witnesses, utxo, enforce, PROTOCOL_MAJOR_UNKNOWN);
+  }
+
+  /**
+   * Build and validate the plan only when the owner gate is enabled, as of the ENACTED protocol
+   * major {@code protocolMajor}, which selects the version-gated rules (see {@link
+   * #requireDisjointInputs}).
+   */
+  public static Plan enforce(
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      boolean enforce,
+      int protocolMajor) {
+    return enforce ? build(tx, witnesses, utxo, protocolMajor) : null;
+  }
+
+  /** {@link #build(Transaction, WitnessSet, Map, int)} with no protocol version (fixtures). */
+  public static Plan build(
+      Transaction tx, WitnessSet witnesses, Map<Transaction.Input, UtxoEntry> utxo) {
+    return build(tx, witnesses, utxo, PROTOCOL_MAJOR_UNKNOWN);
   }
 
   /** Build the exact plan, or throw the first deterministic phase-1 completeness failure. */
   public static Plan build(
-      Transaction tx, WitnessSet witnesses, Map<Transaction.Input, UtxoEntry> utxo) {
-    requireDisjointInputs(tx);
+      Transaction tx,
+      WitnessSet witnesses,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      int protocolMajor) {
+    requireDisjointInputs(tx, protocolMajor);
 
     LinkedHashMap<String, Provider> supplied = suppliedScripts(tx, witnesses, utxo);
     Set<String> referenceHashes = referenceScriptHashes(tx, utxo);
@@ -239,23 +271,36 @@ public final class ScriptPurposePlan {
 
   private record Need(Pointer pointer, byte[] hash, Transaction.Input input) {}
 
-  private static void requireDisjointInputs(Transaction tx) {
-    Set<Transaction.Input> spending = new HashSet<>(tx.inputs());
-    Set<Transaction.Input> references = new HashSet<>(tx.referenceInputs());
-    Set<Transaction.Input> collateral = new HashSet<>(tx.collateral().inputs());
-    Set<Transaction.Input> overlap = new LinkedHashSet<>(spending);
-    overlap.retainAll(references);
-    Set<Transaction.Input> spendCollateral = new LinkedHashSet<>(spending);
-    spendCollateral.retainAll(collateral);
-    overlap.addAll(spendCollateral);
-    Set<Transaction.Input> refCollateral = new LinkedHashSet<>(references);
-    refCollateral.retainAll(collateral);
-    overlap.addAll(refCollateral);
+  /**
+   * L-DISJ: UTXO {@code BabbageNonDisjointRefInputs}. Spending and reference inputs must be
+   * disjoint, but only at protocol majors 9 and 10. cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/babbage/impl/src/Cardano/Ledger/Babbage/Rules/Utxo.hs:222-229} {@code disjointRefInputs}:
+   *
+   * <pre>{@code when (pvMajor pp > eraProtVerHigh @BabbageEra && pvMajor pp < natVersion @11)
+   *   (failureOnNonEmpty (inputs `Set.intersection` refInputs) BabbageNonDisjointRefInputs)}</pre>
+   *
+   * <p>{@code eraProtVerHigh @BabbageEra} is 8. So the rule is off in Babbage itself, on at Conway
+   * PV9-10, and off again from PV11. Conway's UTXO reaches it through Babbage's; Dijkstra's UTXO
+   * does not call it at all. Collateral is in neither set: no upstream rule rejects a collateral
+   * input that is also spent or referenced, so this check must not invent one. That would be a
+   * false reject once the owner gate is on. A negative {@code protocolMajor} (unknown) binds.
+   */
+  private static void requireDisjointInputs(Transaction tx, int protocolMajor) {
+    if (!disjointRefInputsBinds(protocolMajor)) {
+      return;
+    }
+    Set<Transaction.Input> overlap = new LinkedHashSet<>(tx.inputs());
+    overlap.retainAll(new HashSet<>(tx.referenceInputs()));
     if (!overlap.isEmpty()) {
       throw new ValidationException(
-          "input sets overlap (spending/reference/collateral): " + overlap + " in tx " + id(tx),
+          "input sets overlap (spending/reference): " + overlap + " in tx " + id(tx),
           new ConwayApplyTxErr.BabbageNonDisjointRefInputs(List.copyOf(overlap)));
     }
+  }
+
+  /** The {@code disjointRefInputs} window, {@code 8 < pv < 11}; an unknown (negative) pv binds. */
+  static boolean disjointRefInputsBinds(int protocolMajor) {
+    return protocolMajor < 0 || (protocolMajor > 8 && protocolMajor < 11);
   }
 
   private static LinkedHashMap<String, Provider> suppliedScripts(
