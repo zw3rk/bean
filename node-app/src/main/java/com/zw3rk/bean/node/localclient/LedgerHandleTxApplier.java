@@ -250,6 +250,16 @@ public final class LedgerHandleTxApplier implements LeiosEbApplicator.TxApplier<
     // the one `slot` of their environment. The Dijkstra validator had no slot at all, so Gate B
     // admitted expired and not-yet-valid transactions the network rejects. This applier has always
     // had a slot (it stamps every handle layer with it); pass it, so the rule can run.
+    //
+    // R-GATEBSLOT (settled from upstream, 2026-09-26): for Gate B this slot is the EB's ANNOUNCE
+    // slot, and that is the slot the network uses. ouroboros-consensus leios-prototype b56977baa
+    // (the rev ouroboros-leios 11be7159 pins for magic-164) judges EB transactions in exactly one
+    // place: the announcing producer's mempool, ticked to its forge slot (NodeKernel/Forge.hs
+    // partitionMempool at currentSlot = the announce slot). At certification the closure is folded
+    // with `ruleApplyTxValidation @"LEDGER" ValidateNone` (Shelley/Ledger/Leios.hs
+    // applyLeiosClosure), which runs no validity-interval check, in a mempool env whose slot is
+    // getTipSlot of the parent state, and a CertRB's parent is the announcing RB. So no rule is
+    // ever judged at the certifying RB's slot.
     validator.validate(decoded, slot);
 
     // (3) Success: extend the handle with this tx's forward diff (a standalone Dijkstra tx is
