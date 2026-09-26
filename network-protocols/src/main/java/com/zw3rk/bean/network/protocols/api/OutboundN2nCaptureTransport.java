@@ -35,6 +35,7 @@ import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveServer;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingProtocolViolation;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingServer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
@@ -948,10 +949,17 @@ public final class OutboundN2nCaptureTransport
       if (!alive.get() || negotiatedPeerSharing < Handshake.PEER_SHARING_ENABLED || limit <= 0) {
         return List.of();
       }
-      return new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING))
-          .requestPeers(Math.min(255, limit)).stream()
-              .map(PeerDeliveryObserver::fromInternal)
-              .toList();
+      try {
+        return new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING))
+            .requestPeers(Math.min(255, limit)).stream()
+                .map(PeerDeliveryObserver::fromInternal)
+                .toList();
+      } catch (PeerSharingProtocolViolation violation) {
+        // N-PS: an oversize reply ends the connection, as upstream's exception does. Initiate the
+        // close without waiting for the link's tasks, as a protocol task would.
+        initiateClose("peer-sharing protocol violation: " + violation.getMessage());
+        return List.of();
+      }
     }
 
     @Override
