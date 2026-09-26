@@ -1985,10 +1985,7 @@ public final class LedgerValidator implements AdmissionRules {
         tx.governance().votes().entrySet()) {
       Governance.Voter voter = entry.getKey();
       for (Governance.GovActionId actionId : entry.getValue().keySet()) {
-        Optional<Governance.GovAction> action =
-            govState == null
-                ? govActionResolver.apply(actionId)
-                : govState.proposal(actionId).map(Governance.ProposalProcedure::action);
+        Optional<Governance.GovAction> action = votedAction(tx, actionId);
         if (action.isEmpty() && govStateRequired) {
           throw new ValidationException(
               "governance action does not exist (GovActionsDoNotExist) in tx " + id(tx),
@@ -2014,6 +2011,28 @@ public final class LedgerValidator implements AdmissionRules {
         }
       }
     }
+  }
+
+  /**
+   * The action a vote in {@code tx} targets, as upstream resolves it: against the parent (or
+   * pass-local) governance state <em>plus the proposals {@code tx} itself tables</em>. L-GOV2:
+   * cardano-ledger folds a transaction's proposals before judging its votes ({@code
+   * curGovActionIds = proposalsActionsMap proposals}, {@code Conway/Rules/Gov.hs:569-592}), so a
+   * transaction may vote on the action it proposes. Resolving against the parent state alone
+   * false-rejected that chain-valid transaction with {@code GovActionsDoNotExist} once {@link
+   * #requireGovState} was armed. A proposal's id is {@code (txId, index)}.
+   */
+  private Optional<Governance.GovAction> votedAction(
+      Transaction tx, Governance.GovActionId actionId) {
+    List<Governance.ProposalProcedure> own = tx.governanceProposals();
+    if (actionId.index() >= 0
+        && actionId.index() < own.size()
+        && Arrays.equals(actionId.txId(), tx.txId())) {
+      return Optional.of(own.get(actionId.index()).action());
+    }
+    return govState == null
+        ? govActionResolver.apply(actionId)
+        : govState.proposal(actionId).map(Governance.ProposalProcedure::action);
   }
 
   /**

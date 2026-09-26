@@ -204,6 +204,17 @@ public final class GovState {
     }
     changedVotes.forEach(
         (id, updates) -> {
+          // L-GOV2: attach votes only to a known action. Upstream adds a vote only when its id is
+          // in `proposalsActionsMap proposals`, after the transaction's own proposals are folded
+          // (proposalsAddVote is an OMap.adjust, a no-op for an absent id —
+          // Conway/Rules/Gov.hs:569-613). An orphan table for an action never tabled is never
+          // pruned: removeProposals only drops ids that were tabled. Judged against the whole
+          // batch's proposals, not per transaction, so this adds no order dependency between the
+          // transactions of one fold (an RB's own and its Endorser Block's); a chain-valid block
+          // never votes before its action is tabled, so the two readings agree on valid input.
+          if (!newTabled.containsKey(id)) {
+            return;
+          }
           VoteTable existing = newVotes.get(id);
           newVotes.put(id, (existing == null ? VoteTable.empty() : existing).with(updates));
         });
