@@ -100,7 +100,9 @@ final class Regression_v1v2_per_block_pv_costmodel {
   /** Flat-encode the textual UPLC to the on-chain wire form the soak's decode path consumes. */
   private static WitnessSet.PlutusScript v2DivideValidator() {
     byte[] flat = UplcFlatEncoder.encode(UplcParser.parse(V2_DIV_SPEND));
-    return new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V2, flat);
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V2,
+        new com.zw3rk.bean.cbor.CborWriter().writeBytes(flat).toByteArray());
   }
 
   // ── FIX 1: the deployed V1/V2 vectors are seeded (not ConwayProtocolParams' empty cost_models) ──────

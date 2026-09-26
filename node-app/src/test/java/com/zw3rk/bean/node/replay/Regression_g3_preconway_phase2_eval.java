@@ -83,7 +83,8 @@ final class Regression_g3_preconway_phase2_eval {
     byte[] flat =
         UplcFlatEncoder.encode(
             UplcParser.parse("(program 1.0.0 (lam d (lam r (lam c (con integer 0)))))"));
-    return new WitnessSet.PlutusScript(language, flat);
+    return new WitnessSet.PlutusScript(
+        language, new com.zw3rk.bean.cbor.CborWriter().writeBytes(flat).toByteArray());
   }
 
   /** A SPEND redeemer with a generous declared budget — the trivial script costs near-nothing. */

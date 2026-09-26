@@ -81,7 +81,7 @@ final class Regression_phase2_parallel_equivalence {
   /** A trivial V3 validator {@code (lam x (con integer 0))} — succeeds for any redeemer. */
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, HEX.parseHex("010100248001"));
+        WitnessSet.PlutusScript.Language.V3, HEX.parseHex("46010100248001"));
   }
 
   private static WitnessSet.Redeemer spendRedeemer() {

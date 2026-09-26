@@ -184,7 +184,9 @@ final class Regression_v3_enacted_pv_not_header_pv {
 
   private static WitnessSet.PlutusScript v3DivideValidator() {
     byte[] flat = UplcFlatEncoder.encode(UplcParser.parse(V3_DIV_SPEND));
-    return new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V3, flat);
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V3,
+        new com.zw3rk.bean.cbor.CborWriter().writeBytes(flat).toByteArray());
   }
 
   /**
