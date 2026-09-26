@@ -564,16 +564,27 @@ public final class ImmutableDb implements AutoCloseable {
    */
   public synchronized long pruneBelow(long horizonSlot) {
     requireWritable("prune");
+    // S-PRUNE: finish any unlink an earlier prune could not complete before dropping anything
+    // younger. The open requires consecutive segment ids, so unlinking seg N+1 while seg N's file
+    // is still on disk would leave a layout the next start refuses. While the retry fails, prune
+    // nothing: the store stays usable and the files on disk stay a contiguous run.
+    unlinkLingering();
     long removed = 0;
-    for (Segment seg : List.copyOf(segments.values())) { // ascending id (oldest first)
-      if (seg == active || seg.isEmpty() || seg.lastSlot() >= horizonSlot) {
-        continue; // never the tail; keep empty, straddling, or above-horizon segments whole
+    try {
+      for (Segment seg : List.copyOf(segments.values())) { // ascending id (oldest first)
+        if (seg == active || seg.isEmpty() || seg.lastSlot() >= horizonSlot) {
+          continue; // never the tail; keep empty, straddling, or above-horizon segments whole
+        }
+        removed += unhookSegment(seg);
+        unlinkLingering(); // oldest first, so a failure here stops the loop before a younger one
       }
-      removed += dropSegment(seg);
-    }
-    if (removed > 0) {
-      blockCount -= removed;
-      recomputeFirstNumber();
+    } finally {
+      // Even when an unlink throws, the segments already unhooked are gone from the indices, so
+      // the count and the first block must follow them.
+      if (removed > 0) {
+        blockCount -= removed;
+        recomputeFirstNumber();
+      }
     }
     return removed;
   }
@@ -623,7 +634,7 @@ public final class ImmutableDb implements AutoCloseable {
   /**
    * Test seam (LOWLVL-12): the open segment with this id, or {@code null} — lets a test pin a
    * to-be-pruned segment's in-flight count (a wedged reader) and assert that {@link #pruneBelow}'s
-   * drop-segment drain is bounded rather than an unbounded monitor-held spin. Never used in
+   * unhook drain is bounded rather than an unbounded monitor-held spin. Never used in
    * production.
    */
   Segment segmentForTest(int id) {
@@ -804,7 +815,7 @@ public final class ImmutableDb implements AutoCloseable {
     tip = entry;
   }
 
-  // Upper bound on the inflight-drain spin in dropSegment. A retired segment's reads are lock-free
+  // Upper bound on the inflight-drain spin in unhookSegment. A retired segment's reads are lock-free
   // and finish in microseconds, so this is normally reached in a handful of iterations; the cap
   // only
   // engages when a read is wedged (e.g. a sick disk). Sized generously (~16.7M PAUSE hints, order
@@ -813,8 +824,26 @@ public final class ImmutableDb implements AutoCloseable {
   // bounded rather than pinning the store monitor forever (LOWLVL-12).
   private static final int MAX_DRAIN_SPINS = 1 << 24;
 
-  /** Drop one segment: remove its blocks, unhook it, then retire → drain reads → close → unlink. */
-  private long dropSegment(Segment seg) {
+  /**
+   * Segments already unhooked from the store whose file is not yet unlinked, oldest first. Empty
+   * except after an unlink failed; {@link #pruneBelow} retries them before it drops anything
+   * younger (S-PRUNE). Guarded by {@code this}.
+   */
+  private final java.util.ArrayDeque<Segment> lingering = new java.util.ArrayDeque<>();
+
+  /**
+   * Unhook one segment: remove its blocks from the indices and the segment from the store, retire
+   * it, wait (bounded) for its in-flight reads, close it if they drained, and queue its file for
+   * {@link #unlinkLingering}. Returns the number of blocks removed.
+   *
+   * <p><b>The file is unlinked whether or not the reads drained</b> (S-PRUNE). A read wedged past
+   * the drain bound keeps its open descriptor, and on POSIX that descriptor stays valid after the
+   * name is gone, so the read still completes. Leaving the FILE behind instead — the LOWLVL-12
+   * fallback — produced a hole in the segment ids as soon as the younger segments of the same
+   * prune were unlinked, and the next open refused the store. Only the descriptor now leaks, until
+   * process exit, and only for a wedged read.
+   */
+  private long unhookSegment(Segment seg) {
     Entry forced = durableTip;
     if (forced != null && forced.segmentId() == seg.id()) {
       durableTip = null;
@@ -830,20 +859,36 @@ public final class ImmutableDb implements AutoCloseable {
     segments.remove(seg.id());
     seg.retire();
     if (awaitInflightDrained(seg)) {
-      seg.close(); // reads drained — release the fd, then unlink to free the segment's disk space
-      seg.delete();
+      seg.close(); // reads drained — release the fd before the unlink frees the disk space
     }
-    // else: a read is wedged past the drain bound (a sick disk). Leave the mapping — one leaked
-    // segment fd/file — rather than close the channel under an in-flight read, or, far worse, spin
-    // forever here under the store monitor and freeze every append (LOWLVL-12). The segment is
-    // already unhooked from `segments` and its blocks removed from the indices, so the store stays
-    // consistent and usable; only its file lingers until process exit.
+    // else: a read is wedged past the drain bound (a sick disk). Keep its descriptor open rather
+    // than close the channel under an in-flight read, or spin forever here under the store monitor
+    // and freeze every append (LOWLVL-12). The segment is already unhooked, so the store stays
+    // consistent; the unlink below still removes the file.
+    lingering.addLast(seg);
     return count;
   }
 
   /**
+   * Unlink every queued segment file, oldest first, making each unlink durable before the next.
+   * Throws on the first failure and leaves that segment (and every younger one) queued.
+   *
+   * <p>The directory fsync after each unlink keeps the on-disk order of the unlinks equal to their
+   * issue order, so a crash mid-prune leaves a suffix of the segments — never a hole.
+   */
+  private void unlinkLingering() {
+    while (!lingering.isEmpty()) {
+      Segment seg = lingering.peekFirst();
+      RollbackUtxoStoreSupport.fault(RollbackUtxoStoreSupport.FaultPoint.IMMUTABLE_SEGMENT_UNLINK);
+      seg.delete();
+      forceDirectory(dir);
+      lingering.removeFirst();
+    }
+  }
+
+  /**
    * Wait, bounded, for a retired segment's in-flight reads to drain, returning whether they did.
-   * {@link #dropSegment} runs under the store monitor ({@link #pruneBelow} is {@code
+   * {@link #unhookSegment} runs under the store monitor ({@link #pruneBelow} is {@code
    * synchronized}), so an unbounded spin would let one read stalled on a sick disk pin the monitor
    * forever and freeze every {@link #append} (LOWLVL-12). Bounded like {@link LsmUtxoStore}'s
    * run-close drain ({@code closeQuietly}): past {@link #MAX_DRAIN_SPINS} the caller leaves the

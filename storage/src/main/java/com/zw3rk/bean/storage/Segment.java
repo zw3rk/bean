@@ -161,6 +161,14 @@ final class Segment implements AutoCloseable {
     if (c != null) {
       return c;
     }
+    if (retired) {
+      // S-PRUNE: a retired segment's file is about to be (or already is) unlinked. A reader that
+      // passed read()'s retired check before the prune began must not open it lazily now: the
+      // writable open carries CREATE and would recreate an empty seg file behind the prune — a
+      // stray segment the next open would have to make sense of. delete() takes this monitor too,
+      // so the check and the open cannot straddle the unlink.
+      throw new StorageException("segment " + file + " was pruned");
+    }
     try {
       c =
           readOnly
@@ -746,6 +754,11 @@ final class Segment implements AutoCloseable {
         return null; // raced with the prune close — treat as absent rather than surfacing the IO
       }
       throw new StorageException("reading from segment " + file + " failed", e);
+    } catch (StorageException pruned) {
+      if (retired) {
+        return null; // channel() refused to reopen a pruned segment — the block is absent
+      }
+      throw pruned;
     } finally {
       inflight.decrementAndGet();
     }
@@ -765,8 +778,11 @@ final class Segment implements AutoCloseable {
     inflight.incrementAndGet();
   }
 
-  /** Unlink the file. On POSIX an open fd stays valid, so an in-flight read still completes. */
-  void delete() {
+  /**
+   * Unlink the file. On POSIX an open fd stays valid, so an in-flight read still completes. Takes
+   * the segment monitor so a lazy {@link #channel()} open cannot interleave with the unlink.
+   */
+  synchronized void delete() {
     try {
       Files.deleteIfExists(file);
     } catch (IOException e) {

@@ -149,7 +149,10 @@ final class RollbackUtxoStoreSupport {
     // there the process is gone and only recovery can heal, here the append is still on the stack
     // and must clean up after itself, so the harness's failure is converted to the IOException the
     // write itself would have raised (S-IMM-ENOSPC).
-    IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE;
+    IMMUTABLE_SEGMENT_APPEND_WRITE_FAILURE,
+    // Fires immediately BEFORE a pruned segment's file is unlinked. Throwing here models an unlink
+    // that fails (EACCES, EIO, a read-only remount) partway through a prune (S-PRUNE).
+    IMMUTABLE_SEGMENT_UNLINK;
 
     static List<FaultPoint> settlementPoints() {
       return List.of(
