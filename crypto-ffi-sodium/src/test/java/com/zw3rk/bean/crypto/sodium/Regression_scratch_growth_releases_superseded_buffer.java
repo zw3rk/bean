@@ -30,9 +30,10 @@ import org.junit.jupiter.api.Test;
  * when the arena itself is unreachable, so every superseded buffer stayed allocated as long as the
  * thread lived.
  *
- * <p>The fix gives each grown buffer its own automatic arena. The invariant is structural and exact:
- * a superseded buffer must not share a scope with anything the scratch still holds, so dropping it
- * makes its native memory reclaimable. (Native RSS is not asserted: it is GC-timed and flaky.)
+ * <p>The fix gives each grown buffer its own automatic arena. The invariant is structural and
+ * exact: a superseded buffer must not share a scope with anything the scratch still holds, so
+ * dropping it makes its native memory reclaimable. (Native RSS is not asserted: it is GC-timed and
+ * flaky.)
  */
 final class Regression_scratch_growth_releases_superseded_buffer {
 
@@ -44,7 +45,8 @@ final class Regression_scratch_growth_releases_superseded_buffer {
     MemorySegment after = s.input(64 * 1024);
 
     assertNotSame(before, after, "the input grew");
-    assertNotEquals(before.scope(), after.scope(), "superseded input shares the live input's arena");
+    assertNotEquals(
+        before.scope(), after.scope(), "superseded input shares the live input's arena");
     assertNotEquals(before.scope(), s.out.scope(), "superseded input shares the output's arena");
   }
 

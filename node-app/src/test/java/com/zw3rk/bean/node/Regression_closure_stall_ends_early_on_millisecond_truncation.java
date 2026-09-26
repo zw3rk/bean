@@ -36,8 +36,8 @@ import org.junit.jupiter.api.Timeout;
  * less than one millisecond left that is {@code 0}, the loop takes the {@code remaining <= 0}
  * break, and the stall concedes up to 1 ms before its deadline.
  *
- * <p>A fake clock makes the boundary exact: each dial costs 100 µs, so the third sleep is sized
- * 499 ms for 499.7 ms left and wakes 0.7 ms early; the next round then sees 0.6 ms left.
+ * <p>A fake clock makes the boundary exact: each dial costs 100 µs, so the third sleep is sized 499
+ * ms for 499.7 ms left and wakes 0.7 ms early; the next round then sees 0.6 ms left.
  */
 final class Regression_closure_stall_ends_early_on_millisecond_truncation {
 
