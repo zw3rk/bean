@@ -109,6 +109,7 @@ final class FlatDecoderDepthTest {
     w.natural(0);
     for (int i = 0; i < depth; i++) w.bits(5, 4);
     w.bits(6, 4);
+    w.filler(); // the program ends with a flat filler, as every encoded program does
     return w.done();
   }
 
