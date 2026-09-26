@@ -30,13 +30,16 @@ import java.util.List;
  * multi-scalar multiplication; libsodium has no equivalent), bound over FFM from the in-repo {@code
  * libed25519batch} cdylib ({@code crypto-ffi-sodium/native/ed25519-batch}).
  *
- * <p><b>Settled history only.</b> {@code verify_batch} uses the <em>cofactored</em> batch equation,
- * which accepts exactly the set libsodium's strict (cofactorless) verify accepts <em>on
- * torsion-free input</em>. Settled chain history (≥ k deep, the ImmutableDB) is torsion-free by
- * definition — every signature in it was already accepted by the network's strict check — so batch
- * and strict agree there. This binding therefore backs only the from-genesis <b>replay</b> of
- * settled history; the live node's volatile window (&lt; k from tip) stays on the libsodium
- * per-verify path ({@link SodiumEd25519}) and never uses this. See
+ * <p><b>Settled history only.</b> {@code verify_batch} (ed25519-dalek 2.2.0, {@code
+ * batch.rs:229-240}) checks the cofactorless batch equation under random 128-bit weights, with no
+ * small-order or canonical-encoding checks on keys or {@code R}. It is <b>not</b> libsodium's
+ * accept set on adversarial input (C-BATCHACC): a small-order key with {@code R} = identity and
+ * {@code S} = 0 is accepted deterministically (libsodium rejects the small-order key), and a
+ * residual that is pure torsion is accepted with probability 1/ord. The two sets agree only on
+ * input that libsodium already accepted, such as settled chain history (≥ k deep, the ImmutableDB,
+ * where every signature passed the network's strict check). This binding therefore backs only the
+ * from-genesis <b>replay</b> of settled history; the live node's volatile window (&lt; k from tip)
+ * stays on the libsodium per-verify path ({@link SodiumEd25519}) and never uses this. See
  * lode/research/performance/ed25519-batch.md and rule 10 (we use dalek's primitive, never our own).
  *
  * <p>Rule 10 / ADR-0008: this is a native-downcall leaf, confined to {@code crypto-ffi-sodium}; it
@@ -82,10 +85,11 @@ public final class Ed25519BatchNative {
    * UTXOW the message is always the 32-byte transaction id — pass {@code msgLen = 32}).
    *
    * @return {@code true} iff every signature verifies under its key over its message. Vacuously
-   *     {@code true} for an empty batch. An all-valid batch always returns {@code true}; a batch
-   *     containing an invalid signature returns {@code false} (dalek's random-scalar batch can
-   *     false-accept only with negligible probability — irrelevant for the all-valid settled
-   *     history this backs, and any {@code false} is re-checked per signature on the safe path).
+   *     {@code true} for an empty batch. An all-valid batch always returns {@code true}. A batch
+   *     with a signature that fails dalek's equation returns {@code false} except with negligible
+   *     probability, but {@code true} is not libsodium's answer on adversarial input (see the class
+   *     doc: small-order and torsion inputs). Any {@code false} is re-checked per signature on the
+   *     safe path; a {@code true} is not.
    * @throws IllegalArgumentException if the lists differ in size or any element has the wrong
    *     length
    */
