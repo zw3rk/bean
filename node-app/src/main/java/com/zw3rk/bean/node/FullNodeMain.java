@@ -604,13 +604,14 @@ public final class FullNodeMain {
     // the boot fails closed — see SecurityParam. It bounds the committed store's deep-rollback
     // guard, the multi-peer BAN-vs-re-anchor verdict + each candidate fragment's window, and the
     // ledger tracker's undo log; all three used to be mainnet's 2160 on every network.
-    final int securityParamK = SecurityParam.resolve(target.magic(), shelleyGenesis);
+    // K-FPARAM / C-KESGEN: the per-network Praos constants (k, f, the stabilisation window, the
+    // KES bounds), resolved ONCE from the same genesis and threaded to the follow validators, the
+    // forge and the schedule emitter — one value of each, never a compiled mainnet constant.
+    final PraosParams praos = PraosParams.resolve(target.magic(), shelleyGenesis);
+    final int securityParamK = praos.securityParam();
     LOG.log(
         System.Logger.Level.INFO,
-        String.format(
-            "⛓️  security parameter k = %d (from the supplied shelley-genesis) — the"
-                + " common-prefix rollback bound",
-            securityParamK));
+        "⛓️  Praos constants from the supplied shelley-genesis: " + praos.describe());
     ProducerWiring.validateProtocolMajorOverride(
         producerProtocolMajor,
         producerMode,
@@ -751,7 +752,8 @@ public final class FullNodeMain {
               enforceValidation,
               enforceBootstrapWitnesses,
               basePoint,
-              target);
+              target,
+              praos);
       blockValidator = v.blockValidator();
       headerMonitor = v.headerMonitor();
     } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE
@@ -1685,9 +1687,9 @@ public final class FullNodeMain {
                               if (!bh.isDijkstra()) {
                                 return java.util.Optional.empty();
                               }
-                              var praos =
+                              var praosHeader =
                                   com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader());
-                              return praos
+                              return praosHeader
                                   .leiosAnnouncement()
                                   .map(
                                       ann -> {
@@ -2288,6 +2290,7 @@ public final class FullNodeMain {
             peers.isEmpty() ? headerMonitor : null,
             snapshotStateBytes,
             shelleyGenesis, // T1.5 (#51): from-genesis consensus seed on a snapshot-less devnet
+            praos, // K-FPARAM / C-KESGEN: the one f/window/KES bounds the validators also use
             snapshotQueryState != null ? snapshotQueryState::protocolParametersCbor : null,
             mempool,
             localAdoptionSink,
@@ -2425,6 +2428,7 @@ public final class FullNodeMain {
           target,
           network,
           shelleyGenesis,
+          praos,
           ledgerStateTracker,
           poolKeysDirs,
           fromGenesisSeed,
@@ -2490,7 +2494,7 @@ public final class FullNodeMain {
             network,
             snapshotStateBytes,
             snapshotPoint,
-            HeaderMonitor.securityParam(target.magic()),
+            praos.securityParam(), // K-KPARAM: the genesis k, not the per-magic table
             chainDb,
             dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
             // reads)
@@ -2555,6 +2559,7 @@ public final class FullNodeMain {
             // Non-null only when producing from genesis; on the snapshot path both are ignored.
             fromGenesisEpochNonce,
             shelleyGenesis,
+            praos, // K-FPARAM / C-KESGEN: the per-peer validators' f, window and KES bounds
             // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
             leiosHeaderDetector,
             leiosProducerRef::get,
@@ -2590,7 +2595,7 @@ public final class FullNodeMain {
             target.magic(),
             snapshotStateBytes,
             snapshotPoint,
-            HeaderMonitor.securityParam(target.magic()),
+            praos.securityParam(), // K-KPARAM: the genesis k, not the per-magic table
             chainDb,
             snapshotUtxo,
             headerMonitor);
@@ -3804,6 +3809,7 @@ public final class FullNodeMain {
       NetworkTarget target,
       String network,
       Optional<ShelleyGenesis> shelleyGenesis,
+      PraosParams praos,
       LedgerStateTracker ledgerStateTracker,
       List<Path> poolKeysDirs,
       boolean fromGenesisSeed,
@@ -3820,28 +3826,19 @@ public final class FullNodeMain {
         final LedgerStateTracker tracker = ledgerStateTracker;
         final java.util.List<Path> keyDirs =
             poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
-        // From-genesis: derive the schedule / f / randomness window from the shelley-genesis —
-        // the
-        // SAME values ProducerWiring's from-genesis seed uses — so the emitter's leader test is
-        // bit-identical to the producer's forge; a named network uses the per-magic tables.
+        // From-genesis: derive the schedule from the shelley-genesis — the SAME value
+        // ProducerWiring's from-genesis seed uses; a named network uses the per-magic table. f and
+        // the randomness window are the node's one PraosParams (K-FPARAM), the instance the forge
+        // uses, so the emitter's leader test is bit-identical to the producer's forge.
         final EpochSchedule scheduleEpochs =
             fromGenesisSeed
                 ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
                 : EpochSchedule.forNetwork(network);
-        final Ratio asc =
-            fromGenesisSeed
-                ? Ratio.fromDouble(shelleyGenesis.get().activeSlotsCoeff())
-                : Ratio.of(1, SLOT_COEFF_INVERSE);
+        final Ratio asc = praos.activeSlotCoeff();
         final Instant start = sysStart.get();
         // The next epoch's η is not final until the chain passes the randomness-stabilisation
         // window (⌈4k/f⌉ slots before the boundary); gate the next-epoch emit on it (#110).
-        final long stabilityWindow =
-            fromGenesisSeed
-                ? 4
-                    * shelleyGenesis.get().securityParam()
-                    * shelleyGenesis.get().slotCoeffInverse()
-                : HeaderMonitor.randomnessStabilisationWindow(
-                    HeaderMonitor.securityParam(target.magic()));
+        final long stabilityWindow = praos.randomnessStabilisationWindow();
         // The emit() calls below run the full-epoch VRF sweep (~690 s on preprod for 20 pools) —
         // a CPU-bound loop with no yield point, so it must live on a platform thread; on the old
         // virtual thread it pinned a carrier for the whole sweep (measured freezing block
@@ -5212,7 +5209,8 @@ public final class FullNodeMain {
       boolean enforceValidation,
       boolean enforceBootstrapWitnesses,
       LedgerPoint basePoint,
-      NetworkTarget target) {
+      NetworkTarget target,
+      PraosParams praos) {
     HeaderMonitor headerMonitor = null;
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
     // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
@@ -5289,11 +5287,12 @@ public final class FullNodeMain {
                 EpochSchedule.forNetwork(network),
                 SnapshotLoader.loadPoolDistr(snapshotStateBytes),
                 SnapshotLoader.loadOcertCounters(snapshotStateBytes),
-                HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF,
-                HeaderMonitor.randomnessStabilisationWindow(
-                    HeaderMonitor.securityParam(target.magic())),
-                HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                HeaderMonitor.MAX_KES_EVOLUTIONS);
+                // K-FPARAM / C-KESGEN: the genesis f, ⌈4k/f⌉ and KES bounds — the same instance
+                // the forge and the multi-peer validators use.
+                praos.activeSlotCoeff(),
+                praos.randomnessStabilisationWindow(),
+                praos.slotsPerKesPeriod(),
+                praos.maxKesEvolutions());
         // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
         // Praos verify or an opcert-counter violation), rather than only logging the divergence.
         headerMonitor.setEnforce(enforceValidation);
@@ -5825,6 +5824,8 @@ public final class FullNodeMain {
       // builds on. Non-null only on the snapshot-less producer path; null on the snapshot path.
       FromGenesisEpochNonce fromGenesisSeed,
       Optional<ShelleyGenesis> shelleyGenesis,
+      // K-FPARAM / C-KESGEN: the node's one set of Praos constants (the forge's too).
+      PraosParams praos,
       // #168 (LX2): the shared network header-format detector, fed each committed switch's
       // canonical
       // tip format so a producer in --leios-header-mode auto auto-switches its forge (null ⇒ off).
@@ -5859,8 +5860,9 @@ public final class FullNodeMain {
     // same guard shape as the from-genesis branch below.
     final EpochSchedule epochs =
         followEpochSchedule(fromGenesisSeed != null, shelleyGenesis, network);
-    final Ratio activeSlotCoeff = HeaderMonitor.MAINNET_ACTIVE_SLOT_COEFF; // f = 1/20 across nets
-    final long stabilityWindow;
+    // K-FPARAM: the genesis f, the same instance the forge elects with — no longer a compiled 1/20.
+    final Ratio activeSlotCoeff = praos.activeSlotCoeff();
+    final long stabilityWindow = praos.randomnessStabilisationWindow();
     final Point seedPoint;
     final long seedBlockNo;
     final SettledNonceCheckpointer nonceCheckpointer; // #78 (snapshot) / P4a (from-genesis) writer
@@ -5870,8 +5872,6 @@ public final class FullNodeMain {
       long snapshotEpoch = SnapshotLoader.loadEpoch(snapshotStateBytes);
       Map<String, Long> snapOcert = SnapshotLoader.loadOcertCounters(snapshotStateBytes);
       PoolDistribution snapDistr = SnapshotLoader.loadPoolDistr(snapshotStateBytes);
-      stabilityWindow =
-          HeaderMonitor.randomnessStabilisationWindow(HeaderMonitor.securityParam(target.magic()));
       // #78: on a resume, prefer a persisted Praos nonce checkpoint at a SETTLED tip over the
       // snapshot seed. Re-deriving η by fast-forwarding the on-disk chain from the snapshot is only
       // correct when the store is contiguous with the snapshot; a stale db (its earliest block
@@ -5941,7 +5941,6 @@ public final class FullNodeMain {
       // the per-peer validators are seeded from a SETTLED Praos checkpoint built here (P4a below),
       // not from the #119 fold engine's state at the volatile tip.
       ShelleyGenesis sg = shelleyGenesis.get();
-      stabilityWindow = HeaderMonitor.randomnessStabilisationWindow(sg.securityParam());
       // P4a (lode/plan/leios-fork-recovery.md) — a state-consistent SETTLED CHECKPOINT, not the
       // volatile tip. The seed used to be assembled from three independent reads (η and epoch from
       // the live fold engine, the POINT from chainDb.tip()) with an EMPTY op-cert baseline, and
@@ -6053,8 +6052,8 @@ public final class FullNodeMain {
                   epochs,
                   activeSlotCoeff,
                   stabilityWindow,
-                  HeaderMonitor.SLOTS_PER_KES_PERIOD,
-                  HeaderMonitor.MAX_KES_EVOLUTIONS,
+                  praos.slotsPerKesPeriod(), // C-KESGEN
+                  praos.maxKesEvolutions(),
                   2160);
           v.setLiveDistribution(liveDistribution); // G1b: leadership σ past the seed epoch
           return v;

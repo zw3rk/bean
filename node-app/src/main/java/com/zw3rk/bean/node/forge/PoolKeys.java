@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.crypto.OperationalCert;
 import com.zw3rk.bean.crypto.Sum6Kes;
 import java.io.IOException;
@@ -86,22 +87,83 @@ public record PoolKeys(
             "vrf.vkey",
             "vrf.skey");
 
-    // opcert.cert = [[hot_kes_vkey, counter, kes_period, cold_signature], cold_vkey]
-    CborReader r = new CborReader(MemorySegment.ofArray(cbor(dir.resolve("opcert.cert"))));
-    r.readArrayHeader();
-    r.readArrayHeader();
-    byte[] hotKesVkey = CborSegments.bytes(r.readByteString());
-    long counter = r.readUInt();
-    long kesPeriod = r.readUInt();
-    byte[] coldSignature = CborSegments.bytes(r.readByteString());
-    OperationalCert opcert = new OperationalCert(hotKesVkey, counter, kesPeriod, coldSignature);
-    byte[] coldVerificationKeyFromOpcert = CborSegments.bytes(r.readByteString());
+    OpcertFile opcertFile = readOpcert(dir.resolve("opcert.cert"));
+    OperationalCert opcert = opcertFile.opcert();
 
     byte[] coldVerificationKey =
         loadOrDerive(
-            dir.resolve("cold.vkey"), coldVerificationKeyFromOpcert, "cold.vkey", "opcert.cert");
+            dir.resolve("cold.vkey"), opcertFile.coldVerificationKey(), "cold.vkey", "opcert.cert");
 
     return new PoolKeys(kes, vrfSecretKey, vrfVerificationKey, opcert, coldVerificationKey);
+  }
+
+  /**
+   * Load the keys a producer will KES-sign with, and refuse a set that cannot produce a valid block
+   * (C-KESOC). On top of {@link #loadFrom} it checks the two bindings a header depends on:
+   *
+   * <ol>
+   *   <li>{@code kes.skey}'s verification key equals the op-cert's hot KES key. The forge signs
+   *       with {@code kes.skey} but the header carries {@code opcert.hotKesVKey()}, so a mismatch
+   *       makes every forged block fail {@code InvalidKesSignatureOCERT}. A Sum-KES verification
+   *       key is the root hash of the key tree, so it is the same at every period: an evolved key
+   *       still matches.
+   *   <li>The op-cert's cold signature verifies under the pool's cold key over {@code hotKesVKey ‖
+   *       counter ‖ kesPeriod} — the check every peer runs on every header ({@code
+   *       HeaderValidator}).
+   * </ol>
+   *
+   * <p>A failure is a hard {@link IOException}, the same class as a mismatched {@code vrf.vkey}, so
+   * the producer disables that pool loudly instead of forging blocks nobody accepts. Consumers that
+   * never KES-sign (the leadership-schedule emitter, the Mithril and Leios tools) keep using the
+   * permissive {@link #loadFrom}.
+   */
+  public static PoolKeys loadForForging(Path dir) throws IOException {
+    PoolKeys keys = loadFrom(dir);
+    keys.requireForgeBinding(dir);
+    return keys;
+  }
+
+  private void requireForgeBinding(Path dir) throws IOException {
+    byte[] kesVerificationKey = Sum6Kes.verificationKey(kes);
+    if (!Arrays.equals(kesVerificationKey, opcert.hotKesVKey())) {
+      throw new IOException(
+          "kes.skey does not match opcert.cert in "
+              + dir
+              + ": the op-cert authorizes hot KES key "
+              + HexFormat.of().formatHex(opcert.hotKesVKey())
+              + " but kes.skey is "
+              + HexFormat.of().formatHex(kesVerificationKey)
+              + " — every block forged with this pair would fail InvalidKesSignatureOCERT."
+              + " Re-issue the op-cert for this kes.skey (or restore the matching kes.skey).");
+    }
+    // Verified with the BouncyCastle backend directly, not Ed25519.verify: the public verify
+    // latches
+    // the process-wide consensus backend on first use (CRY-1), and a key load must not decide which
+    // verifier the node's header validation will use. For a signature the operator's own cold key
+    // made, the backends agree; they differ only on adversarial small-order signatures.
+    if (!opcertSignatureVerifies(opcert, coldVerificationKey)) {
+      throw new IOException(
+          "opcert.cert in "
+              + dir
+              + ": the cold signature does not verify under the pool's cold key (counter "
+              + opcert.counter()
+              + ", KES period "
+              + opcert.kesPeriod()
+              + ") — the network would reject every header carrying it. Re-issue the op-cert"
+              + " with this pool's cold key.");
+    }
+  }
+
+  /**
+   * True iff {@code coldVerificationKey} signed {@code opcert}. Uses the BouncyCastle backend
+   * directly rather than {@code Ed25519.verify}; see {@link #loadForForging}. Package-private so
+   * the regression can run it over real cardano-cli op-certs.
+   */
+  static boolean opcertSignatureVerifies(OperationalCert opcert, byte[] coldVerificationKey) {
+    return coldVerificationKey.length == Ed25519.PUBLIC_KEY_SIZE
+        && opcert.coldSignature().length == Ed25519.SIGNATURE_SIZE
+        && Ed25519.BOUNCY_CASTLE.verify(
+            coldVerificationKey, opcert.signableBytes(), opcert.coldSignature());
   }
 
   /**
@@ -131,9 +193,9 @@ public record PoolKeys(
   /**
    * Derive the VRF verification key from a draft-03 VRF secret key. {@code
    * crypto_vrf_ietfdraft03_keypair_from_seed} (cardano-base's {@code Cardano.Crypto.VRF.Praos},
-   * bound in-repo by {@code Vrf}) lays the secret key out as {@code seed(32) ‖ publicKey(32)}
-   * — the same convention libsodium uses for Ed25519 — so the trailing 32 bytes ARE the
-   * verification key; no native call is needed to recover it.
+   * bound in-repo by {@code Vrf}) lays the secret key out as {@code seed(32) ‖ publicKey(32)} — the
+   * same convention libsodium uses for Ed25519 — so the trailing 32 bytes ARE the verification key;
+   * no native call is needed to recover it.
    */
   private static byte[] deriveVrfVerificationKey(byte[] vrfSecretKey) throws IOException {
     if (vrfSecretKey.length != 64) {
@@ -141,6 +203,25 @@ public record PoolKeys(
           "vrf.skey must be 64 bytes (seed(32) ‖ publicKey(32)), got " + vrfSecretKey.length);
     }
     return Arrays.copyOfRange(vrfSecretKey, 32, 64);
+  }
+
+  /** An {@code opcert.cert} file: the certificate and the cold verification key it carries. */
+  record OpcertFile(OperationalCert opcert, byte[] coldVerificationKey) {}
+
+  /**
+   * Read an {@code opcert.cert} TextEnvelope: {@code [[hot_kes_vkey, counter, kes_period,
+   * cold_signature], cold_vkey]}.
+   */
+  static OpcertFile readOpcert(Path file) throws IOException {
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor(file)));
+    r.readArrayHeader();
+    r.readArrayHeader();
+    byte[] hotKesVkey = CborSegments.bytes(r.readByteString());
+    long counter = r.readUInt();
+    long kesPeriod = r.readUInt();
+    byte[] coldSignature = CborSegments.bytes(r.readByteString());
+    OperationalCert opcert = new OperationalCert(hotKesVkey, counter, kesPeriod, coldSignature);
+    return new OpcertFile(opcert, CborSegments.bytes(r.readByteString()));
   }
 
   /** The CBOR bytes of a TextEnvelope's {@code cborHex}. */

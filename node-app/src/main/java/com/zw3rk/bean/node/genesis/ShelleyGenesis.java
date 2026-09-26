@@ -194,6 +194,16 @@ public record ShelleyGenesis(
     return BigInteger.TEN.pow(f.scale()).longValueExact() / f.unscaledValue().longValueExact();
   }
 
+  /**
+   * The active-slot coefficient f as the exact rational its genesis decimal denotes ({@code 0.05 →
+   * 1/20}, {@code 0.1 → 1/10}) — how cardano-node parses it (a {@code PositiveUnitInterval} from a
+   * JSON {@code Scientific}), and NOT the binary double nearest to it. The single source of f for
+   * validation and forging (K-FPARAM, via {@code PraosParams}).
+   */
+  public Ratio activeSlotCoeffRatio() {
+    return exactRatio(activeSlotsCoeff);
+  }
+
   /** A JSON decimal → the exact {@link Ratio} cardano uses (e.g. {@code 0.003 → 3/1000}). */
   private static Ratio exactRatio(double value) {
     BigDecimal d = BigDecimal.valueOf(value);
