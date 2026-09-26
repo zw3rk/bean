@@ -291,8 +291,8 @@ public final class SnapshotLoader {
       r.skipValue(); // 29 dRepActivity
       refScriptCostPerByte = readRational(r); // 30
     }
-    // RUL-81: a Dijkstra array continues past Conway's 31 fields in eraPParams order (cardano-ledger
-    // 9edd1c66 Dijkstra/PParams.hs eraPParams; positional per Core/PParams.hs:198-203): 31
+    // RUL-81: a Dijkstra array continues past Conway's 31 fields in eraPParams order (cardano-
+    // ledger 9edd1c66 Dijkstra/PParams.hs eraPParams; positional per Core/PParams.hs:198-203): 31
     // maxRefScriptSizePerBlock (key 34), 32 maxRefScriptSizePerTx (key 35) — the index
     // Enact.arrayIndexForUpdateKey(35) writes an enacted change to. A Conway array stops at 30.
     long maxRefScriptSizePerTx = ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET;

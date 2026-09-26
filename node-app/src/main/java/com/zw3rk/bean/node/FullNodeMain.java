@@ -521,6 +521,14 @@ public final class FullNodeMain {
                         .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
                         .orElse(LeiosPrototype.W35));
     LeiosPrototype.arm(leiosPrototype);
+    // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
+    // mempool admission, block apply, forge retention, dry-run — and every DijkstraLedgerValidator
+    // without its own. ledger-conway cannot depend on the BLS binding, so the composition root
+    // supplies it, once, before any validator is built. It resolves the PoP tag and probes the BLS
+    // backend here, so a bad -Dcardano.bean.leios.pop.dst or a missing backend stops the boot
+    // instead of escaping applyBlockTransaction on the first tag-19 certificate.
+    final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst =
+        com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
     // HOW THIS NODE FOLDS A TRANSACTION'S LEVELS. `consensus` and `ledger-dijkstra` are both
     // ADR-0009 layer 4, so a consensus fold may not call the Dijkstra decoder; it calls the
     // ledger-conway TxLevelProjection seam instead, and this is where the composition root supplies
@@ -554,6 +562,8 @@ public final class FullNodeMain {
         System.Logger.Level.WARNING,
         "🌿 leios wire: "
             + leiosPrototype
+            + " pop_dst="
+            + leiosPopDst
             + " ("
             + dijkstraGenesis
                 .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
