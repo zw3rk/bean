@@ -56,14 +56,32 @@ public final class KeepAlive {
     return new CborWriter().writeArrayHeader(1).writeUInt(2).toByteArray();
   }
 
-  /** Decode a MsgKeepAliveResponse and return the echoed cookie. */
+  /**
+   * Decode a MsgKeepAliveResponse and return the echoed cookie. Matches {@code codecKeepAlive}
+   * exactly (N-KA): the list length must be 2 and the cookie a word16. A wrong arity is a framing
+   * error, not a laxity: a short {@code [1]} would take its cookie from the next message's bytes,
+   * and a long one would leave its tail behind as the next message.
+   */
   public static int decodeResponse(CborReader r) {
-    r.readArrayHeader();
+    long n = r.readArrayHeader();
     long tag = r.readUInt();
     if (tag != 1) {
       throw new ProtocolException("expected KeepAliveResponse (tag 1) but got tag " + tag);
     }
-    return (int) r.readUInt();
+    if (n != 2) {
+      throw new ProtocolException("MsgKeepAliveResponse expected arity 2, got " + n);
+    }
+    return readCookie(r);
+  }
+
+  /** Read a word16 cookie ({@code decodeWord16}); anything larger is a protocol error. */
+  private static int readCookie(CborReader r) {
+    long cookie = r.readUInt();
+    if (cookie < 0 || cookie > 0xFFFF) {
+      throw new ProtocolException(
+          "KeepAlive cookie out of word16 range: " + Long.toUnsignedString(cookie));
+    }
+    return (int) cookie;
   }
 
   /** An inbound request the responder handles: a keep-alive probe (with its cookie) or done. */
@@ -77,24 +95,20 @@ public final class KeepAlive {
   public static Request decodeRequest(CborReader r) {
     long n = r.readArrayHeader();
     long tag = r.readUInt();
-    return switch ((int) tag) {
-      case 0 -> {
-        if (n != 2) {
-          throw new ProtocolException("MsgKeepAlive expected arity 2, got " + n);
-        }
-        long cookieVal = r.readUInt();
-        if (cookieVal > 0xFFFF) {
-          throw new ProtocolException("MsgKeepAlive cookie out of word16 range: " + cookieVal);
-        }
-        yield new Request.Probe((int) cookieVal);
+    // Compare the whole tag: an (int) narrowing would read 2^32 as MsgKeepAlive (N-KA).
+    if (tag == 0) {
+      if (n != 2) {
+        throw new ProtocolException("MsgKeepAlive expected arity 2, got " + n);
       }
-      case 2 -> {
-        if (n != 1) {
-          throw new ProtocolException("MsgDone expected arity 1, got " + n);
-        }
-        yield new Request.Done();
+      return new Request.Probe(readCookie(r));
+    }
+    if (tag == 2) {
+      if (n != 1) {
+        throw new ProtocolException("MsgDone expected arity 1, got " + n);
       }
-      default -> throw new ProtocolException("unexpected KeepAlive request tag " + tag);
-    };
+      return new Request.Done();
+    }
+    throw new ProtocolException(
+        "unexpected KeepAlive request tag " + Long.toUnsignedString(tag));
   }
 }
