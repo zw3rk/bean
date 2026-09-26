@@ -33,7 +33,14 @@ public enum MonitoredRule {
    * LEDGER (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Ledger.hs:379}, Dijkstra {@code
    * :421}).
    */
-  TREASURY_VALUE("cardano.bean.treasuryValue.blockEnforce");
+  TREASURY_VALUE("cardano.bean.treasuryValue.blockEnforce"),
+
+  /**
+   * {@code ConwayWdrlNotDelegatedToDRep}: {@code validateWithdrawalsDelegated} on the Phase2Valid
+   * arm of Conway LEDGER from protocol version 10 ({@code Conway/Rules/Ledger.hs:397-398}). Removed
+   * in Dijkstra.
+   */
+  WITHDRAWALS_DELEGATED("cardano.bean.wdrlDelegated.blockEnforce");
 
   private final String property;
 

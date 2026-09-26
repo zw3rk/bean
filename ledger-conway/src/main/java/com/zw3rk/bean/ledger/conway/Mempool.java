@@ -1600,6 +1600,9 @@ public final class Mempool {
     // composition root wires it, which leaves the rule inert (never a false reject).
     v.setEpochOfSlot(epochOfSlot);
     v.setTreasury(treasury); // ISVALID-GAPS item 1; null leaves the treasury rule inert
+    v.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2; null leaves it inert
+    // ISVALID-GAPS item 2 is gated on the protocol major, so the validator needs the enacted one.
+    v.setProtocolMajor(protocolMajor);
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
@@ -1619,6 +1622,21 @@ public final class Mempool {
    * leaves it inert.
    */
   private volatile LedgerValidator.TreasuryView treasury;
+
+  /**
+   * ISVALID-GAPS item 2: the DRep delegations a key-hash withdrawal account must carry, forwarded
+   * to every validator this mempool builds. Admission enforces the rule; {@code null} leaves it
+   * inert.
+   */
+  private volatile LedgerValidator.DRepDelegationView drepDelegations;
+
+  /** Wire the DRep delegations (see {@link #drepDelegations}); read per validator. */
+  public synchronized void setDRepDelegations(LedgerValidator.DRepDelegationView drepDelegations) {
+    this.drepDelegations = drepDelegations;
+    if (validator != null) {
+      validator.setDRepDelegations(drepDelegations);
+    }
+  }
 
   /** Wire the treasury (see {@link #treasury}); rebuilds nothing, read per validator. */
   public synchronized void setTreasury(LedgerValidator.TreasuryView treasury) {
@@ -4294,6 +4312,9 @@ public final class Mempool {
   /** Supply the enacted protocol major (see {@link #protocolMajor}). */
   public synchronized void setProtocolMajor(int enactedMajor) {
     this.protocolMajor = enactedMajor;
+    if (validator != null) {
+      validator.setProtocolMajor(enactedMajor); // ISVALID-GAPS item 2 reads it at admission
+    }
   }
 
   /**

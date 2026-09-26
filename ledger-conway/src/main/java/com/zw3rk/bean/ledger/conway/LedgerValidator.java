@@ -235,6 +235,29 @@ public final class LedgerValidator implements AdmissionRules {
     this.treasury = treasury;
   }
 
+  /**
+   * ISVALID-GAPS item 2: whether a stake credential's account is registered and delegates to a
+   * DRep (a registered DRep, or one of the two predefined ones).
+   */
+  @FunctionalInterface
+  public interface DRepDelegationView {
+    boolean isDRepDelegated(Credential staker);
+  }
+
+  /** null => the withdrawals-delegated rule is not judged. */
+  private DRepDelegationView drepDelegations;
+
+  /**
+   * DRep-delegation changes made by the transactions this validator accepted, so a later
+   * transaction in the same block or pass sees them. {@code true} = delegated.
+   */
+  private final Map<Credential, Boolean> drepDelegationEffects = new HashMap<>();
+
+  /** Wire the DRep delegations {@link #requireWithdrawalsDelegated} reads; null leaves it inert. */
+  public void setDRepDelegations(DRepDelegationView drepDelegations) {
+    this.drepDelegations = drepDelegations;
+  }
+
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
    * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
@@ -754,6 +777,37 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private void recordCertificateEffects(Transaction tx) {
     certState = certStateAfterCertificates(tx);
+    recordDRepDelegationEffects(tx);
+  }
+
+  /**
+   * ISVALID-GAPS item 2: fold an accepted transaction's certificates into {@link
+   * #drepDelegationEffects}. A (re-)registered or deregistered account has no DRep delegation
+   * (upstream creates or removes the account); a vote delegation sets one.
+   *
+   * <p>Not modelled: from protocol version 10 upstream also clears the delegations of every
+   * delegator of a DRep that unregisters. bean cannot enumerate those here, so it keeps them
+   * delegated. That errs only towards accepting, never towards a false reject.
+   */
+  private void recordDRepDelegationEffects(Transaction tx) {
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> drepDelegationEffects.put(r.stake(), false);
+        case Cert.UnRegStaking u -> drepDelegationEffects.put(u.stake(), false);
+        case Cert.RegDeleg r -> drepDelegationEffects.put(r.stake(), delegatesVote(r.delegatee()));
+        case Cert.DelegStaking d -> {
+          if (delegatesVote(d.delegatee())) {
+            drepDelegationEffects.put(d.stake(), true);
+          }
+        }
+        default -> {}
+      }
+    }
+  }
+
+  private static boolean delegatesVote(Cert.Delegatee delegatee) {
+    return delegatee instanceof Cert.Delegatee.Vote
+        || delegatee instanceof Cert.Delegatee.StakeVote;
   }
 
   /**
@@ -960,6 +1014,10 @@ public final class LedgerValidator implements AdmissionRules {
     // #204: upstream runs the withdrawal drain rule BEFORE DELEGS/UTXOW, so it sees pre-tx account
     // balances. Ahead of conservation here for the same reason — and because conservation adds the
     // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
+    //
+    // ISVALID-GAPS item 2: validateWithdrawalsDelegated runs before the drain rule upstream, on
+    // the pre-certificate accounts. Monitor-only here until real data shows it never disagrees.
+    blockMonitored(MonitoredRule.WITHDRAWALS_DELEGATED, () -> requireWithdrawalsDelegated(tx));
     requireWithdrawals(tx, withdrawalRuleFor(tx, blockTx.witnessSet()));
     requireValueConservation(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
@@ -1597,6 +1655,63 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private void requireRefScriptSizeCap(Transaction tx) {
     requireRefScriptsWithinCap(totalReferenceScriptsSize(tx), tx);
+  }
+
+  /** The Conway bootstrap phase ({@code hardforkConwayBootstrapPhase}: major == 9). */
+  private static final int CONWAY_BOOTSTRAP_MAJOR = 9;
+
+  /** The first Dijkstra protocol major ({@code Era.DIJKSTRA}). */
+  private static final int DIJKSTRA_FIRST_MAJOR = 12;
+
+  /**
+   * ISVALID-GAPS item 2: {@code ConwayWdrlNotDelegatedToDRep}. cardano-ledger {@code a8202cd7f3},
+   * {@code Conway/Rules/Ledger.hs:390-398} and {@code :489-504}:
+   *
+   * <pre>{@code
+   * unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)) $
+   *   runTest $ validateWithdrawalsDelegated accounts tx     -- accounts BEFORE CERTS
+   * ...
+   * wdrlsKeyHashes = [kh | (ra, _) <- Map.toList wdrls, Just kh <- [credKeyHash $ ra ^. ...]]
+   * isNotDRepDelegated kh = isNothing $ do
+   *   accountState <- lookupAccountState (KeyHashObj kh) accounts
+   *   accountState ^. dRepDelegationAccountStateL
+   * }</pre>
+   *
+   * on the Phase2Valid arm only. So every KEY-hash withdrawal account must exist and carry a DRep
+   * delegation; script accounts are exempt. It binds from protocol version 10 (9 is the bootstrap
+   * phase) and is gone in Dijkstra ({@code Dijkstra/Rules/Ledger.hs:534}: "WdrlNotDelegatedToDRep
+   * has been removed in Dijkstra"). It reads the accounts before this transaction's own
+   * certificates, so delegating and withdrawing in one transaction fails, as upstream.
+   *
+   * <p>Not judged when no {@link DRepDelegationView} is wired.
+   */
+  private void requireWithdrawalsDelegated(Transaction tx) {
+    if (drepDelegations == null
+        || protocolMajor <= CONWAY_BOOTSTRAP_MAJOR
+        || protocolMajor >= DIJKSTRA_FIRST_MAJOR
+        || tx.withdrawalEntries().isEmpty()) {
+      return;
+    }
+    Set<Credential> judged = new HashSet<>();
+    List<byte[]> notDelegated = new ArrayList<>();
+    for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+      Credential staker = Addresses.rewardAccountCredential(w.rewardAccount());
+      if (staker == null || staker.isScript() || !judged.add(staker)) {
+        continue; // credKeyHash is Nothing for a script; a malformed account has no key hash
+      }
+      Boolean effect = drepDelegationEffects.get(staker);
+      if (!(effect != null ? effect : drepDelegations.isDRepDelegated(staker))) {
+        notDelegated.add(staker.hash());
+      }
+    }
+    if (!notDelegated.isEmpty()) {
+      throw new ValidationException(
+          notDelegated.size()
+              + " withdrawal account(s) with a key-hash credential not delegated to a DRep"
+              + " (ConwayWdrlNotDelegatedToDRep) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(notDelegated));
+    }
   }
 
   /**
@@ -2242,6 +2357,7 @@ public final class LedgerValidator implements AdmissionRules {
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
+    requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
     requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).

@@ -166,6 +166,20 @@ public final class BlockValidator {
     this.treasury = treasury;
   }
 
+  /**
+   * ISVALID-GAPS item 2: the live DRep delegations for the withdrawals-delegated rule, which this
+   * path only monitors ({@link
+   * com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}). Null leaves the rule
+   * inert. A {@link #forkFor} validator does not carry it: the live delegations are not a
+   * competing branch's.
+   */
+  private LedgerValidator.DRepDelegationView drepDelegations;
+
+  /** Wire the live DRep delegations (see {@link #drepDelegations}). */
+  public void setDRepDelegations(LedgerValidator.DRepDelegationView drepDelegations) {
+    this.drepDelegations = drepDelegations;
+  }
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -504,6 +518,7 @@ public final class BlockValidator {
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     validator.setEpochOfSlot(epochOfSlot);
     validator.setTreasury(treasury); // ISVALID-GAPS item 1 (monitor-only on this path)
+    validator.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2 (monitor-only)
     // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE
     // Conway validator — it has the decoded Conway projection, not the Dijkstra body, so there is
     // no per-transaction prototype to thread and this is one of the composition roots that falls

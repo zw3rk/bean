@@ -1594,6 +1594,23 @@ public final class FullNodeMain {
         blockValidator.setGovStateSource(governanceTracker::govState);
         mempool.requireGovState();
         blockValidator.requireGovState();
+        // ISVALID-GAPS item 2: withdrawals from key-hash accounts need a DRep delegation (PV10-11).
+        // The tracker's state holds the parent block's delegations; the validator overlays the
+        // block's own. Enforced at admission, monitored on blocks.
+        com.zw3rk.bean.ledger.conway.LedgerValidator.DRepDelegationView drepDelegations =
+            staker -> governanceTracker.delegationState().delegationOf(staker).isPresent();
+        mempool.setDRepDelegations(drepDelegations);
+        blockValidator.setDRepDelegations(drepDelegations);
+        // The rule is gated on the enacted major (gone in Dijkstra), and the mempool learns it
+        // only from the enact sink. Seed it from the served pparams, the block path's own source.
+        if (snapshotQueryState != null) {
+          try {
+            mempool.setProtocolMajor(
+                Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong()));
+          } catch (RuntimeException unreadable) {
+            // keep the compiled-in default, as the block path's supplier does
+          }
+        }
         LOG.log(
             System.Logger.Level.WARNING,
             "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
