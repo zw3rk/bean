@@ -67,7 +67,7 @@ final class Phase2GenesisSoakTest {
    */
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, HEX.parseHex("010100248001"));
+        WitnessSet.PlutusScript.Language.V3, HEX.parseHex("46010100248001"));
   }
 
   /** A SPEND redeemer with a generous declared budget — the trivial script costs near-nothing. */

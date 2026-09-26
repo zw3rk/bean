@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.regression;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -76,7 +77,8 @@ final class Regression_C1_phase2_fail_closed_on_adversarial_cbor {
                     new UplcAst.Term.Builtin(51), // SERIALISE_DATA
                     new UplcAst.Term.Constant(new UplcAst.Const.DataValue(ADVERSARIAL_DATA)))));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   private static WitnessSet.Redeemer mint(int index) {

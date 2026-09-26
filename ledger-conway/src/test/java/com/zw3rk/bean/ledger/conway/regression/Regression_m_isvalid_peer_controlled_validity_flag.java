@@ -225,7 +225,8 @@ final class Regression_m_isvalid_peer_controlled_validity_flag {
         UplcParser.toDeBruijn(UplcParser.parse("(program 1.0.0 (lam ctx (con unit ())))"));
     WitnessSet.PlutusScript script =
         new WitnessSet.PlutusScript(
-            WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(parsed));
+            WitnessSet.PlutusScript.Language.V3,
+            new CborWriter().writeBytes(UplcFlatEncoder.encode(parsed)).toByteArray());
 
     Transaction.Input in = input(0xB0 + seed, 0);
     Transaction.Input collateral = input(0xCC, seed);

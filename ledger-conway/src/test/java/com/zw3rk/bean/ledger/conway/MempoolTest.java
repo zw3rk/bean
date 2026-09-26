@@ -404,7 +404,8 @@ final class MempoolTest {
   private static WitnessSet.PlutusScript v3Script(String program) {
     UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse(program));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   /**

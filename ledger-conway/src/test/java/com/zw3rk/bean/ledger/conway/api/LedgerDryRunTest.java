@@ -159,7 +159,8 @@ final class LedgerDryRunTest {
   private static WitnessSet.PlutusScript v3Script(String source) {
     UplcAst.Program program = UplcParser.toDeBruijn(UplcParser.parse(source));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(program));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(program)).toByteArray());
   }
 
   private static byte[] witnesses(WitnessSet.PlutusScript script) {

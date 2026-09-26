@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
@@ -196,7 +197,8 @@ final class Regression_p_ctxerr_v1_context_fails_closed {
                         new UplcAst.Term.Constant(
                             new UplcAst.Const.IntegerValue(BigInteger.ZERO))))));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V1, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V1,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   private static WitnessSet wsV1(WitnessSet.Redeemer... redeemers) {
@@ -224,7 +226,8 @@ final class Regression_p_ctxerr_v1_context_fails_closed {
                             new UplcAst.Const.IntegerValue(BigInteger.ZERO))))));
     WitnessSet.PlutusScript v2 =
         new WitnessSet.PlutusScript(
-            WitnessSet.PlutusScript.Language.V2, UplcFlatEncoder.encode(p));
+            WitnessSet.PlutusScript.Language.V2,
+            new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
     return new WitnessSet(
         List.of(), List.of(), List.of(), List.of(v2), List.of(), List.of(), List.of(spend(0)));
   }
@@ -586,8 +589,8 @@ final class Regression_p_ctxerr_v1_context_fails_closed {
    */
   private static final String WELL_FORMED_V1_CONTEXT_HEX =
       "d87982d8798a9fd87982d87982d879815820aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-          + "aaaaaaaaaaaaaaaaaaaaaaaaaaaa00d87983d87982d87a81581cbb5c864ec06c8744b9d4"
-          + "496ff9c84f39811bd31575834fb232c52731d87a80a140a1401903e8d8798158205a5a5a"
+          + "aaaaaaaaaaaaaaaaaaaaaaaaaaaa00d87983d87982d87a81581c5a0977c1117b447137e3"
+          + "50ac3846554091a113fb800a197f769524ebd87a80a140a1401903e8d8798158205a5a5a"
           + "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5aff9fd87983d879"
           + "82d87981581c22222222222222222222222222222222222222222222222222222222d87a"
           + "80a140a1401901f4d87a80d87983d87982d87981581c3333333333333333333333333333"

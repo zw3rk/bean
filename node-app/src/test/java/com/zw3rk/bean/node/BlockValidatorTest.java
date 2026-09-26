@@ -285,7 +285,7 @@ final class BlockValidatorTest {
    */
   private static WitnessSet.PlutusScript trivialV3Validator() {
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("010100248001"));
+        WitnessSet.PlutusScript.Language.V3, HexFormat.of().parseHex("46010100248001"));
   }
 
   @Test

@@ -301,7 +301,9 @@ final class Regression_koios_exact_per_epoch_cost_model {
 
   private static WitnessSet.PlutusScript v2DivideValidator() {
     byte[] flat = UplcFlatEncoder.encode(UplcParser.parse(V2_DIV_SPEND));
-    return new WitnessSet.PlutusScript(WitnessSet.PlutusScript.Language.V2, flat);
+    return new WitnessSet.PlutusScript(
+        WitnessSet.PlutusScript.Language.V2,
+        new com.zw3rk.bean.cbor.CborWriter().writeBytes(flat).toByteArray());
   }
 
   /** The phase-2 budget the V2 division SPEND script uses at {@code pv}, with a huge ceiling. */

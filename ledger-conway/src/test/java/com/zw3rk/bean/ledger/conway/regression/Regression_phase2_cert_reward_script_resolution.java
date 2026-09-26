@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.regression;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.Cert;
 import com.zw3rk.bean.ledger.conway.Certificates;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -58,7 +59,8 @@ final class Regression_phase2_cert_reward_script_resolution {
                 new UplcAst.Term.Constant(
                     new UplcAst.Const.IntegerValue(BigInteger.valueOf(k)))));
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   private static byte[] rewardAccount(int header, byte[] hash28) {
