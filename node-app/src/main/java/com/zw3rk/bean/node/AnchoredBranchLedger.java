@@ -59,9 +59,10 @@ import java.util.function.LongUnaryOperator;
  * of this: the single-peer window runs its own {@link HeaderMonitor} candidate, and on {@code
  * --peers} each candidate header has already passed its peer's {@code PeerHeaderValidator}.
  *
- * <p><b>Known limit.</b> Each block's validator is a {@link BlockValidator#forkFor} fork, which
- * carries the protocol major enacted <em>now</em>, not the one enacted at the ancestor (L-A4r). A
- * branch crossing a hard-fork boundary is judged under the live major.
+ * <p><b>Protocol major.</b> Each block's validator is a {@link BlockValidator#forkForEpoch} fork,
+ * armed with the parameters and the protocol major in force for that block's epoch (L-A4r). Known
+ * limit: a block in an epoch the live tip has not entered yet gets the latest known parameters and
+ * major, because the enactment at that boundary is not known until the live tip crosses it.
  */
 public final class AnchoredBranchLedger {
 
@@ -162,14 +163,17 @@ public final class AnchoredBranchLedger {
     CertState certState = candidateCerts.orElse(null);
     for (BlockValidator.BranchBlock block : branch) {
       ConwayBlockBody body = block.body();
-      Optional<ProtocolParams> effectiveParams =
-          blocks.protocolParamsForEpoch(epochOfSlot.applyAsLong(block.slot()));
-      if (effectiveParams.isEmpty()) {
+      long epoch = epochOfSlot.applyAsLong(block.slot());
+      Optional<ProtocolParams> effectiveParams = blocks.protocolParamsForEpoch(epoch);
+      // L-A4r: the fork carries the parameters AND the protocol major in force for this block's
+      // epoch, not the ones enacted on the live tip now.
+      Optional<BlockValidator> fork =
+          blocks.forkForEpoch(epoch, new HandleUtxoMap(handle), candidateAccounts, gov, certState);
+      if (effectiveParams.isEmpty() || fork.isEmpty()) {
         return Outcome.STATE_UNAVAILABLE;
       }
       ProtocolParams params = effectiveParams.orElseThrow();
-      BlockValidator validator =
-          blocks.forkFor(new HandleUtxoMap(handle), candidateAccounts, gov, certState, params);
+      BlockValidator validator = fork.orElseThrow();
       if (!judge.accept(validator, block)) {
         return Outcome.INVALID;
       }
