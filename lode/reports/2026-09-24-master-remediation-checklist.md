@@ -117,11 +117,11 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _ledger-conway / node-app · activation: default, snapshot boot_
 - [~] **D-BSIZE** — Med-High — `C` — **PARTIAL `e57e82268`**: ceiling now binds the ACTUAL body, closing the under-declaration bypass. The finding's `declared == summed segments` half is FALSIFIED by real fixtures (rb-67555 declares 66007 vs a 66006-byte body) and stays OPEN — shipping it would wedge magic-164. — Declared `block_body_size` never compared with the actual body (`WrongBlockBodySizeBBODY` absent)  
       _network-protocols · activation: default follow_
-- [ ] **D-HDRARITY** — Med-High — `C/P` — Live header decoder discards every array arity; bean's own `PraosHeader` rejects the same bytes  
+- [x] **D-HDRARITY** — **FIXED `396d9e205` (+ owner-approved fixture update `1b48a389f`: #119 tests moved to 12-field headers), merged `940977d77` (green 9,518)** — both live header decoders enforce every array arity (header 2, vrf_cert 2, ocert 4, protocol_version 2, header_body 10|12, ns8 pair), the union of cardano-ledger and ouroboros-consensus-leios; all real header/block fixtures still decode. (was: Med-High — `C/P` — Live header decoder discards every array arity; bean's own `PraosHeader` rejects the same bytes  )
       _network-protocols / consensus · activation: default follow_
-- [ ] **D-POP** — Med-High — `C` — Tag-19 PoP verified only in Gate B; mempool and block apply store the key unverified; javadocs claim otherwise  
+- [x] **D-POP** — **FIXED `e298bdc9c` + `59ba66094` + review changes `9007d0da2`, merged `d02b46d87` (green 9,518)** — one shared rule verifies the tag-19 PoP at admission, block apply (chain-valid only, as upstream CERT under Phase2Valid) and Gate B; verifier resolved and self-tested at boot. Independent crypto review: SATISFIED-WITH-CHANGES (applied). No network decodes tag 19 yet (cardano-ledger #6048 open). (was: Med-High — `C` — Tag-19 PoP verified only in Gate B; mempool and block apply store the key unverified; javadocs claim otherwise  )
       _ledger-conway / node-app · activation: magic-164_
-- [ ] **L-POPDST** — Med-High — `C` — Gate B PoP rule resolves the DST from a property defaulting to `SIGNING_SUITE`; W36 committee uses `POP_SUITE`  
+- [x] **L-POPDST** — **FIXED `2e5db21e6`, merged `d02b46d87`** — verify under `LeiosPopDst.forPrototype(active)`; W36/W38/W38a pins traced to cardano-base `fbfb3f05` (POP_SUITE). Independent crypto review: SATISFIED; confirmed empirically by third-party nodes seating our POP_SUITE-proved pools. (was: Med-High — `C` — Gate B PoP rule resolves the DST from a property defaulting to `SIGNING_SUITE`; W36 committee uses `POP_SUITE`  )
       _crypto / node-app · activation: magic-164 unless `-D…pop.dst=pop`_
 - [x] **L-BODY10S** — Med-High— `C` — **FIXED `5f1fd9541`** — the standing thread's EB body fetch is budgeted — Standing notify thread still blocks 10 s on `fetchBlockOrNull` (N-TXS not closed)  
       _network-protocols · activation: magic-164_
@@ -148,7 +148,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _network-protocols · activation: inbound_
 - [x] **D-IDXRANGE** — Medium— `C` — **FIXED `2e21cc019`** — invalid_transactions range-checked against the body count; bean keeps its wider Word32 read and adds only the range check. Also corrected a wrong comment claiming refusing 65536 was stricter than the node (upstream reads Word16 and fails on it outright) — `invalid_transactions` indices never range-checked; out-of-range = every tx valid  
       _ledger-conway · activation: W35 / segwit follow_
-- [ ] **D-REFTYPE** — Medium — `C` — `script_ref` type and block/header era discriminants still `(int) readUInt()` (L-W35 class, every block)  
+- [x] **D-REFTYPE** — **FIXED `2bcdbe1f4`, merged `940977d77`** — `readSmallTag` with per-site bounds grounded in upstream (script_ref type, era Word8, Byron tag, cost-model language, pparam keys, snapshot tags, DRep key); in-range values unchanged. (was: Medium — `C` — `script_ref` type and block/header era discriminants still `(int) readUInt()` (L-W35 class, every block)  )
       _ledger-conway / network-protocols · activation: every block_
 - [x] **D-TXOUT** — Medium— `C` — **FIXED `75688e411`** — required keys 0/1 and unknown-key reject, per Babbage TxOut.hs; [coin,{}] still decodes as ada (the #156-class shape) — Babbage TxOut decoded as an open map; no required keys; unknown keys skipped  
       _ledger-conway · activation: mempool / forge / EB_
@@ -197,7 +197,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _node-app · activation: many stalled peers_
 - [x] **N-PXSPOOF** — Low-Med— `C` — **FIXED `aa59d13ab`** — a PROXY header is believed only from a trusted forwarder — PROXY header parsed on every inbound socket when `--expect-proxy-header` is on; label spoofable  
       _network-protocols · activation: default off_
-- [ ] **D-ENV** — Low-Med — `C` — Indefinite-length tx envelope mis-read two ways (`ConwayTx` rejects; `StandaloneTxEnvelope` reads `is_valid=true`)  
+- [x] **D-ENV** — **FIXED `4fdbed7b1`, merged `940977d77`** — `StandaloneTxEnvelope`/`UtxoBlockDiff` read `is_valid` by token (`peekTokenType` as upstream). `ConwayTx` half kept rejecting by owner decision → D-ENV-CONWAYTX. (was: Low-Med — `C` — Indefinite-length tx envelope mis-read two ways (`ConwayTx` rejects; `StandaloneTxEnvelope` reads `is_valid=true`)  )
       _ledger-conway / consensus · activation: tx wire_
 - [x] **D-BODYREQ** — Low-Med— `C` — **FIXED `0e1375c24`** — required body keys 0/1/2 in every era, fee dropped for Dijkstra SSubTx; owner-approved repair of 82 fixtures via 66 shared-builder sites, adding exactly the values the old decoder defaulted so every body decodes to the same tx — `transaction_body` has no required-key check (0/1/2)  
       _ledger-conway · activation: mempool / EB_
