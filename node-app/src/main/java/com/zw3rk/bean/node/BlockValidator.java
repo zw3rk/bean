@@ -153,6 +153,19 @@ public final class BlockValidator {
     this.epochOfSlot = epochOfSlot;
   }
 
+  /**
+   * ISVALID-GAPS item 1: the ledger treasury for the treasury-value rule, which this path only
+   * monitors ({@link com.zw3rk.bean.ledger.conway.MonitoredRule#TREASURY_VALUE}). Null leaves
+   * the rule inert. A {@link #forkFor} validator does not carry it: a competing branch can cross an
+   * epoch boundary the live state has not, and then holds a different treasury.
+   */
+  private LedgerValidator.TreasuryView treasury;
+
+  /** Wire the ledger treasury (see {@link #treasury}). */
+  public void setTreasury(LedgerValidator.TreasuryView treasury) {
+    this.treasury = treasury;
+  }
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -490,6 +503,7 @@ public final class BlockValidator {
     validator.setProtocolMajor(enactedProtocolMajorOrDefault());
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     validator.setEpochOfSlot(epochOfSlot);
+    validator.setTreasury(treasury); // ISVALID-GAPS item 1 (monitor-only on this path)
     // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE
     // Conway validator — it has the decoded Conway projection, not the Dijkstra body, so there is
     // no per-transaction prototype to thread and this is one of the composition roots that falls

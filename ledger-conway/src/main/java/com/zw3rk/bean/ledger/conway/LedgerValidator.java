@@ -159,6 +159,82 @@ public final class LedgerValidator implements AdmissionRules {
     return scriptIntegrityDivergences;
   }
 
+  /** ISVALID-GAPS: the {@link MonitoredRule}s this validator enforces on the block path. */
+  private final Set<MonitoredRule> blockEnforced = configuredBlockEnforcement();
+
+  /** ISVALID-GAPS: block-path violations counted per {@link MonitoredRule} while not enforced. */
+  private final Map<MonitoredRule, Long> monitoredDivergences =
+      new java.util.EnumMap<>(MonitoredRule.class);
+
+  private static Set<MonitoredRule> configuredBlockEnforcement() {
+    Set<MonitoredRule> on = java.util.EnumSet.noneOf(MonitoredRule.class);
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      if (rule.enforcementConfigured()) {
+        on.add(rule);
+      }
+    }
+    return on;
+  }
+
+  /** Enable or disable block-path enforcement of {@code rule} (see {@link MonitoredRule}). */
+  public void setBlockEnforce(MonitoredRule rule, boolean enforce) {
+    if (enforce) {
+      blockEnforced.add(rule);
+    } else {
+      blockEnforced.remove(rule);
+    }
+  }
+
+  /** The block-path violations of {@code rule} this validator counted instead of rejecting. */
+  public long monitoredDivergenceCount(MonitoredRule rule) {
+    return monitoredDivergences.getOrDefault(rule, 0L);
+  }
+
+  /**
+   * Run a block-path {@code check} for {@code rule}. A violation rejects only when the rule is
+   * enforced; otherwise it is counted and logged, and the transaction applies as the chain says.
+   */
+  private void blockMonitored(MonitoredRule rule, Runnable check) {
+    try {
+      check.run();
+    } catch (ValidationException violation) {
+      if (blockEnforced.contains(rule)) {
+        throw violation;
+      }
+      monitoredDivergences.merge(rule, 1L, Long::sum);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[ledger] ⚠ "
+              + rule
+              + " divergence: "
+              + violation.getMessage()
+              + " (monitor-only; -D"
+              + rule.property()
+              + "=true enforces)");
+    }
+  }
+
+  /**
+   * ISVALID-GAPS item 1: the ledger treasury ({@code casTreasury}) a declared {@code
+   * current_treasury_value} is compared with.
+   */
+  @FunctionalInterface
+  public interface TreasuryView {
+    /**
+     * The treasury in force during {@code epoch}, or empty when this view does not hold that
+     * epoch's treasury. A negative {@code epoch} asks for the current treasury.
+     */
+    OptionalLong treasuryInEpoch(long epoch);
+  }
+
+  /** null => the treasury rule is not judged (unknown is not a mismatch). */
+  private TreasuryView treasury;
+
+  /** Wire the treasury {@link #requireTreasuryValue} compares against; null leaves it inert. */
+  public void setTreasury(TreasuryView treasury) {
+    this.treasury = treasury;
+  }
+
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
    * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
@@ -775,7 +851,11 @@ public final class LedgerValidator implements AdmissionRules {
     // block every stock node adopts (the #156 false-reject class). Kept at this position so a
     // chain-valid tx still reports it first. Admission keeps it unconditionally: the mempool
     // refuses is_valid=false outright (M-ISVALID), so every admitted tx is on the valid arm.
+    //
+    // ISVALID-GAPS item 1: validateTreasuryValue is the check upstream runs just before it, on the
+    // same arm. Monitor-only here until real data shows it never disagrees (MonitoredRule).
     if (blockTx.valid()) {
+      blockMonitored(MonitoredRule.TREASURY_VALUE, () -> requireTreasuryValue(tx, slot));
       requireRefScriptSizeCap(tx);
     }
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
@@ -1520,6 +1600,55 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * ISVALID-GAPS item 1: {@code ConwayTreasuryValueMismatch}. cardano-ledger {@code a8202cd7f3},
+   * {@code Conway/Rules/Ledger.hs:458-470}:
+   *
+   * <pre>{@code
+   * validateTreasuryValue txBody actualTreasuryValue =
+   *   case txBody ^. currentTreasuryValueTxBodyL of
+   *     SNothing -> pure ()
+   *     SJust submittedTreasuryValue ->
+   *       failureUnless (submittedTreasuryValue == actualTreasuryValue) $
+   *         ConwayTreasuryValueMismatch (Mismatch submitted actual)
+   * }</pre>
+   *
+   * run on the Phase2Valid arm only ({@code :379}; Dijkstra {@code :421}) against {@code
+   * chainAccountState ^. casTreasuryL}. That treasury changes only at an epoch boundary: donations
+   * wait in {@code utxosDonation} until the EPOCH rule moves them.
+   *
+   * <p>Not judged when the transaction declares nothing, when no {@link TreasuryView} is wired, or
+   * when the view does not hold the treasury of the block's epoch. The last case matters at a
+   * boundary: bean's ledger state crosses it only while it applies the first block of the new
+   * epoch, so while that block is validated the state still holds the old epoch's treasury.
+   *
+   * @param slot the block's slot, or empty at admission (then the current treasury is used)
+   */
+  private void requireTreasuryValue(Transaction tx, OptionalLong slot) {
+    long declared = tx.currentTreasuryValue();
+    if (declared < 0 || treasury == null) {
+      return; // SNothing (the decoder refuses a declared value >= 2^63), or no treasury wired
+    }
+    long epoch = -1;
+    if (slot.isPresent()) {
+      if (epochOfSlot == null) {
+        return; // the block's epoch is unknown, so its treasury is too
+      }
+      epoch = epochOfSlot.applyAsLong(slot.getAsLong());
+    }
+    OptionalLong actual = treasury.treasuryInEpoch(epoch);
+    if (actual.isPresent() && actual.getAsLong() != declared) {
+      throw new ValidationException(
+          "current_treasury_value "
+              + declared
+              + " != the ledger treasury "
+              + actual.getAsLong()
+              + " (ConwayTreasuryValueMismatch) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.TreasuryValueMismatch(actual.getAsLong(), declared));
+    }
+  }
+
+  /**
    * D-POP: the tag-19 rule ({@link LeiosKeyRegistrationRule}), with this validator's own verifier
    * or else the process-wide installed one.
    *
@@ -2128,6 +2257,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireValueSize(tx);
     requireCollateralInputs(tx);
     requireExUnits(tx, witnessSet);
+    // ISVALID-GAPS item 1: enforced at admission (the block path only monitors it). Admission has
+    // no slot, so it compares with the current treasury.
+    requireTreasuryValue(tx, OptionalLong.empty());
     requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the

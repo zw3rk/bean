@@ -5444,7 +5444,10 @@ public final class FullNodeMain {
       mempool.setRewardAccounts(ledgerStateTracker);
       mempool.setCertStateSource(ledgerStateTracker::certStateForValidation);
       mempool.requireCertState();
+      // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
+      mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);
       if (blockValidator != null) {
+        blockValidator.setTreasury(ledgerStateTracker::treasuryInEpoch);
         blockValidator.setRewardAccounts(ledgerStateTracker);
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
         blockValidator.requireValidationCertState();

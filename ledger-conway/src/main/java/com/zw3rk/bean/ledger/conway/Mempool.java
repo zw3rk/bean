@@ -1599,6 +1599,7 @@ public final class Mempool {
     // L-PRET: the POOL retirement-epoch bound needs the network's slot → epoch map. Null until the
     // composition root wires it, which leaves the rule inert (never a false reject).
     v.setEpochOfSlot(epochOfSlot);
+    v.setTreasury(treasury); // ISVALID-GAPS item 1; null leaves the treasury rule inert
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
@@ -1611,6 +1612,21 @@ public final class Mempool {
    * anchors; {@code null} leaves the pool-retirement bound inert.
    */
   private volatile java.util.function.LongUnaryOperator epochOfSlot;
+
+  /**
+   * ISVALID-GAPS item 1: the ledger treasury a declared {@code current_treasury_value} must equal,
+   * forwarded to every validator this mempool builds. Admission enforces the rule; {@code null}
+   * leaves it inert.
+   */
+  private volatile LedgerValidator.TreasuryView treasury;
+
+  /** Wire the treasury (see {@link #treasury}); rebuilds nothing, read per validator. */
+  public synchronized void setTreasury(LedgerValidator.TreasuryView treasury) {
+    this.treasury = treasury;
+    if (validator != null) {
+      validator.setTreasury(treasury);
+    }
+  }
 
   /** Wire the slot → epoch map (see {@link #epochOfSlot}); rebuilds nothing, read per validator. */
   public synchronized void setEpochOfSlot(java.util.function.LongUnaryOperator epochOfSlot) {
