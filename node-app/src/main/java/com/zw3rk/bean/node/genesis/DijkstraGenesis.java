@@ -129,6 +129,34 @@ public record DijkstraGenesis(Optional<LeiosGenesisParams> leios) {
     }
   }
 
+  /**
+   * The generation a {@code dijkstra-genesis.json} document <em>positively</em> declares, or empty
+   * when it names none this reader knows. Unlike {@link #prototype()}, which reads "no Leios keys"
+   * as w35, this demands evidence either way: the nine Leios keys declare w36, and the w35 document
+   * (upstream's four ref-script parameters) declares w35. A document with neither is not a w35
+   * genesis, and a caller that must not guess — the tag-19 registration tool — refuses it.
+   *
+   * @throws IllegalArgumentException when the document is corrupt, exactly as {@link #parse}
+   */
+  public static Optional<LeiosPrototype> recognisedPrototype(String json) {
+    DijkstraGenesis genesis = parse(json);
+    if (genesis.leios().isPresent()) {
+      return Optional.of(LeiosPrototype.W36);
+    }
+    Map<?, ?> m = (Map<?, ?>) DiagnosticsJson.parse(json);
+    return W35_KEYS.stream().anyMatch(m::containsKey)
+        ? Optional.of(LeiosPrototype.W35)
+        : Optional.empty();
+  }
+
+  /** The w35 document's keys: upstream's ref-script parameters (see the class doc). */
+  private static final List<String> W35_KEYS =
+      List.of(
+          "maxRefScriptSizePerBlock",
+          "maxRefScriptSizePerTx",
+          "refScriptCostMultiplier",
+          "refScriptCostStride");
+
   /** Parse a {@code dijkstra-genesis.json} document. */
   public static DijkstraGenesis parse(String json) {
     Object root;
