@@ -328,6 +328,19 @@ public final class CborReader {
   }
 
   /**
+   * Whether the cursor sits on a boolean (0xF4 / 0xF5) <em>without</em> consuming it — the
+   * counterpart of cborg's {@code peekTokenType == TypeBool}, which the ledger uses to decide whether
+   * an optional flag is present (e.g. the standalone transaction's {@code is_valid}).
+   */
+  public boolean atBool() {
+    if (pos >= limit) {
+      return false;
+    }
+    int b = src.get(ValueLayout.JAVA_BYTE, pos) & 0xFF;
+    return b == 0xF4 || b == 0xF5;
+  }
+
+  /**
    * If the next byte is the break marker (0xFF), consume it and return true; otherwise leave the
    * position unchanged and return false. Used to terminate indefinite-length arrays/maps.
    */

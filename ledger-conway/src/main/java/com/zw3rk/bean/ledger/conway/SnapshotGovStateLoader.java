@@ -213,7 +213,7 @@ public final class SnapshotGovStateLoader {
    */
   private static DRep decodeDRepKey(CborReader r) {
     long n = r.readArrayHeader();
-    int tag = (int) r.readUInt();
+    int tag = new StrictCborReader(r).readSmallTag(3); // D-REFTYPE: decodeRecordSum over 0..3
     DRep drep =
         switch (tag) {
           case 0 ->

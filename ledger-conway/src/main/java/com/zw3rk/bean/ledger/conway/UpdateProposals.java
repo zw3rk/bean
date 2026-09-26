@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -302,7 +303,9 @@ public final class UpdateProposals {
     boolean indefinite = n < 0;
     SortedMap<Integer, ParamValue> fields = new TreeMap<>();
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      int key = (int) r.readUInt();
+      // D-REFTYPE: a non-negative int, checked before narrowing (upstream SparseKeyed fails on any
+      // key it does not know, so no real key is anywhere near this bound).
+      int key = new StrictCborReader(r).readSmallTag(Integer.MAX_VALUE);
       fields.put(key, decodeValue(r, key));
     }
     return new ParamsUpdate(fields, whole);

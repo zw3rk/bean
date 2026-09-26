@@ -77,21 +77,22 @@ final class FromGenesisEpochNonceTest {
 
   /** A Dijkstra (arm-8) ranking block with a 10-field Praos header carrying the given fields. */
   private static byte[] dijkstraBlock(long slot, byte[] prevHashOrNull, byte[] vrfOutput) {
-    return dijkstraBlock(slot, prevHashOrNull, vrfOutput, 0);
+    return dijkstraBlock(slot, prevHashOrNull, vrfOutput, false);
   }
 
   /**
-   * As {@link #dijkstraBlock(long, byte[], byte[])} but with {@code extraHeaderFields} Leios
-   * EB-announcement fields appended to {@code header_body} — an announcing RB carries &gt;10
-   * fields, with the VRF cert still at field 5 (the strict {@code PraosHeader.decode} rejects such
-   * headers as TPraos-15; the lenient {@code BlockHeader} reader the fold now uses tolerates them).
+   * As {@link #dijkstraBlock(long, byte[], byte[])}; when {@code announcing}, the {@code
+   * header_body} is the 12-field Leios form — the 10 Praos fields plus {@code leios_certified} and
+   * a present {@code leios_announcement = [announced_eb, announced_eb_size]} — with the VRF cert
+   * still at field 5. 12 is the only extended arity the upstream decoders accept (cardano-ledger
+   * {@code Praos/BlockHeader.hs}, ouroboros-consensus-leios {@code Protocol/Praos/Header.hs}).
    */
   private static byte[] dijkstraBlock(
-      long slot, byte[] prevHashOrNull, byte[] vrfOutput, int extraHeaderFields) {
+      long slot, byte[] prevHashOrNull, byte[] vrfOutput, boolean announcing) {
     CborWriter hb =
         new CborWriter()
             .writeArrayHeader(2) // header = [header_body, body_signature]
-            .writeArrayHeader(10 + extraHeaderFields) // header_body (+ Leios announcement fields)
+            .writeArrayHeader(announcing ? 12 : 10) // header_body (+ the Leios extension)
             .writeUInt(0) // 0 block_number
             .writeUInt(slot); // 1 slot
     if (prevHashOrNull == null) {
@@ -114,9 +115,11 @@ final class FromGenesisEpochNonceTest {
         .writeArrayHeader(2)
         .writeUInt(9)
         .writeUInt(0); // 9 protocol_version = [major, minor]
-    for (int i = 0; i < extraHeaderFields; i++) {
-      hb.writeBytes(
-          fill(8, 0xEB)); // appended Leios announcement field (never read — fold uses 0..9)
+    if (announcing) {
+      hb.writeBool(false) // 10 leios_certified
+          .writeArrayHeader(2) // 11 leios_announcement = [announced_eb, announced_eb_size]
+          .writeBytes(fill(32, 0xEB))
+          .writeUInt(4096);
     }
     byte[] header = hb.writeBytes(fill(448, 0x77)).toByteArray(); // body_signature (kes)
     byte[] emptyArr = new CborWriter().writeArrayHeader(0).toByteArray();
@@ -140,10 +143,10 @@ final class FromGenesisEpochNonceTest {
     e.applyBlock(new LedgerPoint(slot, Blake2b.hash256(block)), block);
   }
 
-  /** Fold an EB-announcing RB — a Dijkstra block whose header_body has 3 appended Leios fields. */
+  /** Fold an EB-announcing RB — a Dijkstra block with the 12-field Leios header_body. */
   private static void foldAnnouncing(
       FromGenesisEpochNonce e, long slot, byte[] prevHash, byte[] vrfOutput) {
-    byte[] block = dijkstraBlock(slot, prevHash, vrfOutput, 3); // 13-field header_body
+    byte[] block = dijkstraBlock(slot, prevHash, vrfOutput, true); // 12-field header_body
     e.applyBlock(new LedgerPoint(slot, Blake2b.hash256(block)), block);
   }
 
@@ -261,7 +264,7 @@ final class FromGenesisEpochNonceTest {
     fold(plain, 110, null, outD);
 
     FromGenesisEpochNonce announcing = engine();
-    foldAnnouncing(announcing, 10, null, outA); // 13-field header_body, same VRF output
+    foldAnnouncing(announcing, 10, null, outA); // 12-field header_body, same VRF output
     foldAnnouncing(announcing, 50, null, outB);
     foldAnnouncing(announcing, 110, null, outD);
 

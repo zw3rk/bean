@@ -21,6 +21,7 @@ import static com.zw3rk.bean.cbor.StrictCborReader.forEachByteKey;
 import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.StrictCborReader.DuplicateKeyPolicy;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
@@ -99,7 +100,7 @@ final class ConwayOutputCodec {
             CborReader sr = new CborReader(inner);
             try {
               sr.readArrayHeader(); // [type, content]
-              int type = (int) sr.readUInt();
+              int type = new StrictCborReader(sr).readSmallTag(255); // D-REFTYPE: no aliasing
               size[0] =
                   type == 0
                       ? (int) sr.readRawItem().byteSize() // native: the timelock's own CBOR
@@ -208,7 +209,12 @@ final class ConwayOutputCodec {
     CborReader sr = new CborReader(r.readCborInCbor());
     try {
       sr.readArrayHeader(); // [type, script]
-      int type = (int) sr.readUInt();
+      // D-REFTYPE: validate the full argument before narrowing. `(int) readUInt()` read
+      // 0x1_0000_0000 as 0, a full NativeScriptWitness that ScriptPurposePlan registers as an
+      // active reference provider. Upstream (Summands "AlonzoScript") fails anything but 0..3;
+      // bean keeps its monitored leniency (RefScript.NONE on a throw, StrictRefScriptCheck) and
+      // bounds by 255, the byte `type` becomes in the script-hash preimage below.
+      int type = new StrictCborReader(sr).readSmallTag(255);
       // Native (0): the script element is the native_script CBOR array itself — hash over its raw
       // bytes. Plutus (1-3): the element is a bytestring holding the plutus_vN value.
       byte[] scriptBytes = type == 0 ? bytes(sr.readRawItem()) : bytes(sr.readByteString());

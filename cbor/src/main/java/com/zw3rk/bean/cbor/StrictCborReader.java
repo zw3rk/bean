@@ -288,6 +288,35 @@ public final class StrictCborReader {
     }
   }
 
+  /**
+   * Open a fixed-arity record the way cardano-ledger's {@code decodeRecordNamed} does: a
+   * definite-length array of exactly {@code expected} elements, <em>or</em> an indefinite-length
+   * one, whose count the caller proves by reading its elements and then calling {@link
+   * #readRecordEnd}. Returns {@code true} for the indefinite form.
+   *
+   * <p>This is deliberately more lenient than {@link #readArrayHeaderExact}: {@code
+   * decodeRecordNamed} (via {@code decodeListLikeT}) accepts the indefinite form, so a decoder
+   * mirroring it must too, or it refuses bytes the node accepts.
+   */
+  public boolean readRecordHeader(long expected) {
+    long n = reader.readArrayHeader();
+    if (n >= 0 && n != expected) {
+      throw new CborException(
+          "expected a record of " + expected + " element(s) but found " + n);
+    }
+    return n < 0;
+  }
+
+  /**
+   * Close a record opened by {@link #readRecordHeader}: for the indefinite form, require the break
+   * immediately (upstream's {@code "Excess terms in array"}); a definite record needs nothing more.
+   */
+  public void readRecordEnd(boolean indefinite) {
+    if (indefinite && !reader.tryReadBreak()) {
+      throw new CborException("excess terms in an indefinite-length record");
+    }
+  }
+
   // ──────────────────── generic iteration (definite or indefinite) ────────────────────
 
   /**

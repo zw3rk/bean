@@ -17,6 +17,7 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.plutus.uplc.Builtins;
 import com.zw3rk.bean.plutus.uplc.UplcAst;
 import java.lang.foreign.MemorySegment;
@@ -342,7 +343,9 @@ public final class ScriptDataBuilder {
     forEachMapEntry(
         r,
         () -> {
-          int tag = (int) r.readUInt(); // the parameter id (key), then dispatch its value's type
+          // The parameter id (key), then dispatch its value's type. Checked before narrowing
+          // (D-REFTYPE): 0x1_0000_0000 used to re-encode as parameter 0.
+          int tag = new StrictCborReader(r).readSmallTag(Integer.MAX_VALUE);
           entries.add(new byte[][] {i(tag), paramValue(tag, r)});
         });
     return map(entries);

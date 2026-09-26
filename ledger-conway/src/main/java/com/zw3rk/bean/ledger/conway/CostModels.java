@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -83,14 +84,24 @@ public record CostModels(Map<Integer, long[]> byLanguage) {
     long pairs = r.readMapHeader(); // -1 ⇒ indefinite
     if (pairs < 0) {
       while (!r.tryReadBreak()) {
-        m.put((int) r.readUInt(), decodeIntVector(r));
+        m.put(readLanguage(r), decodeIntVector(r));
       }
     } else {
       for (long i = 0; i < pairs; i++) {
-        m.put((int) r.readUInt(), decodeIntVector(r));
+        m.put(readLanguage(r), decodeIntVector(r));
       }
     }
     return new CostModels(m);
+  }
+
+  /**
+   * The language key: a {@code Word8} upstream ({@code mkCostModelsLenient :: Map Word8 [Int64]},
+   * cardano-ledger {@code a8202cd7f3} {@code Plutus/CostModels.hs:426}), unknown languages
+   * retained. Checked before narrowing (D-REFTYPE): {@code (int) readUInt()} read {@code
+   * 0x1_0000_0000} as PlutusV1.
+   */
+  private static int readLanguage(CborReader r) {
+    return new StrictCborReader(r).readSmallTag(255);
   }
 
   /** Decode a (definite- or indefinite-length) array of signed ints into a {@code long[]}. */

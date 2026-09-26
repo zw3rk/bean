@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.chainsync;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -115,12 +116,16 @@ public record EraHeaderPoint(
       r = new CborReader(r.readCborInCbor()); // optional outer Serialised tag-24
     }
     r.readArrayHeader(); // [era, eraHeader]
-    int era = (int) r.readUInt();
+    // D-REFTYPE: upstream decodeNS reads the era with decodeWord8 (fails above 255). Checked
+    // before narrowing, so 0x1_0000_0006 no longer dispatches as Conway; an unknown small era
+    // still yields the skip sentinel.
+    int era = new StrictCborReader(r).readSmallTag(255);
     if (era == 0) {
       // Byron eraHeader = [[tag, _], #6.24(byronHeader)]
       r.readArrayHeader(); // [ [tag,_], wrapped ]
       r.readArrayHeader(); // [tag, _]
-      int tag = (int) r.readUInt();
+      // Byron nested-context tag: decodeWord8 with only 0 (EBB) / 1 (main) accepted upstream.
+      int tag = new StrictCborReader(r).readSmallTag(1);
       r.skipValue(); // second element (a size/serialised marker — not needed)
       byte[] byronHeader = r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
       return fromByronHeader(tag, byronHeader, byronSlotsPerEpoch);
