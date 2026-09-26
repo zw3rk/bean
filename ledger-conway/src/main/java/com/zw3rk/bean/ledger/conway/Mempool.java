@@ -4439,6 +4439,14 @@ public final class Mempool {
         return phase2;
       }
     }
+    // L-SDH: the declared script_data_hash must equal the one computed from the witness set's
+    // redeemers and datums and the cost models of the languages the tx runs. Checked for every tx,
+    // not only Plutus ones: supplemental datums alone require the hash, and a hash with nothing to
+    // bind is itself a failure.
+    Optional<Reject> integrity = checkScriptIntegrityHash(tx);
+    if (integrity.isPresent()) {
+      return integrity;
+    }
     // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
       return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));
@@ -4544,6 +4552,47 @@ public final class Mempool {
               Optional.of(new ConwayApplyTxErr.MissingMetadata(declared))));
     }
     return Optional.empty();
+  }
+
+  /**
+   * L-SDH mempool enforcement. On by default; {@code -Dcardano.bean.scriptIntegrity.enforce=false}
+   * (or {@link #setScriptIntegrityEnforce}) turns it off. Admission cannot fork the chain, so the
+   * mempool enforces from the start; the block path counts mismatches until a follow soak clears
+   * it (see {@code LedgerValidator#scriptIntegrityEnforce}).
+   */
+  private boolean scriptIntegrityEnforce =
+      !"false".equalsIgnoreCase(System.getProperty("cardano.bean.scriptIntegrity.enforce", "true"));
+
+  /** Toggle L-SDH mempool enforcement (the reversible switch; for ops / tests). */
+  public synchronized void setScriptIntegrityEnforce(boolean enforce) {
+    this.scriptIntegrityEnforce = enforce;
+  }
+
+  /**
+   * L-SDH: refuse a transaction whose {@code script_data_hash} (body key 11) differs from the one
+   * upstream's UTXOW computes ({@link LedgerValidator#scriptIntegrityMismatch}). The languages come
+   * from the same redeemer resolution phase-2 used, against the working UTxO; a tx without
+   * redeemers runs no Plutus, so its language set is empty and needs no UTxO.
+   */
+  private Optional<Reject> checkScriptIntegrityHash(Tx tx) {
+    if (!scriptIntegrityEnforce || tx.rawBody() == null || tx.rawWitnessSet() == null) {
+      return Optional.empty();
+    }
+    Set<WitnessSet.PlutusScript.Language> languages =
+        tx.witnessSet().redeemers().isEmpty()
+            ? Set.of()
+            : Phase2Validator.plutusLanguagesUsed(
+                tx.transaction(), tx.witnessSet(), working, null);
+    return LedgerValidator.scriptIntegrityMismatch(
+            tx.rawBody(),
+            tx.rawWitnessSet(),
+            languages,
+            pparams == null ? null : pparams.costModels(),
+            protocolMajor)
+        .map(
+            mismatch ->
+                new Reject(
+                    LedgerValidator.scriptIntegrityMessage(mismatch), Optional.of(mismatch)));
   }
 
   /**

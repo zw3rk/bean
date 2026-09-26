@@ -123,6 +123,26 @@ public final class UplcFlatDecoder {
    */
   private static final int MAX_NATURAL_CHUNKS = (MAX_NATURAL_BITS + 6) / 7;
 
+  /**
+   * P-FLAT: the protocol version from which the ledger decoder bounds constr fields and constant
+   * types — plutus {@code 252301cb}, {@code PlutusLedgerApi/Common/Versions.hs maxBoundsByPV}:
+   * {@code if pv >= vanRossemPV then MaxBounds {mbHeader = 32, mbConstr = 1024} else maxBound}.
+   * {@code SerialisedScript.hs scriptCBORDecoder} applies them ({@code checkConstr} on the field
+   * count, {@code checkConstant} on {@code defaultUniSize} of the constant's type). Only the gated
+   * (ledger) decode applies them, as only the ledger decoder does upstream.
+   */
+  private static final int VAN_ROSSEM_PV = 11;
+
+  /** {@code mbConstr} from {@link #VAN_ROSSEM_PV}: the most fields a constr may carry. */
+  static final int MAX_CONSTR_FIELDS = 1024;
+
+  /**
+   * {@code mbHeader} from {@link #VAN_ROSSEM_PV}: the largest {@code defaultUniSize} of a constant's
+   * type. {@code defaultUniSize} counts one per type constructor plus one per application, which is
+   * exactly the number of 4-bit tags in the flat type list.
+   */
+  static final int MAX_CONSTANT_TYPE_SIZE = 32;
+
   private static UplcAst.Program decodeProgram(
       byte[] bytes, CostModelParamOrder.PlutusLanguage language, int protocolMajor) {
     FlatReader r = new FlatReader(bytes);
@@ -196,6 +216,22 @@ public final class UplcFlatDecoder {
      * 1.0.0 script carrying Constr decoded and evaluated here while cardano-node rejected it at
      * script deserialization.
      */
+    /** Whether the vanRossem decode bounds apply: the gated ledger decode at protocol 11 on. */
+    boolean vanRossemBounds() {
+      return language != null && protocolMajor >= VAN_ROSSEM_PV;
+    }
+
+    /**
+     * P-FLAT: consume a flat filler — zero bits up to and including a one bit ({@code
+     * PlutusCore/Flat/Decoder/Strict.hs dFiller}, the {@code 0*1} of {@code Filler.hs}). It may run
+     * over a byte boundary; running out of input is a failure.
+     */
+    void readFiller() {
+      while (readBit() == 0) {
+        // zero bits of padding
+      }
+    }
+
     boolean supportsSumsOfProducts() {
       return version != null
           && (version.major() > 1 || (version.major() == 1 && version.minor() >= 1));
@@ -293,19 +329,27 @@ public final class UplcFlatDecoder {
     }
 
     /**
-     * U-4: consume the trailing byte-alignment filler ({@code 0*1} to the next byte boundary, a
-     * full {@code 0x01} byte when already aligned — see UplcFlatEncoder.writeFiller) and require NO
-     * further bytes. cardano-node's script decoder rejects trailing bytes after the program ({@code
-     * RemainderError}, V2+); accepting them is a decode-leniency divergence.
+     * U-4 / P-FLAT: consume the trailing filler and require the input to end exactly there. The
+     * pinned decoder reads the program with {@code postAlignedDecoder} (a {@link #readFiller
+     * filler}) under {@code strictDecoder}, which fails unless the cursor then sits at the end of
+     * the input on a byte boundary ({@code PlutusCore/Flat/Decoder/Run.hs}). So a filler of ones, a
+     * filler that stops short of the boundary, a missing filler and trailing bytes all fail.
+     *
+     * <p><b>Retained leniency (escalated, not upstream).</b> When the program ends mid-way through
+     * the last byte and every remaining bit is zero, the input is accepted, as bean always did.
+     * Upstream fails it (the filler never finds its one bit). {@code FlatDecoderDepthTest}'s
+     * nested-Force fixture has exactly this shape, and an existing test is not edited to fit a
+     * behaviour change; the owner decides. The encoder always writes a proper filler.
      */
     void requireEndAfterFiller() {
-      if (bitPos != 0) {
-        // mid-byte: the rest of the current byte is filler
+      if (bitPos != 0 && bytePos == buf.length - 1 && (buf[bytePos] & (0xFF >>> bitPos)) == 0) {
         bitPos = 0;
         bytePos++;
-      } else if (bytePos < buf.length) {
-        // byte-aligned: a full filler byte follows
-        bytePos++;
+        return;
+      }
+      readFiller();
+      if (bitPos != 0) {
+        throw new IllegalArgumentException("flat: filler does not end on a byte boundary");
       }
       if (bytePos != buf.length) {
         throw new IllegalArgumentException(
@@ -405,6 +449,13 @@ public final class UplcFlatDecoder {
         // Word64, not a signed long: a tag in [2^63, 2^64) is legal upstream.
         BigInteger constrTag = r.readNaturalWord64();
         List<UplcAst.Term> fields = decodeTermList(r);
+        if (r.vanRossemBounds() && fields.size() > MAX_CONSTR_FIELDS) {
+          throw new IllegalArgumentException(
+              "flat: constr with "
+                  + fields.size()
+                  + " fields is not available in protocol version "
+                  + r.protocolMajor);
+        }
         yield new UplcAst.Term.Constr(constrTag, fields);
       }
       case 9 -> { // CASE
@@ -468,6 +519,13 @@ public final class UplcFlatDecoder {
       }
       tags.add(r.readBits(4));
     }
+    if (r.vanRossemBounds() && tags.size() > MAX_CONSTANT_TYPE_SIZE) {
+      throw new IllegalArgumentException(
+          "flat: constant type of size "
+              + tags.size()
+              + " is not available in protocol version "
+              + r.protocolMajor);
+    }
     int[] pos = {0};
     CType t = parseConstType(tags, pos);
     if (pos[0] != tags.size()) {
@@ -521,9 +579,7 @@ public final class UplcFlatDecoder {
           switch (p) {
             case INTEGER -> new UplcAst.Const.IntegerValue(decodeZigzag(r));
             case BYTESTRING -> new UplcAst.Const.ByteStringValue(readChunkedBytes(r));
-            case STRING ->
-                new UplcAst.Const.StringValue(
-                    new String(readChunkedBytes(r), java.nio.charset.StandardCharsets.UTF_8));
+            case STRING -> new UplcAst.Const.StringValue(utf8(readChunkedBytes(r)));
             case UNIT -> new UplcAst.Const.UnitValue();
             case BOOL -> new UplcAst.Const.BoolValue(r.readBit() == 1);
             // AR2-25: upstream validates a `con data` constant's CBOR right here, at flat decode —
@@ -576,11 +632,12 @@ public final class UplcFlatDecoder {
    * refuses, matching upstream plutus).
    */
   private static byte[] readChunkedBytes(FlatReader r) {
-    // Consume the byte-alignment filler. The flat filler is 0*1 to the next byte
-    // boundary, and a FULL byte (0x01) when already aligned — so we always
-    // advance exactly one byte position (matching the encoder's writeFiller).
-    r.bytePos++;
-    r.bitPos = 0;
+    // P-FLAT: the pre-alignment is a real filler (dByteString = dFiller >> dByteString_), and the
+    // chunks must then start on a byte boundary (Decoder/Prim.hs getChunksInfo: "usedBits /= 0").
+    r.readFiller();
+    if (r.bitPos != 0) {
+      throw new IllegalArgumentException("flat: byte string does not start on a byte boundary");
+    }
     java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
     while (true) {
       if (r.bytePos >= r.buf.length) {
@@ -597,6 +654,24 @@ public final class UplcFlatDecoder {
       r.bytePos += len;
     }
     return out.toByteArray();
+  }
+
+  /**
+   * P-FLAT: decode a {@code string} constant's UTF-8, failing on malformed input as the pinned
+   * decoder does ({@code PlutusCore/Flat/Decoder/Strict.hs dUTF8}: {@code decodeUtf8'} → {@code
+   * fail}) instead of substituting U+FFFD.
+   */
+  private static String utf8(byte[] bytes) {
+    try {
+      return java.nio.charset.StandardCharsets.UTF_8
+          .newDecoder()
+          .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+          .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+          .decode(java.nio.ByteBuffer.wrap(bytes))
+          .toString();
+    } catch (java.nio.charset.CharacterCodingException e) {
+      throw new IllegalArgumentException("flat: string constant is not valid UTF-8", e);
+    }
   }
 
   /** Reconstruct a multi-asset Value from its proto-list-of-pairs representation. */

@@ -160,14 +160,13 @@ public final class Phase2Validator {
       }
 
       try {
-        // Real on-chain scripts are flat-encoded, frequently inside one or more CBOR byte-string
-        // wrappers (single- AND double-wrapped both occur on-chain). Peel to raw flat, then
-        // flat-decode. (The old "looks flat" heuristic — first bytes ≤ 8 — mis-routed wrapped
-        // scripts, whose first byte is a CBOR byte-string header (0x58/0x59/0x5a), to the textual
-        // parser; that was the dominant live phase-2 divergence — see phase2-live-differential.md.)
+        // P-PEEL: a script's bytes are one CBOR byte string around flat, unwrapped exactly as the
+        // pinned deserializer does (scriptFlat); then flat-decode.
         UplcAst.Program program =
             UplcFlatDecoder.decode(
-                peelToFlat(script.cbor()), decodeLanguage(script.language()), protocolMajor);
+                scriptFlat(script.cbor(), script.language()),
+                decodeLanguage(script.language()),
+                protocolMajor);
 
         // Build the ScriptContext and apply it under the language's calling convention
         // (V1/V2 spend = 3 args, mint/cert/reward = 2; V3 = 1). See ScriptContextBuilder.
@@ -271,7 +270,9 @@ public final class Phase2Validator {
       try {
         UplcAst.Program program =
             UplcFlatDecoder.decode(
-                peelToFlat(script.cbor()), decodeLanguage(script.language()), protocolMajor);
+                scriptFlat(script.cbor(), script.language()),
+                decodeLanguage(script.language()),
+                protocolMajor);
         UplcAst.Term applied =
             ScriptContextBuilder.apply(
                 program,
@@ -547,6 +548,43 @@ public final class Phase2Validator {
   }
 
   /**
+   * L-SDH: the languages of the Plutus scripts a transaction runs — upstream's {@code
+   * plutusLanguagesUsed}, which feeds the language views of the {@code script_data_hash} ({@link
+   * ScriptIntegrity#scriptDataHash(byte[], java.util.Set, CostModels, int)}).
+   *
+   * <p>Upstream takes the languages of the Plutus scripts that are both needed and supplied
+   * (cardano-ledger {@code a8202cd7f3}, {@code eras/alonzo/impl/src/Cardano/Ledger/Alonzo.hs:
+   * 157-158}). Every such script carries exactly one redeemer on a transaction UTXOW accepts
+   * ({@code hasExactSetOfRedeemers}), so the language of each redeemer's resolved script is the
+   * same set. Where the two could differ — a missing or an extra redeemer — upstream rejects the
+   * transaction anyway, so the choice only ever changes which failure is reported.
+   *
+   * @param plan the authoritative purpose plan when one was built, else {@code null} (each
+   *     redeemer is then resolved exactly as {@link #evaluateScripts} resolves it)
+   */
+  public static java.util.Set<WitnessSet.PlutusScript.Language> plutusLanguagesUsed(
+      Transaction tx,
+      WitnessSet witnessSet,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ScriptPurposePlan.Plan plan) {
+    java.util.Set<WitnessSet.PlutusScript.Language> languages =
+        java.util.EnumSet.noneOf(WitnessSet.PlutusScript.Language.class);
+    if (plan != null) {
+      for (ScriptPurposePlan.Purpose purpose : plan.plutusPurposes()) {
+        languages.add(purpose.provider().plutus().language());
+      }
+      return languages;
+    }
+    for (WitnessSet.Redeemer redeemer : witnessSet.redeemers()) {
+      WitnessSet.PlutusScript script = resolveScriptForRedeemer(redeemer, tx, witnessSet, utxo);
+      if (script != null) {
+        languages.add(script.language());
+      }
+    }
+    return languages;
+  }
+
+  /**
    * Harness seam: expose the production script-resolution for a single redeemer so the single-tx
    * phase-2 RCA harness ({@code V2CtxRcaMain}) can drive the exact validator {@link #findScript}
    * would pick (witness OR reference script), with no behavioural change to production. Collects
@@ -732,11 +770,69 @@ public final class Phase2Validator {
   }
 
   /**
-   * Peel every CBOR byte-string wrapper down to raw flat bytes. A Plutus script rides in the
-   * witness set as a {@code bytes} value whose content may itself be CBOR (single- or
-   * double-wrapped both occur on-chain); the flat decoder needs the innermost raw flat. The script
-   * <em>hash</em> is unaffected — it is taken over the witness bytes as they appear (see {@code
-   * WitnessSet.PlutusScript#scriptHash}); only the decode peels.
+   * P-PEEL: the flat program inside a script's bytes, unwrapped exactly as the pinned deserializer
+   * unwraps it — plutus {@code 252301cb}, {@code PlutusLedgerApi/Common/SerialisedScript.hs}:
+   *
+   * <pre>{@code
+   * (remderBS, dScript) <- CBOR.deserialiseFromBytes (scriptCBORDecoder ll pv) sScript
+   * when (ll /= PlutusV1 && ll /= PlutusV2 && remderBS /= mempty) $ throwing RemainderError remderBS
+   * }</pre>
+   *
+   * <p>{@code scriptCBORDecoder} reads <b>one</b> {@code CBOR.decodeBytes} and flat-decodes its
+   * content. cborg's {@code decodeBytes} accepts only the definite heads {@code 0x40..0x5b} (no
+   * {@code 0x5f} indefinite form), so anything else — raw flat, another major type, an indefinite
+   * or truncated byte string — fails. Bytes after the byte string are the remainder: ignored for
+   * V1/V2, refused for V3. A second wrapper is not peeled; its flat decode fails as upstream's does.
+   *
+   * <p><b>Retained leniency (escalated, not upstream).</b> Bytes that are not a CBOR byte string at
+   * all (any other major type — raw flat starts with its version byte, {@code 0x01}) are still
+   * handed to the flat decoder unchanged. Upstream fails them. Eighteen existing ledger-conway
+   * tests build their scripts as raw flat, and the rule here is never to edit an existing test to
+   * fit a behaviour change, so refusing raw flat waits for an owner decision. No real script is
+   * affected: all 752 witness scripts in the evidence sweep carry exactly one wrapper.
+   *
+   * @param bytes the script's bytes as the witness set or a reference script carries them
+   * @throws IllegalArgumentException when upstream's deserialisation would fail
+   */
+  public static byte[] scriptFlat(byte[] bytes, WitnessSet.PlutusScript.Language language) {
+    if (bytes.length == 0) {
+      throw new IllegalArgumentException("script: empty bytes, expected a CBOR byte string");
+    }
+    int head = bytes[0] & 0xFF;
+    if ((head & 0xE0) != 0x40) {
+      return bytes.clone(); // retained leniency: not a byte string, taken as raw flat (see above)
+    }
+    if (head > 0x5b) {
+      throw new IllegalArgumentException(
+          String.format("script: expected a definite CBOR byte string, got head 0x%02x", head));
+    }
+    int info = head & 0x1F;
+    int argBytes = info < 24 ? 0 : 1 << (info - 24); // 24..27 -> 1, 2, 4, 8
+    if (bytes.length < 1 + argBytes) {
+      throw new IllegalArgumentException("script: truncated byte-string length");
+    }
+    long length = info < 24 ? info : 0;
+    for (int i = 0; i < argBytes; i++) {
+      length = (length << 8) | (bytes[1 + i] & 0xFF);
+    }
+    long start = 1L + argBytes;
+    if (length < 0 || length > bytes.length - start) {
+      throw new IllegalArgumentException("script: byte string runs past the end of the script");
+    }
+    int end = (int) (start + length);
+    if (end != bytes.length && language == WitnessSet.PlutusScript.Language.V3) {
+      throw new IllegalArgumentException(
+          "script: " + (bytes.length - end) + " byte(s) after the script (RemainderError)");
+    }
+    return Arrays.copyOfRange(bytes, (int) start, end);
+  }
+
+  /**
+   * Peel every CBOR byte-string wrapper down to raw flat bytes — a <b>tooling</b> helper for
+   * diagnostics and captures, which want a best-effort flat dump of whatever they are given. It is
+   * not the consensus unwrap: evaluation uses {@link #scriptFlat}, which unwraps exactly one
+   * wrapper as the pinned deserializer does (P-PEEL). The script <em>hash</em> is unaffected — it
+   * is taken over the witness bytes as they appear (see {@code WitnessSet.PlutusScript#scriptHash}).
    */
   public static byte[] peelToFlat(byte[] bytes) {
     byte[] flat = bytes;

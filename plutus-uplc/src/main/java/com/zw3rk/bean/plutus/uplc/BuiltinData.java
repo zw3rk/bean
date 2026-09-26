@@ -18,7 +18,6 @@ package com.zw3rk.bean.plutus.uplc;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -35,14 +34,6 @@ import java.util.List;
 final class BuiltinData {
 
   private BuiltinData() {}
-
-  /**
-   * Generous {@code Data} nesting backstop, mirroring {@link BuiltinCbor#MAX_DATA_DEPTH}. The
-   * phase-2 eval runs on a large stack (DeepStack), so realistic-deep Data (a ~8 000-deep redeemer)
-   * is handled like cardano-node; this cap only fails closed on a truly-pathological depth, keeping
-   * the worker stack from overflowing (U-2). Used by {@link #dataStructEquals} (equalsData).
-   */
-  private static final int MAX_DATA_DEPTH = BuiltinCbor.MAX_DATA_DEPTH;
 
   // Data constants:
   // I  → integer (CBOR major type 0/1, or tagged 2/3 for bignum)
@@ -182,66 +173,9 @@ final class BuiltinData {
 
   /** Structural equality of two CBOR-encoded Plutus {@code Data} values. */
   static boolean dataStructEquals(byte[] a, byte[] b) {
-    return dataStructEquals(a, b, 0);
-  }
-
-  static boolean dataStructEquals(byte[] a, byte[] b, int depth) {
-    if (depth > MAX_DATA_DEPTH) {
-      throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
-    }
-    int ca = BuiltinCbor.classifyData(a);
-    int cb = BuiltinCbor.classifyData(b);
-    if (ca != cb) {
-      return false;
-    }
-    return switch (ca) {
-      case 4 -> BuiltinCbor.decodeCborInteger(a).equals(BuiltinCbor.decodeCborInteger(b)); // I
-      case 5 ->
-          Arrays.equals(
-              BuiltinCbor.decodeCborByteString(a), BuiltinCbor.decodeCborByteString(b)); // B
-      case 3 ->
-          dataListEquals(
-              BuiltinCbor.decodeCborList(a), BuiltinCbor.decodeCborList(b), depth); // List
-      case 1 -> { // Constr: tag + fields
-        var pa = BuiltinCbor.decodeCborConstr(a);
-        var pb = BuiltinCbor.decodeCborConstr(b);
-        yield ((UplcAst.Const.IntegerValue) pa.fst())
-                .value()
-                .equals(((UplcAst.Const.IntegerValue) pb.fst()).value())
-            && dataListEquals(
-                (UplcAst.Const.ProtoList) pa.snd(), (UplcAst.Const.ProtoList) pb.snd(), depth);
-      }
-      case 2 -> { // Map: positional list of (Data, Data) pairs
-        var ma = BuiltinCbor.decodeCborMap(a).elements();
-        var mb = BuiltinCbor.decodeCborMap(b).elements();
-        if (ma.size() != mb.size()) {
-          yield false;
-        }
-        for (int i = 0; i < ma.size(); i++) {
-          var pa = (UplcAst.Const.ProtoPair) ma.get(i);
-          var pb = (UplcAst.Const.ProtoPair) mb.get(i);
-          if (!dataStructEquals(dataBytes(pa.fst()), dataBytes(pb.fst()), depth + 1)
-              || !dataStructEquals(dataBytes(pa.snd()), dataBytes(pb.snd()), depth + 1)) {
-            yield false;
-          }
-        }
-        yield true;
-      }
-      default -> Arrays.equals(a, b); // unreachable; defensive
-    };
-  }
-
-  static boolean dataListEquals(UplcAst.Const.ProtoList la, UplcAst.Const.ProtoList lb, int depth) {
-    if (la.elements().size() != lb.elements().size()) {
-      return false;
-    }
-    for (int i = 0; i < la.elements().size(); i++) {
-      if (!dataStructEquals(
-          dataBytes(la.elements().get(i)), dataBytes(lb.elements().get(i)), depth + 1)) {
-        return false;
-      }
-    }
-    return true;
+    // P-EQ: one lockstep pass over both encodings (BuiltinCbor.dataEqualsOnePass). The per-node
+    // recursion this replaced re-decoded every child and cost O(bytes x depth).
+    return BuiltinCbor.dataEqualsOnePass(a, b);
   }
 
   static byte[] dataBytes(UplcAst.Const c) {
