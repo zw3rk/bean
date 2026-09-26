@@ -71,16 +71,16 @@ final class Regression_119_leios_announcing_rb_header_nonce_fold {
   }
 
   /**
-   * A Dijkstra (arm-8) EB-announcing ranking block: a 13-field {@code header_body} (the standard 10
-   * Praos fields + 3 appended Leios announcement fields) — the VRF cert stays at field 5 — then the
-   * six segwit body segments. Wrapped in the BlockFetch tag-24 wrapper, as fetched blocks are
+   * A Dijkstra (arm-8) EB-announcing ranking block: the 12-field Leios {@code header_body} (the 10
+   * Praos fields + {@code leios_certified} + a present {@code leios_announcement}, the only extended
+   * arity upstream accepts) — the VRF cert stays at field 5 — then the six segwit body segments. Wrapped in the BlockFetch tag-24 wrapper, as fetched blocks are
    * stored.
    */
   private static byte[] announcingFetched(long slot, byte[] vrfOutput) {
     byte[] header =
         new CborWriter()
             .writeArrayHeader(2) // [header_body, body_signature]
-            .writeArrayHeader(13) // header_body: 10 Praos + 3 Leios announcement fields
+            .writeArrayHeader(12) // header_body: 10 Praos + the 2 Leios extension fields
             .writeUInt(0) // 0 block_number
             .writeUInt(slot) // 1 slot
             .writeNull() // 2 prev_hash
@@ -99,9 +99,10 @@ final class Regression_119_leios_announcing_rb_header_nonce_fold {
             .writeArrayHeader(2)
             .writeUInt(9)
             .writeUInt(0) // 9 protocol_version
-            .writeBytes(fill(32, 0xEB)) // 10 announced_eb (ebHash)
-            .writeUInt(4096) // 11 announced_eb_size
-            .writeUInt(1) // 12 certifies_previous
+            .writeBool(false) // 10 leios_certified
+            .writeArrayHeader(2) // 11 leios_announcement = [announced_eb, announced_eb_size]
+            .writeBytes(fill(32, 0xEB))
+            .writeUInt(4096)
             .writeBytes(fill(448, 0x77)) // body_signature
             .toByteArray();
     byte[] emptyArr = new CborWriter().writeArrayHeader(0).toByteArray();
