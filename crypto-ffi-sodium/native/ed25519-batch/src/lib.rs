@@ -30,12 +30,10 @@ use std::slice;
 /// Returns `1` iff every signature verifies under its key over its message, else `0`
 /// (also `0` if any key fails to decode). An empty batch (`n == 0`) is vacuously `1`.
 ///
-/// `verify_batch` uses random scalars, so the result is overwhelmingly — not
-/// adversarially — reliable on a mixed batch: an all-valid batch always returns `1`;
-/// a batch containing an invalid signature returns `0` except with negligible
-/// probability. The replay only ever batches already-settled (valid) history, so the
-/// outcome is deterministic `1` there; a `0` (corruption/bug) is re-checked per
-/// signature on the safe path.
+/// An all-valid batch always returns `1`. `verify_batch` runs no small-order or
+/// canonical-encoding checks, so `1` is NOT libsodium's verdict on adversarial input
+/// (C-BATCHACC): the caller (DalekBatchVerifier) re-checks every `1` per signature
+/// with libsodium and treats only a `0` as conclusive.
 ///
 /// # Safety
 /// `pks`, `msgs`, `sigs` must each point to at least the stated number of readable

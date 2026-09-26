@@ -30,16 +30,14 @@ import java.util.List;
  * multi-scalar multiplication; libsodium has no equivalent), bound over FFM from the in-repo {@code
  * libed25519batch} cdylib ({@code crypto-ffi-sodium/native/ed25519-batch}).
  *
- * <p><b>Settled history only.</b> {@code verify_batch} (ed25519-dalek 2.2.0, {@code
- * batch.rs:229-240}) checks the cofactorless batch equation under random 128-bit weights, with no
- * small-order or canonical-encoding checks on keys or {@code R}. It is <b>not</b> libsodium's
- * accept set on adversarial input (C-BATCHACC): a small-order key with {@code R} = identity and
- * {@code S} = 0 is accepted deterministically (libsodium rejects the small-order key), and a
- * residual that is pure torsion is accepted with probability 1/ord. The two sets agree only on
- * input that libsodium already accepted, such as settled chain history (≥ k deep, the ImmutableDB,
- * where every signature passed the network's strict check). This binding therefore backs only the
- * from-genesis <b>replay</b> of settled history; the live node's volatile window (&lt; k from tip)
- * stays on the libsodium per-verify path ({@link SodiumEd25519}) and never uses this. See
+ * <p><b>A {@code true} is not libsodium's verdict.</b> {@code verify_batch} (ed25519-dalek 2.2.0,
+ * {@code batch.rs:229-240}) checks the cofactorless batch equation under random 128-bit weights,
+ * with no small-order or canonical-encoding checks on keys or {@code R}. On adversarial input it
+ * accepts signatures libsodium rejects (C-BATCHACC): a small-order key with {@code R} = identity
+ * and {@code S} = 0 deterministically, and a residual that is pure torsion with probability 1/ord.
+ * The only caller, {@code DalekBatchVerifier}, therefore re-checks every accepted batch per
+ * signature with libsodium ({@link SodiumEd25519}) and treats only a {@code false} as conclusive.
+ * The live node's volatile window never uses this binding. See
  * lode/research/performance/ed25519-batch.md and rule 10 (we use dalek's primitive, never our own).
  *
  * <p>Rule 10 / ADR-0008: this is a native-downcall leaf, confined to {@code crypto-ffi-sodium}; it
@@ -88,8 +86,8 @@ public final class Ed25519BatchNative {
    *     {@code true} for an empty batch. An all-valid batch always returns {@code true}. A batch
    *     with a signature that fails dalek's equation returns {@code false} except with negligible
    *     probability, but {@code true} is not libsodium's answer on adversarial input (see the class
-   *     doc: small-order and torsion inputs). Any {@code false} is re-checked per signature on the
-   *     safe path; a {@code true} is not.
+   *     doc: small-order and torsion inputs), so a caller must re-check a {@code true} with
+   *     libsodium.
    * @throws IllegalArgumentException if the lists differ in size or any element has the wrong
    *     length
    */
