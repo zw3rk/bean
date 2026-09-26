@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.network.protocols;
 
-/** A mini-protocol received an unexpected or out-of-state message. */
-public final class ProtocolException extends RuntimeException {
+/**
+ * A mini-protocol received an unexpected or out-of-state message. Not final: a protocol may name a
+ * specific violation (e.g. {@code PeerSharingProtocolViolation}) that callers can act on.
+ */
+public class ProtocolException extends RuntimeException {
 
   public ProtocolException(String message) {
     super(message);

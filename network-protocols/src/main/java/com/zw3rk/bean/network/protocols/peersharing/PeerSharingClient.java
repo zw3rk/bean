@@ -64,6 +64,8 @@ public final class PeerSharingClient {
    * reply. The peer may return fewer than requested, or an empty list.
    *
    * @throws IllegalArgumentException if {@code amount} is outside [0, 255].
+   * @throws PeerSharingProtocolViolation if the peer returns more than {@code amount} addresses;
+   *     the caller must close the connection
    */
   public List<PeerAddress> requestPeers(int amount) {
     channel.send(PeerSharing.shareRequest(amount));
@@ -71,10 +73,13 @@ public final class PeerSharingClient {
     // this thread (and, with it, the single in-flight peer-share slot) forever.
     List<PeerAddress> reply =
         channel.receive(PeerSharing::decodeSharePeers, responseTimeout.toNanos());
-    // PS-2: the protocol has no on-wire count cap (a reply is bounded only by the mux ingress cap,
-    // ~800 addresses), and a malicious peer may return far more than we asked for. Honour the
-    // request by keeping at most `amount` — the governor never needs more from one round.
-    return reply.size() > amount ? List.copyOf(reply.subList(0, amount)) : reply;
+    // N-PS: more addresses than we asked for is a protocol violation, exactly as in
+    // ouroboros-network's peerSharingClient (PeerSharingProtocolViolation), where it ends the
+    // connection. The reply itself is already bounded by the 5,760-byte PeerSharing ingress cap.
+    if (reply.size() > amount) {
+      throw new PeerSharingProtocolViolation(amount, reply.size());
+    }
+    return reply;
   }
 
   /** Send MsgDone — end the protocol; no further requests are made on this channel. */

@@ -176,15 +176,38 @@ public final class NodeToClientHandshake {
     NavigableMap<Integer, Offer> versions = new TreeMap<>();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      int versionNumber = (int) r.readUInt();
+      int version = knownVersion(r);
+      if (version < 0) {
+        r.skipValue(); // an unknown version's data is not ours to decode
+        continue;
+      }
       long innerArity = r.readArrayHeader(); // [networkMagic, query]
       if (innerArity != 2) throw new HandshakeException(
           "versionData: expected arity 2, got " + innerArity);
       long magic = r.readUInt();
       boolean query = r.readBool();
-      versions.put(versionNumber & ~VERSION_FLAG, new Offer(magic, query));
+      versions.put(version, new Offer(magic, query));
     }
     return versions;
+  }
+
+  /**
+   * Read one version-table key and return the N2C version it names, or -1 if it names none we
+   * know. As in {@code nodeToClientVersionCodec}, a key counts only if it is an unsigned integer
+   * with bit 15 set; the whole value is checked, so no key narrows onto a known version. Unknown
+   * keys are skipped by {@code decodeVersions}, not rejected.
+   */
+  private static int knownVersion(CborReader r) {
+    if (r.peekMajorType() != 0) {
+      r.skipValue(); // not an unsigned integer: never a version number
+      return -1;
+    }
+    long key = r.readUInt();
+    if (key < 0 || (key & VERSION_FLAG) == 0) {
+      return -1;
+    }
+    long version = key & ~(long) VERSION_FLAG;
+    return version >= MIN_VERSION && version <= MAX_VERSION ? (int) version : -1;
   }
 
   /** Decode {@code MsgAcceptVersion} / {@code MsgRefuse} / {@code MsgQueryReply}. */

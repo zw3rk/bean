@@ -17,6 +17,7 @@
 package com.zw3rk.bean.network.protocols.peersharing;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
@@ -79,7 +80,7 @@ final class PeerSharingServerTest {
 
   @Test
   @Timeout(15)
-  void clientTruncatesAnOverAmountReply() throws IOException {
+  void clientRejectsAnOverAmountReplyAsAProtocolViolation() throws IOException {
     PipedInputStream clientIn = new PipedInputStream(1 << 16);
     PipedInputStream serverIn = new PipedInputStream(1 << 16);
     clientMux = new Mux(new StreamBearer(clientIn, new PipedOutputStream(serverIn)));
@@ -88,7 +89,9 @@ final class PeerSharingServerTest {
     serverMux.start();
 
     // A malicious responder that replies with 4 peers regardless of the requested amount (bypassing
-    // the well-behaved PeerSharingServer, which truncates). PS-2: the client must cap it.
+    // the well-behaved PeerSharingServer, which truncates). N-PS (owner decision 2026-09-26: match
+    // upstream): as in ouroboros-network's peerSharingClient, this is a
+    // PeerSharingProtocolViolation, not a reply to cap.
     PeerAddress p1 = new PeerAddress.Ipv4(0x01010101L, 1);
     PeerAddress p2 = new PeerAddress.Ipv4(0x02020202L, 2);
     PeerAddress p3 = new PeerAddress.Ipv4(0x03030303L, 3);
@@ -103,9 +106,9 @@ final class PeerSharingServerTest {
 
     PeerSharingClient client =
         new PeerSharingClient(clientMux.channel(MiniProtocolId.PEER_SHARING));
-    assertEquals(
-        2,
-        client.requestPeers(2).size(),
-        "a reply larger than the requested amount is capped to it (PS-2)");
+    PeerSharingProtocolViolation violation =
+        assertThrows(PeerSharingProtocolViolation.class, () -> client.requestPeers(2));
+    assertEquals(2, violation.requested());
+    assertEquals(4, violation.received());
   }
 }

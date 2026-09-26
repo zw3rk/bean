@@ -22,6 +22,7 @@ import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
 import com.zw3rk.bean.network.protocols.peersharing.PeerSharingClient;
+import com.zw3rk.bean.network.protocols.peersharing.PeerSharingProtocolViolation;
 import java.net.InetSocketAddress;
 import java.util.List;
 import java.util.Optional;
@@ -113,6 +114,10 @@ public final class MuxConnectionManager implements ConnectionManager {
     public List<PeerAddress> sharePeers(int amount) {
       try {
         return new PeerSharingClient(mux.channel(MiniProtocolId.PEER_SHARING)).requestPeers(amount);
+      } catch (PeerSharingProtocolViolation violation) {
+        // N-PS: an oversize reply ends the connection, as upstream's exception does.
+        mux.close();
+        return List.of();
       } catch (RuntimeException e) {
         return List.of(); // best-effort discovery; a failed share is not fatal
       }
