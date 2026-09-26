@@ -201,7 +201,9 @@ public final class ForgeLoop {
     KES_EXPIRED,
     FORGE_VETO,
     TIP_MOVED,
-    BLOCK_TOO_LARGE
+    BLOCK_TOO_LARGE,
+    /** Led, but the protocol major to stamp names no known era: nothing signed (A-ERA-FORGE). */
+    ERA_NOT_FORGEABLE
   }
 
   /** The last slot decision, exposed so node-app can write a led-slot denominator row. */
@@ -1073,6 +1075,28 @@ public final class ForgeLoop {
     VrfCacheStatus vrfCacheStatus = plan.vrfCacheStatus();
     long keyPeriod = plan.keyPeriod();
     long tVrf = plan.tVrf();
+    // 2b. Which era do we forge? Resolve the protocol major we are about to stamp through the Era
+    //     registry, ONCE, before anything irreversible (the KES evolve below). A major no era
+    //     covers (e.g. 13, the era after Dijkstra) refuses: the old `.orElse(false)` read
+    //     "unknown" as "not Dijkstra" and forged a Conway block every peer rejects (A-ERA-FORGE).
+    //     The producer-spine gate refuses a too-new ENACTED major only when served pparams exist;
+    //     this check covers every path, because it judges the major actually signed. A known
+    //     pre-Conway major still takes the Conway path, as before (test harnesses forge at 0).
+    int protocolMajor = protocolMajorForForge.getAsInt();
+    Optional<Era> forgeEra = Era.forProtocolMajor(protocolMajor);
+    if (forgeEra.isEmpty()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⏭️  [forge] pool=%s slot=%d LED but refused: protocol major %d names no known era"
+                  + " — refusing rather than forging a block of the wrong era",
+              poolLabel,
+              slot,
+              protocolMajor));
+      lastDecision = new ForgeDecision(slot, OutcomeReason.ERA_NOT_FORGEABLE);
+      return Optional.empty();
+    }
+
     // 2c. RE-CHECK the KES window under the re-acquired monitor (see the method javadoc), then
     //     evolve. keyPeriod is slot-determined and cannot have changed; only kesKeyPeriod can have
     //     moved (monotonically forward), so a failure here is precisely "the key evolved past this
@@ -1104,17 +1128,13 @@ public final class ForgeLoop {
     long tipGap = tipSlot < 0 ? slot : slot - tipSlot;
     long tTip = System.nanoTime(); // WP3b: tip_read = chain-position extraction (the read is B's)
 
-    // Which era do we forge? Resolve the ENACTED protocol major through the Era registry (never a
-    // hard-coded major), so a Dijkstra major (12) forges the arm-8 Leios ranking block while every
-    // Conway major (9..11) keeps the unchanged arm-7 path. The producer-spine refuse gate
-    // (ProducerWiring) has already ensured the enacted major is one bean can forge, but we resolve
-    // here independently so the forged bytes always match the major we stamp into the header.
-    // Resolved BEFORE the body build because the Leios respin (prototype-2026w27) ties the BODY
-    // format to the same verdict as the header: a 12-field (v2) Leios header pairs with the
-    // 4-element NON-SEGWIT block_body, a 10-field header keeps the deployed 6-segment segwit body.
-    int protocolMajor = protocolMajorForForge.getAsInt();
-    boolean forgeDijkstra =
-        Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
+    // The era resolved at 2b (never a hard-coded major): a Dijkstra major (12) forges the arm-8
+    // Leios ranking block while every Conway major (9..11) keeps the unchanged arm-7 path, so the
+    // forged bytes always match the major we stamp into the header. Resolved BEFORE the body build
+    // because the Leios respin (prototype-2026w27) ties the BODY format to the same verdict as the
+    // header: a 12-field (v2) Leios header pairs with the 4-element NON-SEGWIT block_body, a
+    // 10-field header keeps the deployed 6-segment segwit body.
+    boolean forgeDijkstra = forgeEra.get() == Era.DIJKSTRA;
     boolean forgeLeiosHeader = forgeDijkstra && forgeLeiosHeaderV2();
 
     // 4. Body from the supplied transactions (empty list ⇒ empty block). On the legacy paths

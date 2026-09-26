@@ -826,6 +826,9 @@ final class ProducerWiring {
       int protocolMajor,
       java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
       long slot) {
+    // A-ERA-FORGE: an unknown major budgets as Conway here, which is harmless — this sizes the body
+    // only, and ForgeLoop refuses to sign for a major with no known era (ERA_NOT_FORGEABLE)
+    // before it asks for the body.
     boolean forgeDijkstra =
         Era.forProtocolMajor(protocolMajor).map(e -> e == Era.DIJKSTRA).orElse(false);
     if (!forgeDijkstra) {

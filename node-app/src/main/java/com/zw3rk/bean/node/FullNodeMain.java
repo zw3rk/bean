@@ -5526,6 +5526,8 @@ public final class FullNodeMain {
     // 4-element tx to the native Dijkstra 3-element shape at admission, so N2N diffusion, the N2C
     // tx-monitor and the forge all serve/embed the shape the network accepts. Track the live tip
     // era exactly like the N2N diffusion era arm and the N2C served-era supplier below.
+    // A-ERA-FORGE: an unknown tip era reads as "not Dijkstra", which is harmless: it only decides
+    // whether a submitted tx is reshaped, and the mempool still validates the result.
     mempool.setDijkstraTip(
         () ->
             chainDb

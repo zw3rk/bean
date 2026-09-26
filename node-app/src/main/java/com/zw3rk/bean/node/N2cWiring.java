@@ -99,6 +99,9 @@ final class N2cWiring {
             // cardano-cli builds its tx (and its pparams/utxo queries) in the current era, which
             // the
             // post-fork ledger accepts (a Conway-era tx would be rejected as a mismatch).
+            // A-ERA-FORGE: the Conway default (empty chain, or an unknown era index the follower
+            // never stores) is harmless: it only picks the era a client builds its tx in, and a
+            // wrong one makes the mempool refuse that tx. Failing here would break every N2C query.
             () ->
                 chainDb
                     .tip()

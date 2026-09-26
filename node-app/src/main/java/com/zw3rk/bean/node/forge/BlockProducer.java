@@ -67,6 +67,8 @@ public final class BlockProducer {
     FORGE_VETO,
     TIP_MOVED,
     BLOCK_TOO_LARGE,
+    /** Led, but the protocol major names no known era (A-ERA-FORGE). */
+    ERA_NOT_FORGEABLE,
     EXCEPTION,
     CHAIN_VETO,
     LOCAL_SLOT_SUPPRESSED
