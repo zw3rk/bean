@@ -46,9 +46,9 @@ import org.junit.jupiter.api.Test;
  *       {@code mbConstr = 1024} and {@code mbHeader = 32} from protocol 11; {@code
  *       SerialisedScript.hs scriptCBORDecoder} rejects a constr with more fields or a constant
  *       whose type ({@code defaultUniSize}) is larger. bean checked neither.
- *   <li><b>Integer literals.</b> The 2026-09-21 review says a 4096-bit RSA modulus zigzags to 4097
- *       bits and is refused by {@code MAX_NATURAL_BITS}. The cap is counted in 7-bit chunks, and
- *       4097 bits fit in its 586 chunks, so that literal decodes; the case below pins it.
+ *   <li><b>Integer literals.</b> Upstream's {@code dUnsigned} has no width bound for {@code
+ *       Integer}; bean's former 4096-bit cap is gone (owner decision 2026-09-26), so a 4096-bit RSA
+ *       modulus and a 20 000-bit literal both decode, bounded only by the script's own bytes.
  * </ul>
  */
 final class Regression_p_flat_grammar_matches_pinned_decoder {
@@ -86,6 +86,29 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
   void aFillerThatEndsBeforeTheByteBoundaryIsRejected() {
     W w = errorProgram();
     w.bits(0b0100, 4);
+    assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(w.done()));
+  }
+
+  @Test
+  void aProgramEndingMidByteOnZeroBitsHasNoFillerAndIsRejected() {
+    // 0000 to the end of input: dFiller never reads its one bit, so the decode runs out of input.
+    W w = errorProgram();
+    w.bits(0, 4);
+    assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(w.done()));
+  }
+
+  @Test
+  void aByteAlignedProgramWithNoFillerIsRejected() {
+    // Version 1.0.0, then 24 bits of APPLY-free padding would be wrong; use the 28-bit ERROR
+    // program
+    // plus a 4-bit DELAY-less pad is not possible, so build an aligned program: DELAY ERROR = 32
+    // bits.
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(1, 4); // DELAY
+    w.bits(6, 4); // ERROR
     assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(w.done()));
   }
 
@@ -222,6 +245,23 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
   }
 
   // ---- integer literal --------------------------------------------------------------------------
+
+  @Test
+  void anIntegerLiteralWiderThanAnyFormerCapDecodes() {
+    // Upstream decodes Integer with dUnsigned, which has no width bound (bitSizeMaybe Integer is
+    // Nothing). A 20 000-bit literal is legal; the only bound is the script's own size.
+    BigInteger n = BigInteger.ONE.shiftLeft(20_000).subtract(BigInteger.valueOf(12345));
+    for (BigInteger v : List.of(n, n.negate())) {
+      byte[] flat =
+          UplcFlatEncoder.encode(
+              new UplcAst.Program(
+                  new UplcAst.Version(1, 0, 0),
+                  new UplcAst.Term.Constant(new UplcAst.Const.IntegerValue(v))));
+      UplcAst.Program p = UplcFlatDecoder.decode(flat, PlutusLanguage.PLUTUS_V3, VAN_ROSSEM);
+      assertEquals(
+          v, ((UplcAst.Const.IntegerValue) ((UplcAst.Term.Constant) p.term()).value()).value());
+    }
+  }
 
   @Test
   void a4096BitRsaModulusLiteralDecodes() {
