@@ -640,14 +640,18 @@ public final class FullNodeMain {
       Files.createDirectories(socket.getParent());
     }
 
+    MithrilSnapshotVerification.VerificationPolicy snapshotPolicy =
+        snapshotVerificationPolicy(producerMode, target, insecureSnapshot, enforcePinnedSnapshotRoots);
     SnapshotBundleLoader.Bundle snap =
         loadVerifiedSnapshot(
-            producerMode,
-            target,
-            insecureSnapshot,
-            enforcePinnedSnapshotRoots,
-            snapshotState,
-            ancillaryVkey);
+            snapshotPolicy, target, enforcePinnedSnapshotRoots, snapshotState, ancillaryVkey);
+    // F-SNAPWARN: name the resolved snapshot trust on the posture banner, not only in a log line.
+    String snapshotPostureRow =
+        EnforcementPosture.snapshotRow(
+            snapshotPolicy,
+            NetworkTarget.isPublicCardanoMagic(target.magic()),
+            NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots),
+            snap.verifiedBundle() == null ? null : snap.verifiedBundle().authenticated());
     byte[] snapshotStateBytes = snap.stateBytes();
     Point snapshotPoint = snap.point();
     Path tablesFile = snap.tablesFile();
@@ -2461,7 +2465,8 @@ public final class FullNodeMain {
           headerMonitor,
           blockValidator,
           enforceBootstrapWitnesses,
-          enforceExactChainExtensions);
+          enforceExactChainExtensions,
+          snapshotPostureRow);
 
       replaySettledChainIntoCoreSink(
           snapshotStateBytes, settledReplayCoreSink, snapshotUtxo, chainDb, replaySink);
@@ -4067,7 +4072,8 @@ public final class FullNodeMain {
       HeaderMonitor headerMonitor,
       BlockValidator blockValidator,
       boolean enforceBootstrapWitnesses,
-      boolean enforceExactChainExtensions) {
+      boolean enforceExactChainExtensions,
+      String snapshotPostureRow) {
     // HE-A3 / HE-E2: print the honest per-layer × per-path enforcement posture before following,
     // so an operator sees exactly what the node enforces vs only monitors (never an overclaim).
     // A-HIGH-14: the posture is derived from the WIRED objects, never from the flag alone — a
@@ -4090,7 +4096,8 @@ public final class FullNodeMain {
             enforceValidation, System.getProperty("cardano.bean.phase2.enforce")),
         headerMonitor != null,
         blockValidator != null,
-        ledgerGateMode);
+        ledgerGateMode,
+        snapshotPostureRow);
     if (!peers.isEmpty()) {
       // Never silent: the "no validator ⇒ no gate" and "off ⇒ no gate" outcomes used to produce no
       // log line at all, which is the same defect class as a monitor that reads as enforce.
@@ -5404,26 +5411,31 @@ public final class FullNodeMain {
   }
 
   /**
-   * Resolve the snapshot verification policy and load the verified snapshot bundle. Extracted
-   * verbatim from the boot sequence (GOD-2); behaviour-identical. Parameters are in the same order
-   * as the single call site, and each is used in its original position, so the extraction
-   * introduces no argument transposition.
+   * Resolve the snapshot verification policy (GOD-2 extraction). Split from {@link
+   * #loadVerifiedSnapshot} so the boot can also name the policy on the posture banner
+   * (F-SNAPWARN).
    */
-  private static SnapshotBundleLoader.Bundle loadVerifiedSnapshot(
+  private static MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy(
       boolean producerMode,
       NetworkTarget target,
       boolean insecureSnapshot,
+      boolean enforcePinnedSnapshotRoots) {
+    return NodeBootstrap.snapshotVerificationPolicy(
+        producerMode,
+        target.magic(),
+        insecureSnapshot,
+        NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
+        enforcePinnedSnapshotRoots);
+  }
+
+  /** Load the snapshot bundle under the resolved verification policy (GOD-2 extraction). */
+  private static SnapshotBundleLoader.Bundle loadVerifiedSnapshot(
+      MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy,
+      NetworkTarget target,
       boolean enforcePinnedSnapshotRoots,
       Path snapshotState,
       Path ancillaryVkey)
       throws Exception {
-    MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy =
-        NodeBootstrap.snapshotVerificationPolicy(
-            producerMode,
-            target.magic(),
-            insecureSnapshot,
-            NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
-            enforcePinnedSnapshotRoots);
     return NodeBootstrap.loadSnapshotBundle(
         snapshotState,
         ancillaryVkey,

@@ -100,7 +100,10 @@ public final class LeiosClosureDivergence {
   private final AtomicReference<First> firstDisagreement = new AtomicReference<>();
   private final AtomicReference<First> firstUnobtainable = new AtomicReference<>();
 
-  /** {@code certRbHex + '/' + kind} → seen. Bounded, insertion-ordered, FIFO eviction. */
+  /**
+   * {@code certRbHex + '/' + kind} (or {@code + "/REUSE"}) → seen. Bounded, insertion-ordered,
+   * FIFO eviction.
+   */
   private final Map<String, Boolean> counted;
 
   public LeiosClosureDivergence() {
@@ -154,11 +157,23 @@ public final class LeiosClosureDivergence {
    * unmeasured. A number on the periodic status answers "has it ever fired?" directly, and a
    * standing zero is then a measurement rather than a silence.
    *
+   * <p><b>Counted once per certifying RB</b>, like {@link #record}. Every fold sink that shares
+   * this record (UTxO, σ, governance) keeps its OWN reuse set, so each one reduces the same closure
+   * and reports it; without the dedup the counters read a multiple of the real event count
+   * (R-REUSE3X).
+   *
+   * @param certPoint the certifying RB whose closure was reduced — the dedup key
    * @param skippedReferences how many references the reduction dropped ({@code > 0})
    */
-  public void reuseReduced(int skippedReferences) {
+  public void reuseReduced(LedgerPoint certPoint, int skippedReferences) {
     if (skippedReferences <= 0) {
       return;
+    }
+    String key = HexFormat.of().formatHex(certPoint.hash()) + "/REUSE";
+    synchronized (counted) {
+      if (counted.put(key, Boolean.TRUE) != null) {
+        return;
+      }
     }
     reuseReducedClosures.incrementAndGet();
     reuseSkippedReferences.addAndGet(skippedReferences);

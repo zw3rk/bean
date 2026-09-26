@@ -211,6 +211,74 @@ public final class EnforcementPosture {
       boolean headerMonitorWired,
       boolean blockValidatorWired,
       MultiPeerBranchLedgerGate.Mode ledgerGateMode) {
+    return banner(
+        enforce,
+        multiPeer,
+        peerCount,
+        phase2Enforce,
+        headerMonitorWired,
+        blockValidatorWired,
+        ledgerGateMode,
+        null);
+  }
+
+  /**
+   * F-SNAPWARN: the snapshot-trust row(s) for the banner. The boot resolves a Mithril verification
+   * policy per role: a producer on a public magic is {@code STRICT}, but a public <b>follower</b>
+   * is {@code WARN_ONLY} unless it opts in ({@code --enforce-validation} plus {@code
+   * -Dcardano.bean.snapshot-roots.enforce=true}). Under {@code WARN_ONLY} a missing manifest is one
+   * log line and the snapshot is trusted as-is, so the banner names the policy and the outcome, and
+   * adds a warning line when a public-network node booted from an unverified snapshot.
+   *
+   * @param policy the resolved verification policy
+   * @param publicMagic whether the node targets a public Cardano network
+   * @param pinnedNetwork the pinned Mithril-root network, or {@code null} when roots are not pinned
+   * @param authenticated whether the loaded snapshot was cryptographically verified, or {@code
+   *     null} for a snapshot-less boot
+   */
+  static String snapshotRow(
+      MithrilSnapshotVerification.VerificationPolicy policy,
+      boolean publicMagic,
+      String pinnedNetwork,
+      Boolean authenticated) {
+    if (authenticated == null) {
+      return " snapshot : none (snapshot-less boot)\n";
+    }
+    String rule =
+        switch (policy) {
+          case STRICT -> "STRICT (an unverifiable snapshot aborts the boot)";
+          case WARN_ONLY -> "WARN_ONLY (an unverifiable snapshot is logged and TRUSTED)";
+          case INSECURE_DEV_OVERRIDE -> "INSECURE dev override (verification skipped)";
+        };
+    StringBuilder b = new StringBuilder(" snapshot : ");
+    b.append(rule)
+        .append("  |  loaded ")
+        .append(authenticated ? "verified" : "UNVERIFIED")
+        .append("  |  roots ")
+        .append(pinnedNetwork != null ? "pinned (" + pinnedNetwork + ")" : "not pinned")
+        .append('\n');
+    if (publicMagic && !authenticated) {
+      b.append(" ⚠ SNAPSHOT: this public-network node trusts a snapshot it did NOT verify.")
+          .append(" Producers fail closed here; a follower opts in with --enforce-validation")
+          .append(" and -Dcardano.bean.snapshot-roots.enforce=true (or run `make snapshot` to")
+          .append(" persist the Mithril proof).\n");
+    }
+    return b.toString();
+  }
+
+  /**
+   * As above plus the F-SNAPWARN snapshot-trust row ({@link #snapshotRow}); {@code snapshotRow}
+   * {@code null} omits it.
+   */
+  public static String banner(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired,
+      MultiPeerBranchLedgerGate.Mode ledgerGateMode,
+      String snapshotRow) {
     String unwired = "OFF (not wired — no validation)";
     String headerSingle = !headerMonitorWired ? unwired : enforce ? "enforce (halts)" : "monitor";
     String headerMulti = "enforce (de-peers)"; // PeerHeaderValidator is always enforce-mode
@@ -276,6 +344,9 @@ public final class EnforcementPosture {
       b.append(" ledger   : multi-peer branch gate ")
           .append(ledgerMulti)
           .append("  |  mempool enforce\n");
+    }
+    if (snapshotRow != null) {
+      b.append(snapshotRow);
     }
     // A-HIGH-14: never let an unwired layer hide behind the flag. Name it, on its own line.
     if (!headerMonitorWired || !blockValidatorWired) {
@@ -359,6 +430,27 @@ public final class EnforcementPosture {
       boolean headerMonitorWired,
       boolean blockValidatorWired,
       MultiPeerBranchLedgerGate.Mode ledgerGateMode) {
+    print(
+        enforce,
+        multiPeer,
+        peerCount,
+        phase2Enforce,
+        headerMonitorWired,
+        blockValidatorWired,
+        ledgerGateMode,
+        null);
+  }
+
+  /** Print the wiring-derived {@link #banner} including the F-SNAPWARN snapshot-trust row. */
+  public static void print(
+      boolean enforce,
+      boolean multiPeer,
+      int peerCount,
+      boolean phase2Enforce,
+      boolean headerMonitorWired,
+      boolean blockValidatorWired,
+      MultiPeerBranchLedgerGate.Mode ledgerGateMode,
+      String snapshotRow) {
     LOG.log(
         System.Logger.Level.INFO,
         banner(
@@ -368,6 +460,7 @@ public final class EnforcementPosture {
             phase2Enforce,
             headerMonitorWired,
             blockValidatorWired,
-            ledgerGateMode));
+            ledgerGateMode,
+            snapshotRow));
   }
 }
