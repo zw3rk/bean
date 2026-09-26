@@ -1505,6 +1505,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireCollateralRules(tx);
     witnesses.requireWitnesses(
         tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
+    // ISVALID-GAPS item 3: the rest of UTXOW, and UTXO's value conservation, also bind here.
+    // Monitor-only until real data shows they never disagree on a chain-invalid tx.
+    blockMonitored(MonitoredRule.INVALID_TX_RULES, () -> requireInvalidTxUtxoRules(blockTx));
     for (Transaction.Input input : collateral.inputs()) {
       spend(input);
     }
@@ -3071,6 +3074,147 @@ public final class LedgerValidator implements AdmissionRules {
             + " (DepositIncorrectDELEG) in tx "
             + id(tx),
         new ConwayApplyTxErr.DelegDepositMismatch(declared, keyDeposit));
+  }
+
+  /**
+   * ISVALID-GAPS item 3: the rules a chain-invalid transaction owes beyond its collateral.
+   *
+   * <p>Upstream runs UTXOW and UTXO before the is_valid split, which happens in UTXOS
+   * (cardano-ledger {@code a8202cd7f3}). {@code Babbage/Rules/Utxo.hs:393} runs {@code
+   * validateValueNotConservedUTxO pp utxo certState txBody} unconditionally, and {@code
+   * Babbage/Rules/Utxow.hs} judges every witness the transaction needs, not just the collateral's.
+   * bean's chain-invalid branch checked the collateral rules and the vkey needs only. It adds:
+   *
+   * <ul>
+   *   <li>native scripts locking the regular (not collateral) inputs, and the TX-10 missing and
+   *       extraneous script-witness checks, exactly as the chain-valid branch runs them;
+   *   <li>value conservation priced as upstream prices it ({@link
+   *       #requirePricedValueConservation}).
+   * </ul>
+   */
+  private void requireInvalidTxUtxoRules(ConwayBlockBody.BlockTransaction blockTx) {
+    Transaction tx = blockTx.tx();
+    WitnessSet ws = blockTx.witnessSet();
+    witnesses.requireWitnesses(tx, ws, tx.inputs());
+    witnesses.requireScriptWitnessesPresent(tx, ws, tx.inputs()); // TX-10 (missing)
+    witnesses.requireNoExtraneousScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (extraneous)
+    requirePricedValueConservation(tx);
+  }
+
+  /**
+   * ISVALID-GAPS item 3: value conservation with every deposit and refund priced as upstream prices
+   * it, for a transaction whose certificates were never checked. {@link #requireValueConservation}
+   * credits the DECLARED certificate coins, which is equivalent only after CERTS has checked them
+   * against the parameters and the state, and CERTS runs on the Phase2Valid arm alone. Upstream's
+   * conservation ignores the declared coins (cardano-ledger {@code a8202cd7f3}):
+   *
+   * <ul>
+   *   <li>deposits ({@code Shelley/TxCert.hs shelleyTotalDepositsTxCerts}, {@code Conway/TxCert.hs
+   *       conwayDRepDepositsTxCerts}, {@code Conway/TxBody.hs conwayProposalsDeposits}): {@code
+   *       ppKeyDeposit} per stake registration (tags 0, 7, 11, 12, 13), {@code ppPoolDeposit} per
+   *       distinct pool not yet registered, {@code ppDRepDeposit} per DRep registration, {@code
+   *       ppGovActionDeposit} per proposal;
+   *   <li>refunds ({@code shelleyTotalRefundsTxCerts}, {@code conwayDRepRefundsTxCerts}): {@code
+   *       ppKeyDeposit} for a credential this transaction registered, else the deposit its account
+   *       recorded, else nothing; a DRep deregistration's DECLARED refund.
+   * </ul>
+   *
+   * <p>Not judged (returns) when a price it needs is unknown: no parameters, an unset deposit
+   * parameter, or a refund or pool whose registration the wired {@link CertState} cannot name.
+   */
+  private void requirePricedValueConservation(Transaction tx) {
+    requireAssetConservation(tx);
+    if (pparams == null) {
+      return;
+    }
+    long keyDeposit = pparams.keyDeposit();
+    long poolDeposit = pparams.poolDeposit();
+    long drepDeposit = pparams.drepDeposit();
+    BigInteger consumed = u64(tx.withdrawals());
+    BigInteger produced = u64(tx.fee()).add(u64(tx.donation()));
+    Set<Credential> registeredHere = new HashSet<>();
+    Set<String> newPools = new HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> {
+          if (keyDeposit <= 0) {
+            return;
+          }
+          produced = produced.add(u64(keyDeposit));
+          registeredHere.add(r.stake());
+        }
+        case Cert.RegDeleg r -> {
+          if (keyDeposit <= 0) {
+            return;
+          }
+          produced = produced.add(u64(keyDeposit));
+          registeredHere.add(r.stake());
+        }
+        case Cert.UnRegStaking u -> {
+          if (registeredHere.remove(u.stake())) {
+            consumed = consumed.add(u64(keyDeposit)); // > 0: its registration was priced above
+          } else if (certState == null) {
+            return; // whether the account exists, and what it deposited, is unknown
+          } else if (certState.isStakeRegistered(u.stake())) {
+            OptionalLong recorded = certState.stakeDeposit(u.stake());
+            if (recorded.isEmpty()) {
+              return;
+            }
+            consumed = consumed.add(u64(recorded.getAsLong()));
+          }
+        }
+        case Cert.PoolRegister p -> {
+          if (certState == null || poolDeposit <= 0) {
+            return;
+          }
+          String poolId = HEX.formatHex(p.poolId());
+          if (!certState.isPoolRegistered(poolId) && newPools.add(poolId)) {
+            produced = produced.add(u64(poolDeposit));
+          }
+        }
+        case Cert.RegDRep r -> {
+          if (drepDeposit <= 0) {
+            return;
+          }
+          produced = produced.add(u64(drepDeposit));
+        }
+        case Cert.UnRegDRep u -> consumed = consumed.add(u64(u.refund()));
+        default -> {}
+      }
+    }
+    int proposals = tx.governanceProposals().size();
+    if (proposals > 0) {
+      if (pparams.govActionDeposit() <= 0) {
+        return;
+      }
+      produced =
+          produced.add(u64(pparams.govActionDeposit()).multiply(BigInteger.valueOf(proposals)));
+    }
+    for (Transaction.Input input : tx.inputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        throw new ValidationException(
+            "input not found in UTxO: " + input,
+            new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
+      }
+      consumed = consumed.add(u64(entry.coin()));
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      produced = produced.add(u64(output.value().coin()));
+    }
+    if (!consumed.equals(produced)) {
+      throw new ValidationException(
+          "value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ", deposits and refunds priced from the parameters) in tx "
+              + id(tx),
+          consumed.bitLength() <= 64 && produced.bitLength() <= 64
+              ? new ConwayApplyTxErr.ValueNotConserved(
+                  consumed.longValue(), MultiAsset.EMPTY, produced.longValue(), MultiAsset.EMPTY)
+              : null);
+    }
   }
 
   private void requireValueConservation(Transaction tx) {

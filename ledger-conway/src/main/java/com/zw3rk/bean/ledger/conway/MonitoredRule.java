@@ -40,7 +40,14 @@ public enum MonitoredRule {
    * arm of Conway LEDGER from protocol version 10 ({@code Conway/Rules/Ledger.hs:397-398}). Removed
    * in Dijkstra.
    */
-  WITHDRAWALS_DELEGATED("cardano.bean.wdrlDelegated.blockEnforce");
+  WITHDRAWALS_DELEGATED("cardano.bean.wdrlDelegated.blockEnforce"),
+
+  /**
+   * The UTXO and UTXOW rules upstream runs on an {@code is_valid = false} transaction too, because
+   * they sit above the is_valid split: value conservation ({@code Babbage/Rules/Utxo.hs:393}) and
+   * the full witness set ({@code Babbage/Rules/Utxow.hs}). bean checked only the collateral half.
+   */
+  INVALID_TX_RULES("cardano.bean.invalidTxRules.blockEnforce");
 
   private final String property;
 
