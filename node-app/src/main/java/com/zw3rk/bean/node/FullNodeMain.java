@@ -4746,8 +4746,12 @@ public final class FullNodeMain {
                 // supplier reads 0 until it exists — which stalls a withdrawal rather than
                 // over-drawing against Long.MAX_VALUE.
                 treasury,
+                // L-ENACT2: every write below is absolute, so the enactor re-delivers the SAME
+                // latched outcome to all of them when any one throws. The order narrows the split
+                // a failure leaves behind: the pure decode runs before anything is written, and the
+                // N2C-served blob — the one consumer the node advertises — is committed last, so it
+                // never announces pparams that validation and admission do not yet use.
                 (effectiveEpoch, pp) -> {
-                  snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
                   ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
                   if (blockValidator != null) {
                     blockValidator.refreshProtocolParams(
@@ -4757,6 +4761,7 @@ public final class FullNodeMain {
                     mempool.setProtocolParams(enacted); // mempool admission
                   }
                   rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
+                  snapshotQueryState.enact(pp); // N2C-served pparams (GetCurrentPParams)
                 })
             : null;
     if (govSeed != null) {

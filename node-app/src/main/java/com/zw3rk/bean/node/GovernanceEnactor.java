@@ -99,6 +99,16 @@ public final class GovernanceEnactor implements BlockSink {
 
   private GovRelation govRelation;
   private boolean enacted;
+
+  /**
+   * L-ENACT2: the outcome RATIFY computed for the boundary, held until every consumer of {@link
+   * #enact} has taken it. A retry re-applies THIS outcome instead of recomputing one: the served
+   * pparams blob that {@link #currentPParams} reads is one of the consumers, so after a partial
+   * fan-out a recomputation starts from the already-enacted blob, finds nothing to change, and
+   * never reaches the consumers that threw.
+   */
+  private RatifyLoop.Outcome pendingOutcome;
+
   private long skippedEnactments;
 
   public synchronized long skippedEnactments() {
@@ -223,34 +233,58 @@ public final class GovernanceEnactor implements BlockSink {
           System.Logger.Level.ERROR,
           String.format(
               "governance enactment ABANDONED after %d attempts at the epoch boundary — any"
-                  + " ParameterChange this boundary would have enacted is NOT applied, and the"
-                  + " served pparams stay at the snapshot's values: %s",
-              failedAttempts, e));
+                  + " ParameterChange this boundary would have enacted is NOT applied%s: %s",
+              failedAttempts,
+              // L-ENACT2: with an outcome still latched, some consumers may already hold it —
+              // say so, rather than claim every consumer is still on the snapshot's pparams.
+              pendingOutcome != null
+                  ? " to every consumer (the served pparams, validator, mempool and reward"
+                      + " parameters may now DISAGREE)"
+                  : ", and the served pparams stay at the snapshot's values",
+              e));
     }
   }
 
-  /** Run RATIFY/ENACT for the boundary and write any enacted pparams to the served state. */
+  /**
+   * Run RATIFY/ENACT for the boundary and write any enacted pparams to every consumer.
+   *
+   * <p>L-ENACT2: the outcome is computed once and latched in {@link #pendingOutcome} before the
+   * fan-out, and cleared only after {@link #enact} returned normally — i.e. after every consumer
+   * took it. A consumer throw leaves the latch set, so the next block's retry re-delivers the same
+   * outcome to all consumers (each write is absolute, so re-delivery to the ones that already took
+   * it is idempotent) rather than recomputing against the partially-updated served blob.
+   */
   private void runEnactment() {
-    GovernanceEnactment.Inputs inputs =
-        SnapshotGovStateLoader.buildInputs(
-            seed, committeeHotAuthorizations, targetEpoch, committeeMinSize, treasury.getAsLong());
-    byte[] before = currentPParams.get();
-    RatifyLoop.Outcome outcome =
-        GovernanceEnactment.enactForEpoch(
-            liveGovState.get(), before, govRelation, targetEpoch, inputs);
-    if (!Arrays.equals(outcome.pparams(), before)) {
-      enact.accept(targetEpoch, outcome.pparams());
-      govRelation = outcome.enacted();
-      LOG.log(
-          System.Logger.Level.INFO,
-          String.format(
-              "⚖️  governance enactment at epoch %d: enacted %d action(s), served protocol version"
-                  + " now %d.%d",
+    if (pendingOutcome == null) {
+      GovernanceEnactment.Inputs inputs =
+          SnapshotGovStateLoader.buildInputs(
+              seed,
+              committeeHotAuthorizations,
               targetEpoch,
-              outcome.enactedIds().size(),
-              Enact.protocolVersionOf(outcome.pparams()).major(),
-              Enact.protocolVersionOf(outcome.pparams()).minor()));
+              committeeMinSize,
+              treasury.getAsLong());
+      byte[] before = currentPParams.get();
+      RatifyLoop.Outcome outcome =
+          GovernanceEnactment.enactForEpoch(
+              liveGovState.get(), before, govRelation, targetEpoch, inputs);
+      if (Arrays.equals(outcome.pparams(), before)) {
+        return; // nothing enacted: no consumer to update
+      }
+      pendingOutcome = outcome;
     }
+    RatifyLoop.Outcome outcome = pendingOutcome;
+    enact.accept(targetEpoch, outcome.pparams());
+    pendingOutcome = null; // every consumer took it
+    govRelation = outcome.enacted();
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "⚖️  governance enactment at epoch %d: enacted %d action(s), served protocol version"
+                + " now %d.%d",
+            targetEpoch,
+            outcome.enactedIds().size(),
+            Enact.protocolVersionOf(outcome.pparams()).major(),
+            Enact.protocolVersionOf(outcome.pparams()).minor()));
   }
 
   @Override
@@ -260,6 +294,7 @@ public final class GovernanceEnactor implements BlockSink {
     // the soak's forward catch-up does not reorg across the fork.
     if (point != null && epochs.epochOf(point.slot()) < targetEpoch) {
       enacted = false;
+      pendingOutcome = null; // the re-crossed boundary is ratified afresh
     }
   }
 }
