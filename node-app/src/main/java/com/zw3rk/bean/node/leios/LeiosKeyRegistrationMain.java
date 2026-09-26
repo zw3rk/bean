@@ -16,10 +16,13 @@
  */
 package com.zw3rk.bean.node.leios;
 
+import com.zw3rk.bean.consensus.leios.LeiosPopDst;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosKeyRegistrationCert;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.genesis.DijkstraGenesis;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +38,8 @@ import java.util.Locale;
  * cardano-ledger#6048) from its key directory.
  *
  * <pre>
- *   bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE]
+ *   bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE] [--prototype w35|w36]
+ *                       [--dijkstra-genesis FILE | --shelley-genesis FILE]
  * </pre>
  *
  * <p>At the respin every pool has to submit one of these in its first hour — the key does not
@@ -62,11 +66,14 @@ import java.util.Locale;
  * boundary the pair exists to cover — the same silent muting an omitted {@code leios_key} causes,
  * visible only as votes stopping.
  *
- * <p>The proof is created under the {@linkplain LeiosPopVerifier#activePopDst() generation} PoP
- * domain-separation tag, which is printed. Before the cardano-base#695 flip that is the pre-#695
- * tag and the certificate is for <em>today's</em> network; at the respin it must be the post-#695
- * one ({@code -Dcardano.bean.leios.pop.dst=pop}), or the ledger rejects the transaction. Reading
- * that line before submitting is the whole point of printing it.
+ * <p><b>Which tag.</b> The proof is created under the proof-of-possession domain-separation tag of
+ * the network's Leios generation, which is printed: W35 → SIGNING_SUITE, W36 → POP_SUITE. The
+ * generation comes from {@code --prototype w35|w36}, or from the network's {@code
+ * dijkstra-genesis.json} ({@code --dijkstra-genesis FILE}, or the sibling of {@code
+ * --shelley-genesis FILE}); see {@link #resolvePopDst}. A genesis that names no known generation,
+ * or that contradicts {@code --prototype}, is refused rather than defaulted to W35 — a wrong tag
+ * seats the pool KEYLESS with no error anywhere. With none of these the process's own resolution
+ * applies, as before. Reading the printed line before submitting is the point of printing it.
  */
 public final class LeiosKeyRegistrationMain {
 
@@ -86,6 +93,9 @@ public final class LeiosKeyRegistrationMain {
     Path poolKeysDir = null;
     Path outFile = null;
     byte[] wantedPubKey = null;
+    LeiosPrototype explicitPrototype = null;
+    Path dijkstraGenesis = null;
+    Path shelleyGenesis = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--pool-keys" -> {
@@ -118,6 +128,31 @@ public final class LeiosKeyRegistrationMain {
           }
           outFile = Path.of(args[i]);
         }
+        case "--prototype" -> {
+          if (++i >= args.length) {
+            return usage(err, "--prototype needs w35 or w36");
+          }
+          try {
+            explicitPrototype = LeiosPrototype.resolveOverride(args[i]).orElse(null);
+          } catch (IllegalArgumentException bad) {
+            return usage(err, "--prototype must be w35 or w36, got " + args[i]);
+          }
+          if (explicitPrototype == null) {
+            return usage(err, "--prototype must be w35 or w36, got a blank value");
+          }
+        }
+        case "--dijkstra-genesis" -> {
+          if (++i >= args.length) {
+            return usage(err, "--dijkstra-genesis needs a file path");
+          }
+          dijkstraGenesis = Path.of(args[i]);
+        }
+        case "--shelley-genesis" -> {
+          if (++i >= args.length) {
+            return usage(err, "--shelley-genesis needs a file path");
+          }
+          shelleyGenesis = Path.of(args[i]);
+        }
         default -> {
           return usage(err, "unknown argument " + args[i]);
         }
@@ -125,6 +160,17 @@ public final class LeiosKeyRegistrationMain {
     }
     if (poolKeysDir == null) {
       return usage(err, "--pool-keys is required");
+    }
+    if (dijkstraGenesis == null && shelleyGenesis != null) {
+      Path sibling = shelleyGenesis.resolveSibling(DijkstraGenesis.FILE_NAME);
+      dijkstraGenesis = Files.isReadable(sibling) ? sibling : null;
+    }
+    BlsVote.PopDst popDst;
+    try {
+      popDst = resolvePopDst(explicitPrototype, dijkstraGenesis);
+    } catch (IllegalArgumentException refused) {
+      err.println(refused.getMessage());
+      return 2;
     }
 
     byte[] poolId = Blake2b.hash224(PoolKeys.loadFrom(poolKeysDir).coldVerificationKey());
@@ -157,13 +203,13 @@ public final class LeiosKeyRegistrationMain {
     // Goes through verifiedRegistrationCert: an unverifiable proof cannot reach the wire, and
     // under #6048 an unverifiable proof invalidates the whole transaction rather than merely
     // leaving the seat keyless.
-    LeiosKeyRegistrationCert cert = blsKey.registrationCert(poolId);
+    LeiosKeyRegistrationCert cert = blsKey.registrationCert(poolId, popDst);
     String certHex = HEX.formatHex(cert.encode());
 
     out.println("pool_keyhash          " + HEX.formatHex(poolId));
     out.println("bls_pubkey            " + HEX.formatHex(cert.blsPubKey()));
     out.println("bls_possession_proof  " + HEX.formatHex(cert.blsPop()));
-    out.println("pop_dst               " + LeiosPopVerifier.activePopDst());
+    out.println("pop_dst               " + popDst);
     out.println("certificate           " + certHex);
     out.println();
     out.println(
@@ -172,12 +218,12 @@ public final class LeiosKeyRegistrationMain {
             + " — no script witness is possible, and the certificate carries no deposit. The pool"
             + " must already be registered. The key becomes committee-visible two epoch boundaries"
             + " after the transaction is accepted.");
-    if (LeiosPopVerifier.activePopDst() == BlsVote.PopDst.SIGNING_SUITE) {
+    if (popDst == BlsVote.PopDst.SIGNING_SUITE) {
       out.println();
       out.println(
           "WARNING: the proof above uses the PRE-cardano-base#695 domain-separation tag. That is"
-              + " correct for today's magic-164 and WRONG after the respin. Re-run with"
-              + " -Dcardano.bean.leios.pop.dst=pop once the release confirms the flip.");
+              + " correct for a W35 network and WRONG on W36. Re-run with --prototype w36, or with"
+              + " the network's dijkstra-genesis.json, if this network is W36.");
     }
 
     if (outFile != null) {
@@ -233,9 +279,68 @@ public final class LeiosKeyRegistrationMain {
     return keys.get(0);
   }
 
+  /**
+   * The proof-of-possession tag to register under.
+   *
+   * <p>With Leios context — an explicit {@code --prototype}, or a {@code dijkstra-genesis.json}
+   * given or found beside {@code --shelley-genesis} — the generation decides ({@link
+   * LeiosPopDst#forPrototype}, so {@code -Dcardano.bean.leios.pop.dst} still outranks it). A
+   * genesis must positively name a generation ({@link DijkstraGenesis#recognisedPrototype}): one
+   * that names none, is unreadable or corrupt, or contradicts {@code --prototype}, is refused. A
+   * wrong tag is not an error anywhere on chain — it seats the pool KEYLESS forever — so this tool
+   * never guesses W35 on a Leios network.
+   *
+   * <p>With no Leios context the process's own resolution applies, as before this change.
+   *
+   * @throws IllegalArgumentException when the generation is refused
+   */
+  static BlsVote.PopDst resolvePopDst(LeiosPrototype explicitPrototype, Path dijkstraGenesis) {
+    LeiosPrototype fromGenesis = null;
+    if (dijkstraGenesis != null) {
+      String json;
+      try {
+        json = Files.readString(dijkstraGenesis);
+      } catch (IOException | RuntimeException unreadable) {
+        throw new IllegalArgumentException(
+            "cannot read " + dijkstraGenesis + ": " + unreadable.getMessage(), unreadable);
+      }
+      try {
+        fromGenesis =
+            DijkstraGenesis.recognisedPrototype(json)
+                .orElseThrow(
+                    () ->
+                        new IllegalArgumentException(
+                            dijkstraGenesis
+                                + " names no Leios generation this tool knows (neither the w36"
+                                + " Leios parameters nor the w35 ref-script parameters). Refusing"
+                                + " to default to w35: pass --prototype w35|w36 with a genesis"
+                                + " that agrees"));
+      } catch (IllegalArgumentException refused) {
+        throw new IllegalArgumentException(
+            "refusing " + dijkstraGenesis + ": " + refused.getMessage(), refused);
+      }
+    }
+    if (explicitPrototype != null && fromGenesis != null && explicitPrototype != fromGenesis) {
+      throw new IllegalArgumentException(
+          "--prototype "
+              + explicitPrototype
+              + " contradicts "
+              + dijkstraGenesis
+              + ", which declares "
+              + fromGenesis
+              + ". Refusing: a proof under the wrong tag seats the pool KEYLESS");
+    }
+    LeiosPrototype generation = explicitPrototype != null ? explicitPrototype : fromGenesis;
+    return generation != null
+        ? LeiosPopDst.forPrototype(generation)
+        : LeiosPopVerifier.activePopDst();
+  }
+
   private static int usage(PrintStream err, String problem) {
     err.println(problem);
-    err.println("usage: bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE]");
+    err.println(
+        "usage: bean-leios-key-cert --pool-keys DIR [--pubkey HEX96] [--out FILE]"
+            + " [--prototype w35|w36] [--dijkstra-genesis FILE | --shelley-genesis FILE]");
     return 1;
   }
 }

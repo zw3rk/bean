@@ -202,7 +202,17 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    * the respin it must be the post-#695 one, or the ledger refuses the registration.
    */
   public LeiosKeyRegistrationCert registrationCert(byte[] poolId) {
-    return verifiedRegistrationCert(poolId, verificationKey(), possessionProof());
+    return registrationCert(poolId, popDst());
+  }
+
+  /**
+   * {@link #registrationCert(byte[])} under an explicit proof-of-possession tag — for a caller that
+   * resolved the network's generation itself (the registration tool reads it from the network's
+   * {@code dijkstra-genesis.json}) rather than from this process's armed one.
+   */
+  public LeiosKeyRegistrationCert registrationCert(byte[] poolId, BlsVote.PopDst dst) {
+    return verifiedRegistrationCert(
+        poolId, verificationKey(), BlsVote.possessionProof(secretKey, dst), dst);
   }
 
   /**
@@ -214,14 +224,20 @@ public record LeiosOperatorBlsKey(BigInteger secretKey) {
    */
   public static LeiosKeyRegistrationCert verifiedRegistrationCert(
       byte[] poolId, byte[] leiosPubKey, byte[] leiosPossessionProof) {
+    return verifiedRegistrationCert(poolId, leiosPubKey, leiosPossessionProof, popDst());
+  }
+
+  /** {@link #verifiedRegistrationCert(byte[], byte[], byte[])} under an explicit PoP tag. */
+  public static LeiosKeyRegistrationCert verifiedRegistrationCert(
+      byte[] poolId, byte[] leiosPubKey, byte[] leiosPossessionProof, BlsVote.PopDst dst) {
     // Structural gate first, so the specific "that is the CIP-0164 form" diagnostic survives.
     LeiosKeyRegistrationCert cert =
         new LeiosKeyRegistrationCert(poolId, leiosPubKey, leiosPossessionProof);
-    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, popDst())) {
+    if (!BlsVote.verifyPossessionProof(leiosPubKey, leiosPossessionProof, dst)) {
       throw new IllegalArgumentException(
-          "bls_possession_proof does not verify against bls_pubkey under the active PoP"
+          "bls_possession_proof does not verify against bls_pubkey under the PoP"
               + " domain-separation tag ("
-              + popDst()
+              + dst
               + "): it must be the 48-byte cardano-base createPossessionProofDSIGN proof over the"
               + " key's own compressed bytes. The ledger rejects the whole transaction for an"
               + " invalid proof (BlsKeyPossessionProofInvalidPOOL)");

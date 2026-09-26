@@ -46,7 +46,7 @@ help:
 	  'secret-scan  Run gitleaks over the tracked tree and verify the .gitleaksignore digest' \
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
-	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR [PUBKEY=hex96])' \
+	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR [PUBKEY=hex96] [DIJKSTRA_GENESIS=FILE | PROTOTYPE=w35|w36])' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -309,8 +309,10 @@ install-hooks:
 #
 #   make leios-key-cert POOL_KEYS=~/bean/keys-leios/bean2 [PUBKEY=<hex96>] [OUT=bean2-tag19.hex]
 #
-# Add POP_DST=pop at the respin, once the release confirms the cardano-base#695 flip; the default
-# is today's pre-#695 domain-separation tag and the command says so in its output.
+# Name the network with DIJKSTRA_GENESIS=<its dijkstra-genesis.json> (preferred) or PROTOTYPE=w35|w36:
+# the Leios generation decides the proof-of-possession tag (W35 SIGNING_SUITE, W36 POP_SUITE), and a
+# genesis naming no known generation is refused. With neither, the old default applies and the
+# output says which tag it used. POP_DST=sig|pop still overrides the tag outright.
 #
 # PUBKEY selects one key when the pool holds a prototype-2026w38 rotation PAIR. The tool prints
 # every key it finds and refuses to choose, because a pool certificate is a full replacement of
@@ -321,7 +323,7 @@ leios-key-cert:
 	@test -n "$(POOL_KEYS)" || { printf 'set POOL_KEYS=<pool key directory>\n' >&2; exit 1; }
 	@gradle --no-daemon :node-app:leiosKeyCert \
 	  $(if $(POP_DST),-Dcardano.bean.leios.pop.dst=$(POP_DST),) \
-	  -PleiosKeyCertArgs="--pool-keys $(POOL_KEYS)$(if $(PUBKEY), --pubkey $(PUBKEY),)$(if $(OUT), --out $(OUT),)"
+	  -PleiosKeyCertArgs="--pool-keys $(POOL_KEYS)$(if $(PUBKEY), --pubkey $(PUBKEY),)$(if $(OUT), --out $(OUT),)$(if $(PROTOTYPE), --prototype $(PROTOTYPE),)$(if $(DIJKSTRA_GENESIS), --dijkstra-genesis $(DIJKSTRA_GENESIS),)"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2

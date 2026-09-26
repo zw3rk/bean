@@ -137,8 +137,10 @@ this is wrong: a mismatched proof seats the pool KEYLESS forever.
 Generate the key material with the node-operations tool (needs the native lib paths):
 
 ```bash
-com.zw3rk.bean.node.leios.LeiosKeyRegistrationMain --pool-keys ~/bean/keys-leios/<POOL>
-# with -Dcardano.bean.leios.pop.dst=pop   -> prints bls_pubkey (96B) and bls_possession_proof (48B)
+com.zw3rk.bean.node.leios.LeiosKeyRegistrationMain --pool-keys ~/bean/keys-leios/<POOL> \
+    --dijkstra-genesis <the network's dijkstra-genesis.json>
+# prints pop_dst, bls_pubkey (96B) and bls_possession_proof (48B). The genesis decides the tag
+# (W36 -> POP_SUITE); one naming no known generation is refused. --prototype w36 also works.
 ```
 
 **If the pool holds a rotation pair, the tool refuses rather than choosing** (since L-KEYREG1ST,
