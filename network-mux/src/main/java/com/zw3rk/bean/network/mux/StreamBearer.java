@@ -38,6 +38,10 @@ public final class StreamBearer implements MuxBearer {
    * anywhere near a minute to deliver one; this ceiling closes the never-completed-SDU hold while
    * being unreachable by any conforming peer. Always on (inbound and outbound alike): an outbound
    * dial to a legitimately slow relay still completes each SDU in well under the budget.
+   *
+   * <p>N-SDU: this check runs only between reads, so it cannot interrupt a read that is blocked.
+   * The binding bound is the mux's one SDU deadline ({@link Mux#DEFAULT_SDU_READ_TIMEOUT_MILLIS}),
+   * which closes the bearer to interrupt it; this ceiling stays as a backstop for other callers.
    */
   static final long READ_DEADLINE_NANOS = 60_000_000_000L; // 60 s per readFully
 
@@ -96,20 +100,51 @@ public final class StreamBearer implements MuxBearer {
         read += n;
       }
     } catch (IOException e) {
-      // Surface the concrete cause inline (not just in the stack): "Connection reset by peer",
-      // "Broken pipe", "Socket closed", a read timeout, etc. — the signal that distinguishes a
-      // peer-initiated reset / rate-limit drop from a local close, plus how far into the frame we
-      // got. The original exception is kept as the cause for a full trace.
-      throw new MuxException(
-          "bearer read failed after "
-              + read
-              + "/"
-              + len
-              + " bytes: "
-              + e.getClass().getSimpleName()
-              + (e.getMessage() != null ? ": " + e.getMessage() : ""),
-          e);
+      throw readFailed(read, len, e);
     }
+  }
+
+  /** One {@code in.read} that makes progress: the wait for an SDU's first bytes (N-SDU). */
+  @Override
+  public int readSome(byte[] dst, int off, int len) {
+    int zeroReads = 0;
+    try {
+      while (true) {
+        int n = in.read(dst, off, len);
+        if (n > 0) {
+          return n;
+        }
+        if (n < 0) {
+          throw new MuxException(
+              "bearer reached end of stream (peer closed) after 0/" + len + " bytes");
+        }
+        if (++zeroReads > MAX_ZERO_READS) {
+          throw new MuxException(
+              "bearer read made no progress after " + zeroReads + " zero-byte reads");
+        }
+        Thread.onSpinWait();
+      }
+    } catch (IOException e) {
+      throw readFailed(0, len, e);
+    }
+  }
+
+  /**
+   * Surface the concrete cause inline (not just in the stack): "Connection reset by peer", "Broken
+   * pipe", "Socket closed", a read timeout, etc. — the signal that distinguishes a peer-initiated
+   * reset / rate-limit drop from a local close, plus how far into the frame we got. The original
+   * exception is kept as the cause for a full trace.
+   */
+  private static MuxException readFailed(int read, int len, IOException e) {
+    return new MuxException(
+        "bearer read failed after "
+            + read
+            + "/"
+            + len
+            + " bytes: "
+            + e.getClass().getSimpleName()
+            + (e.getMessage() != null ? ": " + e.getMessage() : ""),
+        e);
   }
 
   @Override

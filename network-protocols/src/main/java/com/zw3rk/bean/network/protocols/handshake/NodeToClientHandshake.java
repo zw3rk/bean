@@ -84,6 +84,20 @@ public final class NodeToClientHandshake {
     return w.toByteArray();
   }
 
+  /**
+   * {@code MsgQueryReply = [3, versionTable]}: every version we support with our version data,
+   * the answer to a client that proposed with {@code query = true} (N-HS).
+   */
+  public static byte[] queryReply(long networkMagic) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(3);
+    w.writeMapHeader(MAX_VERSION - MIN_VERSION + 1);
+    for (int v = MIN_VERSION; v <= MAX_VERSION; v++) { // ascending => canonical map keys
+      w.writeUInt(VERSION_FLAG | v);
+      writeVersionData(w, networkMagic);
+    }
+    return w.toByteArray();
+  }
+
   /** {@code MsgRefuse} with a {@code VersionMismatch} listing the versions we support. */
   public static byte[] refuseVersionMismatch(List<Integer> supportedVersions) {
     CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2); // MsgRefuse
@@ -102,12 +116,21 @@ public final class NodeToClientHandshake {
 
   // ----- responder (the node accepts an inbound local client) -----
 
-  /** Accept the highest mutually-supported version whose magic matches, else refuse. */
+  /**
+   * Accept the highest mutually-supported version whose magic matches, else refuse. A client that
+   * set {@code query} on that version is probing, not connecting (N-HS): it gets {@code
+   * MsgQueryReply} with our version table and no session, as {@code handshakeServerPeer} answers
+   * {@code query agreedData} (the agreed {@code query} is the client's, since ours is false).
+   */
   public static Result respond(MuxChannel handshake, long networkMagic) {
-    NavigableMap<Integer, Long> proposal = handshake.receive(NodeToClientHandshake::decodeProposal);
+    NavigableMap<Integer, Offer> proposal = handshake.receive(NodeToClientHandshake::decodeOffers);
     for (int v = MAX_VERSION; v >= MIN_VERSION; v--) {
-      Long offeredMagic = proposal.get(v);
-      if (offeredMagic != null && offeredMagic == networkMagic) {
+      Offer offer = proposal.get(v);
+      if (offer != null && offer.networkMagic() == networkMagic) {
+        if (offer.query()) {
+          handshake.send(queryReply(networkMagic));
+          return Result.refused("query reply sent (client probed versions, did not connect)");
+        }
         handshake.send(acceptVersion(v, networkMagic));
         return Result.accepted(v, networkMagic);
       }
@@ -132,6 +155,16 @@ public final class NodeToClientHandshake {
 
   /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. */
   public static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
+    NavigableMap<Integer, Long> magics = new TreeMap<>();
+    decodeOffers(r).forEach((version, offer) -> magics.put(version, offer.networkMagic()));
+    return magics;
+  }
+
+  /** One proposed version's data: {@code nodeToClientVersionData = [networkMagic, query]}. */
+  public record Offer(long networkMagic, boolean query) {}
+
+  /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => Offer}. */
+  public static NavigableMap<Integer, Offer> decodeOffers(CborReader r) {
     long outerArity = r.readArrayHeader(); // [0, versionTable]
     if (outerArity != 2) throw new HandshakeException(
         "MsgProposeVersions: expected outer arity 2, got " + outerArity);
@@ -140,7 +173,7 @@ public final class NodeToClientHandshake {
       throw new HandshakeException("expected N2C MsgProposeVersions (0), got " + tag);
     }
     long n = r.readMapHeader();
-    NavigableMap<Integer, Long> versions = new TreeMap<>();
+    NavigableMap<Integer, Offer> versions = new TreeMap<>();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       int versionNumber = (int) r.readUInt();
@@ -148,8 +181,8 @@ public final class NodeToClientHandshake {
       if (innerArity != 2) throw new HandshakeException(
           "versionData: expected arity 2, got " + innerArity);
       long magic = r.readUInt();
-      r.readBool(); // query
-      versions.put(versionNumber & ~VERSION_FLAG, magic);
+      boolean query = r.readBool();
+      versions.put(versionNumber & ~VERSION_FLAG, new Offer(magic, query));
     }
     return versions;
   }
