@@ -652,7 +652,7 @@ public final class EbFoldingBlockSink implements BlockSink {
         // Counted as well as logged. A mitigation that never fires reads exactly like one that
         // works, and the only way to tell them apart was to grep a multi-gigabyte log for the
         // ABSENCE of the line below — which is not a check anyone runs until something is wrong.
-        divergence.reuseReduced(closure.size() - toApply.size());
+        divergence.reuseReduced(point, closure.size() - toApply.size());
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
