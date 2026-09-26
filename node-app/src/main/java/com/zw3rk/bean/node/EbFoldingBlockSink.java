@@ -337,6 +337,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   private final long closureWaitMillis;
   // Stall-before-concede (2026-08-26). Default 0 = the historical behaviour; the live folds set it.
   private volatile long closureStallMillis;
+  private volatile StallTimer stallTimer = StallTimer.SYSTEM;
   private volatile ClosureRepairQueue repairQueue = ClosureRepairQueue.NONE;
   private volatile ClosureAttemptSummary closureAttemptSummary = ClosureAttemptSummary.NONE;
   private final ClosureFetcher closureFetcher;
@@ -544,6 +545,35 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   public void setClosureStallMillis(long millis) {
     this.closureStallMillis = Math.max(0L, millis);
+  }
+
+  /**
+   * The monotonic clock and sleep the closure wait and the stall run on. Production uses {@link
+   * System#nanoTime} and {@link Thread#sleep}; a test injects a fake so a deadline boundary is hit
+   * exactly, not by chance.
+   */
+  interface StallTimer {
+    long nanoTime();
+
+    void sleepMillis(long millis) throws InterruptedException;
+
+    StallTimer SYSTEM =
+        new StallTimer() {
+          @Override
+          public long nanoTime() {
+            return System.nanoTime();
+          }
+
+          @Override
+          public void sleepMillis(long millis) throws InterruptedException {
+            Thread.sleep(millis);
+          }
+        };
+  }
+
+  /** Test seam: replace the clock and sleep of the closure wait and stall. */
+  void setStallTimer(StallTimer timer) {
+    this.stallTimer = timer == null ? StallTimer.SYSTEM : timer;
   }
 
   /**
@@ -900,6 +930,7 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private List<byte[]> stallForClosure(Announced parent, LedgerPoint certifyingPoint) {
     long stallMillis = closureStallMillis;
+    StallTimer timer = stallTimer;
     if (stallMillis <= 0) {
       return null;
     }
@@ -913,11 +944,11 @@ public final class EbFoldingBlockSink implements BlockSink {
             parent.announceSlot(),
             certifyingPoint == null ? "?" : shortHex(certifyingPoint.hash()),
             stallMillis));
-    long start = System.nanoTime();
+    long start = timer.nanoTime();
     long deadline = start + stallMillis * 1_000_000L;
     int rounds = 0;
     long pollMillis = CLOSURE_STALL_POLL_INITIAL_MILLIS;
-    while (System.nanoTime() < deadline) {
+    while (timer.nanoTime() < deadline) {
       rounds++;
       try {
         if (closureFetcher.fetchUnbudgeted(
@@ -929,7 +960,7 @@ public final class EbFoldingBlockSink implements BlockSink {
                 String.format(
                     "🌿 Leios closure STALL RESOLVED after %d ms / %d round(s): EB %s folded"
                         + " normally — no divergence.",
-                    (System.nanoTime() - start) / 1_000_000L, rounds, shortHex(parent.ebHash())));
+                    (timer.nanoTime() - start) / 1_000_000L, rounds, shortHex(parent.ebHash())));
             return held;
           }
         }
@@ -944,11 +975,14 @@ public final class EbFoldingBlockSink implements BlockSink {
       }
       try {
         // Clamped: sleeping past the deadline only widens the window below for no extra dial.
-        long remaining = (deadline - System.nanoTime()) / 1_000_000L;
-        if (remaining <= 0) {
+        // Round the time left UP to whole milliseconds: truncating it made a sub-millisecond
+        // remainder read as 0 and ended the stall up to 1 ms before its deadline (T-STALLFLAKE).
+        long remainingNanos = deadline - timer.nanoTime();
+        if (remainingNanos <= 0) {
           break;
         }
-        Thread.sleep(Math.min(pollMillis, remaining));
+        long remainingMillis = (remainingNanos + 999_999L) / 1_000_000L;
+        timer.sleepMillis(Math.min(pollMillis, remainingMillis));
         pollMillis = Math.min(pollMillis * 2, CLOSURE_STALL_POLL_MAX_MILLIS);
       } catch (InterruptedException shuttingDown) {
         Thread.currentThread().interrupt();
@@ -1007,17 +1041,18 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /** Wait (bounded) for the closure — e.g. the WP4 pull landing it on its own connection. */
   private List<byte[]> awaitClosure(Announced parent) {
-    long deadline = System.nanoTime() + closureWaitMillis * 1_000_000L;
+    StallTimer timer = stallTimer;
+    long deadline = timer.nanoTime() + closureWaitMillis * 1_000_000L;
     while (true) {
       List<byte[]> held = heldClosure(parent);
       if (held != null) {
         return held;
       }
-      if (System.nanoTime() >= deadline) {
+      if (timer.nanoTime() >= deadline) {
         return null;
       }
       try {
-        Thread.sleep(CLOSURE_POLL_MILLIS);
+        timer.sleepMillis(CLOSURE_POLL_MILLIS);
       } catch (InterruptedException interrupted) {
         Thread.currentThread().interrupt();
         return null;
