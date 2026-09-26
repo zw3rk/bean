@@ -90,6 +90,29 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
   }
 
   @Test
+  void aProgramEndingMidByteOnZeroBitsHasNoFillerAndIsRejected() {
+    // 0000 to the end of input: dFiller never reads its one bit, so the decode runs out of input.
+    W w = errorProgram();
+    w.bits(0, 4);
+    assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(w.done()));
+  }
+
+  @Test
+  void aByteAlignedProgramWithNoFillerIsRejected() {
+    // Version 1.0.0, then 24 bits of APPLY-free padding would be wrong; use the 28-bit ERROR
+    // program
+    // plus a 4-bit DELAY-less pad is not possible, so build an aligned program: DELAY ERROR = 32
+    // bits.
+    W w = new W();
+    w.natural(1);
+    w.natural(0);
+    w.natural(0);
+    w.bits(1, 4); // DELAY
+    w.bits(6, 4); // ERROR
+    assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(w.done()));
+  }
+
+  @Test
   void aFillerThatRunsOverAByteBoundaryDecodes() {
     // 0000 then 00000001: zeros until a one that lands on the last bit of the input.
     W w = errorProgram();
@@ -222,6 +245,23 @@ final class Regression_p_flat_grammar_matches_pinned_decoder {
   }
 
   // ---- integer literal --------------------------------------------------------------------------
+
+  @Test
+  void anIntegerLiteralWiderThanAnyFormerCapDecodes() {
+    // Upstream decodes Integer with dUnsigned, which has no width bound (bitSizeMaybe Integer is
+    // Nothing). A 20 000-bit literal is legal; the only bound is the script's own size.
+    BigInteger n = BigInteger.ONE.shiftLeft(20_000).subtract(BigInteger.valueOf(12345));
+    for (BigInteger v : List.of(n, n.negate())) {
+      byte[] flat =
+          UplcFlatEncoder.encode(
+              new UplcAst.Program(
+                  new UplcAst.Version(1, 0, 0),
+                  new UplcAst.Term.Constant(new UplcAst.Const.IntegerValue(v))));
+      UplcAst.Program p = UplcFlatDecoder.decode(flat, PlutusLanguage.PLUTUS_V3, VAN_ROSSEM);
+      assertEquals(
+          v, ((UplcAst.Const.IntegerValue) ((UplcAst.Term.Constant) p.term()).value()).value());
+    }
+  }
 
   @Test
   void a4096BitRsaModulusLiteralDecodes() {

@@ -229,26 +229,25 @@ class UplcFlatDecoderTest {
     assertInstanceOf(CekMachine.CekValue.Delayed.class, flatResult.value());
   }
 
-  // C-HIGH-02: FlatReader.readNatural() accumulated an UNBOUNDED BigInteger — decodeZigzag (the
-  // INTEGER constant path) calls it directly with no cap, so a crafted run of continuation bits
-  // forced arbitrarily large allocation + O(n) big-integer work before any bound applied.
+  // C-HIGH-02 / P-FLAT: FlatReader.readNatural() once accumulated with a multiply per chunk, O(n^2)
+  // in the literal's length, and a 4096-bit cap bounded that. Upstream has no cap (dUnsigned on
+  // Integer), so the cap false-rejected legal literals. Inverted by owner decision (2026-09-26):
+  // the natural is now built in linear time and bounded only by the script's own bytes.
 
   @Test
-  void integerConstantWithUnboundedContinuationRunIsRejected() {
+  void integerConstantWithALongContinuationRunDecodesAsUpstreamDoes() {
     // A "run of more=1 continuation bits" is exactly what a huge integer LITERAL looks like on
     // the wire: each 8-bit chunk is 1 continuation bit + 7 payload bits. 2^5000 needs ~715 such
-    // chunks (~5000 continuation bits) — comfortably past the 4096-bit cap (586 chunks) — so with
-    // the cap in place this must fail closed deterministically instead of building a
-    // multi-hundred-byte (and, unbounded, attacker-scalable) BigInteger.
+    // chunks. Upstream decodes it; so must bean.
     UplcAst.Program huge = new UplcAst.Program(
         new UplcAst.Version(1, 0, 0),
         new UplcAst.Term.Constant(
             new UplcAst.Const.IntegerValue(BigInteger.TWO.pow(5000))));
     byte[] flat = UplcFlatEncoder.encode(huge);
 
-    IllegalArgumentException ex =
-        assertThrows(IllegalArgumentException.class, () -> UplcFlatDecoder.decode(flat));
-    assertTrue(ex.getMessage().contains("exceeds"), ex.getMessage());
+    UplcAst.Program decoded = UplcFlatDecoder.decode(flat);
+    UplcAst.Const c = ((UplcAst.Term.Constant) decoded.term()).value();
+    assertEquals(BigInteger.TWO.pow(5000), ((UplcAst.Const.IntegerValue) c).value());
   }
 
   @Test
