@@ -74,17 +74,7 @@ public final class LeiosClosureDivergence {
     /** bean holds the closure; its Gate B disagrees with the quorum. Folded anyway, and reported. */
     DISAGREEMENT,
     /** The closure could not be obtained at all — nothing to fold; the CertRB applies body-only. */
-    UNOBTAINABLE,
-    /**
-     * The certificate could not be CHECKED — no verifier wired, or no committee in force (L-CERT).
-     *
-     * <p>Distinct from {@link #UNOBTAINABLE} on purpose. There, bean lacks the data but the
-     * certificate's authority is established; here bean may hold the data but has no basis to trust
-     * it. Conflating the two would hide a node that is silently applying attacker-chosen
-     * transactions behind a counter that reads as a data-availability problem. The CertRB applies
-     * body-only — the EB closure is NOT folded on an unverified certificate.
-     */
-    UNVERIFIED_CERT
+    UNOBTAINABLE
   }
 
   /**
@@ -107,10 +97,8 @@ public final class LeiosClosureDivergence {
   private final AtomicLong unobtainable = new AtomicLong();
   private final AtomicLong reuseReducedClosures = new AtomicLong();
   private final AtomicLong reuseSkippedReferences = new AtomicLong();
-  private final AtomicLong unverifiedCert = new AtomicLong();
   private final AtomicReference<First> firstDisagreement = new AtomicReference<>();
   private final AtomicReference<First> firstUnobtainable = new AtomicReference<>();
-  private final AtomicReference<First> firstUnverifiedCert = new AtomicReference<>();
 
   /**
    * {@code certRbHex + '/' + kind} (or {@code + "/REUSE"}) → seen. Bounded, insertion-ordered,
@@ -212,17 +200,13 @@ public final class LeiosClosureDivergence {
   }
 
   /**
-   * The operator-facing summary carried on the periodic Leios status line. Always names every
-   * counter (a missing field would be indistinguishable from zero) and appends the latched first
+   * The operator-facing summary carried on the periodic Leios status line. Always names both
+   * counters (a missing field would be indistinguishable from zero) and appends the latched first
    * occurrence of each non-zero class.
    */
   public String statusLine() {
     StringBuilder sb = new StringBuilder("eb-closure: folded-on-cert=");
-    sb.append(disagreements.get())
-        .append(" unobtainable=")
-        .append(unobtainable.get())
-        .append(" unverified-cert=")
-        .append(unverifiedCert.get());
+    sb.append(disagreements.get()).append(" unobtainable=").append(unobtainable.get());
     // Always printed, zero included: the work-reuse set's inertness is itself the finding.
     sb.append(" reuse-reduced=")
         .append(reuseReducedClosures.get())
@@ -230,7 +214,6 @@ public final class LeiosClosureDivergence {
         .append(reuseSkippedReferences.get());
     appendFirst(sb, firstDisagreement.get(), "since");
     appendFirst(sb, firstUnobtainable.get(), "since");
-    appendFirst(sb, firstUnverifiedCert.get(), "since");
     return sb.toString();
   }
 
@@ -254,19 +237,11 @@ public final class LeiosClosureDivergence {
   }
 
   private AtomicLong counter(Kind kind) {
-    return switch (kind) {
-      case DISAGREEMENT -> disagreements;
-      case UNOBTAINABLE -> unobtainable;
-      case UNVERIFIED_CERT -> unverifiedCert;
-    };
+    return kind == Kind.DISAGREEMENT ? disagreements : unobtainable;
   }
 
   private AtomicReference<First> firstRef(Kind kind) {
-    return switch (kind) {
-      case DISAGREEMENT -> firstDisagreement;
-      case UNOBTAINABLE -> firstUnobtainable;
-      case UNVERIFIED_CERT -> firstUnverifiedCert;
-    };
+    return kind == Kind.DISAGREEMENT ? firstDisagreement : firstUnobtainable;
   }
 
   private static String shortHex(byte[] b) {

@@ -24,6 +24,7 @@ import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosCertObservation;
 import com.zw3rk.bean.node.leios.LeiosCertValidationException;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
@@ -202,32 +203,21 @@ public final class EbFoldingBlockSink implements BlockSink {
    * / no-multi-fork paths and every existing test.
    */
   /**
-   * Consensus-critical verifier for on-chain Leios certificates carried by CertRBs (L-CERT). A
-   * CertRB asserting {@code leios_certified = true} is applied iff its certificate verifies against
-   * this verifier.
-   */
-  /**
-   * The outcome of checking an on-chain Leios certificate. Three states, not two: <b>being unable
-   * to check</b> is not a verdict, and collapsing it into either verdict is a defect.
+   * The outcome of checking an on-chain Leios certificate against bean's own committee (L-CERT).
+   * Three states, not two: <b>being unable to check</b> is not a verdict.
    *
-   * <p>Both collapses existed and were live. {@code FullNodeMain}'s verifier returned {@code true}
-   * whenever no Leios producer was built — i.e. on every non-producing follower, which is exactly
-   * the node L-CERT defends — so an unverifiable certificate was <em>accepted</em> and its EB's
-   * transactions applied to the live UTxO. In the other direction {@code
-   * LeiosProducerService.verifyCert} returned {@code false} when no committee was installed, so a
-   * producer that had not yet joined a committee <em>hard-rejected</em> every CertRB. One silent
-   * accept, one latent wedge, both from the same missing state.
+   * <p><b>Observe only by default</b> (owner decision 2026-09-27): the sink records the verdict in
+   * {@link LeiosCertObservation} and folds the certified closure whatever it is. Only ENFORCE
+   * ({@code -Dcardano.bean.leios.cert.enforce}) acts on it, rejecting anything but VALID. bean's
+   * committee is not proven equal to the network's, so INVALID means "does not verify against
+   * bean's committee", not "invalid on the network".
    */
   public enum CertVerdict {
     /** The certificate was checked and verifies against the committee and threshold. */
     VALID,
-    /** The certificate was checked and does NOT verify. Consensus failure; reject the block. */
+    /** The certificate was checked and does NOT verify against bean's committee. */
     INVALID,
-    /**
-     * No check was possible — no verifier wired, or no committee in force. Neither a pass nor a
-     * fail. Under MONITOR the block is applied <b>body-only</b> (the EB closure is NOT folded on an
-     * unverified certificate) and counted; under ENFORCE it is rejected.
-     */
+    /** No check was possible: no verifier wired, or no committee for the parent's epoch. */
     UNVERIFIABLE
   }
 
@@ -235,8 +225,7 @@ public final class EbFoldingBlockSink implements BlockSink {
   public interface CertVerifier {
     /**
      * Explicit "this node cannot check certificates": every certificate is {@link
-     * CertVerdict#UNVERIFIABLE}, so CertRBs apply body-only and are counted, never folded on an
-     * unchecked certificate.
+     * CertVerdict#UNVERIFIABLE}. Observed and counted; rejected only under ENFORCE.
      *
      * <p>For a wiring site that knows it has no committee. It is NOT the field default — see the
      * {@code certVerifier} field for why that hazard is guarded by a build-time check instead.
@@ -477,9 +466,10 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * L-CERT ENFORCE default (owner-gated, OFF unless {@code
-   * -Dcardano.bean.leios.cert.enforce=true}). Mirrors the header / phase-2 / Gate-B enforce flips:
-   * default MONITOR, flip only after a soak shows the unverifiable class is empty in practice,
-   * because on a node that cannot derive the committee this turns every CertRB into a hard reject.
+   * -Dcardano.bean.leios.cert.enforce=true}). Default MONITOR: verdicts are recorded, never acted
+   * on. The gate for flipping it is C4 — a real magic-164 CertRB fixture with the ledger state that
+   * seats its committee, and a live soak showing the verified ratio — because ENFORCE turns every
+   * certificate bean cannot verify, including network-valid ones under σ drift, into a hard reject.
    */
   private static final boolean CERT_ENFORCE_DEFAULT =
       Boolean.getBoolean("cardano.bean.leios.cert.enforce");
@@ -504,11 +494,18 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile CertVerifier certVerifier = CertVerifier.ACCEPT_ALL;
 
   /**
-   * Whether an UNVERIFIABLE certificate is rejected (ENFORCE) or applied body-only and counted
-   * (MONITOR). Per-sink rather than a mutable static, so the posture is explicit at the wiring site
-   * and a test can pin both arms without leaking global state between tests.
+   * Whether a certificate verdict other than VALID, or a structural mismatch, rejects the block
+   * (ENFORCE) or is only recorded (MONITOR, the default). Per-sink rather than a mutable static, so
+   * the posture is explicit at the wiring site and a test can pin both arms without leaking global
+   * state between tests.
    */
   private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
+
+  /**
+   * Where certificate verdicts are recorded. A private instance by default; production shares one
+   * across its fold sinks ({@link #setCertObservation}) so a block is verified and counted once.
+   */
+  private volatile LeiosCertObservation certObservation = new LeiosCertObservation();
 
   /** How often the #131 frontier skip is logged after the first (P3 — it used to be silent). */
   private static final long FRONTIER_SKIP_LOG_EVERY = 1_000;
@@ -783,9 +780,10 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * L-CERT posture: {@code true} rejects a CertRB whose certificate could not be checked, {@code
-   * false} (the default, unless {@code -Dcardano.bean.leios.cert.enforce=true}) applies it
-   * body-only and counts it under {@link LeiosClosureDivergence.Kind#UNVERIFIED_CERT}.
+   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID or whose {@code
+   * leios_certified} flag disagrees with its body; {@code false} (the default, unless {@code
+   * -Dcardano.bean.leios.cert.enforce=true}) records the verdict and applies the block, certified
+   * closure included, exactly as without L-CERT.
    */
   public void setCertEnforce(boolean enforce) {
     this.certEnforce = enforce;
@@ -795,9 +793,79 @@ public final class EbFoldingBlockSink implements BlockSink {
     return certEnforce;
   }
 
+  /** Share one verdict record across the node's fold sinks. {@code null} keeps the current one. */
+  public void setCertObservation(LeiosCertObservation observation) {
+    if (observation != null) {
+      this.certObservation = observation;
+    }
+  }
+
+  public LeiosCertObservation certObservation() {
+    return certObservation;
+  }
+
   /** The sticky closure-fault record this sink writes (counters + latched first occurrence). */
   public LeiosClosureDivergence closureDivergence() {
     return divergence;
+  }
+
+  /**
+   * L-CERT, observe-only (owner decision 2026-09-27): check the block's Leios certificate and record
+   * the verdict, and act on it only under ENFORCE.
+   *
+   * <p>Under the default MONITOR nothing here changes what is applied: the certified closure folds
+   * exactly as it did before L-CERT, whatever the verdict. bean's committee is not proven equal to
+   * the network's (σ drift, and no real magic-164 certificate fixture yet), so a local failure may
+   * be a network-valid certificate, and refusing it would wedge the node (#156). The structural
+   * rules — {@code leios_certified} must match the body's certificate segment, as upstream's {@code
+   * blockMatchesHeader} requires — are observed the same way.
+   *
+   * <p>Under ENFORCE ({@code -Dcardano.bean.leios.cert.enforce}) a structural mismatch, an INVALID
+   * certificate and an UNVERIFIABLE one all reject the block.
+   */
+  private void observeCertificate(LedgerPoint point, LeiosHeaderFacts facts) {
+    String blockHex = HexFormat.of().formatHex(point.hash());
+    String malformed = null;
+    if (!facts.certified() && facts.leiosCert().isPresent()) {
+      malformed = "asserts leiosCertified=false but carries a leios_cert body segment";
+    } else if (facts.certified() && facts.leiosCert().isEmpty()) {
+      malformed = "asserts leiosCertified=true but carries no leios_cert body segment";
+    } else if (facts.certified() && facts.prevHash() == null) {
+      malformed = "is a certifying block with no parent hash to verify the certificate against";
+    }
+    if (malformed != null) {
+      certObservation.malformed(blockHex, malformed);
+      if (certEnforce) {
+        throw new LeiosCertValidationException(
+            "block " + shortHex(point.hash()) + " (slot " + point.slot() + ") " + malformed);
+      }
+      return;
+    }
+    if (!facts.certified()) {
+      return;
+    }
+    byte[] certBytes = facts.leiosCert().get();
+    byte[] parentHash = facts.prevHash();
+    // L-CERTFOLLOW: the committee is the announcing parent's epoch, so the verifier needs the
+    // parent's slot, not this block's.
+    Announced parent = resolveParentAnnouncement(parentHash);
+    long parentSlot = parent == null ? -1 : parent.announceSlot();
+    CertVerdict verdict =
+        certObservation.observe(
+            blockHex, () -> certVerifier.verify(certBytes, parentHash, parentSlot));
+    if (certEnforce && verdict != CertVerdict.VALID) {
+      throw new LeiosCertValidationException(
+          "cert block "
+              + shortHex(point.hash())
+              + " (slot "
+              + point.slot()
+              + ") carries a Leios certificate for announcing parent "
+              + shortHex(parentHash)
+              + (verdict == CertVerdict.INVALID
+                  ? " that does not verify"
+                  : " that could not be verified (no committee)")
+              + " and -Dcardano.bean.leios.cert.enforce=true");
+    }
   }
 
   @Override
@@ -809,85 +877,11 @@ public final class EbFoldingBlockSink implements BlockSink {
       announcers.put(HexFormat.of().formatHex(point.hash()), facts.announced());
       pruneAnnouncers(point.slot());
     }
-    Announced certParent = null;
     if (facts != null) {
-      if (!facts.certified() && facts.leiosCert().isPresent()) {
-        throw new LeiosCertValidationException(
-            "block "
-                + shortHex(point.hash())
-                + " (slot "
-                + point.slot()
-                + ") asserts leiosCertified=false but carries a leios_cert body segment");
-      }
-      if (facts.certified()) {
-        if (facts.leiosCert().isEmpty()) {
-          throw new LeiosCertValidationException(
-              "block "
-                  + shortHex(point.hash())
-                  + " (slot "
-                  + point.slot()
-                  + ") asserts leiosCertified=true but carries no leios_cert body segment");
-        }
-        byte[] certBytes = facts.leiosCert().get();
-        if (facts.prevHash() == null) {
-          throw new LeiosCertValidationException(
-              "cert block "
-                  + shortHex(point.hash())
-                  + " (slot "
-                  + point.slot()
-                  + ") has no parent hash to verify certificate against");
-        }
-        // L-CERTFOLLOW: the committee is the announcing parent's epoch, so the verifier needs the
-        // parent's slot. The parent is resolved once here and reused by the fold below.
-        certParent = resolveParentAnnouncement(facts.prevHash());
-        CertVerdict verdict =
-            certVerifier.verify(
-                certBytes, facts.prevHash(), certParent == null ? -1 : certParent.announceSlot());
-        if (verdict == CertVerdict.INVALID) {
-          throw new LeiosCertValidationException(
-              "cert block "
-                  + shortHex(point.hash())
-                  + " (slot "
-                  + point.slot()
-                  + ") carries an invalid Leios certificate for announcing parent "
-                  + shortHex(facts.prevHash()));
-        }
-        if (verdict == CertVerdict.UNVERIFIABLE) {
-          // No basis to trust this certificate — no verifier wired, or no committee in force.
-          //
-          // The previous behaviour was to fold the EB's closure anyway, which is the L-CERT defect
-          // itself: a forged `leios_certified = true` carried attacker-chosen transactions into the
-          // live UTxO. Rejecting outright would be the opposite error — a follower that cannot yet
-          // verify would refuse every CertRB and wedge, which is what #156 cost.
-          //
-          // So take the posture the sibling gate already defines (FullNodeMain's ClosureValidator
-          // note): default MONITOR — apply the RB BODY-ONLY, do not fold the closure on the
-          // certificate's authority, and count it in its own class so the condition is legible on
-          // every status line rather than invisible. ENFORCE rejects, owner-gated, after a soak.
-          //
-          // Body-only diverges from the canonical ledger for this EB, exactly as the UNOBTAINABLE
-          // path does — but the divergence is bean's own and bounded, not attacker-chosen.
-          if (certEnforce) {
-            throw new LeiosCertValidationException(
-                "cert block "
-                    + shortHex(point.hash())
-                    + " (slot "
-                    + point.slot()
-                    + ") carries a Leios certificate that could NOT be verified (no verifier or no"
-                    + " committee in force) and -Dcardano.bean.leios.cert.enforce=true");
-          }
-          applyBodyOnlyUnverifiedCert(
-              point,
-              rawBlock,
-              facts.prevHash(),
-              "certificate could not be verified (no verifier wired, or no committee in force)");
-          return;
-        }
-      }
+      observeCertificate(point, facts); // observe-only unless ENFORCE; see the method
     }
     if (facts != null && facts.certified()) {
-      Announced parent =
-          certParent != null ? certParent : resolveParentAnnouncement(facts.prevHash());
+      Announced parent = resolveParentAnnouncement(facts.prevHash());
       if (parent == null) {
         // UNOBTAINABLE, not a disagreement: the announced EB was never even identified, so there is
         // nothing to fold on the certificate's authority. Behaviour is deliberately unchanged here
@@ -1342,33 +1336,6 @@ public final class EbFoldingBlockSink implements BlockSink {
    * @param ebHash the certified EB's hash, or {@code null} when the announcing parent — and so the
    *     EB's identity — could not be resolved at all
    */
-  /**
-   * L-CERT MONITOR fallback: apply the CertRB's own body and do NOT fold the announced EB's
-   * closure, because the certificate that would authorise that fold could not be checked.
-   *
-   * <p>Deliberately a sibling of {@link #applyBodyOnlyUnobtainable} rather than a call into it: the
-   * fold behaviour is identical but the CAUSE is not, and the whole point of this fix is that
-   * "cannot verify" must not be filed under "cannot obtain".
-   */
-  private void applyBodyOnlyUnverifiedCert(
-      LedgerPoint point, byte[] rawBlock, byte[] announcerHash, String what) {
-    long n =
-        divergence.record(
-            LeiosClosureDivergence.Kind.UNVERIFIED_CERT, point, announcerHash, what);
-    if (n == 1 || (n > 0 && n % DIVERGENCE_LOG_EVERY == 0)) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          String.format(
-              "⚠️ LEIOS CERT UNVERIFIED (#%d): cert block %s (slot %d) %s — applying BODY-ONLY and"
-                  + " NOT folding the announced EB on an unverified certificate. The local state"
-                  + " does NOT match the canonical ledger for this EB. Wire a certificate verifier"
-                  + " (or join a committee) to converge; -Dcardano.bean.leios.cert.enforce=true"
-                  + " rejects instead.",
-              n, shortHex(point.hash()), point.slot(), what));
-    }
-    delegate.applyBlock(point, rawBlock);
-  }
-
   private void applyBodyOnlyUnobtainable(
       LedgerPoint point, byte[] rawBlock, byte[] ebHash, String what) {
     long n = divergence.record(LeiosClosureDivergence.Kind.UNOBTAINABLE, point, ebHash, what);
@@ -1578,7 +1545,14 @@ public final class EbFoldingBlockSink implements BlockSink {
         announced =
             new Announced(header.slot(), CborSegments.bytes(ann.readByteString()));
       }
-      Optional<byte[]> leiosCert = DijkstraBlock.extractLeiosCert(view);
+      // The certificate is observed, never load-bearing for the fold: a segment that fails to
+      // extract must not cost the announcement/certified facts the fold runs on.
+      Optional<byte[]> leiosCert;
+      try {
+        leiosCert = DijkstraBlock.extractLeiosCert(view);
+      } catch (RuntimeException undecodableCert) {
+        leiosCert = Optional.empty();
+      }
       return new LeiosHeaderFacts(
           announced, header.leiosCertified(), header.prevHash().orElse(null), leiosCert);
     } catch (RuntimeException undecodable) {

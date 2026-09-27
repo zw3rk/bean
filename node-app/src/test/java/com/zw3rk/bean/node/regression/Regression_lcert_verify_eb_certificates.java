@@ -146,6 +146,7 @@ final class Regression_lcert_verify_eb_certificates {
   void ruleA_rejectCertifiedFalseWithCertSegment() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
 
     byte[] dummyCert = filled(50, 0x77);
     SyntheticLeiosBlocks.Built blk =
@@ -162,6 +163,7 @@ final class Regression_lcert_verify_eb_certificates {
   void ruleB_rejectCertifiedTrueWithoutCertSegment() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
 
     SyntheticLeiosBlocks.Built blk =
         SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, true, null, List.of());
@@ -174,6 +176,19 @@ final class Regression_lcert_verify_eb_certificates {
   }
 
   @Test
+  void ruleB_underMonitorIsCountedAndTheBlockAppliesAsBefore() {
+    RecordingSink rec = new RecordingSink();
+    EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+
+    SyntheticLeiosBlocks.Built blk =
+        SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, true, null, List.of());
+    sink.applyBlock(new LedgerPoint(100L, blk.headerHash()), blk.block());
+
+    assertEquals(1, rec.applied.size(), "no throw under the default MONITOR");
+    assertEquals(1, sink.certObservation().malformedCount(), sink.certObservation().statusLine());
+  }
+
+  @Test
   void ruleC_rejectCertifiedTrueWithInvalidSignature() {
     RecordingSink rec = new RecordingSink();
     LeiosCommittee c = committee();
@@ -182,6 +197,7 @@ final class Regression_lcert_verify_eb_certificates {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(),
             EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
+    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
 
     byte[] announcedEb = filled(32, 0x0E);
     SyntheticLeiosBlocks.Built announcer =
@@ -210,7 +226,7 @@ final class Regression_lcert_verify_eb_certificates {
         assertThrows(
             LeiosCertValidationException.class,
             () -> sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block()));
-    assertTrue(ex.getMessage().contains("carries an invalid Leios certificate"));
+    assertTrue(ex.getMessage().contains("that does not verify"));
   }
 
   @Test
@@ -222,6 +238,7 @@ final class Regression_lcert_verify_eb_certificates {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(),
             EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
+    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
 
     byte[] announcedEb = filled(32, 0x0E);
     SyntheticLeiosBlocks.Built announcer =
@@ -245,7 +262,7 @@ final class Regression_lcert_verify_eb_certificates {
         assertThrows(
             LeiosCertValidationException.class,
             () -> sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block()));
-    assertTrue(ex.getMessage().contains("carries an invalid Leios certificate"));
+    assertTrue(ex.getMessage().contains("that does not verify"));
   }
 
   @Test
@@ -257,6 +274,7 @@ final class Regression_lcert_verify_eb_certificates {
     EbFoldingBlockSink sink =
         new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty(),
             EbFoldingBlockSink.CertVerifier.ofChecked(verifier::verify));
+    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
 
     byte[] announcedEb = filled(32, 0x0E);
     SyntheticLeiosBlocks.Built announcer =
@@ -280,7 +298,7 @@ final class Regression_lcert_verify_eb_certificates {
         assertThrows(
             LeiosCertValidationException.class,
             () -> sink.applyBlock(new LedgerPoint(120L, certRb.headerHash()), certRb.block()));
-    assertTrue(ex.getMessage().contains("carries an invalid Leios certificate"));
+    assertTrue(ex.getMessage().contains("that does not verify"));
   }
 
   @Test
@@ -367,6 +385,7 @@ final class Regression_lcert_verify_eb_certificates {
   void applyDecodedEnforcesCertInvariants() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
+    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
 
     // Block with certified=false but cert present
     byte[] dummyCert = filled(50, 0x77);
@@ -436,19 +455,17 @@ final class Regression_lcert_verify_eb_certificates {
   }
 
   @Test
-  void unverifiableCertificateDoesNotFoldTheClosure() {
-    // THE test for the fail-open. The certificate is valid and the closure IS available, so the
-    // only thing standing between the EB's transactions and the live UTxO is the verdict. Under the
-    // old wiring this folded (`return true`); it must not.
+  void unverifiableCertificateStillFoldsUnderMonitor() {
+    // OWNER DECISION 2026-09-27 (observe-only until proven): this test used to assert the
+    // OPPOSITE — body-only on an unverifiable certificate. bean's committee is not proven equal to
+    // the network's, so under the default MONITOR every node folds the certified closure as the
+    // integration head did before L-CERT, and only counts the verdict.
     Scenario sc = scenarioWith(CANNOT_VERIFY);
     sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
     sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
 
-    assertEquals(2, sc.rec().applied.size(), "both blocks still apply — MONITOR must not wedge");
-    assertTrue(
-        sc.rec().closures.isEmpty(),
-        "the EB closure must NOT be folded on a certificate that could not be verified —"
-            + " this is the assertion the fail-open would fail");
+    assertEquals(2, sc.rec().applied.size(), "both blocks apply — MONITOR must not wedge");
+    assertEquals(1, sc.rec().closures.size(), "and the certified closure folds");
   }
 
   @Test
@@ -463,13 +480,13 @@ final class Regression_lcert_verify_eb_certificates {
     sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
 
     assertEquals(
-        1, divergence.count(LeiosClosureDivergence.Kind.UNVERIFIED_CERT), "own counter, incremented");
+        1, sc.sink().certObservation().noCommitteeCount(), "own counter, incremented");
     assertEquals(
         0,
         divergence.count(LeiosClosureDivergence.Kind.UNOBTAINABLE),
         "and NOT filed as a data-availability fault");
     assertTrue(
-        divergence.statusLine().contains("unverified-cert=1"),
+        sc.sink().certObservation().statusLine().contains("no-committee=1"),
         "the operator sees it on every status line, not once in a banner");
   }
 
@@ -485,11 +502,11 @@ final class Regression_lcert_verify_eb_certificates {
             () ->
                 sc.sink()
                     .applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block()));
-    assertTrue(ex.getMessage().contains("could NOT be verified"));
+    assertTrue(ex.getMessage().contains("could not be verified"));
   }
 
   @Test
-  void aSinkWiredNotToVerifyDoesNotFoldOnAnUncheckedCertificate() {
+  void aSinkWiredNotToVerifyStillFoldsAndCounts() {
     // NOT_WIRED is the posture a site chooses when it KNOWS it cannot check (no committee). It must
     // behave like any other UNVERIFIABLE source: body-only, never a fold on an unchecked
     // certificate.
@@ -498,11 +515,15 @@ final class Regression_lcert_verify_eb_certificates {
     // build time, by Regression_lcert_every_production_sink_declares_a_cert_posture. Flipping the
     // field default was tried instead and rejected on evidence: 48 closure-mechanics tests broke
     // with messages pointing at the closure machinery rather than at the missing wiring.
+    //
+    // OWNER DECISION 2026-09-27: observe-only. An unwired sink now folds like any other under
+    // MONITOR and counts the certificate as no-committee; it used to apply body-only.
     Scenario sc = scenarioWith(EbFoldingBlockSink.CertVerifier.NOT_WIRED);
     sc.sink().applyBlock(new LedgerPoint(100L, sc.announcer().headerHash()), sc.announcer().block());
     sc.sink().applyBlock(new LedgerPoint(120L, sc.certRb().headerHash()), sc.certRb().block());
 
-    assertTrue(sc.rec().closures.isEmpty(), "an unwired sink must not fold a certified closure");
+    assertEquals(1, sc.rec().closures.size(), "observe-only: the certified closure folds");
+    assertEquals(1, sc.sink().certObservation().noCommitteeCount());
   }
 
   @Test

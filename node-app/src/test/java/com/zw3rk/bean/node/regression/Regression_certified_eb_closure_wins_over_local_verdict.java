@@ -355,12 +355,10 @@ final class Regression_certified_eb_closure_wins_over_local_verdict {
       assertArrayEquals(t1, fold.folds.get(0).get(0));
       assertTrue(present(fold.live(), txId(t1), 0), "T1#0 is live");
       assertEquals(
-          "eb-closure: folded-on-cert=0 unobtainable=0 unverified-cert=0 reuse-reduced=0"
-              + " reuse-skipped-refs=0",
+          "eb-closure: folded-on-cert=0 unobtainable=0 reuse-reduced=0 reuse-skipped-refs=0",
           sink.closureDivergence().statusLine(),
-          "agreement records nothing at all — including the L-CERT unverified-cert class — and"
-              + " every counter still PRINTS its zero, so \"never happened\" stays"
-              + " distinguishable from \"not reported by this build\"");
+          "agreement records nothing at all — and every counter still PRINTS its zero, so"
+              + " \"never happened\" stays distinguishable from \"not reported by this build\"");
     }
   }
 
