@@ -23,11 +23,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.storage.ChainDb;
-import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -135,26 +136,6 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
     };
   }
 
-  /** A deterministic 32-byte hash for block {@code n} (distinct per block). */
-  private static byte[] hash32(int n) {
-    byte[] b = new byte[32];
-    b[0] = (byte) (n & 0xFF);
-    b[1] = (byte) ((n >>> 8) & 0xFF);
-    b[31] = (byte) 0xAB;
-    return b;
-  }
-
-  /** An opaque synthetic block; the store's depth guard never looks inside the bytes. */
-  private static ChainDb.Block block(int n) {
-    return new ChainDb.Block(
-        n,
-        100L * n,
-        hash32(n),
-        n == 0 ? new byte[0] : hash32(n - 1),
-        new byte[] {(byte) n},
-        new byte[] {0x02});
-  }
-
   /**
    * (−) The store the magic-164 boot opens must carry that network's k, not mainnet's. Red before
    * the fix: {@code expected: <108> but was: <2160>}.
@@ -179,41 +160,57 @@ final class Regression_k_kparam_security_parameter_comes_from_genesis {
    * rather than a blanket refusal — that pairing is the whole assertion, and either half alone
    * would pass against a broken store.
    *
-   * <p><b>Why this arm no longer drives {@link FullNodeMain#run}.</b> It used to exercise the very
-   * store the magic-164 boot opened. S-IMM-CRC has since wired {@link
-   * FullNodeMain#verifySettledBlockContent} into {@link FullNodeMain#openChainDb}, so every settled
-   * read binds the stored bytes to the identity they are indexed under — and {@link #block} is
-   * deliberately synthetic (identity {@code hash32(n)}, body {@code {n}}), so those bytes genuinely
-   * do not hash to their identity and the verifier is right to refuse them. Neither behaviour is
-   * wrong; only the pairing is. The boot half — that the magic-164 boot really does carry k=108
-   * into the store it opens — is proven by {@link
-   * #magic164BootBoundsTheCommittedStoreAtTheGenesisK} above, so this arm keeps exactly what is
-   * left over: the depth guard itself, at that same k, over a store opened with no content
-   * verifier.
+   * <p>This arm drives the <b>real</b> magic-164 boot ({@link FullNodeMain#run}) and works on the
+   * very store it opened, which carries the production settled-content verifier (S-IMM-CRC). The
+   * blocks come from {@link SettledBlockFixtures}, whose bytes genuinely hash to the identity they
+   * are indexed under, so the settled prefix reads back through that verifier rather than being
+   * refused as made-up fixtures would be.
    */
   @Test
-  void aTwoHundredDeepRollbackIsRefusedOnMagic164(@TempDir Path dir) {
-    try (ChainDb db = new ChainDb(new ImmutableDb(dir.resolve("immutable")), MAGIC_164_K)) {
-      for (int n = 0; n <= 200; n++) {
-        assertTrue(db.addBlock(block(n)), "synthetic block " + n + " links and is stored");
-      }
-      assertEquals(200, db.tip().orElseThrow().blockNo(), "tip is block 200 before any roll");
+  void aTwoHundredDeepRollbackIsRefusedOnMagic164(@TempDir Path dir) throws Exception {
+    List<ChainDb.Block> chain = SettledBlockFixtures.chainFromOrigin(201, 100);
+    AtomicBoolean ran = new AtomicBoolean();
+    String[] args = magic164Args(dir);
+    assertThrows(
+        StopBoot.class,
+        () ->
+            FullNodeMain.run(
+                args,
+                probe -> {
+                  ChainDb db = probe.chainDb();
+                  assertEquals(MAGIC_164_K, db.maxRollbackDepth(), "the boot's own k=108 store");
+                  for (ChainDb.Block b : chain) {
+                    assertTrue(db.addBlock(b), "block " + b.blockNo() + " links and is stored");
+                  }
+                  db.awaitSettled();
+                  assertEquals(
+                      200, db.tip().orElseThrow().blockNo(), "tip is block 200 before any roll");
+                  long settled = db.immutable().tip().orElseThrow().blockNo();
+                  assertTrue(settled > 0, "part of the chain settled into the verified store");
+                  assertEquals(
+                      settled,
+                      db.immutable().atNumber(settled).orElseThrow().blockNo(),
+                      "a settled block reads back through the production content verifier");
 
-      assertFalse(
-          db.rollbackTo(hash32(0)),
-          "a 200-deep rollback exceeds magic-164's k=108 — the common-prefix bound must refuse it"
-              + " (K-KPARAM: with k compiled to 2160 bean accepted it)");
-      assertEquals(
-          200,
-          db.tip().orElseThrow().blockNo(),
-          "the settled chain is left byte-intact by the refused deep roll");
+                  assertFalse(
+                      db.rollbackTo(chain.get(0).hash()),
+                      "a 200-deep rollback exceeds magic-164's k=108 — the common-prefix bound"
+                          + " must refuse it (K-KPARAM: with k compiled to 2160 bean accepted it)");
+                  assertEquals(
+                      200,
+                      db.tip().orElseThrow().blockNo(),
+                      "the settled chain is left byte-intact by the refused deep roll");
 
-      assertTrue(
-          db.rollbackTo(hash32(150)),
-          "a 50-deep roll is within k=108 and must still succeed — the guard is depth-based, not a"
-              + " blanket refusal");
-      assertEquals(150, db.tip().orElseThrow().blockNo(), "rolled back to the shallow point");
-    }
+                  assertTrue(
+                      db.rollbackTo(chain.get(150).hash()),
+                      "a 50-deep roll is within k=108 and must still succeed — the guard is"
+                          + " depth-based, not a blanket refusal");
+                  assertEquals(
+                      150, db.tip().orElseThrow().blockNo(), "rolled back to the shallow point");
+                  ran.set(true);
+                  throw new StopBoot();
+                }));
+    assertTrue(ran.get(), "the assertions ran inside the real boot, on the store it opened");
   }
 
   /**
