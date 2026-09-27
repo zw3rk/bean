@@ -275,6 +275,78 @@ final class Regression_lcertfollow_ledger_committee_verifies_certificates {
     assertEquals(1, f.sink().certObservation().localInvalidCount());
   }
 
+  /**
+   * R1 (crypto re-review). Building the committee can throw (parameters, seating, {@code
+   * Math.addExact}). Under MONITOR that must not escape {@code applyBlock}: the block applies, the
+   * closure folds, and the failure is counted as its own class and treated as UNVERIFIABLE.
+   */
+  @Test
+  void r1_aThrowingVerifierIsCountedAsAnErrorAndTheClosureStillFolds() {
+    EbFoldingBlockSink.CertVerifier throwing =
+        (cert, parent) -> {
+          throw new ArithmeticException("long overflow");
+        };
+
+    Followed f = followAcrossTheBoundary(throwing, POOLS, false);
+
+    assertEquals(2, f.rec().applied.size(), "no throw out of applyBlock");
+    assertEquals(1, f.rec().closures.size(), "and the certified closure folds");
+    assertEquals(
+        1, f.sink().certObservation().errorCount(), f.sink().certObservation().statusLine());
+    assertTrue(f.sink().certObservation().statusLine().contains("error=1"));
+  }
+
+  /** A CertRB that also carries a transaction: upstream's certificate-XOR-transactions clause. */
+  private static Followed certRbWithATransaction(boolean verdictEnforce, boolean structural) {
+    RecordingSink rec = new RecordingSink();
+    byte[] announcedEb = filled(32, 0x0E);
+    List<byte[]> closure = List.of(new byte[] {0x11, 0x22});
+    EbFoldingBlockSink sink =
+        new EbFoldingBlockSink(
+            rec,
+            (slot, eb) -> Arrays.equals(eb, announcedEb) ? Optional.of(closure) : Optional.empty(),
+            verifier(new AtomicInteger()));
+    sink.setCertEnforce(verdictEnforce);
+    sink.setCertStructuralEnforce(structural);
+    SyntheticLeiosBlocks.Built announcer =
+        SyntheticLeiosBlocks.v2Block(
+            1,
+            199,
+            filled(32, 0x01),
+            SyntheticLeiosBlocks.announcement(announcedEb, 1082),
+            false,
+            null,
+            List.of());
+    sink.applyBlock(new LedgerPoint(199L, announcer.headerHash()), announcer.block());
+    byte[] cert = certBy(committeeOf(POOLS), List.of(0, 1), announcer.headerHash());
+    byte[] tx = {(byte) 0x83, 0x40, 0x40, (byte) 0xf6}; // [h'', h'', null]
+    SyntheticLeiosBlocks.Built certRb =
+        SyntheticLeiosBlocks.v2Block(2, 205, announcer.headerHash(), null, true, cert, List.of(tx));
+    sink.applyBlock(new LedgerPoint(205L, certRb.headerHash()), certRb.block());
+    return new Followed(rec, sink);
+  }
+
+  /**
+   * R3 (crypto re-review). A body carrying a certificate AND transactions is structurally invalid
+   * upstream ({@code blockMatchesHeader}). Under MONITOR it is counted as malformed and applied as
+   * before; the verdict switch alone does not reject it.
+   */
+  @Test
+  void r3_aCertRbWithTransactionsIsMalformedButObservedOnly() {
+    Followed f = certRbWithATransaction(true, false);
+    assertEquals(2, f.rec().applied.size(), "the verdict switch does not act on structure");
+    assertEquals(
+        1, f.sink().certObservation().malformedCount(), f.sink().certObservation().statusLine());
+  }
+
+  /** R3: the structural switch is what rejects it. */
+  @Test
+  void r3_theStructuralSwitchRejectsIt() {
+    LeiosCertValidationException ex =
+        assertThrows(LeiosCertValidationException.class, () -> certRbWithATransaction(false, true));
+    assertTrue(ex.getMessage().contains("a certificate XOR transactions"), ex.getMessage());
+  }
+
   /** ENFORCE is the explicit opt-in that acts on the verdict. */
   @Test
   void enforceRejectsALocalFailure() {

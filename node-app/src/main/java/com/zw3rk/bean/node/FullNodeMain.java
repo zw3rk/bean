@@ -7069,9 +7069,11 @@ public final class FullNodeMain {
 
   /**
    * The committee input for certificate observation: the epoch distribution joined with the keys
-   * frozen in the {@code set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}). The
-   * producer's vote committee still joins against the live registration ({@link
-   * #leiosW32Distribution}); changing which votes the producer accepts is outside this change.
+   * frozen in the {@code set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}) and
+   * nothing else — no dedicated tag-19 keys, which upstream's {@code spssBlsKey}-only seating does
+   * not read either (R2). The producer's vote committee still joins against the live registration
+   * and the tag-19 keys ({@link #leiosW32Distribution}); changing which votes the producer accepts is
+   * outside this change.
    */
   private static Optional<LeiosBlsStakeDistribution> leiosCertCommitteeDistribution(
       LedgerStateTracker tracker, PoolDistribution pd, long epoch, long maxKeyAge) {
@@ -7081,8 +7083,10 @@ public final class FullNodeMain {
           LeiosBlsStakeLoader.join(
               pd,
               LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAge),
-              new LeiosVotingKeys(ledger.poolLeiosKeys(), maxKeyAge),
-              epoch));
+              // R2: frozen keys ONLY, as upstream seats from spssBlsKey alone. The live tag-19
+              // registrations stay in the VOTE committee's join (leiosW32Distribution).
+              LeiosVotingKeys.NONE,
+              -1));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,

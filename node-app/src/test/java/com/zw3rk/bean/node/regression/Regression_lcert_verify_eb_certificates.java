@@ -146,7 +146,7 @@ final class Regression_lcert_verify_eb_certificates {
   void ruleA_rejectCertifiedFalseWithCertSegment() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
-    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
+    sink.setCertStructuralEnforce(true); // R3: header/body consistency has its own switch
 
     byte[] dummyCert = filled(50, 0x77);
     SyntheticLeiosBlocks.Built blk =
@@ -163,7 +163,7 @@ final class Regression_lcert_verify_eb_certificates {
   void ruleB_rejectCertifiedTrueWithoutCertSegment() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
-    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
+    sink.setCertStructuralEnforce(true); // R3: header/body consistency has its own switch
 
     SyntheticLeiosBlocks.Built blk =
         SyntheticLeiosBlocks.v2Block(1, 100, filled(32, 0x01), null, true, null, List.of());
@@ -385,7 +385,7 @@ final class Regression_lcert_verify_eb_certificates {
   void applyDecodedEnforcesCertInvariants() {
     RecordingSink rec = new RecordingSink();
     EbFoldingBlockSink sink = new EbFoldingBlockSink(rec, (slot, eb) -> Optional.empty());
-    sink.setCertEnforce(true); // observe-only by default (2026-09-27); ENFORCE acts on it
+    sink.setCertStructuralEnforce(true); // R3: header/body consistency has its own switch
 
     // Block with certified=false but cert present
     byte[] dummyCert = filled(50, 0x77);

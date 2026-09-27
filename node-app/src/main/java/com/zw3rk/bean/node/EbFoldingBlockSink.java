@@ -494,12 +494,22 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile CertVerifier certVerifier = CertVerifier.ACCEPT_ALL;
 
   /**
-   * Whether a certificate verdict other than VALID, or a structural mismatch, rejects the block
-   * (ENFORCE) or is only recorded (MONITOR, the default). Per-sink rather than a mutable static, so
+   * Whether a certificate verdict other than VALID rejects the block (ENFORCE) or is only recorded
+   * (MONITOR, the default). Per-sink rather than a mutable static, so
    * the posture is explicit at the wiring site and a test can pin both arms without leaking global
    * state between tests.
    */
   private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
+
+  /**
+   * R3: header/body consistency enforcement, separate from the verdict switch above. OFF unless
+   * {@code -Dcardano.bean.leios.cert.structural.enforce=true}; MONITOR counts a mismatch as {@code
+   * malformed} and applies the block as before.
+   */
+  private static final boolean CERT_STRUCTURAL_ENFORCE_DEFAULT =
+      Boolean.getBoolean("cardano.bean.leios.cert.structural.enforce");
+
+  private volatile boolean certStructuralEnforce = CERT_STRUCTURAL_ENFORCE_DEFAULT;
 
   /**
    * Where certificate verdicts are recorded. A private instance by default; production shares one
@@ -780,10 +790,10 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID or whose {@code
-   * leios_certified} flag disagrees with its body; {@code false} (the default, unless {@code
-   * -Dcardano.bean.leios.cert.enforce=true}) records the verdict and applies the block, certified
-   * closure included, exactly as without L-CERT.
+   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID; {@code false}
+   * (the default, unless {@code -Dcardano.bean.leios.cert.enforce=true}) records the verdict and
+   * applies the block, certified closure included, exactly as without L-CERT. Header/body
+   * consistency has its own switch, {@link #setCertStructuralEnforce}.
    */
   public void setCertEnforce(boolean enforce) {
     this.certEnforce = enforce;
@@ -791,6 +801,15 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   public boolean certEnforce() {
     return certEnforce;
+  }
+
+  /** R3 posture: {@code true} rejects a block whose header and body disagree about Leios. */
+  public void setCertStructuralEnforce(boolean enforce) {
+    this.certStructuralEnforce = enforce;
+  }
+
+  public boolean certStructuralEnforce() {
+    return certStructuralEnforce;
   }
 
   /** Share one verdict record across the node's fold sinks. {@code null} keeps the current one. */
@@ -817,11 +836,13 @@ public final class EbFoldingBlockSink implements BlockSink {
    * exactly as it did before L-CERT, whatever the verdict. bean's committee is not proven equal to
    * the network's (σ drift, and no real magic-164 certificate fixture yet), so a local failure may
    * be a network-valid certificate, and refusing it would wedge the node (#156). The structural
-   * rules — {@code leios_certified} must match the body's certificate segment, as upstream's {@code
-   * blockMatchesHeader} requires — are observed the same way.
+   * rules of upstream's {@code blockMatchesHeader} — {@code leios_certified} must match the body's
+   * certificate segment, and a body carries a certificate XOR transactions — are observed the same
+   * way.
    *
-   * <p>Under ENFORCE ({@code -Dcardano.bean.leios.cert.enforce}) a structural mismatch, an INVALID
-   * certificate and an UNVERIFIABLE one all reject the block.
+   * <p>Two separate opt-ins, both off by default: {@code -Dcardano.bean.leios.cert.enforce} rejects
+   * a certificate that is not VALID (INVALID or UNVERIFIABLE); {@code
+   * -Dcardano.bean.leios.cert.structural.enforce} rejects a header/body mismatch.
    */
   private void observeCertificate(LedgerPoint point, LeiosHeaderFacts facts) {
     String blockHex = HexFormat.of().formatHex(point.hash());
@@ -830,12 +851,14 @@ public final class EbFoldingBlockSink implements BlockSink {
       malformed = "asserts leiosCertified=false but carries a leios_cert body segment";
     } else if (facts.certified() && facts.leiosCert().isEmpty()) {
       malformed = "asserts leiosCertified=true but carries no leios_cert body segment";
+    } else if (facts.leiosCert().isPresent() && facts.bodyHasTxs()) {
+      malformed = "carries both a leios_cert and transactions (a certificate XOR transactions)";
     } else if (facts.certified() && facts.prevHash() == null) {
       malformed = "is a certifying block with no parent hash to verify the certificate against";
     }
     if (malformed != null) {
       certObservation.malformed(blockHex, malformed);
-      if (certEnforce) {
+      if (certStructuralEnforce) {
         throw new LeiosCertValidationException(
             "block " + shortHex(point.hash()) + " (slot " + point.slot() + ") " + malformed);
       }
@@ -1525,7 +1548,31 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /** The Leios-relevant header facts of an adopted block, or {@code null} when not applicable. */
   private record LeiosHeaderFacts(
-      Announced announced, boolean certified, byte[] prevHash, Optional<byte[]> leiosCert) {}
+      Announced announced,
+      boolean certified,
+      byte[] prevHash,
+      Optional<byte[]> leiosCert,
+      boolean bodyHasTxs) {}
+
+  /**
+   * Whether the block body carries transactions. Only asked when the block certifies or carries a
+   * certificate (R3, upstream {@code blockMatchesHeader}: a certificate XOR transactions). An
+   * undecodable body answers {@code false}: this feeds an observation, never the fold.
+   */
+  private static boolean bodyHasTxs(BlockView view) {
+    try {
+      if (view.isNonSegregatedDijkstra()) {
+        return !com.zw3rk.bean.consensus.NonSegregatedBlockBody.decode(
+                view.bodySegments().get(0))
+            .transactions()
+            .isEmpty();
+      }
+      return !com.zw3rk.bean.ledger.conway.ConwayTx.rawItems(view.bodySegments().get(0))
+          .isEmpty();
+    } catch (RuntimeException undecodable) {
+      return false;
+    }
+  }
 
   private static LeiosHeaderFacts leiosHeaderFacts(byte[] rawBlock) {
     try {
@@ -1553,8 +1600,13 @@ public final class EbFoldingBlockSink implements BlockSink {
       } catch (RuntimeException undecodableCert) {
         leiosCert = Optional.empty();
       }
+      boolean certifying = header.leiosCertified() || leiosCert.isPresent();
       return new LeiosHeaderFacts(
-          announced, header.leiosCertified(), header.prevHash().orElse(null), leiosCert);
+          announced,
+          header.leiosCertified(),
+          header.prevHash().orElse(null),
+          leiosCert,
+          certifying && bodyHasTxs(view));
     } catch (RuntimeException undecodable) {
       return null; // never wedge the fold on a header we cannot parse — body-only apply
     }

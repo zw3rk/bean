@@ -54,6 +54,7 @@ public final class LeiosCertObservation {
   private final AtomicLong localInvalid = new AtomicLong();
   private final AtomicLong noCommittee = new AtomicLong();
   private final AtomicLong malformed = new AtomicLong();
+  private final AtomicLong error = new AtomicLong();
 
   /**
    * The verdict for the certificate carried by {@code certBlockHex}: computed by {@code verify} the
@@ -66,7 +67,27 @@ public final class LeiosCertObservation {
         return known;
       }
     }
-    CertVerdict verdict = verify.get();
+    CertVerdict verdict;
+    try {
+      verdict = verify.get();
+    } catch (RuntimeException failed) {
+      // R1: building the committee can throw (parameters, seating, Math.addExact). Observation
+      // must never cost the block: count it as its own class and treat it as UNVERIFIABLE, so
+      // MONITOR folds as before and ENFORCE rejects as for any other unverified certificate.
+      long n = error.incrementAndGet();
+      if (Long.bitCount(n) == 1) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "🌿 Leios cert (observe-only): block %s — verification FAILED (%s); treated as"
+                    + " UNVERIFIABLE. %s",
+                shortHex(certBlockHex), failed, statusLine()));
+      }
+      synchronized (byBlock) {
+        byBlock.putIfAbsent(certBlockHex, CertVerdict.UNVERIFIABLE);
+      }
+      return CertVerdict.UNVERIFIABLE;
+    }
     synchronized (byBlock) {
       CertVerdict raced = byBlock.putIfAbsent(certBlockHex, verdict);
       if (raced != null) {
@@ -130,6 +151,11 @@ public final class LeiosCertObservation {
     return malformed.get();
   }
 
+  /** Verifications that threw, each treated as UNVERIFIABLE (not counted as no-committee). */
+  public long errorCount() {
+    return error.get();
+  }
+
   /** For the periodic status line. Every counter prints its zero. */
   public String statusLine() {
     return "leios-cert (observe-only): verified="
@@ -139,7 +165,9 @@ public final class LeiosCertObservation {
         + " no-committee="
         + noCommittee.get()
         + " malformed="
-        + malformed.get();
+        + malformed.get()
+        + " error="
+        + error.get();
   }
 
   private static String shortHex(String hex) {
