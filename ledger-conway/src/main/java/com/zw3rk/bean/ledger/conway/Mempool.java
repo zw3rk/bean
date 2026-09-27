@@ -58,7 +58,8 @@ import java.util.function.Supplier;
  * </ul>
  *
  * <p>Thread-safe: every operation is {@code synchronized} (the mux drives many protocol threads
- * into the mempool concurrently). The working-UTxO copy is a first-cut simplification — a layered
+ * into the mempool concurrently), except that {@link #admit(byte[], boolean)} runs phase-2 script
+ * evaluation between two monitor sections (M-GOD2; see {@link Phase2Job}). The working-UTxO copy is a first-cut simplification — a layered
  * overlay over the tip avoids copying the whole set and is the intended optimization.
  */
 public final class Mempool {
@@ -1795,7 +1796,7 @@ public final class Mempool {
    * {@link #admit(byte[], boolean)} with {@code localOrigin=true} so it diffuses even in relaxed
    * mode (LF-7 / #186; see {@link #localOriginIds}).
    */
-  public synchronized Result admit(byte[] standaloneTxCbor) {
+  public Result admit(byte[] standaloneTxCbor) {
     return admit(standaloneTxCbor, false);
   }
 
@@ -1808,15 +1809,45 @@ public final class Mempool {
    * otherwise identical. Re-submitting a already-held relayed tx locally upgrades it to
    * local-origin.
    */
-  public synchronized Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
-    // T22: run the admission decision, then republish the lock-free forge snapshot exactly once
-    // (guarded so a rejection, which does not mutate `accepted`, is a no-op). The single choke
-    // point
-    // avoids an O(n) republish per eviction/rebuild step inside the decision.
-    try {
-      return admitInternal(standaloneTxCbor, localOrigin);
-    } finally {
-      refreshForgeSnapshot();
+  public Result admit(byte[] standaloneTxCbor, boolean localOrigin) {
+    // T22: each monitor section runs the admission decision, then republishes the lock-free forge
+    // snapshot exactly once (guarded so a rejection, which does not mutate `accepted`, is a no-op).
+    // The single choke point avoids an O(n) republish per eviction/rebuild step inside a decision.
+    //
+    // M-GOD2: a Plutus candidate that reaches phase-2 in the first section is not evaluated there.
+    // The section captures what the scripts can read, backs out through the ordinary state-
+    // preserving rejection paths, and releases the monitor; the CEK then runs on this thread with
+    // the monitor free, and the second section repeats the decision, committing the verdict only
+    // if the capture still describes the state (validatePhase2). Before this, every other mempool
+    // operation — the adopt path's pruneConfirmed above all — queued behind script execution:
+    // under a 4-thread Plutus flood one pruneConfirmed waited p50 0.35-0.96 s, max 3.7 s.
+    Phase2Job job;
+    synchronized (this) {
+      phase2DeferArmed = true;
+      try {
+        Result result = admitInternal(standaloneTxCbor, localOrigin);
+        job = deferredPhase2;
+        if (job == null) {
+          return result; // no phase-2 work was deferred: the decision above is final
+        }
+      } finally {
+        phase2DeferArmed = false;
+        deferredPhase2 = null;
+        refreshForgeSnapshot();
+      }
+    }
+    Phase2Verdict verdict = job.evaluate(); // the CEK, off the monitor
+    synchronized (this) {
+      if (verdict == null) {
+        phase2Reevaluations++; // the evaluator read outside the capture: judge under the monitor
+      }
+      precomputedPhase2 = verdict;
+      try {
+        return admitInternal(standaloneTxCbor, localOrigin);
+      } finally {
+        precomputedPhase2 = null;
+        refreshForgeSnapshot();
+      }
     }
   }
 
@@ -2649,6 +2680,9 @@ public final class Mempool {
    * an observer sink must never break admission.
    */
   private Result observed(byte[] rawTx, byte[] txId, Result result, TxObserver.Verdict verdict) {
+    if (deferredPhase2 != null) {
+      return result; // M-GOD2: a deferred first pass is not a verdict; the second pass reports
+    }
     if (observer != TxObserver.NONE) {
       String reason = "";
       Optional<ConwayApplyTxErr> structured = Optional.empty();
@@ -4317,16 +4351,177 @@ public final class Mempool {
       return Optional.of(
           Reject.text("Plutus scripts/redeemers are not yet supported (phase-2 deferred to M5)"));
     }
-    return evaluatePhase2(
-        tx, pparams, working, slotTime, effectiveProtocolMajor(), scriptPlanEnforce);
+    // M-GOD2 (see admit): the second section commits the off-monitor verdict if its capture still
+    // describes the state; the first section defers; every other caller evaluates here, as before.
+    int major = effectiveProtocolMajor(); // the Dijkstra tip forces its major (captured too)
+    Phase2Verdict pre = precomputedPhase2;
+    if (pre != null && Arrays.equals(pre.txId(), tx.transaction().txId())) {
+      precomputedPhase2 = null; // one use
+      if (pre.capture().describes(pparams, slotTime, major, scriptPlanEnforce, working)) {
+        return pre.reject();
+      }
+      phase2Reevaluations++;
+    } else if (phase2DeferArmed) {
+      deferredPhase2 = Phase2Job.capture(tx, pparams, slotTime, major, scriptPlanEnforce, working);
+      return Optional.of(PHASE2_DEFERRED);
+    }
+    return evaluatePhase2(tx, pparams, working, slotTime, major, scriptPlanEnforce);
+  }
+
+  // ----- M-GOD2: phase-2 evaluation off the monitor -----
+
+  /**
+   * The reason a first-pass admission backs out when it defers phase-2 (never reported: {@link
+   * #observed} is silent while {@link #deferredPhase2} is set, and {@link #admit} discards it).
+   */
+  private static final Reject PHASE2_DEFERRED = Reject.text("phase-2 deferred off the monitor");
+
+  /** Set only during {@link #admit}'s first monitor section: defer phase-2 instead of running it. */
+  private boolean phase2DeferArmed;
+
+  /** The phase-2 work the first section deferred, or null. Guarded by the monitor. */
+  private Phase2Job deferredPhase2;
+
+  /** The off-monitor verdict offered to the second section, or null. Guarded by the monitor. */
+  private Phase2Verdict precomputedPhase2;
+
+  /** Deferred verdicts discarded because the state moved, re-evaluated under the monitor. */
+  private long phase2Reevaluations;
+
+  /** How many off-monitor phase-2 verdicts were discarded and re-evaluated under the monitor. */
+  synchronized long phase2Reevaluations() {
+    return phase2Reevaluations;
+  }
+
+  /**
+   * What a phase-2 evaluation of one transaction reads besides the transaction itself: the costing
+   * parameters and the UTxO entries of its inputs, reference inputs and collateral inputs.
+   *
+   * <p><b>Why presence is enough.</b> A UTxO key names one output of one transaction, so while it
+   * resolves at all it resolves to the same output; a block or a held transaction only removes
+   * keys and adds new ones. The PERF-8 incremental revalidation rests on the same fact. Hence a
+   * capture still describes the state when the parameters are the same and each captured key is
+   * present now exactly when it was present then. Comparing entries by value instead would never
+   * match in production: the live view decodes a fresh entry on every lookup.
+   */
+  private record Phase2Capture(
+      ProtocolParams pparams,
+      SlotTime slotTime,
+      int protocolMajor,
+      boolean scriptPlanEnforce,
+      Map<Transaction.Input, UtxoEntry> resolved) {
+
+    boolean describes(
+        ProtocolParams pparams,
+        SlotTime slotTime,
+        int protocolMajor,
+        boolean scriptPlanEnforce,
+        Map<Transaction.Input, UtxoEntry> working) {
+      if (pparams != this.pparams
+          || !Objects.equals(slotTime, this.slotTime)
+          || protocolMajor != this.protocolMajor
+          || scriptPlanEnforce != this.scriptPlanEnforce) {
+        return false;
+      }
+      for (Map.Entry<Transaction.Input, UtxoEntry> e : resolved.entrySet()) {
+        if ((e.getValue() != null) != (working.get(e.getKey()) != null)) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+
+  /** A deferred phase-2 evaluation: the candidate plus its {@link Phase2Capture}. */
+  private record Phase2Job(Tx tx, Phase2Capture capture) {
+
+    /** Capture under the monitor. O(inputs) lookups; no evaluation. */
+    static Phase2Job capture(
+        Tx tx,
+        ProtocolParams pparams,
+        SlotTime slotTime,
+        int protocolMajor,
+        boolean scriptPlanEnforce,
+        Map<Transaction.Input, UtxoEntry> working) {
+      Transaction t = tx.transaction();
+      Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>();
+      for (Transaction.Input in : t.inputs()) {
+        resolved.put(in, working.get(in));
+      }
+      for (Transaction.Input in : t.referenceInputs()) {
+        resolved.put(in, working.get(in));
+      }
+      if (t.collateral() != null) {
+        for (Transaction.Input in : t.collateral().inputs()) {
+          resolved.put(in, working.get(in));
+        }
+      }
+      return new Phase2Job(
+          tx, new Phase2Capture(pparams, slotTime, protocolMajor, scriptPlanEnforce, resolved));
+    }
+
+    /**
+     * Run the scripts against the capture, off the monitor. Null when the evaluator read a key
+     * outside the capture, so the verdict may not be the one the live state gives.
+     */
+    Phase2Verdict evaluate() {
+      CapturedUtxo view = new CapturedUtxo(capture.resolved());
+      Optional<Reject> reject =
+          evaluatePhase2(
+              tx,
+              capture.pparams(),
+              view,
+              capture.slotTime(),
+              capture.protocolMajor(),
+              capture.scriptPlanEnforce());
+      return view.stray ? null : new Phase2Verdict(tx.transaction().txId(), capture, reject);
+    }
+  }
+
+  /** An off-monitor phase-2 verdict for {@code txId}, valid while its capture describes the state. */
+  private record Phase2Verdict(byte[] txId, Phase2Capture capture, Optional<Reject> reject) {}
+
+  /**
+   * The captured entries as the evaluator's UTxO. A lookup outside them sets {@link #stray}: it
+   * answers "absent" to keep the evaluator going, and the caller discards the verdict.
+   */
+  private static final class CapturedUtxo
+      extends java.util.AbstractMap<Transaction.Input, UtxoEntry> {
+    private final Map<Transaction.Input, UtxoEntry> resolved;
+    private boolean stray;
+
+    CapturedUtxo(Map<Transaction.Input, UtxoEntry> resolved) {
+      this.resolved = resolved;
+    }
+
+    @Override
+    public UtxoEntry get(Object key) {
+      if (!resolved.containsKey(key)) {
+        stray = true;
+        return null;
+      }
+      return resolved.get(key);
+    }
+
+    @Override
+    public boolean containsKey(Object key) {
+      return get(key) != null;
+    }
+
+    @Override
+    public Set<Map.Entry<Transaction.Input, UtxoEntry>> entrySet() {
+      stray = true; // enumeration is not a lookup of the transaction's own keys
+      return resolved.entrySet();
+    }
   }
 
   /**
    * The pure phase-2 costing sub-step of {@link #validatePhase2} (GOD-2): evaluate the
    * transaction's Plutus scripts against the supplied state; empty = passed, present = the reject
-   * reason. Static — it reads exactly its parameters, never Mempool fields — and is called from
-   * {@link #validatePhase2} under the monitor exactly as before. The field guard (enforcement,
-   * full-validation mode, wired state) stays in {@link #validatePhase2}.
+   * reason. Static — it reads exactly its parameters, never Mempool fields — so {@link Phase2Job}
+   * can call it off the monitor (M-GOD2); {@link #validatePhase2} still calls it under the monitor
+   * on every other path. The field guard (enforcement, full-validation mode, wired state) stays in
+   * {@link #validatePhase2}.
    */
   private static Optional<Reject> evaluatePhase2(
       Tx tx,
@@ -4438,8 +4633,9 @@ public final class Mempool {
       // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
       // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
       // ATTACKER-declared ExBudget(exUnitsSteps, exUnitsMem) — unclamped — so a non-terminating
-      // script declaring exUnitsSteps=2^63 would otherwise spin in the CEK under this
-      // `synchronized` monitor, wedging all mempool traffic. The block path already orders
+      // script declaring exUnitsSteps=2^63 would otherwise spin in the CEK (formerly under this
+      // `synchronized` monitor, wedging all mempool traffic; since M-GOD2 on the admitting thread,
+      // which this cap still bounds because it runs before admit defers phase-2). The block path already orders
       // requireExUnits before evaluatePhase2 (LedgerValidator#applyBlockTransaction); mirror it
       // here so a tx whose declared Σ exUnits exceed maxTxExUnits is rejected (ExUnitsTooBigUTxO,
       // what the node rejects) with no CEK run. Guarded on the validator being present: in

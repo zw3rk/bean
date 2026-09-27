@@ -134,6 +134,20 @@ final class Phase2AdmitFixture {
     return standalone(body, new CborWriter().writeMapHeader(0).toByteArray());
   }
 
+  /**
+   * Whether {@code t} is inside {@link Phase2Validator} — script decode and CEK evaluation. The CEK
+   * itself runs on a deep-stack worker that {@code t} joins, so {@code t}'s own stack shows the
+   * validator frame for the whole evaluation, and a {@code plutus.*} frame only intermittently.
+   */
+  static boolean inEvaluator(Thread t) {
+    for (StackTraceElement e : t.getStackTrace()) {
+      if (e.getClassName().equals(Phase2Validator.class.getName())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** The txid of a standalone transaction built here. */
   static byte[] txId(byte[] standalone) {
     return Mempool.Tx.decode(standalone).transaction().txId();

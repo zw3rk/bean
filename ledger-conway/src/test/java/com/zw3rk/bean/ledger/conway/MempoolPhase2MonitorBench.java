@@ -97,7 +97,7 @@ final class MempoolPhase2MonitorBench {
       admitter.start();
       boolean seen = false;
       while (!seen && admitter.isAlive()) {
-        seen = inCek(admitter);
+        seen = Phase2AdmitFixture.inEvaluator(admitter);
       }
       if (!seen) {
         i--; // the stack probe missed this admission's CEK; take the sample again
@@ -203,16 +203,6 @@ final class MempoolPhase2MonitorBench {
         per,
         n,
         mempool.size());
-  }
-
-  /** Whether {@code t} is currently executing inside the CEK machine. */
-  static boolean inCek(Thread t) {
-    for (StackTraceElement e : t.getStackTrace()) {
-      if (e.getClassName().startsWith("com.zw3rk.bean.plutus.")) {
-        return true;
-      }
-    }
-    return false;
   }
 
   private static byte[] idOf(int i) {
