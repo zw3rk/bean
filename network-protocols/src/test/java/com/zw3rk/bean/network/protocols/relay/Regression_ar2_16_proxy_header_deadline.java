@@ -31,6 +31,7 @@ import java.io.OutputStream;
 import java.io.PushbackInputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -280,11 +281,18 @@ final class Regression_ar2_16_proxy_header_deadline {
                       }
                     });
         try {
+          // Dropped is EITHER end of the relay's close: a FIN (read() == -1) or an RST (a
+          // SocketException — "Connection reset"). The RST arrives when the dribbler's next byte
+          // lands on the closed socket before this thread reads the FIN, or when the relay closes
+          // with dribbled bytes still unread; under host load that ordering is common, and it is
+          // still proof of the drop. Only the client's own read timeout means the slot is held.
           boolean dropped;
           try {
             dropped = socket.getInputStream().read() < 0;
           } catch (SocketTimeoutException stillHeld) {
             dropped = false;
+          } catch (SocketException resetByTheRelaysClose) {
+            dropped = true;
           }
           assertTrue(
               dropped,
