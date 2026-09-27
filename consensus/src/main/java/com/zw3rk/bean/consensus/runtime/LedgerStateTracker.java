@@ -602,7 +602,7 @@ public final class LedgerStateTracker
         // updateTreasuryDonation + EPOCH casTreasury <>~ utxosDonation). Dropping it drifted the
         // live treasury permanently low by Σ donations.
         ledgerState.accrueTreasuryDonation(tx);
-        if (!certs.isEmpty()) {
+        if (certs.hasLedgerEffect()) {
           ledgerState.applyStakeCerts(certs);
         }
       } else {
@@ -671,7 +671,7 @@ public final class LedgerStateTracker
       }
       ledgerState.accrueTreasuryDonation(level.tx());
       StakeDelegationCerts.TxStakeCerts certs = certsPerLevel.get(i);
-      if (!certs.isEmpty()) {
+      if (certs.hasLedgerEffect()) {
         ledgerState.applyStakeCerts(certs);
       }
     }
@@ -1068,8 +1068,17 @@ public final class LedgerStateTracker
         pools.put(poolId, 0L);
       }
     }
+    // L-REFUND-DREPSEED: the deposit each requested DRep's registration recorded, so a
+    // cross-block unreg_drep_cert meets upstream's exact equality instead of the parameter bound.
+    // A DRep with no record (e.g. restored from a pre-v9 checkpoint) is simply absent: the refund
+    // rule then falls back to the bound, never rejects.
+    java.util.Map<com.zw3rk.bean.ledger.conway.Credential, Long> dreps =
+        new java.util.LinkedHashMap<>();
+    for (com.zw3rk.bean.ledger.conway.Credential credential : credentials) {
+      ledgerState.drepDepositOf(credential).ifPresent(d -> dreps.put(credential, d));
+    }
     return new com.zw3rk.bean.ledger.conway.CertState(
-        registered, java.util.Map.of(), pools, java.util.Map.of(), java.util.Map.of());
+        registered, java.util.Map.of(), pools, dreps, java.util.Map.of());
   }
 
   /** The account-state transition version, read under the tracker's monitor (#204). */

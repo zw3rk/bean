@@ -113,6 +113,17 @@ public final class LedgerState implements RewardAccountView {
    */
   private final Map<Credential, Long> bootstrapStakeDeposits = new HashMap<>();
 
+  /**
+   * L-REFUND-DREPSEED: each registered DRep credential → the deposit its registration recorded
+   * (upstream's {@code DRepState.drepDeposit}). Seeded from the bootstrap snapshot's {@code VState}
+   * ({@link #seedDRepDeposits}), then folded from every followed {@code reg_drep_cert} (16) and
+   * {@code unreg_drep_cert} (17) — the only certificates that change it. Journaled (inverse +
+   * first-touch prior per block) so a reorg and a historical {@link #certStateAt} read are exact.
+   * A DRep absent here has no KNOWN deposit (e.g. restored from a pre-v9 checkpoint), which the
+   * refund rule treats as "fall back to the parameter bound", never as "reject".
+   */
+  private final Map<Credential, Long> drepDeposits = new HashMap<>();
+
   /** registered pools: pool id (hex) → VRF key hash. */
   private final Map<String, byte[]> registeredPools = new HashMap<>();
 
@@ -408,6 +419,9 @@ public final class LedgerState implements RewardAccountView {
     final Map<Credential, AccountPrior> priorAccounts = new HashMap<>();
     final Map<String, Boolean> priorRegisteredPools = new HashMap<>();
 
+    /** First-touch DRep deposit before this block; {@link OptionalLong#empty()} = not recorded. */
+    final Map<Credential, OptionalLong> priorDRepDeposits = new HashMap<>();
+
     BlockUndo(LedgerPoint point) {
       this.point = point;
     }
@@ -465,7 +479,18 @@ public final class LedgerState implements RewardAccountView {
         }
         case StakeDelegationCerts.LeiosKeyRegistration k ->
             putPoolLeiosKey(HEX.formatHex(k.poolId()), k.blsPubKey(), k.blsPop());
+        case StakeDelegationCerts.DRepRegistration r -> putDRepDeposit(r.drep(), r.deposit());
+        case StakeDelegationCerts.DRepDeregistration u -> removeDRepDeposit(u.drep());
         case StakeDelegationCerts.MirMove mir -> applyMir(mir);
+      }
+    }
+    // L-REFUND-DREPSEED: the DRep deposit record, in wire order among themselves (see
+    // TxStakeCerts#drepCerts for why after `ordered` is equivalent).
+    for (StakeDelegationCerts.StakeCert cert : certs.drepCerts()) {
+      switch (cert) {
+        case StakeDelegationCerts.DRepRegistration r -> putDRepDeposit(r.drep(), r.deposit());
+        case StakeDelegationCerts.DRepDeregistration u -> removeDRepDeposit(u.drep());
+        default -> throw new IllegalArgumentException("not a DRep certificate: " + cert);
       }
     }
   }
@@ -610,6 +635,39 @@ public final class LedgerState implements RewardAccountView {
     Long priorBootstrap = bootstrapStakeDeposits.remove(c);
     if (priorBootstrap != null) {
       recordUndo(() -> bootstrapStakeDeposits.put(c, priorBootstrap));
+    }
+  }
+
+  /** Record DRep {@code c}'s registration deposit (journaling the prior value). */
+  private void putDRepDeposit(Credential c, long deposit) {
+    Long prior = drepDeposits.get(c);
+    recordDRepPrior(c);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            drepDeposits.remove(c);
+          } else {
+            drepDeposits.put(c, prior);
+          }
+        });
+    drepDeposits.put(c, deposit);
+  }
+
+  /** Drop DRep {@code c}'s recorded deposit on deregistration (journaling the prior value). */
+  private void removeDRepDeposit(Credential c) {
+    if (!drepDeposits.containsKey(c)) {
+      return;
+    }
+    recordDRepPrior(c);
+    Long prior = drepDeposits.remove(c);
+    recordUndo(() -> drepDeposits.put(c, prior));
+  }
+
+  private void recordDRepPrior(Credential c) {
+    if (current != null && !current.priorDRepDeposits.containsKey(c)) {
+      Long prior = drepDeposits.get(c);
+      current.priorDRepDeposits.put(
+          c, prior == null ? OptionalLong.empty() : OptionalLong.of(prior));
     }
   }
 
@@ -1337,6 +1395,20 @@ public final class LedgerState implements RewardAccountView {
         bootstrapStakeDeposits.get(staker)); // else the snapshot's recorded one
   }
 
+  /**
+   * L-REFUND-DREPSEED: the deposit DRep {@code drep}'s registration recorded, if known (seeded from
+   * the bootstrap snapshot or folded from a followed tag-16 certificate).
+   */
+  public OptionalLong drepDepositOf(Credential drep) {
+    Long d = drepDeposits.get(drep);
+    return d == null ? OptionalLong.empty() : OptionalLong.of(d);
+  }
+
+  /** A defensive copy of every recorded DRep deposit — the checkpoint's bulk read. */
+  public java.util.Map<Credential, Long> drepDeposits() {
+    return new java.util.HashMap<>(drepDeposits);
+  }
+
   /** The number of currently-registered pools. */
   public int registeredPoolCount() {
     return registeredPools.size();
@@ -1877,6 +1949,16 @@ public final class LedgerState implements RewardAccountView {
     bootstrapStakeDeposits.putAll(depositsByCredential);
   }
 
+  /**
+   * L-REFUND-DREPSEED: seed every pre-snapshot DRep's recorded deposit from the bootstrap snapshot's
+   * {@code VState} ({@code DRepState} field 2, {@link
+   * SnapshotGovStateLoader#decodeDRepDeposits}). Without it a DRep registered before the snapshot
+   * point has no record, and its deregistration falls back to the one-sided parameter bound.
+   */
+  public void seedDRepDeposits(Map<Credential, Long> depositsByDRep) {
+    drepDeposits.putAll(depositsByDRep);
+  }
+
   /** Accrue a block's transaction fees into the fees pot (consumed by the next reward update). */
   public void accrueFees(long fees) {
     if (pots != null && fees != 0) {
@@ -2097,6 +2179,10 @@ public final class LedgerState implements RewardAccountView {
     for (String poolId : poolIds) {
       poolValues.put(poolId, registeredPools.containsKey(poolId));
     }
+    Map<Credential, OptionalLong> drepValues = new HashMap<>();
+    for (Credential credential : credentials) {
+      drepValues.put(credential, drepDepositOf(credential));
+    }
     boolean found = false;
     for (java.util.Iterator<BlockUndo> it = history.descendingIterator(); it.hasNext(); ) {
       BlockUndo block = it.next();
@@ -2117,6 +2203,12 @@ public final class LedgerState implements RewardAccountView {
         Boolean prior = block.priorRegisteredPools.get(poolId);
         if (prior != null) {
           poolValues.put(poolId, prior);
+        }
+      }
+      for (Credential credential : credentials) {
+        OptionalLong prior = block.priorDRepDeposits.get(credential);
+        if (prior != null) {
+          drepValues.put(credential, prior);
         }
       }
     }
@@ -2143,8 +2235,15 @@ public final class LedgerState implements RewardAccountView {
             poolDepositsAtPoint.put(poolId, 0L);
           }
         });
+    // L-REFUND-DREPSEED: unlike the stake amounts, the DRep deposit IS journaled by value (the
+    // first-touch prior of each block), so the reconstruction at the point is exact.
+    Map<Credential, Long> drepDepositsAtPoint = new HashMap<>();
+    drepValues.forEach(
+        (credential, deposit) ->
+            deposit.ifPresent(d -> drepDepositsAtPoint.put(credential, d)));
     return Optional.of(
-        new CertState(stakeDepositsAtPoint, Map.of(), poolDepositsAtPoint, Map.of(), Map.of()));
+        new CertState(
+            stakeDepositsAtPoint, Map.of(), poolDepositsAtPoint, drepDepositsAtPoint, Map.of()));
   }
 
   @Override
@@ -2927,7 +3026,62 @@ public final class LedgerState implements RewardAccountView {
       // L-RWPP (v8): reward-formula params a governance ParameterChange put in force from a later
       // epoch than the one rewardParams covers — epoch in force -> params. Empty in every
       // checkpoint written before v8, and in every state no such enactment has touched.
-      Map<Long, RewardParams> stagedRewardParams) {
+      Map<Long, RewardParams> stagedRewardParams,
+      // L-REFUND-DREPSEED (v9): each registered DRep's recorded deposit. Seeded from the snapshot's
+      // VState and folded from tags 16/17, so it cannot be re-derived on restore. Empty in every
+      // checkpoint written before v9 (the refund rule then falls back to the parameter bound).
+      Map<Credential, Long> drepDeposits) {
+
+    /**
+     * Without the recorded DRep deposits — the v8 shape. Kept so every construction site written
+     * for it still means the same thing: no DRep deposit known.
+     */
+    public Snapshot(
+        Optional<Snapshots> snapshots,
+        Map<Credential, Long> rewardBalances,
+        Optional<Pots> pots,
+        Optional<RewardParams> rewardParams,
+        Map<String, PoolParameters> poolParams,
+        Map<String, byte[]> registeredPools,
+        Map<Credential, byte[]> delegations,
+        Set<Credential> registeredStake,
+        Map<String, Long> blocksThisEpoch,
+        Map<String, Long> blocksPrevEpoch,
+        Map<String, Long> pendingRetirements,
+        Map<Credential, Long> stakeDeposits,
+        Map<Credential, Long> bootstrapStakeDeposits,
+        Map<String, PoolParameters> currentPoolParams,
+        long poolDeposit,
+        long govActionLifetime,
+        Map<Governance.GovActionId, ProposalDeposit> proposalDeposits,
+        Map<String, LeiosKeyState> poolLeiosKeys,
+        long pendingTreasuryDonation,
+        OptionalLong rewardFeeSnapshot,
+        Map<Long, RewardParams> stagedRewardParams) {
+      this(
+          snapshots,
+          rewardBalances,
+          pots,
+          rewardParams,
+          poolParams,
+          registeredPools,
+          delegations,
+          registeredStake,
+          blocksThisEpoch,
+          blocksPrevEpoch,
+          pendingRetirements,
+          stakeDeposits,
+          bootstrapStakeDeposits,
+          currentPoolParams,
+          poolDeposit,
+          govActionLifetime,
+          proposalDeposits,
+          poolLeiosKeys,
+          pendingTreasuryDonation,
+          rewardFeeSnapshot,
+          stagedRewardParams,
+          Map.of());
+    }
 
     /**
      * Without the frozen fee snapshot and the staged reward params — the pre-v8 shape. Kept so every
@@ -3148,6 +3302,7 @@ public final class LedgerState implements RewardAccountView {
       poolLeiosKeys = Map.copyOf(poolLeiosKeys);
       rewardFeeSnapshot = rewardFeeSnapshot == null ? OptionalLong.empty() : rewardFeeSnapshot;
       stagedRewardParams = stagedRewardParams == null ? Map.of() : Map.copyOf(stagedRewardParams);
+      drepDeposits = drepDeposits == null ? Map.of() : Map.copyOf(drepDeposits);
     }
   }
 
@@ -3186,7 +3341,8 @@ public final class LedgerState implements RewardAccountView {
         pendingTreasuryDonation,
         // Carried with the pots it was frozen from: no pots, no frozen fee value.
         pots == null ? OptionalLong.empty() : OptionalLong.of(rewardFeeSnapshot),
-        stagedRewardParams);
+        stagedRewardParams,
+        drepDeposits);
   }
 
   /**
@@ -3244,6 +3400,10 @@ public final class LedgerState implements RewardAccountView {
     // The mid-epoch donation accumulator. A v5-or-older checkpoint carries 0, which is exactly the
     // pre-bump behaviour, so an old checkpoint restores as it always did.
     pendingTreasuryDonation = snap.pendingTreasuryDonation();
+    // v9 (L-REFUND-DREPSEED). Empty from an older checkpoint: every DRep then falls back to the
+    // parameter bound, exactly the pre-bump behaviour.
+    drepDeposits.clear();
+    drepDeposits.putAll(snap.drepDeposits());
   }
 
   /**

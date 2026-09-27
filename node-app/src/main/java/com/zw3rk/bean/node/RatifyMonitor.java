@@ -109,6 +109,21 @@ public final class RatifyMonitor implements BlockSink {
   private long lastMonitoredEpoch = Long.MIN_VALUE;
   private long skippedEnactments;
 
+  /**
+   * L-ENACT2: how many blocks a failed enact fan-out is re-delivered before it is abandoned — the
+   * same bound, and the same reasoning, as {@code GovernanceEnactor}'s boundary retry.
+   */
+  private static final int MAX_ENACT_ATTEMPTS = 8;
+
+  /**
+   * L-ENACT2: a candidate whose {@link #enact} fan-out threw, held for re-delivery. The relation
+   * and the proposal prune have already advanced for its epoch, so a retry must re-deliver THIS
+   * candidate, never recompute one. {@code null} when nothing is pending.
+   */
+  private PendingEnact pendingEnact;
+
+  private record PendingEnact(long epoch, byte[] pparams, int attempts) {}
+
   public synchronized long skippedEnactments() {
     return skippedEnactments;
   }
@@ -361,10 +376,12 @@ public final class RatifyMonitor implements BlockSink {
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
+    retryPendingEnact();
     long epoch = epochs.epochOf(point.slot());
     if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
       return; // before the first monitored boundary, or already monitored this epoch
     }
+    RatifyLoop.Outcome computed;
     try {
       RatifyLoop.Outcome outcome = candidateForEpoch(epoch);
       relation = outcome.enacted(); // thread the monitor's own enacted chain forward
@@ -383,15 +400,54 @@ public final class RatifyMonitor implements BlockSink {
               pv.major(),
               pv.minor(),
               HexFormat.of().formatHex(outcome.pparams())));
-      // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
-      // soak-verified recurring enactment, apply the candidate pparams to the served state.
-      enact.accept(epoch, outcome.pparams());
+      computed = outcome;
     } catch (RuntimeException e) {
       // Monitor-only: never stall the follow loop. Log and move on.
       skippedEnactments++;
       LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor skipped epoch " + epoch + ": " + e);
+      lastMonitoredEpoch = epoch;
+      return;
     }
     lastMonitoredEpoch = epoch;
+    // HE-B1 flip hook (default no-op = monitor-only): when the operator has enabled the
+    // soak-verified recurring enactment, apply the candidate pparams to the served state.
+    // L-ENACT2: a throw here is a PARTIAL fan-out — some consumers may already hold the candidate —
+    // so the candidate is kept and re-delivered on the next blocks rather than dropped for the
+    // epoch.
+    pendingEnact = new PendingEnact(epoch, computed.pparams(), 0);
+    retryPendingEnact();
+  }
+
+  /** L-ENACT2: (re-)deliver a pending candidate to every enact consumer; bounded. */
+  private void retryPendingEnact() {
+    PendingEnact p = pendingEnact;
+    if (p == null) {
+      return;
+    }
+    try {
+      enact.accept(p.epoch(), p.pparams());
+      pendingEnact = null; // every consumer took it
+    } catch (RuntimeException e) {
+      int attempts = p.attempts() + 1;
+      if (attempts < MAX_ENACT_ATTEMPTS) {
+        pendingEnact = new PendingEnact(p.epoch(), p.pparams(), attempts);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "RATIFY-monitor enact for epoch %d failed (attempt %d of %d); retrying on the next"
+                    + " block: %s",
+                p.epoch(), attempts, MAX_ENACT_ATTEMPTS, e));
+        return;
+      }
+      pendingEnact = null;
+      skippedEnactments++;
+      LOG.log(
+          System.Logger.Level.ERROR,
+          String.format(
+              "RATIFY-monitor enact for epoch %d ABANDONED after %d attempts — the served pparams,"
+                  + " validator and mempool may now DISAGREE: %s",
+              p.epoch(), attempts, e));
+    }
   }
 
   @Override
@@ -401,6 +457,11 @@ public final class RatifyMonitor implements BlockSink {
     // next boundary from the live state (monitor-only, so an imprecise rollback only affects logs).
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
       lastMonitoredEpoch = epochs.epochOf(point.slot());
+    }
+    // L-ENACT2: a pending candidate for an epoch the rollback re-opened is recomputed when the
+    // boundary is re-crossed, not re-delivered.
+    if (pendingEnact != null && pendingEnact.epoch() > lastMonitoredEpoch) {
+      pendingEnact = null;
     }
   }
 }

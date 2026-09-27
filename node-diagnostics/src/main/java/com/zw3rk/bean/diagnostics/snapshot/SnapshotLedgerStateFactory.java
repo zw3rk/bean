@@ -256,6 +256,17 @@ public final class SnapshotLedgerStateFactory {
                 + e);
       }
       try {
+        // L-REFUND-DREPSEED: every pre-snapshot DRep's recorded deposit (VState DRepState field
+        // 2), so its later unreg_drep_cert meets upstream's exact refund equality.
+        ls.seedDRepDeposits(
+            SnapshotGovStateLoader.decodeDRepDeposits(
+                SnapshotLoader.rawVState(snapshotStateBytes)));
+      } catch (RuntimeException e) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "DRep-deposit seed unavailable (unreg_drep refunds fall back to ppDRepDeposit): " + e);
+      }
+      try {
         SnapshotGovState govSeed =
             SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(snapshotStateBytes));
         ls.seedProposalDeposits(govSeed.govState().tabledProposals(), govSeed.expiresAfter());
