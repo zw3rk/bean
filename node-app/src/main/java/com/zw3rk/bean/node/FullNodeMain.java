@@ -3308,7 +3308,7 @@ public final class FullNodeMain {
               lst.stageEnactedRewardParams(effectiveEpoch, pp);
               if (blockValidatorForEnact != null) {
                 blockValidatorForEnact.refreshProtocolParams(
-                    effectiveEpoch, en); // phase-1 validation + fork history
+                    effectiveEpoch, en, enactedMajorOrNull(pp)); // phase-1 + fork history
               }
               if (mempoolForEnact != null) {
                 mempoolForEnact.setProtocolParams(en); // mempool admission
@@ -4830,7 +4830,7 @@ public final class FullNodeMain {
       int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
       if (blockValidator != null) {
         blockValidator.refreshProtocolParams(
-            effectiveEpoch, enacted); // phase-1 validation + fork history
+            effectiveEpoch, enacted, enactedMajorOrNull(pp)); // phase-1 + fork history (L-A4r)
       }
       if (mempool != null) {
         mempool.setProtocolParams(enacted); // mempool admission
@@ -7129,6 +7129,18 @@ public final class FullNodeMain {
    */
   static java.util.function.LongSupplier enactedProtocolMajor(SnapshotNodeQueryState served) {
     return () -> Enact.protocolVersionOf(served.protocolParametersCbor()).major();
+  }
+
+  /**
+   * The protocol major an enacted pparams array carries, or {@code null} when it cannot be read —
+   * the fork history then records no major for that epoch rather than a guess (L-A4r).
+   */
+  private static Integer enactedMajorOrNull(byte[] pparamsArray) {
+    try {
+      return Math.toIntExact(Enact.protocolVersionOf(pparamsArray).major());
+    } catch (RuntimeException unreadable) {
+      return null;
+    }
   }
 
   /**

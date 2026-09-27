@@ -3530,6 +3530,27 @@ public final class LedgerState implements RewardAccountView {
     }
   }
 
+  /**
+   * L-TRACK: does the undo journal <em>prove</em> that {@code point} was never folded? Every block
+   * folded while journaling is on leaves a committed frame, and the journal keeps the newest {@code
+   * k}; so strictly above the oldest retained frame the journal is complete, and a point absent
+   * from it is novel. At or below that frame (or with journaling off, or before the first frame)
+   * the evidence is gone and the answer is {@code false} — deep catch-up re-delivery and a novel
+   * block look the same there. Mirrors {@code SnapshotUtxoLsm.withinRollbackWindow} plus {@code
+   * alreadyApplied}.
+   */
+  public boolean journalProvesNovel(LedgerPoint point) {
+    if (journalK <= 0 || history.isEmpty() || point.slot() <= history.peekFirst().point.slot()) {
+      return false;
+    }
+    for (BlockUndo block : history) {
+      if (block.point.equals(point)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private void undo(BlockUndo block) {
     for (int i = block.undos.size() - 1; i >= 0; i--) {
       block.undos.get(i).run();

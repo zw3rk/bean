@@ -399,8 +399,8 @@ public final class LedgerStateTracker
       // not re-delivery — it is a multi-leader slot being folded without the fork switch that
       // must precede it (a fork switch calls rollbackTo, which moves currentPoint back below this
       // slot, so the legitimate path never reaches here). Silently discarding it would let a
-      // wrong σ/CertState persist unseen; fail loud instead. Earlier slots and the same point
-      // re-delivered (catch-up→live overlap / batch re-fetch) remain legitimate and are skipped.
+      // wrong σ/CertState persist unseen; fail loud instead. The same point re-delivered
+      // (catch-up→live overlap / batch re-fetch) remains legitimate and is skipped.
       if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
         throw new IllegalStateException(
             "applyBlock: a different block at the current slot ("
@@ -408,6 +408,20 @@ public final class LedgerStateTracker
                 + " vs already-applied "
                 + currentPoint
                 + ") with no intervening rollbackTo — same-slot fork folded without a switch");
+      }
+      // L-TRACK: the same hash-blindness one slot down (SnapshotUtxoLsm.applyDiff's second half).
+      // An earlier block is normally re-delivery of one we folded, but the slot test alone cannot
+      // tell it from a block we NEVER folded, whose certificates, withdrawals and stake flow would
+      // then be lost from σ for good. Inside the undo journal's window every folded block has a
+      // frame, so absence proves novelty; below it we cannot tell, and those stay skipped.
+      if (point.slot() < currentPoint.slot() && ledgerState.journalProvesNovel(point)) {
+        throw new IllegalStateException(
+            "applyBlock: a block at an earlier slot ("
+                + point
+                + ", current "
+                + currentPoint
+                + ") that this tracker never applied — not re-delivery but σ loss; a fork switch"
+                + " must call rollbackTo before its blocks fold");
       }
       if (RESUME_DIAG) {
         LOG.log(

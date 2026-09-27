@@ -89,6 +89,9 @@ public final class BlockValidator {
 
   private final NavigableMap<Long, ProtocolParams> protocolParamsByEpoch = new TreeMap<>();
 
+  /** L-A4r: the protocol major enacted on entry to each epoch (see {@link #forkForEpoch}). */
+  private final NavigableMap<Long, Integer> enactedMajorByEpoch = new TreeMap<>();
+
   private final int networkId;
   private final boolean enforce;
 
@@ -217,6 +220,16 @@ public final class BlockValidator {
   /** Wire the enacted protocol major (see {@link #enactedProtocolMajor}). */
   public void setEnactedProtocolMajor(java.util.function.Supplier<Integer> source) {
     this.enactedProtocolMajor = source;
+    // L-A4r: the major in force when the source is wired (boot) is the base of the per-epoch
+    // history, so a later recorded hard fork does not rewrite the epochs before it.
+    Integer atWiring = source == null ? null : source.get();
+    synchronized (this) {
+      if (atWiring != null) {
+        enactedMajorByEpoch.put(Long.MIN_VALUE, atWiring);
+      } else {
+        enactedMajorByEpoch.remove(Long.MIN_VALUE);
+      }
+    }
   }
 
   /**
@@ -254,6 +267,64 @@ public final class BlockValidator {
     while (protocolParamsByEpoch.size() > MAX_PPARAM_HISTORY) {
       protocolParamsByEpoch.pollFirstEntry();
     }
+  }
+
+  /**
+   * As {@link #refreshProtocolParams(long, ProtocolParams)}, also recording the protocol major the
+   * enacted parameters carry (L-A4r). A hard fork enacts at an epoch boundary like any other
+   * parameter change, so a candidate branch that forks from before a boundary the live tip has
+   * crossed must judge its earlier blocks under the earlier major. {@code null} (unreadable)
+   * records nothing, and those epochs keep the live major.
+   */
+  public synchronized void refreshProtocolParams(
+      long effectiveEpoch, ProtocolParams updated, Integer enactedMajor) {
+    refreshProtocolParams(effectiveEpoch, updated);
+    if (enactedMajor != null) {
+      enactedMajorByEpoch.put(effectiveEpoch, enactedMajor);
+      while (enactedMajorByEpoch.size() > MAX_PPARAM_HISTORY) {
+        enactedMajorByEpoch.pollFirstEntry();
+      }
+    }
+  }
+
+  /**
+   * The protocol major in force for {@code epoch} (L-A4r). With no enactment recorded after {@code
+   * epoch}, that is the live major; otherwise it is the major recorded at or before {@code epoch},
+   * with the major in force when the source was wired as the base. A candidate epoch beyond the
+   * live tip's gets the live major: the enactment at a boundary the live tip has not crossed is not
+   * known yet — the same approximation {@link #protocolParamsForEpoch} makes. The live source is
+   * read outside this object's monitor, as {@link #setEnactedProtocolMajor} does.
+   */
+  int enactedProtocolMajorForEpoch(long epoch) {
+    Integer historical = null;
+    synchronized (this) {
+      if (enactedMajorByEpoch.higherKey(epoch) != null) {
+        Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
+        historical = inForce == null ? null : inForce.getValue();
+      }
+    }
+    return historical != null ? historical : enactedProtocolMajorOrDefault();
+  }
+
+  /**
+   * An isolated validator for a candidate block in {@code epoch}: the parameters and the protocol
+   * major in force for that epoch, over the caller's candidate state. Empty when no parameters are
+   * retained for the epoch.
+   */
+  Optional<BlockValidator> forkForEpoch(
+      long epoch,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      RewardAccountView accounts,
+      GovState govState,
+      CertState certState) {
+    Optional<ProtocolParams> params = protocolParamsForEpoch(epoch);
+    if (params.isEmpty()) {
+      return Optional.empty();
+    }
+    BlockValidator fork = forkFor(utxo, accounts, govState, certState, params.orElseThrow());
+    int major = enactedProtocolMajorForEpoch(epoch);
+    fork.enactedProtocolMajor = () -> major;
+    return Optional.of(fork);
   }
 
   synchronized Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
