@@ -661,6 +661,69 @@ final class ProducerWiring {
     return candidates;
   }
 
+  /**
+   * DIJKSTRA-REFSCRIPT-CAPS — keep the longest prefix of the EB overflow share whose reference
+   * scripts fit the endorser block's own cap, {@code maxRefScriptSizePerEndorserBlock} (Dijkstra
+   * update key 48), and withhold any kept transaction whose parent fell past it (M-FORGEDEP).
+   *
+   * <p>Upstream's Leios forge partitions one mempool snapshot ({@code partitionMempool}, {@code
+   * NodeKernel/Forge.hs:739-751} at ouroboros-consensus {@code 27fa649f}, the {@code
+   * prototype-2026w38a} pin): the RB takes the longest prefix within the block capacity, and the EB
+   * the longest run of the following transactions within {@code ebCapacityTxMeasure} ({@code
+   * Mempool/Impl/Common.hs:597-600}, {@code splitAfterTxSizeOn}). Its reference-script component is
+   * {@code ppMaxRefScriptSizePerEndorserBlockL} ({@code Shelley/Ledger/Mempool.hs:858-874}), and a
+   * transaction costs its {@code txNonDistinctRefScriptsSize} against the mempool's ledger state,
+   * where the earlier transactions' outputs already exist. So the count here starts from the parent
+   * UTxO with the RB body applied (its outputs resolve, its bytes do not count) and adds each EB
+   * transaction in turn, as {@link LedgerValidator.BlockRefScriptTally} does for a block.
+   *
+   * <p>{@code cap == Long.MAX_VALUE} (no governed EB cap) or no parent UTxO returns the share
+   * unchanged, as {@link #retainWithinRefScriptBudget} does.
+   */
+  static List<Mempool.Tx> retainWithinEbRefScriptBudget(
+      List<Mempool.Tx> overflow,
+      List<Mempool.Tx> bodySelected,
+      int protocolMajor,
+      Mempool.ForgeValidationState parentState,
+      long cap,
+      long slot,
+      ForgeTelemetrySink sink) {
+    if (cap == Long.MAX_VALUE
+        || overflow.isEmpty()
+        || parentState == null
+        || parentState.base() == null) {
+      return overflow;
+    }
+    LedgerValidator.BlockRefScriptTally tally =
+        new LedgerValidator.BlockRefScriptTally(protocolMajor, parentState.base()::get);
+    for (Mempool.Tx tx : bodySelected) {
+      tally.add(tx.transaction(), tx.valid());
+    }
+    long used = 0;
+    for (int i = 0; i < overflow.size(); i++) {
+      Mempool.Tx tx = overflow.get(i);
+      long size = tally.sizeOf(tx.transaction());
+      if (used + size > cap) {
+        if (sink != null) {
+          long total = used;
+          int left = overflow.size() - i;
+          sink.submit(
+              () ->
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "🌿 slot %d: EB reference-script budget reached (%d + %d > %d bytes);"
+                              + " leaving %d tx(s) for a later EB (DIJKSTRA-REFSCRIPT-CAPS)",
+                          slot, total, size, cap, left)));
+        }
+        return withholdDescendantsOfWithheld(overflow, overflow.subList(0, i), slot, sink);
+      }
+      used += size;
+      tally.add(tx.transaction(), tx.valid());
+    }
+    return overflow;
+  }
+
   static List<Mempool.Tx> forgeableMempoolSnapshot(
       Mempool mempool, java.util.concurrent.atomic.AtomicBoolean warnedRelaxed) {
     if (mempool == null) {
@@ -740,6 +803,35 @@ final class ProducerWiring {
       java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
       ForgePoisonBench poisonBench) {
+    return productionForgeBodySupplier(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        null);
+  }
+
+  /**
+   * As above, with the EB's reference-script cap in force at a slot ({@code
+   * maxRefScriptSizePerEndorserBlock}, {@link #retainWithinEbRefScriptBudget}); {@code null} (no
+   * Leios producer) leaves the EB overflow share uncapped.
+   */
+  static java.util.function.LongFunction<List<RawTx>> productionForgeBodySupplier(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap) {
     return slot -> {
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
@@ -828,6 +920,19 @@ final class ProducerWiring {
               mempool.rewardAccountsView(),
               parentState);
       List<Mempool.Tx> overflow = ebOverflowShare(forgeSnapshot, packed.selected());
+      // DIJKSTRA-REFSCRIPT-CAPS: the EB has its own reference-script cap (key 48). Only the tail
+      // that fits rides the EB; the rest waits for a later block or EB.
+      if (ebRefScriptCap != null) {
+        overflow =
+            retainWithinEbRefScriptBudget(
+                overflow,
+                packed.selected(),
+                major,
+                parentState,
+                ebRefScriptCap.applyAsLong(slot),
+                slot,
+                sink);
+      }
       capturedEbOverflow.set(overflow);
       submitForgeBodyTelemetry(
           sink,
@@ -2168,7 +2273,8 @@ final class ProducerWiring {
                 leios == null ? null : leios::isTransactionReserved,
                 capturedEbOverflow,
                 monitorForgeVetoTelemetry,
-                poisonBenchFilter);
+                poisonBenchFilter,
+                leios == null ? null : leios::ebRefScriptCapAt);
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so

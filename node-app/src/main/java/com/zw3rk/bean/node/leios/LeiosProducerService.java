@@ -2005,6 +2005,27 @@ public final class LeiosProducerService {
     return paramsForEpoch.apply(slotToEpoch.applyAsLong(slot));
   }
 
+  /**
+   * DIJKSTRA-REFSCRIPT-CAPS: the governed {@code maxRefScriptSizePerEndorserBlock} (update key 48)
+   * per EPOCH; {@link Long#MAX_VALUE} (no cap) until a source is installed, which is the case
+   * wherever nothing is governed ({@code prototype-2026w35}, no Leios genesis parameters).
+   */
+  private volatile java.util.function.LongUnaryOperator ebRefScriptCapForEpoch =
+      epoch -> Long.MAX_VALUE;
+
+  /** Install the per-epoch EB reference-script cap (production: {@link LeiosParamsSchedule}). */
+  public void setEbRefScriptCapSource(java.util.function.LongUnaryOperator source) {
+    this.ebRefScriptCapForEpoch = java.util.Objects.requireNonNull(source, "source");
+  }
+
+  /**
+   * The EB reference-script cap in force at {@code slot}, in bytes: what the forge's EB overflow
+   * share may resolve ({@code ProducerWiring.retainWithinEbRefScriptBudget}).
+   */
+  public long ebRefScriptCapAt(long slot) {
+    return ebRefScriptCapForEpoch.applyAsLong(slotToEpoch.applyAsLong(slot));
+  }
+
   /** Current committee size (members covering σ_c of stake). Reflects the latest refresh. */
   public int committeeSize() {
     return committeeState.committee().size();

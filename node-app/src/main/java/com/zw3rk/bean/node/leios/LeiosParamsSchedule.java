@@ -75,6 +75,16 @@ public final class LeiosParamsSchedule {
   }
 
   /**
+   * DIJKSTRA-REFSCRIPT-CAPS: the {@code maxRefScriptSizePerEndorserBlock} (update key 48) in force
+   * during {@code epoch}, in bytes. {@link LeiosParams} does not carry it; the forge's EB packer
+   * reads it here.
+   */
+  public synchronized long maxRefScriptSizePerEbFor(long epoch) {
+    Map.Entry<Long, LeiosGenesisParams> e = inForce.floorEntry(epoch);
+    return (e == null ? genesis : e.getValue()).maxRefScriptSizePerEndorserBlock();
+  }
+
+  /**
    * Record the {@code ParameterChange} updates enacted entering {@code epoch} (any other keys in
    * the maps are ignored here). An empty list clears the epoch — a re-crossing that enacts nothing.
    */

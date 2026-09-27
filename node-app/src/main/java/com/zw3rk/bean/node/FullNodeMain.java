@@ -2221,6 +2221,11 @@ public final class FullNodeMain {
                   leiosMaxKeyAgeEpochs(shelleyGenesis),
                   leiosParamsForEpoch)
               : null;
+      // DIJKSTRA-REFSCRIPT-CAPS: the forge's EB overflow share stops at the governed
+      // maxRefScriptSizePerEndorserBlock (key 48) in force; ungoverned (w35) stays uncapped.
+      if (leiosProducer != null && leiosParamsSchedule != null) {
+        leiosProducer.setEbRefScriptCapSource(leiosParamsSchedule::maxRefScriptSizePerEbFor);
+      }
       // B3.4b: publish the producer to the EB-fold decorator's lazy source (null ⇒ decorator
       // inert).
       leiosProducerRef.set(leiosProducer);

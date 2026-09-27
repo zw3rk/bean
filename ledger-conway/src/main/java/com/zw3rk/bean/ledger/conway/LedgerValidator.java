@@ -1874,25 +1874,34 @@ public final class LedgerValidator implements AdmissionRules {
    * what this validator holds at that point. Monitor-only ({@link
    * MonitoredRule#REF_SCRIPT_BLOCK_CAP}).
    *
-   * <p>Conway only: Dijkstra's cap is the governed {@code maxRefScriptSizePerBlock} (pparam 34).
-   * {@link ProtocolParams#refScriptSizeCapPerBlock()} now carries it and the forge budgets against
-   * it ({@link #refScriptSizeCapPerBlock(int, ProtocolParams)}), but this block rule still does not
-   * judge a Dijkstra block. An undecodable transaction cannot be measured and adds nothing.
+   * <p>Dijkstra reuses the check with the governed {@code maxRefScriptSizePerBlock} (update key 34;
+   * {@code Dijkstra/Rules/Bbody.hs:372}, the same at the w38 ledger pin {@code d93c6546}), read
+   * from {@link ProtocolParams#refScriptSizeCapPerBlock()} as the forge budget reads it ({@link
+   * #refScriptSizeCapPerBlock(int, ProtocolParams)}). The count is over the ranking block's own
+   * transactions ({@code txSeqBlockBodyL}): sub-transactions and endorser-block transactions are
+   * not in it. With no parameters there is no Dijkstra cap to judge against, so the block is not
+   * judged, the posture this validator takes for every parameter-dependent rule. An undecodable
+   * transaction cannot be measured and adds nothing.
    */
   public void checkBlockRefScriptSize(List<ConwayBlockBody.BlockTransaction> txs) {
-    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR || protocolMajor >= DIJKSTRA_FIRST_MAJOR) {
+    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR) {
       return;
     }
+    boolean dijkstra = protocolMajor >= DIJKSTRA_FIRST_MAJOR;
+    if (dijkstra && pparams == null) {
+      return;
+    }
+    long cap = dijkstra ? pparams.refScriptSizeCapPerBlock() : MAX_REF_SCRIPT_SIZE_PER_BLOCK;
     long total = totalRefScriptSizeInBlock(protocolMajor, txs, utxo::get);
     blockMonitored(
         MonitoredRule.REF_SCRIPT_BLOCK_CAP,
         () -> {
-          if (total > MAX_REF_SCRIPT_SIZE_PER_BLOCK) {
+          if (total > cap) {
             throw new ValidationException(
                 "the block's transactions resolve "
                     + total
                     + " bytes of reference scripts, above the "
-                    + MAX_REF_SCRIPT_SIZE_PER_BLOCK
+                    + cap
                     + "-byte per-block cap (BodyRefScriptsSizeTooBig)");
           }
         });
