@@ -87,15 +87,12 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
-import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
-import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
@@ -500,15 +497,7 @@ public final class FullNodeMain {
     // instead of escaping applyBlockTransaction on the first tag-19 certificate.
     final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst =
         com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
-    // HOW THIS NODE FOLDS A TRANSACTION'S LEVELS. `consensus` and `ledger-dijkstra` are both
-    // ADR-0009 layer 4, so a consensus fold may not call the Dijkstra decoder; it calls the
-    // ledger-conway TxLevelProjection seam instead, and this is where the composition root supplies
-    // the Dijkstra implementation. Armed unconditionally and for every network: the projection
-    // claims ONLY bodies that actually carry sub_transactions (body key 23), which exist on no
-    // pre-Dijkstra chain, so a Conway/preprod/preview follow is byte-identical either way. Without
-    // this line a Dijkstra hierarchy is contained rather than folded — the follow survives, but σ
-    // carries a counted hole and forging stays quarantined (the 2026-09-16 magic-164 posture).
-    TxLevelProjection.arm(DijkstraTxLevels.INSTANCE);
+    BootConfigStage.armTransactionLevelProjection();
     // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
     // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
     // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
@@ -1145,6 +1134,7 @@ public final class FullNodeMain {
               servedSocket.toAbsolutePath(),
               servedSocket));
 
+      hooks.onStage("ledger-state");
       // L-RAT: the governance enactor needs the live treasury pot, but the LedgerStateTracker that
       // owns it is built below. Hand the wiring a supplier over this holder and fill it once the
       // tracker exists; until then it reads 0, which stalls a treasury withdrawal instead of
@@ -1218,27 +1208,14 @@ public final class FullNodeMain {
               sigmaResume ? ledgerResume : Optional.empty(),
               genesisGovActionLifetime, // sigma-8b
               securityParamK); // K-KPARAM: the undo log covers exactly what the store admits
-      // Stateful rules must never be conditionally left unarmed on a producer that can admit and
-      // forge transactions. Abort explicitly before any source/require pair is wired: arming a
-      // null source would fail every affected transaction, while silently skipping require would
-      // admit transactions without the rule. Follow-only monitors retain their diagnostic posture,
-      // and a relaxed producer remains governed by the existing forge-safe readiness gate.
-      requireProducerValidationStateSource(
+      StatefulValidationWiring.armLedgerStateSources(
           producerMode,
-          mempool.isFullValidationEnabled(),
-          ledgerStateTracker != null,
-          "certificate/reward ledger state");
-      requireProducerValidationStateSource(
-          producerMode,
-          mempool.isFullValidationEnabled(),
-          governanceTracker != null,
-          "governance state");
-      // Publish the live σ tracker to the always-on status loop (see sigmaFoldReport above) so the
-      // σ-fold census — including any drop the boot replay already recorded on this same
-      // LedgerState — is re-reported every 30s instead of scrolling away.
-      treasurySource.set(ledgerStateTracker); // L-RAT: arm the governance enactor's treasury pot
-      sigmaFoldReport.set(ledgerStateTracker);
-      wireLedgerStateIntoMempool(ledgerStateTracker, mempool, blockValidator);
+          mempool,
+          ledgerStateTracker,
+          governanceTracker,
+          blockValidator,
+          treasurySource,
+          sigmaFoldReport);
 
       // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
       // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state
@@ -1568,35 +1545,8 @@ public final class FullNodeMain {
         headerMonitor.setLiveDistribution(ledgerStateTracker);
       }
 
-      // GOV: wire the live governance state into the phase-1 block monitor so the DisallowedVoters
-      // vote check can resolve each voted action's type (it defers to "unknown" until wired). The
-      // proposal-deposit/network/treasury GOV checks already run in the monitor regardless.
-      if (blockValidator != null && governanceTracker != null) {
-        mempool.setGovStateSource(governanceTracker::govState);
-        blockValidator.setGovStateSource(governanceTracker::govState);
-        mempool.requireGovState();
-        blockValidator.requireGovState();
-        // ISVALID-GAPS item 2: withdrawals from key-hash accounts need a DRep delegation (PV10-11).
-        // The tracker's state holds the parent block's delegations; the validator overlays the
-        // block's own. Enforced at admission, monitored on blocks.
-        com.zw3rk.bean.ledger.conway.LedgerValidator.DRepDelegationView drepDelegations =
-            staker -> governanceTracker.delegationState().delegationOf(staker).isPresent();
-        mempool.setDRepDelegations(drepDelegations);
-        blockValidator.setDRepDelegations(drepDelegations);
-        // The rule is gated on the enacted major (gone in Dijkstra), and the mempool learns it
-        // only from the enact sink. Seed it from the served pparams, the block path's own source.
-        if (snapshotQueryState != null) {
-          try {
-            mempool.setProtocolMajor(
-                Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong()));
-          } catch (RuntimeException unreadable) {
-            // keep the compiled-in default, as the block path's supplier does
-          }
-        }
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
-      }
+      StatefulValidationWiring.wireGovernanceValidation(
+          mempool, blockValidator, governanceTracker, snapshotQueryState);
 
       RatifyMonitor ratifyMonitor =
           buildRatifyMonitor(
@@ -1854,41 +1804,17 @@ public final class FullNodeMain {
                 ? LeiosEbValidatingGate.Mode.ENFORCE
                 : LeiosEbValidatingGate.Mode.MONITOR;
         MultiForkUtxoSink liveForkSink = multiForkSink;
-        if (cfg.leiosWire() != NodeConfig.LeiosWire.DEMO) {
-          // #204: the gate's validator fails closed on a withdrawal it cannot check, so the live
-          // reward-account state is load-bearing for LIVENESS here, not just for correctness —
-          // without it every certified EB carrying a withdrawal would be judged invalid.
-          java.util.function.Supplier<ProtocolParams> liveEbProtocolParams =
-              snapshotQueryState != null
-                  ? () ->
-                      SnapshotLoader.protocolParamsFromArray(
-                          snapshotQueryState.protocolParametersCbor())
-                  : shelleyGenesis
-                      .<java.util.function.Supplier<ProtocolParams>>map(
-                          genesis -> genesis::protocolParams)
-                      .orElse(() -> null);
-          // H-09 / #204: ledger-bearing CIP construction. Every live dependency is wired before
-          // missing-state/undecodable paths fail the closure. MONITOR remains default.
-          ebGate =
-              concreteEbGate =
-                  new LeiosEbValidatingGate(
-                      liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-                      ebMode,
-                      liveEbProtocolParams,
-                      networkId,
-                      ledgerStateTracker,
-                      ledgerStateTracker::certStateForValidation,
-                      governanceTracker != null ? governanceTracker::govState : () -> null);
-        } else {
-          // The DEMO wire carries synthetic load entries that are not standalone transactions.
-          // Name that capability explicitly; it retains #204 reward wiring for any decodable tx.
-          ebGate =
-              concreteEbGate =
-                  new LeiosEbValidatingGate(
-                      liveForkSink != null ? liveForkSink::selectedHandle : () -> null,
-                      ebMode,
-                      ledgerStateTracker);
-        }
+        ebGate =
+            concreteEbGate =
+                StatefulValidationWiring.buildEbValidatingGate(
+                    cfg.leiosWire(),
+                    liveForkSink,
+                    ebMode,
+                    snapshotQueryState,
+                    shelleyGenesis,
+                    networkId,
+                    ledgerStateTracker,
+                    governanceTracker);
         LOG.log(
             System.Logger.Level.INFO,
             String.format(
@@ -2798,49 +2724,6 @@ public final class FullNodeMain {
 
     synchronized boolean present() {
       return present;
-    }
-  }
-
-  /**
-   * Wire the live ledger-state tracker into the mempool and (if present) the block validator: the
-   * σ-dependent readiness gate and the #204 reward/registration + cert state that the withdrawal
-   * drain rule checks. A null tracker is reported loudly (withdrawal-bearing txs are then refused
-   * at admission). Extracted verbatim from the boot sequence (GOD-2); behaviour-identical. Inputs
-   * are distinct types, so the extraction introduces no argument transposition.
-   */
-  private static void wireLedgerStateIntoMempool(
-      LedgerStateTracker ledgerStateTracker, Mempool mempool, BlockValidator blockValidator) {
-    if (ledgerStateTracker != null) {
-      mempool.setSigmaDependentStateReady(ledgerStateTracker::sigmaDependentStateReady);
-    }
-
-    // #204: publish the live reward/registration state to everything that decides withdrawals.
-    // The tracker — not the raw LedgerState — is the production boundary: LedgerState is
-    // explicitly unsynchronized and confinement is the caller's job, while the mempool is driven
-    // by many protocol threads; the tracker resolves a whole batch under its own monitor.
-    //
-    // This wiring is what keeps the drain rule's fail-closed posture from costing liveness: the
-    // validator refuses any withdrawal-bearing transaction it cannot check, so an unwired node
-    // would reject legitimate reward withdrawals at admission (and flag them on followed blocks).
-    // A null tracker is therefore reported loudly rather than passed over in silence.
-    if (ledgerStateTracker != null) {
-      mempool.setRewardAccounts(ledgerStateTracker);
-      mempool.setCertStateSource(ledgerStateTracker::certStateForValidation);
-      mempool.requireCertState();
-      // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
-      mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);
-      if (blockValidator != null) {
-        blockValidator.setTreasury(ledgerStateTracker::treasuryInEpoch);
-        blockValidator.setRewardAccounts(ledgerStateTracker);
-        blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
-        blockValidator.requireValidationCertState();
-      }
-    } else {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "⚠ no live ledger-state tracker: the withdrawal drain rule (#204) cannot be checked, so"
-              + " withdrawal-bearing transactions will be REFUSED at mempool admission and"
-              + " reported as divergences on followed blocks");
     }
   }
 

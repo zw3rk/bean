@@ -30,6 +30,13 @@ public interface BootHooks {
   /** Invoked once at the follow seam with the wired components. */
   void onWired(BootProbe probe);
 
+  /**
+   * Invoked as each named boot stage begins, in boot order, so a harness can pin the order of the
+   * stages and observe process-wide state at a stage boundary. A no-op by default, and in {@link
+   * #PRODUCTION}.
+   */
+  default void onStage(String stage) {}
+
   /** The production hook: does nothing. */
   BootHooks PRODUCTION = probe -> {};
 }
