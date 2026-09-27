@@ -59,7 +59,10 @@ import java.util.function.Supplier;
  *
  * <p>Thread-safe: every operation is {@code synchronized} (the mux drives many protocol threads
  * into the mempool concurrently), except that {@link #admit(byte[], boolean)} runs phase-2 script
- * evaluation between two monitor sections (M-GOD2; see {@link Phase2Job}). The working-UTxO copy is a first-cut simplification — a layered
+ * evaluation between two monitor sections (M-GOD2; see {@link Phase2Job}), and the full rebuild
+ * ({@link #revalidate(Map)}, {@link #revalidate()}'s rebuild branch, {@link #setFullValidation})
+ * and {@link #reAdmitDrainedAbove} do the same for their held Plutus transactions
+ * (M-GOD2-RESIDUE). The working-UTxO copy is a first-cut simplification — a layered
  * overlay over the tip avoids copying the whole set and is the intended optimization.
  */
 public final class Mempool {
@@ -1261,7 +1264,7 @@ public final class Mempool {
    * UTxO and protocol parameters. Existing admitted transactions are re-validated; any that now
    * fail are dropped.
    */
-  public synchronized void setFullValidation(
+  public void setFullValidation(
       Map<Transaction.Input, UtxoEntry> tipUtxo, ProtocolParams pparams, int networkId) {
     setFullValidation(tipUtxo, pparams, networkId, null);
   }
@@ -1271,7 +1274,30 @@ public final class Mempool {
    * time (the ledger's unit). Without it, time-checking validators see raw slots and falsely fail,
    * so the mempool would wrongly reject valid time-locked txs.
    */
-  public synchronized void setFullValidation(
+  public void setFullValidation(
+      Map<Transaction.Input, UtxoEntry> tipUtxo,
+      ProtocolParams pparams,
+      int networkId,
+      SlotTime slotTime) {
+    // M-GOD2-RESIDUE: evaluate the held Plutus transactions against the new posture off the
+    // monitor; the upgrade below reuses each verdict whose capture still describes its state.
+    List<Phase2Job> jobs;
+    synchronized (this) {
+      jobs = capturePass(tipUtxo, pparams, slotTime, List.of(), List.copyOf(accepted.values()));
+    }
+    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+    synchronized (this) {
+      precomputedPhase2.putAll(verdicts);
+      try {
+        upgradeToFullValidation(tipUtxo, pparams, networkId, slotTime);
+      } finally {
+        precomputedPhase2.clear();
+      }
+    }
+  }
+
+  /** {@link #setFullValidation(Map, ProtocolParams, int, SlotTime)}'s body, under the monitor. */
+  private void upgradeToFullValidation(
       Map<Transaction.Input, UtxoEntry> tipUtxo,
       ProtocolParams pparams,
       int networkId,
@@ -1882,11 +1908,13 @@ public final class Mempool {
       if (verdict == null) {
         phase2Reevaluations++; // the evaluator read outside the capture: judge under the monitor
       }
-      precomputedPhase2 = verdict;
+      if (verdict != null) {
+        precomputedPhase2.put(HEX.formatHex(verdict.txId()), verdict);
+      }
       try {
         return admitInternal(standaloneTxCbor, localOrigin);
       } finally {
-        precomputedPhase2 = null;
+        precomputedPhase2.clear();
         refreshForgeSnapshot();
       }
     }
@@ -3031,7 +3059,32 @@ public final class Mempool {
    * still apply. A no-op for the working UTxO in relaxed mode (no tip state), but it still re-runs
    * witness validation.
    */
-  public synchronized void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
+  public void revalidate(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
+    // M-GOD2-RESIDUE: evaluate the held Plutus transactions' scripts off the monitor first; the
+    // rebuild below reuses each verdict whose capture still describes the state it validates in.
+    List<Phase2Job> jobs;
+    synchronized (this) {
+      jobs =
+          capturePass(
+              fullValidation ? newTipUtxo : null,
+              pparams,
+              slotTime,
+              List.of(),
+              List.copyOf(accepted.values()));
+    }
+    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+    synchronized (this) {
+      precomputedPhase2.putAll(verdicts);
+      try {
+        rebuild(newTipUtxo);
+      } finally {
+        precomputedPhase2.clear();
+      }
+    }
+  }
+
+  /** {@link #revalidate(Map)}'s full rebuild, under the monitor. */
+  private void rebuild(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
     revalidationPasses++; // instrumentation: the full O(mempool) rebuild pass
     // This is the full rebuild (clear + re-run full Conway phase-1 on every survivor). It re-checks
     // every rule against the current pparams, so it clears the PERF-8 fallback flag: subsequent
@@ -3167,16 +3220,47 @@ public final class Mempool {
    * on every held tx. It falls back to the full rebuild when the pparams changed since the last
    * rebuild (see {@link #pparamsChangedSinceRebuild}).
    */
-  public synchronized void revalidate() {
-    if (fullValidation && validationBase != null && !pparamsChangedSinceRebuild) {
-      revalidateIncremental();
-    } else {
-      // Relaxed mode (witness re-check), no base yet, or pparams changed: full rebuild.
-      revalidate(fullValidation && validationBase != null ? validationBase : Map.of());
+  public void revalidate() {
+    List<Phase2Job> jobs;
+    synchronized (this) {
+      if (incrementalRevalidationSafe()) {
+        revalidateIncremental();
+        refreshForgeSnapshot(); // T22: the incremental branch drops in place, so publish here
+        return;
+      }
+      // Relaxed mode (witness re-check), no base yet, or pparams changed: full rebuild. M-GOD2-
+      // RESIDUE: capture its held Plutus transactions here and evaluate them off the monitor.
+      jobs =
+          capturePass(
+              fullValidation ? validationBase : null,
+              pparams,
+              slotTime,
+              List.of(),
+              List.copyOf(accepted.values()));
     }
-    // T22: publish to the lock-free forge reader. The incremental branch drops in place (no
-    // refresh of its own); the rebuild branch already refreshed, so the guard makes this a no-op.
-    refreshForgeSnapshot();
+    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+    synchronized (this) {
+      precomputedPhase2.putAll(verdicts);
+      try {
+        // Re-decided: the state may have moved while the monitor was free.
+        if (incrementalRevalidationSafe()) {
+          revalidateIncremental();
+        } else {
+          rebuild(fullValidation && validationBase != null ? validationBase : Map.of());
+        }
+      } finally {
+        precomputedPhase2.clear();
+      }
+      // T22: publish to the lock-free forge reader. The incremental branch drops in place (no
+      // refresh of its own); the rebuild branch already refreshed, so the guard makes this a
+      // no-op.
+      refreshForgeSnapshot();
+    }
+  }
+
+  /** Whether {@link #revalidate()} may take the PERF-8 incremental path. */
+  private boolean incrementalRevalidationSafe() {
+    return fullValidation && validationBase != null && !pparamsChangedSinceRebuild;
   }
 
   /**
@@ -4021,7 +4105,38 @@ public final class Mempool {
    * the restored inputs). Returns the number re-admitted. Defect B fix — pairs with {@link
    * #remove(Collection, long)}.
    */
-  public synchronized int reAdmitDrainedAbove(long rolledBackToSlot) {
+  public int reAdmitDrainedAbove(long rolledBackToSlot) {
+    // M-GOD2-RESIDUE: evaluate the candidates' scripts off the monitor, against the restored base
+    // plus the held set plus the earlier candidates, in the order the pass below re-admits them.
+    List<Phase2Job> jobs;
+    synchronized (this) {
+      List<Tx> candidates = new ArrayList<>();
+      for (Map.Entry<String, Drained> e : drainedAtTip.entrySet()) {
+        if (e.getValue().confirmingSlot() > rolledBackToSlot && !accepted.containsKey(e.getKey())) {
+          candidates.add(e.getValue().tx());
+        }
+      }
+      jobs =
+          capturePass(
+              fullValidation ? validationBase : null,
+              pparams,
+              slotTime,
+              accepted.values(),
+              candidates);
+    }
+    Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
+    synchronized (this) {
+      precomputedPhase2.putAll(verdicts);
+      try {
+        return reAdmitDrainedAboveLocked(rolledBackToSlot);
+      } finally {
+        precomputedPhase2.clear();
+      }
+    }
+  }
+
+  /** {@link #reAdmitDrainedAbove}'s pass, under the monitor. */
+  private int reAdmitDrainedAboveLocked(long rolledBackToSlot) {
     evictSettledDrained();
     if (drainedAtTip.isEmpty()) {
       return 0;
@@ -4399,9 +4514,11 @@ public final class Mempool {
     // M-GOD2 (see admit): the second section commits the off-monitor verdict if its capture still
     // describes the state; the first section defers; every other caller evaluates here, as before.
     int major = effectiveProtocolMajor(); // the Dijkstra tip forces its major (captured too)
-    Phase2Verdict pre = precomputedPhase2;
-    if (pre != null && Arrays.equals(pre.txId(), tx.transaction().txId())) {
-      precomputedPhase2 = null; // one use
+    Phase2Verdict pre =
+        precomputedPhase2.isEmpty()
+            ? null
+            : precomputedPhase2.remove(HEX.formatHex(tx.transaction().txId())); // one use
+    if (pre != null) {
       if (pre.capture().describes(pparams, slotTime, major, scriptPlanEnforce, working)) {
         return pre.reject();
       }
@@ -4427,8 +4544,12 @@ public final class Mempool {
   /** The phase-2 work the first section deferred, or null. Guarded by the monitor. */
   private Phase2Job deferredPhase2;
 
-  /** The off-monitor verdict offered to the second section, or null. Guarded by the monitor. */
-  private Phase2Verdict precomputedPhase2;
+  /**
+   * Off-monitor verdicts offered to a second monitor section, keyed by txid hex; each is used at
+   * most once. One entry for {@link #admit}, one per held Plutus transaction for a rebuild or
+   * re-admit (M-GOD2-RESIDUE). Empty outside those sections. Guarded by the monitor.
+   */
+  private final Map<String, Phase2Verdict> precomputedPhase2 = new HashMap<>();
 
   /** Deferred verdicts discarded because the state moved, re-evaluated under the monitor. */
   private long phase2Reevaluations;
@@ -4436,6 +4557,54 @@ public final class Mempool {
   /** How many off-monitor phase-2 verdicts were discarded and re-evaluated under the monitor. */
   synchronized long phase2Reevaluations() {
     return phase2Reevaluations;
+  }
+
+  /**
+   * M-GOD2-RESIDUE: capture, under the monitor, the phase-2 reads of every Plutus transaction in
+   * {@code sequence} as a pass over {@code base} will see them: {@code replayed} applied first,
+   * then each earlier member of {@code sequence}, assuming all of them stay. When one does not,
+   * the pass sees a different presence for some captured key and {@link Phase2Capture#describes}
+   * sends that transaction back to evaluation under the monitor, so the assumption costs time,
+   * never correctness. Returns nothing when phase-2 would not run (enforcement off, no base, no
+   * parameters) or no transaction in {@code sequence} carries a Plutus script.
+   */
+  private List<Phase2Job> capturePass(
+      Map<Transaction.Input, UtxoEntry> base,
+      ProtocolParams pp,
+      SlotTime st,
+      Collection<Tx> replayed,
+      List<Tx> sequence) {
+    if (!phase2Enforce || base == null || pp == null) {
+      return List.of();
+    }
+    if (sequence.stream().noneMatch(tx -> tx.witnessSet().hasPlutus())) {
+      return List.of();
+    }
+    int major = effectiveProtocolMajor();
+    OverlayUtxoMap view = new OverlayUtxoMap(base);
+    for (Tx tx : replayed) {
+      applyDeltaTo(view, tx.transaction());
+    }
+    List<Phase2Job> jobs = new ArrayList<>();
+    for (Tx tx : sequence) {
+      if (tx.witnessSet().hasPlutus()) {
+        jobs.add(Phase2Job.capture(tx, pp, st, major, scriptPlanEnforce, view));
+      }
+      applyDeltaTo(view, tx.transaction());
+    }
+    return jobs;
+  }
+
+  /** Run captured jobs off the monitor; a job whose evaluator strayed yields no verdict. */
+  private static Map<String, Phase2Verdict> evaluateOffMonitor(List<Phase2Job> jobs) {
+    Map<String, Phase2Verdict> verdicts = new HashMap<>();
+    for (Phase2Job job : jobs) {
+      Phase2Verdict v = job.evaluate();
+      if (v != null) {
+        verdicts.put(HEX.formatHex(v.txId()), v);
+      }
+    }
+    return verdicts;
   }
 
   /**
