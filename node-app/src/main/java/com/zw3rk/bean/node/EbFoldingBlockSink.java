@@ -18,11 +18,14 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.PraosHeader;
+import com.zw3rk.bean.consensus.leios.DijkstraBlock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
+import com.zw3rk.bean.node.leios.LeiosCertObservation;
+import com.zw3rk.bean.node.leios.LeiosCertValidationException;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
@@ -199,6 +202,77 @@ public final class EbFoldingBlockSink implements BlockSink {
    * apply over the live UTxO handle); {@link #ACCEPT_ALL} reports nothing at all, for the off-Leios
    * / no-multi-fork paths and every existing test.
    */
+  /**
+   * The outcome of checking an on-chain Leios certificate against bean's own committee (L-CERT).
+   * Three states, not two: <b>being unable to check</b> is not a verdict.
+   *
+   * <p><b>Observe only by default</b> (owner decision 2026-09-27): the sink records the verdict in
+   * {@link LeiosCertObservation} and folds the certified closure whatever it is. Only ENFORCE
+   * ({@code -Dcardano.bean.leios.cert.enforce}) acts on it, rejecting anything but VALID. bean's
+   * committee is not proven equal to the network's, so INVALID means "does not verify against
+   * bean's committee", not "invalid on the network".
+   */
+  public enum CertVerdict {
+    /** The certificate was checked and verifies against the committee and threshold. */
+    VALID,
+    /** The certificate was checked and does NOT verify against bean's committee. */
+    INVALID,
+    /** No check was possible: no verifier wired, or no committee for the parent's epoch. */
+    UNVERIFIABLE
+  }
+
+  @FunctionalInterface
+  public interface CertVerifier {
+    /**
+     * Explicit "this node cannot check certificates": every certificate is {@link
+     * CertVerdict#UNVERIFIABLE}. Observed and counted; rejected only under ENFORCE.
+     *
+     * <p>For a wiring site that knows it has no committee. It is NOT the field default — see the
+     * {@code certVerifier} field for why that hazard is guarded by a build-time check instead.
+     */
+    CertVerifier NOT_WIRED = (certBytes, parentAnnounceHash) -> CertVerdict.UNVERIFIABLE;
+
+    /**
+     * Accept-all verifier: for composition that does not exercise certificates, and for the
+     * from-genesis replay, whose input is bean's own already-accepted chain rather than the
+     * network. A production site choosing it must say why — the build check requires the call to be
+     * present and reviewable, not that it be any particular value.
+     */
+    CertVerifier ACCEPT_ALL = (certBytes, parentAnnounceHash) -> CertVerdict.VALID;
+
+    /**
+     * Adapt a verifier that genuinely knows its answer — one holding a committee, such as {@link
+     * com.zw3rk.bean.consensus.leios.LeiosCertVerifier} — so it yields VALID/INVALID and never
+     * UNVERIFIABLE. Use this rather than a bare lambda, so that any {@code false} reaching this
+     * sink provably means "checked and bad" rather than "could not check".
+     */
+    static CertVerifier ofChecked(java.util.function.BiPredicate<byte[], byte[]> checked) {
+      return (certBytes, parentAnnounceHash) ->
+          checked.test(certBytes, parentAnnounceHash) ? CertVerdict.VALID : CertVerdict.INVALID;
+    }
+
+    /**
+     * Verify an on-chain Leios certificate.
+     *
+     * @param certBytes raw CBOR bytes of the certificate
+     * @param parentAnnounceHash the header hash of the parent RB that announced the EB
+     * @return the verdict, including {@link CertVerdict#UNVERIFIABLE} when no check was possible
+     */
+    CertVerdict verify(byte[] certBytes, byte[] parentAnnounceHash);
+
+    /**
+     * Verify with the announcing parent's slot, which fixes the committee's epoch (L-CERTFOLLOW:
+     * upstream checks a CertRB against the committee of the parent's pre-tick ledger state). The
+     * sink always calls this form. A verifier that holds a single committee ignores the slot.
+     *
+     * @param parentSlot the announcing parent RB's slot, or {@code -1} when the sink does not know
+     *     the parent
+     */
+    default CertVerdict verify(byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+      return verify(certBytes, parentAnnounceHash);
+    }
+  }
+
   @FunctionalInterface
   public interface ClosureValidator {
 
@@ -390,6 +464,59 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private volatile LeiosClosureDivergence divergence = new LeiosClosureDivergence();
 
+  /**
+   * L-CERT ENFORCE default (owner-gated, OFF unless {@code
+   * -Dcardano.bean.leios.cert.enforce=true}). Default MONITOR: verdicts are recorded, never acted
+   * on. The gate for flipping it is C4 — a real magic-164 CertRB fixture with the ledger state that
+   * seats its committee, and a live soak showing the verified ratio — because ENFORCE turns every
+   * certificate bean cannot verify, including network-valid ones under σ drift, into a hard reject.
+   */
+  private static final boolean CERT_ENFORCE_DEFAULT =
+      Boolean.getBoolean("cardano.bean.leios.cert.enforce");
+
+  /**
+   * Consensus certificate verifier (L-CERT).
+   *
+   * <p>The default is permissive, and that is a deliberate, guarded choice rather than the original
+   * oversight. Inverting it to {@link CertVerifier#NOT_WIRED} was tried first and is the wrong tool:
+   * this sink is composed by ~20 closure-mechanics tests (fetch, stall, repair queue, Gate B) that
+   * have nothing to say about certificates, and an unverifiable default silently turns their
+   * certified folds into body-only applies — 48 failures whose message points at the closure
+   * machinery rather than at the missing wiring. It taxes the wrong population: the hazard is a
+   * PRODUCTION sink nobody wired, not a unit test composing a decorator.
+   *
+   * <p>So the hazard is guarded where it actually lives, by {@code
+   * Regression_lcert_every_production_sink_declares_a_cert_posture}, which fails the build naming
+   * the file and line of any production construction site that does not set a posture. That is a
+   * better signal than a behaviour change: it names the omission instead of manifesting as a
+   * mysterious fold that stopped happening.
+   */
+  private volatile CertVerifier certVerifier = CertVerifier.ACCEPT_ALL;
+
+  /**
+   * Whether a certificate verdict other than VALID rejects the block (ENFORCE) or is only recorded
+   * (MONITOR, the default). Per-sink rather than a mutable static, so
+   * the posture is explicit at the wiring site and a test can pin both arms without leaking global
+   * state between tests.
+   */
+  private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
+
+  /**
+   * R3: header/body consistency enforcement, separate from the verdict switch above. OFF unless
+   * {@code -Dcardano.bean.leios.cert.structural.enforce=true}; MONITOR counts a mismatch as {@code
+   * malformed} and applies the block as before.
+   */
+  private static final boolean CERT_STRUCTURAL_ENFORCE_DEFAULT =
+      Boolean.getBoolean("cardano.bean.leios.cert.structural.enforce");
+
+  private volatile boolean certStructuralEnforce = CERT_STRUCTURAL_ENFORCE_DEFAULT;
+
+  /**
+   * Where certificate verdicts are recorded. A private instance by default; production shares one
+   * across its fold sinks ({@link #setCertObservation}) so a block is verified and counted once.
+   */
+  private volatile LeiosCertObservation certObservation = new LeiosCertObservation();
+
   /** How often the #131 frontier skip is logged after the first (P3 — it used to be silent). */
   private static final long FRONTIER_SKIP_LOG_EVERY = 1_000;
 
@@ -502,6 +629,32 @@ public final class EbFoldingBlockSink implements BlockSink {
       ClosureValidator closureValidator,
       LongSupplier durableSettledFrontier,
       LeiosParkFallbackTracker parkFallback) {
+    this(
+        delegate,
+        ebClosure,
+        parentAnnouncementFallback,
+        closureWaitMillis,
+        closureFetcher,
+        closureValidator,
+        durableSettledFrontier,
+        parkFallback,
+        CertVerifier.ACCEPT_ALL);
+  }
+
+  /**
+   * As above, additionally wiring a consensus {@link CertVerifier} for on-chain Leios certificates
+   * (L-CERT).
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate,
+      ClosureResolver ebClosure,
+      Function<byte[], Optional<Announced>> parentAnnouncementFallback,
+      long closureWaitMillis,
+      ClosureFetcher closureFetcher,
+      ClosureValidator closureValidator,
+      LongSupplier durableSettledFrontier,
+      LeiosParkFallbackTracker parkFallback,
+      CertVerifier certVerifier) {
     this.delegate = delegate;
     this.ebClosure = ebClosure == null ? ClosureResolver.NONE : ebClosure;
     this.parentAnnouncementFallback = parentAnnouncementFallback;
@@ -512,6 +665,25 @@ public final class EbFoldingBlockSink implements BlockSink {
     this.durableSettledFrontier =
         durableSettledFrontier == null ? NO_SETTLED_FRONTIER : durableSettledFrontier;
     this.parkFallback = parkFallback;
+    this.certVerifier = certVerifier == null ? CertVerifier.ACCEPT_ALL : certVerifier;
+  }
+
+  /**
+   * Registry-only, no-wait, no-fetch decorator with custom certificate verifier — test and mock
+   * composition form.
+   */
+  public EbFoldingBlockSink(
+      BlockSink delegate, ClosureResolver ebClosure, CertVerifier certVerifier) {
+    this(
+        delegate,
+        ebClosure,
+        null,
+        0,
+        ClosureFetcher.NONE,
+        ClosureValidator.ACCEPT_ALL,
+        NO_SETTLED_FRONTIER,
+        null,
+        certVerifier);
   }
 
   /** Registry-only, no-wait, no-fetch decorator — the unit-test / simple-composition form. */
@@ -608,9 +780,115 @@ public final class EbFoldingBlockSink implements BlockSink {
     }
   }
 
+  /** Consensus certificate verifier (L-CERT). See the field for why the default is permissive. */
+  public void setCertVerifier(CertVerifier verifier) {
+    this.certVerifier = verifier == null ? CertVerifier.ACCEPT_ALL : verifier;
+  }
+
+  public CertVerifier certVerifier() {
+    return certVerifier;
+  }
+
+  /**
+   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID; {@code false}
+   * (the default, unless {@code -Dcardano.bean.leios.cert.enforce=true}) records the verdict and
+   * applies the block, certified closure included, exactly as without L-CERT. Header/body
+   * consistency has its own switch, {@link #setCertStructuralEnforce}.
+   */
+  public void setCertEnforce(boolean enforce) {
+    this.certEnforce = enforce;
+  }
+
+  public boolean certEnforce() {
+    return certEnforce;
+  }
+
+  /** R3 posture: {@code true} rejects a block whose header and body disagree about Leios. */
+  public void setCertStructuralEnforce(boolean enforce) {
+    this.certStructuralEnforce = enforce;
+  }
+
+  public boolean certStructuralEnforce() {
+    return certStructuralEnforce;
+  }
+
+  /** Share one verdict record across the node's fold sinks. {@code null} keeps the current one. */
+  public void setCertObservation(LeiosCertObservation observation) {
+    if (observation != null) {
+      this.certObservation = observation;
+    }
+  }
+
+  public LeiosCertObservation certObservation() {
+    return certObservation;
+  }
+
   /** The sticky closure-fault record this sink writes (counters + latched first occurrence). */
   public LeiosClosureDivergence closureDivergence() {
     return divergence;
+  }
+
+  /**
+   * L-CERT, observe-only (owner decision 2026-09-27): check the block's Leios certificate and record
+   * the verdict, and act on it only under ENFORCE.
+   *
+   * <p>Under the default MONITOR nothing here changes what is applied: the certified closure folds
+   * exactly as it did before L-CERT, whatever the verdict. bean's committee is not proven equal to
+   * the network's (σ drift, and no real magic-164 certificate fixture yet), so a local failure may
+   * be a network-valid certificate, and refusing it would wedge the node (#156). The structural
+   * rules of upstream's {@code blockMatchesHeader} — {@code leios_certified} must match the body's
+   * certificate segment, and a body carries a certificate XOR transactions — are observed the same
+   * way.
+   *
+   * <p>Two separate opt-ins, both off by default: {@code -Dcardano.bean.leios.cert.enforce} rejects
+   * a certificate that is not VALID (INVALID or UNVERIFIABLE); {@code
+   * -Dcardano.bean.leios.cert.structural.enforce} rejects a header/body mismatch.
+   */
+  private void observeCertificate(LedgerPoint point, LeiosHeaderFacts facts) {
+    String blockHex = HexFormat.of().formatHex(point.hash());
+    String malformed = null;
+    if (!facts.certified() && facts.leiosCert().isPresent()) {
+      malformed = "asserts leiosCertified=false but carries a leios_cert body segment";
+    } else if (facts.certified() && facts.leiosCert().isEmpty()) {
+      malformed = "asserts leiosCertified=true but carries no leios_cert body segment";
+    } else if (facts.leiosCert().isPresent() && facts.bodyHasTxs()) {
+      malformed = "carries both a leios_cert and transactions (a certificate XOR transactions)";
+    } else if (facts.certified() && facts.prevHash() == null) {
+      malformed = "is a certifying block with no parent hash to verify the certificate against";
+    }
+    if (malformed != null) {
+      certObservation.malformed(blockHex, malformed);
+      if (certStructuralEnforce) {
+        throw new LeiosCertValidationException(
+            "block " + shortHex(point.hash()) + " (slot " + point.slot() + ") " + malformed);
+      }
+      return;
+    }
+    if (!facts.certified()) {
+      return;
+    }
+    byte[] certBytes = facts.leiosCert().get();
+    byte[] parentHash = facts.prevHash();
+    // L-CERTFOLLOW: the committee is the announcing parent's epoch, so the verifier needs the
+    // parent's slot, not this block's.
+    Announced parent = resolveParentAnnouncement(parentHash);
+    long parentSlot = parent == null ? -1 : parent.announceSlot();
+    CertVerdict verdict =
+        certObservation.observe(
+            blockHex, () -> certVerifier.verify(certBytes, parentHash, parentSlot));
+    if (certEnforce && verdict != CertVerdict.VALID) {
+      throw new LeiosCertValidationException(
+          "cert block "
+              + shortHex(point.hash())
+              + " (slot "
+              + point.slot()
+              + ") carries a Leios certificate for announcing parent "
+              + shortHex(parentHash)
+              + (verdict == CertVerdict.INVALID
+                  ? " that does not verify"
+                  : " that could not be verified (no committee)")
+              + " and -Dcardano.bean.leios.cert.enforce=true");
+    }
   }
 
   @Override
@@ -621,6 +899,9 @@ public final class EbFoldingBlockSink implements BlockSink {
       // are applied later, iff a direct child certifies them (the upstream rule).
       announcers.put(HexFormat.of().formatHex(point.hash()), facts.announced());
       pruneAnnouncers(point.slot());
+    }
+    if (facts != null) {
+      observeCertificate(point, facts); // observe-only unless ENFORCE; see the method
     }
     if (facts != null && facts.certified()) {
       Announced parent = resolveParentAnnouncement(facts.prevHash());
@@ -811,7 +1092,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   public void applyDecoded(PreDecodedBlock pre) {
     if (pre.endorserBlockTxBodies().isEmpty()) {
       LeiosHeaderFacts facts = leiosHeaderFacts(pre.rawBlock());
-      if (facts != null && (facts.certified() || facts.announced() != null)) {
+      if (facts != null
+          && (facts.certified() || facts.announced() != null || facts.leiosCert().isPresent())) {
         applyBlock(pre.point(), pre.rawBlock());
         return;
       }
@@ -1265,7 +1547,32 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /** The Leios-relevant header facts of an adopted block, or {@code null} when not applicable. */
-  private record LeiosHeaderFacts(Announced announced, boolean certified, byte[] prevHash) {}
+  private record LeiosHeaderFacts(
+      Announced announced,
+      boolean certified,
+      byte[] prevHash,
+      Optional<byte[]> leiosCert,
+      boolean bodyHasTxs) {}
+
+  /**
+   * Whether the block body carries transactions. Only asked when the block certifies or carries a
+   * certificate (R3, upstream {@code blockMatchesHeader}: a certificate XOR transactions). An
+   * undecodable body answers {@code false}: this feeds an observation, never the fold.
+   */
+  private static boolean bodyHasTxs(BlockView view) {
+    try {
+      if (view.isNonSegregatedDijkstra()) {
+        return !com.zw3rk.bean.consensus.NonSegregatedBlockBody.decode(
+                view.bodySegments().get(0))
+            .transactions()
+            .isEmpty();
+      }
+      return !com.zw3rk.bean.ledger.conway.ConwayTx.rawItems(view.bodySegments().get(0))
+          .isEmpty();
+    } catch (RuntimeException undecodable) {
+      return false;
+    }
+  }
 
   private static LeiosHeaderFacts leiosHeaderFacts(byte[] rawBlock) {
     try {
@@ -1285,8 +1592,21 @@ public final class EbFoldingBlockSink implements BlockSink {
         announced =
             new Announced(header.slot(), CborSegments.bytes(ann.readByteString()));
       }
+      // The certificate is observed, never load-bearing for the fold: a segment that fails to
+      // extract must not cost the announcement/certified facts the fold runs on.
+      Optional<byte[]> leiosCert;
+      try {
+        leiosCert = DijkstraBlock.extractLeiosCert(view);
+      } catch (RuntimeException undecodableCert) {
+        leiosCert = Optional.empty();
+      }
+      boolean certifying = header.leiosCertified() || leiosCert.isPresent();
       return new LeiosHeaderFacts(
-          announced, header.leiosCertified(), header.prevHash().orElse(null));
+          announced,
+          header.leiosCertified(),
+          header.prevHash().orElse(null),
+          leiosCert,
+          certifying && bodyHasTxs(view));
     } catch (RuntimeException undecodable) {
       return null; // never wedge the fold on a header we cannot parse — body-only apply
     }

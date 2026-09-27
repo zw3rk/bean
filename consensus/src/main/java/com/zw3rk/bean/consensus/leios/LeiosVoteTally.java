@@ -572,26 +572,29 @@ public final class LeiosVoteTally {
    * names the NETWORK seats (the {@code voter_id}s the votes asserted) so a verifier resolves each
    * bit against ITS committee back to the signing pool (WP16).
    *
-   * <p><b>Fail closed.</b> bean emitted an invalid certificate onto the testnet respin net (block
-   * 98458, slot 2802185) and every honest node rejected it. The cause is that the bitfield asserts
-   * "the key at seat i signed this", but WP16 identity recovery accepts a vote whose signature
-   * verifies under a DIFFERENT seat's key than the {@code voter_id} it claims, and the bit is set
-   * for the claimed seat regardless. Whenever recovery has fired, the seat table this tally reasons
-   * with and the one the verifier reconstructs disagree, so a bit can name a seat whose key did not
-   * sign — an aggregate that cannot verify by construction. Producing no certificate costs this
-   * node one certification opportunity; producing a bad one costs every node that fetches the
-   * block.
+   * <p><b>This node's own seat.</b> bean emitted an invalid certificate onto the testnet respin
+   * net (block 98458, slot 2802185) and every honest node rejected it. Every PEER vote is keyed by
+   * its wire {@code voter_id} — the network's seat — so its bit resolves correctly against any
+   * verifier's committee. This node's own vote ({@link #offerOwn}) is the one exception: it is
+   * stamped with this node's LOCAL seat, because a node cannot learn its own seat in the network's
+   * ordering. When recovery has fired (recovered or unrecoverable votes present), the two orderings
+   * demonstrably differ, so that one bit may name a pool that did not sign. The own seat is then
+   * dropped and quorum re-checked on the peer votes alone; if they miss τ, no certificate is
+   * produced. Peer votes are kept either way — they were never in the wrong space, and a blanket
+   * refusal would throw away exactly the certificates WP16 recovers.
    *
-   * <p>The same reasoning covers {@link #unrecoverableCount}: those votes were dropped rather than
-   * seated, but their presence is direct evidence that this tally's ordering does not match the
-   * network's, which is exactly the condition under which the accepted seats cannot be trusted
-   * either. This is deliberately stricter than "drop the bad votes and certify with the rest".
+   * <p><b>No self-verify.</b> The assembled certificate is NOT re-verified here, and callers must
+   * not assume it was. {@code c7954b21f} added a self-verify against this node's own committee and
+   * {@code 221f5019a} removed it on purpose: under σ-drift — WP16's premise — a certificate that is
+   * valid against the network's committee can fail against this node's, so the check would decline
+   * good certificates, and it would still pass a uniformly-wrong committee view, so it would not
+   * have caught block 98458 either. What stands in for it: each accepted signature was verified
+   * individually under the key of the seat it is charged to ({@link #offer}), and the aggregate is
+   * their plain point-sum.
    *
-   * <p><b>Then verify.</b> Assembling and re-verifying costs one pairing and is the only check that
-   * exercises the bytes actually emitted, so a future assembly bug cannot leave the building. It is
-   * NOT redundant with the guard above and NOT sufficient on its own: a self-verify passes whenever
-   * bean's own committee view is self-consistent, including when that view is uniformly wrong, so
-   * it would not have caught block 98458 by itself. Both conditions are load-bearing.
+   * <p>Still open, and an owner decision (L-VOTEID): a peer may sign honestly and claim another
+   * seat's {@code voter_id}; recovery accepts the vote and the bitfield names the claimed seat.
+   * {@code oneMislabelledPeerVotePoisonsTheCertificate} pins that exposure.
    */
   public Optional<LeiosCert> certificate() {
     if (!hasQuorum()) {

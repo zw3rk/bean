@@ -32,12 +32,12 @@ import org.junit.jupiter.api.Test;
 /**
  * The parallel boot replay must gate the certified-EB fold exactly as the serial one does.
  *
- * <p>{@code ParallelSettledReplay} feeds every block to {@link BlockSink#applyDecoded}, constructing
- * each {@code PreDecodedBlock} with an <b>empty</b> endorser-tx list on the stated assumption that
- * "the disk replay never carries Endorser-Block txs — the boot chain is already-settled ranking
- * blocks". That assumption is false: a CertRB's EB txs are not in the block body at all. They live
- * in the {@code ebTxStore} sidecar keyed by (announce slot, EB hash), which is precisely what {@link
- * EbFoldingBlockSink}'s closure resolver and WP9 fetcher exist to reach.
+ * <p>{@code ParallelSettledReplay} feeds every block to {@link BlockSink#applyDecoded},
+ * constructing each {@code PreDecodedBlock} with an <b>empty</b> endorser-tx list on the stated
+ * assumption that "the disk replay never carries Endorser-Block txs — the boot chain is
+ * already-settled ranking blocks". That assumption is false: a CertRB's EB txs are not in the block
+ * body at all. They live in the {@code ebTxStore} sidecar keyed by (announce slot, EB hash), which
+ * is precisely what {@link EbFoldingBlockSink}'s closure resolver and WP9 fetcher exist to reach.
  *
  * <p>Before the fix, {@code applyDecoded} fell through to {@link BlockSink}'s default, which calls
  * the three-argument {@code applyBlock} — whose contract in {@link EbFoldingBlockSink} is "already
@@ -47,8 +47,8 @@ import org.junit.jupiter.api.Test;
  * <ul>
  *   <li>a certified EB's closure was never resolved, never seen by Gate B, and never folded — the
  *       CertRB applied body-only, without even the divergence banner the serial path emits;
- *   <li>an announcing RB was never registered in the announcer registry, so a later CertRB could not
- *       resolve its parent either.
+ *   <li>an announcing RB was never registered in the announcer registry, so a later CertRB could
+ *       not resolve its parent either.
  * </ul>
  *
  * <p>The serial {@code SettledSinkReplay} calls the two-argument {@code applyBlock} and therefore
@@ -112,13 +112,18 @@ final class Regression_parallel_replay_skipped_the_eb_gate {
 
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(ebHash, 1082),
-            false, null, List.of());
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(ebHash, 1082),
+            false,
+            null,
+            List.of());
     sink.applyDecoded(fromDisk(100, announcer.headerHash(), announcer.block()));
 
     SyntheticLeiosBlocks.Built cert =
         SyntheticLeiosBlocks.v2Block(
-            2, 110, announcer.headerHash(), null, true, null, List.of());
+            2, 110, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
     sink.applyDecoded(fromDisk(110, cert.headerHash(), cert.block()));
 
     // Pre-fix this was calls3 == 2 with ebSeen == [] on both: the pass-through fired for every
@@ -142,13 +147,18 @@ final class Regression_parallel_replay_skipped_the_eb_gate {
     // CertRB below could not resolve its parent and would fall back to a bannered body-only fold.
     SyntheticLeiosBlocks.Built announcer =
         SyntheticLeiosBlocks.v2Block(
-            1, 100, filled(32, 1), SyntheticLeiosBlocks.announcement(ebHash, 1082),
-            false, null, List.of());
+            1,
+            100,
+            filled(32, 1),
+            SyntheticLeiosBlocks.announcement(ebHash, 1082),
+            false,
+            null,
+            List.of());
     sink.applyDecoded(fromDisk(100, announcer.headerHash(), announcer.block()));
 
     SyntheticLeiosBlocks.Built cert =
         SyntheticLeiosBlocks.v2Block(
-            2, 110, announcer.headerHash(), null, true, null, List.of());
+            2, 110, announcer.headerHash(), null, true, filled(50, 0x77), List.of());
     sink.applyBlock(new LedgerPoint(110, cert.headerHash()), cert.block());
 
     assertEquals(1, rec.calls3, "the parallel-replayed announcement must still be resolvable");

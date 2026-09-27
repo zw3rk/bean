@@ -1,0 +1,222 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.leios;
+
+import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
+import com.zw3rk.bean.consensus.leios.LeiosCertVerifier;
+import com.zw3rk.bean.consensus.leios.LeiosCommittee;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.function.Function;
+import java.util.function.LongFunction;
+import java.util.function.LongSupplier;
+import java.util.function.LongUnaryOperator;
+
+/**
+ * Leios certificate verification against a committee built from this node's own ledger state, the
+ * one path every node uses — producer and follower (L-CERTFOLLOW, C1).
+ *
+ * <h2>Which committee (upstream)</h2>
+ *
+ * At the w38 pin (ouroboros-leios {@code prototype-2026w38a} → cardano-node {@code 8c44d145} →
+ * ouroboros-consensus {@code 27fa649f}, cardano-ledger {@code d93c6546}), {@code
+ * LedgerDB.Forker.applyBlock} checks a CertRB against {@code getLeiosCommittee} of the <b>parent's
+ * pre-tick</b> ledger state — {@code esSnapshots.ssStakeSet.ssLeiosCommittee} — with {@code
+ * ppLeiosQuorumStakeThreshold} of that state. So the committee is a function of the epoch of the
+ * parent (the announcing RB), not of the certifying block: {@link #verify(byte[], byte[], long)}
+ * takes the parent's slot.
+ *
+ * <p>{@code ssLeiosCommittee} is seated by {@code mkSetSnapShot} when the mark taken at the
+ * boundary into {@code E-1} rotates into the set at the boundary into {@code E}:
+ *
+ * <ul>
+ *   <li><b>Stake and pool set</b>: that snapshot — bean's {@code set} while the ledger is in {@code
+ *       E} ({@code poolDistributionForEpoch(E)}).
+ *   <li><b>Keys (C2)</b>: the {@code leios_key} in the pool state frozen into that snapshot, not
+ *       the live registration — {@link #frozenKeyLookup}. A key is honoured while {@code E <
+ *       bksRegisteredIn + maxKeyAge}; {@code bksRegisteredIn} is the epoch the registration took
+ *       effect ({@link LedgerState#leiosKeyStampFor}).
+ *   <li><b>Committee size (C3)</b>: {@code msLeiosCommitteeSize}, captured when that mark was
+ *       taken. Dijkstra's EPOCH runs SNAP after the parameter enactment, so it is the size in force
+ *       in {@code E-1}.
+ *   <li><b>Threshold</b>: {@code getCurrentThreshold} of the parent's state, i.e. {@code E}'s.
+ * </ul>
+ *
+ * <p>The committee is built from the producer's own seating code ({@link
+ * LeiosProducerService#buildCommitteeState}) with no local pools, only while the ledger is in that
+ * epoch (the {@code set}, never the reorg-exposed {@code mark}), and cached per epoch. A node that
+ * booted mid-epoch has no committee for the epoch before: UNVERIFIABLE.
+ *
+ * <h2>Verdicts are observed, not acted on</h2>
+ *
+ * This class returns VALID / INVALID / UNVERIFIABLE honestly. The sink records them and folds the
+ * certified closure regardless, unless {@code -Dcardano.bean.leios.cert.enforce} is set. See {@link
+ * LeiosCertObservation}.
+ */
+public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVerifier {
+
+  private static final System.Logger LOG =
+      System.getLogger(LeiosLedgerCertVerifier.class.getName());
+
+  /** Epochs kept in the committee cache; one boundary needs two. */
+  private static final int CACHE_EPOCHS = 4;
+
+  /** One epoch's committee as a certificate check needs it: seats, seat keys, and τ. */
+  public record EpochCommittee(
+      LeiosCommittee committee, List<byte[]> keys, long tauNum, long tauDen) {
+    public EpochCommittee {
+      Objects.requireNonNull(committee, "committee");
+      keys = List.copyOf(keys);
+    }
+  }
+
+  private final LongUnaryOperator slotToEpoch;
+  private final LongFunction<Optional<EpochCommittee>> committeeForEpoch;
+  private final Map<Long, EpochCommittee> cache = new LinkedHashMap<>();
+
+  /**
+   * @param slotToEpoch the follow path's slot→epoch schedule
+   * @param committeeForEpoch builds one epoch's committee, or empty when it cannot be built now
+   */
+  public LeiosLedgerCertVerifier(
+      LongUnaryOperator slotToEpoch, LongFunction<Optional<EpochCommittee>> committeeForEpoch) {
+    this.slotToEpoch = Objects.requireNonNull(slotToEpoch, "slotToEpoch");
+    this.committeeForEpoch = Objects.requireNonNull(committeeForEpoch, "committeeForEpoch");
+  }
+
+  /** Without the parent's slot the committee's epoch is unknown: UNVERIFIABLE. */
+  @Override
+  public EbFoldingBlockSink.CertVerdict verify(byte[] certBytes, byte[] parentAnnounceHash) {
+    return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+  }
+
+  @Override
+  public EbFoldingBlockSink.CertVerdict verify(
+      byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+    if (parentSlot < 0) {
+      return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+    }
+    Optional<EpochCommittee> committee = committeeFor(slotToEpoch.applyAsLong(parentSlot));
+    if (committee.isEmpty()) {
+      return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+    }
+    EpochCommittee c = committee.get();
+    return LeiosCertVerifier.verify(
+            certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen())
+        ? EbFoldingBlockSink.CertVerdict.VALID
+        : EbFoldingBlockSink.CertVerdict.INVALID;
+  }
+
+  /**
+   * Build and cache the committee of {@code epoch} if it can be built now. Called on every check,
+   * and by the node's periodic status loop so the committee of an epoch is in the cache before the
+   * boundary, when a CertRB certifying an announcement from its last slots arrives.
+   */
+  public void warm(long epoch) {
+    committeeFor(epoch);
+  }
+
+  private synchronized Optional<EpochCommittee> committeeFor(long epoch) {
+    EpochCommittee cached = cache.get(epoch);
+    if (cached != null) {
+      return Optional.of(cached);
+    }
+    Optional<EpochCommittee> built = committeeForEpoch.apply(epoch);
+    built.ifPresent(
+        c -> {
+          cache.put(epoch, c);
+          while (cache.size() > CACHE_EPOCHS) {
+            cache.remove(cache.keySet().iterator().next());
+          }
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "🌿 Leios cert: committee for epoch %d built from the ledger — %d seat(s),"
+                      + " τ=%d/%d",
+                  epoch, c.committee().size(), c.tauNum(), c.tauDen()));
+        });
+    return built;
+  }
+
+  /**
+   * The ledger-backed committee builder for {@code epoch}: only while the ledger is in that epoch,
+   * seated under the parameters of {@code epoch - 1} (C3: the committee size captured with the
+   * mark), with τ from {@code epoch}'s parameters.
+   *
+   * @param currentEpoch the ledger's current epoch
+   * @param distributionFor the {@code leios_key}-joined distribution for an epoch, or empty
+   * @param paramsFor the Leios parameters in force in an epoch
+   * @param prototype the wire generation, which picks the seating rule
+   */
+  public static LongFunction<Optional<EpochCommittee>> fromLedger(
+      LongSupplier currentEpoch,
+      LongFunction<Optional<LeiosBlsStakeDistribution>> distributionFor,
+      LongFunction<LeiosParams> paramsFor,
+      LeiosPrototype prototype) {
+    return epoch -> {
+      if (currentEpoch.getAsLong() != epoch) {
+        return Optional.empty();
+      }
+      Optional<LeiosBlsStakeDistribution> dist = distributionFor.apply(epoch);
+      if (dist.isEmpty()) {
+        return Optional.empty();
+      }
+      LeiosParams seating = paramsFor.apply(Math.max(0, epoch - 1));
+      LeiosParams threshold = paramsFor.apply(epoch);
+      return LeiosProducerService.buildCommitteeState(
+              epoch, dist.get(), Map.of(), List.of(), seating, prototype)
+          .map(
+              s ->
+                  new EpochCommittee(
+                      s.committee(), s.committeeKeys(), threshold.tauNum(), threshold.tauDen()));
+    };
+  }
+
+  /**
+   * C2: the pool-parameter lookup a committee for {@code committeeEpoch} joins against, while the
+   * ledger is in that epoch. Parameters come from the {@code set} snapshot, frozen with the stake,
+   * so a key registered or rotated after the freeze is not seen early; a key whose registration
+   * stamp is {@code maxKeyAgeEpochs} or more behind is dropped (the seat stays, keyless). A
+   * snapshot without frozen parameters (older than L-PPFREEZE) falls back to the live registration;
+   * an unknown stamp (no registration folded since boot) counts as not expired.
+   */
+  public static Function<String, Optional<PoolParameters>> frozenKeyLookup(
+      LedgerState ledger, long committeeEpoch, long maxKeyAgeEpochs) {
+    return poolIdHex -> {
+      LedgerState.FrozenPoolParams frozen = ledger.setSnapshotPoolParametersOf(poolIdHex);
+      Optional<PoolParameters> params =
+          frozen.frozen() ? frozen.params() : ledger.currentPoolParametersOf(poolIdHex);
+      return params.map(
+          p -> {
+            if (p.rawLeiosKey().isEmpty()) {
+              return p;
+            }
+            Optional<Long> stamp = ledger.leiosKeyStampFor(poolIdHex, committeeEpoch);
+            boolean honoured = stamp.isEmpty() || committeeEpoch - stamp.get() < maxKeyAgeEpochs;
+            return honoured ? p : p.withLeiosKey(Optional.empty());
+          });
+    };
+  }
+}

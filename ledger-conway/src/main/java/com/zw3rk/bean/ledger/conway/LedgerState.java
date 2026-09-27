@@ -186,6 +186,22 @@ public final class LedgerState implements RewardAccountView {
   private final Map<String, LeiosKeyState> poolLeiosKeys = new HashMap<>();
 
   /**
+   * L-CERTFOLLOW C2: per pool, the epochs its registrations took effect in, upstream's {@code
+   * bksRegisteredIn}. {@code mkStakePoolState} stamps a pool's {@code leios_key} with the epoch its
+   * parameters take effect: the current epoch for a new registration ({@code Pool.hs}), the next
+   * one for a re-registration, which POOLREAP activates at that boundary ({@code PoolReap.hs}).
+   * Expiry is judged from that stamp, and the key frozen into a snapshot carries the stamp of the
+   * registration it came from: the latest stamp at or before the freeze.
+   *
+   * <p><b>In memory only, deliberately.</b> It is not in {@link Snapshot} and not checkpointed, so
+   * it needs no checkpoint format bump. After a restore it is empty, and {@link #leiosKeyStampFor}
+   * answers "unknown" until the node has folded the registrations again; callers treat unknown as
+   * "not expired". Expiry is 374 epochs on magic-164, so the gap is inert in practice. Journalled
+   * like the rest of the fold, so a reorg restores it.
+   */
+  private final Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
+
+  /**
    * Pools scheduled to retire: pool id (hex) → the epoch the retirement takes effect. A
    * pool-retirement certificate records its target here; {@link #reapRetiredPools} drops the pool
    * when the chain crosses into that epoch (cardano-ledger's POOLREAP at the EPOCH rule). A
@@ -466,6 +482,10 @@ public final class LedgerState implements RewardAccountView {
         case StakeDelegationCerts.PoolDelegation d -> putDelegation(d.staker(), d.poolId());
         case StakeDelegationCerts.PoolRegistration p -> {
           String poolIdHex = HEX.formatHex(p.poolId());
+          // C2: a new registration takes effect now, a re-registration at the next boundary.
+          stampPoolRegistration(
+              poolIdHex,
+              registeredPools.containsKey(poolIdHex) ? currentEpoch() + 1 : currentEpoch());
           putPool(poolIdHex, p.vrfKeyHash());
           putPoolParams(poolIdHex, p.params());
           cancelRetirement(poolIdHex); // a (re-)registration cancels any pending retirement
@@ -781,6 +801,57 @@ public final class LedgerState implements RewardAccountView {
   public Map<String, LeiosKeyState> poolLeiosKeys() {
     return java.util.Collections.unmodifiableMap(poolLeiosKeys);
   }
+
+  private void stampPoolRegistration(String poolIdHex, long effectiveEpoch) {
+    if (effectiveEpoch < 0) {
+      return; // epoch unknown (unseeded state): leave the stamp unknown rather than guess
+    }
+    java.util.TreeSet<Long> epochs =
+        poolRegistrationEpochs.computeIfAbsent(poolIdHex, k -> new java.util.TreeSet<>());
+    if (epochs.add(effectiveEpoch)) {
+      recordUndo(
+          () -> {
+            java.util.TreeSet<Long> es = poolRegistrationEpochs.get(poolIdHex);
+            if (es != null) {
+              es.remove(effectiveEpoch);
+              if (es.isEmpty()) {
+                poolRegistrationEpochs.remove(poolIdHex);
+              }
+            }
+          });
+    }
+  }
+
+  /**
+   * L-CERTFOLLOW C2: the {@code bksRegisteredIn} stamp of the {@code leios_key} that the snapshot
+   * seating {@code committeeEpoch}'s committee froze for {@code poolIdHex}. That snapshot is the
+   * mark taken at the boundary into {@code committeeEpoch - 1}, which sees every registration that
+   * took effect at or before that epoch, so the stamp is the latest one {@code <= committeeEpoch -
+   * 1}. Empty means unknown: no registration folded since this state was seeded or restored.
+   */
+  public Optional<Long> leiosKeyStampFor(String poolIdHex, long committeeEpoch) {
+    java.util.TreeSet<Long> epochs = poolRegistrationEpochs.get(poolIdHex);
+    return epochs == null
+        ? Optional.empty()
+        : Optional.ofNullable(epochs.floor(committeeEpoch - 1));
+  }
+
+  /**
+   * L-CERTFOLLOW C2: the pool parameters frozen into the {@code set} snapshot, i.e. the
+   * registration state at the freeze that seats the CURRENT epoch's Leios committee (upstream's
+   * {@code ssStakePoolsSnapShot} of the mark rotated into the set). {@code frozen} is {@code false}
+   * when there are no snapshots or the snapshot predates L-PPFREEZE and carries no parameters.
+   */
+  public FrozenPoolParams setSnapshotPoolParametersOf(String poolIdHex) {
+    if (snapshots == null || snapshots.set().poolParams() == null) {
+      return new FrozenPoolParams(false, Optional.empty());
+    }
+    return new FrozenPoolParams(
+        true, Optional.ofNullable(snapshots.set().poolParams().get(poolIdHex)));
+  }
+
+  /** See {@link #setSnapshotPoolParametersOf}. */
+  public record FrozenPoolParams(boolean frozen, Optional<PoolParameters> params) {}
 
   /**
    * Seed the Leios voting keys from a checkpoint / bootstrap snapshot. Not journalled — seeding
@@ -3353,6 +3424,7 @@ public final class LedgerState implements RewardAccountView {
    * §W2b). Does not enable journaling — the caller brackets subsequent live blocks itself.
    */
   public void restore(Snapshot snap) {
+    poolRegistrationEpochs.clear(); // C2: in memory only; unknown until registrations refold
     snapshots =
         snap.snapshots()
             .map(s -> new StakeSnapshots(s.mark(), s.set(), s.go(), s.currentEpoch()))

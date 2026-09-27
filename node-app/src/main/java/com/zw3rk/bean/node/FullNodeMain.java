@@ -83,6 +83,8 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosCommitteeRefresher;
 import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosCertObservation;
+import com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier;
 import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
 import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
@@ -899,8 +901,14 @@ public final class FullNodeMain {
     // diverging.
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // L-CERT observe-only: the certificate verdict counters ride the same 30s line, and the same
+    // tick pre-builds the current epoch's committee so it is cached before the boundary.
+    final java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    final java.util.concurrent.atomic.AtomicReference<Runnable> certCommitteeWarmer =
+        new java.util.concurrent.atomic.AtomicReference<>();
 
-    startMemoryReportLoop(running, sigmaFoldReport);
+    startMemoryReportLoop(running, sigmaFoldReport, certObservationReport, certCommitteeWarmer);
 
     // Periodic UTxO-overlay checkpoint: persist the live overlay on the follow cadence, not only at
     // shutdown. Without this the on-disk checkpoint trails the chain-store tip by however far the
@@ -1836,6 +1844,8 @@ public final class FullNodeMain {
       // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
       // and the latched first occurrence are what make that impossible to miss again.
       final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
+      // L-CERT observe-only record, shared by every fold sink (see LeiosCertObservation).
+      final LeiosCertObservation certObservation = new LeiosCertObservation();
       // Hoisted out of the leios-wire block below (which only names the interface type) so the
       // vote-time closure-validate wiring further down can reach the concrete Gate B instance and
       // call its memo-free validateForVote(...). Stays null off the Leios wire.
@@ -1953,6 +1963,33 @@ public final class FullNodeMain {
                 ebGate,
                 durableSettledFrontier,
                 parkFallback);
+        // L-CERT / L-CERTFOLLOW: ONE certificate verifier for every node, producer or not — a
+        // committee built from this node's ledger state for the announcing PARENT's epoch, with τ
+        // from that epoch's parameters (upstream Forker.applyBlock). The producer's installed
+        // committee is NOT used (C1): it is the committee of the epoch bean is in now, with a
+        // constant τ, and at a boundary it is the wrong one for a CertRB whose parent is in the
+        // epoch before.
+        //
+        // Observe-only (owner decision 2026-09-27): verdicts are counted on the status line and the
+        // certified closure folds regardless; only -Dcardano.bean.leios.cert.enforce acts on them.
+        final LeiosLedgerCertVerifier ledgerCertVerifier =
+            ledgerCertVerifier(
+                ledgerStateTracker,
+                snapshotStateBytes == null && shelleyGenesis.isPresent(),
+                shelleyGenesis,
+                network,
+                leiosParamsForEpoch);
+        final EbFoldingBlockSink.CertVerifier liveCertVerifier =
+            ledgerCertVerifier == null
+                ? EbFoldingBlockSink.CertVerifier.NOT_WIRED
+                : ledgerCertVerifier;
+        if (ledgerCertVerifier != null && ledgerStateTracker != null) {
+          final LedgerStateTracker warmTracker = ledgerStateTracker;
+          certCommitteeWarmer.set(() -> ledgerCertVerifier.warm(warmTracker.currentEpoch()));
+        }
+        certObservationReport.set(certObservation);
+        utxoFoldSink.setCertVerifier(liveCertVerifier);
+        utxoFoldSink.setCertObservation(certObservation);
         utxoFoldSink.setClosureDivergence(closureDivergence);
         utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
         utxoFoldSink.setClosureRepairQueue(closureRepair);
@@ -1972,6 +2009,8 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
+          sigmaFoldSink.setCertVerifier(liveCertVerifier);
+          sigmaFoldSink.setCertObservation(certObservation); // one verdict, counted once
           sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
           // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
           // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let
@@ -2003,6 +2042,8 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback);
           governanceFoldSink.setClosureDivergence(closureDivergence);
+          governanceFoldSink.setCertVerifier(liveCertVerifier);
+          governanceFoldSink.setCertObservation(certObservation);
           governanceFoldSink.setClosureRepairQueue(closureRepair);
           governanceFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
           foldedGovernanceSink = governanceFoldSink;
@@ -2768,7 +2809,9 @@ public final class FullNodeMain {
    */
   private static void startMemoryReportLoop(
       AtomicBoolean running,
-      java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport) {
+      java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport,
+      java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport,
+      java.util.concurrent.atomic.AtomicReference<Runnable> certCommitteeWarmer) {
     // Periodic memory self-report for the off-heap-UTxO footprint soak (ADR-0013): a process can
     // always read its own RSS/heap, even where `ps -o rss`/`jcmd` are blocked. The soak greps these
     // `📊 mem:` lines (scripts/mem-csv.sh) — heap_used is the figure the off-heap design keeps flat
@@ -2785,6 +2828,18 @@ public final class FullNodeMain {
                   if (alarm != null) {
                     LOG.log(System.Logger.Level.INFO, alarm);
                   }
+                }
+                Runnable warm = certCommitteeWarmer.get();
+                if (warm != null) {
+                  try {
+                    warm.run();
+                  } catch (RuntimeException e) {
+                    LOG.log(System.Logger.Level.WARNING, "🌿 Leios cert: committee warm-up: " + e);
+                  }
+                }
+                LeiosCertObservation certs = certObservationReport.get();
+                if (certs != null) {
+                  LOG.log(System.Logger.Level.INFO, "🌿 " + certs.statusLine());
                 }
                 try {
                   Thread.sleep(30_000);
@@ -6966,6 +7021,78 @@ public final class FullNodeMain {
                 LeiosVotingKeys.maxKeyAgeEpochs(
                     g.maxKesEvolutions(), g.slotsPerKesPeriod(), g.epochLength()))
         .orElse(Long.MAX_VALUE);
+  }
+
+  /**
+   * L-CERT / L-CERTFOLLOW: the certificate verifier every node uses. It builds each epoch's
+   * committee from {@code tracker} with the producer's seating code, but from the keys frozen in
+   * the {@code set} snapshot (C2) and the committee size of the epoch before (C3) — see {@link
+   * LeiosLedgerCertVerifier}. {@code null} with no tracker or no resolvable epoch schedule; the
+   * caller then wires {@link EbFoldingBlockSink.CertVerifier#NOT_WIRED}.
+   */
+  static LeiosLedgerCertVerifier ledgerCertVerifier(
+      LedgerStateTracker tracker,
+      boolean fromGenesisSeedPresent,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      String network,
+      java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch) {
+    if (tracker == null) {
+      return null;
+    }
+    final EpochSchedule epochs;
+    try {
+      epochs = followEpochSchedule(fromGenesisSeedPresent, shelleyGenesis, network);
+    } catch (RuntimeException noSchedule) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios cert: no epoch schedule, certificates stay UNVERIFIABLE: " + noSchedule);
+      return null;
+    }
+    long maxKeyAge = leiosMaxKeyAgeEpochs(shelleyGenesis);
+    return new LeiosLedgerCertVerifier(
+        epochs::epochOf,
+        LeiosLedgerCertVerifier.fromLedger(
+            tracker::currentEpoch,
+            epoch -> {
+              // Under the tracker's fold monitor: the status loop warms the cache off the follow
+              // thread, and the join reads several ledger maps that must describe one state.
+              synchronized (tracker) {
+                return tracker
+                    .poolDistributionForEpoch(epoch)
+                    .filter(pd -> !pd.pools().isEmpty())
+                    .flatMap(pd -> leiosCertCommitteeDistribution(tracker, pd, epoch, maxKeyAge));
+              }
+            },
+            leiosParamsForEpoch,
+            com.zw3rk.bean.ledger.conway.LeiosPrototype.active()));
+  }
+
+  /**
+   * The committee input for certificate observation: the epoch distribution joined with the keys
+   * frozen in the {@code set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}) and
+   * nothing else — no dedicated tag-19 keys, which upstream's {@code spssBlsKey}-only seating does
+   * not read either (R2). The producer's vote committee still joins against the live registration
+   * and the tag-19 keys ({@link #leiosW32Distribution}); changing which votes the producer accepts is
+   * outside this change.
+   */
+  private static Optional<LeiosBlsStakeDistribution> leiosCertCommitteeDistribution(
+      LedgerStateTracker tracker, PoolDistribution pd, long epoch, long maxKeyAge) {
+    try {
+      LedgerState ledger = tracker.ledgerState();
+      return Optional.of(
+          LeiosBlsStakeLoader.join(
+              pd,
+              LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAge),
+              // R2: frozen keys ONLY, as upstream seats from spssBlsKey alone. The live tag-19
+              // registrations stay in the VOTE committee's join (leiosW32Distribution).
+              LeiosVotingKeys.NONE,
+              -1));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios cert: could not join frozen leios_keys with the stake distribution: " + e);
+      return Optional.empty();
+    }
   }
 
   private static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
