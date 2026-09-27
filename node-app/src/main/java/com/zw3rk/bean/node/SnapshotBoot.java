@@ -1,0 +1,604 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
+import static com.zw3rk.bean.node.FullNodeMain.networkSystemStart;
+import static com.zw3rk.bean.node.FullNodeMain.seedMempoolProtocolMajor;
+
+import com.zw3rk.bean.consensus.SlotClock;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.EbTxStore;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Snapshot and overlay boot for {@link FullNodeMain}: loading and verifying the snapshot bundle,
+ * the snapshot validators, resuming the UTxO overlay, replaying the settled chain into the core
+ * sink, and the from-genesis overlay and certificate-state rebuilds.
+ *
+ * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain} (a pure move; no behaviour change). The
+ * logger keeps {@code FullNodeMain}'s name so the log lines are unchanged.
+ */
+final class SnapshotBoot {
+
+  // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
+
+  private SnapshotBoot() {}
+
+  /**
+   * Boot stage: the fast-restart local settled replay on the snapshot path. Extracted verbatim
+   * from {@link FullNodeMain#run}.
+   */
+  static void replaySettledChainIntoCoreSink(
+      byte[] snapshotStateBytes,
+      BlockSink settledReplayCoreSink,
+      LiveUtxo snapshotUtxo,
+      ChainDb chainDb,
+      BlockSink replaySink) {
+    // Fast-restart local replay (lode/research/consensus/fast-restart-rca.md): on the snapshot
+    // path a live ledger tracker forces a UTxO fresh-fold from the snapshot (#157 — σ is not
+    // persisted, so resuming the overlay ahead of it desyncs σ). Without this, the follow then
+    // re-fetched EVERY block in [snapshot, tip] over the NETWORK (~23 slots/s, ~28 min every
+    // restart) even though that settled residue is already on local disk (ChainDb's settler
+    // drains
+    // it to the ImmutableDb). Replay that local settled chain through the CORE state sink now —
+    // fold-only, idempotent per point, UTxO + σ in lockstep — so the sink advances to the settled
+    // tip at disk speed and the follow below resumes at the tip, fetching only the volatile tail.
+    // No-op for a pure relay (its overlay resumed near the tip) and for a fresh snapshot boot (an
+    // empty store — the follow / opt-in turbo then fetches the residue). The from-genesis path
+    // has
+    // its own analog (FromGenesisCertStateReplay, #117); this is the snapshot-path counterpart.
+    if (snapshotStateBytes != null
+        && settledReplayCoreSink != null
+        && snapshotUtxo != null
+        && snapshotUtxo.currentPoint() != null) {
+      // Part 3 (owner directive: as CPU-bound / as fast as possible): decode the local settled
+      // chain
+      // in parallel across the cores while applying it in chain order — byte-identical to the
+      // serial
+      // fold (ParallelSettledReplayTest pins UTxO + σ + η parity), just no longer
+      // single-threaded.
+      // Escape hatch -Dcardano.bean.replay.parallel=false restores the serial driver.
+      if (Boolean.parseBoolean(System.getProperty("cardano.bean.replay.parallel", "true"))) {
+        ParallelSettledReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
+      } else {
+        SettledSinkReplay.rebuild(chainDb, replaySink, snapshotUtxo.currentPoint());
+      }
+    }
+  }
+
+  /**
+   * Boot stage: the from-genesis (snapshot-less) UTxO volatile-window resume. Extracted
+   * verbatim from {@link FullNodeMain#run}; see the comment inside for why it is confined to the
+   * LSM path.
+   */
+  static void replayFromGenesisUtxoWindow(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      BlockSink foldedUtxoSink,
+      ChainDb chainDb) {
+    // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
+    // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
+    // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
+    // re-folds σ (FromGenesisCertStateReplay) and η (FromGenesisEpochNonce) from the whole local
+    // chain but leaves the off-heap UTxO overlay at its durable checkpoint, and the follow then
+    // seeds at the LOCAL chain tip and validates forward — so nothing ever re-applies the window
+    // (checkpoint, local-tip] into the UTxO. Since fix (1) bounded the fold to the durable tip
+    // (the window is no longer settled into the runs), every recent (< k deep) UTxO — that day's
+    // wallet funding — was dropped on every from-db resume until a genesis resync. Re-apply that
+    // window here into the UTxO sub-sink ONLY (foldedUtxoSink — NOT the composed followSink,
+    // whose
+    // σ/η/gov are already at the tip and must not be re-fed), reusing SettledSinkReplay. Bounded
+    // (< k blocks), idempotent per point, and fail-graceful (a per-block throw stops at the last
+    // good point). Off the SnapshotUtxoLsm path the corruption class cannot arise (no durable
+    // runs), so this is confined to it — the same guard as the DeepReanchorRederive wiring.
+    if (snapshotStateBytes == null
+        && snapshotUtxo instanceof SnapshotUtxoLsm lsmResume
+        && foldedUtxoSink != null
+        && lsmResume.currentPoint() != null) {
+      ResumeUtxoReplay.rebuild(chainDb, foldedUtxoSink, lsmResume.currentPoint());
+    }
+  }
+
+  /**
+   * The OverlayResumePolicy outcome: the possibly-advanced snapshotPoint + the #157 σ-resume flag.
+   */
+  record OverlayResume(Point snapshotPoint, boolean sigmaResume) {}
+
+  /**
+   * Reconcile a reopened snapshot-path overlay with the checkpoint policy (OverlayResumePolicy):
+   * TRUST-resume keeps the overlay at the validated checkpoint (σ/gov/η resume there); an untrusted
+   * checkpoint resumes only when the chain store holds its block (else rebuild from the snapshot);
+   * with a live σ tracker a divergent overlay is fresh-folded from the snapshot base (#157).
+   * Extracted verbatim from the boot sequence (GOD-2); behaviour-identical. Verified by
+   * FullNodeSnapshotBootHarnessTest, incl. the double-boot resume scenario.
+   */
+  static OverlayResume resumeSnapshotOverlay(
+      LiveUtxo snapshotUtxo,
+      LedgerPoint basePoint,
+      byte[] snapshotStateBytes,
+      boolean trustResume,
+      ChainDb chainDb,
+      Point snapshotPoint) {
+    boolean sigmaResumeEngaged = false;
+    if (snapshotUtxo != null && basePoint != null && snapshotUtxo.currentPoint() != null) {
+      LedgerPoint resume = snapshotUtxo.currentPoint();
+      OverlayResumePolicy.Start start =
+          OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint, trustResume);
+      if (start == OverlayResumePolicy.Start.RESUME_FROM_CHECKPOINT && trustResume) {
+        // #157 producer TRUST resume: keep the overlay at the validated settled point and let the
+        // boot replay fold only (settledPoint, tip] from local disk (the settled residue + the #20
+        // volatile fragment). Unlike the relay resume below we do NOT roll the chain back — the
+        // whole
+        // local chain beyond the settled point is folded forward, so σ + UTxO advance in lockstep.
+        snapshotPoint = Point.at(resume.slot(), resume.hash());
+        sigmaResumeEngaged = true;
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "↻ #157 TRUST resume: keeping the live UTxO overlay at the validated checkpoint"
+                    + " slot %d — σ+gov+η resume here; folding only (checkpoint, tip] locally",
+                resume.slot()));
+      } else {
+        switch (start) {
+          case RESUME_FROM_CHECKPOINT -> {
+            var tip = chainDb.tip();
+            boolean aligned =
+                tip.isEmpty()
+                    || Arrays.equals(tip.get().hash(), resume.hash())
+                    || chainDb.rollbackTo(resume.hash());
+            if (aligned) {
+              snapshotPoint = Point.at(resume.slot(), resume.hash());
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "↻ resuming the live UTxO from slot %d (checkpoint)", resume.slot()));
+            } else {
+              snapshotUtxo.reset(
+                  basePoint); // ChainDb lacks the checkpoint's block → rebuild from snapshot
+            }
+          }
+          case FRESH_FOLD_FROM_SNAPSHOT -> {
+            // Only act if the overlay is actually ahead — else it is already at the base, nothing
+            // to
+            // do. Ahead + a ledger tracker ⇒ discard the resumed overlay and rebuild from the
+            // snapshot.
+            if (resume.slot() > basePoint.slot() && !resume.equals(basePoint)) {
+              snapshotUtxo.reset(basePoint);
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "↻ ledger tracker active — fresh-folding the live UTxO from snapshot slot %d"
+                          + " (overlay resume would desync σ, #157)",
+                      basePoint.slot()));
+            }
+          }
+        }
+      }
+    }
+    return new OverlayResume(snapshotPoint, sigmaResumeEngaged);
+  }
+
+  /**
+   * Reconcile a reopened from-genesis overlay with the local chain store (the pure
+   * GenesisOverlayResume decision): reset-to-genesis on genuine divergence, realign when ahead on
+   * the same chain, resume on benign checkpoint-lag. Extracted verbatim from the boot sequence
+   * (GOD-2); behaviour-identical. Verified by the double-boot from-genesis harness scenario.
+   */
+  static void reconcileFromGenesisOverlay(
+      LiveUtxo snapshotUtxo, ChainDb chainDb, Path dbDir) {
+    // A recovered closure asked for a re-fold. A diverged overlay looks IDENTICAL to a healthy
+    // one by its points, so only this marker can turn the restart into a repair.
+    boolean refoldRequired = com.zw3rk.bean.node.leios.LeiosRefoldMarker.present(dbDir);
+    if (refoldRequired) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios REFOLD PENDING — rebuilding the UTxO overlay from genesis over the local"
+              + " chain store, then clearing "
+              + com.zw3rk.bean.node.leios.LeiosRefoldMarker.path(dbDir));
+    }
+    LedgerPoint resume = snapshotUtxo.currentPoint();
+    Optional<LedgerPoint> tip = chainDb.tip().map(b -> new LedgerPoint(b.slotNo(), b.hash()));
+    // A point is on the chain store's chain iff the store holds a block at its hash whose slot
+    // matches — spanning the volatile + immutable stores (ChainDb.get). A pure read; no mutation.
+    java.util.function.Predicate<LedgerPoint> onChain =
+        p -> chainDb.get(p.hash()).filter(b -> b.slotNo() == p.slot()).isPresent();
+    switch (GenesisOverlayResume.decide(
+        Optional.ofNullable(resume), tip, onChain, refoldRequired)) {
+      case RESET_TO_GENESIS -> {
+        // A genuine divergence (a fork, or an ahead checkpoint over an empty/wiped store): the
+        // checkpoint is on a chain the local store does not hold and there is no tip to realign
+        // onto. Reset to genesis so the overlay rebuilds cleanly from slot 0 (avoids serving a
+        // stale, off-chain UTxO set — magic-164 2026-06-25).
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) diverges from"
+                    + " the chain store (%s) — its checkpoint is not on the chain we hold;"
+                    + " resetting the overlay to genesis so it rebuilds cleanly from slot 0 (avoids"
+                    + " serving a stale, off-chain UTxO set — magic-164 2026-06-25)",
+                resume == null ? -1 : resume.slot(),
+                tip.map(t -> "tip slot " + t.slot()).orElse("empty")));
+        snapshotUtxo.reset(GENESIS_POINT);
+        // The rebuild this marker asked for is now under way — clear it, or EVERY boot rebuilds.
+        com.zw3rk.bean.node.leios.LeiosRefoldMarker.clear(dbDir);
+      }
+      case REALIGN_TO_TIP -> {
+        // #84 — the benign volatile-lost restart: the overlay checkpoint #83's periodic persist
+        // wrote at the live tip is AHEAD of the chain store's durable tip (a non-clean restart
+        // dropped the store's <k blocks), but both sit on the SAME chain. Realign the overlay
+        // DOWN to the chain-store tip (the #74 rewind primitive) — discarding only the ahead part
+        // (tip, checkpoint] (which the follow re-fetches forward) and PRESERVING the runs ≤ tip —
+        // instead of resetting to genesis (which forced a never-finishing from-genesis rebuild on
+        // every restart; live: checkpoint slot 2391390 vs chain-store tip 2343292, magic-164
+        // 2026-06-26). tip is necessarily present here (REALIGN_TO_TIP requires a non-empty tip).
+        LedgerPoint to = tip.orElseThrow();
+        boolean rewound = snapshotUtxo.realignTo(to);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) is ahead of the"
+                    + " chain store (tip slot %d) but on the same chain — %s to the tip and"
+                    + " re-following the (tip, checkpoint] window forward (no from-genesis"
+                    + " rebuild)",
+                resume == null ? -1 : resume.slot(),
+                to.slot(),
+                rewound ? "realigned the overlay" : "the overlay was already at/behind the tip"));
+      }
+      case RESUME -> {
+        if (resume != null
+            && resume.slot() != 0
+            && tip.map(t -> t.slot() > resume.slot()).orElse(false)) {
+          // A benign lag (checkpoint below the tip, on-chain): log that we resume over the
+          // existing runs (no rebuild) so an operator can tell this apart from the realign/reset
+          // paths in the logs.
+          LOG.log(
+              System.Logger.Level.INFO,
+              String.format(
+                  "↻ from-genesis: reopened durable UTxO overlay (checkpoint slot %d) lags the"
+                      + " chain store (tip slot %d) but is on-chain — resuming over the existing"
+                      + " runs and re-applying the lag-gap from local storage (no from-genesis"
+                      + " rebuild)",
+                  resume.slot(), tip.get().slot()));
+        }
+      }
+    }
+  }
+
+  /**
+   * #117/#193/WP9 from-genesis CertState rebuild: replay the local durable chain (genesis→tip)
+   * through the tracker before the follow starts — including EB-carried certs resolved
+   * sidecar-first (with the legacy slot-only fallback) and a never-throwing targeted closure fetch
+   * that persists through to the sidecar. Extracted verbatim from the boot sequence (GOD-2);
+   * behaviour-identical. The from-genesis guard stays at the call site.
+   */
+  static void rebuildFromGenesisCertState(
+      ChainDb chainDb,
+      LedgerStateTracker ledgerStateTracker,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots) {
+    // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
+    // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
+    // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
+    // 2-arg rebuild. This is the boot-path seam FromGenesisCertStateReplay documents.
+    // WP9: the boot replay's targeted closure fetch deposits into its own relay store (the
+    // live demo store is built later), persisting through to the sidecar (#193) so the fetch
+    // is durable; the resolver unions sidecar + fetch deposits.
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore bootFetchStore =
+        wire != NodeConfig.LeiosWire.NONE
+            ? new com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore()
+            : null;
+    if (bootFetchStore != null && ebTxStore != null) {
+      bootFetchStore.setEbTxObserver(
+          (slot, ebHash, txs) -> {
+            try {
+              if (!txs.isEmpty() && !ebTxStore.contains(slot, ebHash)) {
+                ebTxStore.put(slot, ebHash, txs);
+              }
+            } catch (RuntimeException persistFailed) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  "⚠️ boot closure-fetch persist failed at slot " + slot + ": " + persistFailed);
+            }
+          });
+    }
+    EbFoldingBlockSink.ClosureResolver bootEbTxs =
+        (slot, ebHash) -> {
+          if (ebTxStore != null) {
+            // S-EBTX-GROW: the replay asks only for certified EBs' closures (the parent a CertRB
+            // certifies), so this is where the whole local chain's certified set is rebuilt.
+            ebTxStore.markCertified(slot, ebHash);
+            Optional<List<byte[]>> sidecar = ebTxStore.get(slot, ebHash);
+            if (sidecar.isPresent() && !sidecar.get().isEmpty()) {
+              return sidecar;
+            }
+            // P1: a store written by a pre-(slot, EB hash) bean holds slot-only records. Serve
+            // them so an in-place upgrade keeps its EB history, but say so loudly — a slot-only
+            // resolution cannot tell two EBs announced at the same slot apart.
+            Optional<List<byte[]>> legacy = ebTxStore.getLegacyBySlot(slot);
+            if (legacy.isPresent() && !legacy.get().isEmpty()) {
+              LOG.log(
+                  System.Logger.Level.WARNING,
+                  String.format(
+                      "⚠️ LEIOS legacy EB closure: slot %d resolved WITHOUT an EB-hash binding"
+                          + " (pre-P1 sidecar record) — it may not be the certified EB's closure."
+                          + " Refold with a rebuilt sidecar to converge.",
+                      slot));
+              return legacy;
+            }
+          }
+          return bootFetchStore != null ? bootFetchStore.txsFor(slot, ebHash) : Optional.empty();
+        };
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources bootClosureSources =
+        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(target, peerRoots);
+    EbFoldingBlockSink.ClosureFetcher bootFetcher =
+        bootFetchStore == null
+            ? EbFoldingBlockSink.ClosureFetcher.NONE
+            : (announceSlot, ebHash) -> {
+              try {
+                // MULTI-SOURCE (2026-08-26): the boot replay sweeps every closure source too.
+                // This is the path that re-folds a diverged ledger, so it is the LAST place
+                // that should be able to miss a closure one other peer would have served.
+                return bootClosureSources.sweep(
+                    new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                        announceSlot, ebHash),
+                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                        .TARGETED_REPLY_TIMEOUT_NANOS,
+                    (source, point, replyTimeoutNanos) ->
+                        com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                            .fetchClosure(
+                                source.host(),
+                                source.port(),
+                                source.magic(),
+                                point,
+                                bootFetchStore,
+                                replyTimeoutNanos));
+              } catch (RuntimeException never) {
+                // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
+                // connection/protocol
+                // failures internally (returns false); this backstop keeps any future fetchClosure
+                // regression from escaping into the fold sink and wedging the follow — a miss is
+                // handled
+                // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5:
+                // KEEP.)
+                return false;
+              }
+            };
+    FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+    if (ebTxStore != null) {
+      // S-EBTX-GROW: the replay walked every block the local chain holds and marked the EB each
+      // CertRB certifies, so the in-memory certified set is now complete for the chain on disk.
+      // Only now may the sidecar collect uncertified EBs; the live fold marks the rest.
+      ebTxStore.markCertifiedSetComplete();
+    }
+  }
+
+  /** The snapshot-path validators: phase-1/2 block validation + the Praos header monitor. */
+  record Validators(BlockValidator blockValidator, HeaderMonitor headerMonitor) {}
+
+  /**
+   * Arm full validation from a loaded snapshot: upgrade the mempool to full Conway phase-1 over the
+   * live UTxO view, build the BlockValidator (phase-2 enforce follows the posture), seed
+   * validity-interval admission (snapshot slot + wall-clock slot where the network has a known
+   * system start), and construct the Praos HeaderMonitor (fatal under enforce if it cannot be
+   * built; absent — with a loud banner — on networks without a known system start). Extracted
+   * verbatim from the boot sequence (GOD-2); behaviour-identical. Verified by
+   * FullNodeSnapshotBootHarnessTest (non-null under enforce) and FullNodeBootHarnessTest (the
+   * from-genesis path never calls this).
+   */
+  static Validators buildSnapshotValidators(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      Mempool mempool,
+      int networkId,
+      String network,
+      boolean enforceValidation,
+      boolean enforceBootstrapWitnesses,
+      LedgerPoint basePoint,
+      NetworkTarget target,
+      PraosParams praos) {
+    HeaderMonitor headerMonitor = null;
+    ProtocolParams pparams = SnapshotLoader.loadProtocolParams(snapshotStateBytes);
+    // Wire the network SlotTime so the mempool's phase-2 builds validRange in POSIX (the ledger's
+    // unit), not raw slots — else a time-locked tx falsely fails phase-2 and is wrongly rejected.
+    mempool.setFullValidation(
+        snapshotUtxo.liveView(), pparams, networkId, SlotTime.forNetwork(network));
+    // BEAN-AR2-26: and the snapshot's enacted protocol major (served pparams index 12).
+    try {
+      seedMempoolProtocolMajor(
+          mempool,
+          Math.toIntExact(
+              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes))
+                  .major()));
+    } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "snapshot protocol version unreadable; the mempool costs phase-2 at the compiled-in"
+              + " default until an enactment reaches it: "
+              + unreadable);
+    }
+    BlockValidator blockValidator =
+        new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+    blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
+    // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
+    // unit) so time-checking validators agree with the network.
+    blockValidator.setSlotTime(SlotTime.forNetwork(network));
+    // L-PRET: the POOL rule bounds a pool_retirement certificate's epoch against the CURRENT epoch
+    // (cepoch < e <= cepoch + eMax), the one piece of chain context neither rule sequence already
+    // had. Both the follow path and admission resolve it from the slot they already judge at. An
+    // unnamed network leaves both inert — the bound must accept when its context is unknown, never
+    // reject (#156).
+    try {
+      EpochSchedule retirementEpochs = EpochSchedule.forNetwork(network);
+      blockValidator.setEpochOfSlot(retirementEpochs::epochOf);
+      mempool.setEpochOfSlot(retirementEpochs::epochOf);
+    } catch (IllegalArgumentException unknownNetwork) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          "pool-retirement epoch bound: no epoch schedule for network '"
+              + network
+              + "' — the POOL eMax bound stays off");
+    }
+    // HE-C6 flip (2026-06-27): phase-2 block-path enforce now FOLLOWS the enforce posture by
+    // default (alongside header + phase-1). HE-C5 is discharged — per-epoch deployed cost models
+    // (EpochCostModelTable) + enacted PV (EnactedProtocolVersion) made the from-genesis is_valid
+    // aggregate a TRUE oracle, byte-exact across all eras (safeDirection=0/dangerous=0 over 5.7M
+    // redeemers). Override this layer alone with -Dcardano.bean.phase2.enforce=true|false; the
+    // mempool enforces phase-2 independently (admission cannot fork).
+    blockValidator.setPhase2Enforce(
+        EnforcementPosture.resolvePhase2Enforce(
+            enforceValidation, System.getProperty("cardano.bean.phase2.enforce")));
+    LOG.log(
+        System.Logger.Level.WARNING,
+        enforceValidation
+            ? "⚠ phase-1 block validation: ENFORCE mode — bean will REJECT blocks failing"
+                + " phase-1 (only safe after a divergence-clean soak)"
+            : "phase-1 block validation: monitor mode (logs divergences, never rejects)");
+    if (basePoint != null) {
+      mempool.setCurrentSlot(basePoint.slot()); // seed validity-interval admission at the snapshot
+    }
+    // TX-4: judge validity intervals against the wall-clock slot (as cardano-node's mempool
+    // does),
+    // not just the chain tip — a lagging follower must still reject txs already expired in real
+    // time and admit ones whose start slot has passed. networkSystemStart yields a 1s SlotClock
+    // reporting the absolute slot for Preview (Shelley-from-genesis) and Preprod (its 86,400-slot
+    // Byron prefix folded into the anchor); mainnet's 208 Byron epochs are too large to fold, so
+    // there we leave the tip-slot fallback (setWallClockSlot not called).
+    Optional<Instant> systemStart = networkSystemStart(target.magic());
+    if (systemStart.isPresent()) {
+      SlotClock slotClock = new SlotClock(systemStart.get(), Duration.ofSeconds(1));
+      mempool.setWallClockSlot(() -> slotClock.currentSlot(Clock.systemUTC()));
+    }
+    // CONS-1 (first increment): Praos header validation in MONITOR mode — validate each followed
+    // header's operational cert, KES signature, VRF certificate and (where the issuer's stake is
+    // known) the leader-stake threshold, logging any divergence without ever rejecting. The
+    // monitor maintains the snapshot's PraosState nonce, evolving it per header and across epoch
+    // boundaries, so validation extends past the snapshot epoch (the leadership threshold is
+    // deferred there until the per-epoch stake distribution is maintained — see HeaderMonitor).
+    // Gated to Preview/Preprod (where f = 1/20 and the linear epoch schedule hold). Defensive:
+    // any
+    // decode failure disables the monitor, never the node.
+    if (systemStart.isPresent()) {
+      try {
+        headerMonitor =
+            new HeaderMonitor(
+                SnapshotLoader.loadNonces(snapshotStateBytes),
+                SnapshotLoader.loadEpoch(snapshotStateBytes),
+                EpochSchedule.forNetwork(network),
+                SnapshotLoader.loadPoolDistr(snapshotStateBytes),
+                SnapshotLoader.loadOcertCounters(snapshotStateBytes),
+                // K-FPARAM / C-KESGEN: the genesis f, ⌈4k/f⌉ and KES bounds — the same instance
+                // the forge and the multi-peer validators use.
+                praos.activeSlotCoeff(),
+                praos.randomnessStabilisationWindow(),
+                praos.slotsPerKesPeriod(),
+                praos.maxKesEvolutions());
+        // HE-A1: in enforce mode the single-peer follow halts on a header bean rejects (a failed
+        // Praos verify or an opcert-counter violation), rather than only logging the divergence.
+        headerMonitor.setEnforce(enforceValidation);
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🔎 Praos header monitor armed for epoch %d (%s)",
+                SnapshotLoader.loadEpoch(snapshotStateBytes),
+                enforceValidation ? "enforce — rejects diverging headers" : "monitor"));
+      } catch (RuntimeException e) {
+        // A-HIGH-14: under the enforce posture a monitor that cannot be built is FATAL.
+        // Swallowing it to null left the node with no header validation, no tip-divergence forge
+        // gate, and no follow-η source (resolveFollowEpochNonce(null, …) ⇒ the producer
+        // self-maintains η from the snapshot seed, so every block it forges carries a wrong η and
+        // is rejected) — all while the banner read "enforce (halts)". Monitor mode may still
+        // degrade, but the banner then says so.
+        EnforcementPosture.requireWiredUnderEnforce(
+            enforceValidation, "Praos header validation (HeaderMonitor)", false, e);
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "Praos header monitor disabled (MONITOR mode — the follow path will NOT validate"
+                + " headers): "
+                + e);
+      }
+    } else {
+      // No wall-clock system start for this network magic ⇒ no HeaderMonitor at all. Not fatal
+      // (the devnet/Leios magics legitimately run without one), but it must never be silent: the
+      // banner reports the layer UNWIRED, and this line names it at the point of the decision.
+      LOG.log(
+          System.Logger.Level.WARNING,
+          String.format(
+              "⚠ no Praos header monitor for network magic %d (no known system start) — the follow"
+                  + " path does NOT validate headers on this network",
+              target.magic()));
+    }
+    return new Validators(blockValidator, headerMonitor);
+  }
+
+  /**
+   * Resolve the snapshot verification policy (GOD-2 extraction). Split from {@link
+   * #loadVerifiedSnapshot} so the boot can also name the policy on the posture banner
+   * (F-SNAPWARN).
+   */
+  static MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy(
+      boolean producerMode,
+      NetworkTarget target,
+      boolean insecureSnapshot,
+      boolean enforcePinnedSnapshotRoots) {
+    return NodeBootstrap.snapshotVerificationPolicy(
+        producerMode,
+        target.magic(),
+        insecureSnapshot,
+        NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_INSECURE_PUBLIC_PRODUCER_SNAPSHOT")),
+        enforcePinnedSnapshotRoots);
+  }
+
+  /** Load the snapshot bundle under the resolved verification policy (GOD-2 extraction). */
+  static SnapshotBundleLoader.Bundle loadVerifiedSnapshot(
+      MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy,
+      NetworkTarget target,
+      boolean enforcePinnedSnapshotRoots,
+      Path snapshotState,
+      Path ancillaryVkey)
+      throws Exception {
+    return NodeBootstrap.loadSnapshotBundle(
+        snapshotState,
+        ancillaryVkey,
+        snapshotVerificationPolicy,
+        NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots));
+  }
+}
