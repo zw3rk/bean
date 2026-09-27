@@ -199,11 +199,16 @@ public final class ScriptPurposePlan {
         if (need.pointer().tag() == WitnessSet.Redeemer.Tag.SPEND) {
           UtxoEntry spent = need.input() == null || utxo == null ? null : utxo.get(need.input());
           Transaction.Output.OutputDatum datum = spent == null ? null : spent.datum();
-          if (datum == null) {
-            throw new ValidationException(
-                "missing spending datum for " + need.pointer() + " in tx " + id(tx));
-          }
-          if (datum.inline() != null) {
+          if (datum == null || (datum.inline() == null && datum.hash() == null)) {
+            // CIP-69: from PlutusV3 a spending datum is optional. Upstream flags a datum-less
+            // input only for `lang < PlutusV3` (cardano-ledger a8202cd7f3, Alonzo/UTxO.hs:269-273,
+            // getInputDataHashesTxBody -> UnspendableUTxONoDatumHash). V3 binds no datum here;
+            // its ScriptInfo carries Nothing.
+            if (provider.plutus().language().compareTo(WitnessSet.PlutusScript.Language.V3) < 0) {
+              throw new ValidationException(
+                  "missing spending datum for " + need.pointer() + " in tx " + id(tx));
+            }
+          } else if (datum.inline() != null) {
             spendingDatum = datum.inline();
           } else if (datum.hash() != null) {
             String required = HEX.formatHex(datum.hash());
@@ -220,9 +225,6 @@ public final class ScriptPurposePlan {
                       List.of(datum.hash()), datumHashes.stream().map(HEX::parseHex).toList()));
             }
             spendingDatum = datumByHash(witnesses, datum.hash());
-          } else {
-            throw new ValidationException(
-                "missing spending datum for " + need.pointer() + " in tx " + id(tx));
           }
         }
       } else if (!provider
