@@ -97,8 +97,8 @@ final class LeiosParamsFromGenesisTest {
     assertEquals(1, p.minCertificationGap(), "ceil((3*1 + 1 + 1)/1000) = 1");
     assertEquals(
         5,
-        p.certInclusionWindow(),
-        "the SLOT-COUNT window still sums the rounded parts — it is a different quantity");
+        p.reservationTtl(),
+        "the SLOT-COUNT reservation TTL still sums the rounded parts — it is a different quantity");
 
     LeiosParams musashi =
         LeiosParams.fromDijkstraGenesis(

@@ -262,13 +262,14 @@ final class LeiosT2ProductionIT {
 
     // ---- T2.6: bean A forges a Dijkstra RB embedding the certificate ----
     ForgeLoop forge = dijkstraLoop(dir);
-    // deadline-gate: supply the cert only within its inclusion window from the announcing slot.
+    // reservation gate: supply the cert only while the announced EB still holds its
+    // transaction reservation (LeiosParams.reservationTtl; not a certificate deadline).
     forge.setLeiosCertSource(
         slot ->
-            params.withinCertDeadline(announceSlot, slot)
+            params.withinReservation(announceSlot, slot)
                 ? Optional.of(cert.encode())
                 : Optional.empty());
-    long forgeSlot = announceSlot + params.equivocationWindow() + 1; // within the deadline
+    long forgeSlot = announceSlot + params.equivocationWindow() + 1; // within the reservation
     ForgeLoop.Forged forged =
         forge.forgeSlot(forgeSlot, bytes(4, 32), Ratio.of(1, 1), Ratio.of(1, 1)).orElseThrow();
 
