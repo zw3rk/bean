@@ -113,15 +113,8 @@ sourceSets["main"].resources.srcDir(buildInfoDir)
 tasks.named("processResources") { dependsOn(generateBuildInfo) }
 
 tasks.test {
-    // node-app unit tests that exercise FFM (e.g. DalekBatchVerifierTest) need native access and the
-    // in-repo ed25519-dalek cdylib path; the affected test self-skips when the lib is absent, so the
-    // JVM-only build still passes without the Rust toolchain.
+    // node-app unit tests that exercise FFM (libsodium, blst) need native access.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
-    val batchLib = project(":crypto-ffi-sodium")
-        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
-    if (batchLib.exists()) {
-        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
-    }
     // #77 follow-path fail-open toggles: a `-D` on the gradle CLI sets the property on the daemon,
     // not this forked test JVM — forward the kill-switch + quorum override so a test/soak can pin the
     // old ban-all behaviour or a custom quorum explicitly.
@@ -213,8 +206,7 @@ tasks.register<Test>("bootHarnessTest") {
     // Same daemon-vs-forked-JVM gotcha as tasks.test: forward the native paths the boot needs.
     listOf(
             "cardano.bean.libsodium.path",
-            "cardano.bean.libblst.path",
-            "cardano.bean.libed25519batch.path")
+            "cardano.bean.libblst.path")
         .forEach { p -> System.getProperty(p)?.let { systemProperty(p, it) } }
 }
 tasks.named("check") { dependsOn("bootHarnessTest") }
@@ -416,13 +408,6 @@ tasks.register<JavaExec>("genesisReplay") {
     (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }
-    // The in-repo ed25519-dalek batch cdylib (make ed25519-batch-lib) — used for the settled-history
-    // witness fast path. Optional: the replay keeps the libsodium per-verify if it is not built.
-    val batchLib = project(":crypto-ffi-sodium")
-        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
-    if (batchLib.exists()) {
-        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
-    }
     // Forward the phase-2 soak system properties to the forked JVM. A `-D` on the gradle CLI sets
     // the property on the daemon, not on this JavaExec child — so the concurrent-evaluation toggle
     // (ADR-0029, cardano.bean.phase2.parallel=N) and the forensic-capture dir
@@ -493,13 +478,6 @@ tasks.register<JavaExec>("fromGenesisSync") {
     maxHeapSize = project.findProperty("syncHeap")?.toString() ?: "12g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
-    // The in-repo ed25519-dalek batch cdylib (make ed25519-batch-lib) — the settled-history witness
-    // fast path (~2-3x). Optional: the sync keeps the libsodium per-verify if it is not built.
-    val batchLib = project(":crypto-ffi-sodium")
-        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
-    if (batchLib.exists()) {
-        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
-    }
     if (project.hasProperty("syncArgs")) {
         args((project.property("syncArgs") as String).split(" "))
     }
@@ -517,33 +495,7 @@ tasks.register<JavaExec>("turboSync") {
     maxHeapSize = project.findProperty("turboHeap")?.toString() ?: "20g"
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
-    val batchLib = project(":crypto-ffi-sodium")
-        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
-    if (batchLib.exists()) {
-        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
-    }
     if (project.hasProperty("turboArgs")) {
         args((project.property("turboArgs") as String).split(" "))
-    }
-}
-
-// Witness-verify A/B microbench (#21): libsodium per-verify vs ed25519-dalek batch, on a real
-// witness-dense window. Run:
-//   gradle :node-app:witnessBench -PwitnessArgs="<immutable-dir> <startChunk> <nChunks> <passes>"
-tasks.register<JavaExec>("witnessBench") {
-    group = "verification"
-    description = "Bench UTXOW witness verify: libsodium per-verify vs ed25519-dalek batch."
-    mainClass.set("com.zw3rk.bean.node.replay.WitnessBench")
-    classpath = sourceSets["main"].runtimeClasspath
-    maxHeapSize = project.findProperty("witnessHeap")?.toString() ?: "4g"
-    jvmArgs("--enable-native-access=ALL-UNNAMED")
-    resolveLibsodiumPath()?.let { systemProperty("cardano.bean.libsodium.path", it) }
-    val batchLib = project(":crypto-ffi-sodium")
-        .file("native/ed25519-batch/target/release/${System.mapLibraryName("ed25519batch")}")
-    if (batchLib.exists()) {
-        systemProperty("cardano.bean.libed25519batch.path", batchLib.absolutePath)
-    }
-    if (project.hasProperty("witnessArgs")) {
-        args((project.property("witnessArgs") as String).split(" "))
     }
 }

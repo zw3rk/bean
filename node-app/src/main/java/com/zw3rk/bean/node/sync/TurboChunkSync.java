@@ -117,7 +117,7 @@ public final class TurboChunkSync {
           chunk = ready.remove(idx);
         }
         // Each chunk's blocks validated + stored in one batch — the store's shard-parallel fold +
-        // dalek batch run across all cores (the chunk is all-segwit for the deep eras).
+        // witness check run across all cores (the chunk is all-segwit for the deep eras).
         List<ImmutableChunk.Block> blocks = ImmutableChunk.blocks(chunk);
         List<byte[]> raw = new ArrayList<>(blocks.size());
         for (ImmutableChunk.Block b : blocks) {

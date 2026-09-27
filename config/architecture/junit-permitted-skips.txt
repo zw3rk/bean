@@ -42,8 +42,6 @@ com.zw3rk.bean.plutus.uplc.PluCDifferentialTest
 com.zw3rk.bean.plutus.uplc.UplcDifferentialProperties
 
 # -- Gated on optional native/soak inputs.
-com.zw3rk.bean.crypto.sodium.Ed25519BatchNativeTest
-com.zw3rk.bean.node.replay.DalekBatchVerifierTest
 com.zw3rk.bean.node.NetworkReadTimeoutSoak
 
 # -- BEAN-AR2-30: integrationTest suites. Until `make integration-check` existed these ran in no

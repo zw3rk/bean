@@ -29,11 +29,10 @@ import java.util.Optional;
  * tip <b>T</b>, the ~stale settled gap between them is handed, unhelpfully, to the serial live
  * follower (one core, per-block libsodium verify). TURBO catches that gap up with the from-genesis
  * bulk pipeline — but <b>only the SETTLED span</b> {@code [S, T−k]} (k = the security parameter, in
- * blocks) is safe to bulk-fetch out of order and batch-verify: settled history cannot reorg, so its
- * ranges are independent and the cofactored ed25519-dalek batch verify accepts exactly what strict
- * per-verify does. The <b>volatile tail</b> {@code (T−k, T]} (the last k blocks) stays on the
- * serial live follower with per-header VRF/KES + libsodium verify — TURBO must <b>never</b>
- * bulk-fetch it.
+ * blocks) is safe to bulk-fetch out of order and verify in bulk: settled history cannot reorg, so
+ * its ranges are independent. The <b>volatile tail</b> {@code (T−k, T]} (the last k blocks) stays
+ * on the serial live follower with per-header VRF/KES + libsodium verify — TURBO must
+ * <b>never</b> bulk-fetch it.
  *
  * <p>These are the pure decisions that place the settled boundary and drive the catch-up loop:
  *

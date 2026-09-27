@@ -16,10 +16,8 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
@@ -29,109 +27,85 @@ import com.zw3rk.bean.ledger.conway.Witnessing;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Random;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * C-BATCHACC: a chunk that ed25519-dalek's {@code verify_batch} accepts must still get libsodium's
- * verdict. dalek's batch runs no small-order or canonical-encoding checks, so it accepts signatures
- * libsodium (and so cardano-node) rejects. The negative case is the smallest such signature; the
- * positive case is every real vkey witness in the repository's block fixtures. Gated on the {@code
- * libed25519batch} cdylib, like {@link DalekBatchVerifierTest}.
+ * C-BATCHACC: the replay and bulk-sync witness pass ({@link MultiEraReplay#verifyWitnessBatch})
+ * gives libsodium's verdict, signature by signature. It used to run ed25519-dalek's batch verifier,
+ * which accepts signatures libsodium (and so cardano-node) rejects; that path is removed. The
+ * negative case is the smallest such signature; the positive case is every real vkey witness in the
+ * repository's block fixtures.
  */
 final class Regression_batchacc_dalek_accept_rechecked {
 
-  private static MultiEraReplay.BatchVerifier dalek;
+  private static final String CONWAY_FIXTURE = "/block/preview-conway-block-txs.cbor";
 
-  @BeforeAll
-  static void requireNativeLib() {
-    String p = System.getProperty("cardano.bean.libed25519batch.path");
-    assumeTrue(
-        p != null && Files.isRegularFile(Path.of(p)),
-        "libed25519batch not built — skipping the dalek re-check regression");
-    dalek = DalekBatchVerifier.create().orElse(null);
-    assumeTrue(dalek != null, "dalek batch verifier could not load");
-  }
-
-  /** Public key = identity (order 1), R = identity, S = 0: dalek's equation holds trivially. */
-  private static Witnessing.VkeyVerification smallOrderForgery() {
+  /**
+   * Public key = identity (order 1), R = identity, S = 0: dalek's batch equation holds trivially.
+   */
+  private static WitnessSet.VkeyWitness smallOrderForgery() {
     byte[] identity = new byte[32];
     identity[0] = 1;
     byte[] sig = new byte[64];
     System.arraycopy(identity, 0, sig, 0, 32);
-    byte[] msg = new byte[32];
-    msg[0] = 42;
-    return new Witnessing.VkeyVerification(identity, msg, sig);
+    return new WitnessSet.VkeyWitness(identity, sig);
+  }
+
+  /** A real transaction carrying the forged witness (the forgery signs any message). */
+  private static Witnessing.TxWitnesses forgedTx() throws IOException {
+    Witnessing.TxWitnesses real = MultiEraReplay.witnessBatchOfBlock(read(CONWAY_FIXTURE)).get(0);
+    return new Witnessing.TxWitnesses(real.tx(), new WitnessSet(List.of(smallOrderForgery())));
   }
 
   @Test
-  void smallOrderForgeryIsRejected() {
-    Witnessing.VkeyVerification forged = smallOrderForgery();
+  void smallOrderForgeryIsRejected() throws IOException {
+    WitnessSet.VkeyWitness forged = smallOrderForgery();
     assertFalse(
-        Ed25519.verify(forged.vkey(), forged.message(), forged.signature()),
-        "libsodium rejects the small-order key");
-    assertFalse(dalek.allValid(List.of(forged)), "a dalek accept must not override libsodium");
+        Ed25519.verify(forged.vkey(), new byte[32], forged.signature()),
+        "the Ed25519 backend rejects the small-order key");
+    assertFalse(MultiEraReplay.verifyWitnessBatch(List.of(forgedTx())));
   }
 
   @Test
-  void smallOrderForgeryIsRejectedInsideAFullChunkOfValidSignatures() {
-    Random rnd = new Random(7);
-    List<Witnessing.VkeyVerification> v = new ArrayList<>();
-    for (int i = 0; i < 511; i++) {
-      byte[] secret = new byte[32];
-      rnd.nextBytes(secret);
-      byte[] msg = new byte[32];
-      rnd.nextBytes(msg);
-      v.add(
-          new Witnessing.VkeyVerification(
-              Ed25519.derivePublicKey(secret), msg, Ed25519.sign(secret, msg)));
-    }
-    v.add(300, smallOrderForgery());
-    assertFalse(dalek.allValid(v));
+  void smallOrderForgeryIsRejectedAmongRealWitnesses() throws IOException {
+    List<Witnessing.TxWitnesses> batch =
+        new ArrayList<>(
+            MultiEraReplay.witnessBatchOfBlock(read("/block/preview-babbage-block-invalid.cbor")));
+    batch.add(batch.size() / 2, forgedTx());
+    assertFalse(MultiEraReplay.verifyWitnessBatch(batch));
   }
 
   /** The segregated real blocks that carry vkey witnesses (Babbage: 10, Conway: 1). */
   @ParameterizedTest
-  @ValueSource(
-      strings = {
-        "/block/preview-babbage-block-invalid.cbor",
-        "/block/preview-conway-block-txs.cbor"
-      })
+  @ValueSource(strings = {"/block/preview-babbage-block-invalid.cbor", CONWAY_FIXTURE})
   void everyRealWitnessIsStillAccepted(String fixture) throws IOException {
-    assertAcceptedByBoth(
-        fixture,
-        Witnessing.flattenVkeyVerifications(MultiEraReplay.witnessBatchOfBlock(read(fixture))));
+    List<Witnessing.TxWitnesses> batch = MultiEraReplay.witnessBatchOfBlock(read(fixture));
+    assertFalse(Witnessing.flattenVkeyVerifications(batch).isEmpty(), fixture + " has witnesses");
+    assertTrue(MultiEraReplay.verifyWitnessBatch(batch), fixture);
   }
 
-  /** The real 330-transaction magic-164 Dijkstra block (non-segregated body). */
+  /**
+   * The real 330-transaction magic-164 Dijkstra block (non-segregated body). The replay's segwit
+   * decoder cannot read this shape, so its witnesses are checked on the same per-signature verify
+   * directly, each against the hash of its raw transaction body.
+   */
   @Test
   void everyWitnessOfTheReal330TransactionDijkstraBlockIsStillAccepted() throws IOException {
-    String fixture = "/leios/rb-67555-dijkstra-nonseg-330tx.cbor";
-    BlockView view = BlockView.decode(read(fixture));
-    List<Witnessing.VkeyVerification> v = new ArrayList<>();
+    BlockView view = BlockView.decode(read("/leios/rb-67555-dijkstra-nonseg-330tx.cbor"));
+    int checked = 0;
     for (ConwayBlockBody.BlockTransaction tx :
         ConwayBlockBody.decodeNonSegregated(view.bodySegments().get(0)).transactions()) {
-      byte[] txId = Blake2b.hash256(tx.bodyBytes()); // the id is the hash of the raw body bytes
+      byte[] txId = Blake2b.hash256(tx.bodyBytes());
       for (WitnessSet.VkeyWitness w : tx.witnessSet().vkeyWitnesses()) {
-        v.add(new Witnessing.VkeyVerification(w.vkey(), txId, w.signature()));
+        assertTrue(Ed25519.verify(w.vkey(), txId, w.signature()), "witness " + checked);
+        checked++;
       }
     }
-    assertAcceptedByBoth(fixture, v);
-  }
-
-  private static void assertAcceptedByBoth(String fixture, List<Witnessing.VkeyVerification> v) {
-    assertFalse(v.isEmpty(), fixture + " must carry vkey witnesses");
-    assertTrue(
-        v.stream().allMatch(w -> Ed25519.verify(w.vkey(), w.message(), w.signature())),
-        "libsodium accepts every witness of the real fixture " + fixture);
-    assertEquals(true, dalek.allValid(v), fixture + " (" + v.size() + " witnesses)");
+    assertTrue(checked > 0, "the fixture carries vkey witnesses");
   }
 
   private static byte[] read(String resource) throws IOException {

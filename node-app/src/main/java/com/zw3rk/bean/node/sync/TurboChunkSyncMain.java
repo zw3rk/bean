@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.sync;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.genesis.ByronGenesis;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
-import com.zw3rk.bean.node.replay.DalekBatchVerifier;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.charset.StandardCharsets;
@@ -29,8 +28,8 @@ import java.nio.file.Path;
 /**
  * Drive the {@link TurboChunkSync} — the turbo bulk-chunk path that bypasses the ChainSync header
  * limit (M8-net #29). Pulls immutable chunk files in parallel from a local dir or an HTTP mirror,
- * seeds the Byron genesis UTxO, and validates + stores them with the sharded fold + ed25519-dalek
- * batch verify.
+ * seeds the Byron genesis UTxO, and validates + stores them with the sharded fold and the parallel
+ * per-signature libsodium witness check.
  *
  * <p><b>Not the peer turbo.</b> This is the <em>chunk-bulk</em> path and REQUIRES a source
  * (`--dir`/`--mirror`). The <em>peer-CDN</em> turbo — parallel N2N BlockFetch over peers, needing no
@@ -82,18 +81,6 @@ public final class TurboChunkSyncMain {
     long start = System.nanoTime();
     try (ImmutableDb db = new ImmutableDb(dbPath)) {
       MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
-      DalekBatchVerifier.create()
-          .ifPresentOrElse(
-              bv -> {
-                replay.useBatchVerifier(bv);
-                LOG.log(
-                    System.Logger.Level.INFO,
-                    "[turbo] UTXOW witness: ed25519-dalek batch (settled-history)");
-              },
-              () ->
-                  LOG.log(
-                      System.Logger.Level.INFO,
-                      "[turbo] UTXOW witness: per-verify (run make ed25519-batch-lib)"));
 
       // Seed the genesis UTxO so the chunks' transactions resolve (settled-history validation).
       if (byronGenesis != null && fromChunk == 0 && db.size() == 0) {
