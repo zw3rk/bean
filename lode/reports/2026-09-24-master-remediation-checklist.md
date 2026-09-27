@@ -32,9 +32,9 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
 - [x] **L-W35** — `ef54ebd75` — residual **D-IDXRANGE**
 - [x] **L-SLOT** — `91ade5874` — residual **R-GATEBSLOT**
 - [x] **M-BATCH** — `281477e7d` — residual **M-BATCH2**
-- [~] **L-FEE** — PARTIAL → **L-FEE-DJ**, **L-EXU**
-- [~] **L-RAT** — PARTIAL → **L-ENACT2**
-- [~] **N-TXS** — PARTIAL → **L-BODY10S**
+- [x] **L-FEE** — both residuals closed: **L-FEE-DJ** (`393d76b5e`) and **L-EXU** (`2e8d1712e`). (was: PARTIAL)
+- [x] **L-RAT** — residual **L-ENACT2** closed (`b336adcce` + RatifyMonitor path `e4e046972`). (was: PARTIAL)
+- [x] **N-TXS** — residual **L-BODY10S** closed (`5f1fd9541`). (was: PARTIAL)
 
 ---
 
@@ -265,7 +265,7 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ### Low, OPEN, unchanged
 
-- [ ] **C-SCRATCH** — Low
+- [x] **C-SCRATCH** — **FIXED `7b867eb0a`, merged `8dd619f87`** — growable Blake2b/Ed25519 scratch buffers get their own `Arena.ofAuto()`, so superseded buffers are released. (was: Low)
 - [x] **N-KA** — **FIXED `2e65e152a`, merged `611d49ba2` (green 9,616)** — exact-length, 16-bit cookie, full-tag compare as `codecKeepAlive`. (was: Low)
 - [x] **N-PS** — **FIXED `f6e0fcdb3` + owner-approved test inversion `c0015f4e3`, merged `2724461ef` (green 9,631)** — oversize reply = `PeerSharingProtocolViolation`, connection closed (incl. the capture transport link). Also fixed: PeerSharing tag / amount narrowing (`3a015e6e5`, 2^63 amount read negative) and N2C version keys (`0c3ef947c`, unknown keys skipped as Haskell). (was: **Memory claim REFUTED (5,760-byte cap = Haskell MTU).** Real divergence: oversize reply truncated instead of `PeerSharingProtocolViolation`. Owner: match upstream (test inversion approved) — in progress on `fix/network-legacy-2`, with N2C version-key and PeerSharing tag narrowing. (was: Low))
 
@@ -465,7 +465,7 @@ These are the ten the 09-23 checklist would have you skip entirely.
       The genuine architecture drift the review does record is **ARCH-GOD** (`FullNodeMain`, 6440
       lines) and **ARCH-DUAL**, both already listed under Medium. The matrix's 74 total is likewise
       the review's 80 with that same six-item undercount.
-- [ ] **L-SNAP is an unknown, not a sized item** — carried as High *and* listed among what the review
+- [x] **RESOLVED 2026-09-25/26: L-SNAP fixed (`a9eed2151`) and followed up (34-byte keys, reader, verbatim datums; merged `b75ede16a`), proven end to end on a real 3.2M-output preview snapshot and cross-checked against Koios datum hashes.** — **L-SNAP is an unknown, not a sized item** — carried as High *and* listed among what the review
       explicitly did not verify this pass (`SnapshotLoader` MemPack not re-derived).
 
 ## Operational, not code
