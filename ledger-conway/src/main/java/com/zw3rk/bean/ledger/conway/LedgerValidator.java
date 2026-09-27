@@ -586,6 +586,15 @@ public final class LedgerValidator implements AdmissionRules {
    * action resolution. Those facts may have changed, or may have been supplied by a mempool
    * predecessor omitted from the packed subset.
    */
+  /**
+   * L-NET: the W-2 created-output address-shape rule on its own, for the forge-time re-check of a
+   * packed subset. Skipped, as everywhere, when this validator has no expected network ({@code -1}
+   * test mode).
+   */
+  public void requireCreatedOutputAddresses(Transaction tx) {
+    requireOutputAddresses(tx);
+  }
+
   public void requireParentStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
       requireValueConservation(tx);

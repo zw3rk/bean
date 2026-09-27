@@ -103,7 +103,9 @@ final class ForgeRetention {
     LedgerValidator parentStateValidator =
         forgeUtxo == null || parentState.pparams() == null
             ? null
-            : new LedgerValidator(forgeUtxo, parentState.pparams());
+            // L-NET: the mempool's own network, so the network-dependent rules (and the
+            // address-shape re-check below) run here as they did at admission.
+            : new LedgerValidator(forgeUtxo, parentState.pparams(), parentState.networkId());
     if (parentStateValidator != null) {
       CertStateSource certStateSource = parentState.certState();
       CertState certState =
@@ -160,6 +162,20 @@ final class ForgeRetention {
                   + " before signing: "
                   + doesNotDrain.getMessage()
                   + " (#204 — the packed subset is not the held set)");
+          continue;
+        }
+      }
+      if (parentStateValidator != null) {
+        try {
+          parentStateValidator.requireCreatedOutputAddresses(tx.transaction());
+        } catch (ValidationException malformed) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚒️  dropping packed tx "
+                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " before signing: "
+                  + malformed.getMessage()
+                  + " (L-NET)");
           continue;
         }
       }

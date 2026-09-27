@@ -511,16 +511,21 @@ public final class Mempool {
       CertStateSource certState,
       boolean certStateRequired,
       Supplier<GovState> govState,
-      boolean govStateRequired) {}
+      boolean govStateRequired,
+      int networkId) {}
 
-  /** Parent state pinned for one final forge-subset validation pass. */
+  /**
+   * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
+   * mempool's own expected network (L-NET), or {@code -1} in the no-network test mode.
+   */
   public record ForgeValidationState(
       Map<Transaction.Input, UtxoEntry> base,
       ProtocolParams pparams,
       CertStateSource certState,
       boolean certStateRequired,
       GovState govState,
-      boolean govStateRequired) {}
+      boolean govStateRequired,
+      int networkId) {}
 
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
@@ -1246,7 +1251,8 @@ public final class Mempool {
             certStateSource,
             certStateRequired,
             govStateSource,
-            govStateRequired);
+            govStateRequired,
+            networkId);
   }
 
   /**
@@ -1465,7 +1471,8 @@ public final class Mempool {
         sources.certState(),
         sources.certStateRequired(),
         sources.govState() == null ? null : sources.govState().get(),
-        sources.govStateRequired());
+        sources.govStateRequired(),
+        sources.networkId());
   }
 
   /**
@@ -3813,7 +3820,8 @@ public final class Mempool {
         shadowNow != decisionNow
             && !frontier.wouldRefuseAt(decisionNow, maxAgeSlots)
             && frontier.wouldRefuseAt(shadowNow, maxAgeSlots);
-    String pairs = detail == null || detail.isEmpty() ? "(none recorded)" : String.join(", ", detail);
+    String pairs =
+        detail == null || detail.isEmpty() ? "(none recorded)" : String.join(", ", detail);
     if (clockFlipped && droppedCount > 0) {
       revalShadowClockDivergences++;
       LOG.log(
