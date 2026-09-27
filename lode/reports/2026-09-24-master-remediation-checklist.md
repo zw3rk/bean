@@ -213,7 +213,7 @@ plausible link, `P` plausible. Severity is the review's, except where a later pa
       _consensus · activation: flush error_
 - [x] **S-IMM-FORCEORDER** — Low— `C` — **FIXED `088d428c6`** — older dirty segments forced before the new record — Forced append fsyncs the new segment before the older dirty one  
       _storage · activation: latent_
-- [~] **C-BATCHACC** — **CONFIRMED — Dalek batch accepts a witness libsodium rejects** (identity key, R=identity, S=0); docs corrected `432b92710`. Owner: re-check every batch accept with libsodium — in progress on `fix/batch-recheck`. (was: Low — `C` — Dalek batch accept not re-checked against libsodium (replay-only today)  )
+- [x] **C-BATCHACC** — **FIXED — batch verifier REMOVED (owner decision).** `8c8b0460c` libsodium re-check (merged `5934f7102`), then `8af5c6291` removed Dalek batch, Rust crate and callers; every witness via per-signature libsodium (~26% faster than batch+re-check). `Regression_batchacc_dalek_accept_rechecked` rejects the identity/identity/0 witness and accepts every real fixture witness. (was: **CONFIRMED — Dalek batch accepts a witness libsodium rejects** (identity key, R=identity, S=0); docs corrected `432b92710`. Owner: re-check every batch accept with libsodium — in progress on `fix/batch-recheck`. (was: Low — `C` — Dalek batch accept not re-checked against libsodium (replay-only today)  ))
       _node-app · activation: replay_
 - [x] **L-PARTIAL** — **ESTABLISHED but unreachable; defensive reorder `de1bb7475`, merged `611d49ba2` (green 9,616)** — handle + both overlays computed then assigned together. Residual: reward-account overlay still updated inside `validate()` (also unobservable). (was: Low — `P` — Gate B cert/gov overlays advance before `state.apply`  )
       _node-app · activation: apply throw_
@@ -249,8 +249,8 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 ### Medium, OPEN, unchanged (one grouped row in the review)
 
-- [ ] **L-A4r** — Medium
-- [ ] **L-TRACK** — Medium
+- [x] **L-A4r** — **FIXED (partial) `a4d6472e2`, merged `096922295`** — candidate forks armed with their epoch's pparams AND enacted major. Residual (filed L-A4r-AHEAD): a candidate past the live tip's epoch still gets the latest known major. (was: Medium)
+- [x] **L-TRACK** — **FIXED `eb719283b`, merged `096922295`** — a novel earlier-slot block inside the k-deep undo journal now throws (like `SnapshotUtxoLsm`) instead of silently dropping from σ; below the window the old skip stays. LIVENESS NOTE: a caller feeding a fork without `rollbackTo` now wedges loudly; soak before deploy. (was: Medium)
 - [x] **N-SDU** — **FIXED `c593472d8`, merged `611d49ba2` (green 9,616)** — one interruptible 30 s deadline over header remainder + payload (ouroboros-network value), watchdog closes the bearer; no deadline on the first header byte. 270–430 ns/SDU measured. (was: Medium)
 - [x] **P-FLAT** — **FIXED `d9dc3ba3e`, merged `798fb72d8`** — filler grammar, UTF-8 strictness, PV11 bounds. The sharpened 4096-bit RSA claim was REFUTED (cap is 4,102 bits). Owner decision: enforce missing-filler and lift the integer cap to match upstream — in progress on `fix/script-integrity-strict`. (was: Medium — sharpened: a 4096-bit RSA modulus zigzags to 4097 bits and is false-rejected by `MAX_NATURAL_BITS`)
 - [x] **P-EQ** — **FIXED `7095fbade` + `be1ba2b41`, merged `798fb72d8`** — measured first: 834.7 ms/816.6 ms quadratic → 0.29 ms/1.16 ms linear; old code kept as the test oracle. ConformanceTest 999/0 before and after. (was: Medium)
@@ -267,14 +267,14 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 - [ ] **C-SCRATCH** — Low
 - [x] **N-KA** — **FIXED `2e65e152a`, merged `611d49ba2` (green 9,616)** — exact-length, 16-bit cookie, full-tag compare as `codecKeepAlive`. (was: Low)
-- [~] **N-PS** — **Memory claim REFUTED (5,760-byte cap = Haskell MTU).** Real divergence: oversize reply truncated instead of `PeerSharingProtocolViolation`. Owner: match upstream (test inversion approved) — in progress on `fix/network-legacy-2`, with N2C version-key and PeerSharing tag narrowing. (was: Low)
+- [x] **N-PS** — **FIXED `f6e0fcdb3` + owner-approved test inversion `c0015f4e3`, merged `2724461ef` (green 9,631)** — oversize reply = `PeerSharingProtocolViolation`, connection closed (incl. the capture transport link). Also fixed: PeerSharing tag / amount narrowing (`3a015e6e5`, 2^63 amount read negative) and N2C version keys (`0c3ef947c`, unknown keys skipped as Haskell). (was: **Memory claim REFUTED (5,760-byte cap = Haskell MTU).** Real divergence: oversize reply truncated instead of `PeerSharingProtocolViolation`. Owner: match upstream (test inversion approved) — in progress on `fix/network-legacy-2`, with N2C version-key and PeerSharing tag narrowing. (was: Low))
 
 
 ---
 
 ## Filed since the review
 
-- [ ] **T-STALLFLAKE — a stall that should last 2 000 ms has twice measured 1 999 ms.**
+- [x] **ROOT-CAUSED + FIXED `6a8fb4912`, merged `8dd619f87`**: production bug — stall sleep truncated sub-ms remainders to 0 and conceded early (1,999.4 ms); now rounds up; deterministic fake-clock regression; bound not loosened — **T-STALLFLAKE — a stall that should last 2 000 ms has twice measured 1 999 ms.**
       `Regression_closure_stall_before_conceding_body_only` asserts `elapsedMillis >= 2_000` after
       `setClosureStallMillis(2_000)` (`:195-207`) and has failed twice on 2026-09-25 with "was
       1999ms", passing on rerun. **Do not "fix" this by loosening the bound** — the arithmetic says
@@ -392,7 +392,7 @@ These are the ten the 09-23 checklist would have you skip entirely.
       snapshot-only `setEnactedIdsForEpoch`: `expected: <100000000000> but was: <0>` — the measured
       symptom exactly). Green: ledger-conway 1650/0/0, consensus 678/0/0, node-app 2728/0/0.
 
-- [ ] **L-REFUND-DREPSEED** — a snapshot boot seeds stake deposits but NOT DRep deposits, so every
+- [x] **L-REFUND-DREPSEED** — **FIXED `21105a36c`, merged `65802ae84` (green on `8dd619f87` after load-flake rerun)** — bigger than filed: NO DRep deposit was kept across blocks. New `LedgerState.drepDeposits` (certs 16/17, reorg undo, snapshot seed from DRepState[2]), wired to validator + mempool; checkpoint **v9** (22nd field; written only when non-empty, v2–v8 still load). Also `e4e046972`: L-ENACT2 retry on `RatifyMonitor`, and BEAN-AR2-26 mempool protocol major seeded (magic-164 mempool now PV12). (was: a snapshot boot seeds stake deposits but NOT DRep deposits, so every)
       pre-snapshot DRep falls back to the parameter bound instead of the exact recorded-deposit
       equality. The data is there and deliberately skipped: `SnapshotGovStateLoader:235-243` decodes
       `DRepState = [drepExpiry, drepAnchor, drepDeposit, drepDelegs]` and then
@@ -437,6 +437,19 @@ These are the ten the 09-23 checklist would have you skip entirely.
 
 - [ ] **L-DISJ-ENABLE** — before enabling the `ScriptPurposePlan` family by default: allow PlutusV3 spends without a datum (CIP-69; upstream flags only `lang < PlutusV3`), collapse duplicate redeemer pointers as upstream `Map.fromList` instead of rejecting, then replay real blocks.
 
+- [x] **P-PEEL raw-flat** — owner decision: refuse unwrapped scripts. **FIXED `af0a795d2` + approved fixture repairs `ab892512e`, `c1a3b833f`, merged `45202d803` (green 9,617)**; ConformanceTest 999/0.
+- [x] **P-FLAT filler + integer cap** — owner decision: match upstream. **FIXED `ae72736b3` (+ approved repair `950dac4e7`, inverted test `adcbef79c`), merged `c033e6932`** — filler enforced; no integer width cap (upstream has none), O(n) literal decode bounded by script size.
+- [x] **A-ERA-FORGE pre-Conway** — owner decision: refuse majors 0–8. **FIXED `c19561aa6` (+ approved `Regression_75` move `da55ed9f3`), merged `d96b9547e`**; majors 9–12 byte-identical.
+- [ ] **L-A4r-AHEAD** — a candidate fork block in an epoch the live tip has not entered still gets the latest known major/pparams; closing it needs RATIFY computed one epoch ahead.
+- [ ] **L-NET-POINTER** — pointer addresses (types 4/5) accept `length >= 32`; upstream decodes 32/16/16-bit pointers from PV9 and refuses trailing bytes from PV7. Needs the enacted major on every output-creating path.
+- [ ] **N-HS-RESIDUE** — handshake: bean accepts out-of-order/repeated recognised versions (Haskell `decodeVersions` fails them); bean rejects the whole proposal on malformed data for a known version (Haskell decodes only the chosen version, replies `HandshakeDecodeError`).
+- [ ] **ISVALID-ENFORCE** — the four ISVALID-GAPS rules count-and-log on the block path; flip each `-D…blockEnforce` (treasuryValue, wdrlDelegated, invalidTxRules, refScriptBlockCap) only after a follow soak / from-genesis replay shows 0 divergences. Rule-3 flip needs owner approval to fix `Regression_rul03_isvalid_certs_rules_gated`'s unbalanced fixture.
+- [ ] **FORGE-REFSCRIPT-BUDGET** — the forge packs with no per-block reference-script budget (BBODY 1 MiB), so bean could forge a block stock nodes reject.
+- [ ] **M-GOD2-RESIDUE** — held Plutus txs are still evaluated under the mempool lock on the full rebuild after a pparam change and on rollback re-admit.
+- [ ] **LEIOS-CERTDEADLINE-DOC** — `LeiosParams.certDeadlineSlot` treats `3·L_hdr+L_vote+L_diff` as an UPPER bound ("must land within"); upstream uses it only as a lower bound. Harmless today; rename/correct.
+- [ ] **REPLAY-LIBSODIUM-REQUIRE** — `GenesisReplayMain`/`FromGenesisSyncMain`/`TurboChunkSyncMain` call `installLibsodiumEd25519()` (silent BouncyCastle fallback); consider `requireLibsodiumEd25519()`.
+- [ ] **L-CERT — NOT MERGED (checklist error corrected).** `964a9fe52` + `ba51f1742` were never on the integration branch. Crypto review 2026-09-27: C1 producer hard-rejects network-valid CertRBs (current committee, hard-coded τ); C2 pool-params `leios_key` unstamped (no lag/expiry); C3 committee size read at the wrong time; followers at HEAD fold every certified closure (state-correct). Owner decision: OBSERVE-ONLY until proven — fix C1–C3, verify and count on every node, always fold; enforcement gated on C4 (real magic-164 CertRB + ledger-state fixture and a live verified-ratio soak). In progress on `fix/leios-certfollow` with L-CERTFOLLOW.
+
 ## Not findings — tracked so they are not rediscovered
 
 - [x] **P4 architectural debt — RESOLVED 2026-09-24: there are no 16 missing items.** The "18" is a
@@ -478,14 +491,14 @@ These are the ten the 09-23 checklist would have you skip entirely.
       local branch — but the nixops unit must pass `--shelley-genesis` first. Suggest shipping
       `config/mainnet/shelley-genesis.json` the way the repo already ships Preview's.
 
-- [ ] **`make policy-check` fails `boundary-check` when any nested worktree exists.** The
+- [x] **FIXED `f189f178d` + `46baa3325`, merged `8dd619f87`**: gate skips dirs with their own `.git`; 3 undocumented config keys documented; `make policy-check` rc=0 in a nested worktree — **`make policy-check` fails `boundary-check` when any nested worktree exists.** The
       integration-wiring self-test walks `.worktrees/` and `.claude/worktrees/` and reports their
       projects as unwired ("Add them to INTEGRATION_PROJECTS"). Hit while the L-CERT and agent
       worktrees were present. The secret-scan gate this used to fail on is now fixed (`b7c74b2c6`)
       and 15 gates pass, so this is the next one down. Either exclude nested worktrees from the
       scan or prune worktrees before running it.
 
-- [ ] **S-IMM-CRC makes synthetic-block fixtures unusable through the production boot path.** Not a
+- [x] **FIXED `9a93513c8`, merged `8dd619f87`**: `SettledBlockFixtures` builds real-header synthetic chains that pass production content verification; K-KPARAM test moved onto the real boot path (`56f60576f`, owner-approved) — **S-IMM-CRC makes synthetic-block fixtures unusable through the production boot path.** Not a
       defect in either fix — the verifier correctly refuses bytes that do not hash to the identity
       they are indexed under — but any test that plants `new ChainDb.Block(...)` with a made-up hash
       and then reads it back through `FullNodeMain.openChainDb` will now get a `StorageException`.
