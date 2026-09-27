@@ -52,8 +52,10 @@ final class Phase2AdmitFixture {
 
   static WitnessSet.PlutusScript v3(String program) {
     UplcAst.Program p = UplcParser.toDeBruijn(UplcParser.parse(program));
+    // One CBOR byte-string wrapper around the flat bytes, as on chain (P-PEEL refuses raw flat).
     return new WitnessSet.PlutusScript(
-        WitnessSet.PlutusScript.Language.V3, UplcFlatEncoder.encode(p));
+        WitnessSet.PlutusScript.Language.V3,
+        new CborWriter().writeBytes(UplcFlatEncoder.encode(p)).toByteArray());
   }
 
   static Transaction.Input input(int fill, int index) {
