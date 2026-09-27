@@ -84,17 +84,21 @@ public final class SodiumEd25519 implements Ed25519.Backend {
    * this scratch — see {@link #verify}: they allocate a fresh confined arena per call and free it
    * deterministically, so a flood of short-lived connections cannot accumulate native scratch.
    */
-  private static final class Scratch {
+  static final class Scratch {
     final Arena arena = Arena.ofAuto();
     final MemorySegment sig = arena.allocate(Ed25519.SIGNATURE_SIZE);
     final MemorySegment pk = arena.allocate(Ed25519.PUBLIC_KEY_SIZE);
-    MemorySegment msg = arena.allocate(64);
+    // The growable message buffer lives in its OWN automatic arena: an automatic arena frees its
+    // segments only together, so a buffer grown on the shared arena would pin every one it
+    // superseded for the thread's life (C-SCRATCH). Dropping the old reference makes it
+    // reclaimable.
+    MemorySegment msg = Arena.ofAuto().allocate(64);
     long msgCapacity = 64;
 
     MemorySegment message(int length) {
       int need = Math.max(1, length); // a valid pointer even for an empty message (mlen 0)
       if (need > msgCapacity) {
-        msg = arena.allocate(need);
+        msg = Arena.ofAuto().allocate(need);
         msgCapacity = need;
       }
       return msg;

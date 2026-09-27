@@ -88,6 +88,7 @@ boundary-check:
 	@scripts/test/ci-runner-contract-test.sh
 	@scripts/check-ci-runner-contract.sh
 	@scripts/test/integration-suite-wiring-test.sh
+	@scripts/test/integration-suite-wiring-nested-worktree-test.sh
 	@scripts/check-integration-suite-wiring.sh $(INTEGRATION_PROJECTS)
 	@scripts/test/stale-junit-prune-test.sh
 	@scripts/test/required-fix-ancestry-test.sh

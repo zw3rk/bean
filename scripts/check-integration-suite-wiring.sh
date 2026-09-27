@@ -55,12 +55,27 @@ fi
 
 declared=$(printf '%s\n' "$@" | sort -u)
 
-# `.claude` holds other agents' worktrees — a full copy of this repository. Sweeping it would
-# report every project twice under a different path (the same mistake the JUnit evidence gate had
-# to fix), so prune it exactly as that gate does.
+# A nested git checkout — a worktree under `.worktrees/` or `.claude/worktrees/`, or a clone — is a
+# separate copy of this repository, not part of the tree. Sweeping it would report every project
+# again under a different path (the same mistake the JUnit evidence gate had to fix), and failed
+# `make policy-check` whenever such a worktree existed. A nested checkout is recognised by its own
+# `.git` (a file for a worktree, a directory for a clone) below the root, whatever it is named; a
+# real project never has one. `.claude` is still pruned by name so the walk stays cheap.
 found=$(
   cd "$SRC_ROOT" && find . -name .claude -prune -o \
+    -path './*/.git' -prune -print -o \
     -type d -path './*/src/integrationTest' -print 2>/dev/null \
+    | awk '/\/\.git$/ { nested[++n] = substr($0, 1, length($0) - 4); next }
+           { sets[++m] = $0 }
+           END {
+             for (i = 1; i <= m; i++) {
+               inside = 0
+               for (j = 1; j <= n; j++) {
+                 if (index(sets[i], nested[j]) == 1) { inside = 1; break }
+               }
+               if (!inside) print sets[i]
+             }
+           }' \
     | sed -e 's|^\./||' -e 's|/src/integrationTest$||' | sort -u
 )
 

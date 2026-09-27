@@ -109,6 +109,8 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.pool.watch` | `LedgerState.java:2088` (`POOL_WATCH`) | FROZEN | (iii) | |
 | `cardano.bean.strict-wire.enforce` | `StrictWireValidation.java` (`ENFORCE_PROPERTY`) | LIVE | (ii) | enforcement rollout posture |
 | `cardano.bean.script-plan.enforce` | `ScriptPurposePlan.java` (`ENFORCE_PROPERTY`) | LIVE | (ii) | enforcement rollout posture |
+| `cardano.bean.scriptIntegrity.enforce` | `Mempool.java` (`scriptIntegrityEnforce`, has a `setScriptIntegrityEnforce` mutator too) | INSTANCE (mutable) | (ii) | L-SDH mempool `script_data_hash` check; on by default (`"true"`) — admission cannot fork the chain |
+| `cardano.bean.scriptIntegrity.blockEnforce` | `LedgerValidator.java` (`SCRIPT_INTEGRITY_BLOCK_ENFORCE`) | INSTANCE | (ii) | L-SDH block-path enforcement; off by default (counts and logs mismatches) until a follow soak shows zero — enforcement rollout posture |
 
 ## network-protocols
 
@@ -189,6 +191,7 @@ column records this audit's call, not an unappealable ruling.
 | `bean.relay.blockPush` | `RelayBlockPush.java:156` (`enabled()`; env fallback `BEAN_RELAY_BLOCK_PUSH`) | LIVE | (i) | SW-2 rollout flag, lockstep-deploy discipline, not network-specific in intent |
 | `cardano.bean.leios.relay.serveVotes` | `RelayUpstreamClient.java` (`SERVE_LEIOS_VOTES_PROPERTY`; checked in `serve()` per (re)connection) | LIVE | (i) | PLAN-RELAY-leios-carriage.md §5: serve our cast votes (mux 18, votes-only) on the authenticated `--relay` backhaul. Default OFF; harmless when on for a non-Leios network (no layer supplied ⇒ no-op) |
 | `bean.diffusion.csv` | `DiffusionTracker.java` (`DIFFUSION_CSV_PROPERTY`) | LIVE (once, at `DiffusionTracker` construction) | (i) | path override; `MetricsCsvPath` already auto-scopes the *default* path by network, so the override itself is a pure ops escape hatch |
+| `cardano.bean.relay.promotionTimeoutMillis` | `RelayUpstreamClient.java` (`PROMOTION_TIMEOUT_PROPERTY`, read in `promotionTimeoutMillis()`) | LIVE | (i) | N-PROMO: failure bound (ms, default 30 000) on waiting for the relay to promote the backhaul; sized from the relay's own handshake+auth and RELAY-7 bounds, not from the network |
 
 ## node-observability-api
 
