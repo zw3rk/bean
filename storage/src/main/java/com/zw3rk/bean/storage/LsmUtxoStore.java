@@ -100,8 +100,8 @@ public final class LsmUtxoStore implements SettledStore, AutoCloseable {
 
   /**
    * Optional guard for the overlay-over-base composition. When this store is the LSM <b>overlay</b>
-   * above an immutable snapshot base ({@code SnapshotUtxoLsm} / {@code CompositeSettled}), its
-   * "oldest level" is <i>not</i> the true bottom — the base sits beneath it. A tombstone for a key
+   * above an immutable snapshot base ({@code SnapshotUtxoLsm}), its "oldest level" is <i>not</i> the
+   * true bottom — the base sits beneath it. A tombstone for a key
    * still present in that base must therefore NOT be dropped during oldest-level compaction, or the
    * spent base UTxO would be resurrected. This predicate reports which keys still have a base
    * value; their tombstones are kept. Null for a standalone store (drop all oldest-level
