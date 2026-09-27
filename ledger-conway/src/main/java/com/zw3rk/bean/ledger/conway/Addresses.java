@@ -133,6 +133,114 @@ public final class Addresses {
     return new PaymentAddress.Shelley(paymentCredentialOf(address));
   }
 
+  /**
+   * L-NET-POINTER: the reason upstream's transaction-output address decoder refuses {@code
+   * address} in the era whose lowest protocol major is at most {@code protocolMajor}, or {@code
+   * null} when it accepts it.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+   * Address.hs}: {@code fromCborBothAddr} picks one of three modes from the decoder version, which
+   * is the era's {@code eraProtVerLow} (consensus decodes a block and a mempool transaction with
+   * {@code eraDecoder}). Era boundaries fall on majors 7 (Babbage) and 9 (Conway), so the enacted
+   * major selects the same mode:
+   *
+   * <ul>
+   *   <li>below 7, {@code fromCborBackwardsBothAddr}: trailing bytes are allowed and a pointer is
+   *       three unbounded variable-length words ({@code decodePtrLenient});
+   *   <li>7 and 8, {@code fromCborRigorousBothAddr True}: the whole address must be consumed, the
+   *       pointer is still unbounded;
+   *   <li>9 and above, {@code fromCborRigorousBothAddr False}: the whole address must be consumed
+   *       and the pointer is {@code decodePtr}, a 32-bit slot and two 16-bit indices.
+   * </ul>
+   *
+   * <p>Every mode refuses a Shelley header with any of the unused bits {@code 0b1000_1110} set
+   * ({@code headerNonShelleyBits}; the network is bit 0 alone) and decodes a Byron address, header
+   * {@code 0x82}, with {@code decodeFull'}, which consumes all of it.
+   */
+  public static String outputAddressViolation(byte[] address, int protocolMajor) {
+    if (address == null || address.length == 0) {
+      return "address is empty";
+    }
+    int header = address[0] & 0xff;
+    if (header == 0x82) {
+      return decodeBootstrapAddress(address) instanceof PaymentAddress.Malformed malformed
+          ? malformed.reason()
+          : null;
+    }
+    if ((header & 0x8e) != 0) {
+      return "invalid Shelley address header: unused bits set";
+    }
+    int offset = 1 + 28; // header + payment credential hash
+    if ((header & NOT_BASE_BIT) == 0) {
+      offset += 28; // base address: stake credential hash
+    } else if ((header & STAKE_SCRIPT_BIT) == 0 && offset <= address.length) {
+      // pointer address
+      offset =
+          protocolMajor >= 9
+              ? boundedPointer(address, offset)
+              : lenientVarWord(address, lenientVarWord(address, lenientVarWord(address, offset)));
+      if (offset < 0) {
+        return "invalid pointer in Shelley address";
+      }
+    }
+    if (offset > address.length) {
+      return "Shelley address too short";
+    }
+    if (protocolMajor >= 7 && offset != address.length) {
+      return "trailing bytes after Shelley address";
+    }
+    return null;
+  }
+
+  /** {@code decodePtr}: 32-bit slot, 16-bit tx index, 16-bit cert index; next offset or -1. */
+  private static int boundedPointer(byte[] address, int offset) {
+    int slotEnd = boundedVarWord(address, offset, 32);
+    return boundedVarWord(address, boundedVarWord(address, slotEnd, 16), 16);
+  }
+
+  /**
+   * {@code decodeVariableLengthWord32} / {@code Word16}: at most {@code ceil(bits / 7)} seven-bit
+   * groups, the last with its continuation bit clear. An encoding that uses every group must leave
+   * the spare high bits of its first group zero. Returns the next offset, or -1.
+   */
+  private static int boundedVarWord(byte[] address, int offset, int bits) {
+    if (offset < 0) {
+      return -1;
+    }
+    int groups = (bits + 6) / 7; // 5 for 32 bits, 3 for 16 bits
+    for (int i = 0; i < groups; i++) {
+      if (offset + i >= address.length) {
+        return -1; // "Not enough bytes for decoding"
+      }
+      if ((address[offset + i] & 0x80) == 0) {
+        if (i == groups - 1) {
+          // The first byte must be the continuation bit followed by (7*groups - bits) zero bits:
+          // 0b1111_0000 for 32 bits, 0b1111_1100 for 16 bits.
+          int spare = 7 * groups - bits;
+          int mask = 0xff & ~((1 << (7 - spare)) - 1);
+          if ((address[offset] & mask) != 0x80) {
+            return -1; // "More than N bits was supplied"
+          }
+        }
+        return offset + i + 1;
+      }
+    }
+    return -1; // "too many bytes."
+  }
+
+  /** {@code decodeVariableLengthWord64}: groups until one has its continuation bit clear. */
+  private static int lenientVarWord(byte[] address, int offset) {
+    if (offset < 0) {
+      return -1;
+    }
+    for (int i = offset; i < address.length; i++) {
+      if ((address[i] & 0x80) == 0) {
+        return i + 1;
+      }
+    }
+    return -1;
+  }
+
   private static PaymentAddress decodeBootstrapAddress(byte[] address) {
     try {
       CborReader outer = new CborReader(MemorySegment.ofArray(address));

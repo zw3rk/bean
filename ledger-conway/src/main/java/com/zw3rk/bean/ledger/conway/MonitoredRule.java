@@ -54,7 +54,16 @@ public enum MonitoredRule {
    * resolves, chain-invalid transactions included ({@code Conway/Rules/Bbody.hs:323}, {@code
    * :339-379}).
    */
-  REF_SCRIPT_BLOCK_CAP("cardano.bean.refScriptBlockCap.blockEnforce");
+  REF_SCRIPT_BLOCK_CAP("cardano.bean.refScriptBlockCap.blockEnforce"),
+
+  /**
+   * L-NET-POINTER: the per-era output-address decode of {@code fromCborBothAddr} (cardano-ledger
+   * {@code a8202cd7f3}, {@code Cardano/Ledger/Address.hs}) where it is stricter than bean's older
+   * shape check: unused header bits, trailing bytes from protocol version 7, and the bounded
+   * 32/16/16-bit pointer from version 9 ({@link Addresses#outputAddressViolation}). An address both
+   * checks refuse is rejected as before; only the tightening is monitored.
+   */
+  OUTPUT_ADDRESS("cardano.bean.outputAddress.blockEnforce");
 
   private final String property;
 

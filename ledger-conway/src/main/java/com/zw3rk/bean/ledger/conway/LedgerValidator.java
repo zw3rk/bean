@@ -592,7 +592,7 @@ public final class LedgerValidator implements AdmissionRules {
    * test mode).
    */
   public void requireCreatedOutputAddresses(Transaction tx) {
-    requireOutputAddresses(tx);
+    requireOutputAddresses(tx, false);
   }
 
   public void requireParentStateRules(Transaction tx) {
@@ -626,7 +626,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireMinUtxo(tx);
     requireValueSize(tx);
     requireNetwork(tx);
-    requireOutputAddresses(tx);
+    requireOutputAddresses(tx, false);
     requireBodyNetworkId(tx);
   }
 
@@ -937,7 +937,7 @@ public final class LedgerValidator implements AdmissionRules {
     // L-COLW; value size/too-big is already pre-split above.)
     requireInputs(tx); // BadInputsUTxO (spend∪ref) + InputSetEmptyUTxO
     requireNetwork(tx); // WrongNetwork (outputs + withdrawal reward accounts)
-    requireOutputAddresses(tx);
+    requireOutputAddresses(tx, true); // L-NET-POINTER: the tightening is monitored
     requireBodyNetworkId(tx); // tx-body network id
     requireMinUtxo(tx); // BabbageOutputTooSmallUTxO
     // D-AUX: UTXOW's auxiliary-data binding. Unconditional, because UTXOW sits above UTXOS where
@@ -2235,24 +2235,51 @@ public final class LedgerValidator implements AdmissionRules {
    * Historical snapshot-seeded UTxOs remain lenient, but newly created transaction outputs and
    * collateral return outputs must have valid address shapes (DEF-03 / W-2).
    */
-  private void requireOutputAddresses(Transaction tx) {
+  /**
+   * W-2 / L-NET-POINTER: every created output address (and the collateral return) must decode as
+   * upstream's {@code fromCborBothAddr} decodes it in this era ({@link
+   * Addresses#outputAddressViolation}, selected by {@link #protocolMajor}). Upstream refuses such a
+   * transaction at deserialisation, so the admission paths reject it.
+   *
+   * <p>On the {@code blockPath} the upstream verdict is split against bean's older shape check
+   * ({@link Addresses#decodePaymentAddress}). An address both refuse is rejected, as before. An
+   * address only the upstream decode refuses (unused header bits, trailing bytes from PV7, an
+   * over-wide pointer field from PV9) is counted and logged as {@link MonitoredRule#OUTPUT_ADDRESS}
+   * until a follow soak shows it never fires on a canonical block (#156). An address only the old
+   * check refused (a pre-Babbage address with trailing bytes, which upstream accepts below PV7) is
+   * accepted. When no enacted major is wired, {@link #protocolMajor} is the compiled-in default
+   * (PV11), so an unwired replay of pre-Babbage history keeps the old verdicts plus the counter.
+   */
+  private void requireOutputAddresses(Transaction tx, boolean blockPath) {
     if (networkId < 0) {
       return;
     }
     for (Transaction.Output output : tx.outputs()) {
-      Addresses.PaymentAddress decoded = Addresses.decodePaymentAddress(output.address());
-      if (decoded instanceof Addresses.PaymentAddress.Malformed malformed) {
-        throw new ValidationException(
-            "malformed output address in tx " + id(tx) + ": " + malformed.reason());
-      }
+      requireOutputAddress(tx, output.address(), "output address", blockPath);
     }
     if (tx.collateral().returnOutput() != null) {
-      Addresses.PaymentAddress decoded =
-          Addresses.decodePaymentAddress(tx.collateral().returnOutput().address());
-      if (decoded instanceof Addresses.PaymentAddress.Malformed malformed) {
-        throw new ValidationException(
-            "malformed collateral return address in tx " + id(tx) + ": " + malformed.reason());
-      }
+      requireOutputAddress(
+          tx, tx.collateral().returnOutput().address(), "collateral return address", blockPath);
+    }
+  }
+
+  private void requireOutputAddress(
+      Transaction tx, byte[] address, String what, boolean blockPath) {
+    String violation = Addresses.outputAddressViolation(address, protocolMajor);
+    if (violation == null) {
+      return;
+    }
+    Runnable reject =
+        () -> {
+          throw new ValidationException(
+              "malformed " + what + " in tx " + id(tx) + ": " + violation);
+        };
+    if (blockPath
+        && !(Addresses.decodePaymentAddress(address)
+            instanceof Addresses.PaymentAddress.Malformed)) {
+      blockMonitored(MonitoredRule.OUTPUT_ADDRESS, reject);
+    } else {
+      reject.run();
     }
   }
 
@@ -2541,7 +2568,7 @@ public final class LedgerValidator implements AdmissionRules {
     // commute for the verdict). Adding one here means adding it to the seam as well, or the
     // Dijkstra per-level path silently stops enforcing it.
     requireNetwork(tx);
-    requireOutputAddresses(tx);
+    requireOutputAddresses(tx, false);
     requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
