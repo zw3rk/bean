@@ -82,6 +82,12 @@ final class RelayServerSheddingTest {
   @Timeout(30)
   void shedExcessClosesLiveConnectionsDownToTheTarget() throws Exception {
     try (RelayServer relay = new RelayServer(0, 2L, emptyReader())) {
+      // The silent peers below must stay "active" for the whole test. By default the relay reaps a
+      // silent pre-handshake peer after handshakeTimeoutMillis (10 s) — exactly as long as
+      // awaitAtLeast waits — so under host load the first peer could be reaped before the 20th was
+      // counted. The reaper is not under test here; hold it well past the test's 30 s timeout.
+      relay.handshakeTimeoutMillis(120_000);
+      relay.handshakeDeadlineMillis(120_000);
       relay.start();
       int port = relay.port();
       List<Socket> socks = new ArrayList<>();
