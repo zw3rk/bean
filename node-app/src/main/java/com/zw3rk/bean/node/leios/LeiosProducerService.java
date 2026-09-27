@@ -2861,7 +2861,7 @@ public final class LeiosProducerService {
     }
     Optional<EndorserBlock> forged =
         notifier.forgeFrom(
-            slot, overflow, paramsAt(slot).certDeadlineSlot(slot), paramsAt(slot).sizeEbTx());
+            slot, overflow, paramsAt(slot).reservationExpirySlot(slot), paramsAt(slot).sizeEbTx());
     if (forged.isEmpty()) {
       return Optional.empty(); // relaxed mempool / every candidate over budget — no announcement
     }
