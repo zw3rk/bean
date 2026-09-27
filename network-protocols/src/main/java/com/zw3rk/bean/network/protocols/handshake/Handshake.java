@@ -144,21 +144,95 @@ public final class Handshake {
 
   // ----- responder side (we accept an inbound peer) -----
 
-  /** Decode {@code MsgProposeVersions}: the peer's offered {@code version => data} map. */
-  public static NavigableMap<Integer, VersionData> decodeProposal(CborReader r) {
+  /**
+   * Decode {@code MsgProposeVersions}: the peer's offered {@code version => data} map, restricted
+   * to the versions we know ({@code [MIN_VERSION, HandshakeClient.MAX_VERSION]}).
+   *
+   * <p>N-HS-RESIDUE: this follows ouroboros-network's {@code decodeVersions}
+   * ({@code ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs} at
+   * {@code a3d8017e7}). The table is read with {@code decodeMapLen}, so it must be definite. Each key
+   * and value is read as a term; a key the version codec does not recognise is skipped with its
+   * value. The recognised keys must be strictly ascending, or the message fails ("unordered
+   * version"), which also refuses a repeated version. A version's data is decoded only when that
+   * version is chosen ({@code acceptOrRefuse}), so data that does not decode is kept as {@link
+   * VersionData#malformed} and answered with {@code HandshakeDecodeError} if it is picked.
+   *
+   * <p>cardano-node and cardano-cli encode the table with {@code encodeVersions}, a definite map in
+   * ascending key order ({@code Map.foldMapWithKey}), so no real peer is refused by the order rule.
+   */
+  public static NavigableMap<Integer, VersionData> decodeOffers(CborReader r) {
     expectArity(r.readArrayHeader(), 2, "MsgProposeVersions [0, map]");
     long tag = r.readUInt();
     if (tag != TAG_PROPOSE) {
       throw new HandshakeException("expected MsgProposeVersions (0), got " + tag);
     }
     long n = r.readMapHeader();
+    if (n < 0) {
+      throw new HandshakeException("MsgProposeVersions: version table must be a definite map");
+    }
     NavigableMap<Integer, VersionData> versions = new TreeMap<>();
-    boolean indefinite = n < 0;
-    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
-      int version = (int) r.readUInt();
-      versions.put(version, decodeVersionData(r));
+    int previous = -1;
+    for (long i = 0; i < n; i++) {
+      int version = knownVersion(r);
+      if (version < 0) {
+        r.skipValue(); // an unrecognised version's data is not decoded
+        continue;
+      }
+      if (version <= previous) {
+        throw new HandshakeException("codecHandshake.Propose: unordered version " + version);
+      }
+      previous = version;
+      versions.put(version, decodeVersionDataOrMalformed(r));
     }
     return versions;
+  }
+
+  /**
+   * {@link #decodeOffers}, then fail if any recognised version's data did not decode. This is the
+   * pre-N-HS-RESIDUE contract, kept for callers that decode a proposal outside a handshake
+   * (tests, captures). The responder path ({@link HandshakeServer#receiveProposal}) uses {@link
+   * #decodeOffers}, so it answers malformed data with {@code HandshakeDecodeError} instead.
+   */
+  public static NavigableMap<Integer, VersionData> decodeProposal(CborReader r) {
+    NavigableMap<Integer, VersionData> offers = decodeOffers(r);
+    for (var offer : offers.entrySet()) {
+      if (offer.getValue().malformed()) {
+        throw new HandshakeException(
+            "version " + offer.getKey() + ": " + offer.getValue().decodeError());
+      }
+    }
+    return offers;
+  }
+
+  /**
+   * One version-table key, or -1 when it names no version we know. As {@code
+   * nodeToNodeVersionCodec}, only an unsigned integer naming a known version counts; the whole
+   * value is compared, so no wide key narrows onto a known one.
+   */
+  private static int knownVersion(CborReader r) {
+    if (r.peekMajorType() != 0) {
+      r.skipValue(); // not an unsigned integer: never a version number
+      return -1;
+    }
+    long key = r.readUInt();
+    return key >= MIN_VERSION && key <= HandshakeClient.MAX_VERSION ? (int) key : -1;
+  }
+
+  /** Read one version's data as a whole term, then decode it; a failure is kept, not thrown. */
+  private static VersionData decodeVersionDataOrMalformed(CborReader r) {
+    CborReader term = new CborReader(r.readRawItem());
+    try {
+      VersionData data = decodeVersionData(term);
+      if (term.hasRemaining()) {
+        throw new HandshakeException("versionData: trailing bytes");
+      }
+      return data;
+    } catch (RuntimeException undecodable) {
+      return VersionData.malformed(
+          undecodable.getMessage() == null
+              ? undecodable.getClass().getSimpleName()
+              : undecodable.getMessage());
+    }
   }
 
   /** Encode {@code MsgAcceptVersion} for the negotiated version. */
@@ -194,6 +268,17 @@ public final class Handshake {
     for (int v : supportedVersions) {
       w.writeUInt(v);
     }
+    return w.toByteArray();
+  }
+
+  /**
+   * Encode {@code MsgRefuse} with {@code HandshakeDecodeError}: {@code [2, [1, version, text]]}, the
+   * reply {@code acceptOrRefuse} gives when the chosen version's data does not decode.
+   */
+  public static byte[] refuseDecodeError(int version, String reason) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(TAG_REFUSE); // MsgRefuse
+    w.writeArrayHeader(3).writeUInt(1).writeUInt(version).writeText(reason);
     return w.toByteArray();
   }
 

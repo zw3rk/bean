@@ -123,7 +123,7 @@ public final class HandshakeServer {
    */
   public static NavigableMap<Integer, VersionData> receiveProposal(
       MuxChannel handshakeChannel, long proposalTimeoutNanos) {
-    return handshakeChannel.receive(Handshake::decodeProposal, proposalTimeoutNanos);
+    return handshakeChannel.receive(Handshake::decodeOffers, proposalTimeoutNanos);
   }
 
   /**
@@ -138,6 +138,13 @@ public final class HandshakeServer {
     // Prefer the highest mutually-supported version with a matching network magic.
     for (int version = maxVersion; version >= minVersion; version--) {
       VersionData offered = proposal.get(version);
+      if (offered != null && offered.malformed()) {
+        // N-HS-RESIDUE: acceptOrRefuse decodes the chosen version's data only, and answers a
+        // failure with HandshakeDecodeError for that version instead of failing the proposal.
+        handshakeChannel.send(Handshake.refuseDecodeError(version, offered.decodeError()));
+        return new HandshakeResult.Refused(
+            "handshake decode error for version " + version + ": " + offered.decodeError());
+      }
       if (offered != null && offered.networkMagic() == networkMagic) {
         // N2N-11: a proposal with the query flag set is a capability probe — reply with
         // MsgQueryReply (the version table) rather than completing a handshake, per the spec.
@@ -173,7 +180,9 @@ public final class HandshakeServer {
     }
     java.util.TreeSet<Long> magics = new java.util.TreeSet<>();
     for (VersionData v : proposal.values()) {
-      magics.add(v.networkMagic());
+      if (!v.malformed()) {
+        magics.add(v.networkMagic());
+      }
     }
     return "versions " + proposal.firstKey() + ".." + proposal.lastKey() + ", magic(s) " + magics;
   }
