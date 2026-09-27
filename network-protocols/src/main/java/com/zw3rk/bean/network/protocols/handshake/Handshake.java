@@ -188,23 +188,6 @@ public final class Handshake {
   }
 
   /**
-   * {@link #decodeOffers}, then fail if any recognised version's data did not decode. This is the
-   * pre-N-HS-RESIDUE contract, kept for callers that decode a proposal outside a handshake
-   * (tests, captures). The responder path ({@link HandshakeServer#receiveProposal}) uses {@link
-   * #decodeOffers}, so it answers malformed data with {@code HandshakeDecodeError} instead.
-   */
-  public static NavigableMap<Integer, VersionData> decodeProposal(CborReader r) {
-    NavigableMap<Integer, VersionData> offers = decodeOffers(r);
-    for (var offer : offers.entrySet()) {
-      if (offer.getValue().malformed()) {
-        throw new HandshakeException(
-            "version " + offer.getKey() + ": " + offer.getValue().decodeError());
-      }
-    }
-    return offers;
-  }
-
-  /**
    * One version-table key, or -1 when it names no version we know. As {@code
    * nodeToNodeVersionCodec}, only an unsigned integer naming a known version counts; the whole
    * value is compared, so no wide key narrows onto a known one.

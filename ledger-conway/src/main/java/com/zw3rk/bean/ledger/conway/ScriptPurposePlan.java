@@ -164,10 +164,11 @@ public final class ScriptPurposePlan {
 
     Map<Pointer, WitnessSet.Redeemer> redeemers = new LinkedHashMap<>();
     for (WitnessSet.Redeemer redeemer : witnesses.redeemers()) {
-      Pointer pointer = new Pointer(redeemer.tag(), redeemer.index());
-      if (redeemers.putIfAbsent(pointer, redeemer) != null) {
-        throw new ValidationException("duplicate redeemer pointer " + pointer + " in tx " + id(tx));
-      }
+      // Upstream decodes the redeemers into a Map with Map.fromList, so a repeated pointer is
+      // collapsed and the LAST copy wins (cardano-ledger a8202cd7f3, Alonzo/TxWits.hs:552-583).
+      // ConwayTx.decodeRedeemers already folds the wire form that way; this keeps the plan total
+      // for a programmatically built WitnessSet as well, instead of rejecting.
+      redeemers.put(new Pointer(redeemer.tag(), redeemer.index()), redeemer);
     }
 
     Set<String> datumHashes = new HashSet<>();

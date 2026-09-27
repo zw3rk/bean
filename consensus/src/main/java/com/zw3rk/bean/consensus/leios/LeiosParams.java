@@ -18,9 +18,9 @@ package com.zw3rk.bean.consensus.leios;
 
 /**
  * The Linear Leios protocol parameters (CIP-0164 §10) and the timing arithmetic they imply. Values
- * are governance-tunable; the <em>arithmetic</em> here (the equivocation window, the certificate
- * deadline, the mempool floor) is stable, so this is freeze-independent — only the parameter values
- * are PIN-AT-BUILD.
+ * are governance-tunable; the <em>arithmetic</em> here (the equivocation window, the EB
+ * reservation TTL, the mempool floor) is stable, so this is freeze-independent — only the parameter
+ * values are PIN-AT-BUILD.
  *
  * <ul>
  *   <li>{@code lHdr} / {@code lVote} / {@code lDiff} — header-diffusion, voting and post-vote
@@ -39,8 +39,10 @@ package com.zw3rk.bean.consensus.leios;
  * </ul>
  *
  * <p>Timing is measured in slots from the RB that announced an EB: voting may not begin until the
- * {@code 3·L_hdr} equivocation window elapses, and the certifying RB must land within {@code
- * 3·L_hdr + L_vote + L_diff} slots. See {@code lode/research/leios/cip-0164.md} §6.
+ * {@code 3·L_hdr} equivocation window elapses. {@code 3·L_hdr + L_vote + L_diff} is the EB
+ * transaction-reservation TTL ({@link #reservationTtl()}), not a certificate deadline: upstream
+ * bounds certification only from below ({@link #minCertificationGap}). See {@code
+ * lode/research/leios/cip-0164.md} §6.
  */
 public record LeiosParams(
     long lHdr,
@@ -269,39 +271,6 @@ public record LeiosParams(
    */
   public boolean withinReservation(long announceSlot, long now) {
     return now <= reservationExpirySlot(announceSlot);
-  }
-
-  /**
-   * Old name of {@link #reservationTtl()}, kept for existing tests.
-   *
-   * @deprecated the name wrongly implies an upper bound on certificate inclusion; use {@link
-   *     #reservationTtl()}.
-   */
-  @Deprecated
-  public long certInclusionWindow() {
-    return reservationTtl();
-  }
-
-  /**
-   * Old name of {@link #reservationExpirySlot(long)}, kept for existing tests.
-   *
-   * @deprecated the name wrongly implies a certificate deadline; use {@link
-   *     #reservationExpirySlot(long)}.
-   */
-  @Deprecated
-  public long certDeadlineSlot(long announceSlot) {
-    return reservationExpirySlot(announceSlot);
-  }
-
-  /**
-   * Old name of {@link #withinReservation(long, long)}, kept for existing tests.
-   *
-   * @deprecated the name wrongly implies a certificate deadline; use {@link
-   *     #withinReservation(long, long)}.
-   */
-  @Deprecated
-  public boolean withinCertDeadline(long announceSlot, long now) {
-    return withinReservation(announceSlot, now);
   }
 
   /** The minimum mempool capacity in bytes the spec requires: {@code 2·(S_RB + S_EB-tx)}. */

@@ -19,12 +19,11 @@ package com.zw3rk.bean.network.protocols.regression;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
-import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.handshake.Handshake;
-import com.zw3rk.bean.network.protocols.handshake.HandshakeException;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import java.lang.foreign.MemorySegment;
 import org.junit.jupiter.api.Test;
@@ -52,7 +51,7 @@ final class Regression_handshake_versiondata_arity5_rejected {
     w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(2).writeBool(false);
 
     var versions =
-        Handshake.decodeProposal(new CborReader(MemorySegment.ofArray(w.toByteArray())));
+        Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
 
     assertEquals(2, versions.size());
     assertEquals(164, versions.get(14).networkMagic());
@@ -78,22 +77,35 @@ final class Regression_handshake_versiondata_arity5_rejected {
     assertEquals(164, accepted.data().networkMagic());
   }
 
-  /** Truly malformed shapes (arity 3, arity 1) must still be rejected loudly. */
+  /**
+   * Truly malformed shapes (arity 3, arity 1) are still refused, but per version, not for the
+   * whole proposal (N-HS-RESIDUE, owner-approved retarget). Upstream decodes only the chosen
+   * version's data ({@code acceptOrRefuse}) and replies {@code HandshakeDecodeError} for it; the
+   * decoder therefore keeps the entry as {@link
+   * com.zw3rk.bean.network.protocols.handshake.VersionData#malformed} and a well-formed
+   * neighbour still decodes. The reply itself is pinned by {@code
+   * Regression_n_hs_residue_decode_versions}.
+   */
   @Test
   void arity3And1VersionDataStillRejected() {
     for (int arity : new int[] {1, 3}) {
       CborWriter w = new CborWriter();
       w.writeArrayHeader(2).writeUInt(0);
-      w.writeMapHeader(1);
+      w.writeMapHeader(2);
       w.writeUInt(14);
       w.writeArrayHeader(arity).writeUInt(164);
       if (arity == 3) {
         w.writeBool(false).writeUInt(1);
       }
-      byte[] bytes = w.toByteArray();
-      assertThrows(
-          HandshakeException.class,
-          () -> Handshake.decodeProposal(new CborReader(MemorySegment.ofArray(bytes))));
+      w.writeUInt(15); // a well-formed neighbour
+      w.writeArrayHeader(4).writeUInt(164).writeBool(false).writeUInt(0).writeBool(false);
+      var versions =
+          Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(w.toByteArray())));
+      assertTrue(versions.get(14).malformed(), "arity " + arity + " is refused for its version");
+      assertTrue(
+          versions.get(14).decodeError().contains("arity"), versions.get(14).decodeError());
+      assertFalse(versions.get(15).malformed());
+      assertEquals(164, versions.get(15).networkMagic());
     }
   }
 }

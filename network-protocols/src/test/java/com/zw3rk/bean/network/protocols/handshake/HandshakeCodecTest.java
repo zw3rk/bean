@@ -72,15 +72,15 @@ final class HandshakeCodecTest {
     // InitiatorAndResponder (initiatorOnly=false) so the peer may ChainSync our forged blocks
     // back. Assert the flag round-trips on the wire for every offered version, and contrast with
     // the default (pure initiator) proposal.
-    var responder = Handshake.decodeProposal(reader(Handshake.proposeVersions(2, 7, 14, false)));
-    var initiator = Handshake.decodeProposal(reader(Handshake.proposeVersions(2, 7, 14, true)));
+    var responder = Handshake.decodeOffers(reader(Handshake.proposeVersions(2, 7, 14, false)));
+    var initiator = Handshake.decodeOffers(reader(Handshake.proposeVersions(2, 7, 14, true)));
     for (int v = 7; v <= 14; v++) {
       assertEquals(false, responder.get(v).initiatorOnly(), "v" + v + " advertises responder");
       assertTrue(initiator.get(v).initiatorOnly(), "v" + v + " stays initiator-only by default");
     }
     // The no-flag overload keeps the historical initiator-only default.
     assertTrue(
-        Handshake.decodeProposal(reader(Handshake.proposeVersions(2, 7, 14)))
+        Handshake.decodeOffers(reader(Handshake.proposeVersions(2, 7, 14)))
             .get(14)
             .initiatorOnly());
   }

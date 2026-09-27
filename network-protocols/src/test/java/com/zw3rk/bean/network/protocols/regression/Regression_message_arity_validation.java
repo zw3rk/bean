@@ -193,7 +193,7 @@ final class Regression_message_arity_validation {
   void decodeProposalN2cRejectsWrongArity() {
     // [0, {}, extra] — MsgProposeVersions with arity 3 instead of 2
     assertThrows(
-        HandshakeException.class, () -> NodeToClientHandshake.decodeProposal(reader("83 00 a0 00")));
+        HandshakeException.class, () -> NodeToClientHandshake.decodeOffers(reader("83 00 a0 00")));
   }
 
   @Test
@@ -215,7 +215,7 @@ final class Regression_message_arity_validation {
   @Test
   void decodeProposalRejectsWrongArity() {
     // [0, {}, extra] — a 3-element MsgProposeVersions (should be 2).
-    assertThrows(HandshakeException.class, () -> Handshake.decodeProposal(reader("83 00 a0 00")));
+    assertThrows(HandshakeException.class, () -> Handshake.decodeOffers(reader("83 00 a0 00")));
   }
 
   @Test

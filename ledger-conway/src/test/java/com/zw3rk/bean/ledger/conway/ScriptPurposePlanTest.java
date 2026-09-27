@@ -392,18 +392,22 @@ final class ScriptPurposePlanTest {
                     fixture.tx(), withRedeemers(fixture.witnesses(), wrong), fixture.utxo(), true));
     assertTrue(wrongRejected.getMessage().contains("redeemer"));
 
+    // L-DISJ-ENABLE: a repeated pointer collapses, last copy wins, as upstream Map.fromList.
     List<WitnessSet.Redeemer> duplicate = new ArrayList<>(fixture.witnesses().redeemers());
-    duplicate.add(redeemer(omitted, 0));
-    ValidationException duplicateRejected =
-        assertThrows(
-            ValidationException.class,
+    WitnessSet.Redeemer last =
+        new WitnessSet.Redeemer(omitted, 0, null, new byte[] {(byte) 0xd8, 0x7a, (byte) 0x80}, 2, 2);
+    duplicate.add(last);
+    ScriptPurposePlan.Plan collapsed =
+        assertDoesNotThrow(
             () ->
                 ScriptPurposePlan.enforce(
                     fixture.tx(),
                     withRedeemers(fixture.witnesses(), duplicate),
                     fixture.utxo(),
                     true));
-    assertTrue(duplicateRejected.getMessage().contains("duplicate redeemer"));
+    assertTrue(
+        collapsed.purposes().stream().anyMatch(p -> p.redeemer() == last),
+        "the last copy of a repeated pointer is the one the plan binds");
   }
 
   @Test

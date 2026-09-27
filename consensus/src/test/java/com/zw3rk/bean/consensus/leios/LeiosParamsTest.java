@@ -37,18 +37,18 @@ final class LeiosParamsTest {
   void timingWindowsFollowTheSpecFormulae() {
     LeiosParams p = params();
     assertEquals(6, p.equivocationWindow()); // 3·lHdr
-    assertEquals(15, p.certInclusionWindow()); // 3·lHdr + lVote + lDiff = 6+5+4
+    assertEquals(15, p.reservationTtl()); // 3·lHdr + lVote + lDiff = 6+5+4
     assertEquals(106, p.votingOpensAt(100)); // announce + 6
-    assertEquals(115, p.certDeadlineSlot(100)); // announce + 15
+    assertEquals(115, p.reservationExpirySlot(100)); // announce + 15
   }
 
   @Test
-  void votingOpenAndDeadlineBoundaries() {
+  void votingOpenAndReservationBoundaries() {
     LeiosParams p = params();
     assertFalse(p.votingOpen(100, 105)); // before announce+6
     assertTrue(p.votingOpen(100, 106)); // exactly at the window
-    assertTrue(p.withinCertDeadline(100, 115)); // exactly at the deadline
-    assertFalse(p.withinCertDeadline(100, 116)); // past it
+    assertTrue(p.withinReservation(100, 115)); // exactly at the reservation expiry
+    assertFalse(p.withinReservation(100, 116)); // past it
   }
 
   @Test
