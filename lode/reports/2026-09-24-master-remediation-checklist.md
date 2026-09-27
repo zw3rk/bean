@@ -260,8 +260,8 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [x] **S-PRUNE** — **FIXED `6fad2473e`, merged `611d49ba2` (green 9,616)** — a pruned segment's file is always deleted (a stuck read keeps its handle), no reopen of pruned segments, dir fsync, failed deletes retried before anything younger is deleted. (was: Medium)
 - [x] **L-NET** — **FIXED `307e7e456`, merged `46be8fff9` (green 9,705)** (owner: enforce at call sites) — ForgeRetention uses the mempool's network id and checks packed outputs' address shape before signing; `LedgerDryRun` has no production caller. Pointer strictness filed as L-NET-POINTER. (was: Medium)
 - [x] **L-GOV2** — **FIXED `d5870e3e7`, merged `d8ce43bcf` (green 9,535)** — votes attach only to actions proposed in the parent state or the same batch (upstream `Gov.hs:569-613`). Also fixed a NEW false-reject: a tx proposing and voting on its own action was rejected with `GovActionsDoNotExist` under `requireGovState()`. (was: Medium — the missing-action half)
-- [ ] **ARCH-GOD** — Medium — `FullNodeMain` is 6440 lines
-- [ ] **ARCH-DUAL** — Medium
+- [x] **ARCH-GOD** — **FIXED (phase 1) — 7 pure-move commits, merged `6079a1369` (green 9,799 on `6d3e4c529`)**: FullNodeMain 7,357 → 3,590 lines (LeiosBootWiring, PeerDiscoveryWiring, BootServices, SnapshotBoot, GovernanceBoot, MultiPeerFollowBoot, MempoolBoot); no behaviour or test change. Owner-approved phase 2 (split `run()`, rewrite the six source-text tests, re-seed baseline, retire dead `CompositeSettled`) in progress on `fix/arch-run-split`. (was: Medium — `FullNodeMain` is 6440 lines)
+- [x] **ARCH-DUAL** — **ASSESSED — nothing consolidated**: no parallel pair is provably equivalent (single- vs multi-peer follow is T13.4, demo vs CIP Leios are different protocols, the two CBOR profiles are deliberate, follow vs mempool phase-2 defaults differ on purpose). The dead `CompositeSettled` engine is being retired (owner-approved). (was: Medium)
 
 ### Low, OPEN, unchanged
 
@@ -454,6 +454,11 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [ ] **HS-MAGIC-FALLBACK** — upstream picks the highest common version and replies `Refused` on a magic mismatch; bean skips it and accepts a lower matching-magic version. Kept: the relay's multi-network dispatch depends on it.
 - [ ] **VOTE-COMMITTEE-LIVE-KEYS** — the producer's VOTE committee still keys seats from live registrations (only the cert committee got the C2 frozen-key fix); changing it changes which votes are accepted.
 - [ ] **L-CERT-C4** — before any cert enforcement: a real magic-164 CertRB + its ledger state asserting VALID, and a live soak of verified/(verified+local-invalid) on the new status line. Exact key expiry across restart would need a v10 checkpoint field.
+
+- [x] **DIJKSTRA-REFSCRIPT-CAPS** — **FIXED `0d69836c0` + `0548dfbc8`, merged `6d3e4c529` (green 9,799)**: count-only block rule judges Dijkstra RBs against governed pparam 34 (top-level txs only, as upstream BBODY); forge applies the EB ref-script cap (key 48) with upstream's partitionMempool policy; normal magic-164 forges pack identical sets.
+- [ ] **DIJKSTRA-PP31-FROMGENESIS** — a from-genesis magic-164 node's pparams do not carry the governed per-block ref-script cap (index 31), so block rule and forge budget fall back to 1 MiB (= genesis today). A governance raise would cause under-packing and false logged divergences.
+- [x] **LOAD-FLAKES ar2_16 + RelayServerShedding** — **ROOT-CAUSED as test bugs with deterministic probes** (relay drops correctly; RST vs EOF under load; silent-peer reaper = the test's wait); owner-approved test fixes `b4b6de94a` + `8c8ad0508`.
+- [ ] **PROXY-HEADER-INTERRUPTIBLE** — the relay's PROXY-header step checks its budget only before each read; a stalled sender is cut by the per-read timeout (10 s), a dribbler by ≤ ~40 s. Bounded; could be made interruptible like the N-SDU watchdog.
 
 ## Not findings — tracked so they are not rediscovered
 
