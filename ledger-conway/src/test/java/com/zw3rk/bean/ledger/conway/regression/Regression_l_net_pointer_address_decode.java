@@ -142,6 +142,33 @@ final class Regression_l_net_pointer_address_decode {
     accepted(pointer(varWord(5), new byte[] {(byte) 0x80, 0x01}, varWord(0)), 7, 9, 11);
   }
 
+  /**
+   * (+/−) Real mainnet pointer outputs, as created on chain (transaction bytes from Koios, verified
+   * by their transaction ids). Mary and Alonzo accepted the three over-wide pointers
+   * ({@code decodePtrLenient}); from PV9 upstream refuses them. The other one is a well-formed
+   * Babbage pointer that every era accepts.
+   */
+  @Test
+  void realMainnetPointerOutputsDecodeAsInTheirEra() {
+    // tx 8205754272baa439…#0, epoch 264 (Mary): tx index 526450 does not fit 16 bits.
+    byte[] txIx19 =
+        HEX.parseHex("412813b99a80cfb3f1cf95653b169b17035963544837b7ce33d30710a8e710a09072c78ccf01");
+    // tx 9a47e091709e4fe1…#0, epoch 258 (Mary): slot 16292793057 does not fit 32 bits.
+    byte[] slot34 =
+        HEX.parseHex("412813b99a80cfb4024374bd0f502959485aa56e0648564ff805f2e51bbcd9819561bddc6614");
+    // tx cc8ad5a5ef2844cd…#0, epoch 306 (Alonzo): over-wide pointer fields.
+    byte[] alonzo =
+        HEX.parseHex("412813b99a80cfb3e78fe7f70c12eebb396eba6911987857163b96d63de54df75086fff9e36b");
+    for (byte[] address : List.of(txIx19, slot34, alonzo)) {
+      accepted(address, 4, 5, 7, 8);
+      refused(address, 9, 11);
+    }
+    // tx ec11f77ab9b867a4…#0, epoch 403 (Babbage).
+    accepted(
+        HEX.parseHex("51c37b1b5dc0669f1d3c61a6fddb2e8fde96be87b881c60bce8e8d542f8198bd431b03"),
+        4, 7, 9, 11);
+  }
+
   /** (−/+) Bytes after a pointer: allowed before PV7, refused from PV7. */
   @Test
   void trailingBytesAfterAPointerAreRefusedFromBabbage() {
