@@ -98,6 +98,16 @@ public final class NodeToClientHandshake {
     return w.toByteArray();
   }
 
+  /**
+   * {@code MsgRefuse} with {@code HandshakeDecodeError}: {@code [2, [1, version, text]]}, the reply
+   * {@code acceptOrRefuse} gives when the chosen version's data does not decode (N-HS-RESIDUE).
+   */
+  public static byte[] refuseDecodeError(int version, String reason) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2); // MsgRefuse
+    w.writeArrayHeader(3).writeUInt(1).writeUInt(VERSION_FLAG | version).writeText(reason);
+    return w.toByteArray();
+  }
+
   /** {@code MsgRefuse} with a {@code VersionMismatch} listing the versions we support. */
   public static byte[] refuseVersionMismatch(List<Integer> supportedVersions) {
     CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2); // MsgRefuse
@@ -126,6 +136,13 @@ public final class NodeToClientHandshake {
     NavigableMap<Integer, Offer> proposal = handshake.receive(NodeToClientHandshake::decodeOffers);
     for (int v = MAX_VERSION; v >= MIN_VERSION; v--) {
       Offer offer = proposal.get(v);
+      if (offer != null && offer.malformed()) {
+        // N-HS-RESIDUE: only the chosen version's data is decoded; a failure is answered with
+        // HandshakeDecodeError for that version, as acceptOrRefuse does.
+        handshake.send(refuseDecodeError(v, offer.decodeError()));
+        return Result.refused("handshake decode error for N2C version " + v + ": "
+            + offer.decodeError());
+      }
       if (offer != null && offer.networkMagic() == networkMagic) {
         if (offer.query()) {
           handshake.send(queryReply(networkMagic));
@@ -153,17 +170,53 @@ public final class NodeToClientHandshake {
 
   // ----- decoders -----
 
-  /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. */
+  /**
+   * Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. Fails if a
+   * recognised version's data did not decode (the pre-N-HS-RESIDUE contract, for callers outside a
+   * handshake); {@link #respond} uses {@link #decodeOffers} and answers such data with {@code
+   * HandshakeDecodeError}.
+   */
   public static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
     NavigableMap<Integer, Long> magics = new TreeMap<>();
-    decodeOffers(r).forEach((version, offer) -> magics.put(version, offer.networkMagic()));
+    decodeOffers(r)
+        .forEach(
+            (version, offer) -> {
+              if (offer.malformed()) {
+                throw new HandshakeException("version " + version + ": " + offer.decodeError());
+              }
+              magics.put(version, offer.networkMagic());
+            });
     return magics;
   }
 
-  /** One proposed version's data: {@code nodeToClientVersionData = [networkMagic, query]}. */
-  public record Offer(long networkMagic, boolean query) {}
+  /**
+   * One proposed version's data: {@code nodeToClientVersionData = [networkMagic, query]}, or the
+   * reason it did not decode ({@link #malformed()}; the magic is then {@code -1}).
+   */
+  public record Offer(long networkMagic, boolean query, String decodeError) {
+    public Offer(long networkMagic, boolean query) {
+      this(networkMagic, query, null);
+    }
 
-  /** Decode {@code MsgProposeVersions}: {@code version (flag stripped) => Offer}. */
+    static Offer malformed(String decodeError) {
+      return new Offer(-1, false, decodeError);
+    }
+
+    /** Whether this version's data did not decode. */
+    public boolean malformed() {
+      return decodeError != null;
+    }
+  }
+
+  /**
+   * Decode {@code MsgProposeVersions}: {@code version (flag stripped) => Offer}, as ouroboros-network's
+   * {@code decodeVersions} ({@code Handshake/Codec.hs} at {@code a3d8017e7}): a definite map; an
+   * unrecognised key is skipped with its value; the recognised keys must be strictly ascending
+   * ("unordered version", which also refuses a repeat); a version's data is only decoded when it
+   * is chosen, so a failure is kept in its {@link Offer} rather than failing the proposal.
+   * cardano-cli and cardano-node write the table with {@code encodeVersions}, a definite map in
+   * ascending order.
+   */
   public static NavigableMap<Integer, Offer> decodeOffers(CborReader r) {
     long outerArity = r.readArrayHeader(); // [0, versionTable]
     if (outerArity != 2) throw new HandshakeException(
@@ -173,22 +226,42 @@ public final class NodeToClientHandshake {
       throw new HandshakeException("expected N2C MsgProposeVersions (0), got " + tag);
     }
     long n = r.readMapHeader();
+    if (n < 0) {
+      throw new HandshakeException("MsgProposeVersions: version table must be a definite map");
+    }
     NavigableMap<Integer, Offer> versions = new TreeMap<>();
-    boolean indefinite = n < 0;
-    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+    int previous = -1;
+    for (long i = 0; i < n; i++) {
       int version = knownVersion(r);
       if (version < 0) {
         r.skipValue(); // an unknown version's data is not ours to decode
         continue;
       }
-      long innerArity = r.readArrayHeader(); // [networkMagic, query]
-      if (innerArity != 2) throw new HandshakeException(
-          "versionData: expected arity 2, got " + innerArity);
-      long magic = r.readUInt();
-      boolean query = r.readBool();
-      versions.put(version, new Offer(magic, query));
+      if (version <= previous) {
+        throw new HandshakeException("codecHandshake.Propose: unordered version " + version);
+      }
+      previous = version;
+      versions.put(version, decodeOffer(new CborReader(r.readRawItem())));
     }
     return versions;
+  }
+
+  /** Decode one version's data term; a failure is kept in the {@link Offer}, not thrown. */
+  private static Offer decodeOffer(CborReader term) {
+    try {
+      long innerArity = term.readArrayHeader(); // [networkMagic, query]
+      if (innerArity != 2) {
+        throw new HandshakeException("versionData: expected arity 2, got " + innerArity);
+      }
+      long magic = term.readUInt();
+      boolean query = term.readBool();
+      return new Offer(magic, query);
+    } catch (RuntimeException undecodable) {
+      return Offer.malformed(
+          undecodable.getMessage() == null
+              ? undecodable.getClass().getSimpleName()
+              : undecodable.getMessage());
+    }
   }
 
   /**

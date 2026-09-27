@@ -26,7 +26,27 @@ package com.zw3rk.bean.network.protocols.handshake;
  * lode/research/ouroboros-network/handshake.md.
  */
 public record VersionData(
-    long networkMagic, boolean initiatorOnly, int peerSharing, boolean query) {
+    long networkMagic, boolean initiatorOnly, int peerSharing, boolean query, String decodeError) {
+
+  /** Well-formed version data. */
+  public VersionData(long networkMagic, boolean initiatorOnly, int peerSharing, boolean query) {
+    this(networkMagic, initiatorOnly, peerSharing, query, null);
+  }
+
+  /**
+   * N-HS-RESIDUE: a proposed version whose data did not decode. Upstream decodes a version's data
+   * only when it chooses that version, and then replies {@code HandshakeDecodeError}; it does not
+   * fail the proposal. The magic is {@code -1}, which no real network magic (a {@code Word32})
+   * equals.
+   */
+  public static VersionData malformed(String decodeError) {
+    return new VersionData(-1, false, 0, false, decodeError);
+  }
+
+  /** Whether this version's data did not decode (see {@link #malformed}). */
+  public boolean malformed() {
+    return decodeError != null;
+  }
 
   public static VersionData client(long networkMagic) {
     return new VersionData(networkMagic, true, 0, false);
