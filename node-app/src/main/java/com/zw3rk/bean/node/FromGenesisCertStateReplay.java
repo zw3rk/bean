@@ -170,6 +170,24 @@ public final class FromGenesisCertStateReplay {
             // WP9: a sidecar miss triggers the targeted network fetch mid-replay; a genuine miss
             // banners + continues body-only (never wedges the boot).
             closureFetcher);
+    // L-CERT: state the certificate posture for this path EXPLICITLY rather than inheriting a
+    // default. Before, this sink was constructed and `setCertVerifier` was never called, so it ran
+    // on the old accept-all field default — the from-genesis rebuild reconstructed state without
+    // ever checking a certificate, silently, with no compiler error and no log line. The default is
+    // now NOT_WIRED (⇒ UNVERIFIABLE ⇒ body-only), so leaving it unset would instead change what
+    // this replay rebuilds.
+    //
+    // Accept-all is the RIGHT posture here, and only here, because the input is different: the
+    // replay walks bean's OWN ChainDb — blocks bean already accepted and cert-checked on the live
+    // follow path — not blocks arriving from the network. The admission boundary is the follow
+    // path; re-deriving the historical committee for every epoch of local history to re-check
+    // decisions already made would buy nothing.
+    //
+    // Two limits, stated so nobody has to rediscover them. Blocks accepted BEFORE the live path
+    // began verifying were never checked, so a chain built by an older binary carries that gap
+    // forward across a rebuild. And this trusts the settled store's integrity, which is S-IMM-CRC
+    // (open: no block-hash/body verification in the settled block store).
+    certGated.setCertVerifier(EbFoldingBlockSink.CertVerifier.ACCEPT_ALL);
     // next(null) yields the oldest block we hold (settled store first, else the volatile fragment);
     // then walk forward by contiguous block number.
     Optional<StoredBlock> cursor = chainDb.next(null);

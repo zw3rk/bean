@@ -19,6 +19,8 @@ package com.zw3rk.bean.node.leios;
 import com.zw3rk.bean.consensus.leios.CastVote;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStake;
 import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
+import com.zw3rk.bean.consensus.leios.LeiosCertVerifier;
+import com.zw3rk.bean.node.EbFoldingBlockSink;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
@@ -3045,6 +3047,35 @@ public final class LeiosProducerService {
             epochOk,
             reason));
     return result;
+  }
+
+  /**
+   * Verify an on-chain Leios certificate against the active committee and threshold τ=3/4.
+   *
+   * <p><b>No committee in force is {@code UNVERIFIABLE}, not {@code INVALID}.</b> This previously
+   * returned {@code false} in that case, which the fold sink turns into a hard rejection — so a
+   * producer that had not yet joined a committee (startup, an epoch boundary mid-refresh, a
+   * suspended rotation) would refuse every CertRB on the network and wedge. That is the same
+   * missing distinction as the silent accept it mirrors: being unable to check is not a verdict.
+   *
+   * @param certBytes raw CBOR bytes of the certificate (LeiosCert or LeiosCertificate)
+   * @param parentAnnounceHash the header hash of the announcing parent RB
+   * @return VALID / INVALID when a committee is in force; UNVERIFIABLE when none is
+   */
+  public EbFoldingBlockSink.CertVerdict verifyCert(byte[] certBytes, byte[] parentAnnounceHash) {
+    committeeLifecycle.readLock().lock();
+    try {
+      CommitteeState s = committeeState;
+      if (s == null || s.committee() == null || s.committeeKeys() == null) {
+        return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+      }
+      return LeiosCertVerifier.verify(
+              certBytes, parentAnnounceHash, s.committee(), s.committeeKeys(), 3, 4)
+          ? EbFoldingBlockSink.CertVerdict.VALID
+          : EbFoldingBlockSink.CertVerdict.INVALID;
+    } finally {
+      committeeLifecycle.readLock().unlock();
+    }
   }
 
   /**

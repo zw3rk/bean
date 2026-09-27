@@ -1953,6 +1953,23 @@ public final class FullNodeMain {
                 ebGate,
                 durableSettledFrontier,
                 parkFallback);
+        // L-CERT. The verdict is TRI-STATE, and the null-producer case is UNVERIFIABLE — not
+        // `true`.
+        //
+        // `leiosProducerRef` is null unless (cfg.leiosProduce() && producerMode), i.e. on every
+        // NON-PRODUCING FOLLOWER. Returning `true` there accepted any forged `leios_certified =
+        // true` and applied the referenced EB's transactions to the live UTxO — on precisely the
+        // node shape L-CERT exists to defend, since the attacker in that finding IS a producer and
+        // the victims are followers. Verifying a certificate needs the committee and τ, not a
+        // forging seat.
+        final EbFoldingBlockSink.CertVerifier liveCertVerifier =
+            (certBytes, parentAnnounceHash) -> {
+              LeiosProducerService lp = leiosProducerRef.get();
+              return lp == null
+                  ? EbFoldingBlockSink.CertVerdict.UNVERIFIABLE
+                  : lp.verifyCert(certBytes, parentAnnounceHash);
+            };
+        utxoFoldSink.setCertVerifier(liveCertVerifier);
         utxoFoldSink.setClosureDivergence(closureDivergence);
         utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
         utxoFoldSink.setClosureRepairQueue(closureRepair);
@@ -1972,6 +1989,7 @@ public final class FullNodeMain {
                   durableSettledFrontier,
                   parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
           // state
+          sigmaFoldSink.setCertVerifier(liveCertVerifier);
           sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
           // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
           // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let

@@ -18,9 +18,11 @@ package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
@@ -52,15 +54,15 @@ import java.util.Optional;
  * <p>The two certificate segments are cert-or-{@code nil} slots (dijkstra.cddl {@code
  * leios_certificate / nil}, {@code peras_certificate / nil}): a no-cert block carries CBOR {@code
  * nil} ({@code 0xf6}) for both {@code leios_cert} and {@code peras_cert}, else the field's raw
- * bytes. The stock node encodes each with {@code encodeNullStrictMaybe}, so an absent certificate is
- * {@code nil} — the form every real magic-164 SPO emits and a chain explorer reads as {@code
+ * bytes. The stock node encodes each with {@code encodeNullStrictMaybe}, so an absent certificate
+ * is {@code nil} — the form every real magic-164 SPO emits and a chain explorer reads as {@code
  * has_leios_cert=false} (#158). (The earlier {@code leios_cert = []} empty-array placeholder,
  * {@code 0x80}, was the <em>superseded</em> {@code play.dev} prototype form of #125.) Their
  * <em>inner</em> shape is still a pre-freeze prototype field (the testnet Leios certificate is
  * {@code trustNoVerify}; see {@code lode/research/leios/testnet-wire.md}), so a present cert is
- * preserved as raw CBOR rather than parsed — what matters for following is presence and the verified
- * body-hash binding. Decoding stays lenient: {@link #strictMaybe} maps both {@code nil} and a stray
- * {@code []} to "no cert".
+ * preserved as raw CBOR rather than parsed — what matters for following is presence and the
+ * verified body-hash binding. Decoding stays lenient: {@link #strictMaybe} maps both {@code nil}
+ * and a stray {@code []} to "no cert".
  */
 public record DijkstraBlock(
     BlockHeader header,
@@ -152,8 +154,8 @@ public record DijkstraBlock(
    * at block arm {@link #BLOCK_ARM}. The inverse of {@link #decode}: each segment is spliced in
    * verbatim (no re-encoding), so the caller's {@code praos_header} must already commit to {@link
    * #bodyHash} over the six segments. {@code leiosCert}/{@code perasCert} are the raw cert-slot
-   * bytes — for a no-cert block, both are the canonical {@code / nil} ({@code 0xf6}) form
-   * ({@link #absentLeiosCertSegment()} / {@link #absentPerasCertSegment()}); see those factories.
+   * bytes — for a no-cert block, both are the canonical {@code / nil} ({@code 0xf6}) form ({@link
+   * #absentLeiosCertSegment()} / {@link #absentPerasCertSegment()}); see those factories.
    * BlockFetch/disk wrap this in {@code #6.24(bstr)} separately.
    */
   public static byte[] encode(
@@ -183,15 +185,16 @@ public record DijkstraBlock(
    * the dijkstra.cddl {@code leios_certificate/ nil} absent arm.
    *
    * <p>On the live magic-164 net the stock node encodes this field with {@code
-   * encodeNullStrictMaybe encodeLeiosCert}, so an absent certificate is {@code nil} — the form every
-   * real SPO emits and an explorer reads as {@code has_leios_cert=false} (verified live: real-SPO
-   * no-cert RB #134985 ⇒ false; a bean RB emitting {@code []} ⇒ true). A present cert is a populated
-   * array. Emitting the empty array {@code []} ({@code 0x80}) instead is a wire divergence (#158):
-   * explorers mis-flag it as a present cert, and a node decoding with {@code decodeNullStrictMaybe
-   * decodeLeiosCert} routes the non-{@code nil} {@code []} to the cert decoder, which rejects an
-   * empty array. ({@code []} was the {@code leios_cert = []} form of the superseded {@code play.dev}
-   * prototype / golden {@code rb-81117}; #125.) {@link #strictMaybe} still decodes both {@code nil}
-   * and a stray {@code []} as "no cert", so following either form stays robust.
+   * encodeNullStrictMaybe encodeLeiosCert}, so an absent certificate is {@code nil} — the form
+   * every real SPO emits and an explorer reads as {@code has_leios_cert=false} (verified live:
+   * real-SPO no-cert RB #134985 ⇒ false; a bean RB emitting {@code []} ⇒ true). A present cert is a
+   * populated array. Emitting the empty array {@code []} ({@code 0x80}) instead is a wire
+   * divergence (#158): explorers mis-flag it as a present cert, and a node decoding with {@code
+   * decodeNullStrictMaybe decodeLeiosCert} routes the non-{@code nil} {@code []} to the cert
+   * decoder, which rejects an empty array. ({@code []} was the {@code leios_cert = []} form of the
+   * superseded {@code play.dev} prototype / golden {@code rb-81117}; #125.) {@link #strictMaybe}
+   * still decodes both {@code nil} and a stray {@code []} as "no cert", so following either form
+   * stays robust.
    */
   public static byte[] absentLeiosCertSegment() {
     return new byte[] {(byte) CBOR_NULL};
@@ -208,17 +211,65 @@ public record DijkstraBlock(
 
   /**
    * A body-segment certificate slot decoded to "absent vs present". Per dijkstra.cddl the field is
-   * {@code leios_certificate/ nil} (resp. {@code peras_certificate/ nil}); the canonical absent form
-   * is CBOR {@code nil} ({@code 0xf6}). Decoding stays lenient — both {@code nil} and the legacy
-   * empty-array {@code []} ({@code 0x80}) placeholder (play.dev / #125) map to "no certificate" — so
-   * following a peer that still emits {@code []} never misreads it as a cert. A real certificate is a
-   * populated (non-empty) structure, returned as its raw bytes.
+   * {@code leios_certificate/ nil} (resp. {@code peras_certificate/ nil}); the canonical absent
+   * form is CBOR {@code nil} ({@code 0xf6}). Decoding stays lenient — both {@code nil} and the
+   * legacy empty-array {@code []} ({@code 0x80}) placeholder (play.dev / #125) map to "no
+   * certificate" — so following a peer that still emits {@code []} never misreads it as a cert. A
+   * real certificate is a populated (non-empty) structure, returned as its raw bytes.
    */
-  private static Optional<byte[]> strictMaybe(byte[] seg) {
-    if (seg.length == 1 && ((seg[0] & 0xFF) == CBOR_NULL || (seg[0] & 0xFF) == CBOR_EMPTY_ARRAY)) {
+  public static Optional<byte[]> strictMaybe(byte[] seg) {
+    if (seg == null
+        || (seg.length == 1
+            && ((seg[0] & 0xFF) == CBOR_NULL || (seg[0] & 0xFF) == CBOR_EMPTY_ARRAY))) {
       return Optional.empty();
     }
     return Optional.of(seg);
+  }
+
+  /**
+   * Extract the raw CBOR bytes of the Leios certificate carried by this block, if present.
+   *
+   * <ul>
+   *   <li>For a <b>non-segregated</b> Dijkstra block (CIP-176, single body segment): decodes the
+   *       {@link NonSegregatedBlockBody} and inspects {@link
+   *       NonSegregatedBlockBody#leiosCertificate}.
+   *   <li>For a <b>segregated</b> Dijkstra ranking block (≥6 body segments): inspects segment 4 via
+   *       {@link #strictMaybe(byte[])}.
+   * </ul>
+   *
+   * <p>Returns {@link Optional#empty()} if the block is not Dijkstra, or if the certificate slot is
+   * absent (CBOR {@code nil} / 0xF6 or legacy empty array / 0x80).
+   */
+  public static Optional<byte[]> extractLeiosCert(BlockView view) {
+    if (view == null || !view.isDijkstra()) {
+      return Optional.empty();
+    }
+    if (view.isNonSegregatedDijkstra()) {
+      try {
+        NonSegregatedBlockBody body = NonSegregatedBlockBody.decode(view.bodySegments().get(0));
+        return body.leiosCertificate().flatMap(DijkstraBlock::strictMaybe);
+      } catch (RuntimeException e) {
+        return Optional.empty();
+      }
+    }
+    List<byte[]> segs = view.bodySegments();
+    if (segs.size() >= LEIOS_SEGMENTS) {
+      return strictMaybe(segs.get(4));
+    }
+    return Optional.empty();
+  }
+
+  /** Convenience overload: extract the Leios certificate from raw block bytes (bare or tag-24). */
+  public static Optional<byte[]> extractLeiosCert(byte[] rawBlock) {
+    if (rawBlock == null) {
+      return Optional.empty();
+    }
+    try {
+      BlockView view = BlockView.decode(rawBlock);
+      return extractLeiosCert(view);
+    } catch (RuntimeException e) {
+      return Optional.empty();
+    }
   }
 
   /** Number of transactions in this ranking block. */
