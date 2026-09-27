@@ -159,6 +159,105 @@ public final class LedgerValidator implements AdmissionRules {
     return scriptIntegrityDivergences;
   }
 
+  /** ISVALID-GAPS: the {@link MonitoredRule}s this validator enforces on the block path. */
+  private final Set<MonitoredRule> blockEnforced = configuredBlockEnforcement();
+
+  /** ISVALID-GAPS: block-path violations counted per {@link MonitoredRule} while not enforced. */
+  private final Map<MonitoredRule, Long> monitoredDivergences =
+      new java.util.EnumMap<>(MonitoredRule.class);
+
+  private static Set<MonitoredRule> configuredBlockEnforcement() {
+    Set<MonitoredRule> on = java.util.EnumSet.noneOf(MonitoredRule.class);
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      if (rule.enforcementConfigured()) {
+        on.add(rule);
+      }
+    }
+    return on;
+  }
+
+  /** Enable or disable block-path enforcement of {@code rule} (see {@link MonitoredRule}). */
+  public void setBlockEnforce(MonitoredRule rule, boolean enforce) {
+    if (enforce) {
+      blockEnforced.add(rule);
+    } else {
+      blockEnforced.remove(rule);
+    }
+  }
+
+  /** The block-path violations of {@code rule} this validator counted instead of rejecting. */
+  public long monitoredDivergenceCount(MonitoredRule rule) {
+    return monitoredDivergences.getOrDefault(rule, 0L);
+  }
+
+  /**
+   * Run a block-path {@code check} for {@code rule}. A violation rejects only when the rule is
+   * enforced; otherwise it is counted and logged, and the transaction applies as the chain says.
+   */
+  private void blockMonitored(MonitoredRule rule, Runnable check) {
+    try {
+      check.run();
+    } catch (ValidationException violation) {
+      if (blockEnforced.contains(rule)) {
+        throw violation;
+      }
+      monitoredDivergences.merge(rule, 1L, Long::sum);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[ledger] ⚠ "
+              + rule
+              + " divergence: "
+              + violation.getMessage()
+              + " (monitor-only; -D"
+              + rule.property()
+              + "=true enforces)");
+    }
+  }
+
+  /**
+   * ISVALID-GAPS item 1: the ledger treasury ({@code casTreasury}) a declared {@code
+   * current_treasury_value} is compared with.
+   */
+  @FunctionalInterface
+  public interface TreasuryView {
+    /**
+     * The treasury in force during {@code epoch}, or empty when this view does not hold that
+     * epoch's treasury. A negative {@code epoch} asks for the current treasury.
+     */
+    OptionalLong treasuryInEpoch(long epoch);
+  }
+
+  /** null => the treasury rule is not judged (unknown is not a mismatch). */
+  private TreasuryView treasury;
+
+  /** Wire the treasury {@link #requireTreasuryValue} compares against; null leaves it inert. */
+  public void setTreasury(TreasuryView treasury) {
+    this.treasury = treasury;
+  }
+
+  /**
+   * ISVALID-GAPS item 2: whether a stake credential's account is registered and delegates to a
+   * DRep (a registered DRep, or one of the two predefined ones).
+   */
+  @FunctionalInterface
+  public interface DRepDelegationView {
+    boolean isDRepDelegated(Credential staker);
+  }
+
+  /** null => the withdrawals-delegated rule is not judged. */
+  private DRepDelegationView drepDelegations;
+
+  /**
+   * DRep-delegation changes made by the transactions this validator accepted, so a later
+   * transaction in the same block or pass sees them. {@code true} = delegated.
+   */
+  private final Map<Credential, Boolean> drepDelegationEffects = new HashMap<>();
+
+  /** Wire the DRep delegations {@link #requireWithdrawalsDelegated} reads; null leaves it inert. */
+  public void setDRepDelegations(DRepDelegationView drepDelegations) {
+    this.drepDelegations = drepDelegations;
+  }
+
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
    * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
@@ -678,6 +777,37 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private void recordCertificateEffects(Transaction tx) {
     certState = certStateAfterCertificates(tx);
+    recordDRepDelegationEffects(tx);
+  }
+
+  /**
+   * ISVALID-GAPS item 2: fold an accepted transaction's certificates into {@link
+   * #drepDelegationEffects}. A (re-)registered or deregistered account has no DRep delegation
+   * (upstream creates or removes the account); a vote delegation sets one.
+   *
+   * <p>Not modelled: from protocol version 10 upstream also clears the delegations of every
+   * delegator of a DRep that unregisters. bean cannot enumerate those here, so it keeps them
+   * delegated. That errs only towards accepting, never towards a false reject.
+   */
+  private void recordDRepDelegationEffects(Transaction tx) {
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> drepDelegationEffects.put(r.stake(), false);
+        case Cert.UnRegStaking u -> drepDelegationEffects.put(u.stake(), false);
+        case Cert.RegDeleg r -> drepDelegationEffects.put(r.stake(), delegatesVote(r.delegatee()));
+        case Cert.DelegStaking d -> {
+          if (delegatesVote(d.delegatee())) {
+            drepDelegationEffects.put(d.stake(), true);
+          }
+        }
+        default -> {}
+      }
+    }
+  }
+
+  private static boolean delegatesVote(Cert.Delegatee delegatee) {
+    return delegatee instanceof Cert.Delegatee.Vote
+        || delegatee instanceof Cert.Delegatee.StakeVote;
   }
 
   /**
@@ -775,7 +905,11 @@ public final class LedgerValidator implements AdmissionRules {
     // block every stock node adopts (the #156 false-reject class). Kept at this position so a
     // chain-valid tx still reports it first. Admission keeps it unconditionally: the mempool
     // refuses is_valid=false outright (M-ISVALID), so every admitted tx is on the valid arm.
+    //
+    // ISVALID-GAPS item 1: validateTreasuryValue is the check upstream runs just before it, on the
+    // same arm. Monitor-only here until real data shows it never disagrees (MonitoredRule).
     if (blockTx.valid()) {
+      blockMonitored(MonitoredRule.TREASURY_VALUE, () -> requireTreasuryValue(tx, slot));
       requireRefScriptSizeCap(tx);
     }
     // AR4-03: these UTXO rules are UNCONDITIONAL upstream (Babbage Rules/Utxo.hs runs them before
@@ -880,6 +1014,10 @@ public final class LedgerValidator implements AdmissionRules {
     // #204: upstream runs the withdrawal drain rule BEFORE DELEGS/UTXOW, so it sees pre-tx account
     // balances. Ahead of conservation here for the same reason — and because conservation adds the
     // tx-DECLARED withdrawal to both sides and so can never detect a short withdrawal itself.
+    //
+    // ISVALID-GAPS item 2: validateWithdrawalsDelegated runs before the drain rule upstream, on
+    // the pre-certificate accounts. Monitor-only here until real data shows it never disagrees.
+    blockMonitored(MonitoredRule.WITHDRAWALS_DELEGATED, () -> requireWithdrawalsDelegated(tx));
     requireWithdrawals(tx, withdrawalRuleFor(tx, blockTx.witnessSet()));
     requireValueConservation(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
@@ -1367,6 +1505,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireCollateralRules(tx);
     witnesses.requireWitnesses(
         tx, blockTx.witnessSet(), collateral.inputs()); // collateral keys must sign
+    // ISVALID-GAPS item 3: the rest of UTXOW, and UTXO's value conservation, also bind here.
+    // Monitor-only until real data shows they never disagree on a chain-invalid tx.
+    blockMonitored(MonitoredRule.INVALID_TX_RULES, () -> requireInvalidTxUtxoRules(blockTx));
     for (Transaction.Input input : collateral.inputs()) {
       spend(input);
     }
@@ -1519,6 +1660,112 @@ public final class LedgerValidator implements AdmissionRules {
     requireRefScriptsWithinCap(totalReferenceScriptsSize(tx), tx);
   }
 
+  /** The Conway bootstrap phase ({@code hardforkConwayBootstrapPhase}: major == 9). */
+  private static final int CONWAY_BOOTSTRAP_MAJOR = 9;
+
+  /** The first Dijkstra protocol major ({@code Era.DIJKSTRA}). */
+  private static final int DIJKSTRA_FIRST_MAJOR = 12;
+
+  /**
+   * ISVALID-GAPS item 2: {@code ConwayWdrlNotDelegatedToDRep}. cardano-ledger {@code a8202cd7f3},
+   * {@code Conway/Rules/Ledger.hs:390-398} and {@code :489-504}:
+   *
+   * <pre>{@code
+   * unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)) $
+   *   runTest $ validateWithdrawalsDelegated accounts tx     -- accounts BEFORE CERTS
+   * ...
+   * wdrlsKeyHashes = [kh | (ra, _) <- Map.toList wdrls, Just kh <- [credKeyHash $ ra ^. ...]]
+   * isNotDRepDelegated kh = isNothing $ do
+   *   accountState <- lookupAccountState (KeyHashObj kh) accounts
+   *   accountState ^. dRepDelegationAccountStateL
+   * }</pre>
+   *
+   * on the Phase2Valid arm only. So every KEY-hash withdrawal account must exist and carry a DRep
+   * delegation; script accounts are exempt. It binds from protocol version 10 (9 is the bootstrap
+   * phase) and is gone in Dijkstra ({@code Dijkstra/Rules/Ledger.hs:534}: "WdrlNotDelegatedToDRep
+   * has been removed in Dijkstra"). It reads the accounts before this transaction's own
+   * certificates, so delegating and withdrawing in one transaction fails, as upstream.
+   *
+   * <p>Not judged when no {@link DRepDelegationView} is wired.
+   */
+  private void requireWithdrawalsDelegated(Transaction tx) {
+    if (drepDelegations == null
+        || protocolMajor <= CONWAY_BOOTSTRAP_MAJOR
+        || protocolMajor >= DIJKSTRA_FIRST_MAJOR
+        || tx.withdrawalEntries().isEmpty()) {
+      return;
+    }
+    Set<Credential> judged = new HashSet<>();
+    List<byte[]> notDelegated = new ArrayList<>();
+    for (Transaction.Withdrawal w : tx.withdrawalEntries()) {
+      Credential staker = Addresses.rewardAccountCredential(w.rewardAccount());
+      if (staker == null || staker.isScript() || !judged.add(staker)) {
+        continue; // credKeyHash is Nothing for a script; a malformed account has no key hash
+      }
+      Boolean effect = drepDelegationEffects.get(staker);
+      if (!(effect != null ? effect : drepDelegations.isDRepDelegated(staker))) {
+        notDelegated.add(staker.hash());
+      }
+    }
+    if (!notDelegated.isEmpty()) {
+      throw new ValidationException(
+          notDelegated.size()
+              + " withdrawal account(s) with a key-hash credential not delegated to a DRep"
+              + " (ConwayWdrlNotDelegatedToDRep) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(notDelegated));
+    }
+  }
+
+  /**
+   * ISVALID-GAPS item 1: {@code ConwayTreasuryValueMismatch}. cardano-ledger {@code a8202cd7f3},
+   * {@code Conway/Rules/Ledger.hs:458-470}:
+   *
+   * <pre>{@code
+   * validateTreasuryValue txBody actualTreasuryValue =
+   *   case txBody ^. currentTreasuryValueTxBodyL of
+   *     SNothing -> pure ()
+   *     SJust submittedTreasuryValue ->
+   *       failureUnless (submittedTreasuryValue == actualTreasuryValue) $
+   *         ConwayTreasuryValueMismatch (Mismatch submitted actual)
+   * }</pre>
+   *
+   * run on the Phase2Valid arm only ({@code :379}; Dijkstra {@code :421}) against {@code
+   * chainAccountState ^. casTreasuryL}. That treasury changes only at an epoch boundary: donations
+   * wait in {@code utxosDonation} until the EPOCH rule moves them.
+   *
+   * <p>Not judged when the transaction declares nothing, when no {@link TreasuryView} is wired, or
+   * when the view does not hold the treasury of the block's epoch. The last case matters at a
+   * boundary: bean's ledger state crosses it only while it applies the first block of the new
+   * epoch, so while that block is validated the state still holds the old epoch's treasury.
+   *
+   * @param slot the block's slot, or empty at admission (then the current treasury is used)
+   */
+  private void requireTreasuryValue(Transaction tx, OptionalLong slot) {
+    long declared = tx.currentTreasuryValue();
+    if (declared < 0 || treasury == null) {
+      return; // SNothing (the decoder refuses a declared value >= 2^63), or no treasury wired
+    }
+    long epoch = -1;
+    if (slot.isPresent()) {
+      if (epochOfSlot == null) {
+        return; // the block's epoch is unknown, so its treasury is too
+      }
+      epoch = epochOfSlot.applyAsLong(slot.getAsLong());
+    }
+    OptionalLong actual = treasury.treasuryInEpoch(epoch);
+    if (actual.isPresent() && actual.getAsLong() != declared) {
+      throw new ValidationException(
+          "current_treasury_value "
+              + declared
+              + " != the ledger treasury "
+              + actual.getAsLong()
+              + " (ConwayTreasuryValueMismatch) in tx "
+              + id(tx),
+          new ConwayApplyTxErr.TreasuryValueMismatch(actual.getAsLong(), declared));
+    }
+  }
+
   /**
    * D-POP: the tag-19 rule ({@link LeiosKeyRegistrationRule}), with this validator's own verifier
    * or else the process-wide installed one.
@@ -1579,22 +1826,107 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   private long totalReferenceScriptsSize(Transaction tx) {
+    return nonDistinctRefScriptsSize(tx, utxo::get);
+  }
+
+  /**
+   * {@code txNonDistinctRefScriptsSize} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/UTxO.hs:166-170}): the reference scripts on {@code referenceInputs ∪ inputs}, resolved
+   * through {@code lookup}, each input counted once and each script as often as it appears.
+   */
+  private static long nonDistinctRefScriptsSize(
+      Transaction tx, java.util.function.Function<Transaction.Input, UtxoEntry> lookup) {
     long total = 0;
     Set<Transaction.Input> counted = new HashSet<>();
-    for (Transaction.Input in : tx.inputs()) {
-      if (counted.add(in)) {
-        UtxoEntry e = utxo.get(in);
-        if (e != null) {
-          total += e.refScriptSize();
+    for (List<Transaction.Input> group : List.of(tx.inputs(), tx.referenceInputs())) {
+      for (Transaction.Input in : group) {
+        if (counted.add(in)) {
+          UtxoEntry e = lookup.apply(in);
+          if (e != null) {
+            total += e.refScriptSize();
+          }
         }
       }
     }
-    for (Transaction.Input in : tx.referenceInputs()) {
-      if (counted.add(in)) {
-        UtxoEntry e = utxo.get(in);
-        if (e != null) {
-          total += e.refScriptSize();
+    return total;
+  }
+
+  /**
+   * ISVALID-GAPS item 4: Conway's cap on the reference scripts one block resolves. Upstream's
+   * {@code ppMaxRefScriptSizePerBlockG} is {@code L.to . const $ 1024 * 1024} ({@code
+   * Conway/PParams.hs:983}): a constant, not a governed parameter.
+   */
+  public static final long MAX_REF_SCRIPT_SIZE_PER_BLOCK = 1024L * 1024L;
+
+  /**
+   * ISVALID-GAPS item 4: {@code BodyRefScriptsSizeTooBig}, the block-level reference-script cap.
+   * Call it once per block, <b>before</b> any of the block's transactions is applied: upstream's
+   * {@code conwayBbodyTransition} runs before LEDGERS, against the block's parent UTxO, which is
+   * what this validator holds at that point. Monitor-only ({@link
+   * MonitoredRule#REF_SCRIPT_BLOCK_CAP}).
+   *
+   * <p>Conway only: Dijkstra's cap is the governed {@code maxRefScriptSizePerBlock} (pparam 34),
+   * which bean's {@link ProtocolParams} does not model, so a Dijkstra block is not judged. An
+   * undecodable transaction cannot be measured and adds nothing.
+   */
+  public void checkBlockRefScriptSize(List<ConwayBlockBody.BlockTransaction> txs) {
+    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR || protocolMajor >= DIJKSTRA_FIRST_MAJOR) {
+      return;
+    }
+    long total = totalRefScriptSizeInBlock(protocolMajor, txs, utxo::get);
+    blockMonitored(
+        MonitoredRule.REF_SCRIPT_BLOCK_CAP,
+        () -> {
+          if (total > MAX_REF_SCRIPT_SIZE_PER_BLOCK) {
+            throw new ValidationException(
+                "the block's transactions resolve "
+                    + total
+                    + " bytes of reference scripts, above the "
+                    + MAX_REF_SCRIPT_SIZE_PER_BLOCK
+                    + "-byte per-block cap (BodyRefScriptsSizeTooBig)");
+          }
+        });
+  }
+
+  /**
+   * {@code totalRefScriptSizeInBlock} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Bbody.hs:366-379}). Every transaction counts, chain-invalid ones included. Up to
+   * protocol version 10 each is measured against the parent UTxO alone, so an output created
+   * earlier in the block resolves to nothing. From 11 the UTxO grows as the block goes: a valid
+   * transaction adds its outputs, an invalid one its collateral return, and nothing is removed
+   * ({@code Map.union}, left-biased, so the parent's entry wins).
+   */
+  static long totalRefScriptSizeInBlock(
+      int protocolMajor,
+      List<ConwayBlockBody.BlockTransaction> txs,
+      java.util.function.Function<Transaction.Input, UtxoEntry> parent) {
+    boolean accumulate = protocolMajor > 10;
+    Map<Transaction.Input, UtxoEntry> added = new HashMap<>();
+    java.util.function.Function<Transaction.Input, UtxoEntry> view =
+        accumulate
+            ? in -> {
+              UtxoEntry e = parent.apply(in);
+              return e != null ? e : added.get(in);
+            }
+            : parent;
+    long total = 0;
+    for (ConwayBlockBody.BlockTransaction bt : txs) {
+      if (!bt.decoded()) {
+        continue;
+      }
+      Transaction tx = bt.tx();
+      total += nonDistinctRefScriptsSize(tx, view);
+      if (!accumulate) {
+        continue;
+      }
+      if (bt.valid()) {
+        for (int i = 0; i < tx.outputs().size(); i++) {
+          added.putIfAbsent(new Transaction.Input(tx.txId(), i), entryOf(tx.outputs().get(i)));
         }
+      } else if (tx.collateral().returnOutput() != null) {
+        added.putIfAbsent(
+            new Transaction.Input(tx.txId(), tx.outputs().size()),
+            entryOf(tx.collateral().returnOutput()));
       }
     }
     return total;
@@ -2113,6 +2445,7 @@ public final class LedgerValidator implements AdmissionRules {
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
     // rejected by the node, so bean must not admit (and then diffuse or forge) one.
+    requireWithdrawalsDelegated(tx); // ISVALID-GAPS item 2: enforced at admission
     requireWithdrawals(tx, withdrawalRuleFor(tx, witnessSet));
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
@@ -2128,6 +2461,9 @@ public final class LedgerValidator implements AdmissionRules {
     requireValueSize(tx);
     requireCollateralInputs(tx);
     requireExUnits(tx, witnessSet);
+    // ISVALID-GAPS item 1: enforced at admission (the block path only monitors it). Admission has
+    // no slot, so it compares with the current treasury.
+    requireTreasuryValue(tx, OptionalLong.empty());
     requireRefScriptSizeCap(tx); // RUL-03 — binds at admission, not only on the block path
     // BEAN-AR2-02: feesOK Part 2 binds at admission too — the node's mempool refuses a
     // redeemers-bearing tx whose collateral is absent, script-locked, non-ada, short of the
@@ -2823,6 +3159,147 @@ public final class LedgerValidator implements AdmissionRules {
             + " (DepositIncorrectDELEG) in tx "
             + id(tx),
         new ConwayApplyTxErr.DelegDepositMismatch(declared, keyDeposit));
+  }
+
+  /**
+   * ISVALID-GAPS item 3: the rules a chain-invalid transaction owes beyond its collateral.
+   *
+   * <p>Upstream runs UTXOW and UTXO before the is_valid split, which happens in UTXOS
+   * (cardano-ledger {@code a8202cd7f3}). {@code Babbage/Rules/Utxo.hs:393} runs {@code
+   * validateValueNotConservedUTxO pp utxo certState txBody} unconditionally, and {@code
+   * Babbage/Rules/Utxow.hs} judges every witness the transaction needs, not just the collateral's.
+   * bean's chain-invalid branch checked the collateral rules and the vkey needs only. It adds:
+   *
+   * <ul>
+   *   <li>native scripts locking the regular (not collateral) inputs, and the TX-10 missing and
+   *       extraneous script-witness checks, exactly as the chain-valid branch runs them;
+   *   <li>value conservation priced as upstream prices it ({@link
+   *       #requirePricedValueConservation}).
+   * </ul>
+   */
+  private void requireInvalidTxUtxoRules(ConwayBlockBody.BlockTransaction blockTx) {
+    Transaction tx = blockTx.tx();
+    WitnessSet ws = blockTx.witnessSet();
+    witnesses.requireWitnesses(tx, ws, tx.inputs());
+    witnesses.requireScriptWitnessesPresent(tx, ws, tx.inputs()); // TX-10 (missing)
+    witnesses.requireNoExtraneousScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (extraneous)
+    requirePricedValueConservation(tx);
+  }
+
+  /**
+   * ISVALID-GAPS item 3: value conservation with every deposit and refund priced as upstream prices
+   * it, for a transaction whose certificates were never checked. {@link #requireValueConservation}
+   * credits the DECLARED certificate coins, which is equivalent only after CERTS has checked them
+   * against the parameters and the state, and CERTS runs on the Phase2Valid arm alone. Upstream's
+   * conservation ignores the declared coins (cardano-ledger {@code a8202cd7f3}):
+   *
+   * <ul>
+   *   <li>deposits ({@code Shelley/TxCert.hs shelleyTotalDepositsTxCerts}, {@code Conway/TxCert.hs
+   *       conwayDRepDepositsTxCerts}, {@code Conway/TxBody.hs conwayProposalsDeposits}): {@code
+   *       ppKeyDeposit} per stake registration (tags 0, 7, 11, 12, 13), {@code ppPoolDeposit} per
+   *       distinct pool not yet registered, {@code ppDRepDeposit} per DRep registration, {@code
+   *       ppGovActionDeposit} per proposal;
+   *   <li>refunds ({@code shelleyTotalRefundsTxCerts}, {@code conwayDRepRefundsTxCerts}): {@code
+   *       ppKeyDeposit} for a credential this transaction registered, else the deposit its account
+   *       recorded, else nothing; a DRep deregistration's DECLARED refund.
+   * </ul>
+   *
+   * <p>Not judged (returns) when a price it needs is unknown: no parameters, an unset deposit
+   * parameter, or a refund or pool whose registration the wired {@link CertState} cannot name.
+   */
+  private void requirePricedValueConservation(Transaction tx) {
+    requireAssetConservation(tx);
+    if (pparams == null) {
+      return;
+    }
+    long keyDeposit = pparams.keyDeposit();
+    long poolDeposit = pparams.poolDeposit();
+    long drepDeposit = pparams.drepDeposit();
+    BigInteger consumed = u64(tx.withdrawals());
+    BigInteger produced = u64(tx.fee()).add(u64(tx.donation()));
+    Set<Credential> registeredHere = new HashSet<>();
+    Set<String> newPools = new HashSet<>();
+    for (Cert c : tx.certificates().certs()) {
+      switch (c) {
+        case Cert.RegStaking r -> {
+          if (keyDeposit <= 0) {
+            return;
+          }
+          produced = produced.add(u64(keyDeposit));
+          registeredHere.add(r.stake());
+        }
+        case Cert.RegDeleg r -> {
+          if (keyDeposit <= 0) {
+            return;
+          }
+          produced = produced.add(u64(keyDeposit));
+          registeredHere.add(r.stake());
+        }
+        case Cert.UnRegStaking u -> {
+          if (registeredHere.remove(u.stake())) {
+            consumed = consumed.add(u64(keyDeposit)); // > 0: its registration was priced above
+          } else if (certState == null) {
+            return; // whether the account exists, and what it deposited, is unknown
+          } else if (certState.isStakeRegistered(u.stake())) {
+            OptionalLong recorded = certState.stakeDeposit(u.stake());
+            if (recorded.isEmpty()) {
+              return;
+            }
+            consumed = consumed.add(u64(recorded.getAsLong()));
+          }
+        }
+        case Cert.PoolRegister p -> {
+          if (certState == null || poolDeposit <= 0) {
+            return;
+          }
+          String poolId = HEX.formatHex(p.poolId());
+          if (!certState.isPoolRegistered(poolId) && newPools.add(poolId)) {
+            produced = produced.add(u64(poolDeposit));
+          }
+        }
+        case Cert.RegDRep r -> {
+          if (drepDeposit <= 0) {
+            return;
+          }
+          produced = produced.add(u64(drepDeposit));
+        }
+        case Cert.UnRegDRep u -> consumed = consumed.add(u64(u.refund()));
+        default -> {}
+      }
+    }
+    int proposals = tx.governanceProposals().size();
+    if (proposals > 0) {
+      if (pparams.govActionDeposit() <= 0) {
+        return;
+      }
+      produced =
+          produced.add(u64(pparams.govActionDeposit()).multiply(BigInteger.valueOf(proposals)));
+    }
+    for (Transaction.Input input : tx.inputs()) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry == null) {
+        throw new ValidationException(
+            "input not found in UTxO: " + input,
+            new ConwayApplyTxErr.BadInputsUtxo(List.of(input)));
+      }
+      consumed = consumed.add(u64(entry.coin()));
+    }
+    for (Transaction.Output output : tx.outputs()) {
+      produced = produced.add(u64(output.value().coin()));
+    }
+    if (!consumed.equals(produced)) {
+      throw new ValidationException(
+          "value not conserved (consumed "
+              + consumed
+              + " != produced "
+              + produced
+              + ", deposits and refunds priced from the parameters) in tx "
+              + id(tx),
+          consumed.bitLength() <= 64 && produced.bitLength() <= 64
+              ? new ConwayApplyTxErr.ValueNotConserved(
+                  consumed.longValue(), MultiAsset.EMPTY, produced.longValue(), MultiAsset.EMPTY)
+              : null);
+    }
   }
 
   private void requireValueConservation(Transaction tx) {

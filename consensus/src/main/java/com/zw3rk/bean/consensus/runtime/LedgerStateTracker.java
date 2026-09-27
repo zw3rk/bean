@@ -995,6 +995,24 @@ public final class LedgerStateTracker
         : currentEpoch;
   }
 
+  /**
+   * ISVALID-GAPS item 1: the treasury in force during {@code epoch} ({@code casTreasury}), for the
+   * treasury-value rule. Empty when the pots are not tracked, or when {@code epoch} is not the
+   * epoch this state has folded into. The second case is the first block of an epoch: this state
+   * crosses the boundary only while it applies that block, so before then it holds the previous
+   * epoch's treasury, which is not the one that block's transactions are judged against. A
+   * negative {@code epoch} asks for the current treasury.
+   */
+  public synchronized java.util.OptionalLong treasuryInEpoch(long epoch) {
+    if (epoch >= 0 && epoch != ledgerState.currentEpoch()) {
+      return java.util.OptionalLong.empty();
+    }
+    return ledgerState
+        .pots()
+        .map(pots -> java.util.OptionalLong.of(pots.treasury()))
+        .orElse(java.util.OptionalLong.empty());
+  }
+
   /** The live cert/stake/pool state as of the last applied block. */
   public synchronized LedgerState ledgerState() {
     return ledgerState;
