@@ -2,14 +2,12 @@
 #
 # A thin C-ABI shim over ed25519-dalek's `verify_batch` — a fused Pippenger
 # multi-scalar multiplication that amortises the per-signature cost across a whole
-# batch (libsodium has no equivalent fused MSM). Used ONLY to re-validate SETTLED
-# chain history (≥ k deep, the ImmutableDB) during the from-genesis replay: there,
-# dalek's cofactored batch equation accepts exactly the set libsodium's strict
-# (cofactorless) check does, because settled history is torsion-free by definition
-# (every signature in it was already accepted by the network's strict check). The
-# live node's volatile window (< k from tip) stays on the libsodium per-verify path
-# — this library is never installed there. See
-# lode/research/performance/ed25519-batch.md.
+# batch (libsodium has no equivalent fused MSM). Used by the replay and bulk-sync
+# witness pass only. dalek's batch runs no small-order or canonical-encoding checks,
+# so it accepts signatures libsodium rejects (C-BATCHACC); DalekBatchVerifier
+# therefore treats only a `0` as conclusive and re-checks every `1` with libsodium.
+# The live node's volatile window stays on the libsodium per-verify path — this
+# library is never installed there. See lode/research/performance/ed25519-batch.md.
 [package]
 name = "ed25519batch"
 version = "0.1.0"

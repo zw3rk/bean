@@ -26,33 +26,23 @@ import java.util.stream.IntStream;
 
 /**
  * A {@link MultiEraReplay.BatchVerifier} backed by ed25519-dalek's {@code verify_batch} ({@link
- * Ed25519BatchNative}) — the from-genesis replay's <b>settled-history</b> witness fast path. It
- * partitions the flattened verifications into fixed-size chunks and verifies them across cores;
- * each chunk is one fused multi-scalar multiplication, which is where dalek beats per-signature
- * verify (~5× measured; lode/research/performance/ed25519-batch.md).
+ * Ed25519BatchNative}) for the replay and bulk-sync witness pass. It partitions the flattened
+ * verifications into fixed-size chunks and verifies them across cores.
  *
- * <p><b>Settled history only</b> — dalek's batch matches the strict per-verify only on input that
- * libsodium already accepted, which settled history (the ImmutableDB) is by definition. The
- * composition root injects this only into replay and bulk-sync paths; the live node keeps the
- * per-verify path. This scope is also what makes the batch→per-verify fallback below safe: the
- * input is the finite, non-adversarial ImmutableDB (a poisoned "999 valid + 1 non-canonical" block
- * can't have settled — cardano-node/libsodium rejects non-canonical S before settlement), so the
- * fallback's worst case is merely libsodium speed, not the DoS "poisoned batch" explosion that a
- * naive fallback on <em>live</em> input would invite. Extending batch to the volatile path would
- * instead need a binary-search split or a ZIP-215 engine — see
- * lode/research/performance/ed25519-batch.md §2.1.
+ * <p><b>libsodium decides every accept (C-BATCHACC).</b> dalek's {@code verify_batch} runs no
+ * small-order or canonical-encoding checks, so it accepts signatures libsodium (and so
+ * cardano-node) rejects: a small-order key with {@code R} = identity and {@code S} = 0 passes it
+ * deterministically. A chunk the batch accepts is therefore re-checked signature by signature with
+ * the libsodium-backed {@link Ed25519#verify}, and only that verdict counts. This makes the result
+ * exactly libsodium's on any input, including the blocks {@code FromGenesisSyncMain} (peer
+ * BlockFetch up to the tip) and {@code TurboChunkSyncMain} ({@code --mirror}) feed it before this
+ * node has validated them. The price is the batch speed-up: a valid chunk costs a batch call plus a
+ * full per-signature pass.
  *
- * <p><b>A batch accept is NOT re-checked (C-BATCHACC).</b> A chunk that dalek's batch
- * <em>rejects</em> — or one with a malformed element — is re-checked per signature with the
- * libsodium-backed {@link Ed25519#verify}, cardano-node's exact accept set, so a batch reject never
- * flips a valid chunk. A chunk dalek <em>accepts</em> is taken as is, and dalek accepts signatures
- * libsodium rejects: {@code verify_batch} does no small-order or canonical-encoding checks, so a
- * small-order key with {@code R} = identity and {@code S} = 0 passes this verifier
- * deterministically while {@link Ed25519#verify} rejects it (observed 2026-09-26 against the
- * in-repo {@code libed25519batch}, ed25519-dalek 2.2.0). The result is libsodium's only when every
- * input signature was already accepted by libsodium — settled history. Nothing in this class
- * enforces that scope: {@code FromGenesisSyncMain} (peer BlockFetch up to the tip) and {@code
- * TurboChunkSyncMain} ({@code --mirror}) feed it blocks this node has not yet validated.
+ * <p><b>A batch reject fails fast.</b> For a signature libsodium accepts, its term in dalek's
+ * weighted sum is exactly the identity, so a batch reject proves the chunk holds a signature
+ * libsodium rejects, and the chunk is rejected without a per-signature pass. A chunk with a
+ * malformed element goes straight to the per-signature pass.
  */
 public final class DalekBatchVerifier {
 
@@ -113,20 +103,17 @@ public final class DalekBatchVerifier {
       msgs.add(w.message());
       sigs.add(w.signature());
     }
-    // Fast path: a well-formed chunk that dalek's batch accepts is done, WITHOUT a libsodium
-    // re-check. That is libsodium's answer only if every signature here was already accepted by
-    // libsodium (settled history); on other input dalek accepts signatures libsodium rejects
-    // (C-BATCHACC, see the class doc).
-    if (wellFormed && Ed25519BatchNative.verifyBatch(pks, msgs, sigs, MSG_LEN)) {
-      return true;
+    if (!wellFormed) {
+      return perVerifyChunk(v, from, to); // libsodium decides a malformed element
     }
-    // Otherwise — a malformed element, OR dalek rejected the batch — defer to the per-signature
-    // path, which is the libsodium (cofactorless, cardano-node-correct) accept set and therefore
-    // AUTHORITATIVE for the reject direction: a batch reject never flips a valid chunk. (The
-    // accept direction is not re-checked; see the fast path above.) The re-check absorbs (a) a
-    // genuinely invalid signature, (b) dalek's negligible random-scalar false-reject, and (c) any
-    // signature dalek rejects but libsodium accepts. Only a real libsodium rejection is a witness
-    // violation.
+    // Fail fast: a batch reject is conclusive. For a signature libsodium accepts, R is the
+    // canonical encoding of [S]B - [k]A, so its term in dalek's weighted sum is exactly the
+    // identity; a non-identity sum therefore proves at least one libsodium reject.
+    if (!Ed25519BatchNative.verifyBatch(pks, msgs, sigs, MSG_LEN)) {
+      return false;
+    }
+    // C-BATCHACC: a batch ACCEPT is not conclusive. dalek runs no small-order or
+    // canonical-encoding checks, so it accepts signatures libsodium rejects. Re-check every one.
     return perVerifyChunk(v, from, to);
   }
 

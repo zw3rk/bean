@@ -220,15 +220,26 @@ public final class MultiEraReplay {
   static List<Witnessing.TxWitnesses> witnessBatch(MemorySegment chunk) {
     List<Witnessing.TxWitnesses> batch = new ArrayList<>();
     for (ImmutableChunk.BlockSlice slice : ImmutableChunk.blockSlices(chunk)) {
-      if (decodeOneSlice(slice.raw()) instanceof Segwit s) {
-        for (int i = 0; i < s.txs().size(); i++) {
-          if (!s.invalid().contains(i)) {
-            batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
-          }
+      addWitnesses(batch, decodeOneSlice(slice.raw()));
+    }
+    return batch;
+  }
+
+  /** {@link #witnessBatch} for one era-tagged block ({@code [arm, block]}); tests use it. */
+  static List<Witnessing.TxWitnesses> witnessBatchOfBlock(byte[] rawBlock) {
+    List<Witnessing.TxWitnesses> batch = new ArrayList<>();
+    addWitnesses(batch, decodeOne(rawBlock));
+    return batch;
+  }
+
+  private static void addWitnesses(List<Witnessing.TxWitnesses> batch, Object decoded) {
+    if (decoded instanceof Segwit s) {
+      for (int i = 0; i < s.txs().size(); i++) {
+        if (!s.invalid().contains(i)) {
+          batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
         }
       }
     }
-    return batch;
   }
 
   /**
