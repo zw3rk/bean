@@ -296,8 +296,9 @@ public final class SnapshotLoader {
     // maxRefScriptSizePerBlock (key 34), 32 maxRefScriptSizePerTx (key 35) — the index
     // Enact.arrayIndexForUpdateKey(35) writes an enacted change to. A Conway array stops at 30.
     long maxRefScriptSizePerTx = ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET;
+    long maxRefScriptSizePerBlock = ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET;
     if (fieldCount > 32) {
-      r.skipValue(); // 31 maxRefScriptSizePerBlock
+      maxRefScriptSizePerBlock = r.readUInt(); // 31 maxRefScriptSizePerBlock (Word32)
       maxRefScriptSizePerTx = r.readUInt(); // 32 maxRefScriptSizePerTx (Word32)
     }
     return new ProtocolParams(
@@ -322,7 +323,8 @@ public final class SnapshotLoader {
         maxBlockExUnitsSteps,
         drepDeposit, // AR4-01
         eMax, // L-PRET
-        maxRefScriptSizePerTx); // RUL-81
+        maxRefScriptSizePerTx, // RUL-81
+        maxRefScriptSizePerBlock); // FORGE-REFSCRIPT-BUDGET
   }
 
   /**

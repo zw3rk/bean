@@ -403,8 +403,8 @@ tasks.register<JavaExec>("genesisReplay") {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
     // libsodium gives the ~3.4x Ed25519 verify speedup (the replay's hot path). macOS strips DYLD_*
     // from a forked JVM, so resolve libsodium's absolute path from the dev-shell library path here
-    // and pass it via -D (the same CRY-1 trick run-node.sh uses for the node). Falls back to
-    // BouncyCastle if not found.
+    // and pass it via -D (the same CRY-1 trick run-node.sh uses for the node). The replay requires
+    // libsodium (NativeCrypto.requireLibsodiumEd25519) and fails at startup if it is not found.
     (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
         systemProperty("cardano.bean.libsodium.path", it)
     }

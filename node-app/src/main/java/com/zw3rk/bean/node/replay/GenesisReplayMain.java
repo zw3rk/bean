@@ -165,13 +165,12 @@ public final class GenesisReplayMain {
               + " windows.");
     }
 
-    // Install the libsodium Ed25519 verifier: ~3.4x faster per verify than BouncyCastle (the
-    // replay's
-    // 76%-of-time hot path) AND matches cardano-node's cofactorless accept set (CRY-1). Best-effort
-    // —
-    // falls back to BouncyCastle (correct for honest mainnet) with a log if libsodium is
-    // unavailable.
-    NativeCrypto.installLibsodiumEd25519();
+    // Require the libsodium Ed25519 verifier: ~3.4x faster per verify than BouncyCastle (the
+    // replay's 76%-of-time hot path) AND it matches cardano-node's cofactorless accept set (CRY-1).
+    // The replay's witness verdicts are per-signature Ed25519.verify calls, so a silent
+    // BouncyCastle fallback would validate against a different accept set. Fail loudly instead,
+    // as FullNodeMain does (POOLCRY-1).
+    NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b(); // ~1.5x faster per-tx txid hashing, byte-identical
 
     ByronGenesis genesis =

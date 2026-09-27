@@ -29,6 +29,7 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Nonce;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
@@ -606,6 +607,60 @@ final class ProducerWiring {
     return kept;
   }
 
+  /**
+   * FORGE-REFSCRIPT-BUDGET — keep the longest prefix of {@code candidates} whose reference scripts
+   * fit the per-block cap, stopping at the first transaction that would exceed it.
+   *
+   * <p>Upstream's BBODY rejects a block whose transactions resolve more than {@code
+   * maxRefScriptSizePerBlock} bytes of reference scripts (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Bbody.hs:323, 339-379}): 1 MiB in Conway, the governed pparam 34 in Dijkstra. The
+   * running total is {@link LedgerValidator.BlockRefScriptTally}, the same computation the block
+   * rule uses, over the parent UTxO the forge re-checks against: every transaction counts, invalid
+   * ones included, and from protocol version 11 an earlier transaction's outputs (or collateral
+   * return) resolve for the later ones. Upstream's mempool snapshot also takes a prefix that fits
+   * the block's ref-script measure, so a transaction past the cap is left for a later block, not
+   * skipped over.
+   *
+   * <p>Dropping transactions from a candidate list can only lower this total, so the packer and the
+   * forge recheck, which select a subset, keep the body within the cap. With no parent UTxO (an
+   * unarmed or test mempool) the scripts cannot be resolved and the list is returned unchanged,
+   * the posture {@code ForgeRetention} takes for its own parent-state checks.
+   */
+  static List<Mempool.Tx> retainWithinRefScriptBudget(
+      List<Mempool.Tx> candidates,
+      int protocolMajor,
+      Mempool.ForgeValidationState parentState,
+      long slot,
+      ForgeTelemetrySink sink) {
+    if (parentState == null || parentState.base() == null) {
+      return candidates;
+    }
+    long cap = LedgerValidator.refScriptSizeCapPerBlock(protocolMajor, parentState.pparams());
+    LedgerValidator.BlockRefScriptTally tally =
+        new LedgerValidator.BlockRefScriptTally(protocolMajor, parentState.base()::get);
+    for (int i = 0; i < candidates.size(); i++) {
+      Mempool.Tx tx = candidates.get(i);
+      long size = tally.sizeOf(tx.transaction());
+      if (tally.total() + size > cap) {
+        if (sink != null) {
+          long total = tally.total();
+          int left = candidates.size() - i;
+          sink.submit(
+              () ->
+                  LOG.log(
+                      System.Logger.Level.INFO,
+                      String.format(
+                          "⚒️  slot %d: reference-script budget reached (%d + %d > %d bytes);"
+                              + " leaving %d tx(s) for a later block (FORGE-REFSCRIPT-BUDGET)",
+                          slot, total, size, cap, left)));
+        }
+        return candidates.subList(0, i);
+      }
+      tally.add(tx.transaction(), tx.valid());
+    }
+    return candidates;
+  }
+
   static List<Mempool.Tx> forgeableMempoolSnapshot(
       Mempool mempool, java.util.concurrent.atomic.AtomicBoolean warnedRelaxed) {
     if (mempool == null) {
@@ -757,13 +812,21 @@ final class ProducerWiring {
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
         return List.of();
       }
+      // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
+      // reference scripts. Budget the RB body only — what it leaves stays in the EB overflow share
+      // below — and withhold any child whose parent fell past the budget (M-FORGEDEP).
+      int major = protocolMajor.getAsInt();
+      Mempool.ForgeValidationState parentState = mempool.forgeValidationState();
+      List<Mempool.Tx> bodyCandidates =
+          retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
+      bodyCandidates = withholdDescendantsOfWithheld(forgeSnapshot, bodyCandidates, slot, sink);
       BlockPacker.Packed<Mempool.Tx> packed =
           packForForgeRechecked(
-              forgeSnapshot,
+              bodyCandidates,
               liveLimits.get(),
-              extraBodyBytesForForge(protocolMajor.getAsInt(), leiosCertSource, slot),
+              extraBodyBytesForForge(major, leiosCertSource, slot),
               mempool.rewardAccountsView(),
-              mempool.forgeValidationState());
+              parentState);
       List<Mempool.Tx> overflow = ebOverflowShare(forgeSnapshot, packed.selected());
       capturedEbOverflow.set(overflow);
       submitForgeBodyTelemetry(

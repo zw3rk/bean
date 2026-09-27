@@ -75,7 +75,9 @@ public final class TurboChunkSyncMain {
       throw new IllegalArgumentException("exactly one of --dir or --mirror is required");
     }
 
-    NativeCrypto.installLibsodiumEd25519();
+    // The sharded fold verifies UTXOW witnesses: require cardano-node's accept set and fail
+    // loudly, never fall back silently to BouncyCastle (CRY-1/POOLCRY-1), as FullNodeMain does.
+    NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
 
     long start = System.nanoTime();

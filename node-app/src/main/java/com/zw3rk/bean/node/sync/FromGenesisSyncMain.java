@@ -121,7 +121,9 @@ public final class FromGenesisSyncMain {
       peers = pool;
     }
 
-    NativeCrypto.installLibsodiumEd25519(); // segwit witness verify (settled history; CRY-1)
+    // Segwit witness verify must use cardano-node's accept set: fail loudly, never fall back
+    // silently to BouncyCastle (CRY-1/POOLCRY-1), as FullNodeMain does.
+    NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
 
     System.out.printf(

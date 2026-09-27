@@ -69,7 +69,7 @@ public final class LeiosProducerNotifier {
   /** Bound concurrent, not-yet-expired announcements independently of mempool size. */
   private static final int MAX_ACTIVE_RESERVATIONS = 64;
 
-  /** Conservative fallback for callers that do not provide the live certificate deadline. */
+  /** Conservative fallback for callers that do not provide the live reservation expiry slot. */
   private static final long DEFAULT_RESERVATION_SLOTS = 4_320;
 
   private record Reservation(Set<String> txIds, long deadlineSlot, boolean committed) {
@@ -132,7 +132,8 @@ public final class LeiosProducerNotifier {
   /**
    * Reserve and publish an EB without removing any transaction from the mempool. A later
    * announcing-RB append calls {@link #commit}; a failed append calls {@link #abort}; and an
-   * un-certified committed announcement releases automatically after {@code deadlineSlot}.
+   * un-certified committed announcement releases automatically after {@code deadlineSlot} (the
+   * reservation expiry slot, {@code LeiosParams.reservationExpirySlot}).
    */
   public synchronized Optional<EndorserBlock> forgeFrom(
       long slot, List<Mempool.Tx> candidates, long deadlineSlot) {
@@ -223,7 +224,10 @@ public final class LeiosProducerNotifier {
     release(java.util.HexFormat.of().formatHex(ebId));
   }
 
-  /** Release every reservation whose certification deadline has passed. */
+  /**
+   * Release every reservation whose expiry slot ({@code LeiosParams.reservationExpirySlot}) has
+   * passed. The expiry is a local TTL, not a protocol certificate deadline.
+   */
   public synchronized void releaseExpired(long nowSlot) {
     List<String> expired = new ArrayList<>();
     for (Map.Entry<String, Reservation> entry : reservations.entrySet()) {

@@ -126,7 +126,7 @@ public record LeiosParams(
    * ouroboros-consensus/src/ouroboros-consensus/LeiosDemoTypes.hs:2145-2159}). The two differ
    * whenever a period is not a whole number of slots, and the gap is the one that decides whether a
    * certifying block is accepted, so it is derived the upstream way rather than from {@link
-   * #certInclusionWindow()}.
+   * #reservationTtl()}.
    *
    * <p>{@code sizeRb} has no Leios-genesis key: the maximum ranking-block body is the Shelley
    * genesis {@code maxBlockBodySize}, which the caller supplies. {@code sigmaC} is left at
@@ -238,24 +238,70 @@ public record LeiosParams(
   }
 
   /**
-   * Slots from the announcing RB by which the certifying RB must land: {@code
-   * 3·L_hdr+L_vote+L_diff}.
+   * The EB transaction-reservation TTL in slots, counted from the announcing RB: {@code
+   * 3·L_hdr+L_vote+L_diff} (the sum of the per-period slot counts).
+   *
+   * <p>This is NOT a protocol deadline. Upstream places no upper bound on when a certificate may
+   * land: {@code decideLeiosCertify} (ouroboros-consensus-diffusion {@code NodeKernel/Forge.hs})
+   * only refuses to certify while {@code currentSlot - announceSlot <= minCertificationGap}, a
+   * LOWER bound, and certification is otherwise limited to the RB directly after the announcing RB
+   * (linear Leios). bean uses this sum only to bound how long an announced EB's transactions stay
+   * reserved from later RB bodies and EBs (see {@code LeiosProducerNotifier}). The lower bound bean
+   * enforces is {@link #minCertificationGap()}, derived differently (from the total in
+   * milliseconds).
    */
-  public long certInclusionWindow() {
+  public long reservationTtl() {
     return equivocationWindow() + lVote + lDiff;
   }
 
   /**
-   * The last slot at which a certificate for an EB announced at {@code announceSlot} may be
-   * included.
+   * The last slot at which an EB announced at {@code announceSlot} keeps its transactions reserved:
+   * {@code announceSlot + }{@link #reservationTtl()}. Not a certificate deadline — see {@link
+   * #reservationTtl()}.
    */
-  public long certDeadlineSlot(long announceSlot) {
-    return announceSlot + certInclusionWindow();
+  public long reservationExpirySlot(long announceSlot) {
+    return announceSlot + reservationTtl();
   }
 
-  /** Whether {@code now} is still within the certificate-inclusion deadline. */
+  /**
+   * Whether an EB announced at {@code announceSlot} still holds its reservation at {@code now}
+   * (inclusive). Not a certificate deadline — see {@link #reservationTtl()}.
+   */
+  public boolean withinReservation(long announceSlot, long now) {
+    return now <= reservationExpirySlot(announceSlot);
+  }
+
+  /**
+   * Old name of {@link #reservationTtl()}, kept for existing tests.
+   *
+   * @deprecated the name wrongly implies an upper bound on certificate inclusion; use {@link
+   *     #reservationTtl()}.
+   */
+  @Deprecated
+  public long certInclusionWindow() {
+    return reservationTtl();
+  }
+
+  /**
+   * Old name of {@link #reservationExpirySlot(long)}, kept for existing tests.
+   *
+   * @deprecated the name wrongly implies a certificate deadline; use {@link
+   *     #reservationExpirySlot(long)}.
+   */
+  @Deprecated
+  public long certDeadlineSlot(long announceSlot) {
+    return reservationExpirySlot(announceSlot);
+  }
+
+  /**
+   * Old name of {@link #withinReservation(long, long)}, kept for existing tests.
+   *
+   * @deprecated the name wrongly implies a certificate deadline; use {@link
+   *     #withinReservation(long, long)}.
+   */
+  @Deprecated
   public boolean withinCertDeadline(long announceSlot, long now) {
-    return now <= certDeadlineSlot(announceSlot);
+    return withinReservation(announceSlot, now);
   }
 
   /** The minimum mempool capacity in bytes the spec requires: {@code 2·(S_RB + S_EB-tx)}. */
