@@ -1874,9 +1874,10 @@ public final class LedgerValidator implements AdmissionRules {
    * what this validator holds at that point. Monitor-only ({@link
    * MonitoredRule#REF_SCRIPT_BLOCK_CAP}).
    *
-   * <p>Conway only: Dijkstra's cap is the governed {@code maxRefScriptSizePerBlock} (pparam 34),
-   * which bean's {@link ProtocolParams} does not model, so a Dijkstra block is not judged. An
-   * undecodable transaction cannot be measured and adds nothing.
+   * <p>Conway only: Dijkstra's cap is the governed {@code maxRefScriptSizePerBlock} (pparam 34).
+   * {@link ProtocolParams#refScriptSizeCapPerBlock()} now carries it and the forge budgets against
+   * it ({@link #refScriptSizeCapPerBlock(int, ProtocolParams)}), but this block rule still does not
+   * judge a Dijkstra block. An undecodable transaction cannot be measured and adds nothing.
    */
   public void checkBlockRefScriptSize(List<ConwayBlockBody.BlockTransaction> txs) {
     if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR || protocolMajor >= DIJKSTRA_FIRST_MAJOR) {
@@ -1909,36 +1910,81 @@ public final class LedgerValidator implements AdmissionRules {
       int protocolMajor,
       List<ConwayBlockBody.BlockTransaction> txs,
       java.util.function.Function<Transaction.Input, UtxoEntry> parent) {
-    boolean accumulate = protocolMajor > 10;
-    Map<Transaction.Input, UtxoEntry> added = new HashMap<>();
-    java.util.function.Function<Transaction.Input, UtxoEntry> view =
-        accumulate
-            ? in -> {
-              UtxoEntry e = parent.apply(in);
-              return e != null ? e : added.get(in);
-            }
-            : parent;
-    long total = 0;
+    BlockRefScriptTally tally = new BlockRefScriptTally(protocolMajor, parent);
     for (ConwayBlockBody.BlockTransaction bt : txs) {
-      if (!bt.decoded()) {
-        continue;
-      }
-      Transaction tx = bt.tx();
-      total += nonDistinctRefScriptsSize(tx, view);
-      if (!accumulate) {
-        continue;
-      }
-      if (bt.valid()) {
-        for (int i = 0; i < tx.outputs().size(); i++) {
-          added.putIfAbsent(new Transaction.Input(tx.txId(), i), entryOf(tx.outputs().get(i)));
-        }
-      } else if (tx.collateral().returnOutput() != null) {
-        added.putIfAbsent(
-            new Transaction.Input(tx.txId(), tx.outputs().size()),
-            entryOf(tx.collateral().returnOutput()));
+      if (bt.decoded()) {
+        tally.add(bt.tx(), bt.valid());
       }
     }
-    return total;
+    return tally.total();
+  }
+
+  /**
+   * FORGE-REFSCRIPT-BUDGET: the per-block reference-script cap a block forged at {@code
+   * protocolMajor} under {@code pparams} must respect. Before Conway (major below 9) there is no
+   * such rule, so the cap is {@link Long#MAX_VALUE}. From Conway it is {@link
+   * ProtocolParams#refScriptSizeCapPerBlock()}: Conway's constant 1 MiB, or Dijkstra's governed
+   * {@code maxRefScriptSizePerBlock} when the parameter set carries one. Dijkstra's BBODY reuses
+   * Conway's {@code validateBodyRefScriptsSizeTooBig} with that parameter ({@code
+   * Dijkstra/Rules/Bbody.hs:372}).
+   */
+  public static long refScriptSizeCapPerBlock(int protocolMajor, ProtocolParams pparams) {
+    if (protocolMajor < CONWAY_BOOTSTRAP_MAJOR) {
+      return Long.MAX_VALUE;
+    }
+    return pparams == null ? MAX_REF_SCRIPT_SIZE_PER_BLOCK : pparams.refScriptSizeCapPerBlock();
+  }
+
+  /**
+   * The running {@link #totalRefScriptSizeInBlock} over a block's transactions in order, so the
+   * forge can stop packing before the cap and the block rule can sum a whole body with the same
+   * code. Up to protocol version 10 every transaction is measured against the parent UTxO alone;
+   * from 11 {@link #add} also makes the transaction's outputs (valid) or collateral return
+   * (invalid) resolvable for the transactions after it, the parent's entry winning.
+   */
+  public static final class BlockRefScriptTally {
+    private final boolean accumulate;
+    private final java.util.function.Function<Transaction.Input, UtxoEntry> parent;
+    private final Map<Transaction.Input, UtxoEntry> added = new HashMap<>();
+    private long total;
+
+    public BlockRefScriptTally(
+        int protocolMajor, java.util.function.Function<Transaction.Input, UtxoEntry> parent) {
+      this.accumulate = protocolMajor > 10;
+      this.parent = java.util.Objects.requireNonNull(parent, "parent");
+    }
+
+    private UtxoEntry resolve(Transaction.Input in) {
+      UtxoEntry e = parent.apply(in);
+      return e != null || !accumulate ? e : added.get(in);
+    }
+
+    /** What {@code tx} would add to the total if it came next; changes nothing. */
+    public long sizeOf(Transaction tx) {
+      return nonDistinctRefScriptsSize(tx, this::resolve);
+    }
+
+    /** Append {@code tx} (with its {@code is_valid} flag) to the block; returns the new total. */
+    public long add(Transaction tx, boolean valid) {
+      total += sizeOf(tx);
+      if (accumulate) {
+        if (valid) {
+          for (int i = 0; i < tx.outputs().size(); i++) {
+            added.putIfAbsent(new Transaction.Input(tx.txId(), i), entryOf(tx.outputs().get(i)));
+          }
+        } else if (tx.collateral().returnOutput() != null) {
+          added.putIfAbsent(
+              new Transaction.Input(tx.txId(), tx.outputs().size()),
+              entryOf(tx.collateral().returnOutput()));
+        }
+      }
+      return total;
+    }
+
+    /** The reference-script bytes of every transaction added so far. */
+    public long total() {
+      return total;
+    }
   }
 
   /**
