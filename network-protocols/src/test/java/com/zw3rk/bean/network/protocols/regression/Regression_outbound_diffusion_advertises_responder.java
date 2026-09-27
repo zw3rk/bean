@@ -49,7 +49,7 @@ final class Regression_outbound_diffusion_advertises_responder {
   private static final long MAGIC = 2; // Preview
 
   private static NavigableMap<Integer, VersionData> decode(byte[] proposal) {
-    return Handshake.decodeProposal(new CborReader(MemorySegment.ofArray(proposal)));
+    return Handshake.decodeOffers(new CborReader(MemorySegment.ofArray(proposal)));
   }
 
   @Test

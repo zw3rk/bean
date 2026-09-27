@@ -217,7 +217,7 @@ final class OutboundN2nCaptureTransportTest {
                       try {
                         mux.start();
                         var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
-                        handshake.receive(Handshake::decodeProposal);
+                        handshake.receive(Handshake::decodeOffers);
                         handshake.send(Handshake.refuseVersionMismatch(List.of(6)));
                       } finally {
                         mux.close();
@@ -262,7 +262,7 @@ final class OutboundN2nCaptureTransportTest {
                       try {
                         mux.start();
                         var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
-                        var proposal = handshake.receive(Handshake::decodeProposal);
+                        var proposal = handshake.receive(Handshake::decodeOffers);
                         int version = proposal.lastKey();
                         handshake.send(
                             Handshake.acceptVersion(
@@ -340,7 +340,7 @@ final class OutboundN2nCaptureTransportTest {
                       try {
                         mux.start();
                         var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
-                        handshake.receive(Handshake::decodeProposal);
+                        handshake.receive(Handshake::decodeOffers);
                         handshake.send(Handshake.refuseVersionMismatch(List.of(6)));
                       } finally {
                         mux.close();
@@ -723,7 +723,7 @@ final class OutboundN2nCaptureTransportTest {
                       try {
                         mux.start();
                         var channel = mux.responderChannel(MiniProtocolId.HANDSHAKE);
-                        var proposal = channel.receive(Handshake::decodeProposal);
+                        var proposal = channel.receive(Handshake::decodeOffers);
                         int version = proposal.lastKey();
                         requestedPeerSharing.set(proposal.get(version).peerSharing());
                         channel.send(

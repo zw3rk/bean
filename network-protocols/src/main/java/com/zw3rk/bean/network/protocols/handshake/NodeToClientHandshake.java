@@ -171,25 +171,6 @@ public final class NodeToClientHandshake {
   // ----- decoders -----
 
   /**
-   * Decode {@code MsgProposeVersions}: {@code version (flag stripped) => networkMagic}. Fails if a
-   * recognised version's data did not decode (the pre-N-HS-RESIDUE contract, for callers outside a
-   * handshake); {@link #respond} uses {@link #decodeOffers} and answers such data with {@code
-   * HandshakeDecodeError}.
-   */
-  public static NavigableMap<Integer, Long> decodeProposal(CborReader r) {
-    NavigableMap<Integer, Long> magics = new TreeMap<>();
-    decodeOffers(r)
-        .forEach(
-            (version, offer) -> {
-              if (offer.malformed()) {
-                throw new HandshakeException("version " + version + ": " + offer.decodeError());
-              }
-              magics.put(version, offer.networkMagic());
-            });
-    return magics;
-  }
-
-  /**
    * One proposed version's data: {@code nodeToClientVersionData = [networkMagic, query]}, or the
    * reason it did not decode ({@link #malformed()}; the magic is then {@code -1}).
    */

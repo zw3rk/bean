@@ -619,7 +619,7 @@ final class NodeToClientSessionTest {
                 Mux.N2C_PROTOCOLS);
         serverMux.start();
         if (mode == Mode.MALFORMED_HANDSHAKE) {
-          serverMux.responderChannel(HANDSHAKE).receive(NodeToClientHandshake::decodeProposal);
+          serverMux.responderChannel(HANDSHAKE).receive(NodeToClientHandshake::decodeOffers);
           serverMux
               .responderChannel(HANDSHAKE)
               .send(new CborWriter().writeArrayHeader(1).writeUInt(99).toByteArray());
@@ -627,7 +627,7 @@ final class NodeToClientSessionTest {
           return;
         }
         if (mode == Mode.FORGED_VERSION || mode == Mode.FORGED_MAGIC) {
-          serverMux.responderChannel(HANDSHAKE).receive(NodeToClientHandshake::decodeProposal);
+          serverMux.responderChannel(HANDSHAKE).receive(NodeToClientHandshake::decodeOffers);
           int version =
               mode == Mode.FORGED_VERSION
                   ? NodeToClientHandshake.MAX_VERSION + 1

@@ -58,7 +58,7 @@ final class Regression_n_ps_capture_link_oversize_reply {
                               new StreamBearer(socket.getInputStream(), socket.getOutputStream()));
                       mux.start();
                       var handshake = mux.responderChannel(MiniProtocolId.HANDSHAKE);
-                      int version = handshake.receive(Handshake::decodeProposal).lastKey();
+                      int version = handshake.receive(Handshake::decodeOffers).lastKey();
                       VersionData ours =
                           new VersionData(MAGIC, false, Handshake.PEER_SHARING_ENABLED, false);
                       handshake.send(Handshake.acceptVersion(version, ours));
