@@ -38,13 +38,11 @@ import java.util.List;
  * components, driven from the reused {@link FromGenesisSync} parallel-fetch pipeline:
  *
  * <ol>
- *   <li><b>witnesses</b> — each in-order settled batch is verified with the cofactored
- *       ed25519-dalek <b>batch</b> verifier ({@link MultiEraReplay} with a batch verifier
- *       installed). This is the serial follower's dominant cost (per-block libsodium, one core)
- *       done once, across cores, ~2–3× faster — the whole point of turbo. <b>Sound only for settled
- *       history</b> (torsion-free): the batch accepts exactly what strict per-verify does. A batch
- *       that fails verification <b>halts</b> the catch-up <em>before</em> any live state is touched
- *       (the follower then takes over and re-validates conventionally).
+ *   <li><b>witnesses</b> — each in-order settled batch is verified by {@link MultiEraReplay}'s
+ *       per-signature libsodium pass, run across cores (the serial follower verifies per block on
+ *       one core). The accept set is exactly cardano-node's. A batch that fails verification
+ *       <b>halts</b> the catch-up <em>before</em> any live state is touched (the follower then
+ *       takes over and re-validates conventionally).
  *   <li><b>UTxO</b> — each block folds into the live {@link SnapshotUtxoLsm} in chain order (the
  *       full Conway TxOut fold, idempotent per point). Settled history is linear (no reorg), so
  *       this reuses the plain forward apply — none of the multi-fork/rollback machinery the
@@ -81,9 +79,8 @@ public final class ResidueLedgerStore implements SyncStore {
 
   /**
    * Verify a whole settled batch's vkey witnesses, returning the number that failed (0 = all
-   * valid). Production wraps a {@link MultiEraReplay} with the ed25519-dalek batch verifier
-   * installed (sound for settled history) via {@link #batchVerifier(MultiEraReplay)}; a test
-   * supplies a lambda.
+   * valid). Production wraps a {@link MultiEraReplay} via {@link #batchVerifier(MultiEraReplay)};
+   * a test supplies a lambda.
    */
   @FunctionalInterface
   public interface WitnessBatchVerifier {
@@ -91,8 +88,8 @@ public final class ResidueLedgerStore implements SyncStore {
   }
 
   /**
-   * A {@link WitnessBatchVerifier} over a {@link MultiEraReplay} (with a dalek batch verifier
-   * installed for the settled-history fast path). Reuses the proven whole-batch witness pass; its
+   * A {@link WitnessBatchVerifier} over a {@link MultiEraReplay} (per-signature libsodium, across
+   * cores). Reuses the proven whole-batch witness pass; its
    * coin-only fold over an unseeded map is harmless (every input dangles, so no conservation check
    * runs) and drives the same verified path.
    */
@@ -151,10 +148,9 @@ public final class ResidueLedgerStore implements SyncStore {
 
   @Override
   public void applyAndStore(List<byte[]> eraTaggedBlocks) {
-    // Phase 1 — dalek BATCH witness verification over the whole settled batch (the CPU win). If any
-    // witness is invalid, HALT before touching live state: the follower will re-validate the
-    // residue
-    // conventionally.
+    // Phase 1 — witness verification over the whole settled batch, per signature across cores (the
+    // CPU win). If any witness is invalid, HALT before touching live state: the follower will
+    // re-validate the residue conventionally.
     long batchViolations = verifier.verify(eraTaggedBlocks);
     if (batchViolations > 0) {
       witnessViolations += batchViolations;

@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.sync;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.n2n.PeerDiscovery;
 import com.zw3rk.bean.node.n2n.PeerEndpoint;
-import com.zw3rk.bean.node.replay.DalekBatchVerifier;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.Pruner;
@@ -151,25 +150,6 @@ public final class FromGenesisSyncMain {
             retention.windowSlots().getAsLong());
       }
       MultiEraReplay replay = new MultiEraReplay(2_000_000L, 16_000_000);
-      // The from-genesis sync downloads SETTLED history (torsion-free), so the cofactored
-      // ed25519-dalek batch verify accepts exactly what strict per-verify does — ~2-3x faster on
-      // the
-      // witness-heavy eras, which is the store's dominant CPU cost (M8-net #29). Best-effort: keep
-      // the safe libsodium per-verify if the native batch lib is absent (run make
-      // ed25519-batch-lib).
-      DalekBatchVerifier.create()
-          .ifPresentOrElse(
-              bv -> {
-                replay.useBatchVerifier(bv);
-                LOG.log(
-                    System.Logger.Level.INFO,
-                    "[from-genesis] UTXOW witness: ed25519-dalek batch (settled-history)");
-              },
-              () ->
-                  LOG.log(
-                      System.Logger.Level.INFO,
-                      "[from-genesis] UTXOW witness: per-verify (dalek batch lib unavailable; run"
-                          + " make ed25519-batch-lib)"));
       ChainStore store = new ChainStore(replay, db, byronSlotsPerEpoch);
       FromGenesisSync sync =
           new FromGenesisSync(peers, magic, byronSlotsPerEpoch, store, unit, fetchConns);

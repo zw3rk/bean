@@ -41,10 +41,9 @@ import java.util.stream.Collectors;
  * <b>T</b> otherwise hands the whole {@code (S, T]} gap to the serial live follower (one core,
  * per-block libsodium verify). This runs the from-genesis bulk pipeline over the <b>settled</b>
  * span {@code [S, T−k]} instead — parallel range fetch from the configured peers, reorder buffer,
- * sharded in-order fold, and cofactored ed25519-dalek <b>batch</b> witness verification (sound:
- * settled history is torsion-free) — then hands the volatile tail {@code (T−k, T]} back to the
- * follower, which fetches it serially with full per-header VRF/KES + libsodium verify (turbo
- * <b>never</b> bulk-fetches the tail).
+ * sharded in-order fold, and parallel per-signature libsodium witness verification — then hands
+ * the volatile tail {@code (T−k, T]} back to the follower, which fetches it serially with full
+ * per-header VRF/KES + libsodium verify (turbo <b>never</b> bulk-fetches the tail).
  *
  * <p>Because T advances while turbo runs, the catch-up {@linkplain #catchUpLoop iterates}: after a
  * pass it re-probes and, if a further unit of blocks has settled, runs again; once the

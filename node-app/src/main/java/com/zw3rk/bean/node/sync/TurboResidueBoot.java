@@ -27,7 +27,6 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.HeaderMonitor;
 import com.zw3rk.bean.node.PraosParams;
 import com.zw3rk.bean.node.TurboResidueNonceCheckpoint;
-import com.zw3rk.bean.node.replay.DalekBatchVerifier;
 import com.zw3rk.bean.node.replay.MultiEraReplay;
 import com.zw3rk.bean.storage.ChainDb;
 import java.lang.foreign.MemorySegment;
@@ -121,18 +120,8 @@ public final class TurboResidueBoot {
       return;
     }
     try {
-      // The witness batch verifier: a MultiEraReplay with the ed25519-dalek batch verifier
-      // installed
-      // when its native lib is present (settled-history fast path); else the safe per-verify path.
+      // The witness verifier: a MultiEraReplay's per-signature libsodium pass, across cores.
       MultiEraReplay replay = new MultiEraReplay(2_000_000L);
-      DalekBatchVerifier.create()
-          .ifPresentOrElse(
-              replay::useBatchVerifier,
-              () ->
-                  LOG.log(
-                      System.Logger.Level.INFO,
-                      "[turbo-residue] dalek batch lib absent — witnesses verify per-signature"
-                          + " (slower; run make ed25519-batch-lib)"));
       ResidueLedgerStore store =
           new ResidueLedgerStore(
               chainDb,
@@ -163,7 +152,7 @@ public final class TurboResidueBoot {
 
   /**
    * Run the settled-residue catch-up for the MULTI-PEER follow path ({@code --peers}), if opted in
-   * and applicable. Bulk-fetches + batch-verifies the settled residue and advances the ChainDb +
+   * and applicable. Bulk-fetches + witness-verifies the settled residue and advances the ChainDb +
    * LSM UTxO exactly as the single-peer path does, then — the multi-peer nonce handoff — writes a
    * {@link PraosNonceCheckpoint} at the handoff tip T−k ({@link TurboResidueNonceCheckpoint}),
    * folding the settled headers through the same {@code PeerHeaderValidator} engine the follow
@@ -222,14 +211,6 @@ public final class TurboResidueBoot {
     }
     try {
       MultiEraReplay replay = new MultiEraReplay(2_000_000L);
-      DalekBatchVerifier.create()
-          .ifPresentOrElse(
-              replay::useBatchVerifier,
-              () ->
-                  LOG.log(
-                      System.Logger.Level.INFO,
-                      "[turbo-residue] dalek batch lib absent — witnesses verify per-signature"
-                          + " (slower; run make ed25519-batch-lib)"));
       // The multi-peer nonce is NOT folded during the store (unlike single-peer's HeaderMonitor):
       // it
       // is written as a PraosNonceCheckpoint AFTER the run, folding the on-disk chain S→T−k — so

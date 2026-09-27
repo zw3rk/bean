@@ -80,28 +80,10 @@ import java.util.stream.IntStream;
  */
 public final class MultiEraReplay {
 
-  /**
-   * An optional external verifier for the whole-batch UTXOW check. Supplied only for replaying
-   * <b>settled</b> history (the ImmutableDB), where a faster cofactored batch verify
-   * (ed25519-dalek) is sound — settled history is torsion-free, so it accepts exactly what the
-   * strict per-verify does. {@code null} ⇒ the default safe path ({@link
-   * Witnessing#allVkeyWitnessesValid}, the libsodium/BouncyCastle per-verify). The live node, which
-   * sees the volatile (unsettled) window, must never inject a batch verifier here. See
-   * lode/research/performance/ed25519-batch.md.
-   */
-  @FunctionalInterface
-  public interface BatchVerifier {
-    /** True iff every flattened vkey verification is valid. Vacuously true for an empty list. */
-    boolean allValid(List<Witnessing.VkeyVerification> verifications);
-  }
-
   // Primitive open-addressing (txId,index)->coin map — no ByteBuffer keys / boxed Long / per-entry
   // objects (those were ~20% of CPU + the GC driver at ~11M entries; see CoinUtxoMap).
   private final ShardedCoinUtxoMap utxo;
   private final long keyDeposit;
-  // Confined to this replay instance — never a global backend (which would leak the cofactored
-  // accept set into the live node's volatile-window verification). null ⇒ safe per-verify path.
-  private BatchVerifier batchVerifier;
 
   // Test-only: force the serial UTxO fold even for an all-segwit batch, to assert the
   // shard-parallel
@@ -141,14 +123,6 @@ public final class MultiEraReplay {
   }
 
   /**
-   * Install a batch verifier for the UTXOW witness check (e.g. the ed25519-dalek one). Use <b>only
-   * for settled-history replay</b> — see {@link BatchVerifier}. Confined to this instance.
-   */
-  public void useBatchVerifier(BatchVerifier verifier) {
-    this.batchVerifier = verifier;
-  }
-
-  /**
    * Observe the pool-registration relays (as {@code host:port} strings) seen as the fold validates
    * blocks — the from-genesis ledger-peer source. The sink turns them into dialable peers (see
    * {@link com.zw3rk.bean.node.sync.LedgerPeerHarvest}) and seeds the fetch pool. Unset ⇒
@@ -164,15 +138,14 @@ public final class MultiEraReplay {
   }
 
   /**
-   * Verify a whole batch's vkey witnesses, via the injected {@link BatchVerifier} if present (the
-   * settled-history fast path) else the default safe per-verify ({@link
-   * Witnessing#allVkeyWitnessesValid}).
+   * Verify a whole batch's vkey witnesses, one signature at a time with the installed {@link
+   * com.zw3rk.bean.crypto.Ed25519} backend (libsodium in production — cardano-node's exact
+   * accept set), in parallel ({@link Witnessing#allVkeyWitnessesValid}). There is no batch path:
+   * C-BATCHACC removed the ed25519-dalek batch verifier, which accepted signatures libsodium
+   * rejects.
    */
-  private boolean verifyWitnessBatch(List<Witnessing.TxWitnesses> batch) {
-    if (batchVerifier == null) {
-      return Witnessing.allVkeyWitnessesValid(batch);
-    }
-    return batchVerifier.allValid(Witnessing.flattenVkeyVerifications(batch));
+  static boolean verifyWitnessBatch(List<Witnessing.TxWitnesses> batch) {
+    return Witnessing.allVkeyWitnessesValid(batch);
   }
 
   /** Seed one genesis/snapshot output: its {@code (txId, index)} and coin. */
@@ -213,33 +186,20 @@ public final class MultiEraReplay {
   }
 
   /**
-   * Decode a chunk to its flat UTXOW witness batch (valid, non-phase-2-invalid txs only) — the same
-   * batch {@link #applyDecoded} verifies. Package-private for the witness benchmark ({@code
-   * WitnessBench}).
+   * Decode one era-tagged block ({@code [arm, block]}) to its flat UTXOW witness batch (valid,
+   * non-phase-2-invalid txs only) — the same batch {@link #applyDecoded} verifies. Package-private
+   * for the witness regression test.
    */
-  static List<Witnessing.TxWitnesses> witnessBatch(MemorySegment chunk) {
-    List<Witnessing.TxWitnesses> batch = new ArrayList<>();
-    for (ImmutableChunk.BlockSlice slice : ImmutableChunk.blockSlices(chunk)) {
-      addWitnesses(batch, decodeOneSlice(slice.raw()));
-    }
-    return batch;
-  }
-
-  /** {@link #witnessBatch} for one era-tagged block ({@code [arm, block]}); tests use it. */
   static List<Witnessing.TxWitnesses> witnessBatchOfBlock(byte[] rawBlock) {
     List<Witnessing.TxWitnesses> batch = new ArrayList<>();
-    addWitnesses(batch, decodeOne(rawBlock));
-    return batch;
-  }
-
-  private static void addWitnesses(List<Witnessing.TxWitnesses> batch, Object decoded) {
-    if (decoded instanceof Segwit s) {
+    if (decodeOne(rawBlock) instanceof Segwit s) {
       for (int i = 0; i < s.txs().size(); i++) {
         if (!s.invalid().contains(i)) {
           batch.add(new Witnessing.TxWitnesses(s.txs().get(i), s.witnessSets().get(i)));
         }
       }
     }
+    return batch;
   }
 
   /**
