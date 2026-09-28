@@ -48,8 +48,9 @@ public final class MaryCompactValue {
 
   // On-disk MemPack words are written in the producer's host order — little-endian
   // for every real Cardano snapshot. Matches the Addr28Extra read in Addresses.
+  // Pinned to LITTLE_ENDIAN: on a little-endian JVM that is nativeOrder().
   private static final ValueLayout.OfLong LONG_NATIVE =
-      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder());
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
   private static final ValueLayout.OfShort SHORT_NATIVE =
       ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(ByteOrder.nativeOrder());
 

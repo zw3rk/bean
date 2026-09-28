@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborWriter;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteOrder;
 import java.util.Arrays;
 import java.util.Comparator;
 
@@ -35,7 +36,7 @@ import java.util.Comparator;
  *       script.
  *   <li>2,3 — the compact ada-only base-address form: a staking {@code Credential} (1-byte tag +
  *       28-byte hash), an {@code Addr28Extra} (the packed payment hash) and a {@code CompactForm
- *       Coin}; tag 3 also a datum hash.
+ *       Coin}; tag 3 also a datum hash, packed as {@code DataHash32} (four host-endian words).
  * </ul>
  *
  * <p>The address and value are reproduced exactly. The datum option (Conway TxOut key 2) is
@@ -63,6 +64,13 @@ public final class MemPackTxOut {
   }
 
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
+
+  /**
+   * MemPack {@code Word64} order for {@code DataHash32}. The writer is cardano-node, which is
+   * little-endian. On a little-endian JVM this is the same order {@code nativeOrder()} returns.
+   */
+  private static final ValueLayout.OfLong LONG_NATIVE =
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
   /** Conway canonical map-key order: shorter byte strings first, then unsigned-lexicographic. */
   private static final Comparator<byte[]> CANONICAL =
@@ -113,17 +121,19 @@ public final class MemPackTxOut {
     }
     // The datum option (key 2) and reference script (key 3) follow the value in the MemPack
     // appendix. Layouts reverse-engineered against a live cardano-node (the soak cross-check):
-    //   tags 1/3 — a bare 32-byte datum hash       → key 2 = [0, $hash];
-    //   tag 4    — a bare inline BinaryData         → key 2 = [1, #6.24(plutus_data)];
-    //   tag 5    — a full Datum sum then a Script   → key 2 (per the Datum tag) + key 3
+    //   tag 1 — a raw DataHash (SafeHash, same packing as a TxId) → key 2 = [0, $hash];
+    //   tag 3 — a DataHash32 (four host-endian Word64)            → key 2 = [0, $hash];
+    //   tag 4 — a bare inline BinaryData                          → key 2 = [1, #6.24(plutus_data)];
+    //   tag 5 — a full Datum sum then a Script                    → key 2 (per the Datum tag) + key 3
     // (script_ref).
     // Tag 4's field is a bare BinaryData (no sum tag, the constructor already says "inline"); tag
-    // 5's is the Datum sum NoDatum(0)/DatumHash(1)/Datum-inline(2). The tag-5 Script is an
-    // AlonzoScript (see readReferenceScript).
+    // 5's is the Datum sum NoDatum(0)/DatumHash(1)/Datum-inline(2). Tag 5's DatumHash is a raw
+    // DataHash, not a DataHash32. The tag-5 Script is an AlonzoScript (see readReferenceScript).
     byte[] datumOption;
     byte[] scriptRef = null;
     switch (tag) {
-      case 1, 3 -> datumOption = datumHashOption(slice(v, pos[0], 32));
+      case 1 -> datumOption = datumHashOption(slice(v, pos[0], 32));
+      case 3 -> datumOption = datumHashOption(decodeDataHash32(v, pos[0]));
       case 4 -> datumOption = inlineDatumOption(readBinaryData(v, pos));
       case 5 -> {
         datumOption = readDatum(v, pos);
@@ -220,6 +230,24 @@ public final class MemPackTxOut {
     byte[] data = slice(v, pos[0], len);
     pos[0] += len;
     return data;
+  }
+
+  /**
+   * Tag-3 {@code DataHash32}: four host-endian {@code Word64}s. Each word is the big-endian value
+   * of eight hash bytes ({@code hashToPackedBytes} / {@code writeWord64BE}), then MemPack stores
+   * the word in host order. cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxOut.hs:112-125} and {@code encodeDataHash32}.
+   * Copying the 32 bytes raw reverses each group and invents a hash the witness set does not have.
+   */
+  private static byte[] decodeDataHash32(MemorySegment v, long offset) {
+    byte[] hash = new byte[32];
+    for (int word = 0; word < 4; word++) {
+      long packed = v.get(LONG_NATIVE, offset + 8L * word);
+      for (int b = 0; b < 8; b++) {
+        hash[word * 8 + b] = (byte) (packed >>> (56 - 8 * b));
+      }
+    }
+    return hash;
   }
 
   /** {@code datum_option = [0, $hash32]} — a datum hash. */

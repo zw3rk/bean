@@ -414,7 +414,7 @@ public final class Addresses {
 
   /**
    * The payment credential packed in a MemPack {@code Addr28Extra} (a 32-byte segment of four
-   * host-endian {@code Word64}). The hash is rendered big-endian from {@code w0,w1,w2} and the high
+   * little-endian {@code Word64}). The hash is rendered big-endian from {@code w0,w1,w2} and the high
    * 32 bits of {@code w3}; {@code w3} bit 0 set selects a key hash, clear selects a script hash.
    */
   public static Credential fromAddr28Extra(MemorySegment seg, long offset) {
@@ -439,8 +439,10 @@ public final class Addresses {
     return fromAddr28Extra(MemorySegment.ofArray(addr28), 0);
   }
 
+  // MemPack Word64 is the writer's host order. cardano-node writes little-endian.
+  // On a little-endian JVM this is the same order nativeOrder() returns.
   private static final ValueLayout.OfLong LONG_NATIVE =
-      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder());
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
   private static void putLongBE(byte[] out, int off, long v) {
     for (int i = 0; i < 8; i++) {

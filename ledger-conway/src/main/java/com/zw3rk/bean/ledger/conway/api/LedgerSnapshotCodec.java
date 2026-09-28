@@ -466,7 +466,10 @@ final class LedgerSnapshotCodec {
       LedgerSnapshotReader.Datum datum = new LedgerSnapshotReader.NoDatum();
       LedgerSnapshotReader.ReferenceScript referenceScript = null;
       switch (tag) {
-        case 1, 3 -> datum = new LedgerSnapshotReader.DatumHash(reader.bytes(32, "datum hash"));
+        case 1 -> datum = new LedgerSnapshotReader.DatumHash(reader.bytes(32, "datum hash"));
+        // Tag 3 is DataHash32 (four host-endian Word64), not the raw SafeHash tag 1 stores.
+        // Same bytes as MemPackTxOut.decodeDataHash32. Tag 5's DatumHash stays raw (decodeDatum).
+        case 3 -> datum = new LedgerSnapshotReader.DatumHash(decodeDataHash32(reader));
         case 4 -> datum = inlineDatum(reader, limits);
         case 5 -> {
           datum = decodeDatum(reader, limits);
@@ -605,6 +608,19 @@ final class LedgerSnapshotCodec {
     System.arraycopy(paymentHash, 0, address, 1, paymentHash.length);
     System.arraycopy(stakeHash, 0, address, 29, stakeHash.length);
     return address;
+  }
+
+  /**
+   * Tag-3 {@code DataHash32}. See {@code MemPackTxOut} and cardano-ledger {@code a8202cd7f3} {@code
+   * Alonzo/TxOut.hs} {@code encodeDataHash32}: four host-endian words, each written back big-endian.
+   */
+  private static byte[] decodeDataHash32(PackReader reader) {
+    MemorySegment packed = reader.segment(32, "DataHash32");
+    byte[] hash = new byte[32];
+    for (int word = 0; word < 4; word++) {
+      putLongBigEndian(hash, word * 8, longNative(packed, 8L * word));
+    }
+    return hash;
   }
 
   private static LedgerSnapshotReader.Datum decodeDatum(
@@ -1007,7 +1023,8 @@ final class LedgerSnapshotCodec {
 
   private static long longNative(MemorySegment segment, long offset) {
     requireSlice(segment, offset, 8, "native u64");
-    return segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder()), offset);
+    // MemPack Word64 is little-endian (cardano-node). Same as nativeOrder() on a little-endian JVM.
+    return segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), offset);
   }
 
   private static int u16Native(MemorySegment segment, long offset) {
