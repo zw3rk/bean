@@ -77,19 +77,22 @@ final class VoteDelegationStateTest {
   }
 
   @Test
-  void unregisterKeepsDelegationButDropsFromRegisteredSet() {
-    // A DRep registers, a staker delegates to it, then the DRep unregisters: the staker's
-    // delegation record survives (Conway does not auto-redelegate), but the DRep is no longer
-    // registered, so its delegated stake stops counting until it re-registers.
+  void unregisterClearsDelegatorsAndDropsFromRegisteredSet() {
+    // Owner-approved 2026-09-28. ConwayUnRegDRep (GovCert.hs:233-254) sets dRepDelegation to
+    // Nothing for every staker in that DRep's drepDelegs. Another DRep's delegator is untouched.
     Credential staker = key(0x21);
+    Credential other = key(0x22);
     VoteDelegationState s =
         VoteDelegationState.EMPTY
-            .applyTx(new TxDelegations(List.of(), List.of(key(0xC1)), List.of()))
+            .applyTx(new TxDelegations(List.of(), List.of(key(0xC1), key(0xC2)), List.of()))
             .applyTx(delegate(staker, drep(0xC1)))
+            .applyTx(delegate(other, drep(0xC2)))
             .applyTx(new TxDelegations(List.of(), List.of(), List.of(key(0xC1))));
 
-    assertEquals(drep(0xC1), s.delegationOf(staker).orElseThrow());
+    assertTrue(s.delegationOf(staker).isEmpty(), "unreg_drep clears that DRep's delegators");
+    assertEquals(drep(0xC2), s.delegationOf(other).orElseThrow());
     assertFalse(s.isRegistered(key(0xC1)));
+    assertTrue(s.isRegistered(key(0xC2)));
   }
 
   @Test
