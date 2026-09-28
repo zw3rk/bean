@@ -16,16 +16,22 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.consensus.GenesisVrfReplay;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.lang.foreign.MemorySegment;
 import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.TreeMap;
 import java.util.function.LongSupplier;
 
 /**
@@ -93,7 +99,15 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
    * all-or-nothing {@code CompositeBlockSink}, and a deterministic fold failure that rejected the
    * block would wedge adoption on every re-delivery (and fail the boot rebuild).
    */
-  private final java.util.TreeSet<Long> holes = new java.util.TreeSet<>();
+  /**
+   * Adopted slots whose VRF contribution was not folded, mapped to that block's stability window.
+   * {@link #UNKNOWN_STABILITY_WINDOW} means the bytes had no era word: the hole vetoes. A decoded
+   * era word keeps that era's window even when the rest of the block does not parse.
+   */
+  private final TreeMap<Long, Long> holes = new TreeMap<>();
+
+  /** No era word. {@link #holeVetoes} treats the hole as tainting rather than assuming Conway. */
+  private static final long UNKNOWN_STABILITY_WINDOW = -1L;
 
   /** A hole was recorded on the live path; the next live block retries a store refold once. */
   private boolean healPending = false;
@@ -223,7 +237,10 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
         // silent skip (K-ETASWALLOW). A Dijkstra/Conway-from-genesis chain (magic-164) never hits
         // either.
         if (block.eraIndex() > BYRON_MAIN_ARM) {
-          recordHole(point.slot(), "an unparsed era (cardanoBlock arm " + block.eraIndex() + ")");
+          recordHole(
+              point.slot(),
+              stabilityWindowFor(block.eraIndex()),
+              "an unparsed era (cardanoBlock arm " + block.eraIndex() + ")");
         }
         return;
       }
@@ -245,15 +262,42 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
       // missing contribution is recorded as a hole that vetoes the η it taints (K-ETASWALLOW)
       // instead of being logged and forgotten. Do not advance lastFoldedSlot (the follow may
       // re-deliver).
-      recordHole(point.slot(), e.toString());
+      OptionalInt era = leadingEraWord(rawBlock);
+      if (era.isPresent() && era.getAsInt() <= BYRON_MAIN_ARM) {
+        // Byron has no Praos VRF. Same posture as an unparsed Byron block: not a hole.
+      } else if (era.isPresent()) {
+        recordHole(point.slot(), stabilityWindowFor(era.getAsInt()), e.toString());
+      } else {
+        recordHole(point.slot(), UNKNOWN_STABILITY_WINDOW, e.toString());
+      }
+    }
+  }
+
+  /**
+   * The {@code cardanoBlock} era word, when the bytes are an array whose first item is that word.
+   * Empty when decode would fail before the era word (no array, or no small tag).
+   */
+  private static OptionalInt leadingEraWord(byte[] rawBlock) {
+    if (rawBlock == null) {
+      return OptionalInt.empty();
+    }
+    try {
+      CborReader reader = new CborReader(MemorySegment.ofArray(rawBlock));
+      if (reader.peekMajorType() == 6) {
+        reader = new CborReader(reader.readCborInCbor());
+      }
+      reader.readArrayHeader();
+      return OptionalInt.of(new StrictCborReader(reader).readSmallTag(255));
+    } catch (RuntimeException ignored) {
+      return OptionalInt.empty();
     }
   }
 
   /** Byron's main-block arm; arms at or below it carry no Praos nonce contribution. */
   private static final int BYRON_MAIN_ARM = 1;
 
-  private void recordHole(long slot, String why) {
-    boolean isNew = holes.add(slot);
+  private void recordHole(long slot, long stabilityWindow, String why) {
+    boolean isNew = holes.putIfAbsent(slot, stabilityWindow) == null;
     if (!bulkFolding) {
       healPending = true;
     }
@@ -285,7 +329,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
           String.format(
               "⚠ from-genesis η: store refold left %d unfolded block(s) (first at slot %d) — η"
                   + " after epoch %d stays vetoed (K-ETASWALLOW)",
-              holes.size(), holes.first(), epochs.epochOf(holes.first())));
+              holes.size(), holes.firstKey(), epochs.epochOf(holes.firstKey())));
     }
   }
 
@@ -303,7 +347,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // inside the candidate window corrupted the NEXT epoch's η (the live leios ep17 0/187-adopted
     // incident): losing contributions stayed folded, overlapping-slot winners were guard-skipped.
     long target = point.slot();
-    holes.tailSet(target, false).clear(); // K-ETASWALLOW: those blocks are rolled away
+    holes.tailMap(target, false).clear(); // K-ETASWALLOW: those blocks are rolled away
     if (lastFoldedSlot <= target) {
       return; // at/behind the rollback point already — nothing folded above it
     }
@@ -480,7 +524,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
           String.format(
               "⚠ from-genesis: η rebuilt with %d unfolded block(s) (first at slot %d) — η after"
                   + " epoch %d is vetoed for forging (K-ETASWALLOW)",
-              holes.size(), holes.first(), epochs.epochOf(holes.first())));
+              holes.size(), holes.firstKey(), epochs.epochOf(holes.firstKey())));
     }
     LOG.log(
         System.Logger.Level.INFO,
@@ -544,35 +588,65 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
   /**
    * Whether a hole taints {@code epoch}.
    *
-   * <p>A hole in epoch {@code e} changes η of {@code e+1} only when it is strictly before {@code
-   * e}'s freeze slot ({@code firstSlot(e+1) - ceil(4k/f)}), because {@code applyContribution} stops
-   * tracking the candidate there, or when it is the last folded or adopted block of {@code e},
-   * because {@code tickEpoch} publishes {@code lab} as {@code lastEpochBlock}. Every later epoch
-   * stays vetoed: {@code tickEpoch} carries {@code evolving}, so the missing VRF contribution
-   * enters the next candidate.
+   * <p>A hole in epoch {@code e} changes η of {@code e+1} only when its VRF would have entered the
+   * candidate, {@code hole + window < firstSlot(e+1)} — the same test as {@code
+   * PraosNonces.applyContribution}. The window is the era's: {@code ceil(3k/f)} for Shelley through
+   * Babbage, {@code ceil(4k/f)} for Conway and Dijkstra. An unknown arm vetoes; it is not treated as
+   * Conway. A hole that is the last folded or adopted block of {@code e} also vetoes, because
+   * {@code tickEpoch} publishes {@code lab} as {@code lastEpochBlock}. Every later epoch stays
+   * vetoed: {@code tickEpoch} carries {@code evolving}.
    */
   private boolean holeVetoes(long epoch) {
     if (holes.isEmpty()) {
       return false;
     }
-    long holeEpoch = epochs.epochOf(holes.first());
+    long holeEpoch = epochs.epochOf(holes.firstKey());
     if (epoch <= holeEpoch) {
       return false;
     }
     if (epoch > holeEpoch + 1) {
       return true;
     }
-    long freeze = epochs.firstSlotOf(holeEpoch + 1) - replay.conwayStabilityWindow();
+    long firstNext = epochs.firstSlotOf(holeEpoch + 1);
     long lastObserved = lastObservedSlot(holeEpoch);
-    for (long hole : holes) {
-      if (epochs.epochOf(hole) != holeEpoch) {
+    for (var hole : holes.entrySet()) {
+      if (epochs.epochOf(hole.getKey()) != holeEpoch) {
         continue;
       }
-      if (hole < freeze || hole >= lastObserved) {
+      if (taintsCandidate(hole.getKey(), hole.getValue(), firstNext)
+          || hole.getKey() >= lastObserved) {
         return true;
       }
     }
     return false;
+  }
+
+  /**
+   * Whether the missing block would have entered the candidate. {@code window < 0} is an undecoded
+   * arm and vetoes. Otherwise {@code hole + window < firstNext}, matching {@code slot +
+   * stabilityWindow < firstSlotNextEpoch}.
+   */
+  private static boolean taintsCandidate(long hole, long window, long firstNext) {
+    if (window < 0) {
+      return true;
+    }
+    if (hole >= firstNext) {
+      return false;
+    }
+    return firstNext - hole > window;
+  }
+
+  /** The fold's stability window for {@code eraIndex}, or unknown when the arm is not an era. */
+  private long stabilityWindowFor(int eraIndex) {
+    return Era.forBlockArm(eraIndex)
+        .map(
+            era ->
+                switch (era) {
+                  case BYRON, SHELLEY, ALLEGRA, MARY, ALONZO, BABBAGE ->
+                      replay.tpraosBabbageStabilityWindow();
+                  case CONWAY, DIJKSTRA -> replay.conwayStabilityWindow();
+                })
+        .orElse(UNKNOWN_STABILITY_WINDOW);
   }
 
   /**
@@ -588,7 +662,7 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
         last = step.slot();
       }
     }
-    for (long hole : holes) {
+    for (long hole : holes.keySet()) {
       if (epochs.epochOf(hole) == epoch && hole > last) {
         last = hole;
       }

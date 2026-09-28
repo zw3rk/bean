@@ -120,6 +120,11 @@ public final class GenesisVrfReplay {
     return conwayWindow;
   }
 
+  /** Shelley through Babbage candidate-freeze window, {@code ceil(3k/f)} slots (erratum 17.3). */
+  public long tpraosBabbageStabilityWindow() {
+    return tpraosBabbageWindow;
+  }
+
   /**
    * #137: whether the candidate seeding the epoch <em>after</em> {@link #currentEpoch()} has
    * already frozen — the fold has folded a block at/after the current epoch's

@@ -1446,14 +1446,16 @@ public final class Mempool {
       if (!fullValidation) {
         return;
       }
-      this.pparams = updated;
-      updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
-      updateForgeValidationSources();
-      this.validator = newValidator(working, updated);
-      // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
-      // under; force the next revalidate onto the full-rebuild path so they are re-checked.
+      // Arm before any lock-free-visible parameter write. Publishing the new sources first let a
+      // forge read pair them with the pre-rebuild snapshot (WS23).
       this.pparamsChangedSinceRebuild = true;
       armForgeRebuildPending();
+      awaitBeforeForgeSourcesPublish();
+      this.pparams = updated;
+      updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
+      // The validator is admission state, not the lock-free forge view. Sources stay on the
+      // previous parameters until releaseForgeRebuildPending.
+      this.validator = newValidator(working, updated);
     }
     revalidate();
   }
@@ -1510,6 +1512,10 @@ public final class Mempool {
     if (!forgeRebuildPending && (forgeViewEpoch & 1L) == 0L) {
       return;
     }
+    // refreshForgeSnapshot has already published the rebuilt held set. Publish the parameters that
+    // rebuild judged under before the withhold clears, so a reader that sees an open gate also
+    // sees those sources and not the pre-rebuild pair.
+    updateForgeValidationSources();
     if ((forgeViewEpoch & 1L) == 1L) {
       forgeViewEpoch++;
     }
@@ -1558,6 +1564,40 @@ public final class Mempool {
     synchronized (this) {
       this.offMonitorArrived = Objects.requireNonNull(arrived, "arrived");
       this.offMonitorGo = Objects.requireNonNull(go, "go");
+    }
+  }
+
+  /**
+   * Test seam: the next {@link #setProtocolParams} pauses after the withhold is armed and before
+   * the new parameters are written. One shot. The caller must not take this monitor while the
+   * pause is held; lock-free forge reads are the point.
+   */
+  void pauseBeforeForgeSourcesPublish(
+      java.util.concurrent.CountDownLatch arrived, java.util.concurrent.CountDownLatch go) {
+    synchronized (this) {
+      this.sourcesPauseArrived = Objects.requireNonNull(arrived, "arrived");
+      this.sourcesPauseGo = Objects.requireNonNull(go, "go");
+    }
+  }
+
+  private java.util.concurrent.CountDownLatch sourcesPauseArrived;
+  private java.util.concurrent.CountDownLatch sourcesPauseGo;
+
+  /** Caller holds the monitor. One-shot. */
+  private void awaitBeforeForgeSourcesPublish() {
+    java.util.concurrent.CountDownLatch arrived = sourcesPauseArrived;
+    java.util.concurrent.CountDownLatch go = sourcesPauseGo;
+    sourcesPauseArrived = null;
+    sourcesPauseGo = null;
+    if (arrived == null) {
+      return;
+    }
+    arrived.countDown();
+    try {
+      go.await();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("forge-sources pause interrupted", interrupted);
     }
   }
 
@@ -1665,15 +1705,18 @@ public final class Mempool {
   public void requireCertState() {
     boolean owed;
     synchronized (this) {
+      owed = fullValidation;
+      if (owed) {
+        // Arm before the lock-free sources learn that certificate checks are required (WS23).
+        pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
       this.certStateRequired = true;
-      updateForgeValidationSources();
       if (validator != null) {
         validator.requireCertState();
       }
-      owed = fullValidation;
-      if (owed) {
-        pparamsChangedSinceRebuild = true;
-        armForgeRebuildPending();
+      if (!owed) {
+        updateForgeValidationSources();
       }
     }
     if (owed) {
@@ -1697,15 +1740,18 @@ public final class Mempool {
   public void requireGovState() {
     boolean owed;
     synchronized (this) {
+      owed = fullValidation;
+      if (owed) {
+        // Arm before the lock-free sources learn that governance checks are required (WS23).
+        pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
       this.govStateRequired = true;
-      updateForgeValidationSources();
       if (validator != null) {
         validator.requireGovState();
       }
-      owed = fullValidation;
-      if (owed) {
-        pparamsChangedSinceRebuild = true;
-        armForgeRebuildPending();
+      if (!owed) {
+        updateForgeValidationSources();
       }
     }
     if (owed) {

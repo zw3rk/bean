@@ -31,10 +31,12 @@ import org.junit.jupiter.api.Test;
  * WS13 — a post-freeze hole does not veto the next epoch's η.
  *
  * <p>Epoch length 100, k = 2, f = 1/2, so {@code ceil(4k/f) = 16} and epoch 0's candidate freezes
- * at slot 84 ({@code firstSlot(1) - window}). A hole at slot 85 is after that freeze, and a later
- * block at slot 90 still supplies {@code lab}. {@code PraosNonces.applyContribution} keeps the
- * frozen candidate, so epoch 1's η ({@code candidate ⭒ lastEpochBlock}) does not contain slot 85's
- * VRF. {@code tickEpoch} carries {@code evolving} forward, so epoch 2 is tainted and stays vetoed.
+ * at slot 84 ({@code firstSlot(1) - window}). The hole is a Dijkstra block (arm 8) whose body does
+ * not decode, so the era word is known and the window is Conway's. A hole at slot 85 is after that
+ * freeze, and a later block at slot 90 still supplies {@code lab}. {@code
+ * PraosNonces.applyContribution} keeps the frozen candidate, so epoch 1's η ({@code candidate ⭒
+ * lastEpochBlock}) does not contain slot 85's VRF. {@code tickEpoch} carries {@code evolving}
+ * forward, so epoch 2 is tainted and stays vetoed.
  */
 final class Regression_ws13_eta_post_freeze_hole_does_not_veto_the_next_epoch {
 
@@ -51,7 +53,7 @@ final class Regression_ws13_eta_post_freeze_hole_does_not_veto_the_next_epoch {
   void aPostFreezeHoleWithALaterBlockDoesNotVetoTheNextEpoch() {
     FromGenesisEpochNonce live = engine();
     live.applyBlock(point(10, filled(0x01)), block(10, filled(0x01)));
-    live.applyBlock(new LedgerPoint(85, filled(0xAA)), GARBAGE);
+    live.applyBlock(new LedgerPoint(85, filled(0xAA)), dijkstraHole());
     live.applyBlock(point(90, filled(0x03)), block(90, filled(0x03)));
     // Epoch 1's own candidate freezes at slot 184. Folding past it makes epoch 2's η servable
     // unless the hole's carried evolving nonce still vetoes it. Without this block, forEpoch(2)
@@ -73,7 +75,7 @@ final class Regression_ws13_eta_post_freeze_hole_does_not_veto_the_next_epoch {
   void aPostFreezeHoleThatIsTheLastBlockOfTheEpochVetoesTheNextEpoch() {
     FromGenesisEpochNonce live = engine();
     live.applyBlock(point(10, filled(0x01)), block(10, filled(0x01)));
-    live.applyBlock(new LedgerPoint(90, filled(0xAB)), GARBAGE);
+    live.applyBlock(new LedgerPoint(90, filled(0xAB)), dijkstraHole());
 
     assertNull(
         live.forEpoch(1),
@@ -84,7 +86,13 @@ final class Regression_ws13_eta_post_freeze_hole_does_not_veto_the_next_epoch {
     return new FromGenesisEpochNonce(ETA0, EpochSchedule.fromGenesis(EPOCH_LENGTH), K, F, () -> 90L);
   }
 
-  private static final byte[] GARBAGE = {(byte) 0xFF, 0x00, 0x13};
+  /**
+   * Dijkstra era word, body not an array. Decode fails after the era word, so the hole keeps the
+   * {@code ceil(4k/f)} window. Owner-approved 2026-09-28: the old bytes had no era word.
+   */
+  private static byte[] dijkstraHole() {
+    return new CborWriter().writeArrayHeader(2).writeUInt(8).writeUInt(0).toByteArray();
+  }
 
   private static LedgerPoint point(long slot, byte[] out) {
     return new LedgerPoint(slot, Blake2b.hash256(block(slot, out)));
