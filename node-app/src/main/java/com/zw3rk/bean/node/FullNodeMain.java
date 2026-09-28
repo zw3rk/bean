@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.BootServices.buildFromGenesisEpochNonce;
-import static com.zw3rk.bean.node.BootServices.logUtxoOverlayHealth;
 import static com.zw3rk.bean.node.BootServices.n2cSystemStartMillis;
 import static com.zw3rk.bean.node.BootServices.printEnforcementPosture;
 import static com.zw3rk.bean.node.BootServices.recordForgeRunProvenance;
@@ -38,19 +37,13 @@ import static com.zw3rk.bean.node.LeiosBootWiring.startDemoLeiosWire;
 import static com.zw3rk.bean.node.LeiosBootWiring.startLeiosCommitteeRefresher;
 import static com.zw3rk.bean.node.LeiosBootWiring.wireEbTxObservers;
 import static com.zw3rk.bean.node.LeiosBootWiring.wireVoteClosureCheck;
-import static com.zw3rk.bean.node.MempoolBoot.assembleMempool;
 import static com.zw3rk.bean.node.MempoolBoot.seedMempoolReadiness;
 import static com.zw3rk.bean.node.MultiPeerFollowBoot.followMultiPeer;
 import static com.zw3rk.bean.node.PeerDiscoveryWiring.resolveDynamicPeers;
 import static com.zw3rk.bean.node.PeerDiscoveryWiring.serveInboundPeerSharing;
-import static com.zw3rk.bean.node.SnapshotBoot.buildSnapshotValidators;
-import static com.zw3rk.bean.node.SnapshotBoot.loadVerifiedSnapshot;
 import static com.zw3rk.bean.node.SnapshotBoot.rebuildFromGenesisCertState;
-import static com.zw3rk.bean.node.SnapshotBoot.reconcileFromGenesisOverlay;
 import static com.zw3rk.bean.node.SnapshotBoot.replayFromGenesisUtxoWindow;
 import static com.zw3rk.bean.node.SnapshotBoot.replaySettledChainIntoCoreSink;
-import static com.zw3rk.bean.node.SnapshotBoot.resumeSnapshotOverlay;
-import static com.zw3rk.bean.node.SnapshotBoot.snapshotVerificationPolicy;
 
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.consensus.SlotClock;
@@ -66,7 +59,6 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
-import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
@@ -133,8 +125,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
-import com.zw3rk.bean.node.SnapshotBoot.OverlayResume;
-import com.zw3rk.bean.node.SnapshotBoot.Validators;
 import com.zw3rk.bean.node.GovernanceBoot.RatifySeed;
 
 /**
@@ -430,19 +420,15 @@ public final class FullNodeMain {
     installBootGuards();
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
-    final AdmissionMode admissionMode = bootConfig.admissionMode();
-    final Path ancillaryVkey = bootConfig.ancillaryVkey();
     final NodeConfig cfg = bootConfig.cfg();
     final List<String> configuredRoots = bootConfig.configuredRoots();
     final Optional<ConwayGenesis> conwayGenesis = bootConfig.conwayGenesis();
     final Path dbDir = bootConfig.dbDir();
     final boolean enforceBootstrapWitnesses = bootConfig.enforceBootstrapWitnesses();
     final boolean enforceExactChainExtensions = bootConfig.enforceExactChainExtensions();
-    final boolean enforcePinnedSnapshotRoots = bootConfig.enforcePinnedSnapshotRoots();
     final boolean enforceValidation = bootConfig.enforceValidation();
     final java.util.OptionalLong genesisGovActionLifetime = bootConfig.genesisGovActionLifetime();
     final int hotTarget = bootConfig.hotTarget();
-    final boolean insecureSnapshot = bootConfig.insecureSnapshot();
     final Path leadershipIcal = bootConfig.leadershipIcal();
     final int ledgerPeerTarget = bootConfig.ledgerPeerTarget();
     final LeiosParams leiosParams = bootConfig.leiosParams();
@@ -463,242 +449,39 @@ public final class FullNodeMain {
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final Path shelleyGenesisFile = bootConfig.shelleyGenesisFile();
     final String shelleyGenesisJson = bootConfig.shelleyGenesisJson();
-    final Path snapshotState = bootConfig.snapshotState();
     final Path socket = bootConfig.socket();
     final NetworkTarget target = bootConfig.target();
     final boolean warmPool = bootConfig.warmPool();
-    MithrilSnapshotVerification.VerificationPolicy snapshotPolicy =
-        snapshotVerificationPolicy(producerMode, target, insecureSnapshot, enforcePinnedSnapshotRoots);
-    SnapshotBundleLoader.Bundle snap =
-        loadVerifiedSnapshot(
-            snapshotPolicy, target, enforcePinnedSnapshotRoots, snapshotState, ancillaryVkey);
-    // F-SNAPWARN: name the resolved snapshot trust on the posture banner, not only in a log line.
-    String snapshotPostureRow =
-        EnforcementPosture.snapshotRow(
-            snapshotPolicy,
-            NetworkTarget.isPublicCardanoMagic(target.magic()),
-            NodeBootstrap.pinnedSnapshotNetwork(target.magic(), enforcePinnedSnapshotRoots),
-            snap.verifiedBundle() == null ? null : snap.verifiedBundle().authenticated());
-    byte[] snapshotStateBytes = snap.stateBytes();
-    Point snapshotPoint = snap.point();
-    Path tablesFile = snap.tablesFile();
-    LedgerPoint basePoint = snap.basePoint();
-
-    // The verified snapshot parent must be available during construction. ChainDb reloads the
-    // durable last-k sidecar in its constructor, before any later configuration call could affect
-    // its anchor, first block number, or expected parent hash.
-    ChainDb chainDb =
-        openChainDb(
-            dbDir, cfg.immutableChunk(), target, snap, enforceExactChainExtensions, securityParamK);
-    // #193 (RCA #189): the durable Endorser-Block tx-body sidecar. On a Linear-Leios net an
-    // EB-carried stake / pool / delegation cert lives only in an Endorser Block, whose tx bodies
-    // are
-    // otherwise held in memory only (LeiosProducerService.ebTxsFor / LeiosRelayStore.txsFor)
-    // — so every from-genesis restart dropped them and each affected pool read delegators=0 / σ=0
-    // (never VRF-elected). This sidecar persists each adopted RB's EB tx bodies (keyed by the EB's
-    // announce slot AND hash) alongside the ChainDb, so the boot CertState re-fold below folds them
-    // and they survive
-    // a
-    // restart. Opened only on a Leios net (leios-wire != NONE) — null off it, so preview/preprod
-    // and
-    // the snapshot path see byte-for-byte no change. Honors --db-dir (lives at db/<net>/eb-txs).
-    final EbTxStore ebTxStore =
-        cfg.leiosWire() != NodeConfig.LeiosWire.NONE
-            ? new EbTxStore(dbDir.resolve("eb-txs"))
-            : null;
-    // Relaxed mempool (witness-only), sized + configured for this net; see assembleMempool.
-    Mempool mempool =
-        assembleMempool(cfg, enforceBootstrapWitnesses, admissionMode, chainDb, leiosParams);
-    // #169 (Lat-1) opportunistic announce: ONE shared fast-path buffer. The producer's ForgeLoops
-    // publish each just-forged block into it; every serve-path reader below (public/N2C, the
-    // authenticated relay-egress backfill, the inbound RelayServer) consults it FIRST, so a peer
-    // parked at our tip is rolled the forged header forward at forge-time — without queuing behind
-    // the ChainDB append's notifyAll herd. A pure diffusion accelerator; the served bytes are
-    // byte-identical to the ChainDB serve. See lode/plan/opportunistic-announce-169.md.
-    PendingHeaderBuffer announceBuffer = new PendingHeaderBuffer();
-    ChainDbChainReader reader = new ChainDbChainReader(chainDb, false, announceBuffer);
-    // #172 (SW-2) trusted block PUSH: the forge-time bridge from every pool's ForgeLoop (which
-    // offers each confirmed-on-chain block here, alongside the #169 announce publish) to the
-    // authenticated relay-push clients. Cheap + always constructed; the bean.relay.blockPush flag
-    // (default OFF) gates whether the push server/client threads actually run, so a flag-off node
-    // behaves byte-for-byte as the pure pull path.
-    com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed =
-        new com.zw3rk.bean.node.relay.RelayBlockPushFeed();
-    // Consumer observability (#48) + diffusion timing (perf D10): construct the shared registry,
-    // RTT
-    // tracker and DiffusionTracker HERE — BEFORE startRelayClients (A2 ordering fix) — so the
-    // tracker
-    // (a DiffusionObserver) instruments the relay-egress serve path too, closing the measured blind
-    // spot where a relay-only forge logged announce=blank,n_pulls=0 while the block LANDED. All
-    // three
-    // are shared instances used by every serve path below. See DiffusionWiring.
-    DiffusionWiring.Telemetry telemetry = DiffusionWiring.build(network);
-    ConsumerRegistry consumers = telemetry.consumers();
-    com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt = telemetry.rtt();
-    DiffusionTracker diffusion = telemetry.tracker();
-    final java.util.concurrent.atomic.AtomicReference<CandidateRegistry> peerCandidates =
-        new java.util.concurrent.atomic.AtomicReference<>();
-    // Topology (i) (#58): if --relay is configured, dial our relays from behind NAT and serve our
-    // chain over each authenticated connection (RelayUpstreamClient) — the producer→relay link.
-    // Keep this after snapshot verification so a public producer never starts relay serving from an
-    // unverified snapshot. It serves a BACKFILL reader (built from chainDb inside) so the relay can
-    // fill its window from our recent settled chain even though we are snapshot-based (#33); the
-    // strict `reader` above stays the public-serving / N2C reader (ADR-0020). A2: the tracker
-    // instruments the egress so the relay's announce/pull of our forged blocks lands in
-    // forge-diffusion's relay_* columns.
-    // PLAN-RELAY-leios-carriage.md §2.1.A/§A8: a supplier over a reference set MUCH later (once
-    // the real demoLeiosStore is built, ~2000 lines below) — the relay clients above start well
-    // before that store exists, and each (re)connection re-reads the supplier, so it picks up the
-    // votes-only layer the moment it becomes available. null until then ⇒ every relay link is
-    // byte-for-byte unchanged (no responder registered) until both this AND the property are set.
+    hooks.onStage("storage");
+    StorageStage.BootStorage bootStorage = StorageStage.open(bootConfig);
+    final PendingHeaderBuffer announceBuffer = bootStorage.announceBuffer();
+    final LedgerPoint basePoint = bootStorage.basePoint();
+    final com.zw3rk.bean.node.relay.RelayBlockPushFeed blockPushFeed =
+        bootStorage.blockPushFeed();
+    final BlockValidator blockValidator = bootStorage.blockValidator();
+    final ChainDb chainDb = bootStorage.chainDb();
+    final ConsumerRegistry consumers = bootStorage.consumers();
+    final DiffusionTracker diffusion = bootStorage.diffusion();
+    final EbTxStore ebTxStore = bootStorage.ebTxStore();
+    final HeaderMonitor headerMonitor = bootStorage.headerMonitor();
+    final LedgerCheckpointResume.Mode ledgerCheckpointMode = bootStorage.ledgerCheckpointMode();
+    final Optional<LedgerCheckpointResume.Validated> ledgerResume = bootStorage.ledgerResume();
     final java.util.concurrent.atomic.AtomicReference<LeiosServable> leiosVoteLayerRef =
-        new java.util.concurrent.atomic.AtomicReference<>();
-    RelayClientWiring.startRelayClients(
-        cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed,
-        leiosVoteLayerRef::get);
-    int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
-    // Build (or reuse) the off-heap live UTxO once at boot — the sorted mmap base index (ADR-0010)
-    // plus the durable LSM overlay (ADR-0022), so the heap stays bounded to the volatile window.
-    // Both
-    // stores are null on a pure relay. See StorageWiring; the subsequent overlay resume/realign
-    // reconciliation (which mutates the ChainDb + snapshotPoint) stays here.
-    SnapshotUtxoStores.Stores stores =
-        StorageWiring.buildLiveUtxo(
-            dbDir, tablesFile, networkId, shelleyGenesisFile, basePoint, GENESIS_POINT);
-    final RawUtxoStore rawUtxo = stores.rawUtxo();
-    final LiveUtxo snapshotUtxo = stores.snapshotUtxo();
-    // Whether the durable LSM overlay runs were reopened from a prior run's checkpoint (vs created
-    // fresh). Drives the snapshot-less stale-overlay reset below. False when there is no overlay.
-    boolean overlayResumed = stores.overlayResumed();
-    // After a snapshot is loaded, upgrade the mempool from relaxed (witness-only) to full Conway
-    // phase-1 validation. Validate against the SAME live view query-utxo serves — the snapshot UTxO
-    // PLUS the follow loop's post-snapshot overlay (POOL-1/STOR-1) — so submit-validation, queries
-    // and block application never diverge: a post-snapshot output is spendable, and a snapshot
-    // output already spent on-chain is correctly rejected rather than admitted and diffused
-    // forever.
-    // CONS-2: a monitor that phase-1-validates each adopted block against the live UTxO. Monitor
-    // mode (default) logs divergences without blocking adoption, so a soak can confirm bean's
-    // phase-1 agrees with the network on real blocks before enforce mode is enabled (enforcing
-    // before that risks halting on a valid block — see BlockValidator).
-    BlockValidator blockValidator = null;
-    HeaderMonitor headerMonitor = null;
-    if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
-      Validators v =
-          buildSnapshotValidators(
-              snapshotStateBytes,
-              snapshotUtxo,
-              mempool,
-              networkId,
-              network,
-              enforceValidation,
-              enforceBootstrapWitnesses,
-              basePoint,
-              target,
-              praos);
-      blockValidator = v.blockValidator();
-      headerMonitor = v.headerMonitor();
-    } else if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE
-        && snapshotUtxo != null
-        && shelleyGenesis.isPresent()) {
-      // WP6 — the snapshot-less from-genesis Leios path: arm full Conway/Dijkstra phase-1
-      // validation from the GENESIS-seeded pparams + the live folded UTxO view, mirroring the
-      // snapshot path above. Without this the mempool stays relaxed forever and the EB producer
-      // refuses to forge (LeiosProducerNotifier gates on isFullValidationEnabled). The pparams are
-      // the shelley-genesis scalars (the deployed values on a fresh create-testnet-data net;
-      // Babbage/Conway-era additions absent ⇒ those checks inert — see
-      // ShelleyGenesis.protocolParams). The UTxO view is the SAME live folded view query-utxo
-      // serves, which keeps folding as the node catches up — admission validates against the view
-      // at submit time, exactly like the snapshot path. SlotTime derives from the LOADED genesis
-      // systemStart (never the name-keyed constant), so a respin/restart cannot skew phase-2
-      // validRange conversion.
-      // M9.2 P3 (§7) — dual-state full-validation admission. snapshotUtxo.liveView() resolves each
-      // input through the CURRENT selected fork the multi-fork follower publishes via
-      // SnapshotUtxoLsm.adoptHandle. On a Leios net that fork is the certified-EB fold P2's
-      // EbFoldingBlockSink applied (the RB txs THEN the certified EB's closure, gated by Gate B),
-      // so
-      // promoting the mempool to full validation over this view makes admission validate against
-      // the
-      // DUAL STATE (RB + EB-tx) — the same authoritative state the fold produces, not the bare RB
-      // tip. A mempool tx spending an EB-produced output is admitted; one double-spending an
-      // EB-consumed input is rejected (pinned by Regression_leios_mempool_dual_state_admission).
-      // Off-Leios (leiosWire == NONE) this branch is not taken and the snapshot path arms the plain
-      // tip view — unchanged. The live dual-state realization is the multi-fork sink's published
-      // view (§6.3), not the D2 LeiosDualLedgerState unit, which stays the tested-only seam.
-      armFromGenesisMempool(mempool, snapshotUtxo.liveView(), shelleyGenesis.get(), networkId);
-    }
-
-    // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —
-    // it was lossy, and RawUtxoStore is the clean off-heap successor; storage is a ledger-free
-    // leaf.)
-
-    // #157 WP-C/D/F — consistent ledger-state checkpoint resume (default-OFF, fail-closed). Read
-    // the
-    // rollout mode once; when ON, load + validate any on-disk LedgerCheckpoint against the
-    // overlay's
-    // resumed frontier + the #78 η checkpoint + the settled chain (LedgerCheckpointResume.validate
-    // —
-    // fails CLOSED to empty on any mismatch/corruption). ledgerResume is present only when ALL four
-    // predicates hold. TRUST mode resumes σ+gov+η in lockstep with the overlay; VERIFY mode still
-    // fresh-folds for leadership and only cross-checks the resume (below), so a latent resume bug
-    // can
-    // NEVER reach forging (a wrong resumed σ is the #149 wedge on live mainnet).
-    final LedgerCheckpointResume.Mode ledgerCheckpointMode = LedgerCheckpointResume.mode();
-    Optional<LedgerCheckpointResume.Validated> ledgerResume = Optional.empty();
-    if (ledgerCheckpointMode.enabled() && snapshotStateBytes != null && snapshotUtxo != null) {
-      ledgerResume =
-          LedgerCheckpointResume.validate(
-              LedgerCheckpointStore.load(dbDir),
-              chainDb,
-              snapshotUtxo.currentPoint(),
-              PraosNonceCheckpoint.readForResume(PraosNonceCheckpoint.defaultPath(dbDir)));
-    }
-    final boolean trustResume =
-        ledgerCheckpointMode == LedgerCheckpointResume.Mode.TRUST && ledgerResume.isPresent();
-
-    // A reloaded overlay may put us past the snapshot. Resuming from its checkpoint is safe ONLY
-    // for a pure relay — OR a producer with a validated #157 checkpoint (σ+gov+η resume in
-    // lockstep,
-    // trustResume). Otherwise a live ledger state tracker (producer/leadership/σ) must fresh-fold
-    // so
-    // the σ state and the UTxO stay at the same point — its delegation/reward state is snapshot-
-    // seeded and fold-advanced, so resuming the UTxO ahead of an un-persisted σ freezes σ at the
-    // snapshot epoch and false-rejects canonical blocks on leadership (#157, the #149 wedge). See
-    // OverlayResumePolicy.
-    // OverlayResumePolicy outcome: the (possibly checkpoint-advanced) snapshotPoint, plus whether
-    // σ/gov resume from the #157 checkpoint (TRUST mode with a validated checkpoint AND the overlay
-    // kept) vs snapshot-seeded.
-    OverlayResume overlayResume =
-        resumeSnapshotOverlay(
-            snapshotUtxo, basePoint, snapshotStateBytes, trustResume, chainDb, snapshotPoint);
-    snapshotPoint = overlayResume.snapshotPoint();
-    final boolean sigmaResume = overlayResume.sigmaResume();
-
-    // Snapshot-less (from-genesis) net (e.g. magic-164): there is no snapshot base to rebuild over,
-    // so the analogous reset returns the overlay to GENESIS and the follow re-advances it from slot
-    // 0. We reset ONLY on a genuine divergence — a checkpoint that is NOT on the chain the local
-    // store holds (an empty/wiped store under a non-genesis checkpoint, or an abandoned fork at the
-    // checkpoint's slot). A benign checkpoint-lag — the overlay checkpoint trails the chain-store
-    // tip but the store DOES hold a block at the checkpoint's (slot, hash) — must NOT reset: that
-    // is
-    // the normal non-clean-shutdown case (live: checkpoint slot 2330685 vs chain-store tip
-    // 2331687),
-    // and resetting on it forced a full from-genesis re-follow on EVERY restart that never
-    // completed
-    // before the next drop, so query utxo served almost nothing (magic-164, 2026-06-26). On a
-    // benign
-    // lag the follow instead resumes at the checkpoint and re-applies the small lag-gap forward
-    // from
-    // the local chain store (a fast catch-up). The overlay-AHEAD case is already reconciled by the
-    // #74 realign heal on the first connection, so this is the rare genuine-divergence path only.
-    // The reconcilability rule is the pure GenesisOverlayResume decision (unit-tested in
-    // isolation),
-    // with onChain wired to a chain-store membership lookup (slot + hash match a stored block).
-    // (A never-flushed fresh overlay never enters this branch — overlayResumed is false.)
-    if (snapshotUtxo != null && basePoint == null && overlayResumed) {
-      reconcileFromGenesisOverlay(snapshotUtxo, chainDb, dbDir);
-    }
-
-    logUtxoOverlayHealth(snapshotUtxo, chainDb);
+        bootStorage.leiosVoteLayerRef();
+    final Mempool mempool = bootStorage.mempool();
+    final int networkId = bootStorage.networkId();
+    final java.util.concurrent.atomic.AtomicReference<CandidateRegistry> peerCandidates =
+        bootStorage.peerCandidates();
+    final RawUtxoStore rawUtxo = bootStorage.rawUtxo();
+    final ChainDbChainReader reader = bootStorage.reader();
+    final com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
+        bootStorage.sharedRtt();
+    final boolean sigmaResume = bootStorage.sigmaResume();
+    final Point snapshotPoint = bootStorage.snapshotPoint();
+    final String snapshotPostureRow = bootStorage.snapshotPostureRow();
+    final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
+    final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
+    final SnapshotUtxoStores.Stores stores = bootStorage.stores();
     // N2C query surface a cardano-cli talks to over the socket. See N2cWiring; the
     // NodeToClientServer
     // socket lifecycle stays below in the try-with-resources.
