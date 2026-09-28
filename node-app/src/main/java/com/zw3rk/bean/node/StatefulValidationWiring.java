@@ -174,8 +174,9 @@ public final class StatefulValidationWiring {
       // only from the enact sink. Seed it from the served pparams, the block path's own source.
       if (snapshotQueryState != null) {
         try {
-          mempool.setProtocolMajor(
-              Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong()));
+          int major = Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong());
+          mempool.setProtocolMajor(major);
+          governanceTracker.setProtocolMajor(major);
         } catch (RuntimeException unreadable) {
           // keep the compiled-in default, as the block path's supplier does
         }

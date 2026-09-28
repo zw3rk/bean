@@ -72,6 +72,12 @@ final class ValidationStage {
       headerMonitor.setLiveDistribution(ledgerStateTracker);
     }
 
+    if (governanceTracker != null && ledgerStateTracker != null) {
+      governanceTracker.onDRepProtocolMajor(
+          major ->
+              ledgerStateTracker.setDRepDelegationProtocolMajor(
+                  major, governanceTracker.delegationState().registeredDReps()));
+    }
     StatefulValidationWiring.wireGovernanceValidation(
         mempool, blockValidator, governanceTracker, snapshotQueryState);
 

@@ -1111,6 +1111,15 @@ public final class LedgerStateTracker
   }
 
   /**
+   * The enacted major for this σ fold's {@code drepDelegs} index. Crossing into 10 rebuilds the
+   * sets. {@code registeredDReps} is the DRep credentials still registered at that moment.
+   */
+  public synchronized void setDRepDelegationProtocolMajor(
+      int major, java.util.Set<com.zw3rk.bean.ledger.conway.Credential> registeredDReps) {
+    ledgerState.setDRepDelegationProtocolMajor(major, registeredDReps);
+  }
+
+  /**
    * WS11: whether an {@code unreg_drep} or stake deregistration folded here cleared {@code
    * staker}. False when the set was not restored (pre-v10 checkpoint).
    */

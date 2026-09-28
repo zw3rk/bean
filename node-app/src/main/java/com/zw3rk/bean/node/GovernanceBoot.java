@@ -533,7 +533,11 @@ final class GovernanceBoot {
                 // over-drawing against Long.MAX_VALUE.
                 treasury,
                 oneShotEnactSink(
-                    blockValidator, mempool, rewardParamsSink, snapshotQueryState::enact))
+                    blockValidator,
+                    mempool,
+                    rewardParamsSink,
+                    snapshotQueryState::enact,
+                    governanceTracker))
             : null;
     // The snapshot serialises the pulser FORCED (DRComplete = snapshot + RatifyState). That record
     // is upstream's answer for the boundary into bootstrapEpoch+1. Re-tallying the live gov state
@@ -661,6 +665,15 @@ final class GovernanceBoot {
       Mempool mempool,
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
       java.util.function.Consumer<byte[]> served) {
+    return oneShotEnactSink(blockValidator, mempool, rewardParamsSink, served, null);
+  }
+
+  static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      java.util.function.Consumer<byte[]> served,
+      GovernanceTracker governanceTracker) {
     return (effectiveEpoch, pp) -> {
       ProtocolParams enacted = SnapshotLoader.protocolParamsFromArray(pp);
       int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
@@ -671,6 +684,9 @@ final class GovernanceBoot {
       if (mempool != null) {
         mempool.setProtocolParams(enacted); // mempool admission
         mempool.setProtocolMajor(enactedMajor); // mempool phase-2 costing
+      }
+      if (governanceTracker != null) {
+        governanceTracker.setProtocolMajor(enactedMajor);
       }
       rewardParamsSink.accept(effectiveEpoch, pp); // L-RWPP: rho/tau/a0/nOpt
       served.accept(pp); // N2C-served pparams (GetCurrentPParams) — committed last

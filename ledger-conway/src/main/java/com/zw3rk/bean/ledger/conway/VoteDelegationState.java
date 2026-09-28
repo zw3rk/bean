@@ -31,13 +31,14 @@ import java.util.Set;
  * power to which {@link DRep}, and which DRep credentials are currently registered — built by
  * folding each transaction's {@link TxDelegations} as blocks apply.
  *
- * <p>Increment 3b of the live-pparams enactment milestone ({@code
- * lode/plan/conway-governance-pparam-enactment.md}): <b>delegation accumulation only</b>. A
- * staker's later vote-delegation overwrites its earlier one; a DRep registration adds to the
- * registered set and an unregistration removes it. Per the Conway ledger an unregistration does
- * <em>not</em> rewrite the delegators' records — their delegation survives, but the (now
- * unregistered) DRep's stake stops counting until it re-registers; so {@link #delegationOf} and
- * {@link #isRegistered} are deliberately independent.
+ * <p>A staker's later vote-delegation overwrites its account delegation. {@code unreg_drep} sets
+ * that delegation to nothing for every staker still in the DRep's {@code drepDelegs}
+ * (cardano-ledger {@code a8202cd7f3}, {@code GovCert.hs:233-254}), at every protocol version.
+ * Re-delegation of an existing account only inserts into the new DRep's set during the bootstrap
+ * phase (major &lt; 10, {@code Deleg.hs:350-375}, issue #4772); from major 10 it moves. Entering
+ * major 10 rebuilds the sets ({@code HardFork.hs:75-105}). The gov checkpoint stores the account
+ * map ({@link #delegations()}); the reverse sets are rebuilt from it on restore, which is the
+ * post-migration shape. PV9 multi-membership lives only until that restore or the migration.
  *
  * <p>Weighting these delegations by actual stake (from the UTxO/rewards at the epoch snapshot) to
  * produce the DRep stake distribution, and the vote tally against thresholds, are later increments
@@ -45,15 +46,29 @@ import java.util.Set;
  */
 public final class VoteDelegationState {
 
+  /** Conway bootstrap ends at the transition into major 10 ({@code Deleg.hs} / {@code HardFork.hs}). */
+  public static final int POST_BOOTSTRAP_MAJOR = 10;
+
   private final Map<Credential, DRep> delegations; // staker -> its current DRep
   private final Set<Credential> registeredDReps; // currently-registered DRep credentials
 
-  /** The empty state (no delegations, no registered DReps). */
-  public static final VoteDelegationState EMPTY = new VoteDelegationState(Map.of(), Set.of());
+  /**
+   * Upstream {@code drepDelegs}. A staker may sit in more than one set during the bootstrap phase.
+   * Not a gov-checkpoint field: {@link #restore} rebuilds it from {@link #delegations}.
+   */
+  private final Map<Credential, Set<Credential>> drepDelegs;
 
-  private VoteDelegationState(Map<Credential, DRep> delegations, Set<Credential> registeredDReps) {
+  /** The empty state (no delegations, no registered DReps). */
+  public static final VoteDelegationState EMPTY =
+      new VoteDelegationState(Map.of(), Set.of(), Map.of());
+
+  private VoteDelegationState(
+      Map<Credential, DRep> delegations,
+      Set<Credential> registeredDReps,
+      Map<Credential, Set<Credential>> drepDelegs) {
     this.delegations = delegations;
     this.registeredDReps = registeredDReps;
+    this.drepDelegs = drepDelegs;
   }
 
   /**
@@ -64,7 +79,8 @@ public final class VoteDelegationState {
    * grow the registered set).
    */
   public static VoteDelegationState ofDelegations(Map<Credential, DRep> delegations) {
-    return new VoteDelegationState(Map.copyOf(delegations), Set.of());
+    Map<Credential, DRep> forward = Map.copyOf(delegations);
+    return new VoteDelegationState(forward, Set.of(), reverseFrom(forward));
   }
 
   /**
@@ -77,29 +93,29 @@ public final class VoteDelegationState {
    */
   public static VoteDelegationState restore(
       Map<Credential, DRep> delegations, Set<Credential> registeredDReps) {
-    return new VoteDelegationState(Map.copyOf(delegations), Set.copyOf(registeredDReps));
+    Map<Credential, DRep> forward = Map.copyOf(delegations);
+    return new VoteDelegationState(forward, Set.copyOf(registeredDReps), reverseFrom(forward));
   }
 
   /**
-   * Fold one transaction's delegations in: register/unregister DRep credentials and record each
-   * vote-delegation (a staker's later delegation overwrites the earlier one). Returns a new state;
-   * an empty {@link TxDelegations} returns {@code this} unchanged.
+   * Fold one transaction at protocol major 10 or later (a move, not the bootstrap insert). An empty
+   * {@link TxDelegations} returns {@code this} unchanged.
    */
   public VoteDelegationState applyTx(TxDelegations d) {
     return applyAll(java.util.List.of(d));
   }
 
-  /**
-   * Fold a whole block's delegations in a <b>single</b> copy of the backing maps, rather than one
-   * copy per transaction. Folding tx-by-tx (each a full {@code new LinkedHashMap<>(delegations)})
-   * is O(map) per tx — O(map · txs) churn per block, and O(map · txs) per epoch — which at
-   * Preprod/mainnet scale (10⁵ delegations × a delegation-surge epoch) generates millions of
-   * short-lived map entries and OOMs the from-genesis replay via floating garbage. One copy per
-   * block keeps the result identical (a later delegation still overwrites an earlier one, in tx
-   * order) while cutting the allocation by the transactions-per-block factor. Empty input returns
-   * {@code this} unchanged.
-   */
+  /** {@link #applyAll(java.util.List, int)} at major 10. */
   public VoteDelegationState applyAll(java.util.List<TxDelegations> ds) {
+    return applyAll(ds, POST_BOOTSTRAP_MAJOR);
+  }
+
+  /**
+   * Fold a whole block in one copy of the maps. Major &lt; 10 keeps a re-delegated staker in the old
+   * credentialed DRep's set ({@code preserveIncorrectDelegation}). Unregistering that DRep then
+   * clears the account even if it has since moved. Empty input returns {@code this}.
+   */
+  public VoteDelegationState applyAll(java.util.List<TxDelegations> ds, int protocolMajor) {
     boolean any = false;
     for (TxDelegations d : ds) {
       if (!d.isEmpty()) {
@@ -110,16 +126,76 @@ public final class VoteDelegationState {
     if (!any) {
       return this;
     }
-    Map<Credential, DRep> newDelegations = new LinkedHashMap<>(delegations);
-    Set<Credential> newRegistered = new LinkedHashSet<>(registeredDReps);
+    boolean bootstrap = protocolMajor < POST_BOOTSTRAP_MAJOR;
+    Map<Credential, DRep> forward = new LinkedHashMap<>(delegations);
+    Set<Credential> registered = new LinkedHashSet<>(registeredDReps);
+    Map<Credential, Set<Credential>> reverse = mutableReverse(drepDelegs);
     for (TxDelegations d : ds) {
-      newRegistered.addAll(d.dRepRegistrations());
-      d.dRepUnregistrations().forEach(newRegistered::remove);
+      registered.addAll(d.dRepRegistrations());
+      for (Credential unreg : d.dRepUnregistrations()) {
+        registered.remove(unreg);
+        Set<Credential> members = reverse.remove(unreg);
+        if (members != null) {
+          for (Credential staker : members) {
+            forward.remove(staker);
+          }
+        }
+      }
+      for (Credential staker : d.stakeDeregistrations()) {
+        DRep prior = forward.remove(staker);
+        Credential old = credentialOf(prior);
+        if (old != null) {
+          removeMember(reverse, old, staker);
+        }
+      }
       for (VoteDelegation vd : d.voteDelegations()) {
-        newDelegations.put(vd.staker(), vd.target());
+        boolean existed = forward.containsKey(vd.staker());
+        DRep prior = forward.get(vd.staker());
+        Credential old = credentialOf(prior);
+        Credential neu = credentialOf(vd.target());
+        forward.put(vd.staker(), vd.target());
+        boolean insertOnly = neu != null && (!existed || bootstrap);
+        if (insertOnly) {
+          addMember(reverse, neu, vd.staker());
+        } else if (existed) {
+          if (old != null && (neu == null || !old.equals(neu))) {
+            removeMember(reverse, old, vd.staker());
+          }
+          if (neu != null && (old == null || !old.equals(neu))) {
+            addMember(reverse, neu, vd.staker());
+          }
+        } else if (neu != null) {
+          addMember(reverse, neu, vd.staker());
+        }
       }
     }
-    return new VoteDelegationState(newDelegations, newRegistered);
+    return new VoteDelegationState(Map.copyOf(forward), Set.copyOf(registered), freeze(reverse));
+  }
+
+  /**
+   * Transition into protocol major 10 ({@code HardFork.hs:82-105}). Resets every {@code drepDelegs},
+   * drops an account delegation to a DRep that is not registered, and rebuilds the sets from what
+   * remains. Abstain and no-confidence delegations stay.
+   */
+  public VoteDelegationState migrateIntoProtocolVersion10() {
+    Map<Credential, DRep> kept = new LinkedHashMap<>();
+    Map<Credential, Set<Credential>> rebuilt = new LinkedHashMap<>();
+    for (Map.Entry<Credential, DRep> e : delegations.entrySet()) {
+      Credential cred = credentialOf(e.getValue());
+      if (cred == null) {
+        kept.put(e.getKey(), e.getValue());
+      } else if (registeredDReps.contains(cred)) {
+        kept.put(e.getKey(), e.getValue());
+        addMember(rebuilt, cred, e.getKey());
+      }
+    }
+    return new VoteDelegationState(Map.copyOf(kept), registeredDReps, freeze(rebuilt));
+  }
+
+  /** Stake credentials in {@code drep}'s {@code drepDelegs}. Empty is nobody, not unknown. */
+  public Set<Credential> delegatorsOf(Credential drep) {
+    Set<Credential> members = drepDelegs.get(drep);
+    return members == null || members.isEmpty() ? Set.of() : Set.copyOf(members);
   }
 
   /** The DRep this staker currently delegates its voting power to, if any. */
@@ -140,5 +216,55 @@ public final class VoteDelegationState {
   /** The currently-registered DRep credentials. */
   public Set<Credential> registeredDReps() {
     return Collections.unmodifiableSet(registeredDReps);
+  }
+
+  private static Credential credentialOf(DRep drep) {
+    return drep instanceof DRep.Credentialed c ? c.credential() : null;
+  }
+
+  private static Map<Credential, Set<Credential>> reverseFrom(Map<Credential, DRep> forward) {
+    Map<Credential, Set<Credential>> reverse = new LinkedHashMap<>();
+    for (Map.Entry<Credential, DRep> e : forward.entrySet()) {
+      Credential cred = credentialOf(e.getValue());
+      if (cred != null) {
+        addMember(reverse, cred, e.getKey());
+      }
+    }
+    return freeze(reverse);
+  }
+
+  private static Map<Credential, Set<Credential>> mutableReverse(
+      Map<Credential, Set<Credential>> reverse) {
+    Map<Credential, Set<Credential>> copy = new LinkedHashMap<>();
+    reverse.forEach((drep, members) -> copy.put(drep, new LinkedHashSet<>(members)));
+    return copy;
+  }
+
+  private static Map<Credential, Set<Credential>> freeze(Map<Credential, Set<Credential>> reverse) {
+    Map<Credential, Set<Credential>> out = new LinkedHashMap<>();
+    reverse.forEach(
+        (drep, members) -> {
+          if (drep != null && members != null && !members.isEmpty()) {
+            out.put(drep, Set.copyOf(members));
+          }
+        });
+    return out.isEmpty() ? Map.of() : Map.copyOf(out);
+  }
+
+  private static void addMember(
+      Map<Credential, Set<Credential>> reverse, Credential drep, Credential staker) {
+    reverse.computeIfAbsent(drep, k -> new LinkedHashSet<>()).add(staker);
+  }
+
+  private static void removeMember(
+      Map<Credential, Set<Credential>> reverse, Credential drep, Credential staker) {
+    Set<Credential> members = reverse.get(drep);
+    if (members == null) {
+      return;
+    }
+    members.remove(staker);
+    if (members.isEmpty()) {
+      reverse.remove(drep);
+    }
   }
 }

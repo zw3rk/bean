@@ -212,6 +212,12 @@ public final class LedgerState implements RewardAccountView {
   private final Map<Credential, Credential> stakeDRep = new HashMap<>();
 
   /**
+   * Major used for {@code delegVote}. Below 10 a re-delegation inserts into the new set and leaves
+   * the old one ({@code Deleg.hs:350-375}). Default 10 matches a post-bootstrap chain.
+   */
+  private int drepDelegationMajor = VoteDelegationState.POST_BOOTSTRAP_MAJOR;
+
+  /**
    * Stake credentials whose DRep delegation was cleared by {@code unreg_drep} or stake
    * deregistration. Not inferred from an absent {@link #drepDelegators} entry.
    */
@@ -586,12 +592,62 @@ public final class LedgerState implements RewardAccountView {
     }
   }
 
+  /**
+   * Enacted major for this state's DRep-delegation index. Crossing into 10 rebuilds {@code
+   * drepDelegs} from the account pointers and drops a pointer at an unregistered DRep. {@code
+   * registeredDReps} is the post-unreg registered set (deposits still recorded, or any other
+   * registration source the caller has).
+   */
+  public void setDRepDelegationProtocolMajor(int major, Set<Credential> registeredDReps) {
+    if (drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
+        && major >= VoteDelegationState.POST_BOOTSTRAP_MAJOR) {
+      migrateDRepDelegations(registeredDReps == null ? Set.of() : registeredDReps);
+    }
+    drepDelegationMajor = major;
+  }
+
+  private void migrateDRepDelegations(Set<Credential> registeredDReps) {
+    Map<Credential, Credential> prior = new HashMap<>(stakeDRep);
+    Map<Credential, Set<Credential>> priorSets = new HashMap<>();
+    drepDelegators.forEach((drep, members) -> priorSets.put(drep, new HashSet<>(members)));
+    Set<Credential> priorCleared = new HashSet<>(clearedDrepDelegation);
+    recordUndo(
+        () -> {
+          stakeDRep.clear();
+          stakeDRep.putAll(prior);
+          drepDelegators.clear();
+          priorSets.forEach((drep, members) -> drepDelegators.put(drep, new HashSet<>(members)));
+          clearedDrepDelegation.clear();
+          clearedDrepDelegation.addAll(priorCleared);
+        });
+    drepDelegators.clear();
+    List<Credential> dangling = new ArrayList<>();
+    for (Map.Entry<Credential, Credential> e : stakeDRep.entrySet()) {
+      if (registeredDReps.contains(e.getValue())) {
+        drepDelegators.computeIfAbsent(e.getValue(), k -> new HashSet<>()).add(e.getKey());
+      } else {
+        dangling.add(e.getKey());
+      }
+    }
+    for (Credential staker : dangling) {
+      stakeDRep.remove(staker);
+      clearedDrepDelegation.add(staker);
+    }
+  }
+
   private void moveDRepDelegator(Credential staker, Credential drep) {
     Credential priorDrep = stakeDRep.get(staker);
     boolean priorCleared = clearedDrepDelegation.contains(staker);
     recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorCleared));
-    detachDRepDelegator(staker);
     clearedDrepDelegation.remove(staker);
+    // PV9 credentialed re-delegation inserts only. Abstain, a first delegation, and PV10+ move.
+    boolean keepOld =
+        drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
+            && priorDrep != null
+            && drep != null;
+    if (!keepOld) {
+      detachDRepDelegator(staker);
+    }
     if (drep != null) {
       drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
       stakeDRep.put(staker, drep);
@@ -612,24 +668,33 @@ public final class LedgerState implements RewardAccountView {
       return;
     }
     List<Credential> copy = List.copyOf(members);
+    Map<Credential, Credential> priorAccount = new HashMap<>();
     Map<Credential, Boolean> priorCleared = new HashMap<>();
     for (Credential staker : copy) {
+      priorAccount.put(staker, stakeDRep.get(staker));
       priorCleared.put(staker, clearedDrepDelegation.contains(staker));
     }
     recordUndo(
         () -> {
+          drepDelegators.put(drep, new HashSet<>(copy));
           for (Credential staker : copy) {
-            detachDRepDelegator(staker);
             clearedDrepDelegation.remove(staker);
-            drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
-            stakeDRep.put(staker, drep);
+            Credential prior = priorAccount.get(staker);
+            if (prior == null) {
+              stakeDRep.remove(staker);
+            } else {
+              stakeDRep.put(staker, prior);
+            }
             if (Boolean.TRUE.equals(priorCleared.get(staker))) {
               clearedDrepDelegation.add(staker);
             }
           }
         });
+    // The DRep state goes away with its set. Every member's account delegation becomes Nothing,
+    // even one whose current pointer has already moved (the PV9 stale-membership case).
+    drepDelegators.remove(drep);
     for (Credential staker : copy) {
-      detachDRepDelegator(staker);
+      stakeDRep.remove(staker);
       clearedDrepDelegation.add(staker);
     }
   }
