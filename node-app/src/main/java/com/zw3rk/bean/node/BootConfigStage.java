@@ -85,6 +85,7 @@ final class BootConfigStage {
       LeiosParams leiosParams,
       java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch,
       com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule,
+      RefScriptCapSchedule refScriptCapSchedule,
       int listenPort,
       int metricsPort,
       String network,
@@ -190,6 +191,11 @@ final class BootConfigStage {
         leiosScheduleFor(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
     leiosParamsForEpoch =
         leiosParamsSchedule != null ? leiosParamsSchedule::paramsFor : epoch -> leiosParams;
+    // DIJKSTRA-PP31-FROMGENESIS: the governed reference-script caps (update keys 34/35) a
+    // from-genesis boot has no served Dijkstra array for — the genesis values, then every enacted
+    // change. Every generation carries them (w35's file is exactly the four ref-script keys).
+    final RefScriptCapSchedule refScriptCapSchedule =
+        dijkstraGenesis.map(RefScriptCapSchedule::of).orElse(null);
     LOG.log(
         System.Logger.Level.WARNING,
         "🌿 leios wire: "
@@ -290,6 +296,7 @@ final class BootConfigStage {
         leiosParams,
         leiosParamsForEpoch,
         leiosParamsSchedule,
+        refScriptCapSchedule,
         listenPort,
         metricsPort,
         network,

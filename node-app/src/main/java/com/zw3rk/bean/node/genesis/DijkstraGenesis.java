@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.genesis;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -57,11 +58,20 @@ import java.util.Optional;
  * their presence as a GROUP is the generation, and a file carrying some but not all of them is a
  * corrupt config rather than a w35 file — this reader says so instead of guessing.
  *
- * <p>bean models only what it consumes. The ref-script parameters, {@code minPoolMargin} and the
- * PlutusV4 cost model are read by nothing here, so they are not modelled and their absence or
+ * <p>bean models only what it consumes. The ref-script cost parameters, {@code minPoolMargin} and
+ * the PlutusV4 cost model are read by nothing here, so they are not modelled and their absence or
  * renaming cannot stop bean from booting; the nine Leios values are, and they are strict.
+ *
+ * <p>DIJKSTRA-PP31-FROMGENESIS: the two reference-script CAPS are modelled. {@code
+ * maxRefScriptSizePerBlock} (update key 34, served index 31) bounds a block body and {@code
+ * maxRefScriptSizePerTx} (key 35, index 32) a transaction; upstream's {@code upgradeDijkstraPParams}
+ * seeds both from this file. A from-genesis node has no other source for them, so without them its
+ * forge budget and admission fell back to Conway's constants. Each is {@link
+ * ProtocolParams#MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET} ({@code -1}) when the file omits it, which
+ * keeps that fallback; a value that is present must be a non-negative number.
  */
-public record DijkstraGenesis(Optional<LeiosGenesisParams> leios) {
+public record DijkstraGenesis(
+    Optional<LeiosGenesisParams> leios, long maxRefScriptSizePerBlock, long maxRefScriptSizePerTx) {
 
   /** The file name, resolved as a sibling of the shelley genesis. */
   public static final String FILE_NAME = "dijkstra-genesis.json";
@@ -168,9 +178,11 @@ public record DijkstraGenesis(Optional<LeiosGenesisParams> leios) {
     if (!(root instanceof Map<?, ?> m)) {
       throw new IllegalArgumentException("dijkstra-genesis must be a JSON object");
     }
+    long perBlock = optionalCap(m, "maxRefScriptSizePerBlock");
+    long perTx = optionalCap(m, "maxRefScriptSizePerTx");
     long present = LEIOS_KEYS.stream().filter(m::containsKey).count();
     if (present == 0) {
-      return new DijkstraGenesis(Optional.empty()); // prototype-2026w35
+      return new DijkstraGenesis(Optional.empty(), perBlock, perTx); // prototype-2026w35
     }
     if (present != LEIOS_KEYS.size()) {
       throw new IllegalArgumentException(
@@ -195,7 +207,14 @@ public record DijkstraGenesis(Optional<LeiosGenesisParams> leios) {
                 nonNegative(m, "maxEndorserBlockTxsSize"),
                 nonNegative(exUnits, "memory"),
                 nonNegative(exUnits, "steps"),
-                nonNegative(m, "maxRefScriptSizePerEndorserBlock"))));
+                nonNegative(m, "maxRefScriptSizePerEndorserBlock"))),
+        perBlock,
+        perTx);
+  }
+
+  /** A reference-script cap: its value, or {@code -1} (unset) when the document omits it. */
+  private static long optionalCap(Map<?, ?> m, String key) {
+    return m.containsKey(key) ? nonNegative(m, key) : ProtocolParams.MAX_REF_SCRIPT_SIZE_PER_TX_UNSET;
   }
 
   /**

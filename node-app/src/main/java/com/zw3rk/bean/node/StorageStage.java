@@ -88,7 +88,8 @@ final class StorageStage {
       String snapshotPostureRow,
       byte[] snapshotStateBytes,
       LiveUtxo snapshotUtxo,
-      SnapshotUtxoStores.Stores stores) {}
+      SnapshotUtxoStores.Stores stores,
+      com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
@@ -228,6 +229,9 @@ final class StorageStage {
     // before that risks halting on a valid block — see BlockValidator).
     BlockValidator blockValidator = null;
     HeaderMonitor headerMonitor = null;
+    // DIJKSTRA-PP31-FROMGENESIS: the parameter set the from-genesis arm below gave the mempool,
+    // before the governed reference-script caps; null on every other boot.
+    com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase = null;
     if (snapshotStateBytes != null && snapshotUtxo != null && rawUtxo != null) {
       Validators v =
           buildSnapshotValidators(
@@ -270,7 +274,14 @@ final class StorageStage {
       // Off-Leios (leiosWire == NONE) this branch is not taken and the snapshot path arms the plain
       // tip view — unchanged. The live dual-state realization is the multi-fork sink's published
       // view (§6.3), not the D2 LeiosDualLedgerState unit, which stays the tested-only seam.
-      armFromGenesisMempool(mempool, snapshotUtxo.liveView(), shelleyGenesis.get(), networkId);
+      if (armFromGenesisMempool(
+          mempool,
+          snapshotUtxo.liveView(),
+          shelleyGenesis.get(),
+          networkId,
+          bootConfig.refScriptCapSchedule())) {
+        fromGenesisMempoolBase = shelleyGenesis.get().protocolParams();
+      }
     }
 
     // (The experimental mmap-backed LedgerDb / MmappedUtxo has been retired per ADR-0010 / STOR-9 —
@@ -369,6 +380,7 @@ final class StorageStage {
         snapshotPostureRow,
         snapshotStateBytes,
         snapshotUtxo,
-        stores);
+        stores,
+        fromGenesisMempoolBase);
   }
 }

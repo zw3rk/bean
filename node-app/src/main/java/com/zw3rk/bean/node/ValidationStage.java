@@ -83,15 +83,57 @@ final class ValidationStage {
             snapshotQueryState,
             blockValidatorForEnact,
             mempoolForEnact);
-    if (ratifyMonitor != null && leiosParamsSchedule != null) {
+    java.util.function.BiConsumer<Long, java.util.List<byte[]>> enactedUpdatesSink =
+        enactedUpdatesSink(
+            leiosParamsSchedule,
+            bootConfig.refScriptCapSchedule(),
+            mempool,
+            bootStorage.fromGenesisMempoolBase());
+    if (ratifyMonitor != null && enactedUpdatesSink != null) {
       // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
-      ratifyMonitor.setEnactedParameterUpdatesSink(leiosParamsSchedule::enact);
-    } else if (leiosParamsSchedule != null) {
+      ratifyMonitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
+    }
+    if (ratifyMonitor == null && bootStorage.fromGenesisMempoolBase() != null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "no RATIFY monitor on this boot — the governed reference-script caps stay at their"
+              + " dijkstra-genesis values; an enacted change is NOT followed"
+              + " (DIJKSTRA-PP31-FROMGENESIS)");
+    }
+    if (ratifyMonitor == null && leiosParamsSchedule != null) {
       LOG.log(
           System.Logger.Level.WARNING,
           "🌿 [leios] no RATIFY monitor on this boot — the governed Leios parameters stay at"
               + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
     }
     return new ArmedValidation(ratifyMonitor);
+  }
+
+  /**
+   * The RATIFY monitor's enacted-updates sink, or {@code null} when nothing consumes the updates:
+   * the governed Leios parameters (L-GOVPARAM, keys 40–48) and, on a from-genesis boot whose
+   * mempool was armed from {@code fromGenesisMempoolBase}, the governed reference-script caps
+   * (DIJKSTRA-PP31-FROMGENESIS, keys 34/35). A snapshot boot takes the caps from its served array
+   * and its own enact sinks, so it passes {@code null} for the base.
+   */
+  static java.util.function.BiConsumer<Long, java.util.List<byte[]>> enactedUpdatesSink(
+      com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule,
+      RefScriptCapSchedule refScriptCapSchedule,
+      Mempool mempool,
+      com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase) {
+    java.util.function.BiConsumer<Long, java.util.List<byte[]>> caps =
+        refScriptCapSchedule != null && mempool != null && fromGenesisMempoolBase != null
+            ? refScriptCapSchedule.mempoolSink(mempool, fromGenesisMempoolBase)
+            : null;
+    if (leiosParamsSchedule == null) {
+      return caps;
+    }
+    if (caps == null) {
+      return leiosParamsSchedule::enact;
+    }
+    return (epoch, updates) -> {
+      leiosParamsSchedule.enact(epoch, updates);
+      caps.accept(epoch, updates);
+    };
   }
 }

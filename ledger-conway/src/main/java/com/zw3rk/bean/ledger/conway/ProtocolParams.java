@@ -177,6 +177,21 @@ public record ProtocolParams(
   }
 
   /**
+   * DIJKSTRA-PP31-FROMGENESIS: this parameter set with Dijkstra's two governed reference-script caps
+   * replaced ({@link #MAX_REF_SCRIPT_SIZE_PER_TX_UNSET} / {@link #MAX_REF_SCRIPT_SIZE_PER_BLOCK_UNSET}
+   * clear them). A from-genesis node has no served Dijkstra array to decode them from; it takes them
+   * from {@code dijkstra-genesis.json} and the enacted updates (update keys 34 and 35).
+   */
+  public ProtocolParams withRefScriptCaps(long perTx, long perBlock) {
+    return new ProtocolParams(
+        minFeeA, minFeeB, keyDeposit, poolDeposit, maxTxSize, coinsPerUtxoByte,
+        minFeeRefScriptCostPerByte, collateralPercentage, maxValSize, maxCollateralInputs,
+        maxTxExUnitsMem, maxTxExUnitsSteps, govActionDeposit, costModels, priceMem, priceSteps,
+        maxBlockBodySize, maxBlockExUnitsMem, maxBlockExUnitsSteps, drepDeposit, eMax, perTx,
+        perBlock);
+  }
+
+  /**
    * Compat overload: the pre-L-PRET 20-arg canonical signature (no {@code eMax}). {@code eMax = 0}
    * is "unset", which the pool-retirement bound treats as "do not enforce" — the same posture
    * {@code keyDeposit}/{@code govActionDeposit}/{@code drepDeposit} take on a tool/test path.
