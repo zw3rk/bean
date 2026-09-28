@@ -184,6 +184,10 @@ public final class Mux implements AutoCloseable {
   // N-PROMO: the pending one-shot watch for the first delivered SDU outside an excluded id set
   // (see firstIngressOutside); null when none is pending. One volatile read per SDU when idle.
   private volatile IngressWatch ingressWatch;
+  // Install, noteIngress and failIngressWatch share this lock. Two volatiles are not enough:
+  // a write to closed does not happen-before a read of ingressWatch, so close and register can
+  // each miss the other and leave the future pending (Dekker).
+  private final Object ingressWatchLock = new Object();
 
   private record IngressWatch(Set<Integer> excluded, CompletableFuture<Integer> seen) {}
 
@@ -238,32 +242,40 @@ public final class Mux implements AutoCloseable {
    */
   public CompletableFuture<Integer> firstIngressOutside(Set<Integer> excluded) {
     IngressWatch watch = new IngressWatch(Set.copyOf(excluded), new CompletableFuture<>());
-    synchronized (this) {
+    synchronized (ingressWatchLock) {
       if (ingressWatch != null) {
         throw new IllegalStateException("an ingress watch is already pending on this bearer");
       }
       ingressWatch = watch;
-    }
-    // close()/ingress teardown set closed BEFORE they read ingressWatch; we set ingressWatch
-    // BEFORE we read closed. Both are volatile, so at least one side sees the other: the watch is
-    // never left pending on a dead bearer.
-    if (closed) {
-      failIngressWatch();
+      // close() stores closed before it takes this lock, so a close that already happened is
+      // visible here, and a close that has not yet taken the lock will fail the watch itself.
+      if (closed) {
+        failIngressWatchLocked();
+      }
     }
     return watch.seen();
   }
 
   /** Complete the pending watch if {@code protocolId} is outside its excluded set. */
   private void noteIngress(int protocolId) {
-    IngressWatch watch = ingressWatch;
-    if (watch != null && !watch.excluded().contains(protocolId)) {
-      ingressWatch = null;
-      watch.seen().complete(protocolId);
+    synchronized (ingressWatchLock) {
+      IngressWatch watch = ingressWatch;
+      if (watch != null && !watch.excluded().contains(protocolId)) {
+        ingressWatch = null;
+        watch.seen().complete(protocolId);
+      }
     }
   }
 
   /** Fail the pending watch (if any): the bearer is gone, so the evidence can never arrive. */
   private void failIngressWatch() {
+    synchronized (ingressWatchLock) {
+      failIngressWatchLocked();
+    }
+  }
+
+  /** Caller holds {@link #ingressWatchLock}. */
+  private void failIngressWatchLocked() {
     IngressWatch watch = ingressWatch;
     if (watch != null) {
       ingressWatch = null;
