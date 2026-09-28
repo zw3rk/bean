@@ -16,17 +16,13 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.MultiPeerFollowBoot.followMultiPeer;
-
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
-import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
@@ -45,18 +41,14 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
-import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
 import com.zw3rk.bean.node.genesis.GenesisStakeDistribution;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.leios.LeiosVoteClosureCheck;
-import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
@@ -76,7 +68,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicBoolean;
 import com.zw3rk.bean.node.GovernanceBoot.RatifySeed;
 
 /**
@@ -373,43 +364,20 @@ public final class FullNodeMain {
     hooks.onStage("config");
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
-    final List<String> configuredRoots = bootConfig.configuredRoots();
-    final Path dbDir = bootConfig.dbDir();
-    final int hotTarget = bootConfig.hotTarget();
     final int listenPort = bootConfig.listenPort();
-    final String network = bootConfig.network();
-    final NodeConfig.PeerGovernorMode peerGovernorMode = bootConfig.peerGovernorMode();
     final java.util.List<Path> poolKeysDirs = bootConfig.poolKeysDirs();
-    final PraosParams praos = bootConfig.praos();
-    final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final Path socket = bootConfig.socket();
     final NetworkTarget target = bootConfig.target();
-    final boolean warmPool = bootConfig.warmPool();
     hooks.onStage("storage");
     StorageStage.BootStorage bootStorage = StorageStage.open(bootConfig);
-    final PendingHeaderBuffer announceBuffer = bootStorage.announceBuffer();
-    final LedgerPoint basePoint = bootStorage.basePoint();
-    final BlockValidator blockValidator = bootStorage.blockValidator();
-    final ChainDb chainDb = bootStorage.chainDb();
     final ConsumerRegistry consumers = bootStorage.consumers();
     final DiffusionTracker diffusion = bootStorage.diffusion();
-    final HeaderMonitor headerMonitor = bootStorage.headerMonitor();
     final Mempool mempool = bootStorage.mempool();
-    final java.util.concurrent.atomic.AtomicReference<CandidateRegistry> peerCandidates =
-        bootStorage.peerCandidates();
     final ChainDbChainReader reader = bootStorage.reader();
-    final com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
-        bootStorage.sharedRtt();
-    final Point snapshotPoint = bootStorage.snapshotPoint();
-    final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
-    final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
     hooks.onStage("local-services");
     LocalServicesStage.LocalServices localServices =
         LocalServicesStage.start(bootConfig, bootStorage);
-    final ChainNodeQueryState chainQueryState = localServices.chainQueryState();
     final LocalStateQueryDispatcher queries = localServices.queries();
-    final AtomicBoolean running = localServices.running();
-    final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
     try (NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
         // Stage 3 inbound: when --listen is set, accept inbound N2N peers and serve each our chain
@@ -443,30 +411,15 @@ public final class FullNodeMain {
       hooks.onStage("ledger-state");
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
-      final FromGenesisEpochNonce fromGenesisEpochNonce = ledgerContext.fromGenesisEpochNonce();
-      final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
-      final LedgerStateTracker ledgerStateTracker = ledgerContext.ledgerStateTracker();
       hooks.onStage("peer-selection");
       PeerSelectionStage.PeerSelection peerSelection =
           PeerSelectionStage.select(bootConfig, ledgerContext, relay);
-      final java.util.function.Supplier<java.util.Set<String>> bigLedgerView =
-          peerSelection.bigLedgerView();
-      final java.util.function.Supplier<List<String>> dynamicPeersFinal =
-          peerSelection.dynamicPeersFinal();
-      final java.util.concurrent.atomic.AtomicReference<MultiPeerFollower> followerRef =
-          peerSelection.followerRef();
-      final com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector =
-          peerSelection.leiosHeaderDetector();
-      final List<String> peers = peerSelection.peers();
       hooks.onStage("validation");
       ValidationStage.ArmedValidation armedValidation =
           ValidationStage.arm(bootConfig, bootStorage, ledgerContext, localServices);
       hooks.onStage("fold-sinks");
       FoldSinkStage.FoldSinks foldSinks =
           FoldSinkStage.build(bootConfig, bootStorage, ledgerContext, localServices);
-      final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
-          foldSinks.leiosProducerRef();
-      final MultiForkUtxoSink multiForkSink = foldSinks.multiForkSink();
       hooks.onStage("follow-sinks");
       FollowSinkStage.FollowSinks followSinks =
           FollowSinkStage.compose(
@@ -476,12 +429,6 @@ public final class FullNodeMain {
               peerSelection,
               armedValidation,
               foldSinks);
-      final BlockSink followSink = followSinks.followSink();
-      final ForgeAdoptionTracker forgeAdoption = followSinks.forgeAdoption();
-      final BlockSink settledReplayCoreSink = followSinks.settledReplayCoreSink();
-      final SinglePeerForkReorg singlePeerForkReorg = followSinks.singlePeerForkReorg();
-      final SinglePeerValidationWindow singlePeerValidationWindow =
-          followSinks.singlePeerValidationWindow();
       hooks.onStage("production");
       ProductionStage.Production production =
           ProductionStage.start(
@@ -493,10 +440,6 @@ public final class FullNodeMain {
               foldSinks,
               followSinks,
               relay);
-      final LeiosRelayStore demoLeiosStore = production.demoLeiosStore();
-      final LeiosProducerService leiosProducer = production.leiosProducer();
-      final LiveEpochNonce liveEpochNonce = production.liveEpochNonce();
-      final TipEvents tipEvents = production.tipEvents();
       hooks.onStage("finish");
       FinishStage.finish(
           bootConfig,
@@ -508,179 +451,16 @@ public final class FullNodeMain {
           followSinks,
           production,
           hooks);
-      // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
-      // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
-      // we catch up from its chain point rather than re-syncing the whole chain from genesis.
-      //
-      // TURBO snapshot-residue catch-up (opt-in, BEAN_TURBO_RESIDUE=1; default-OFF ⇒ this is a
-      // no-op and the boot below is unchanged): before the follower starts, bulk-fetch +
-      // batch-verify the SETTLED residue [S, T−k] and advance the ChainDb + LSM UTxO + Praos nonce,
-      // so the follower resumes at T−k with only the volatile tail to do serially. Each follow path
-      // takes its own nonce handoff — single-peer folds the HeaderMonitor; multi-peer writes a
-      // PraosNonceCheckpoint at T−k the followMultiPeer boot reads (#78) — experimental +
-      // owner-gated (lode/plan/turbo-snapshot-residue.md).
-      if (!peers.isEmpty()) {
-        com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunMultiPeer(
-            peers,
-            target.magic(),
-            network,
-            snapshotStateBytes,
-            snapshotPoint,
-            praos, // K-KPARAM / KGP-RESIDUE: the genesis k and ⌈4k/f⌉
-            chainDb,
-            dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (the path followMultiPeer
-            // reads)
-            snapshotUtxo);
-        // RCA option 3 (lode/research/storage/utxo-reorg-view-corruption.md): the deep-re-anchor
-        // UTxO self-heal, active ONLY on the off-heap LSM path (the sole live path whose settled
-        // runs can hold orphaned folded state a rollback cannot value-undo). When a trusted deep
-        // re-anchor rolls back below the settled overlay's flushed frontier, the guard re-derives
-        // the
-        // live UTxO from the (canonical) local ChainDb — reusing the same reset + SettledSinkReplay
-        // primitives the fast-restart boot uses (see DeepReanchorRederive). Null (no self-heal) on
-        // a
-        // persist-only / non-LSM follow, where the corruption class cannot arise.
-        ChainDbReorgExecutor.DeepReanchorGuard deepReanchorGuard =
-            (snapshotUtxo instanceof SnapshotUtxoLsm lsmForHeal && multiForkSink != null)
-                ? new DeepReanchorRederive(
-                    lsmForHeal,
-                    multiForkSink,
-                    settledReplayCoreSink,
-                    chainDb,
-                    basePoint != null ? basePoint : GENESIS_POINT)
-                : null;
-        followMultiPeer(
-            peers,
-            target,
-            network,
-            chainDb,
-            dbDir, // FX4: the praos-nonce checkpoint honors --db-dir (was hardcoded db/<network>)
-            followSink,
-            deepReanchorGuard, // RCA option 3: deep-re-anchor UTxO self-heal (null off the LSM
-            // path)
-            ledgerStateTracker, // G1b: the live per-epoch σ source for the per-peer validators
-            snapshotStateBytes,
-            snapshotPoint,
-            mempool, // Stage 1: diffuse our chain + mempool over every peer connection
-            liveEpochNonce, // multi-peer producer η feed (null when not producing)
-            tipEvents, // #137: the follow publishes adoptions here for the producer's late-spin
-            running::get,
-            dynamicPeersFinal, // --ledger-peers: re-sample the follow set live (#100 blend
-            // included)
-            followerRef, // #76: holder the sticky wrapper reads servedAtMillis through
-            diffusion,
-            consumers, // #48: track each peer consuming our chain (keyed by connection id)
-            sharedRtt, // #170: the shared RttTracker the DiffusionTracker reads for per-pull RTT
-            peerGovernorMode, // peer-governor rollout: OFF (default) / SHADOW (compute + log only)
-            configuredRoots, // the --peers roots the SHADOW governor treats as local roots
-            bigLedgerView, // #59: the big-ledger backbone the FLAG/ENFORCE trim must never shed
-            warmPool, // #64: the warm/hot split (--warm-pool); OFF ⇒ every connected peer consumes
-            hotTarget, // #64: the hot ceiling (the configured ledger-peer count)
-            cfg.followPipelineDepth(), // adoption-latency.md: pipelined-ChainSync window depth
-            cfg.peerRank(), // adoption-latency.md Part B: tip-delivery ranking (default ADOPTION)
-            // #171: a PRODUCER with NO diffusion relay is a NAT'd edge producer whose own forge
-            // cannot reach the network, so at equal height it must abandon its private fork for the
-            // network's branch (the leios/magic-164 case). A relayed producer (preview/preprod)
-            // diffuses via --relay and keeps the strict VRF tiebreak; a pure follower never forges.
-            // Lever 2 (--abandon-equal-height-fork) forces abandon ON even with an owned relay for
-            // the leios/magic-164 net that orphans bean's forge regardless — see
-            // NodeConfig#abandonOwnForkAtEqualHeight.
-            cfg.abandonOwnForkAtEqualHeight(),
-            // From-genesis multi-peer seed: on a snapshot-less net (magic-164/leios) the per-peer
-            // validators seed from the producer's own #119 nonce fold + #117 live distribution.
-            // Non-null only when producing from genesis; on the snapshot path both are ignored.
-            fromGenesisEpochNonce,
-            shelleyGenesis,
-            praos, // K-FPARAM / C-KESGEN: the per-peer validators' f, window and KES bounds
-            // #168 (LX2): observe canonical adopts for the auto-detect forge switch (multi-peer).
-            leiosHeaderDetector,
-            leiosProducerRef::get,
-            // #169 (Lat-1): the shared opportunistic-announce buffer for the outbound-duplex serve.
-            announceBuffer,
-            // Bind the real settled op-cert counters into whichever N2C query state is live
-            // (exactly
-            // one is non-null — see N2cWiring.QueryDispatch).
-            snapshotQueryState,
-            chainQueryState,
-            // A1: the configured ledger validator, so the multi-peer branch commit gets the same
-            // ledger stage the single-peer follow has always had.
-            blockValidator,
-            // L-A1: the SAME exact-ancestor reconstruction the single-peer window uses, so the gate
-            // judges a fork below the tip (and the bootstrap branch) instead of reporting it
-            // unjudgeable. Null without the off-heap UTxO sink or a validator: those branches then
-            // stay STATE_UNAVAILABLE, exactly as before.
-            multiForkSink != null && blockValidator != null
-                ? new AnchoredBranchLedger(
-                    multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
-                : null);
-        MultiPeerFollower started = followerRef.get();
-        if (started != null) {
-          peerCandidates.set(started.registry());
-        }
-      } else {
-        // Single-peer (--target) turbo residue: the HeaderMonitor folds the nonce as turbo stores,
-        // so the follower's leader election resumes at T−k with the correct epoch nonce.
-        com.zw3rk.bean.node.sync.TurboResidueBoot.maybeRunSinglePeer(
-            true,
-            target.host(),
-            target.port(),
-            target.magic(),
-            snapshotStateBytes,
-            snapshotPoint,
-            praos.securityParam(), // K-KPARAM: the genesis k, not the per-magic table
-            chainDb,
-            snapshotUtxo,
-            headerMonitor);
-        NodeFollower.follow(
-            FollowParams.builder(
-                    target.host(), target.port(), target.magic(), chainDb, running::get, 5_000)
-                .withMempool(mempool)
-                .withFallbackStart(snapshotPoint)
-                .withLedger(followSink)
-                // CONS-2: the phase-1 block monitor (logs divergences; does not block adoption).
-                .withBlockValidator(blockValidator)
-                // CONS-1: the Praos header monitor (logs header-validation divergences; never
-                // rejects).
-                .withHeaderMonitor(headerMonitor)
-                // M9 T2: when Leios production is on, consume peers' EBs + votes (the sink feeds
-                // our
-                // voting loop + aggregator) and serve OUR EBs/votes to the peer over the same mux
-                // (the producer store backs the Leios responder bundle). Both null ⇒ no Leios here.
-                .withLeiosSink(
-                    shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
-                        ? leiosProducer.sink()
-                        : null)
-                .withLeiosStore(
-                    shouldOpenCipLeios(cfg.leiosWire(), leiosProducer != null)
-                        ? leiosProducer.store()
-                        : null)
-                // #116 demo wire (mux 18/19): threaded through, but #165 keeps this OUTBOUND
-                // chain-sync bearer from opening it — the live relay resets a chain-syncing
-                // connection that also runs LeiosNotify (NodeFollower.followBearerOpensDemoLeios).
-                // The demo EB layer rides its own dedicated connection (leios-eb-fetch /
-                // LeiosEbFollower.follow, started above) + the inbound --listen serve
-                // (relay.leiosRelay), never this link.
-                .withDemoLeiosStore(demoLeiosStore)
-                // #114: observe EVERY followed (fetched) network block — even ones that don't link
-                // to our tip because we forged onto our own fork — so the per-forge adoption
-                // verdict
-                // can see the network racing past our orphaned blocks. Null off the producer path.
-                .withForgeAdoption(forgeAdoption)
-                // #171: the reorg engine shared with the producer. This loop accumulates the
-                // network
-                // branch + reorgs onto it (all sink mutation here); the producer only reads its
-                // defer snapshot. Null (loop uses its own strict-Praos instance) for a pure
-                // follower.
-                .withSharedForkReorg(singlePeerForkReorg)
-                .withForkValidationWindow(singlePeerValidationWindow)
-                // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
-                // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
-                .withLeiosHeaderDetector(leiosHeaderDetector)
-                // CLEAN-3: a corrupt-block dump must honour --db-dir, not always land in a
-                // cwd-relative db/ that may not exist.
-                .withDumpDir(dbDir)
-                .build());
-      }
+      hooks.onStage("follow");
+      FollowStage.follow(
+          bootConfig,
+          bootStorage,
+          localServices,
+          ledgerContext,
+          peerSelection,
+          foldSinks,
+          followSinks,
+          production);
     }
   }
 
