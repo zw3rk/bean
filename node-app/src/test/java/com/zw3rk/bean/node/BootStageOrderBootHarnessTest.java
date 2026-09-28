@@ -90,6 +90,7 @@ final class BootStageOrderBootHarnessTest {
             "ledger-state",
             "peer-selection",
             "validation",
+            "fold-sinks",
             "wired"),
         stages,
         "the boot stages, in boot order");

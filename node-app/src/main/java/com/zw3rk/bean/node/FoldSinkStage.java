@@ -1,0 +1,516 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static com.zw3rk.bean.node.FullNodeMain.DEFAULT_CLOSURE_STALL_MILLIS;
+import static com.zw3rk.bean.node.LeiosBootWiring.ledgerCertVerifier;
+
+import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.consensus.leios.LeiosParams;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
+import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosCertObservation;
+import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
+import com.zw3rk.bean.node.leios.LeiosEbValidatingGate;
+import com.zw3rk.bean.node.leios.LeiosLedgerCertVerifier;
+import com.zw3rk.bean.node.leios.LeiosParkFallbackTracker;
+import com.zw3rk.bean.node.leios.LeiosProducerService;
+import com.zw3rk.bean.node.leios.LeiosSharedClosureBudget;
+import com.zw3rk.bean.node.leios.LeiosSidecarClosures;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.EbTxStore;
+import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Boot stage 8 of {@link FullNodeMain#run}: build the multi-fork UTxO sink and the Leios EB fold —
+ * the closure resolvers, the targeted and repair fetches, the shared closure budget, Gate B, the
+ * certificate verifier, and the three certification-gated fold sinks (UTxO, sigma, governance).
+ *
+ * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
+ * FullNodeMain}'s name so the log lines are unchanged.
+ */
+final class FoldSinkStage {
+
+  // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
+
+  private FoldSinkStage() {}
+
+  /** The context this stage hands to the stages after it. */
+  record FoldSinks(
+      LeiosClosureDivergence closureDivergence,
+      com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal,
+      com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair,
+      com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources,
+      LeiosEbValidatingGate concreteEbGate,
+      java.util.concurrent.atomic.AtomicReference<
+              com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
+          demoLeiosStoreRef,
+      EbFoldingBlockSink.ClosureResolver ebClosure,
+      BlockSink foldedGovernanceSink,
+      BlockSink foldedLedgerStateSink,
+      BlockSink foldedUtxoSink,
+      java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef,
+      MultiForkUtxoSink multiForkSink,
+      java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+          parentAnnouncement) {}
+
+  /**
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
+   * the threads they start and the lines they log are unchanged.
+   */
+  static FoldSinks build(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage,
+      LedgerStage.LedgerContext ledgerContext,
+      LocalServicesStage.LocalServices localServices)
+      throws Exception {
+    final LedgerPoint basePoint = bootStorage.basePoint();
+    final java.util.concurrent.atomic.AtomicReference<Runnable> certCommitteeWarmer =
+        localServices.certCommitteeWarmer();
+    final java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport =
+        localServices.certObservationReport();
+    final NodeConfig cfg = bootConfig.cfg();
+    final ChainDb chainDb = bootStorage.chainDb();
+    final List<String> configuredRoots = bootConfig.configuredRoots();
+    final Path dbDir = bootConfig.dbDir();
+    final EbTxStore ebTxStore = bootStorage.ebTxStore();
+    final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
+    final LedgerStateTracker ledgerStateTracker = ledgerContext.ledgerStateTracker();
+    final java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch =
+        bootConfig.leiosParamsForEpoch();
+    final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
+        localServices.multiForkSinkRef();
+    final String network = bootConfig.network();
+    final int networkId = bootStorage.networkId();
+    final AtomicBoolean running = localServices.running();
+    final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
+    final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
+    final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
+    final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
+    final NetworkTarget target = bootConfig.target();
+    // ADR-0023 L2.3 A1 (#64): the follower owns a MultiForkUtxo (one LedgerHandle per candidate
+    // over the snapshot's shared settled backing) and drives the volatile UTxO window through a
+    // MultiForkUtxoSink — which publishes the selected fork to the live N2C view via
+    // SnapshotUtxoLsm.adoptHandle. The SnapshotUtxoLsm therefore LEAVES the composite follow sink
+    // (its apply/rollback path and adoptHandle cannot coexist — see the handoff "single large
+    // swap"): the multi-fork sink takes the UTxO sink slot, the SnapshotUtxoLsm becomes the query
+    // view only. The substrate is the same MultiForkUtxo the eager all-candidate fetch (A2) and
+    // the O(1) winner adopt (A3) build on. Built only over the real off-heap SnapshotUtxoLsm; the
+    // persist-only (no-UTxO) and non-SnapshotUtxoLsm paths fall back to the prior composition.
+    MultiForkUtxoSink multiForkSink = null;
+    BlockSink utxoSink = snapshotUtxo;
+    // #131 — the durable settled frontier the Leios EB fold uses (below) to skip Gate B for
+    // already-settled certified EBs on a realign resume. Defaults to a NO-skip sentinel
+    // (Long.MIN_VALUE): only the real off-heap SnapshotUtxoLsm has durable settled runs whose
+    // flushed watermark can sit AHEAD of the chain-store tip after a REALIGN_TO_TIP restart.
+    java.util.function.LongSupplier durableSettledFrontier = () -> Long.MIN_VALUE;
+    if (snapshotUtxo instanceof SnapshotUtxoLsm lsm) {
+      LedgerPoint forkBase = lsm.currentPoint() != null ? lsm.currentPoint() : basePoint;
+      com.zw3rk.bean.storage.MultiForkUtxo forks =
+          new com.zw3rk.bean.storage.MultiForkUtxo(lsm.settledBacking(), "main");
+      multiForkSink = new MultiForkUtxoSink(forks, "main", lsm, forkBase);
+      utxoSink = multiForkSink;
+      multiForkSinkRef.set(multiForkSink); // the periodic + shutdown checkpoint persist via it
+      // Gate B validates against MultiForkUtxo handles rooted on lsm.settledBacking(); its
+      // highestFlushedSlot() is exactly that backing's durable settled frontier — an EB at/below
+      // it re-reads its own already-folded spend as a double-spend, so skip Gate B there (#131).
+      // (Distinct from lsm.resumePoint(), which realignTo pulls back below the ahead runs.)
+      durableSettledFrontier = lsm::highestFlushedSlot;
+    }
+
+    // B3.4b (lode/plan/leios-block-adoption-milestone.md): fold each adopted RB's fetched
+    // Endorser-Block tx bodies into the UTxO sink, so an EB-carried spend is applied — else the
+    // producer's live UTxO is incomplete on a Leios net and it forges double-spends (the
+    // from-genesis-utxo-eb-gap defect). The EB txs are captured by the leios producer's fetch
+    // sink
+    // (built below), resolved lazily via leiosProducerRef; inert (pure RB-only apply) off the
+    // Leios
+    // path. Independent decorator — composes with the mempool-prune sink
+    // (fix/leios-mempool-drain).
+    final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    final java.util.concurrent.atomic.AtomicReference<
+            com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
+        demoLeiosStoreRef = new java.util.concurrent.atomic.AtomicReference<>();
+    // The by-slot Endorser-Block tx-body source, resolved lazily (its backers are built below):
+    // CIP wire → the producer's fetch sink; demo wire → the dedicated EB fetch's relay store.
+    // Feeds BOTH (a) the UTxO fold (EbFoldingBlockSink, #129) and (b) the mempool EB-tx drain
+    // (MempoolPruneBlockSink, MW4/#131). Empty (a no-op) on --leios-wire none.
+    final EbFoldingBlockSink.ClosureResolver ebTxsInMemory =
+        (slot, ebHash) -> {
+          java.util.Optional<java.util.List<byte[]>> cip =
+              java.util.Optional.ofNullable(leiosProducerRef.get())
+                  .flatMap(lp -> lp.ebTxsFor(slot, ebHash));
+          if (cip.isPresent()) {
+            return cip;
+          }
+          return java.util.Optional.ofNullable(demoLeiosStoreRef.get())
+              .flatMap(s -> s.txsFor(slot, ebHash));
+        };
+    // #193 (RCA #189) the live fold's closure resolver: the in-memory sources, the durable
+    // sidecar, and the write-through that keeps the two in step (LeiosSidecarClosures.live).
+    //
+    // The WRITE half is unchanged — resolving an adopted RB's anchored EB tx bodies persists them
+    // keyed by (announce slot, EB hash), so the from-genesis boot re-fold replays them after a
+    // restart instead of dropping the EB-carried delegations; first-writer-wins, so the two fold
+    // sinks sharing this resolver never double-write. The READ half is what was missing: only the
+    // BOOT resolver ever called ebTxStore.get, so every restart re-downloaded the EB history it
+    // already owned and a closure that WAS durable was invisible to the live fold. Inert when the
+    // sidecar is off (non-Leios ⇒ ebTxStore == null ⇒ the bare in-memory resolver).
+    final EbFoldingBlockSink.ClosureResolver ebClosure =
+        LeiosSidecarClosures.live(ebTxsInMemory, ebTxStore);
+    BlockSink foldedUtxoSink = utxoSink;
+    // #167/WP7: the CertState/σ tracker needs the SAME EB fold as the UTxO sink — else an
+    // EB-carried delegation / pool-reg / stake cert never counts for leadership σ. WP7: the fold
+    // is CERTIFICATION-GATED (the upstream rule): an announced EB's txs apply only when the
+    // direct-child CertRB is adopted (closure THEN the empty cert block, unvalidated); an EB
+    // never certified never reaches the ledger; a cert block whose closure is missing PARKS
+    // (throws — the follow retries; never apply-as-empty, upstream bug #2114). The parent
+    // announcement resolves from the sink's own registry, else the ChainDb header lookup (a
+    // resume right at a cert block).
+    java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+        parentAnnouncement =
+            hash ->
+                chainDb
+                    .get(hash)
+                    .flatMap(
+                        b -> {
+                          try {
+                            BlockHeader bh = BlockHeader.decode(b.header());
+                            if (!bh.isDijkstra()) {
+                              return java.util.Optional.empty();
+                            }
+                            var praosHeader =
+                                com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader());
+                            return praosHeader
+                                .leiosAnnouncement()
+                                .map(
+                                    ann -> {
+                                      var r =
+                                          new com.zw3rk.bean.cbor.CborReader(
+                                              java.lang.foreign.MemorySegment.ofArray(ann));
+                                      r.readArrayHeader();
+                                      return new EbFoldingBlockSink.Announced(
+                                          b.slotNo(),
+                                          CborSegments.bytes(r.readByteString()));
+                                    });
+                          } catch (RuntimeException undecodable) {
+                            return java.util.Optional.empty();
+                          }
+                        });
+    // WP9: the targeted on-demand closure fetch — a CertRB whose parent's announced closure is
+    // not held pulls the EB + txs from the target relay on a short-lived connection, depositing
+    // at the standard populate point (demo store → #193 persist → the closure resolver).
+    // Never throws; a genuine miss falls back to the loud body-only continue (never a wedge).
+    final NetworkTarget fetchTarget = target;
+    // MULTI-SOURCE (2026-08-26): the backstop sweeps EVERY closure source, not just --target.
+    // It runs after the vote window is already lost, so there is no schedule left to protect and
+    // breadth beats timing (the ladder, which IS in-window, rotates one source per rung instead).
+    final com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources =
+        com.zw3rk.bean.node.leios.LeiosClosureSourceResolver.resolve(
+            fetchTarget, configuredRoots);
+    // SELF-DIAGNOSING FETCH (2026-08-30): every dial is journaled — source, outcome, elapsed —
+    // and the concession banner summarizes the campaign instead of a bare attempt count. The
+    // 00:28Z body-only loss could not be root-caused because connectivity, timing and fetch-path
+    // failures all collapsed into "after 3 targeted fetch attempts". Observability only: same
+    // sweep, same order, same timeouts; log volume and memory are bounded per EB (journal doc).
+    final com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal =
+        new com.zw3rk.bean.node.leios.LeiosClosureFetchJournal();
+    EbFoldingBlockSink.ClosureFetcher targetDial =
+        (announceSlot, ebHash) -> {
+          var store = demoLeiosStoreRef.get();
+          if (store == null) {
+            return false;
+          }
+          try {
+            return closureSources.sweep(
+                new com.zw3rk.bean.network.protocols.leios.demo.DemoPoint(
+                    announceSlot, ebHash),
+                com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                    .TARGETED_REPLY_TIMEOUT_NANOS,
+                (source, point, replyTimeoutNanos) ->
+                    com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower
+                        .fetchClosureOutcome(
+                            source.host(),
+                            source.port(),
+                            source.magic(),
+                            point,
+                            store,
+                            replyTimeoutNanos),
+                closureFetchJournal);
+          } catch (RuntimeException never) {
+            // ClosureFetcher contract: NEVER throws. fetchClosure already swallows
+            // connection/protocol
+            // failures internally (returns false); this backstop keeps any future fetchClosure
+            // regression from escaping into the fold sink and wedging the follow — a miss is
+            // handled
+            // loudly by the body-only continue + the shared per-EB closure budget. (DEF-5: KEEP.)
+            return false;
+          }
+        };
+    // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are
+    // separate
+    // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
+    // was asked for twice and the two halves could reach DIFFERENT verdicts — measured live: the
+    // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so
+    // σ
+    // folded transactions the UTxO half never saw. The dial itself is unchanged (the same single
+    // --target connection above); only the redundant SECOND campaign is suppressed, and the first
+    // sink keeps all of its own retries.
+    EbFoldingBlockSink.ClosureFetcher closureFetcher = new LeiosSharedClosureBudget(targetDial);
+    // REPAIR (2026-08-26): a conceded closure is no longer terminal. targetDial (NOT the shared
+    // budget) is used here on purpose — the budget exists to stop the two fold sinks dialing
+    // twice for ONE application, and the repair loop runs long after that application is over.
+    final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair =
+        new com.zw3rk.bean.node.leios.LeiosClosureRepair(
+            targetDial,
+            (announceSlot, ebHash, certifyingPoint) ->
+                com.zw3rk.bean.node.leios.LeiosRefoldMarker.request(
+                    dbDir,
+                    "EB "
+                        + java.util.HexFormat.of()
+                            .formatHex(ebHash)
+                            .substring(0, Math.min(12, ebHash.length * 2))
+                        + " (announce slot "
+                        + announceSlot
+                        + ") became obtainable again after a body-only fold"));
+    closureRepair.start(running::get);
+    // How long a live fold holds rather than conceding a closure. Following latency is
+    // recoverable in seconds; a body-only fold is not recoverable without a rebuild.
+    final long liveClosureStallMillis =
+        Long.getLong("cardano.bean.leios.closure.stallMillis", DEFAULT_CLOSURE_STALL_MILLIS);
+    BlockSink foldedLedgerStateSink = ledgerStateTracker;
+    // L-GOV: the governance fold needs the SAME certified closure the UTxO and σ folds get. Off
+    // the Leios path it stays the bare tracker; on it, the block below wraps it exactly as σ is
+    // wrapped, at its existing position in the fan-out, so the sink ORDER — and therefore what
+    // the two enactors and the RATIFY monitor read — is unchanged.
+    BlockSink foldedGovernanceSink = governanceTracker;
+    // The ONE certified-EB closure fault record, shared by BOTH fold sinks (UTxO + σ) so a
+    // certified RB both of them see counts once, and read by the periodic Leios status line. A
+    // one-shot stderr banner let 2,120 dropped closures run for 32 epochs unnoticed; the counters
+    // and the latched first occurrence are what make that impossible to miss again.
+    final LeiosClosureDivergence closureDivergence = new LeiosClosureDivergence();
+    // L-CERT observe-only record, shared by every fold sink (see LeiosCertObservation).
+    final LeiosCertObservation certObservation = new LeiosCertObservation();
+    // Hoisted out of the leios-wire block below (which only names the interface type) so the
+    // vote-time closure-validate wiring further down can reach the concrete Gate B instance and
+    // call its memo-free validateForVote(...). Stays null off the Leios wire.
+    LeiosEbValidatingGate concreteEbGate = null;
+    if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE) {
+      // M9.2 P2 (§6.3): Gate B — phase-1-validate a certified EB's tx closure BEFORE it folds
+      // into
+      // live UTxO/σ, replacing the unvalidated best-effort fold. ONE shared gate (over the live
+      // multi-fork UTxO's selected handle — the state the EB builds on) validates each certified
+      // EB
+      // ONCE and drives BOTH the UTxO fold and the σ/CertState fold to the same verdict. Default
+      // MONITOR (record the disagreement and fold the certified closure anyway — never wedge,
+      // WP9); flip to ENFORCE (park the CertRB, inside the fallback window) only after the
+      // synthetic divergence soak, owner-gated via -Dcardano.bean.leios.eb.enforce=true (mirrors
+      // the header / phase-2 enforce flip, enforcement-flips.md). A ledger-bearing CIP closure
+      // never falls back to ACCEPT_ALL when its live handle is unavailable: MONITOR records it
+      // BODY_ONLY (and still folds it) and ENFORCE parks it. DEMO is
+      // an explicit synthetic-payload profile whose undecodable load entries have no ledger
+      // effects and may still be skipped.
+      EbFoldingBlockSink.ClosureValidator ebGate;
+      // M9.2 enforce-safety: the ONE park → MONITOR auto-fallback tracker, shared by BOTH fold
+      // sinks (UTxO + σ) and — crucially — reused across every reconnect, so a
+      // persistently-parking
+      // CertRB's window state survives the park → reconnect → re-fetch loop (else the counter
+      // would
+      // reset each reconnect and the guard would never fire). Inert in monitor (the gate never
+      // parks). Every wire profile now has a gate; only DEMO selects the explicit synthetic
+      // validation profile.
+      LeiosParkFallbackTracker parkFallback = new LeiosParkFallbackTracker();
+      LeiosEbValidatingGate.Mode ebMode =
+          "true".equalsIgnoreCase(System.getProperty("cardano.bean.leios.eb.enforce"))
+              ? LeiosEbValidatingGate.Mode.ENFORCE
+              : LeiosEbValidatingGate.Mode.MONITOR;
+      MultiForkUtxoSink liveForkSink = multiForkSink;
+      ebGate =
+          concreteEbGate =
+              StatefulValidationWiring.buildEbValidatingGate(
+                  cfg.leiosWire(),
+                  liveForkSink,
+                  ebMode,
+                  snapshotQueryState,
+                  shelleyGenesis,
+                  networkId,
+                  ledgerStateTracker,
+                  governanceTracker);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🔐 Leios EB Gate B (phase-1 EB-tx validation, M9.2 P2): %s, profile=%s",
+              ebMode == LeiosEbValidatingGate.Mode.ENFORCE
+                  ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
+                  : "monitor — records a divergent EB; the certified closure folds anyway"
+                      + " (default; never wedges)",
+              cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
+                  ? "synthetic-demo"
+                  : "ledger-bearing"));
+      // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
+      // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
+      // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🧊 Leios Gate B durable settled frontier at wiring: %d (a certified EB at or below"
+                  + " it folds UNVALIDATED — #131 realign)",
+              durableSettledFrontier.getAsLong()));
+      if (ebMode == LeiosEbValidatingGate.Mode.ENFORCE) {
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "🛟 Leios EB park→monitor auto-fallback: a CertRB persistently parking past %d ms"
+                    + " converges onto the certificate fold (never a permanent wedge; survives"
+                    + " reconnects)",
+                parkFallback.windowMillis()));
+      }
+      // #131 — both fold sinks share ONE frontier (the UTxO sink's durable settled runs). Safe as
+      // a
+      // shared supplier because the σ sink (LedgerStateTracker) has NO independent durable
+      // frontier:
+      // it is re-folded from genesis to the chain-store tip on each boot
+      // (FromGenesisCertStateReplay
+      // .rebuild), and the chain-store tip is ≤ the UTxO runs' flushed watermark on a REALIGN
+      // restart — so σ never leads the UTxO runs, and its per-point idempotency guard makes any
+      // below-frontier re-fold a first-time-correct-once no-op.
+      EbFoldingBlockSink utxoFoldSink =
+          new EbFoldingBlockSink(
+              utxoSink,
+              ebClosure,
+              parentAnnouncement,
+              10_000,
+              closureFetcher,
+              ebGate,
+              durableSettledFrontier,
+              parkFallback);
+      // L-CERT / L-CERTFOLLOW: ONE certificate verifier for every node, producer or not — a
+      // committee built from this node's ledger state for the announcing PARENT's epoch, with τ
+      // from that epoch's parameters (upstream Forker.applyBlock). The producer's installed
+      // committee is NOT used (C1): it is the committee of the epoch bean is in now, with a
+      // constant τ, and at a boundary it is the wrong one for a CertRB whose parent is in the
+      // epoch before.
+      //
+      // Observe-only (owner decision 2026-09-27): verdicts are counted on the status line and the
+      // certified closure folds regardless; only -Dcardano.bean.leios.cert.enforce acts on them.
+      final LeiosLedgerCertVerifier ledgerCertVerifier =
+          ledgerCertVerifier(
+              ledgerStateTracker,
+              snapshotStateBytes == null && shelleyGenesis.isPresent(),
+              shelleyGenesis,
+              network,
+              leiosParamsForEpoch);
+      final EbFoldingBlockSink.CertVerifier liveCertVerifier =
+          ledgerCertVerifier == null
+              ? EbFoldingBlockSink.CertVerifier.NOT_WIRED
+              : ledgerCertVerifier;
+      if (ledgerCertVerifier != null && ledgerStateTracker != null) {
+        final LedgerStateTracker warmTracker = ledgerStateTracker;
+        certCommitteeWarmer.set(() -> ledgerCertVerifier.warm(warmTracker.currentEpoch()));
+      }
+      certObservationReport.set(certObservation);
+      utxoFoldSink.setCertVerifier(liveCertVerifier);
+      utxoFoldSink.setCertObservation(certObservation);
+      utxoFoldSink.setClosureDivergence(closureDivergence);
+      utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
+      utxoFoldSink.setClosureRepairQueue(closureRepair);
+      // The concession banner reports the journaled campaign (per-source outcomes + elapsed)
+      // instead of a bare attempt count — the 2026-08-30 forensic requirement.
+      utxoFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
+      foldedUtxoSink = utxoFoldSink;
+      if (ledgerStateTracker != null) {
+        EbFoldingBlockSink sigmaFoldSink =
+            new EbFoldingBlockSink(
+                ledgerStateTracker,
+                ebClosure,
+                parentAnnouncement,
+                10_000,
+                closureFetcher,
+                ebGate,
+                durableSettledFrontier,
+                parkFallback); // SAME instance as the UTxO sink — shared, reconnect-surviving
+        // state
+        sigmaFoldSink.setCertVerifier(liveCertVerifier);
+        sigmaFoldSink.setCertObservation(certObservation); // one verdict, counted once
+        sigmaFoldSink.setClosureDivergence(closureDivergence); // and the SAME fault record
+        // Stall ONLY on the UTxO fold. Both sinks share the budget VERDICT but read heldClosure()
+        // straight from the store, which the budget cannot intercept. A 120s stall on BOTH let
+        // LeiosClosureRepair's background sweep deposit the closure while the UTxO sink conceded
+        // body-only, so σ then folded WITH it — the split LeiosSharedClosureBudget exists to
+        // prevent. σ stays at 0: it reads the closure once the UTxO stall lands it.
+        sigmaFoldSink.setClosureRepairQueue(closureRepair);
+        // SAME journal: σ concedes the same shared campaign, so it reports the same forensics.
+        sigmaFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
+        foldedLedgerStateSink = sigmaFoldSink;
+      }
+      if (governanceTracker != null) {
+        // L-GOV: the third fold that must see a certified EB's transactions. Constructed
+        // identically to the σ sink — SAME gate (memoized, so it reports one verdict per
+        // certified EB, not three), SAME shared fetch budget (keyed by the certified EB, not by
+        // the sink, so this does not buy a third fetch campaign), SAME frontier, SAME divergence
+        // record (deduplicated per (certifying RB hash, kind), so it does not triple-count) and
+        // SAME park-fallback tracker. It deliberately does NOT set a closure stall: for the same
+        // reason σ does not, the UTxO fold is the one that holds, and this sink reads whatever
+        // the hold landed in the store.
+        EbFoldingBlockSink governanceFoldSink =
+            new EbFoldingBlockSink(
+                governanceTracker,
+                ebClosure,
+                parentAnnouncement,
+                10_000,
+                closureFetcher,
+                ebGate,
+                durableSettledFrontier,
+                parkFallback);
+        governanceFoldSink.setClosureDivergence(closureDivergence);
+        governanceFoldSink.setCertVerifier(liveCertVerifier);
+        governanceFoldSink.setCertObservation(certObservation);
+        governanceFoldSink.setClosureRepairQueue(closureRepair);
+        governanceFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
+        foldedGovernanceSink = governanceFoldSink;
+      }
+    }
+    return new FoldSinks(
+        closureDivergence,
+        closureFetchJournal,
+        closureRepair,
+        closureSources,
+        concreteEbGate,
+        demoLeiosStoreRef,
+        ebClosure,
+        foldedGovernanceSink,
+        foldedLedgerStateSink,
+        foldedUtxoSink,
+        leiosProducerRef,
+        multiForkSink,
+        parentAnnouncement);
+  }
+}
