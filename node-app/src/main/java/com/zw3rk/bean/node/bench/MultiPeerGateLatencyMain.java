@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
@@ -53,6 +54,7 @@ import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -60,14 +62,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
  * Times the real {@link MultiPeerBranchLedgerGate} on settled blocks.
  *
- * <p>One {@code validate} per block, forward extension, which is the call {@code
- * ChainDbReorgExecutor} makes before {@code reorg}. MONITOR is constructed explicitly. OFF is the
- * production shape: {@code configure} returns null, and the executor's null check is what is
- * timed. The timing property only records; it does not change the verdict.
+ * <p>MONITOR adoption is the production hand-off: pin the parent, then enqueue. That is what is
+ * compared with OFF. A synchronous {@code validate} still runs first, against the live tip, and
+ * its verdict is compared with the worker's verdict after {@code adopt} has moved the tip. The
+ * synchronous judge is not part of the adoption time. OFF remains the executor's null check.
  *
  * <pre>
  *   --snapshot &lt;dir&gt;  --chunks &lt;dir&gt;  --network preview|preprod|mainnet  --out &lt;file&gt;
@@ -234,8 +237,11 @@ public final class MultiPeerGateLatencyMain {
     Path chainTmp = Files.createTempDirectory(work, "chain-");
     List<Row> warmupRows = new ArrayList<>();
     List<Row> rows = new ArrayList<>();
+    List<String> mismatchSamples = new ArrayList<>();
     long foldedBefore = 0;
     long unavailable = 0;
+    long mismatches = 0;
+    long monitorDropped = 0;
     boolean started = false;
     boolean stop = false;
     try (MonitoredRuleSoakMain.TablesBase tablesBase =
@@ -264,9 +270,14 @@ public final class MultiPeerGateLatencyMain {
       validator.setEnactedProtocolMajor(() -> major);
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
+      validator.setRewardHistory(ledger::lookupAt);
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
+      validator.setDrepStateSource(governance::delegationState);
       validator.setGovStateSource(governance::govState);
+      if (utxo instanceof SnapshotUtxoLsm lsm) {
+        validator.setParentUtxoPin(lsm::pinnedLiveView);
+      }
       MultiPeerBranchLedgerGate gate =
           MultiPeerBranchLedgerGate.configure(
               validator, MultiPeerBranchLedgerGate.Mode.MONITOR, false);
@@ -274,6 +285,9 @@ public final class MultiPeerGateLatencyMain {
         throw new IllegalStateException("timing flag did not install a recorder");
       }
       MultiPeerGateTiming timing = gate.timing();
+      ConcurrentLinkedQueue<ChainDbReorgExecutor.BranchLedgerValidator.Verdict> asyncVerdicts =
+          new ConcurrentLinkedQueue<>();
+      gate.setAsyncVerdictSink(asyncVerdicts::add);
       BlockSink sink = new CompositeBlockSink(List.of(utxo, ledger, governance));
       byte[] pointHash = point.hash();
 
@@ -319,11 +333,17 @@ public final class MultiPeerGateLatencyMain {
             stop = true;
             break;
           }
-          Row row = timeOne(gate, timing, view, block.raw());
+          LedgerPoint parent = ledger.appliedPoint().orElse(point);
+          Row row = timeOne(gate, timing, chainDb, sink, view, block.raw(), parent, asyncVerdicts);
           if (row.unavailable()) {
             unavailable++;
           }
-          adopt(chainDb, sink, view);
+          if (!row.matched()) {
+            mismatches++;
+            if (mismatchSamples.size() < 8) {
+              mismatchSamples.add(Long.toString(row.slot()));
+            }
+          }
           if (warmupRows.size() < warmup) {
             warmupRows.add(row);
           } else {
@@ -337,6 +357,8 @@ public final class MultiPeerGateLatencyMain {
           }
         }
       }
+      monitorDropped = gate.monitorDropped();
+      gate.close();
     } finally {
       deleteRecursively(chainTmp);
     }
@@ -353,10 +375,17 @@ public final class MultiPeerGateLatencyMain {
     root.put("measuredBlocks", rows.size());
     root.put("foldedBeforeWindow", foldedBefore);
     root.put("unavailable", unavailable);
+    root.put("divergenceSetMatched", mismatches == 0);
+    root.put("divergenceMismatches", mismatches);
+    root.put("divergenceMismatchSamples", mismatchSamples);
+    root.put("monitorDropped", monitorDropped);
     root.put("loadStart", loadStart);
     root.put("loadEnd", loadEnd);
     root.put("cpus", cpus);
     root.put("off", percentiles(rows, Row::offNanos));
+    root.put("adoption", percentiles(rows, Row::adoptionNanos));
+    root.put("adoptionWithRedeemers", percentiles(filter(rows, true), Row::adoptionNanos));
+    root.put("adoptionWithoutRedeemers", percentiles(filter(rows, false), Row::adoptionNanos));
     root.put("gateTotal", percentiles(rows, Row::gateNanos));
     root.put("phase1", percentiles(rows, Row::phase1Nanos));
     root.put("phase2", percentiles(rows, Row::phase2Nanos));
@@ -374,30 +403,63 @@ public final class MultiPeerGateLatencyMain {
   }
 
   private static Row timeOne(
-      MultiPeerBranchLedgerGate gate, MultiPeerGateTiming timing, BlockView view, byte[] raw) {
+      MultiPeerBranchLedgerGate gate,
+      MultiPeerGateTiming timing,
+      ChainDb chainDb,
+      BlockSink sink,
+      BlockView view,
+      byte[] raw,
+      LedgerPoint parent,
+      ConcurrentLinkedQueue<ChainDbReorgExecutor.BranchLedgerValidator.Verdict> asyncVerdicts) {
     ReorgCoordinator.ForkBlock fork = fork(view, raw);
     long off = timeOffBranch();
+    // Synchronous verdict against the live tip, before it moves. Not part of adoption time.
     int before = timing.blockCount();
-    long gateBefore = timing.gateTotalNanos();
-    long reconBefore = timing.reconstructNanos();
-    long phase1Before = timing.phase1Nanos();
-    long phase2Before = timing.phase2Nanos();
-    var verdict = gate.validate(true, List.of(fork));
+    var sync = gate.validate(true, List.of(fork));
     boolean unavailable =
-        verdict.decision() == ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE;
+        sync.decision() == ChainDbReorgExecutor.BranchLedgerValidator.Decision.STATE_UNAVAILABLE;
+    int mid = timing.blockCount();
+    long gateAtMid = timing.gateTotalNanos();
+    long reconAtMid = timing.reconstructNanos();
+    long phase1AtMid = timing.phase1Nanos();
+    long phase2AtMid = timing.phase2Nanos();
     int redeemers = 0;
-    if (timing.blockCount() > before) {
+    if (mid > before) {
+      redeemers = timing.blockAt(mid - 1).redeemers();
+    }
+    long captureStart = System.nanoTime();
+    Object handoff = gate.captureForMonitor(parent, true, List.of(fork));
+    long captureNanos = System.nanoTime() - captureStart;
+    adopt(chainDb, sink, view);
+    long enqueueStart = System.nanoTime();
+    gate.enqueueMonitor(handoff);
+    long adoptionNanos = captureNanos + (System.nanoTime() - enqueueStart);
+    boolean drained = false;
+    try {
+      drained = gate.awaitMonitor(Duration.ofMinutes(5));
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+    }
+    var async = asyncVerdicts.poll();
+    boolean matched =
+        drained
+            && async != null
+            && async.decision() == sync.decision()
+            && async.detail().equals(sync.detail());
+    if (timing.blockCount() > mid) {
       redeemers = timing.blockAt(timing.blockCount() - 1).redeemers();
     }
     return new Row(
         view.header().slot(),
         redeemers,
         off,
-        timing.gateTotalNanos() - gateBefore,
-        timing.phase1Nanos() - phase1Before,
-        timing.phase2Nanos() - phase2Before,
-        timing.reconstructNanos() - reconBefore,
-        unavailable);
+        adoptionNanos,
+        timing.gateTotalNanos() - gateAtMid,
+        timing.phase1Nanos() - phase1AtMid,
+        timing.phase2Nanos() - phase2AtMid,
+        timing.reconstructNanos() - reconAtMid,
+        unavailable,
+        matched);
   }
 
   /**
@@ -447,11 +509,13 @@ public final class MultiPeerGateLatencyMain {
       long slot,
       int redeemers,
       long offNanos,
+      long adoptionNanos,
       long gateNanos,
       long phase1Nanos,
       long phase2Nanos,
       long reconstructNanos,
-      boolean unavailable) {}
+      boolean unavailable,
+      boolean matched) {}
 
   private interface Nanos {
     long of(Row row);
@@ -502,7 +566,7 @@ public final class MultiPeerGateLatencyMain {
 
   private static List<Object> worst(List<Row> rows, int limit) {
     List<Row> ordered = new ArrayList<>(rows);
-    ordered.sort(Comparator.comparingLong(Row::gateNanos).reversed());
+    ordered.sort(Comparator.comparingLong(Row::adoptionNanos).reversed());
     List<Object> out = new ArrayList<>();
     int n = Math.min(limit, ordered.size());
     for (int i = 0; i < n; i++) {
@@ -510,6 +574,8 @@ public final class MultiPeerGateLatencyMain {
       Map<String, Object> one = new LinkedHashMap<>();
       one.put("slot", row.slot);
       one.put("redeemers", row.redeemers);
+      one.put("adoptionMs", ms(row.adoptionNanos));
+      one.put("matched", row.matched);
       one.put("gateMs", ms(row.gateNanos));
       one.put("phase1Ms", ms(row.phase1Nanos));
       one.put("phase2Ms", ms(row.phase2Nanos));
