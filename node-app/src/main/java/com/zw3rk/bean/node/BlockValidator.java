@@ -24,6 +24,7 @@ import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -34,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -184,6 +186,29 @@ public final class BlockValidator {
   public void setDRepDelegations(LedgerValidator.DRepDelegationView drepDelegations) {
     this.drepDelegations = drepDelegations;
   }
+
+  // Accumulated across check() calls. Each block builds a fresh LedgerValidator, so the per-block
+  // counters would otherwise die with it. Count mode only: enforcement flags are not touched.
+  private long blocksChecked;
+  private long transactionsChecked;
+  private long phase1DivergenceTxs;
+  private long scriptIntegrityJudged;
+  private long scriptIntegrityDivergences;
+  private final List<String> scriptIntegrityDetails = new ArrayList<>();
+  private long scriptPlanJudged;
+  private long scriptPlanDivergences;
+  private final List<String> scriptPlanDetails = new ArrayList<>();
+  private final Map<MonitoredRule, Long> monitoredJudged = new EnumMap<>(MonitoredRule.class);
+  private final Map<MonitoredRule, Long> monitoredDivergences = new EnumMap<>(MonitoredRule.class);
+  private final Map<MonitoredRule, List<String>> monitoredDetails = new EnumMap<>(MonitoredRule.class);
+
+  /**
+   * Samples kept per detail list for the life of this validator. A rule that diverges on every
+   * block must not retain every message: the counters above stay exact, and each list keeps the
+   * first samples only. One cap per monitored rule, and one each for script integrity and the
+   * script plan.
+   */
+  static final int DIVERGENCE_DETAIL_CAP = 64;
 
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
@@ -596,6 +621,7 @@ public final class BlockValidator {
       // This validator is method-local, so nothing outlives the pass today; pairing the bracket
       // anyway keeps that a property of the code rather than of who happens to call it.
       validator.endAccountsPass();
+      absorbMonitored(validator);
     }
   }
 
@@ -878,6 +904,14 @@ public final class BlockValidator {
    * #phase2Divergences}).
    */
   public boolean check(long slot, ConwayBlockBody body) {
+    blocksChecked++;
+    int decoded = 0;
+    for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
+      if (bt.decoded()) {
+        decoded++;
+      }
+    }
+    transactionsChecked += decoded;
     List<String> phase2 = phase2Divergences(body);
     if (!phase2.isEmpty()) {
       LOG.log(System.Logger.Level.WARNING, 
@@ -938,6 +972,7 @@ public final class BlockValidator {
               + ", monitor-only): "
               + String.join("; ", govState));
     }
+    phase1DivergenceTxs += divergences.size();
     if (divergences.isEmpty()) {
       return true;
     }
@@ -972,5 +1007,116 @@ public final class BlockValidator {
       throw new ValidationException("adopted block fails phase-1 at slot " + slot);
     }
     return false;
+  }
+
+  /** Blocks passed to {@link #check}. */
+  public long blocksChecked() {
+    return blocksChecked;
+  }
+
+  /** Decoded transactions in those blocks. Undecodable transactions are not counted. */
+  public long transactionsChecked() {
+    return transactionsChecked;
+  }
+
+  /** Phase-1 divergence strings {@link #check} logged. Separate from the monitored-rule counters. */
+  public long phase1DivergenceCount() {
+    return phase1DivergenceTxs;
+  }
+
+  /** Times {@code rule} actually compared a value on the block path, across every {@link #check}. */
+  public long monitoredJudged(MonitoredRule rule) {
+    return monitoredJudged.getOrDefault(rule, 0L);
+  }
+
+  /** Count-mode failures of {@code rule} across every {@link #check}. */
+  public long monitoredDivergenceCount(MonitoredRule rule) {
+    return monitoredDivergences.getOrDefault(rule, 0L);
+  }
+
+  /**
+   * The first {@link #DIVERGENCE_DETAIL_CAP} count-mode failures of {@code rule}. The message
+   * carries the tx id, or is block-scoped. Later failures are counted and not stored.
+   */
+  public List<String> monitoredDivergenceDetails(MonitoredRule rule) {
+    return List.copyOf(monitoredDetails.getOrDefault(rule, List.of()));
+  }
+
+  public long scriptIntegrityJudged() {
+    return scriptIntegrityJudged;
+  }
+
+  public long scriptIntegrityDivergenceCount() {
+    return scriptIntegrityDivergences;
+  }
+
+  /** The first {@link #DIVERGENCE_DETAIL_CAP} integrity mismatches. The count is not capped. */
+  public List<String> scriptIntegrityDivergenceDetails() {
+    return List.copyOf(scriptIntegrityDetails);
+  }
+
+  public long scriptPlanJudged() {
+    return scriptPlanJudged;
+  }
+
+  public long scriptPlanDivergenceCount() {
+    return scriptPlanDivergences;
+  }
+
+  /** The first {@link #DIVERGENCE_DETAIL_CAP} script-plan failures. The count is not capped. */
+  public List<String> scriptPlanDivergenceDetails() {
+    return List.copyOf(scriptPlanDetails);
+  }
+
+  private void absorbMonitored(LedgerValidator validator) {
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      recordMonitored(
+          rule,
+          validator.monitoredJudged(rule),
+          validator.monitoredDivergenceCount(rule),
+          validator.monitoredDivergenceDetails(rule));
+    }
+    recordScriptIntegrity(
+        validator.scriptIntegrityJudgedCount(),
+        validator.scriptIntegrityDivergenceCount(),
+        validator.scriptIntegrityDivergenceDetails());
+    recordScriptPlan(
+        validator.scriptPlanJudgedCount(),
+        validator.scriptPlanDivergenceCount(),
+        validator.scriptPlanDivergenceDetails());
+  }
+
+  /** Lifetime fold of one rule. Package-visible so a test can feed 10k samples without a block. */
+  void recordMonitored(MonitoredRule rule, long judged, long divergences, List<String> details) {
+    monitoredJudged.merge(rule, judged, Long::sum);
+    monitoredDivergences.merge(rule, divergences, Long::sum);
+    if (!details.isEmpty()) {
+      appendCapped(
+          monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()), details);
+    }
+  }
+
+  void recordScriptIntegrity(long judged, long divergences, List<String> details) {
+    scriptIntegrityJudged += judged;
+    scriptIntegrityDivergences += divergences;
+    appendCapped(scriptIntegrityDetails, details);
+  }
+
+  void recordScriptPlan(long judged, long divergences, List<String> details) {
+    scriptPlanJudged += judged;
+    scriptPlanDivergences += divergences;
+    appendCapped(scriptPlanDetails, details);
+  }
+
+  /** Keep the first {@link #DIVERGENCE_DETAIL_CAP} samples. Later samples are dropped. */
+  private static void appendCapped(List<String> dest, List<String> incoming) {
+    if (incoming.isEmpty()) {
+      return;
+    }
+    int room = DIVERGENCE_DETAIL_CAP - dest.size();
+    if (room <= 0) {
+      return;
+    }
+    dest.addAll(incoming.size() <= room ? incoming : incoming.subList(0, room));
   }
 }

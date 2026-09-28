@@ -390,6 +390,26 @@ tasks.register<JavaExec>("replayBench") {
     }
 }
 
+// Count-mode soak of the monitored block-path rules over a Mithril snapshot plus the immutable
+// chunks after it. Turns on script-plan counting for this process only. Does not set any
+// *.blockEnforce property.
+//   gradle :node-app:monitoredSoak -PsoakArgs="--snapshot <dir> --chunks <dir> --network preview --out report.json"
+tasks.register<JavaExec>("monitoredSoak") {
+    group = "verification"
+    description = "Replay settled blocks through BlockValidator and report monitored-rule divergences."
+    mainClass.set("com.zw3rk.bean.node.bench.MonitoredRuleSoakMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("soakHeap")?.toString() ?: "12g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    systemProperty("cardano.bean.script-plan.count", "true")
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("soakArgs")) {
+        args((project.property("soakArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // From-genesis validating replay over a local ImmutableDB (genesis-sync #5): seed the Byron AVVM
 // genesis, replay genesis→tip validating vkey witnesses + ADA value conservation, carrying the UTxO
 // across era boundaries. The heap default is large because the live UTxO grows toward the tip.
