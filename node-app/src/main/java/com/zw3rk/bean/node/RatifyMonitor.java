@@ -31,6 +31,8 @@ import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -372,6 +374,42 @@ public final class RatifyMonitor implements BlockSink {
           "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not delivered: " + e);
     }
     return ids;
+  }
+
+  /**
+   * Proposals {@code proposalsApplyEnactment} drops because one of {@code epoch}'s enacted actions
+   * took their place: the siblings of each enacted id and those siblings' descendants. Not the
+   * enacted ids (those are {@link #enactedIdsForEpoch}) and not the expiry set (the ledger returns
+   * those from each action's own lifetime).
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Proposals.hs:503-555}: expiry is
+   * removed first, then each enacted id contributes {@code removedDueToEnactment}. Bean's gov-state
+   * removal is the same set ({@link GovState#idsRemovedByEnactment}); this is the part whose
+   * deposits were left tracked until expiry. Called at the same instant as {@link
+   * #enactedIdsForEpoch}, before {@link #applyBlock} prunes, so the live proposals are still
+   * tabled. Best-effort empty on failure, like that method, so a throw cannot stall the boundary
+   * or drop the enacted return.
+   */
+  public synchronized List<GovActionId> removedDueToEnactmentForEpoch(long epoch) {
+    RatifyLoop.Outcome outcome;
+    try {
+      outcome = candidateForEpoch(epoch);
+    } catch (RuntimeException e) {
+      return List.of();
+    }
+    try {
+      HashSet<GovActionId> enacted = new HashSet<>(outcome.enactedIds());
+      List<GovActionId> due = new ArrayList<>();
+      for (GovActionId id :
+          liveGovState.get().idsRemovedByEnactment(outcome.enactedIds(), List.of())) {
+        if (!enacted.contains(id)) {
+          due.add(id);
+        }
+      }
+      return List.copyOf(due);
+    } catch (RuntimeException e) {
+      return List.of();
+    }
   }
 
   @Override
