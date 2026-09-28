@@ -193,19 +193,18 @@ public final class LedgerState implements RewardAccountView {
    * Expiry is judged from that stamp, and the key frozen into a snapshot carries the stamp of the
    * registration it came from: the latest stamp at or before the freeze.
    *
-   * <p><b>In memory only, deliberately.</b> It is not in {@link Snapshot} and not checkpointed, so
-   * it needs no checkpoint format bump. After a restore it is empty, and {@link #leiosKeyStampFor}
-   * answers "unknown" until the node has folded the registrations again; callers treat unknown as
-   * "not expired". Expiry is 374 epochs on magic-164, so the gap is inert in practice. Journalled
-   * like the rest of the fold, so a reorg restores it.
+   * <p>Checkpointed since format v10 ({@link Snapshot#poolRegistrationEpochs()}). A v2–v9 checkpoint
+   * restores it empty, and {@link #leiosKeyStampFor} then answers "unknown"; callers treat unknown
+   * as "not expired". Journalled like the rest of the fold, so a reorg restores it.
    */
   private final Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
 
   /**
-   * WS11: credentialed DRep → the stake credentials in its {@code drepDelegs}. In memory only until
-   * the v10 checkpoint (WS12). {@link #restore} clears it. An empty map is unknown, not "nobody
-   * delegates": {@link #drepDelegationCleared} is the only negative answer, and it is empty after a
-   * restore, so a withdrawal is never rejected merely because this set was not persisted.
+   * WS11: credentialed DRep → the stake credentials in its {@code drepDelegs}. Checkpointed since
+   * format v10 ({@link Snapshot#drepDelegators()}). A v2–v9 checkpoint restores it empty. An empty
+   * map is unknown, not "nobody delegates": {@link #drepDelegationCleared} is the only negative
+   * answer, and that set is not checkpointed, so a withdrawal is never rejected merely because the
+   * delegators were absent.
    */
   private final Map<Credential, Set<Credential>> drepDelegators = new HashMap<>();
 
@@ -546,8 +545,8 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * The stake credentials currently in {@code drep}'s {@code drepDelegs}. Empty when this DRep has
-   * none <em>or</em> when the set is unknown (a restore before the v10 checkpoint). Callers must
-   * not treat empty as "nobody delegates".
+   * none <em>or</em> when the set is unknown (a checkpoint older than v10, or a v10 stream that
+   * carried no delegators). Callers must not treat empty as "nobody delegates".
    */
   public Set<Credential> delegatorsOf(Credential drep) {
     Set<Credential> members = drepDelegators.get(drep);
@@ -557,7 +556,7 @@ public final class LedgerState implements RewardAccountView {
   /**
    * Whether {@code staker}'s DRep delegation was cleared by an {@code unreg_drep} or a stake
    * deregistration folded into this state. False after {@link #restore}: the cleared set is not
-   * checkpointed yet, and guessing "not delegated" would reject withdrawals the network accepts.
+   * checkpointed, and guessing "not delegated" would reject withdrawals the network accepts.
    */
   public boolean drepDelegationCleared(Credential staker) {
     return clearedDrepDelegation.contains(staker);
@@ -3248,7 +3247,16 @@ public final class LedgerState implements RewardAccountView {
       // L-REFUND-DREPSEED (v9): each registered DRep's recorded deposit. Seeded from the snapshot's
       // VState and folded from tags 16/17, so it cannot be re-derived on restore. Empty in every
       // checkpoint written before v9 (the refund rule then falls back to the parameter bound).
-      Map<Credential, Long> drepDeposits) {
+      Map<Credential, Long> drepDeposits,
+      // L-CERTFOLLOW C2 (v10): per pool, the epochs its registrations took effect (upstream
+      // bksRegisteredIn). Expiry is judged from the latest of these at or before the freeze. Empty
+      // in every checkpoint written before v10 — leiosKeyStampFor then answers unknown, which
+      // callers treat as not expired.
+      Map<String, List<Long>> poolRegistrationEpochs,
+      // WS11 (v10): credentialed DRep → stake credentials in its drepDelegs. Empty in every
+      // checkpoint written before v10. An empty map is unknown, not "nobody delegates" —
+      // drepDelegationCleared is the only negative answer, and that set is not in the checkpoint.
+      Map<Credential, Set<Credential>> drepDelegators) {
 
     /**
      * Without the recorded DRep deposits — the v8 shape. Kept so every construction site written
@@ -3298,6 +3306,8 @@ public final class LedgerState implements RewardAccountView {
           pendingTreasuryDonation,
           rewardFeeSnapshot,
           stagedRewardParams,
+          Map.of(),
+          Map.of(),
           Map.of());
     }
 
@@ -3521,6 +3531,8 @@ public final class LedgerState implements RewardAccountView {
       rewardFeeSnapshot = rewardFeeSnapshot == null ? OptionalLong.empty() : rewardFeeSnapshot;
       stagedRewardParams = stagedRewardParams == null ? Map.of() : Map.copyOf(stagedRewardParams);
       drepDeposits = drepDeposits == null ? Map.of() : Map.copyOf(drepDeposits);
+      poolRegistrationEpochs = canonicalRegistrationEpochs(poolRegistrationEpochs);
+      drepDelegators = canonicalDrepDelegators(drepDelegators);
     }
   }
 
@@ -3560,7 +3572,33 @@ public final class LedgerState implements RewardAccountView {
         // Carried with the pots it was frozen from: no pots, no frozen fee value.
         pots == null ? OptionalLong.empty() : OptionalLong.of(rewardFeeSnapshot),
         stagedRewardParams,
-        drepDeposits);
+        drepDeposits,
+        registrationEpochsForSnapshot(),
+        drepDelegatorsForSnapshot());
+  }
+
+  /** Pool id hex → ascending registration epochs, for {@link Snapshot#poolRegistrationEpochs()}. */
+  private Map<String, List<Long>> registrationEpochsForSnapshot() {
+    Map<String, List<Long>> out = new HashMap<>();
+    poolRegistrationEpochs.forEach(
+        (pool, epochs) -> {
+          if (!epochs.isEmpty()) {
+            out.put(pool, new ArrayList<>(epochs));
+          }
+        });
+    return out;
+  }
+
+  /** Defensive copy of {@link #drepDelegators} for {@link Snapshot#drepDelegators()}. */
+  private Map<Credential, Set<Credential>> drepDelegatorsForSnapshot() {
+    Map<Credential, Set<Credential>> out = new HashMap<>();
+    drepDelegators.forEach(
+        (drep, members) -> {
+          if (drep != null && members != null && !members.isEmpty()) {
+            out.put(drep, new HashSet<>(members));
+          }
+        });
+    return out;
   }
 
   /**
@@ -3571,10 +3609,13 @@ public final class LedgerState implements RewardAccountView {
    * §W2b). Does not enable journaling — the caller brackets subsequent live blocks itself.
    */
   public void restore(Snapshot snap) {
-    poolRegistrationEpochs.clear(); // C2: in memory only; unknown until registrations refold
-    // WS11: not in the checkpoint yet. Empty means unknown, not "nobody delegates".
+    // Replaced from the checkpoint below. Cleared first so a failed decode cannot leave the
+    // previous state's stamps or delegators in place.
+    poolRegistrationEpochs.clear();
     drepDelegators.clear();
     stakeDRep.clear();
+    // Not checkpointed. Empty after every restore, including v10: the only negative answer, and a
+    // missing checkpoint must not be read as "nobody delegates".
     clearedDrepDelegation.clear();
     snapshots =
         snap.snapshots()
@@ -3627,6 +3668,38 @@ public final class LedgerState implements RewardAccountView {
     // parameter bound, exactly the pre-bump behaviour.
     drepDeposits.clear();
     drepDeposits.putAll(snap.drepDeposits());
+    // v10 (L-CERTFOLLOW C2). Empty from an older checkpoint: every stamp is unknown, and unknown
+    // counts as not expired — exactly the pre-bump behaviour.
+    poolRegistrationEpochs.clear();
+    snap.poolRegistrationEpochs()
+        .forEach(
+            (pool, epochs) -> {
+              if (!epochs.isEmpty()) {
+                poolRegistrationEpochs.put(pool, new java.util.TreeSet<>(epochs));
+              }
+            });
+    // v10 delegators. A pre-v10 snapshot carries none: the map stays empty, which is unknown, and
+    // clearedDrepDelegation stays empty, so this is not "nobody delegates". stakeDRep is the
+    // reverse index, rebuilt from the map; it is not its own checkpoint field.
+    drepDelegators.clear();
+    stakeDRep.clear();
+    clearedDrepDelegation.clear();
+    snap.drepDelegators()
+        .forEach(
+            (drep, members) -> {
+              if (drep == null || members == null || members.isEmpty()) {
+                return;
+              }
+              Set<Credential> copy = new HashSet<>(members);
+              copy.remove(null);
+              if (copy.isEmpty()) {
+                return;
+              }
+              drepDelegators.put(drep, copy);
+              for (Credential staker : copy) {
+                stakeDRep.put(staker, drep);
+              }
+            });
   }
 
   /**
@@ -3641,6 +3714,46 @@ public final class LedgerState implements RewardAccountView {
         copyBytesMap(s.delegations()),
         s.poolVrfs() == null ? null : copyBytesMap(s.poolVrfs()),
         s.poolParams() == null ? null : Map.copyOf(s.poolParams()));
+  }
+
+  /**
+   * Sorted, unmodifiable copy of the registration-epoch map. A null or empty input is {@link
+   * Map#of()}. Epoch lists are ascending, matching {@link java.util.TreeSet} iteration.
+   */
+  private static Map<String, List<Long>> canonicalRegistrationEpochs(Map<String, List<Long>> in) {
+    if (in == null || in.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, List<Long>> out = new HashMap<>();
+    for (Map.Entry<String, List<Long>> e : in.entrySet()) {
+      if (e.getValue() == null || e.getValue().isEmpty()) {
+        continue;
+      }
+      List<Long> sorted = new ArrayList<>(e.getValue());
+      Collections.sort(sorted);
+      out.put(e.getKey(), List.copyOf(sorted));
+    }
+    return out.isEmpty() ? Map.of() : Map.copyOf(out);
+  }
+
+  /** Unmodifiable copy of the DRep → delegators map. A null or empty input is {@link Map#of()}. */
+  private static Map<Credential, Set<Credential>> canonicalDrepDelegators(
+      Map<Credential, Set<Credential>> in) {
+    if (in == null || in.isEmpty()) {
+      return Map.of();
+    }
+    Map<Credential, Set<Credential>> out = new HashMap<>();
+    for (Map.Entry<Credential, Set<Credential>> e : in.entrySet()) {
+      if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) {
+        continue;
+      }
+      Set<Credential> members = new HashSet<>(e.getValue());
+      members.remove(null);
+      if (!members.isEmpty()) {
+        out.put(e.getKey(), Set.copyOf(members));
+      }
+    }
+    return out.isEmpty() ? Map.of() : Map.copyOf(out);
   }
 
   /** An unmodifiable copy of a {@code byte[]}-valued map with each value cloned. */
