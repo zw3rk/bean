@@ -2799,17 +2799,14 @@ public final class LedgerState implements RewardAccountView {
    * mutually exclusive — <b>no double-return</b>. Like the expiry path it is ordered by the
    * network's generation: after SNAP under {@link LeiosPrototype#W35} (the credit lands in the next
    * mark), before it under {@link LeiosPrototype#W36} (the credit is in this boundary's own mark).
-   * Reversible. A non-tracked id (already returned, or never seeded/folded) is a no-op.
+   * Reversible. A non-tracked id (already returned, or never seeded/folded) is a no-op. The same
+   * consumption is what stops a later expiry scan from paying an id this call already returned,
+   * including a sibling removed because a competitor enacted.
    *
-   * <p><b>Currently unwired</b> — the correctness primitive ahead of its caller. The
-   * recurring-RATIFY enact path is gated off ({@code -Dcardano.bean.ratify.enact}); while off,
-   * every action is removed by EXPIRY, which {@link #refundExpiredProposalDeposits} already
-   * returns. Wiring this requires {@code RatifyMonitor} to surface the enacted {@link
-   * Governance.GovActionId}s (today it surfaces only the resulting pparams) and to call this at the
-   * boundary in lock-step with {@link #tickEpoch}'s expiry pass. Tracked as the #31 follow-up
-   * (lode/plan/adoption-latency.md).
-   *
-   * @param enactedIds the gov-action ids enacted (removed by ratification) this boundary
+   * @param enactedIds gov-action ids removed by ratification this boundary: the enacted ids and,
+   *     when the caller knows them, the siblings and descendants removed because of that
+   *     enactment ({@code removedDueToEnactment}). A non-tracked id is a no-op, so listing an id
+   *     twice does not pay it twice
    */
   public void returnEnactedProposalDeposits(
       java.util.Collection<Governance.GovActionId> enactedIds) {

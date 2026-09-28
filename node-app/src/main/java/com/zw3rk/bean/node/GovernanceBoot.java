@@ -234,6 +234,10 @@ final class GovernanceBoot {
       // measurement came from never had a source installed at all.
       final RatifyMonitor rm = ratifyMonitor;
       lst.setEnactedIdsForEpoch(rm::enactedIdsForEpoch);
+      // removedDueToEnactment: siblings and their descendants, returned in the same step as the
+      // enacted ids (and therefore on the same side of SNAP). The tracked entry is consumed, so
+      // the later expiry scan cannot pay them again.
+      lst.setRemovedDueToEnactmentForEpoch(rm::removedDueToEnactmentForEpoch);
     }
     LOG.log(
         System.Logger.Level.WARNING,

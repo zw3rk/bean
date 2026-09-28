@@ -122,6 +122,14 @@ public final class LedgerStateTracker
   private LongFunction<Collection<Governance.GovActionId>> enactedIdsForEpoch = e -> List.of();
 
   /**
+   * Epoch → deposits to return because an enactment removed them, other than the enacted ids
+   * themselves. Empty unless the boot wires it. Evaluated at the same instant as {@link
+   * #enactedIdsForEpoch}, so both read the governance state from before that boundary's prune.
+   */
+  private LongFunction<Collection<Governance.GovActionId>> removedDueToEnactmentForEpoch =
+      e -> List.of();
+
+  /**
    * The σ-fold failure posture (see {@link #recordFoldFailure} / {@link #setFoldFailureEnforce}):
    * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload
    * we cannot decode is worse than a σ that is missing it and says so. {@code
@@ -244,6 +252,35 @@ public final class LedgerStateTracker
   public synchronized void setEnactedIdsForEpoch(
       LongFunction<Collection<Governance.GovActionId>> source) {
     this.enactedIdsForEpoch = source;
+  }
+
+  /**
+   * Wire the ids whose deposits return at the same boundary as the enacted ones because a
+   * competitor's enactment removed them (siblings and their descendants). Empty keeps the enacted
+   * return unchanged.
+   */
+  public synchronized void setRemovedDueToEnactmentForEpoch(
+      LongFunction<Collection<Governance.GovActionId>> source) {
+    this.removedDueToEnactmentForEpoch = source;
+  }
+
+  /**
+   * Enacted ids plus {@code removedDueToEnactment}, for the one {@code returnProposalDeposits}
+   * step. The enacted source is applied first so its parameter-update side effect keeps today's
+   * timing. An empty removal source returns the enacted collection as-is.
+   */
+  private Collection<Governance.GovActionId> depositsReturnedAtBoundary(long epoch) {
+    Collection<Governance.GovActionId> enacted = enactedIdsForEpoch.apply(epoch);
+    Collection<Governance.GovActionId> removed = removedDueToEnactmentForEpoch.apply(epoch);
+    if (removed == null || removed.isEmpty()) {
+      return enacted == null ? List.of() : enacted;
+    }
+    List<Governance.GovActionId> ids = new ArrayList<>();
+    if (enacted != null) {
+      ids.addAll(enacted);
+    }
+    ids.addAll(removed);
+    return ids;
   }
 
   /**
@@ -897,11 +934,16 @@ public final class LedgerStateTracker
       // read W35 would return the enacted deposits on the far side of the freeze from every other
       // boundary effect. In production the state carries no override and the two are identical.
       if (ledgerState.leiosPrototype() == LeiosPrototype.W36) {
-        ledgerState.tickEpoch(update, enactedIdsForEpoch.apply(ledgerState.currentEpoch() + 1));
+        // Dijkstra Epoch.hs:191-214 — return enacted ∪ removedDueToEnactment before SNAP.
+        // Dropping the tracked entry is bean's deposit-obligation update, and it happens in
+        // that return, so the obligation moves before the freeze too.
+        ledgerState.tickEpoch(update, depositsReturnedAtBoundary(ledgerState.currentEpoch() + 1));
       } else {
         ledgerState.tickEpoch(update);
+        // Conway Epoch.hs:289 then :331-357 — SNAP already ran inside the tick. The return,
+        // and the obligation drop fused with it, follow the freeze.
         ledgerState.returnEnactedProposalDeposits(
-            enactedIdsForEpoch.apply(ledgerState.currentEpoch()));
+            depositsReturnedAtBoundary(ledgerState.currentEpoch()));
       }
     }
   }
