@@ -115,6 +115,11 @@ public final class GenesisVrfReplay {
     return currentEpoch;
   }
 
+  /** Conway and Dijkstra candidate-freeze window, {@code ceil(4k/f)} slots. */
+  public long conwayStabilityWindow() {
+    return conwayWindow;
+  }
+
   /**
    * #137: whether the candidate seeding the epoch <em>after</em> {@link #currentEpoch()} has
    * already frozen — the fold has folded a block at/after the current epoch's
