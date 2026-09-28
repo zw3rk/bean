@@ -532,7 +532,34 @@ public final class Mempool {
       int networkId,
       LedgerValidator.TreasuryView treasury,
       LedgerValidator.DRepDelegationView drepDelegations,
-      int protocolMajor) {}
+      int protocolMajor) {
+
+    /**
+     * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
+     * The major is the validator default: forge used to leave the validator's own major alone, and
+     * {@code 0} would turn off the PV11 rules those callers still rely on.
+     */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          null,
+          null,
+          Phase2Validator.DEFAULT_PROTOCOL_MAJOR);
+    }
+  }
 
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
