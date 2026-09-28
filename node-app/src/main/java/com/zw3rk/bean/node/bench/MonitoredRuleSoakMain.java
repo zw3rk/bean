@@ -92,6 +92,7 @@ public final class MonitoredRuleSoakMain {
     Path chunks = null;
     Path out = null;
     Path work = null;
+    Path sigmaOut = null;
     String network = "preview";
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
@@ -100,6 +101,7 @@ public final class MonitoredRuleSoakMain {
         case "--out" -> out = Path.of(args[i + 1]);
         case "--work" -> work = Path.of(args[i + 1]);
         case "--network" -> network = args[i + 1];
+        case "--sigma-out" -> sigmaOut = Path.of(args[i + 1]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -107,7 +109,7 @@ public final class MonitoredRuleSoakMain {
       LOG.log(
           System.Logger.Level.WARNING,
           "usage: monitoredSoak --snapshot <dir> --chunks <dir> --network <net> --out <report.json>"
-              + " [--work <dir>]");
+              + " [--work <dir>] [--sigma-out <sigma.json>]");
       System.exit(2);
       return;
     }
@@ -117,11 +119,17 @@ public final class MonitoredRuleSoakMain {
     }
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
-    int code = run(snapshot, chunks, network, out, work);
+    int code = run(snapshot, chunks, network, out, work, sigmaOut);
     System.exit(code);
   }
 
   static int run(Path snapshot, Path chunks, String network, Path out, Path work)
+      throws IOException {
+    return run(snapshot, chunks, network, out, work, null);
+  }
+
+  static int run(
+      Path snapshot, Path chunks, String network, Path out, Path work, Path sigmaOut)
       throws IOException {
     Path ledgerDir = ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -178,6 +186,11 @@ public final class MonitoredRuleSoakMain {
       if (ledger == null) {
         throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
       }
+      SigmaOracleCapture.Recorder sigma = null;
+      if (sigmaOut != null) {
+        sigma = new SigmaOracleCapture.Recorder(ledger);
+        ledger.setEpochBoundaryObserver(sigma);
+      }
       GovernanceTracker governance = governance(stateBytes, epochs);
       BlockValidator validator =
           new BlockValidator(utxo.liveView(), pparams, networkId, false);
@@ -199,6 +212,15 @@ public final class MonitoredRuleSoakMain {
       }
       Files.writeString(out, Json.write(report) + "\n");
       LOG.log(System.Logger.Level.INFO, "wrote " + out);
+      if (sigma != null) {
+        if (sigmaOut.getParent() != null) {
+          Files.createDirectories(sigmaOut.getParent());
+        }
+        Files.writeString(sigmaOut, Json.write(sigma.document()) + "\n");
+        LOG.log(
+            System.Logger.Level.INFO,
+            "wrote " + sigmaOut + " boundaries " + sigma.rows().size());
+      }
       rawUtxo.close();
       return cursor.started && cursor.slotSpan(point.slot()) >= epochLength && cursor.clean(validator)
           ? 0

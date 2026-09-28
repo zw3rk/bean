@@ -22,7 +22,7 @@ INTEGRATION_RESULT_DIRS := \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
   conformance-upstream file-size-trend println-trend-check config-key-docs-check \
-  leios-key-cert monitored-soak \
+  leios-key-cert monitored-soak sigma-oracle-soak \
   install-hooks publish release deploy materialize
 
 help:
@@ -48,6 +48,7 @@ help:
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
 	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR [PUBKEY=hex96] [DIJKSTRA_GENESIS=FILE | PROTOTYPE=w35|w36])' \
 	  'monitored-soak  Replay Mithril chunks through BlockValidator in count mode (SNAPSHOT= CHUNKS= OUT= [NETWORK=preview] [WORK=])' \
+	  'sigma-oracle-soak  monitored-soak plus a per-boundary sigma dump (also SIGMA=sigma.json)' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -338,6 +339,17 @@ monitored-soak:
 	@test -n "$(OUT)" || { printf 'set OUT=<report.json>\n' >&2; exit 2; }
 	nice -n 10 $(GRADLE) --no-daemon --max-workers=2 :node-app:monitoredSoak \
 	  -PsoakArgs="--snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --out $(OUT)$(if $(WORK), --work $(WORK),)"
+
+# Same replay as monitored-soak, and a JSON row at every epoch boundary it crosses:
+# mark/set/go per-pool stake, pots, reward update, proposal-deposit total. SIGMA is that file.
+#   make sigma-oracle-soak SNAPSHOT=DIR CHUNKS=DIR OUT=report.json SIGMA=sigma.json NETWORK=preview
+sigma-oracle-soak:
+	@test -n "$(SNAPSHOT)" || { printf 'set SNAPSHOT=<ledger dir or ancillary dir>\n' >&2; exit 2; }
+	@test -n "$(CHUNKS)" || { printf 'set CHUNKS=<immutable chunk dir>\n' >&2; exit 2; }
+	@test -n "$(OUT)" || { printf 'set OUT=<report.json>\n' >&2; exit 2; }
+	@test -n "$(SIGMA)" || { printf 'set SIGMA=<sigma.json>\n' >&2; exit 2; }
+	nice -n 10 $(GRADLE) --no-daemon --max-workers=2 :node-app:monitoredSoak \
+	  -PsoakArgs="--snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --out $(OUT) --sigma-out $(SIGMA)$(if $(WORK), --work $(WORK),)"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2

@@ -265,6 +265,23 @@ public final class LedgerStateTracker
   }
 
   /**
+   * One sample per epoch this tracker crosses, taken after the boundary tick and before the
+   * triggering block's transactions. Null unless a soak installs it. The callback runs on the fold
+   * thread, inside this monitor, and must only read.
+   */
+  @FunctionalInterface
+  public interface EpochBoundaryObserver {
+    void onBoundary(long enteredEpoch, long slot, RewardsCalculator.Result update);
+  }
+
+  private EpochBoundaryObserver epochBoundaryObserver;
+
+  /** Install or clear the boundary observer. Production leaves it null. */
+  public synchronized void setEpochBoundaryObserver(EpochBoundaryObserver observer) {
+    this.epochBoundaryObserver = observer;
+  }
+
+  /**
    * Enacted ids plus {@code removedDueToEnactment}, for the one {@code returnProposalDeposits}
    * step. The enacted source is applied first so its parameter-update side effect keeps today's
    * timing. An empty removal source returns the enacted collection as-is.
@@ -957,6 +974,11 @@ public final class LedgerStateTracker
         // and the obligation drop fused with it, follow the freeze.
         ledgerState.returnEnactedProposalDeposits(
             depositsReturnedAtBoundary(ledgerState.currentEpoch()));
+      }
+      EpochBoundaryObserver observer = epochBoundaryObserver;
+      if (observer != null) {
+        // After the tick, including the W35 post-SNAP deposit return, and before this block's txs.
+        observer.onBoundary(ledgerState.currentEpoch(), slot, update);
       }
     }
   }
