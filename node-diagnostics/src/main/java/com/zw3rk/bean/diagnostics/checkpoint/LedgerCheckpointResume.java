@@ -173,6 +173,16 @@ public final class LedgerCheckpointResume {
         return miss(cp, "ImmutableDb not contiguous with settled point " + sp.slotNo());
       }
 
+      // Format 1 has no enacted major and no PV9 drepDelegs. Resuming it below major 10 would
+      // invent a 1:1 reverse index. Refuse, so the node refolds. A format-2 blob carries both.
+      GovStateCheckpointCodec.GovStateCheckpoint gov =
+          GovStateCheckpointCodec.decode(cp.governance());
+      if (gov.legacyWithoutMajor()) {
+        return miss(
+            cp,
+            "gov checkpoint format 1 has no enacted major; refusing resume so the node refolds");
+      }
+
       return Optional.of(new Validated(cp, new LedgerPoint(sp.slotNo(), sp.hash())));
     } catch (RuntimeException fatal) {
       // Fail-closed: any unforeseen error validating a checkpoint degrades to the fresh fold.

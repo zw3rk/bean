@@ -84,11 +84,19 @@ public final class GovStateCheckpointCodec {
   /** File/blob magic — guards against decoding an unrelated CBOR blob as a gov checkpoint. */
   private static final String MAGIC = "bean-gov-checkpoint";
 
-  /** Bump when the wire layout changes incompatibly; decode rejects any other version. */
-  public static final int FORMAT_VERSION = 1;
+  /**
+   * Current wire version. Version 2 appends the enacted protocol major and {@code drepDelegs}.
+   * Version 1 still decodes. A version-1 blob has no major, so TRUST resume is refused.
+   */
+  public static final int FORMAT_VERSION = 2;
 
-  /** Top-level array arity: {@code [magic, version, tabled, votes, meta, delegations, dReps]}. */
-  private static final int TOP_ARITY = 7;
+  private static final int FORMAT_VERSION_V1 = 1;
+
+  /** Version 2: version 1's seven fields, then the major, then {@code drepDelegs}. */
+  private static final int TOP_ARITY_V2 = 9;
+
+  /** Version 1: {@code [magic, version, tabled, votes, meta, delegations, dReps]}. */
+  private static final int TOP_ARITY_V1 = 7;
 
   /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
   private static final Comparator<GovActionId> GOV_ACTION_ORDER =
@@ -109,8 +117,12 @@ public final class GovStateCheckpointCodec {
 
   private GovStateCheckpointCodec() {}
 
-  /** The decoded pair a checkpoint restores — {@link GovState} + {@link VoteDelegationState}. */
-  public record GovStateCheckpoint(GovState gov, VoteDelegationState voteDelegation) {}
+  /**
+   * The decoded checkpoint. {@code legacyWithoutMajor} is true for format 1, which cannot say
+   * whether the chain was still below major 10. TRUST resume must refuse that blob.
+   */
+  public record GovStateCheckpoint(
+      GovState gov, VoteDelegationState voteDelegation, boolean legacyWithoutMajor) {}
 
   // ---- encode ---------------------------------------------------------------------------------
 
@@ -119,12 +131,14 @@ public final class GovStateCheckpointCodec {
    */
   public static byte[] encode(GovState gov, VoteDelegationState voteDelegation) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(TOP_ARITY).writeText(MAGIC).writeUInt(FORMAT_VERSION);
+    w.writeArrayHeader(TOP_ARITY_V2).writeText(MAGIC).writeUInt(FORMAT_VERSION);
     writeTabledMap(w, gov.tabledProposals());
     writeVotesMap(w, gov.tabledProposals().keySet(), gov);
     writeMetaMap(w, metaMapOf(gov));
     writeDelegationsMap(w, voteDelegation.delegations());
     writeCredentialSet(w, voteDelegation.registeredDReps());
+    w.writeUInt(voteDelegation.enactedMajor());
+    writeDrepDelegs(w, voteDelegation.drepDelegs());
     return w.toByteArray();
   }
 
@@ -222,6 +236,16 @@ public final class GovStateCheckpointCodec {
     for (Credential c : keys) {
       writeCredential(w, c);
       writeDRep(w, delegations.get(c));
+    }
+  }
+
+  private static void writeDrepDelegs(CborWriter w, Map<Credential, Set<Credential>> sets) {
+    List<Credential> keys = new ArrayList<>(sets.keySet());
+    keys.sort(CRED_ORDER);
+    w.writeMapHeader(keys.size());
+    for (Credential drep : keys) {
+      writeCredential(w, drep);
+      writeCredentialSet(w, sets.get(drep));
     }
   }
 
@@ -401,13 +425,24 @@ public final class GovStateCheckpointCodec {
    */
   public static GovStateCheckpoint decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
-    requireArray(r, TOP_ARITY, "gov state checkpoint");
+    long arity = requireArrayNonNeg(r, "gov state checkpoint");
+    if (arity != TOP_ARITY_V1 && arity != TOP_ARITY_V2) {
+      throw new IllegalStateException(
+          "gov state checkpoint expected "
+              + TOP_ARITY_V1
+              + " or "
+              + TOP_ARITY_V2
+              + " entries but found "
+              + arity);
+    }
     String magic = r.readTextString();
     if (!MAGIC.equals(magic)) {
       throw new IllegalStateException("unsupported gov checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION) {
+    if ((version == FORMAT_VERSION_V1 && arity != TOP_ARITY_V1)
+        || (version == FORMAT_VERSION && arity != TOP_ARITY_V2)
+        || (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION)) {
       throw new IllegalStateException("unsupported gov checkpoint version: " + version);
     }
     Map<GovActionId, ProposalProcedure> tabled = readTabledMap(r);
@@ -415,11 +450,21 @@ public final class GovStateCheckpointCodec {
     Map<GovActionId, ProposalMeta> meta = readMetaMap(r);
     Map<Credential, DRep> delegations = readDelegationsMap(r);
     Set<Credential> registeredDReps = readCredentialSet(r);
-    requireConsumed(r);
-
     GovState gov = GovState.restore(tabled, votes, meta);
-    VoteDelegationState voteDelegation = VoteDelegationState.restore(delegations, registeredDReps);
-    return new GovStateCheckpoint(gov, voteDelegation);
+    if (version == FORMAT_VERSION_V1) {
+      requireConsumed(r);
+      // Format 1 has no major and no multi-sets. Rebuild the post-migration shape. Resume refuses
+      // it: the major might have been below 10, and a 1:1 index would drop stale membership.
+      return new GovStateCheckpoint(
+          gov, VoteDelegationState.restore(delegations, registeredDReps), true);
+    }
+    int major = Math.toIntExact(r.readUInt());
+    Map<Credential, Set<Credential>> drepDelegs = readDrepDelegs(r);
+    requireConsumed(r);
+    return new GovStateCheckpoint(
+        gov,
+        VoteDelegationState.restore(delegations, registeredDReps, drepDelegs, major),
+        false);
   }
 
   /**
@@ -481,6 +526,16 @@ public final class GovStateCheckpointCodec {
     for (long i = 0; i < n; i++) {
       Credential c = readCredential(r);
       out.put(c, readDRep(r));
+    }
+    return out;
+  }
+
+  private static Map<Credential, Set<Credential>> readDrepDelegs(CborReader r) {
+    long n = requireMap(r, "drepDelegs");
+    Map<Credential, Set<Credential>> out = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      Credential drep = readCredential(r);
+      out.put(drep, readCredentialSet(r));
     }
     return out;
   }

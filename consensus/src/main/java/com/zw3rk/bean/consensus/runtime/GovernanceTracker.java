@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.util.Set;
 
 /**
  * A {@link BlockSink} that keeps the on-chain governance state current with the followed chain —
@@ -105,6 +106,7 @@ public final class GovernanceTracker implements BlockSink {
           priorVotes,
       java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> priorDelegations,
       java.util.Map<Credential, Boolean> priorRegistered,
+      java.util.Map<Credential, Set<Credential>> priorDrepDelegs,
       java.util.Map<Credential, java.util.Optional<Credential>> priorCommitteeHot,
       // L-GOVPRUNE: the whole GovState immediately before a boundary prune at this point, or null.
       // The deltas above restore every pruned id's CONTENT; this restores its POSITION. GovState is
@@ -132,6 +134,14 @@ public final class GovernanceTracker implements BlockSink {
   private java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> pendingDelegations =
       new java.util.LinkedHashMap<>();
   private java.util.Map<Credential, Boolean> pendingRegistered = new java.util.LinkedHashMap<>();
+
+  /**
+   * Pre-fold {@code drepDelegs} for each credentialed DRep this window touches. A rollback restores
+   * these sets. It does not rebuild them from the account map: during major 9 a staker can sit in
+   * more than one set.
+   */
+  private java.util.Map<Credential, Set<Credential>> pendingDrepDelegs =
+      new java.util.LinkedHashMap<>();
 
   /**
    * K-ENACTSEED: the live committee <b>cold → hot</b> authorizations folded off the chain (tags 14 /
@@ -512,6 +522,7 @@ public final class GovernanceTracker implements BlockSink {
             pendingVotes,
             pendingDelegations,
             pendingRegistered,
+            pendingDrepDelegs,
             pendingCommitteeHot,
             prePrune));
     while (history.size() > maxHistory) {
@@ -522,6 +533,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingVotes = new java.util.LinkedHashMap<>();
     pendingDelegations = new java.util.LinkedHashMap<>();
     pendingRegistered = new java.util.LinkedHashMap<>();
+    pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
     currentPoint = point;
   }
@@ -542,6 +554,7 @@ public final class GovernanceTracker implements BlockSink {
               + c.priorVotes().size()
               + c.priorDelegations().size()
               + c.priorRegistered().size()
+              + c.priorDrepDelegs().size()
               + c.priorCommitteeHot().size();
     }
     return total;
@@ -573,12 +586,23 @@ public final class GovernanceTracker implements BlockSink {
   private void recordPendingDelTouches(DelegationCerts.TxDelegations d) {
     for (DelegationCerts.VoteDelegation vd : d.voteDelegations()) {
       pendingDelegations.computeIfAbsent(vd.staker(), delegationState::delegationOf);
+      Credential neu = credentialOf(vd.target());
+      touchDrepSet(neu);
+      java.util.Optional<DelegationCerts.DRep> prior = delegationState.delegationOf(vd.staker());
+      Credential old = prior.isPresent() ? credentialOf(prior.get()) : null;
+      boolean insertOnly =
+          neu != null
+              && (prior.isEmpty() || protocolMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR);
+      if (!insertOnly && old != null && !old.equals(neu)) {
+        touchDrepSet(old);
+      }
     }
     for (Credential cred : d.dRepRegistrations()) {
       pendingRegistered.computeIfAbsent(cred, delegationState::isRegistered);
     }
     for (Credential cred : d.dRepUnregistrations()) {
       pendingRegistered.computeIfAbsent(cred, delegationState::isRegistered);
+      touchDrepSet(cred);
       // Unreg clears every staker still in this DRep's set. Snapshot them first or a reorg
       // cannot put the account delegation back.
       for (Credential staker : delegationState.delegatorsOf(cred)) {
@@ -587,11 +611,26 @@ public final class GovernanceTracker implements BlockSink {
     }
     for (Credential staker : d.stakeDeregistrations()) {
       pendingDelegations.computeIfAbsent(staker, delegationState::delegationOf);
+      delegationState
+          .delegationOf(staker)
+          .ifPresent(drep -> touchDrepSet(credentialOf(drep)));
     }
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
       pendingCommitteeHot.computeIfAbsent(
           c.cold(), cold -> java.util.Optional.ofNullable(committeeHotKeys.get(cold)));
     }
+  }
+
+  /** First-touch snapshot of {@code drep}'s member set, before this window changes it. */
+  private void touchDrepSet(Credential drep) {
+    if (drep == null) {
+      return;
+    }
+    pendingDrepDelegs.computeIfAbsent(drep, delegationState::delegatorsOf);
+  }
+
+  private static Credential credentialOf(DelegationCerts.DRep drep) {
+    return drep instanceof DelegationCerts.DRep.Credentialed c ? c.credential() : null;
   }
 
   /**
@@ -659,6 +698,7 @@ public final class GovernanceTracker implements BlockSink {
               votes,
               newest.priorDelegations(),
               newest.priorRegistered(),
+              newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
               newest.prePrune() != null ? newest.prePrune() : before));
     } else {
@@ -800,6 +840,7 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides =
         new java.util.LinkedHashMap<>();
     java.util.Map<Credential, Boolean> registeredOverrides = new java.util.LinkedHashMap<>();
+    java.util.Map<Credential, Set<Credential>> drepSetOverrides = new java.util.LinkedHashMap<>();
     java.util.Map<Credential, java.util.Optional<Credential>> committeeOverrides =
         new java.util.LinkedHashMap<>();
     GovState orderBase = null; // L-GOVPRUNE: the OLDEST undone pre-prune state, if any
@@ -813,6 +854,7 @@ public final class GovernanceTracker implements BlockSink {
       votesOverrides.putAll(c.priorVotes());
       delegationOverrides.putAll(c.priorDelegations());
       registeredOverrides.putAll(c.priorRegistered());
+      drepSetOverrides.putAll(c.priorDrepDelegs());
       committeeOverrides.putAll(c.priorCommitteeHot());
     }
     if (history.isEmpty()) {
@@ -829,7 +871,8 @@ public final class GovernanceTracker implements BlockSink {
               tabledOverrides,
               metaOverrides,
               votesOverrides);
-      delegationState = reconstructDelegationState(delegationOverrides, registeredOverrides);
+      delegationState =
+          reconstructDelegationState(delegationOverrides, registeredOverrides, drepSetOverrides);
       // The committee authorizations undo the same way as every other delta: restore each touched
       // cold credential to the value it held immediately before the undone range.
       committeeOverrides.forEach(
@@ -848,6 +891,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingVotes = new java.util.LinkedHashMap<>();
     pendingDelegations = new java.util.LinkedHashMap<>();
     pendingRegistered = new java.util.LinkedHashMap<>();
+    pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
   }
 
@@ -949,13 +993,16 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
-   * As {@link #reconstructGovState}, for {@link VoteDelegationState} — reuses {@link
-   * VoteDelegationState#restore}.
+   * Restore the account map and the reverse sets from the undo record. The sets are not rebuilt
+   * from the account map: a major-9 staker can belong to more than one {@code drepDelegs}.
    */
   private VoteDelegationState reconstructDelegationState(
       java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationOverrides,
-      java.util.Map<Credential, Boolean> registeredOverrides) {
-    if (delegationOverrides.isEmpty() && registeredOverrides.isEmpty()) {
+      java.util.Map<Credential, Boolean> registeredOverrides,
+      java.util.Map<Credential, Set<Credential>> drepSetOverrides) {
+    if (delegationOverrides.isEmpty()
+        && registeredOverrides.isEmpty()
+        && drepSetOverrides.isEmpty()) {
       return delegationState; // nothing above the target touched delegations
     }
     java.util.Map<Credential, DelegationCerts.DRep> delegations =
@@ -978,7 +1025,20 @@ public final class GovernanceTracker implements BlockSink {
             registered.remove(cred);
           }
         });
-    return VoteDelegationState.restore(delegations, registered);
+    java.util.Map<Credential, Set<Credential>> reverse = new java.util.LinkedHashMap<>();
+    delegationState
+        .drepDelegs()
+        .forEach((drep, members) -> reverse.put(drep, new java.util.LinkedHashSet<>(members)));
+    drepSetOverrides.forEach(
+        (drep, prior) -> {
+          if (prior == null || prior.isEmpty()) {
+            reverse.remove(drep);
+          } else {
+            reverse.put(drep, new java.util.LinkedHashSet<>(prior));
+          }
+        });
+    return VoteDelegationState.restore(
+        delegations, registered, reverse, delegationState.enactedMajor());
   }
 
   /** The snapshot {@code RatifyState}, or null on a from-genesis boot. */
@@ -1024,14 +1084,22 @@ public final class GovernanceTracker implements BlockSink {
    */
   public synchronized void seedProtocolMajor(int major) {
     this.protocolMajor = major;
+    this.delegationState = delegationState.withEnactedMajor(major);
     protocolMajorListener.accept(major);
   }
 
   public synchronized void setProtocolMajor(int major) {
     if (protocolMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
         && major >= VoteDelegationState.POST_BOOTSTRAP_MAJOR) {
+      for (Credential drep : delegationState.drepDelegs().keySet()) {
+        touchDrepSet(drep);
+      }
+      for (Credential staker : delegationState.delegations().keySet()) {
+        pendingDelegations.computeIfAbsent(staker, delegationState::delegationOf);
+      }
       delegationState = delegationState.migrateIntoProtocolVersion10();
     }
+    this.delegationState = delegationState.withEnactedMajor(major);
     this.protocolMajor = major;
     protocolMajorListener.accept(major);
   }

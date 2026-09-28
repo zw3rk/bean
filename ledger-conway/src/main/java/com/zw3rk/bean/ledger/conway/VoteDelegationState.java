@@ -58,21 +58,28 @@ public final class VoteDelegationState {
 
   /**
    * Upstream {@code drepDelegs}. A staker may sit in more than one set during the bootstrap phase.
-   * Not a gov-checkpoint field: {@link #restore} rebuilds it from {@link #delegations}.
+   * Format 2 of the gov checkpoint stores this map. A format-1 restore still rebuilds it from
+   * {@link #delegations}, which is the post-migration shape, and that resume is refused below
+   * major 10.
    */
   private final Map<Credential, Set<Credential>> drepDelegs;
 
-  /** The empty state (no delegations, no registered DReps). */
+  /** Enacted protocol major this state was folded at. Conway genesis is 9. */
+  private final int enactedMajor;
+
+  /** The empty state (no delegations, no registered DReps), at Conway genesis major 9. */
   public static final VoteDelegationState EMPTY =
-      new VoteDelegationState(Map.of(), Set.of(), Map.of());
+      new VoteDelegationState(Map.of(), Set.of(), Map.of(), CONWAY_GENESIS_MAJOR);
 
   private VoteDelegationState(
       Map<Credential, DRep> delegations,
       Set<Credential> registeredDReps,
-      Map<Credential, Set<Credential>> drepDelegs) {
+      Map<Credential, Set<Credential>> drepDelegs,
+      int enactedMajor) {
     this.delegations = delegations;
     this.registeredDReps = registeredDReps;
     this.drepDelegs = drepDelegs;
+    this.enactedMajor = enactedMajor;
   }
 
   /**
@@ -84,7 +91,7 @@ public final class VoteDelegationState {
    */
   public static VoteDelegationState ofDelegations(Map<Credential, DRep> delegations) {
     Map<Credential, DRep> forward = Map.copyOf(delegations);
-    return new VoteDelegationState(forward, Set.of(), reverseFrom(forward));
+    return new VoteDelegationState(forward, Set.of(), reverseFrom(forward), CONWAY_GENESIS_MAJOR);
   }
 
   /**
@@ -98,7 +105,42 @@ public final class VoteDelegationState {
   public static VoteDelegationState restore(
       Map<Credential, DRep> delegations, Set<Credential> registeredDReps) {
     Map<Credential, DRep> forward = Map.copyOf(delegations);
-    return new VoteDelegationState(forward, Set.copyOf(registeredDReps), reverseFrom(forward));
+    return new VoteDelegationState(
+        forward, Set.copyOf(registeredDReps), reverseFrom(forward), CONWAY_GENESIS_MAJOR);
+  }
+
+  /**
+   * Format-2 restore: the account map, the registered set, the PV9 multi-sets, and the enacted
+   * major. Does not rebuild the sets from the account map.
+   */
+  public static VoteDelegationState restore(
+      Map<Credential, DRep> delegations,
+      Set<Credential> registeredDReps,
+      Map<Credential, Set<Credential>> drepDelegs,
+      int enactedMajor) {
+    return new VoteDelegationState(
+        Map.copyOf(delegations),
+        Set.copyOf(registeredDReps),
+        freeze(mutableReverse(drepDelegs == null ? Map.of() : drepDelegs)),
+        enactedMajor);
+  }
+
+  /** The enacted major stored with this state. */
+  public int enactedMajor() {
+    return enactedMajor;
+  }
+
+  /** {@code drepDelegs}, credentialed DRep to stake credentials. Empty sets are omitted. */
+  public Map<Credential, Set<Credential>> drepDelegs() {
+    return Collections.unmodifiableMap(drepDelegs);
+  }
+
+  /** Same sets and accounts, recorded at {@code major}. */
+  public VoteDelegationState withEnactedMajor(int major) {
+    if (major == enactedMajor) {
+      return this;
+    }
+    return new VoteDelegationState(delegations, registeredDReps, drepDelegs, major);
   }
 
   /**
@@ -140,7 +182,8 @@ public final class VoteDelegationState {
         applyStep(step, bootstrap, forward, registered, reverse);
       }
     }
-    return new VoteDelegationState(Map.copyOf(forward), Set.copyOf(registered), freeze(reverse));
+    return new VoteDelegationState(
+        Map.copyOf(forward), Set.copyOf(registered), freeze(reverse), enactedMajor);
   }
 
   private static void applyStep(
@@ -215,7 +258,7 @@ public final class VoteDelegationState {
         addMember(rebuilt, cred, e.getKey());
       }
     }
-    return new VoteDelegationState(Map.copyOf(kept), registeredDReps, freeze(rebuilt));
+    return new VoteDelegationState(Map.copyOf(kept), registeredDReps, freeze(rebuilt), enactedMajor);
   }
 
   /** Stake credentials in {@code drep}'s {@code drepDelegs}. Empty is nobody, not unknown. */
