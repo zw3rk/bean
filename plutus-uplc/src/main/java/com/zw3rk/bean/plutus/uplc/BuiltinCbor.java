@@ -79,6 +79,48 @@ final class BuiltinCbor {
     return new CborWriter().writeInteger(n).toByteArray();
   }
 
+  /** {@code 2^64 - 1}. Integers in {@code [-2^64, 2^64 - 1]} use an ordinary CBOR head. */
+  private static final BigInteger WORD64_MAX = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE);
+
+  /** {@code -2^64}, which is {@code -1 - (2^64 - 1)}. */
+  private static final BigInteger WORD64_MIN = WORD64_MAX.negate().subtract(BigInteger.ONE);
+
+  /**
+   * Plutus {@code encodeInteger} ({@code PlutusCore.Data}). A value inside the {@code Word64} range
+   * is an ordinary CBOR integer. Outside it, the magnitude is a byte string via {@code encodeBs}:
+   * one definite string up to 64 bytes, otherwise an indefinite string of 64-byte chunks. The
+   * ledger {@link CborWriter#writeInteger} emits one definite bignum and must not be used here — a
+   * wide magnitude is a different profile (Note [Evading the 64-byte limit]).
+   */
+  private static byte[] encodePlutusInteger(BigInteger i) {
+    if (i.compareTo(WORD64_MIN) >= 0 && i.compareTo(WORD64_MAX) <= 0) {
+      return encodeCborInteger(i);
+    }
+    if (i.signum() >= 0) {
+      return prefix((byte) 0xC2, canonicalBytes(unsignedMagnitude(i)));
+    }
+    return prefix((byte) 0xC3, canonicalBytes(unsignedMagnitude(i.negate().subtract(BigInteger.ONE))));
+  }
+
+  /** Minimal unsigned big-endian magnitude. Zero is a single {@code 0} byte, matching {@code integerToBytes}. */
+  private static byte[] unsignedMagnitude(BigInteger n) {
+    if (n.signum() == 0) {
+      return new byte[] {0};
+    }
+    byte[] raw = n.toByteArray();
+    if (raw.length > 1 && raw[0] == 0) {
+      return Arrays.copyOfRange(raw, 1, raw.length);
+    }
+    return raw;
+  }
+
+  private static byte[] prefix(byte head, byte[] rest) {
+    byte[] out = new byte[1 + rest.length];
+    out[0] = head;
+    System.arraycopy(rest, 0, out, 1, rest.length);
+    return out;
+  }
+
   static byte[] encodeCborByteString(byte[] bs) {
     byte[] cbor = new byte[headerSize(bs.length) + bs.length];
     int pos = encodeCborByteStringHeader(cbor, 0, bs.length);
@@ -1182,8 +1224,10 @@ final class BuiltinCbor {
    * PlutusCore.Data.encodeData}: {@code Constr 0..6} → CBOR tag {@code 121+i}; {@code 7..127} → tag
    * {@code 1280+(i-7)}; otherwise → tag {@code 102}, {@code [i, fields]}. A Constr field list and a
    * {@code List} are encoded INDEFINITE ({@code 0x9f … 0xff}) when non-empty, DEFINITE {@code 0x80}
-   * when empty. A {@code Map} is a definite-length map. An integer is minimal, or a tag-2/3 bignum
-   * when it exceeds 64 bits. A byte string ≤64 bytes is single, else 64-byte indefinite chunks.
+   * when empty. A {@code Map} is a definite-length map. An integer inside the Word64 range is an
+   * ordinary CBOR integer; a wider integer is tag 2/3 around the same byte-string encoding as a
+   * {@code B} leaf (definite up to 64 bytes, otherwise 64-byte indefinite chunks). A byte string
+   * ≤64 bytes is single, else 64-byte indefinite chunks.
    * Idempotent on already-canonical input.
    */
   static byte[] canonicalizeData(byte[] cbor) {
@@ -1224,7 +1268,7 @@ final class BuiltinCbor {
         }
         yield canonicalArray(elems);
       }
-      case 4 -> encodeCborInteger(decodeCborInteger(cbor)); // minimal / tag-2|3 bignum
+      case 4 -> encodePlutusInteger(decodeCborInteger(cbor));
       case 5 -> canonicalBytes(decodeCborByteString(cbor));
       default -> cbor;
     };
