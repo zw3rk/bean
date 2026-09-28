@@ -125,6 +125,39 @@ public final class AnchoredBranchLedger {
       List<BlockValidator.BranchBlock> branch,
       LongUnaryOperator epochOfSlot,
       BlockJudge judge) {
+    return judge(anchor, branch, epochOfSlot, judge, null);
+  }
+
+  /**
+   * As {@link #judge(LedgerPoint, List, LongUnaryOperator, BlockJudge)}. A null {@code timing}
+   * skips the clock. Otherwise the time in this method that is not phase-1 or phase-2 (those are
+   * recorded by {@code judge} when it calls the timed branch judge) is state reconstruction.
+   */
+  Outcome judge(
+      LedgerPoint anchor,
+      List<BlockValidator.BranchBlock> branch,
+      LongUnaryOperator epochOfSlot,
+      BlockJudge judge,
+      MultiPeerGateTiming timing) {
+    if (timing == null) {
+      return judgeUntimed(anchor, branch, epochOfSlot, judge);
+    }
+    long phaseBefore = timing.phaseNanos();
+    long started = System.nanoTime();
+    try {
+      return judgeUntimed(anchor, branch, epochOfSlot, judge);
+    } finally {
+      long wall = System.nanoTime() - started;
+      long phase = timing.phaseNanos() - phaseBefore;
+      timing.addReconstruct(Math.max(0L, wall - phase));
+    }
+  }
+
+  private Outcome judgeUntimed(
+      LedgerPoint anchor,
+      List<BlockValidator.BranchBlock> branch,
+      LongUnaryOperator epochOfSlot,
+      BlockJudge judge) {
     if (utxo == null || blocks == null || anchor == null || epochOfSlot == null) {
       return Outcome.STATE_UNAVAILABLE;
     }

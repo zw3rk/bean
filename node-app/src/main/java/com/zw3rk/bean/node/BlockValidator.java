@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -828,23 +829,73 @@ public final class BlockValidator {
    */
   public BranchJudgement judgeBranch(
       Map<Transaction.Input, UtxoEntry> ancestorView, List<BranchBlock> branch) {
+    return judgeBranch(ancestorView, branch, null);
+  }
+
+  /**
+   * As {@link #judgeBranch(Map, List)}. A null {@code timing} runs the untimed loop. A recorder
+   * samples phase-2 then phase-1 per block and does not change the judgement lists.
+   */
+  BranchJudgement judgeBranch(
+      Map<Transaction.Input, UtxoEntry> ancestorView,
+      List<BranchBlock> branch,
+      MultiPeerGateTiming timing) {
+    if (timing == null) {
+      OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
+      List<String> phase1 = new ArrayList<>();
+      List<String> phase2 = new ArrayList<>();
+      for (BranchBlock b : branch) {
+        for (String d : phase2DivergencesOver(threaded, b.body())) {
+          phase2.add("slot " + b.slot() + ": " + d);
+        }
+        for (String d : divergencesOver(threaded, b.slot(), b.body())) {
+          phase1.add("slot " + b.slot() + ": " + d);
+        }
+      }
+      return new BranchJudgement(phase1, phase2);
+    }
     OverlayUtxoMap threaded = new OverlayUtxoMap(ancestorView);
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
     for (BranchBlock b : branch) {
+      int redeemers = redeemerCount(b.body());
+      long phase2Start = System.nanoTime();
       for (String d : phase2DivergencesOver(threaded, b.body())) {
         phase2.add("slot " + b.slot() + ": " + d);
       }
+      long phase2Nanos = System.nanoTime() - phase2Start;
+      long phase1Start = System.nanoTime();
       for (String d : divergencesOver(threaded, b.slot(), b.body())) {
         phase1.add("slot " + b.slot() + ": " + d);
       }
+      long phase1Nanos = System.nanoTime() - phase1Start;
+      timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
     }
     return new BranchJudgement(phase1, phase2);
   }
 
   /** As {@link #judgeBranch}, against the live view — forward extensions only. */
   public BranchJudgement judgeBranchFromLiveTip(List<BranchBlock> branch) {
-    return judgeBranch(liveView, branch);
+    return judgeBranch(liveView, branch, null);
+  }
+
+  /** As {@link #judgeBranchFromLiveTip(List)}, recording into {@code timing} when it is non-null. */
+  BranchJudgement judgeBranchFromLiveTip(List<BranchBlock> branch, MultiPeerGateTiming timing) {
+    return judgeBranch(liveView, branch, timing);
+  }
+
+  private static int redeemerCount(ConwayBlockBody body) {
+    int count = 0;
+    for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
+      if (!transaction.decoded()) {
+        continue;
+      }
+      WitnessSet witnesses = transaction.witnessSet();
+      if (witnesses != null && witnesses.redeemers() != null) {
+        count += witnesses.redeemers().size();
+      }
+    }
+    return count;
   }
 
   /**

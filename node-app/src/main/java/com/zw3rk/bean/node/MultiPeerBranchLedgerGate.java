@@ -74,6 +74,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * default flip on every deployment, with no soak evidence behind it. What is fail-closed here is
  * the narrower promise: an operator who explicitly asks for {@code enforce} must never have that
  * request silently dropped — see {@link #requireValidatorUnderEnforce}.
+ *
+ * <p><b>Adoption-latency samples.</b> {@code -Dcardano.bean.multipeer.ledgerGate.timing=true}
+ * records gate total, phase-1, phase-2, and ancestor-state reconstruction. The property is
+ * default-off. Unset, {@link #configure} installs no recorder and the judge calls are the untimed
+ * ones. The samples never change a verdict.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -108,6 +113,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final Mode mode;
   private final boolean strictWireEnforce;
   private final AnchoredBranchLedger ancestors;
+  /** Null unless {@link MultiPeerGateTiming#PROPERTY} was true at {@link #configure}. */
+  private final MultiPeerGateTiming timing;
 
   private final AtomicLong validated = new AtomicLong();
   private final AtomicLong divergent = new AtomicLong();
@@ -128,10 +135,20 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       Mode mode,
       boolean strictWireEnforce,
       AnchoredBranchLedger ancestors) {
+    this(validator, mode, strictWireEnforce, ancestors, null);
+  }
+
+  private MultiPeerBranchLedgerGate(
+      BlockValidator validator,
+      Mode mode,
+      boolean strictWireEnforce,
+      AnchoredBranchLedger ancestors,
+      MultiPeerGateTiming timing) {
     this.validator = validator;
     this.mode = mode;
     this.strictWireEnforce = strictWireEnforce;
     this.ancestors = ancestors;
+    this.timing = timing;
   }
 
   /** The configured mode, read once from {@link #MODE_PROPERTY}. */
@@ -191,7 +208,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (validator == null || mode == Mode.OFF) {
       return null;
     }
-    return new MultiPeerBranchLedgerGate(validator, mode, strictWireEnforce, ancestors);
+    MultiPeerGateTiming samples = MultiPeerGateTiming.enabled() ? new MultiPeerGateTiming() : null;
+    return new MultiPeerBranchLedgerGate(validator, mode, strictWireEnforce, ancestors, samples);
   }
 
   /**
@@ -233,6 +251,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return mode;
   }
 
+  /** Samples for this gate, or null when the timing flag was off at {@link #configure}. */
+  public MultiPeerGateTiming timing() {
+    return timing;
+  }
+
   public long validatedBranches() {
     return validated.get();
   }
@@ -261,6 +284,19 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   @Override
   public Verdict validate(
+      LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+    if (timing == null) {
+      return validateNow(ancestor, forwardExtend, branch);
+    }
+    long started = System.nanoTime();
+    try {
+      return validateNow(ancestor, forwardExtend, branch);
+    } finally {
+      timing.addGateTotal(System.nanoTime() - started);
+    }
+  }
+
+  private Verdict validateNow(
       LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
     if (mode == Mode.OFF || validator == null || branch == null || branch.isEmpty()) {
       return Verdict.valid();
@@ -297,7 +333,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     BlockValidator.BranchJudgement judgement;
     try {
-      judgement = validator.judgeBranchFromLiveTip(blocks);
+      judgement =
+          timing == null
+              ? validator.judgeBranchFromLiveTip(blocks)
+              : validator.judgeBranchFromLiveTip(blocks, timing);
     } catch (RuntimeException thrown) {
       // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
       // inability to judge, so it maps to INVALID rather than STATE_UNAVAILABLE.
@@ -326,17 +365,20 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     List<String> phase2 = new ArrayList<>();
     AnchoredBranchLedger.Outcome outcome;
     try {
+      AnchoredBranchLedger.BlockJudge perBlock =
+          (fork, block) -> {
+            BlockValidator.BranchJudgement j =
+                timing == null
+                    ? fork.judgeBranchFromLiveTip(List.of(block))
+                    : fork.judgeBranchFromLiveTip(List.of(block), timing);
+            phase1.addAll(j.phase1());
+            phase2.addAll(j.phase2());
+            return true; // record every block, as the forward path does
+          };
       outcome =
-          ancestors.judge(
-              anchor,
-              blocks,
-              validator.epochOfSlot(),
-              (fork, block) -> {
-                BlockValidator.BranchJudgement j = fork.judgeBranchFromLiveTip(List.of(block));
-                phase1.addAll(j.phase1());
-                phase2.addAll(j.phase2());
-                return true; // record every block, as the forward path does
-              });
+          timing == null
+              ? ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock)
+              : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
     } catch (RuntimeException thrown) {
       return invalidVerdict("validation threw: " + thrown, true);
     }

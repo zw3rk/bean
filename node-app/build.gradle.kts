@@ -436,6 +436,26 @@ tasks.register<JavaExec>("monitoredSoak") {
     }
 }
 
+// Adoption-latency samples for the multi-peer branch ledger gate. The timing flag is on for this
+// process only. It does not set the gate mode (the main constructs MONITOR) and it does not set
+// any *.blockEnforce or script-plan property.
+//   gradle :node-app:gateLatency -PgateArgs="--snapshot <dir> --chunks <dir> --network preview --out report.json --work <dir>"
+tasks.register<JavaExec>("gateLatency") {
+    group = "verification"
+    description = "Time MultiPeerBranchLedgerGate per block over settled chunks. Default-off in the node."
+    mainClass.set("com.zw3rk.bean.node.bench.MultiPeerGateLatencyMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    maxHeapSize = project.findProperty("gateHeap")?.toString() ?: "8g"
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    systemProperty("cardano.bean.multipeer.ledgerGate.timing", "true")
+    (System.getProperty("cardano.bean.libsodium.path") ?: resolveLibsodiumPath())?.let {
+        systemProperty("cardano.bean.libsodium.path", it)
+    }
+    if (project.hasProperty("gateArgs")) {
+        args((project.property("gateArgs") as String).trim().split(Regex("\\s+")).filter { it.isNotEmpty() })
+    }
+}
+
 // From-genesis validating replay over a local ImmutableDB (genesis-sync #5): seed the Byron AVVM
 // genesis, replay genesis→tip validating vkey witnesses + ADA value conservation, carrying the UTxO
 // across era boundaries. The heap default is large because the live UTxO grows toward the tip.
