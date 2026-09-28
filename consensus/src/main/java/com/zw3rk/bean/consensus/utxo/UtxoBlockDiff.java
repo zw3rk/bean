@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus.utxo;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.StandaloneTxEnvelope;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
@@ -24,7 +25,6 @@ import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -250,16 +250,10 @@ public final class UtxoBlockDiff {
    * #172-B best-effort skip logs it, exactly as it would have logged the decode failure.
    */
   private static Envelope openEnvelope(byte[] ebTx) {
-    if (!isCborArray(ebTx)) {
-      return new Envelope(ebTx, true);
-    }
-    CborReader r = new CborReader(MemorySegment.ofArray(ebTx));
-    r.readArrayHeader();
-    byte[] rawBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    r.readRawItem(); // witness_set
-    // is_valid is present iff the next token is a boolean (upstream peekTokenType), never judged
-    // by the count: an indefinite envelope has none, and `n < 4` read its `false` as valid (D-ENV).
-    return new Envelope(rawBody, !r.atBool() || r.readBool());
+    // Same record-size rules as StandaloneTxEnvelope.open (decodeRecordNamed): a definite 4-array
+    // whose third item is not a bool is rejected, and an indefinite encoding must end on the break.
+    StandaloneTxEnvelope.Opened opened = StandaloneTxEnvelope.open(ebTx);
+    return new Envelope(opened.rawBody(), opened.valid());
   }
 
   /**

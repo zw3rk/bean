@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -161,6 +162,9 @@ public final class Mux implements AutoCloseable {
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
   // N-SDU: the deadline for one SDU, from its first header byte to its last payload byte.
   private volatile int sduReadTimeoutMillis = DEFAULT_SDU_READ_TIMEOUT_MILLIS;
+  // The scheduler that arms that deadline. Production uses WRITE_WATCHDOG; tests inject one that
+  // can hold the task after it has been accepted so the cancel race is deterministic.
+  private volatile ScheduledExecutorService sduWatchdog = WRITE_WATCHDOG;
   // Set by the SDU watchdog when it closes the bearer, so the read failure names the deadline.
   private volatile boolean sduTimedOut;
   private volatile boolean running;
@@ -180,6 +184,10 @@ public final class Mux implements AutoCloseable {
   // N-PROMO: the pending one-shot watch for the first delivered SDU outside an excluded id set
   // (see firstIngressOutside); null when none is pending. One volatile read per SDU when idle.
   private volatile IngressWatch ingressWatch;
+  // Install, noteIngress and failIngressWatch share this lock. Two volatiles are not enough:
+  // a write to closed does not happen-before a read of ingressWatch, so close and register can
+  // each miss the other and leave the future pending (Dekker).
+  private final Object ingressWatchLock = new Object();
 
   private record IngressWatch(Set<Integer> excluded, CompletableFuture<Integer> seen) {}
 
@@ -234,32 +242,40 @@ public final class Mux implements AutoCloseable {
    */
   public CompletableFuture<Integer> firstIngressOutside(Set<Integer> excluded) {
     IngressWatch watch = new IngressWatch(Set.copyOf(excluded), new CompletableFuture<>());
-    synchronized (this) {
+    synchronized (ingressWatchLock) {
       if (ingressWatch != null) {
         throw new IllegalStateException("an ingress watch is already pending on this bearer");
       }
       ingressWatch = watch;
-    }
-    // close()/ingress teardown set closed BEFORE they read ingressWatch; we set ingressWatch
-    // BEFORE we read closed. Both are volatile, so at least one side sees the other: the watch is
-    // never left pending on a dead bearer.
-    if (closed) {
-      failIngressWatch();
+      // close() stores closed before it takes this lock, so a close that already happened is
+      // visible here, and a close that has not yet taken the lock will fail the watch itself.
+      if (closed) {
+        failIngressWatchLocked();
+      }
     }
     return watch.seen();
   }
 
   /** Complete the pending watch if {@code protocolId} is outside its excluded set. */
   private void noteIngress(int protocolId) {
-    IngressWatch watch = ingressWatch;
-    if (watch != null && !watch.excluded().contains(protocolId)) {
-      ingressWatch = null;
-      watch.seen().complete(protocolId);
+    synchronized (ingressWatchLock) {
+      IngressWatch watch = ingressWatch;
+      if (watch != null && !watch.excluded().contains(protocolId)) {
+        ingressWatch = null;
+        watch.seen().complete(protocolId);
+      }
     }
   }
 
   /** Fail the pending watch (if any): the bearer is gone, so the evidence can never arrive. */
   private void failIngressWatch() {
+    synchronized (ingressWatchLock) {
+      failIngressWatchLocked();
+    }
+  }
+
+  /** Caller holds {@link #ingressWatchLock}. */
+  private void failIngressWatchLocked() {
     IngressWatch watch = ingressWatch;
     if (watch != null) {
       ingressWatch = null;
@@ -295,6 +311,12 @@ public final class Mux implements AutoCloseable {
    */
   Mux sduReadTimeoutMillis(int millis) {
     this.sduReadTimeoutMillis = millis;
+    return this;
+  }
+
+  /** Test seam: arm N-SDU deadlines on {@code watchdog} instead of {@link #WRITE_WATCHDOG}. */
+  Mux sduWatchdog(ScheduledExecutorService watchdog) {
+    this.sduWatchdog = watchdog == null ? WRITE_WATCHDOG : watchdog;
     return this;
   }
 
@@ -708,10 +730,22 @@ public final class Mux implements AutoCloseable {
   private Sdu readSdu(byte[] header) {
     int got = bearer.readSome(header, 0, SduHeader.SIZE);
     int timeoutMillis = sduReadTimeoutMillis;
+    // Same race as writeWithDeadline: cancel(false) does not stop a task that has already been
+    // dequeued. Whichever of the read and the watchdog flips settled first wins, so a deadline
+    // that fires as the SDU completes does not close a healthy bearer.
+    AtomicBoolean settled = new AtomicBoolean(false);
     ScheduledFuture<?> watchdog =
         timeoutMillis > 0
-            ? WRITE_WATCHDOG.schedule(
-                this::sduDeadlineExpired, timeoutMillis, TimeUnit.MILLISECONDS)
+            ? sduWatchdog.schedule(
+                () -> {
+                  if (settled.compareAndSet(false, true)) {
+                    sduTimedOut = true; // only a watchdog that won the race
+                    closedLocally = true; // our teardown (peer stalled mid-SDU), not a peer reset
+                    bearer.close();
+                  }
+                },
+                timeoutMillis,
+                TimeUnit.MILLISECONDS)
             : null;
     try {
       if (got < SduHeader.SIZE) {
@@ -779,17 +813,10 @@ public final class Mux implements AutoCloseable {
       }
       throw e;
     } finally {
-      if (watchdog != null) {
-        watchdog.cancel(false);
+      if (watchdog != null && settled.compareAndSet(false, true)) {
+        watchdog.cancel(false); // the read settled first — the watchdog must not close the bearer
       }
     }
-  }
-
-  /** The SDU deadline expired: close the bearer so the blocked read throws (N-SDU). */
-  private void sduDeadlineExpired() {
-    sduTimedOut = true;
-    closedLocally = true; // our teardown (peer stalled mid-SDU), not a peer reset
-    bearer.close();
   }
 
   /**

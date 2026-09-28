@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
+import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -40,9 +41,15 @@ import java.lang.foreign.ValueLayout;
  * governance fold had none — so a certified EB's proposals and votes were invisible to governance
  * even once its closure was delivered. One seam, one answer, both folds.
  */
-final class StandaloneTxEnvelope {
+public final class StandaloneTxEnvelope {
 
   private StandaloneTxEnvelope() {}
+
+  /**
+   * A standalone transaction opened far enough to name its body and its {@code is_valid}, without
+   * decoding the body. {@code valid} is {@code true} when the flag is absent.
+   */
+  public record Opened(byte[] rawBody, boolean valid) {}
 
   /**
    * True iff {@code cbor} begins with a CBOR array header (major type 4) — the standalone-tx wire
@@ -72,24 +79,63 @@ final class StandaloneTxEnvelope {
   }
 
   /**
-   * The {@code is_valid} of a standalone transaction, read structurally: the flag is present when
-   * the item after the witness set is a boolean, and a bare body map is always valid (Dijkstra moved
-   * validity to block level, so its 3-element envelope carries no flag).
-   *
-   * <p>Presence is decided by the next <b>token</b>, as upstream's {@code peekTokenType >>= \case
-   * TypeBool} does ({@code AlonzoTx} / {@code DijkstraTx} decoders, cardano-ledger {@code
-   * a8202cd7f3}), never by the element count (review finding D-ENV): an indefinite envelope reports
-   * no count, so {@code n < 4 || readBool()} read {@code 9F body wits F4 aux FF} — a
-   * phase-2-invalid transaction — as valid. For a definite envelope the two rules agree.
+   * The {@code is_valid} of a standalone transaction. A bare body map is always valid. A malformed
+   * record (the wrong definite length, or an indefinite encoding that does not end on the break)
+   * throws, as {@link #open} does.
    */
   static boolean isValid(byte[] payload) {
-    if (!isCborArray(payload)) {
-      return true;
+    return open(payload).valid();
+  }
+
+  /**
+   * Open a standalone transaction the way cardano-ledger's {@code decodeRecordNamed} does
+   * (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/Tx.hs} and {@code Dijkstra/Tx.hs}).
+   *
+   * <p>A bare body map is always valid. An array is {@code [body, witness_set, auxiliary_data]} or
+   * {@code [body, witness_set, is_valid, auxiliary_data]}. The flag is present only when the token
+   * after the witness set is a bool ({@code peekTokenType >>= \case TypeBool}). The expected length
+   * is then 4, otherwise 3, and a definite header must equal that length ({@code matchSize}). An
+   * indefinite encoding must end with the break after the auxiliary item ("Excess terms in
+   * array"). A 4-element array whose third item is not a bool is length 4 against an expected 3 and
+   * is rejected — {@code n < 4 || readBool()} and {@code !atBool() || readBool()} both got this
+   * wrong, the second by treating the missing flag as "valid".
+   */
+  public static Opened open(byte[] payload) {
+    if (payload == null || payload.length == 0 || !isCborArray(payload)) {
+      return new Opened(payload, true);
     }
     CborReader r = new CborReader(MemorySegment.ofArray(payload));
-    r.readArrayHeader();
-    r.readRawItem(); // body
+    long n = r.readArrayHeader();
+    if (n >= 0 && n != 3 && n != 4) {
+      throw new CborException(
+          "standalone tx envelope has " + n + " elements; expected 3 or 4");
+    }
+    byte[] rawBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
     r.readRawItem(); // witness_set
-    return !r.atBool() || r.readBool();
+    boolean flag = r.atBool();
+    boolean valid = true;
+    if (flag) {
+      valid = r.readBool();
+    } else if (n < 0 && r.atBreak()) {
+      throw new CborException("standalone tx envelope ended before auxiliary_data");
+    }
+    r.readRawItem(); // auxiliary_data / null
+    int expected = flag ? 4 : 3;
+    if (n >= 0) {
+      if (n != expected) {
+        throw new CborException(
+            "standalone tx envelope has "
+                + n
+                + " elements; expected "
+                + expected
+                + (flag ? " (is_valid present)" : " (is_valid absent)"));
+      }
+    } else if (!r.tryReadBreak()) {
+      throw new CborException("excess terms in an indefinite transaction envelope");
+    }
+    if (r.hasRemaining()) {
+      throw new CborException("trailing bytes after transaction envelope");
+    }
+    return new Opened(rawBody, valid);
   }
 }
