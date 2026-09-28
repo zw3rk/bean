@@ -54,23 +54,17 @@ import java.util.function.Function;
  * <h2>Which parameters map to pass</h2>
  *
  * The caller supplies the lookup, deliberately. Upstream freezes the BLS key into the snapshot
- * alongside σ; bean does not snapshot pool parameters at all, so a snapshot-consistent key is not
- * available and the caller must choose. Passing {@code LedgerState::currentPoolParametersOf} is the
- * consistent choice today, because {@code poolDistributionForEpoch} already takes each pool's VRF
- * key hash from the <em>live</em> {@code registeredPools} map rather than from the frozen snapshot
- * — so the join stays internally consistent with the distribution bean already serves.
+ * alongside σ, and seats the ONE committee it uses for votes and certificates from that snapshot.
+ * The node's production lookup is therefore the key frozen into the {@code set} snapshot, with
+ * upstream's expiry ({@code LeiosLedgerCertVerifier.frozenKeyLookup} in node-app) — for the
+ * certificate committee since L-CERT C2, and for the vote committee since VOTE-COMMITTEE-LIVE-KEYS.
+ * A live-registration lookup ({@code LedgerState::currentPoolParametersOf}) seats a key registered
+ * or rotated in epoch {@code N} before the network does ({@code N+2}): inside that window bean's
+ * votes for the pool would not verify for anyone else.
  *
- * <p><b>Known divergence, for the LEGACY slot only.</b> A pool that re-registers with a new {@code
- * pool_params.leios_key} mid-epoch is picked up here immediately, while a node reading a frozen
- * {@code PoolDistr} keeps the old key until the snapshot rotates. Inside that window bean would
- * seat a key the network does not, and that pool's votes would not verify for bean (and bean's
- * would not verify for it, if it were one of bean's own). Nothing at this layer can fix it: the
- * legacy slot carries no epoch, so there is nothing to judge visibility against.
- *
- * <p>The <b>dedicated</b> tag-19 registration (cardano-ledger#6048) does carry one, and that
- * divergence is closed for it — see {@link LeiosVotingKeys}, which applies upstream's two-boundary
- * activation and its expiry bound before a key may seat anything. The dedicated source is
- * preferred; the legacy slot remains the fallback until the merged era confirms it is gone.
+ * <p>The <b>dedicated</b> tag-19 registration (cardano-ledger#6048, {@link LeiosVotingKeys}) did
+ * not ship at the respin pins, so no network produces one; the node passes {@link
+ * LeiosVotingKeys#NONE} for both committees (L-CERT R2).
  */
 public final class LeiosBlsStakeLoader {
 

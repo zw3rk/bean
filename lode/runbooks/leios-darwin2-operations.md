@@ -261,8 +261,13 @@ envelopes as well as a single one:
 ]
 ```
 
-bean votes with whichever key the seat's on-chain `leios_key` names, so keeping the previous key
-alongside the new one carries the pool across the rotation boundary. A single-envelope file is
+bean votes with whichever key the seat names, so keeping the previous key alongside the new one
+carries the pool across the rotation. The seat names the key frozen into the stake snapshot, not
+the live registration (VOTE-COMMITTEE-LIVE-KEYS, the same rule the network and bean's certificate
+check use): a key registered in epoch N is seated from **N+2**. Until then the seat keeps the
+previous key (or stays keyless, if the pool had none), so keep the previous key in the file for at
+least two epoch boundaries after the registration. A node holding only the new key does not vote
+for the pool in that window, by design: its votes would not verify for anyone else. A single-envelope file is
 unchanged and still loads as exactly one key. Every envelope must be valid — one malformed member
 fails the load rather than half-configuring the pool.
 
