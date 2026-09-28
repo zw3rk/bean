@@ -834,6 +834,9 @@ final class ProducerWiring {
       java.util.function.LongUnaryOperator ebRefScriptCap) {
     return slot -> {
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
+      // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
+      // list was validated under the previous parameters — packing it would sign a stale tx.
+      long forgeEpoch = mempool == null ? 0L : mempool.forgeViewEpoch();
       List<Mempool.Tx> heldSnapshot = mempool == null ? List.of() : mempool.forgeSnapshot();
       int held = heldSnapshot.size();
       ForgeTelemetrySink configured = telemetry == null ? null : telemetry.get();
@@ -907,8 +910,14 @@ final class ProducerWiring {
       // FORGE-REFSCRIPT-BUDGET: the body may resolve at most maxRefScriptSizePerBlock bytes of
       // reference scripts. Budget the RB body only — what it leaves stays in the EB overflow share
       // below — and withhold any child whose parent fell past the budget (M-FORGEDEP).
+      // Recheck immediately before packing. The list above may have been copied before the rebuild.
       int major = protocolMajor.getAsInt();
       Mempool.ForgeValidationState parentState = mempool.forgeValidationState();
+      if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
+        capturedEbOverflow.set(List.of());
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        return List.of();
+      }
       List<Mempool.Tx> bodyCandidates =
           retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
       bodyCandidates = withholdDescendantsOfWithheld(forgeSnapshot, bodyCandidates, slot, sink);
