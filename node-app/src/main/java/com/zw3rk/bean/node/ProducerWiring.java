@@ -464,12 +464,24 @@ final class ProducerWiring {
    * ancestor of every candidate. A pre-filtered list must first pass {@link
    * #withholdDescendantsOfWithheld} (M-FORGEDEP).
    */
+  /**
+   * One-shot probe invoked at the start of {@link #packForForgeRechecked}. Production leaves it
+   * null. A test arms a protocol-parameter rebuild here to show the body supplier must not return
+   * a snapshot copied before that rebuild.
+   */
+  static Runnable forgePackProbe;
+
   static BlockPacker.Packed<Mempool.Tx> packForForgeRechecked(
       List<Mempool.Tx> snapshot,
       BlockPacker.Limits limits,
       long extraBodyBytes,
       RewardAccountView rewardAccounts,
       Mempool.ForgeValidationState parentState) {
+    Runnable probe = forgePackProbe;
+    forgePackProbe = null;
+    if (probe != null) {
+      probe.run();
+    }
     BlockPacker.Packed<Mempool.Tx> packed =
         packMempoolSnapshotForForge(snapshot, limits, extraBodyBytes);
     List<Mempool.Tx> forgeable =
@@ -940,6 +952,13 @@ final class ProducerWiring {
       List<Mempool.Tx> bodyCandidates =
           retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
       bodyCandidates = withholdDescendantsOfWithheld(forgeSnapshot, bodyCandidates, slot, sink);
+      // The budget walk is long enough for a pparams rebuild to arm. The snapshot above was copied
+      // under the previous epoch; packing it would sign a stale body (WS23).
+      if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
+        capturedEbOverflow.set(List.of());
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        return List.of();
+      }
       BlockPacker.Packed<Mempool.Tx> packed =
           packForForgeRechecked(
               bodyCandidates,
@@ -960,6 +979,13 @@ final class ProducerWiring {
                 ebRefScriptCap.applyAsLong(slot),
                 slot,
                 sink);
+      }
+      // packForForgeRechecked and the EB cap run after the pre-pack check. A rebuild that arms
+      // inside either one has already moved the epoch; do not sign that body or its overflow.
+      if (mempool.forgeViewEpoch() != forgeEpoch || mempool.forgeRebuildPending()) {
+        capturedEbOverflow.set(List.of());
+        submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+        return List.of();
       }
       capturedEbOverflow.set(overflow);
       submitForgeBodyTelemetry(
