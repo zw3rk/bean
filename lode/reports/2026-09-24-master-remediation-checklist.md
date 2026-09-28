@@ -499,6 +499,9 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [ ] **DIJKSTRA-LIST-REDEEMERS** — upstream `Alonzo/TxWits.hs:552-583` (`a8202cd7f3`) refuses list-encoded redeemers from PV12 and requires non-empty redeemers from PV9; bean has no PV12 check, so the magic-164 mempool/forge can carry a tx stock nodes cannot decode. Grok WS28 addendum.
 - [ ] **WS23 addendum — protocol major is a parameter** — `setProtocolMajor`/`setDijkstraTip` change `effectiveProtocolMajor()` without arming the forge withhold or a rebuild; the enact sink calls them after `setProtocolParams`'s rebuild, so a 9→10 hard fork keeps a held set judged under the old major. Grok WS23.
 
+- [ ] **SOAK-WDRL-MAINNET-500ADA (WS19 mainnet soak, e652)** — slot 196,855,068, tx `b285b777…` withdraws exactly 500,000,000 lovelace (= mainnet poolDeposit) from a reward account bean holds at 0 ⇒ `IncompleteWithdrawals`, which is ENFORCED on single-peer follow (wedge) and is also a σ error. First suspect: a pool-retirement deposit refund (POOLREAP) missing, e.g. a retirement already scheduled in the snapshot. Grok WS34.
+- [ ] **SOAK-WDRL-PREPROD-UNDERCREDIT (WS31 full preprod soak, e311 → slot 134.8M)** — 16 withdrawals where bean's reward balance is 1–8,636 lovelace SHORT of what the chain withdrew; not proportional to balance ⇒ likely per-pool reward differences at the boundaries crossed. Same wedge/σ class. Grok WS35: σ oracle over the preprod window, first divergent field vs Koios.
+
 ## Not findings — tracked so they are not rediscovered
 
 - [x] **P4 architectural debt — RESOLVED 2026-09-24: there are no 16 missing items.** The "18" is a
