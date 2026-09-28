@@ -1683,6 +1683,65 @@ public final class ConwayTx {
   }
 
   /**
+   * Redeemer-container rules from cardano-ledger {@code a8202cd7f3}, {@code
+   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:552-583}.
+   *
+   * <p>From protocol version 9 the redeemer value, when key 5 is present, must be non-empty ({@code
+   * Expected redeemers map to be non-empty} / {@code Empty list found, expected non-empty}). From
+   * protocol version 12 only the map form is legal ({@code List encoding of redeemers not supported
+   * starting with PV 12}); the list form stays legal below that, including on a pre-PV12 block.
+   * Absent key 5 is the ordinary "no redeemers" witness set and is not this check. A negative
+   * major is "no version supplied" and checks nothing, so historical unversioned decoders stay as
+   * they are.
+   *
+   * @throws IllegalStateException when the container is illegal at {@code protocolMajor}
+   */
+  public static void requireRedeemerEncoding(byte[] witnessSet, int protocolMajor) {
+    if (witnessSet == null || protocolMajor < 9) {
+      return;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(witnessSet));
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      if (key != 5) {
+        r.skipValue();
+        continue;
+      }
+      int shape = r.peekMajorType();
+      if (shape != 5) {
+        if (protocolMajor >= 12) {
+          throw new IllegalStateException(
+              "List encoding of redeemers not supported starting with PV 12");
+        }
+        if (shape == 6) {
+          r.readTag();
+          shape = r.peekMajorType();
+        }
+        if (shape == 4 && emptyCollection(r)) {
+          throw new IllegalStateException("Empty list found, expected non-empty");
+        }
+        return;
+      }
+      if (emptyCollection(r)) {
+        throw new IllegalStateException("Expected redeemers map to be non-empty");
+      }
+      return;
+    }
+  }
+
+  /** True when the map or array about to be read has no elements, definite or indefinite. */
+  private static boolean emptyCollection(CborReader r) {
+    long count = r.peekMajorType() == 5 ? r.readMapHeader() : r.readArrayHeader();
+    if (count == 0) {
+      return true;
+    }
+    // Indefinite and already at the break: empty. tryReadBreak does not consume a real element.
+    return count < 0 && r.tryReadBreak();
+  }
+
+  /**
    * Decode the redeemers witness (witness-set key 5). Conway encodes redeemers as a map {@code {
    * [tag, index] => [data, ex_units] }}; earlier eras use an array {@code [ [tag, index, data,
    * ex_units], ... ]} (optionally set-tagged). Either way each redeemer carries one plutus_data and

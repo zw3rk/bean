@@ -1039,6 +1039,14 @@ public final class LedgerValidator implements AdmissionRules {
 
   private void applyBlockTransaction(ConwayBlockBody.BlockTransaction blockTx, OptionalLong slot) {
     Transaction tx = blockTx.tx();
+    // The block path's redeemer-container rule, at the ENACTED major. A PV12 list (or an empty
+    // container from PV9) is a decode failure upstream, so it is a phase-1 failure here. Below
+    // PV12 a list is still legal (a8202cd7f3, Alonzo/TxWits.hs:552-583).
+    try {
+      ConwayTx.requireRedeemerEncoding(blockTx.witnessBytes(), protocolMajor);
+    } catch (IllegalStateException refused) {
+      throw new ValidationException(refused.getMessage());
+    }
     // These hold regardless of the phase-2 outcome (checked in UTXO, before scripts).
     requireValidityInterval(tx, slot);
     requireMaxTxSize(blockTx.size());

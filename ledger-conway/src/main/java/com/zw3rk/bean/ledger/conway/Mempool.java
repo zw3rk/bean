@@ -2267,6 +2267,10 @@ public final class Mempool {
       // enforcement target (M-06/M-07 deferral).
       StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
       tx = Tx.decode(standaloneTxCbor);
+      // PV12 list redeemers, and empty redeemer containers from PV9. Checked on the raw witness
+      // bytes so N2C and TxSubmission admission refuse what a stock node cannot decode
+      // (cardano-ledger a8202cd7f3, Alonzo/TxWits.hs:552-583). Below PV12 the list form stays.
+      ConwayTx.requireRedeemerEncoding(tx.rawWitnessSet(), effectiveProtocolMajor());
     } catch (RuntimeException e) {
       return observed(
           standaloneTxCbor,

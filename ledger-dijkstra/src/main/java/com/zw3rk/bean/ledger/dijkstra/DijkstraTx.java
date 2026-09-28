@@ -211,6 +211,10 @@ public final class DijkstraTx {
    * unchanged (both paths reject); only the diagnosis is now truthful.
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
+    // Dijkstra's protocol major is 12 (ProtVerLow = ProtVerHigh). A list-encoded or empty
+    // redeemer container fails here, outside the novelty catch, so it is not deferred as a
+    // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583).
+    ConwayTx.requireRedeemerEncoding(rawWitnessSet, 12);
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
     } catch (IllegalStateException | CborException malformedOrNovel) {
