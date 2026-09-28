@@ -62,9 +62,12 @@ import java.util.function.LongUnaryOperator;
  * <p><b>Protocol major.</b> Each block's validator is a {@link BlockValidator#forkForEpoch} fork,
  * armed with the parameters and the protocol major in force for that block's epoch (L-A4r). A block
  * in an epoch the live tip has not entered yet gets what that boundary enacts when it is already
- * decided ({@link BlockValidator#scheduleProtocolParams}, L-A4r-AHEAD): today only the boundary
- * after a snapshot boot, from the snapshot's {@code futurePParams}. Otherwise it gets the latest
- * known parameters and major.
+ * decided: the snapshot's {@code futurePParams} for {@code bootstrapEpoch + 1} ({@link
+ * BlockValidator#scheduleProtocolParams}), and the frozen pulser's decided parameters and major for
+ * every later boundary ({@link BlockValidator#followFrozenPulser}, L-A4r-AHEAD). If that result is
+ * not stored, the branch is {@link Outcome#STATE_UNAVAILABLE}. It is never judged under the latest
+ * known parameters. ENFORCE then refuses and MONITOR counts, which is the gate's existing answer
+ * for this outcome.
  */
 public final class AnchoredBranchLedger {
 

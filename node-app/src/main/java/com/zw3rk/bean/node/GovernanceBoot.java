@@ -270,6 +270,12 @@ final class GovernanceBoot {
                     + " candidate pparams for the cardano-node soak); enacted gov-action deposits"
                     + " are returned at enactment",
             seed.origin()));
+    // L-A4r-AHEAD: a candidate in E+1, while the tip is still in E, is judged under this monitor's
+    // frozen pulser. Every boundary, not only the snapshot's futurePParams. A missing freeze is
+    // unavailable on the fork path.
+    if (blockValidatorForEnact != null) {
+      blockValidatorForEnact.followFrozenPulser(ratifyMonitor);
+    }
     return ratifyMonitor;
   }
 
