@@ -202,6 +202,14 @@ public final class BlockValidator {
   private final Map<MonitoredRule, Long> monitoredDivergences = new EnumMap<>(MonitoredRule.class);
   private final Map<MonitoredRule, List<String>> monitoredDetails = new EnumMap<>(MonitoredRule.class);
 
+  /**
+   * Samples kept per detail list for the life of this validator. A rule that diverges on every
+   * block must not retain every message: the counters above stay exact, and each list keeps the
+   * first samples only. One cap per monitored rule, and one each for script integrity and the
+   * script plan.
+   */
+  static final int DIVERGENCE_DETAIL_CAP = 64;
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -1026,7 +1034,10 @@ public final class BlockValidator {
     return monitoredDivergences.getOrDefault(rule, 0L);
   }
 
-  /** Each count-mode failure of {@code rule}. The message carries the tx id, or is block-scoped. */
+  /**
+   * The first {@link #DIVERGENCE_DETAIL_CAP} count-mode failures of {@code rule}. The message
+   * carries the tx id, or is block-scoped. Later failures are counted and not stored.
+   */
   public List<String> monitoredDivergenceDetails(MonitoredRule rule) {
     return List.copyOf(monitoredDetails.getOrDefault(rule, List.of()));
   }
@@ -1039,6 +1050,7 @@ public final class BlockValidator {
     return scriptIntegrityDivergences;
   }
 
+  /** The first {@link #DIVERGENCE_DETAIL_CAP} integrity mismatches. The count is not capped. */
   public List<String> scriptIntegrityDivergenceDetails() {
     return List.copyOf(scriptIntegrityDetails);
   }
@@ -1051,24 +1063,60 @@ public final class BlockValidator {
     return scriptPlanDivergences;
   }
 
+  /** The first {@link #DIVERGENCE_DETAIL_CAP} script-plan failures. The count is not capped. */
   public List<String> scriptPlanDivergenceDetails() {
     return List.copyOf(scriptPlanDetails);
   }
 
   private void absorbMonitored(LedgerValidator validator) {
     for (MonitoredRule rule : MonitoredRule.values()) {
-      monitoredJudged.merge(rule, validator.monitoredJudged(rule), Long::sum);
-      monitoredDivergences.merge(rule, validator.monitoredDivergenceCount(rule), Long::sum);
-      List<String> details = validator.monitoredDivergenceDetails(rule);
-      if (!details.isEmpty()) {
-        monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()).addAll(details);
-      }
+      recordMonitored(
+          rule,
+          validator.monitoredJudged(rule),
+          validator.monitoredDivergenceCount(rule),
+          validator.monitoredDivergenceDetails(rule));
     }
-    scriptIntegrityJudged += validator.scriptIntegrityJudgedCount();
-    scriptIntegrityDivergences += validator.scriptIntegrityDivergenceCount();
-    scriptIntegrityDetails.addAll(validator.scriptIntegrityDivergenceDetails());
-    scriptPlanJudged += validator.scriptPlanJudgedCount();
-    scriptPlanDivergences += validator.scriptPlanDivergenceCount();
-    scriptPlanDetails.addAll(validator.scriptPlanDivergenceDetails());
+    recordScriptIntegrity(
+        validator.scriptIntegrityJudgedCount(),
+        validator.scriptIntegrityDivergenceCount(),
+        validator.scriptIntegrityDivergenceDetails());
+    recordScriptPlan(
+        validator.scriptPlanJudgedCount(),
+        validator.scriptPlanDivergenceCount(),
+        validator.scriptPlanDivergenceDetails());
+  }
+
+  /** Lifetime fold of one rule. Package-visible so a test can feed 10k samples without a block. */
+  void recordMonitored(MonitoredRule rule, long judged, long divergences, List<String> details) {
+    monitoredJudged.merge(rule, judged, Long::sum);
+    monitoredDivergences.merge(rule, divergences, Long::sum);
+    if (!details.isEmpty()) {
+      appendCapped(
+          monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()), details);
+    }
+  }
+
+  void recordScriptIntegrity(long judged, long divergences, List<String> details) {
+    scriptIntegrityJudged += judged;
+    scriptIntegrityDivergences += divergences;
+    appendCapped(scriptIntegrityDetails, details);
+  }
+
+  void recordScriptPlan(long judged, long divergences, List<String> details) {
+    scriptPlanJudged += judged;
+    scriptPlanDivergences += divergences;
+    appendCapped(scriptPlanDetails, details);
+  }
+
+  /** Keep the first {@link #DIVERGENCE_DETAIL_CAP} samples. Later samples are dropped. */
+  private static void appendCapped(List<String> dest, List<String> incoming) {
+    if (incoming.isEmpty()) {
+      return;
+    }
+    int room = DIVERGENCE_DETAIL_CAP - dest.size();
+    if (room <= 0) {
+      return;
+    }
+    dest.addAll(incoming.size() <= room ? incoming : incoming.subList(0, room));
   }
 }

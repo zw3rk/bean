@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.Ratio;
@@ -38,6 +39,7 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
@@ -670,5 +672,49 @@ final class BlockValidatorTest {
         0,
         v.phase2Divergences(new ConwayBlockBody(List.of(blockTx(tx)))).size(),
         "a non-Plutus tx is not a phase-2 candidate");
+  }
+
+  /**
+   * The three lifetime detail lists must not grow with every divergence. 10k samples stay at the
+   * cap. The counters stay exact, and a second rule keeps its own cap.
+   */
+  @Test
+  void divergenceDetailListsKeepTheFirst64WhileCountsStayExact() {
+    BlockValidator v = new BlockValidator(new HashMap<>(), null, -1);
+    List<String> samples = new ArrayList<>(10_000);
+    for (int i = 0; i < 10_000; i++) {
+      samples.add("d" + i);
+    }
+    v.recordMonitored(MonitoredRule.TREASURY_VALUE, 10_000, 10_000, samples);
+    v.recordScriptIntegrity(10_000, 10_000, samples);
+    v.recordScriptPlan(10_000, 10_000, samples);
+    v.recordMonitored(MonitoredRule.TREASURY_VALUE, 1, 1, List.of("later"));
+    v.recordScriptIntegrity(1, 1, List.of("later"));
+    v.recordScriptPlan(1, 1, List.of("later"));
+    v.recordMonitored(MonitoredRule.OUTPUT_ADDRESS, 3, 3, List.of("a", "b", "c"));
+
+    assertEquals(64, BlockValidator.DIVERGENCE_DETAIL_CAP);
+    assertEquals(10_001, v.monitoredJudged(MonitoredRule.TREASURY_VALUE));
+    assertEquals(10_001, v.monitoredDivergenceCount(MonitoredRule.TREASURY_VALUE));
+    List<String> kept = v.monitoredDivergenceDetails(MonitoredRule.TREASURY_VALUE);
+    assertEquals(BlockValidator.DIVERGENCE_DETAIL_CAP, kept.size());
+    assertEquals("d0", kept.get(0));
+    assertEquals("d63", kept.get(63));
+    assertFalse(kept.contains("later"));
+
+    assertEquals(10_001, v.scriptIntegrityJudged());
+    assertEquals(10_001, v.scriptIntegrityDivergenceCount());
+    assertEquals(BlockValidator.DIVERGENCE_DETAIL_CAP, v.scriptIntegrityDivergenceDetails().size());
+    assertEquals("d0", v.scriptIntegrityDivergenceDetails().get(0));
+    assertEquals("d63", v.scriptIntegrityDivergenceDetails().get(63));
+
+    assertEquals(10_001, v.scriptPlanJudged());
+    assertEquals(10_001, v.scriptPlanDivergenceCount());
+    assertEquals(BlockValidator.DIVERGENCE_DETAIL_CAP, v.scriptPlanDivergenceDetails().size());
+    assertEquals("d0", v.scriptPlanDivergenceDetails().get(0));
+    assertEquals("d63", v.scriptPlanDivergenceDetails().get(63));
+
+    assertEquals(3, v.monitoredDivergenceCount(MonitoredRule.OUTPUT_ADDRESS));
+    assertEquals(List.of("a", "b", "c"), v.monitoredDivergenceDetails(MonitoredRule.OUTPUT_ADDRESS));
   }
 }
