@@ -141,9 +141,11 @@ public sealed interface ProxyProtocolHeader
    *
    * <p>A per-read socket timeout cannot bound this: any read returning ≥ 1 byte restarts it, so a
    * sender dribbling one byte per window never trips it while holding a pre-auth connection slot.
-   * The budget is therefore checked before every read of the header, which is enough because a
-   * socket read returns as soon as anything has arrived — the dribbler's own bytes are what re-enter
-   * the check.
+   * The budget is therefore checked before every read of the header. That check cannot end a read
+   * that is already blocked: a sender that stops mid-header holds it until the per-read timeout, and
+   * a dribbler is cut up to one read window late. A caller that owns the socket closes it at the
+   * budget to end such a read ({@code RelayServer.parseProxyHeaderWithin},
+   * PROXY-HEADER-INTERRUPTIBLE).
    *
    * <p><b>What the sender owes.</b> The PROXY header is the balancer's own preamble: it is written
    * in full before the balancer forwards a single client byte, so there is no state in which a

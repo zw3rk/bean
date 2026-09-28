@@ -909,10 +909,31 @@ public final class FullNodeMain {
           liveUtxoView,
       ShelleyGenesis genesis,
       int networkId) {
+    return armFromGenesisMempool(mempool, liveUtxoView, genesis, networkId, null);
+  }
+
+  /**
+   * As above, with Dijkstra's governed reference-script caps from {@code refScriptCaps}
+   * (DIJKSTRA-PP31-FROMGENESIS): the {@code dijkstra-genesis.json} values, which the shelley genesis
+   * does not carry. {@code null} keeps Conway's constants. Enacted changes arrive later through
+   * {@link RefScriptCapSchedule#mempoolSink}.
+   */
+  public static boolean armFromGenesisMempool(
+      Mempool mempool,
+      java.util.Map<
+              com.zw3rk.bean.ledger.conway.Transaction.Input,
+              com.zw3rk.bean.ledger.conway.UtxoEntry>
+          liveUtxoView,
+      ShelleyGenesis genesis,
+      int networkId,
+      RefScriptCapSchedule refScriptCaps) {
     if (mempool == null || liveUtxoView == null || genesis == null) {
       return false;
     }
-    com.zw3rk.bean.ledger.conway.ProtocolParams pparams = genesis.protocolParams();
+    com.zw3rk.bean.ledger.conway.ProtocolParams pparams =
+        refScriptCaps == null
+            ? genesis.protocolParams()
+            : refScriptCaps.applyGenesis(genesis.protocolParams());
     mempool.setFullValidation(
         liveUtxoView,
         pparams,
@@ -926,8 +947,14 @@ public final class FullNodeMain {
         System.Logger.Level.INFO,
         String.format(
             "🌿 from-genesis mempool ARMED: full phase-1 validation with genesis pparams (minFee"
-                + " %d/%d, maxTxSize %d, maxBlockBodySize %d) over the live UTxO view",
-            pparams.minFeeA(), pparams.minFeeB(), pparams.maxTxSize(), pparams.maxBlockBodySize()));
+                + " %d/%d, maxTxSize %d, maxBlockBodySize %d, ref-script caps %d/block"
+                + " %d/tx) over the live UTxO view",
+            pparams.minFeeA(),
+            pparams.minFeeB(),
+            pparams.maxTxSize(),
+            pparams.maxBlockBodySize(),
+            pparams.refScriptSizeCapPerBlock(),
+            pparams.refScriptSizeCapPerTx()));
     // BEAN-AR-20260818-23: these parameters are FROZEN at genesis for the life of the process. The
     // only live-refresh sinks are snapshot-governance-gated and do not run on this path, and
     // PreConwayUpdateState has no production caller — so if this network ever enacts a parameter
