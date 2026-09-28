@@ -458,3 +458,33 @@ apart are not evidence.
 BEAN1 is the flood funder and is drained relative to its siblings. Fund pool registrations from
 `RESERVE` (`FUNDER=RESERVE` in `~/bean/reg-leios-pool.sh`) — BEAN1 is one of the 40 flood wallets
 and the generator will spend the UTxO mid-build, producing `BadInputsUTxO`.
+
+---
+
+## Ratify gap — a skipped boundary enacts nothing
+
+This sits with section 9 (deploying the σ fixes to a snapshot-booted node) once that section is on
+the tree. A boundary that throws inside `applyBlock` before the pulser freeze is stored leaves
+every later epoch with no freeze for the previous epoch. The monitor then enacts nothing. That is
+fail-closed. It is not quiet.
+
+Each such epoch logs one WARNING, and adds one to `missingPulserEpochs` (the same kind of counter
+as `skippedEnactments`):
+
+```
+RATIFY-monitor epoch E: no pulser frozen for E-1; enacting nothing; restart from a checkpoint with a sidecar or refold to recover
+```
+
+A second block in the same epoch does not log again. The next epoch does. Missed enactments miss
+deposit returns, so reward balances drift, and the drain rule can then wedge the node. Do not keep
+following on that process.
+
+Recovery:
+
+1. Stop the node.
+2. If the db has a pulser-freeze sidecar for the settled tip, resume from that checkpoint. A TRUST
+   resume without the sidecar is refused.
+3. If there is no sidecar, do not resume that db. Move it aside and refold: boot from a fresh
+   snapshot, or from genesis, so the monitor freezes a pulser at the next boundary it completes.
+4. Confirm the WARNING has stopped. Restarting the same process without a sidecar or a refold logs
+   the same WARNING on every later epoch.

@@ -236,6 +236,12 @@ public final class RatifyMonitor implements BlockSink {
   private long skippedEnactments;
 
   /**
+   * Epochs that enacted nothing because the pulser for the previous epoch was never frozen. One
+   * per such epoch, not per block. The skipped boundary itself is {@link #skippedEnactments}.
+   */
+  private long missingPulserEpochs;
+
+  /**
    * Pulser inputs frozen when this monitor entered an epoch, consumed at the next boundary.
    * Proposals and votes, the assembled DRep and stake-pool distributions, committee, treasury,
    * expiry, the enact-state pparams and the prev-gov-action relation. Two slots: the one being
@@ -281,6 +287,14 @@ public final class RatifyMonitor implements BlockSink {
 
   public synchronized long skippedEnactments() {
     return skippedEnactments;
+  }
+
+  /**
+   * How many later epochs enacted nothing because a boundary never stored its pulser. Exposed the
+   * same way as {@link #skippedEnactments()}. One per epoch.
+   */
+  public synchronized long missingPulserEpochs() {
+    return missingPulserEpochs;
   }
 
   /**
@@ -900,9 +914,24 @@ public final class RatifyMonitor implements BlockSink {
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     retryPendingEnact();
     long epoch = epochs.epochOf(point.slot());
-    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch || missingPriorPulser(epoch)) {
-      // Before the first monitored boundary, already monitored this epoch, or no pulser for
-      // epoch-1. A block that is not a real boundary must not arm, prune, or freeze.
+    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
+      // Before the first monitored boundary, or this epoch was already handled. A block that is
+      // not a new boundary must not arm, prune, or freeze.
+      return;
+    }
+    if (missingPriorPulser(epoch)) {
+      // A skipped boundary never stored freeze(epoch-1). Fail closed, but do not go quiet:
+      // missed enactments miss deposit returns. One WARNING and one count per epoch.
+      missingPulserEpochs++;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor epoch "
+              + epoch
+              + ": no pulser frozen for "
+              + (epoch - 1)
+              + "; enacting nothing; restart from a checkpoint with a sidecar or refold to"
+              + " recover");
+      lastMonitoredEpoch = epoch;
       return;
     }
     RatifyLoop.Outcome computed;
