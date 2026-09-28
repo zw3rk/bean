@@ -516,34 +516,6 @@ final class LeiosBootWiring {
   }
 
   /**
-   * The committee input: the epoch distribution joined with each pool's on-chain {@code leios_key}
-   * ({@link LeiosBlsStakeLoader#join}).
-   *
-   * <p>Seats are ordered by the <b>relative</b> stake σ — the ledger's {@code individualPoolStake}
-   * out of {@code nesPd}, which upstream {@code getLeiosCommittee} sorts on ({@code
-   * Shelley/Ledger/Ledger.hs:1009} → {@code mkCommitteeEveryoneVotes}, {@code
-   * LeiosDemoTypes.hs:680}) — carried as the exact {@code stakeNumerator/stakeDenominator}
-   * rational. Each entry also carries the absolute lovelace stake for the quorum weight, which must
-   * NOT order the seats: σ and the total rank pools differently, so ordering by the total can give
-   * bean a seat table that disagrees with the network's.
-   *
-   * <p>The parameters lookup is {@code currentPoolParametersOf} — the live registration map. That
-   * is consistent with the distribution it is joined against, whose per-pool VRF key hash also
-   * comes from the live {@code registeredPools} rather than the frozen snapshot; see {@link
-   * LeiosBlsStakeLoader} for the residual divergence from upstream's snapshot-frozen {@code
-   * PoolDistr}.
-   *
-   * <p>The result also carries {@code pd.totalActiveStake()} — the ledger's own quorum denominator,
-   * which is LARGER than Σ(entry stake) whenever a pool was filtered out of the distribution and so
-   * must travel with the entries rather than be recomputed from them ({@link
-   * LeiosBlsStakeDistribution}).
-   *
-   * @return the joined distribution, or {@link Optional#empty()} when the join <b>failed</b>. A
-   *     failure is deliberately <em>not</em> flattened to an empty list: it means the committee
-   *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
-   *     committee ({@code BEAN-ADR-20260817-10}).
-   */
-  /**
    * {@code maxKeyAgeEpochs} for this network, derived from the KES genesis constants exactly as
    * cardano-ledger#6047 derives it — it is not a governed protocol parameter. Without a Shelley
    * genesis there is nothing to derive it from, and the answer is "no expiry": a Leios voting key
@@ -604,55 +576,74 @@ final class LeiosBootWiring {
   }
 
   /**
-   * The committee input for certificate observation: the epoch distribution joined with the keys
-   * frozen in the {@code set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}) and
-   * nothing else — no dedicated tag-19 keys, which upstream's {@code spssBlsKey}-only seating does
-   * not read either (R2). The producer's vote committee still joins against the live registration
-   * and the tag-19 keys ({@link #leiosW32Distribution}); changing which votes the producer accepts is
-   * outside this change.
+   * The Leios committee input — for certificate observation AND for the producer's vote committee
+   * (VOTE-COMMITTEE-LIVE-KEYS): the epoch distribution joined with the keys frozen in the {@code
+   * set} snapshot (C2, {@link LeiosLedgerCertVerifier#frozenKeyLookup}) and nothing else — no
+   * dedicated tag-19 keys, which upstream's {@code spssBlsKey}-only seating does not read either
+   * (R2), and which no network produces ({@code ConwayTx.MAX_CERTIFICATE_TAG}).
+   *
+   * <p>Upstream has one committee, {@code ssStakeSet.ssLeiosCommittee}, used to cast votes, to
+   * tally them and to check certificates; see {@link #leiosW32Distribution}.
+   *
+   * <p>Joined under the tracker's fold monitor: the join reads the {@code set} snapshot, the
+   * registration stamps and (for a snapshot older than L-PPFREEZE) the live parameters, which must
+   * all describe one state; the status loop and the committee refresher call in off the follow
+   * thread.
    */
   static Optional<LeiosBlsStakeDistribution> leiosCertCommitteeDistribution(
       LedgerStateTracker tracker, PoolDistribution pd, long epoch, long maxKeyAge) {
     try {
-      LedgerState ledger = tracker.ledgerState();
-      return Optional.of(
-          LeiosBlsStakeLoader.join(
-              pd,
-              LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAge),
-              // R2: frozen keys ONLY, as upstream seats from spssBlsKey alone. The live tag-19
-              // registrations stay in the VOTE committee's join (leiosW32Distribution).
-              LeiosVotingKeys.NONE,
-              -1));
+      synchronized (tracker) {
+        LedgerState ledger = tracker.ledgerState();
+        return Optional.of(
+            LeiosBlsStakeLoader.join(
+                pd,
+                LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAge),
+                // R2: frozen keys ONLY, as upstream seats from spssBlsKey alone.
+                LeiosVotingKeys.NONE,
+                -1));
+      }
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "🌿 Leios cert: could not join frozen leios_keys with the stake distribution: " + e);
+          "🌿 Leios committee: could not join frozen leios_keys with the stake distribution: "
+              + e);
       return Optional.empty();
     }
   }
 
+  /**
+   * The producer's VOTE committee input: exactly the certificate committee's ({@link
+   * #leiosCertCommitteeDistribution}), because upstream has only one. {@code getLeiosCommittee}
+   * reads {@code esSnapshots.ssStakeSet.ssLeiosCommittee} to find the seats a node's keys hold
+   * ({@code LeiosVoting.goVote} → {@code getLeiosSeatId}), to tally incoming votes ({@code
+   * NodeKernel.newLeiosVoteState}) and to check a certificate ({@code Forker.applyBlock}) —
+   * ouroboros-consensus {@code 27fa649f}. So each seat holds the {@code leios_key} frozen into the
+   * {@code set} snapshot, honoured while {@code epoch < registeredIn + maxKeyAge}.
+   *
+   * <p>VOTE-COMMITTEE-LIVE-KEYS: this used to join the LIVE registration map ({@code
+   * currentPoolParametersOf}, plus the tag-19 map). A key registered, rotated or removed in epoch
+   * {@code N} is seated by the network from {@code N+2}, but bean seated it at the first refresh
+   * after the registration — {@code N+1}, or {@code N} itself after a restart — and never expired a
+   * legacy-slot key. In that window bean signed its own votes with a key the network does not hold,
+   * and verified incoming votes against it.
+   *
+   * <p>Seats are ordered by the <b>relative</b> stake σ ({@code individualPoolStake} out of {@code
+   * nesPd}); each entry also carries the absolute stake for the quorum weight, and the result
+   * carries {@code pd.totalActiveStake()}, the ledger's own quorum denominator ({@link
+   * LeiosBlsStakeDistribution}).
+   *
+   * @return the joined distribution, or {@link Optional#empty()} when the join <b>failed</b>. A
+   *     failure is deliberately <em>not</em> flattened to an empty list: it means the committee
+   *     cannot be keyed, so the caller must treat it as "do not vote" rather than as an empty
+   *     committee ({@code BEAN-ADR-20260817-10}).
+   */
   static Optional<LeiosBlsStakeDistribution> leiosW32Distribution(
       LedgerStateTracker tracker,
       PoolDistribution pd,
       long distributionEpoch,
       long leiosMaxKeyAgeEpochs) {
-    try {
-      LedgerState ledger = tracker.ledgerState();
-      // The dedicated tag-19 registrations (cardano-ledger#6048), filtered to those the network
-      // considers active for THIS epoch: two boundaries after registration, and not yet expired.
-      // Without that filter bean would key a seat up to two epochs before every other node does
-      // and disagree with the network about which certificates are valid — see LeiosVotingKeys.
-      LeiosVotingKeys votingKeys =
-          new LeiosVotingKeys(ledger.poolLeiosKeys(), leiosMaxKeyAgeEpochs);
-      return Optional.of(
-          LeiosBlsStakeLoader.join(
-              pd, ledger::currentPoolParametersOf, votingKeys, distributionEpoch));
-    } catch (RuntimeException e) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "🌿 Leios w32: could not join leios_key with the stake distribution: " + e);
-      return Optional.empty();
-    }
+    return leiosCertCommitteeDistribution(tracker, pd, distributionEpoch, leiosMaxKeyAgeEpochs);
   }
 
   /**

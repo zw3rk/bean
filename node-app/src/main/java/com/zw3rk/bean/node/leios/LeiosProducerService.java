@@ -1558,11 +1558,14 @@ public final class LeiosProducerService {
               LOG.log(
                   System.Logger.Level.WARNING,
                   String.format(
-                      "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — it"
-                          + " registers no usable leios_key on-chain, so it CANNOT cast a"
-                          + " verifiable vote even though this node holds its BLS signing key."
-                          + " Re-register the pool WITH its leios_key (a registration replaces"
-                          + " every pool parameter; omitting the field removes it).",
+                      "🌿 Leios w32: ⚠ pool %s holds seat %d but that seat is KEYLESS — the"
+                          + " snapshot seating this epoch holds no usable leios_key for it, so it"
+                          + " CANNOT cast a verifiable vote even though this node holds its BLS"
+                          + " signing key. If the pool was registered WITH its leios_key in the"
+                          + " last two epochs, wait: the network seats a key two epoch boundaries"
+                          + " after its registration, and registering again does not speed that up."
+                          + " Otherwise re-register the pool WITH its leios_key (a registration"
+                          + " replaces every pool parameter; omitting the field removes it).",
                       hex, i));
               break;
             }
