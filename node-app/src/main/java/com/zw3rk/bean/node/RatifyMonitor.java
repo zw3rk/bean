@@ -21,6 +21,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -698,6 +699,18 @@ public final class RatifyMonitor implements BlockSink {
    * Proposals in the pulser stored for {@code epoch}. The next boundary ratifies the pulser stored
    * for the epoch before it. Package-visible so a regression can see a pruned sibling.
    */
+  /**
+   * DRep stake in the pulser stored for {@code epoch}. Zero when that freeze is absent. The stake
+   * is the distribution {@link #assemble} wrote, not the governance snapshot.
+   */
+  synchronized long frozenDRepStake(long epoch, DRep drep) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.inputs() == null || stored.inputs().dRepDistribution() == null) {
+      return 0L;
+    }
+    return stored.inputs().dRepDistribution().stakeOf(drep);
+  }
+
   synchronized Set<GovActionId> frozenProposalIds(long epoch) {
     PulserFreeze stored = rememberedFreeze(epoch);
     if (stored == null || stored.gov() == null) {

@@ -301,8 +301,11 @@ public final class LedgerStateTracker
   }
 
   /**
-   * Called after a W36 tick, once SNAP has frozen the mark and before this block's transactions
-   * are folded. The ratify monitor uses it to put that mark into the pulser it already stored.
+   * Called once the deposit return is in the balances the pulser must see, and before this block's
+   * transactions are folded. Conway calls it after {@code returnEnactedProposalDeposits} (SNAP
+   * already ran; cardano-ledger {@code a8202cd7f3} {@code Epoch.hs:376} is after {@code :331}).
+   * W36 calls it after SNAP, which on that arm is after the return. The monitor re-reads stake
+   * into the freeze it already stored. It does not replace that freeze's governance.
    */
   private java.util.function.LongConsumer afterEpochTick = epoch -> {};
 
@@ -971,9 +974,12 @@ public final class LedgerStateTracker
       } else {
         ledgerState.tickEpoch(update);
         // Conway Epoch.hs:289 then :331-357 — SNAP already ran inside the tick. The return,
-        // and the obligation drop fused with it, follow the freeze.
+        // and the obligation drop fused with it, follow the freeze. :376 snapshots the pulser
+        // after that return, so re-read stake into the freeze already stored. The governance
+        // snapshot is unchanged.
         ledgerState.returnEnactedProposalDeposits(
             depositsReturnedAtBoundary(ledgerState.currentEpoch()));
+        afterEpochTick.accept(ledgerState.currentEpoch());
       }
       EpochBoundaryObserver observer = epochBoundaryObserver;
       if (observer != null) {

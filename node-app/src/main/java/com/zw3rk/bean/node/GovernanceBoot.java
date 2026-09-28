@@ -238,8 +238,9 @@ final class GovernanceBoot {
       // enacted ids (and therefore on the same side of SNAP). The tracked entry is consumed, so
       // the later expiry scan cannot pay them again.
       lst.setRemovedDueToEnactmentForEpoch(rm::removedDueToEnactmentForEpoch);
-      // W36 only (the tracker calls this after SNAP). Rewrites stake on the pre-block freeze;
-      // it does not change which ids this boundary returns.
+      // Conway: after the deposit return (Epoch.hs:376 follows :331). W36: after SNAP.
+      // Rewrites stake on the pre-block freeze. It does not change which gov snapshot is
+      // stored, or which ids this boundary returns.
       lst.setAfterEpochTick(rm::refreshFreezeStake);
       com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState ratify =
           governanceTracker.snapshotRatify();
