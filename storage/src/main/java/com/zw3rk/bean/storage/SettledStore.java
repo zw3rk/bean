@@ -31,10 +31,11 @@ import java.io.IOException;
  * </ul>
  *
  * <p>This seam lets a handle fall through to <b>either</b> a bare {@link LsmUtxoStore} (it already
- * provides these methods, so it implements this interface directly) <b>or</b> a {@link
- * CompositeSettled} — the immutable snapshot base plus the LSM overlay's settled runs, which is the
- * real two-layer settled state in the node. The handle holds a {@code SettledStore} and never sees
- * which it is, so base+overlay fall-through is transparent to the L2 chain.
+ * provides these methods, so it implements this interface directly) <b>or</b> {@code
+ * SnapshotUtxoLsm}'s settled store — the immutable snapshot base plus the LSM overlay's settled
+ * runs, which is the real two-layer settled state in the node. The handle holds a {@code
+ * SettledStore} and never sees which it is, so base+overlay fall-through is transparent to the L2
+ * chain.
  */
 public interface SettledStore {
 

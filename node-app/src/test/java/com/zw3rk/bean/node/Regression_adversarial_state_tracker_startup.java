@@ -17,16 +17,34 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.crypto.Blake2b;
+import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.Certificates;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /** Producer startup must not silently run full validation without its mutable parent state. */
 final class Regression_adversarial_state_tracker_startup {
+
+  private static final long POOL_DEPOSIT = 500_000_000L;
 
   @Test
   void fullValidationProducerFailsExplicitlyWhenARequiredTrackerIsUnavailable() {
@@ -52,40 +70,114 @@ final class Regression_adversarial_state_tracker_startup {
                 true, false, false, "governance state"));
   }
 
+  /**
+   * The boot step that arms the certificate rules, driven with real collaborators. Its order is
+   * construct, require availability, wire the source, then arm: the require must refuse before
+   * anything is published or armed, and the source must be wired before the arm, because arming
+   * re-validates every held transaction against the source.
+   */
   @Test
-  void availableTrackerPreservesFullValidationProducerLivenessAndRealWiringOrder()
-      throws IOException {
+  void availableTrackerPreservesFullValidationProducerLivenessAndRealWiringOrder() {
     assertDoesNotThrow(
         () ->
             FullNodeMain.requireProducerValidationStateSource(
                 true, true, true, "governance state"));
 
-    String source =
-        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FullNodeMain.java"));
-    int ledgerConstruction = source.indexOf("LedgerStateTracker ledgerStateTracker =");
-    int ledgerGuard = source.indexOf("\"certificate/reward ledger state\"", ledgerConstruction);
-    int ledgerSource = source.indexOf("mempool.setCertStateSource(", ledgerGuard);
-    int ledgerArm = source.indexOf("mempool.requireCertState()", ledgerSource);
-    assertTrue(
-        ledgerConstruction >= 0
-            && ledgerGuard > ledgerConstruction
-            && ledgerSource > ledgerGuard
-            && ledgerArm > ledgerSource,
-        "construct, require availability, wire source, then arm certificate validation");
+    // (−) require BEFORE wire and arm: a missing tracker refuses the boot with nothing armed.
+    for (boolean ledgerMissing : new boolean[] {true, false}) {
+      Transaction.Input in = input(1);
+      Mempool mempool = fullValidationMempool(in);
+      AtomicReference<LedgerStateTracker> treasury = new AtomicReference<>();
+      AtomicReference<LedgerStateTracker> sigma = new AtomicReference<>();
+      IllegalStateException refused =
+          assertThrows(
+              IllegalStateException.class,
+              () ->
+                  StatefulValidationWiring.armLedgerStateSources(
+                      true,
+                      mempool,
+                      ledgerMissing ? null : new LedgerStateTracker(),
+                      ledgerMissing ? new GovernanceTracker() : null,
+                      null,
+                      treasury,
+                      sigma));
+      assertTrue(
+          refused
+              .getMessage()
+              .contains(ledgerMissing ? "certificate/reward ledger state" : "governance state"),
+          refused.getMessage());
+      assertFalse(
+          mempool.forgeValidationState().certStateRequired(),
+          "the require refuses before the certificate rule is armed");
+      assertNull(mempool.forgeValidationState().certState(), "and before its source is wired");
+      assertNull(treasury.get(), "and before the tracker is published to the treasury holder");
+      assertNull(sigma.get(), "and before it is published to the σ census");
+    }
 
-    // buildGovernance (GOD-2 carve) constructs the tracker in a helper; run() receives it here.
-    // Anchor on that availability point in run() — the invariant is unchanged: available BEFORE the
-    // guard BEFORE the source BEFORE the arm.
-    int govConstruction =
-        source.indexOf("GovernanceTracker governanceTracker = govWiring.governanceTracker();");
-    int govGuard = source.indexOf("\"governance state\"", govConstruction);
-    int govSource = source.indexOf("mempool.setGovStateSource(", govGuard);
-    int govArm = source.indexOf("mempool.requireGovState()", govSource);
-    assertTrue(
-        govConstruction >= 0
-            && govGuard > govConstruction
-            && govSource > govGuard
-            && govArm > govSource,
-        "construct, require availability, wire source, then arm governance validation");
+    // (+) wire BEFORE arm: a registration already held when the rule is armed stays live. Arming
+    // re-validates the held transactions; armed first, the missing source would fail it closed.
+    Transaction.Input in = input(2);
+    Mempool mempool = fullValidationMempool(in);
+    assertTrue(mempool.add(new Mempool.Tx(registration(2, in), noWits(), 100)));
+    LedgerStateTracker ledger = new LedgerStateTracker();
+    AtomicReference<LedgerStateTracker> treasury = new AtomicReference<>();
+    AtomicReference<LedgerStateTracker> sigma = new AtomicReference<>();
+
+    StatefulValidationWiring.armLedgerStateSources(
+        true, mempool, ledger, new GovernanceTracker(), null, treasury, sigma);
+
+    assertTrue(mempool.forgeValidationState().certStateRequired(), "the rule is armed");
+    assertEquals(
+        1, mempool.snapshot().size(), "the held registration survived the arm's re-validation");
+    assertSame(ledger, treasury.get(), "the tracker is published to the treasury holder");
+    assertSame(ledger, sigma.get(), "and to the σ census");
+
+    // Control: the check above has teeth. Armed before its source, the same held registration
+    // fails closed and is dropped.
+    Transaction.Input controlIn = input(3);
+    Mempool armedFirst = fullValidationMempool(controlIn);
+    assertTrue(armedFirst.add(new Mempool.Tx(registration(3, controlIn), noWits(), 100)));
+    armedFirst.requireCertState();
+    assertTrue(armedFirst.snapshot().isEmpty(), "armed before its source, the tx is dropped");
+  }
+
+  private static Mempool fullValidationMempool(Transaction.Input in) {
+    Map<Transaction.Input, UtxoEntry> tip = new HashMap<>();
+    tip.put(in, UtxoEntry.ofCoin(992_000_000L));
+    return new Mempool(tip, new ProtocolParams(0, 0, 0, POOL_DEPOSIT, 0, 0), -1, 1 << 20);
+  }
+
+  /** A first pool registration paying the deposit: valid only once certificate state is read. */
+  private static Transaction registration(int tag, Transaction.Input in) {
+    Certificates certs =
+        new Certificates(
+            0,
+            0,
+            true,
+            0,
+            0,
+            List.of(new Cert.PoolRegister(filled(28, tag), new byte[32], null)));
+    return new Transaction(
+        Blake2b.hash256(new byte[] {(byte) tag}),
+        List.of(in),
+        List.of(new Transaction.Output(filled(29, 0x80), Transaction.Value.ada(490_000_000L))),
+        2_000_000L,
+        0,
+        0,
+        certs);
+  }
+
+  private static WitnessSet noWits() {
+    return new WitnessSet(List.of());
+  }
+
+  private static Transaction.Input input(int tag) {
+    return new Transaction.Input(filled(32, tag), 0);
+  }
+
+  private static byte[] filled(int n, int value) {
+    byte[] out = new byte[n];
+    Arrays.fill(out, (byte) value);
+    return out;
   }
 }

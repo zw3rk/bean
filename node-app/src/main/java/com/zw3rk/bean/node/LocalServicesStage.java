@@ -1,0 +1,203 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static com.zw3rk.bean.node.BootServices.n2cSystemStartMillis;
+import static com.zw3rk.bean.node.BootServices.startMemoryReportLoop;
+import static com.zw3rk.bean.node.BootServices.startOverlayCheckpointLoop;
+import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
+
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
+import com.zw3rk.bean.node.leios.LeiosCertObservation;
+import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
+import com.zw3rk.bean.node.localclient.LocalStateQueryDispatcher;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.EbTxStore;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Boot stage 3 of {@link FullNodeMain#run}: build the N2C query surface, start the relay health
+ * gate, the memory report and overlay checkpoint loops, the history pruner and EB collector and
+ * the consumer summary, and take the process-wide tx-ingest registry. Everything the node's two
+ * listeners (N2C and inbound N2N) need exists once this stage returns.
+ *
+ * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
+ * FullNodeMain}'s name so the log lines are unchanged.
+ */
+final class LocalServicesStage {
+
+  private LocalServicesStage() {}
+
+  /** The context this stage hands to the stages after it. */
+  record LocalServices(
+      java.util.concurrent.atomic.AtomicReference<Runnable> certCommitteeWarmer,
+      java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport,
+      ChainNodeQueryState chainQueryState,
+      TxIngestActivity ingest,
+      java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
+      java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
+      LocalStateQueryDispatcher queries,
+      AtomicBoolean relayHealthReady,
+      AtomicBoolean running,
+      java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport,
+      SnapshotNodeQueryState snapshotQueryState) {}
+
+  /**
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
+   * the threads they start and the lines they log are unchanged.
+   */
+  static LocalServices start(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage)
+      throws Exception {
+    final NodeConfig cfg = bootConfig.cfg();
+    final ChainDb chainDb = bootStorage.chainDb();
+    final ConsumerRegistry consumers = bootStorage.consumers();
+    final EbTxStore ebTxStore = bootStorage.ebTxStore();
+    final HeaderMonitor headerMonitor = bootStorage.headerMonitor();
+    final ChainDbChainReader reader = bootStorage.reader();
+    final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
+    final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
+    final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
+    final NetworkTarget target = bootConfig.target();
+    // N2C query surface a cardano-cli talks to over the socket. See N2cWiring; the
+    // NodeToClientServer
+    // socket lifecycle stays below in the try-with-resources.
+    Long n2cSystemStartMs = n2cSystemStartMillis(target, shelleyGenesis);
+    N2cWiring.QueryDispatch n2c =
+        N2cWiring.buildQueryDispatch(
+            snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb, n2cSystemStartMs);
+    SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
+    ChainNodeQueryState chainQueryState = n2c.chainQueryState();
+    LocalStateQueryDispatcher queries = n2c.queries();
+    // K-OBSOLETE: the single-peer header monitor refuses (enforce) every header once the ledger has
+    // ENACTED a protocol major bean does not support — upstream's ObsoleteNode envelope check.
+    if (headerMonitor != null && snapshotQueryState != null) {
+      headerMonitor.setEnactedProtocolMajor(enactedProtocolMajor(snapshotQueryState));
+    }
+
+    AtomicBoolean running = new AtomicBoolean(true);
+    AtomicBoolean relayHealthReady =
+        RelayClientWiring.startRelayProducerHealthGate(cfg, target, reader, running);
+
+    // The σ-fold census surface. The stake fold drops a transaction it cannot apply rather than
+    // wedging the follow (LedgerStateTracker.recordFoldFailure) — a deliberate liveness choice, but
+    // one whose cost (delegations / registrations / pool params / withdrawals permanently missing
+    // from σ) used to leave nothing behind but a single stderr line. Publishing the tracker here
+    // lets the ALWAYS-ON status loop below re-print the running count every 30s for as long as the
+    // node runs, so a σ hole cannot scroll away. The tracker is built much later in the boot, hence
+    // the holder; until then (and on a node with no σ tracker at all) the loop prints nothing
+    // extra,
+    // and a clean fold prints nothing either — the line only ever appears when σ is actually
+    // diverging.
+    java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    // L-CERT observe-only: the certificate verdict counters ride the same 30s line, and the same
+    // tick pre-builds the current epoch's committee so it is cached before the boundary.
+    final java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    final java.util.concurrent.atomic.AtomicReference<Runnable> certCommitteeWarmer =
+        new java.util.concurrent.atomic.AtomicReference<>();
+
+    startMemoryReportLoop(running, sigmaFoldReport, certObservationReport, certCommitteeWarmer);
+
+    // Periodic UTxO-overlay checkpoint: persist the live overlay on the follow cadence, not only at
+    // shutdown. Without this the on-disk checkpoint trails the chain-store tip by however far the
+    // overlay advanced since the last clean exit — so after a non-clean shutdown the lag-gap a
+    // restart must re-apply grows unbounded (on a from-genesis net it could span the whole chain).
+    // Checkpointing every minute keeps the lag (and hence any restart catch-up) small. persist() is
+    // synchronized against apply(), so it serializes safely with the follow loop's block-apply; it
+    // folds + flushes + compacts + checkpoints, which is why this runs on its own cadence rather
+    // than per block. Skipped when there is no overlay (a pure relay with no UTxO view).
+    // ADR-0023 A1: the multi-fork follow sink (set below, ~the followSink composition) owns the
+    // volatile UTxO window in adoptHandle mode, so it — not the SnapshotUtxoLsm directly — drives
+    // the
+    // durable fold + checkpoint. The periodic + shutdown checkpoint persist through it when present
+    // (else the legacy SnapshotUtxoLsm.persist for the non-SnapshotUtxoLsm / persist-only paths).
+    final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    // #157 WP-D: the settled σ+gov checkpointer, set below once the trackers are built. Read on the
+    // 60s overlay-checkpoint cadence + the node-shutdown hook to (re)write the LedgerCheckpoint at
+    // the
+    // settled tip, alongside the UTxO Option-C + #78 η checkpoints. Null (no writes) when the
+    // feature
+    // is OFF or no snapshot/tracker is active.
+    final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
+        ledgerCheckpointerRef = new java.util.concurrent.atomic.AtomicReference<>();
+    startOverlayCheckpointLoop(
+        snapshotUtxo, chainDb, multiForkSinkRef, ledgerCheckpointerRef, running);
+
+    // Optional history truncation (ADR-0020): prune settled segments older than the retention
+    // window
+    // so the on-disk store stays bounded. Archival (the default) starts no pruner. The prune floor
+    // is
+    // our UTxO-overlay checkpoint slot, so we never prune the point a restart resumes from.
+    final LiveUtxo overlayForPrune = snapshotUtxo;
+    final java.util.function.LongSupplier foldFrontierSlot =
+        () ->
+            overlayForPrune != null && overlayForPrune.currentPoint() != null
+                ? overlayForPrune.currentPoint().slot()
+                : Long.MAX_VALUE;
+    HistoryRetention.startPruner(
+        HistoryRetention.policy(cfg.historyRetention(), target),
+        chainDb,
+        // The Leios EB tx sidecar shares the chain's retention horizon (null off a Leios net), so
+        // a non-archival node drops certified and uncertified EB history with the blocks.
+        ebTxStore,
+        foldFrontierSlot,
+        running::get);
+    // S-EBTX-GROW: under ANY retention, including the archival default, collect the EBs no settled
+    // CertRB certified — upstream's volatile LeiosDb partition. Certified closures stay, like
+    // upstream's immutable partition and like the settled blocks that reference them. Inert off a
+    // Leios net, and until the boot re-fold has rebuilt the certified set.
+    if (ebTxStore != null) {
+      HistoryRetention.startEbTxCollector(ebTxStore, chainDb, foldFrontierSlot, running::get);
+    }
+    // The shared ConsumerRegistry + DiffusionTracker are constructed EARLIER (before
+    // startRelayClients, A2) so the relay-egress serve path is instrumented too — the serve paths
+    // (RelayServer inbound + MultiPeerFollower outbound duplex + the producer→relay egress) feed
+    // the
+    // tracker announce/pull timings via LoggingChainReader → forge-diffusion.csv.
+    // Periodic consumer summary (~30s): consumers=N parked=P fetched-last-window=F median
+    // RequestNext interval=… — observability only, throttled, no behaviour change.
+    ConsumerSummaryLogger.start(consumers, running::get);
+    // A2.4 of the de-static plan: the process-wide tx-ingest registry, passed explicitly to every
+    // owner that used to hardwire TxIngestActivity.shared() internally (RelayServer, MetricsServer)
+    // — always shared() here, so behaviour is byte-identical; a fresh instance would split the
+    // registry TxSubmission2Server's own defaults still report to, silently blinding /metrics.
+    final TxIngestActivity ingest = TxIngestActivity.shared();
+    return new LocalServices(
+        certCommitteeWarmer,
+        certObservationReport,
+        chainQueryState,
+        ingest,
+        ledgerCheckpointerRef,
+        multiForkSinkRef,
+        queries,
+        relayHealthReady,
+        running,
+        sigmaFoldReport,
+        snapshotQueryState);
+  }
+}

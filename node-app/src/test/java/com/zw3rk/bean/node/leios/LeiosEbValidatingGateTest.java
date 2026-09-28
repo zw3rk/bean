@@ -17,27 +17,39 @@
 package com.zw3rk.bean.node.leios;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.MultiForkUtxoSink;
+import com.zw3rk.bean.node.NodeConfig;
+import com.zw3rk.bean.node.StatefulValidationWiring;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.MultiForkUtxo;
 import com.zw3rk.bean.storage.UtxoKey;
 import com.zw3rk.bean.storage.UtxoLookup;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -204,22 +216,66 @@ final class LeiosEbValidatingGateTest {
     }
   }
 
+  /**
+   * The production construction, driven: {@link StatefulValidationWiring#buildEbValidatingGate} is
+   * the step the boot runs. Each ledger-bearing dependency it wires is shown to be live — the
+   * multi-fork sink's selected handle, the live protocol parameters, the network id, the ledger
+   * tracker (rewards and targeted certificate state) and the governance tracker — by a closure that
+   * folds with it and does not fold without it.
+   */
   @Test
-  void fullNodeConstructionPinsEveryLedgerBearingDependency() throws IOException {
-    String source =
-        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FullNodeMain.java"));
-    int at = source.indexOf("new LeiosEbValidatingGate(");
-    String call = source.substring(at, source.indexOf(';', at));
-    for (String required :
-        List.of(
-            "liveForkSink::selectedHandle",
-            "liveEbProtocolParams",
-            "networkId",
-            "ledgerStateTracker",
-            "ledgerStateTracker::certStateForValidation",
-            "governanceTracker")) {
-      org.junit.jupiter.api.Assertions.assertTrue(
-          call.contains(required), "production gate dropped " + required + ": " + call);
+  void fullNodeConstructionPinsEveryLedgerBearingDependency(@TempDir Path dir) throws Exception {
+    byte[] vkey = Ed25519.derivePublicKey(SEED);
+    byte[] address = enterprise(Blake2b.hash224(vkey));
+    byte[] input = filled(32, 0xAE);
+    byte[] tx = spend(vkey, input, 0, address, 1_000_000, 170_000);
+    try (LsmUtxoStore store = settledWith(dir, input, address, 1_170_000)) {
+      MultiForkUtxoSink forkSink = forkSink(store);
+      LedgerStateTracker ledger = new LedgerStateTracker();
+      GovernanceTracker governance = new GovernanceTracker();
+
+      EbFoldingBlockSink.Verdict live =
+          productionGate(forkSink, 0, ledger, governance)
+              .validate(EB_SLOT, filled(32, 0x20), List.of(tx));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          live.decision(),
+          "every ledger-bearing dependency is wired and live: " + live.reason());
+
+      EbFoldingBlockSink.Verdict noSink =
+          productionGate(null, 0, ledger, governance)
+              .validate(EB_SLOT, filled(32, 0x21), List.of(tx));
+      assertEquals(EbFoldingBlockSink.Verdict.Decision.BODY_ONLY, noSink.decision());
+      assertTrue(
+          noSink.reason().contains("no live UTxO base"),
+          "liveForkSink::selectedHandle is the live UTxO base: " + noSink.reason());
+
+      byte[] underpaid = spend(vkey, input, 0, address, 1_169_900, 100);
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          productionGate(forkSink, 0, ledger, governance)
+              .validate(EB_SLOT, filled(32, 0x22), List.of(underpaid))
+              .decision(),
+          "liveEbProtocolParams are the genesis parameters: a fee below minFeeA·size+minFeeB fails");
+
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.BODY_ONLY,
+          productionGate(forkSink, 1, ledger, governance)
+              .validate(EB_SLOT, filled(32, 0x23), List.of(tx))
+              .decision(),
+          "networkId is threaded: a testnet output cannot fold on network 1");
+
+      EbFoldingBlockSink.Verdict noGovernance =
+          productionGate(forkSink, 0, ledger, null)
+              .validate(EB_SLOT, filled(32, 0x24), List.of(tx));
+      assertEquals(EbFoldingBlockSink.Verdict.Decision.BODY_ONLY, noGovernance.decision());
+      assertTrue(
+          noGovernance.reason().contains("governance=false")
+              && noGovernance.reason().contains("rewards=true")
+              && noGovernance.reason().contains("cert=true"),
+          "governanceTracker::govState is the governance source, and the ledger tracker supplies"
+              + " both the rewards and the targeted certificate state: "
+              + noGovernance.reason());
     }
   }
 
@@ -396,6 +452,37 @@ final class LeiosEbValidatingGateTest {
     addr[0] = 0x60;
     System.arraycopy(paymentKeyHash, 0, addr, 1, 28);
     return addr;
+  }
+
+  /** The live multi-fork UTxO sink over {@code store}, the way the boot builds it. */
+  private static MultiForkUtxoSink forkSink(LsmUtxoStore store) {
+    SnapshotUtxoLsm lsm = new SnapshotUtxoLsm(null, 0, null, store);
+    MultiForkUtxo forks = new MultiForkUtxo(lsm.settledBacking(), "main");
+    return new MultiForkUtxoSink(forks, "main", lsm, new LedgerPoint(5, new byte[32]));
+  }
+
+  /** Gate B as the boot constructs it on the CIP wire, over the leios-164 genesis parameters. */
+  private static LeiosEbValidatingGate productionGate(
+      MultiForkUtxoSink forkSink,
+      int networkId,
+      LedgerStateTracker ledger,
+      GovernanceTracker governance)
+      throws IOException {
+    try (InputStream in =
+        LeiosEbValidatingGateTest.class.getResourceAsStream(
+            "/genesis/leios-164-shelley-genesis.json")) {
+      ShelleyGenesis genesis =
+          ShelleyGenesis.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+      return StatefulValidationWiring.buildEbValidatingGate(
+          NodeConfig.LeiosWire.CIP,
+          forkSink,
+          LeiosEbValidatingGate.Mode.MONITOR,
+          null,
+          Optional.of(genesis),
+          networkId,
+          ledger,
+          governance);
+    }
   }
 
   private static LeiosEbValidatingGate ledgerGate(

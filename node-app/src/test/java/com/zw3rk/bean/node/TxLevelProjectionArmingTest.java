@@ -32,9 +32,6 @@ import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.testkit.DijkstraSubTxWire;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -52,9 +49,9 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Two halves, because either alone is weak. The <b>behaviour</b> half shows what the armed value
  * buys ({@code LedgerStateTracker} with no explicit projection folds a hierarchy when armed and
- * drops it when not), and the <b>source</b> half pins the composition root that supplies it — the
- * {@code Regression_adversarial_h05_governance_wiring} precedent, which is how this repository pins
- * a construction site that no unit can reach. {@code consensus} may not depend on {@code
+ * drops it when not), and the <b>boot-step</b> half drives the step the composition root runs to
+ * supply it ({@link BootConfigStage#armTransactionLevelProjection}), whose position in the boot
+ * order the boot-harness pins. {@code consensus} may not depend on {@code
  * ledger-dijkstra} (both ADR-0009 layer 4), so {@code node-app} is the only module that can hold
  * both halves at once.
  */
@@ -113,23 +110,31 @@ final class TxLevelProjectionArmingTest {
   }
 
   /**
-   * The composition root actually arms it. Delete the line from {@code FullNodeMain} and this
-   * fails — which is the whole point: the two tests above pass with or without it, because they arm
-   * the value themselves.
+   * The boot step actually arms it. {@link BootConfigStage#armTransactionLevelProjection} is the
+   * step {@code FullNodeMain.run} executes in its first stage; empty it and this fails — which is
+   * the whole point: the two tests above pass with or without it, because they arm the value
+   * themselves. That the step runs before the first fold site is built is pinned by {@code
+   * BootStageOrderBootHarnessTest}, which boots the real node and reads the armed projection when
+   * the ledger-state stage begins.
    */
   @Test
-  void fullNodeMainArmsTheDijkstraLevelProjectionBeforeAnythingFolds() throws IOException {
-    String source =
-        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FullNodeMain.java"));
-    assertTrue(
-        source.contains("TxLevelProjection.arm(DijkstraTxLevels.INSTANCE)"),
-        "FullNodeMain must arm the Dijkstra level projection — without it every sub_transactions"
+  void fullNodeMainArmsTheDijkstraLevelProjectionBeforeAnythingFolds() {
+    assertSame(TxLevelProjection.CONWAY, TxLevelProjection.active(), "unarmed before the step");
+
+    BootConfigStage.armTransactionLevelProjection();
+
+    assertSame(
+        DijkstraTxLevels.INSTANCE,
+        TxLevelProjection.active(),
+        "the boot must arm the Dijkstra level projection — without it every sub_transactions"
             + " hierarchy is contained rather than folded, σ carries a counted hole, and forging"
             + " stays quarantined");
+    LedgerState state = seeded();
+    new LedgerStateTracker(state).applyBlock(point(), block());
     assertTrue(
-        source.indexOf("TxLevelProjection.arm(DijkstraTxLevels.INSTANCE)")
-            < source.indexOf("buildLedgerStateTracker("),
-        "arm the projection before the first fold site is built");
+        state.sigmaFoldCensus().clean(),
+        "after the boot step the production-shaped fold folds the hierarchy: "
+            + state.sigmaFoldCensus().statusLine());
   }
 
   // ---------------------------------------------------------------------------------------------

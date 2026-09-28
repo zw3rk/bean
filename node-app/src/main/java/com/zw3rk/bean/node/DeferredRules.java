@@ -35,9 +35,10 @@ import java.util.function.Predicate;
  * This used to be one {@code List.of(...)} constant annotated "verified against the code, 2026-06".
  * By 2026-09 it was wrong in both directions: it still listed governance vote semantics and
  * pool-registration conservation, which the boot now <em>requires</em> ({@code
- * FullNodeMain.wireLedgerStateIntoMempool}, {@code blockValidator.requireGovState()}), and it
- * omitted rules that really are open. A banner whose whole job is honesty had become the least
- * trustworthy line of the startup log, and nothing could notice.
+ * StatefulValidationWiring.wireLedgerStateIntoMempool}, {@code
+ * blockValidator.requireGovState()}), and it omitted rules that really are open. A banner whose
+ * whole job is honesty had become the least trustworthy line of the startup log, and nothing could
+ * notice.
  *
  * <p>So every rule that has a runtime switch now carries a {@link Predicate} over the live {@link
  * Posture}, read off the node's own objects — arm the rule and the entry disappears by itself. The

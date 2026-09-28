@@ -20,19 +20,29 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
+import com.zw3rk.bean.node.MultiForkUtxoSink;
+import com.zw3rk.bean.node.NodeConfig;
+import com.zw3rk.bean.node.StatefulValidationWiring;
+import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LedgerHandle;
 import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.MultiForkUtxo;
 import java.io.IOException;
-import java.nio.file.Files;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -41,6 +51,7 @@ import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -247,27 +258,73 @@ final class Regression_204_leios_eb_closure_account_pass {
    * forgot to wire one</b> — {@code LedgerHandleTxApplier.setRewardAccounts} shipped with zero
    * callers, so the fail-closed rule silently became "no Leios EB may carry a withdrawal".
    *
-   * <p>Every other test here builds the gate itself, so none of them can observe {@code
-   * FullNodeMain} dropping the argument again. This one reads the construction site. It is a
-   * source-text assertion rather than a behavioural one, which is a real limitation — it pins the
-   * shape of a call, not its effect — but the alternative is that the single line whose absence
-   * caused this regression is the one line with no coverage at all.
+   * <p>Every other test here builds the gate itself, so none of them can observe the boot dropping
+   * the argument again. This one builds the gate through {@link
+   * StatefulValidationWiring#buildEbValidatingGate}, the step the boot runs, over a real live
+   * ledger-state tracker: the exact drain folds only because the gate reads the tracker's balance,
+   * and the same withdrawal stops folding when the tracker holds more.
    */
   @Test
-  void fullNodeMainConstructsTheGateWithTheLiveAccountView() throws IOException {
-    String source =
-        Files.readString(Path.of("src/main/java/com/zw3rk/bean/node/FullNodeMain.java"));
-    int at = source.indexOf("new LeiosEbValidatingGate(");
-    assertTrue(at >= 0, "FullNodeMain must still construct the Leios EB gate");
-    String call = source.substring(at, source.indexOf(';', at));
-    assertTrue(
-        call.contains("ledgerStateTracker"),
-        "the production gate must receive the live reward-account state, or every certified EB"
-            + " carrying a withdrawal fails closed to BODY_ONLY/PARK — found: "
-            + call.replaceAll("\\s+", " "));
+  void fullNodeMainConstructsTheGateWithTheLiveAccountView(@TempDir Path dir) throws Exception {
+    byte[] input = filled(32, 0xAB);
+    byte[] tx = withdrawTx(input, BALANCE, 1_330_000, 170_000);
+    Credential stake = Credential.keyHash(STAKE_HASH);
+
+    try (LsmUtxoStore store = settled(dir, Map.of(input, 1_000_000L))) {
+      MultiForkUtxoSink forkSink = forkSink(store);
+
+      LedgerStateTracker exact = new LedgerStateTracker();
+      exact.ledgerState().seedRegisteredStake(List.of(stake));
+      exact.ledgerState().seedRewards(Map.of(stake, BALANCE));
+      EbFoldingBlockSink.Verdict folded =
+          productionGate(forkSink, exact).validate(EB_SLOT, EB_HASH, List.of(tx));
+      assertEquals(
+          EbFoldingBlockSink.Verdict.Decision.FOLD,
+          folded.decision(),
+          "the production gate must receive the live reward-account state, or every certified EB"
+              + " carrying a withdrawal fails closed to BODY_ONLY/PARK: "
+              + folded.reason());
+
+      LedgerStateTracker richer = new LedgerStateTracker();
+      richer.ledgerState().seedRegisteredStake(List.of(stake));
+      richer.ledgerState().seedRewards(Map.of(stake, BALANCE + 100_000L));
+      EbFoldingBlockSink.Verdict v =
+          productionGate(forkSink, richer).validate(EB_SLOT, filled(32, 0x0F), List.of(tx));
+      assertEquals(EbFoldingBlockSink.Verdict.Decision.BODY_ONLY, v.decision());
+      assertTrue(
+          v.reason().contains("does not drain its reward account"),
+          "the balance the gate judges against is the tracker's own: " + v.reason());
+    }
   }
 
   // ---- fixtures --------------------------------------------------------------
+
+  /** The live multi-fork UTxO sink over {@code store}, the way the boot builds it. */
+  private static MultiForkUtxoSink forkSink(LsmUtxoStore store) {
+    SnapshotUtxoLsm lsm = new SnapshotUtxoLsm(null, 0, null, store);
+    MultiForkUtxo forks = new MultiForkUtxo(lsm.settledBacking(), "main");
+    return new MultiForkUtxoSink(forks, "main", lsm, new LedgerPoint(5, new byte[32]));
+  }
+
+  /** Gate B as the boot constructs it on the CIP wire, over the leios-164 genesis parameters. */
+  private static LeiosEbValidatingGate productionGate(
+      MultiForkUtxoSink forkSink, LedgerStateTracker tracker) throws IOException {
+    try (InputStream in =
+        Regression_204_leios_eb_closure_account_pass.class.getResourceAsStream(
+            "/genesis/leios-164-shelley-genesis.json")) {
+      ShelleyGenesis genesis =
+          ShelleyGenesis.parse(new String(in.readAllBytes(), StandardCharsets.UTF_8));
+      return StatefulValidationWiring.buildEbValidatingGate(
+          NodeConfig.LeiosWire.CIP,
+          forkSink,
+          LeiosEbValidatingGate.Mode.MONITOR,
+          null,
+          Optional.of(genesis),
+          0,
+          tracker,
+          new GovernanceTracker());
+    }
+  }
 
   private static LeiosEbValidatingGate gate(LsmUtxoStore store, RewardAccountView accounts) {
     LedgerHandle base = LedgerHandle.base(store);

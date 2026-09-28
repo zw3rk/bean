@@ -27,8 +27,9 @@ import java.util.Optional;
 /**
  * An L2 versioned ledger handle (ADR-0023): an immutable chain of {@link OverlayLayer} diffs over
  * the shared, settled {@link SettledStore} backing. A read walks the volatile layers newest→oldest,
- * then falls through to the settled backing — a bare {@link LsmUtxoStore} or, in the real node, a
- * {@link CompositeSettled} (the immutable snapshot base under the LSM overlay's settled runs).
+ * then falls through to the settled backing — a bare {@link LsmUtxoStore} or, in the real node,
+ * {@code SnapshotUtxoLsm}'s settled store (the immutable snapshot base under the LSM overlay's
+ * settled runs).
  *
  * <p>The handle is <b>immutable</b>: {@link #apply} yields a new successor that shares the parent
  * chain, so a "duplicate" (a fork) is simply <b>retaining the reference</b> — O(1), no copy — and

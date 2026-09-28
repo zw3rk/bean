@@ -1,0 +1,97 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static com.zw3rk.bean.node.FullNodeMain.buildRatifyMonitor;
+
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+
+/**
+ * Boot stage 7 of {@link FullNodeMain#run}: feed the live stake distribution to the header
+ * monitor, wire and arm the live governance validation, and build the recurring-RATIFY monitor
+ * with its Leios parameter sink.
+ *
+ * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
+ * FullNodeMain}'s name so the log lines are unchanged.
+ */
+final class ValidationStage {
+
+  // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
+
+  private ValidationStage() {}
+
+  /** The context this stage hands to the stages after it. */
+  record ArmedValidation(
+      RatifyMonitor ratifyMonitor) {}
+
+  /**
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
+   * the threads they start and the lines they log are unchanged.
+   */
+  static ArmedValidation arm(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage,
+      LedgerStage.LedgerContext ledgerContext,
+      LocalServicesStage.LocalServices localServices)
+      throws Exception {
+    final BlockValidator blockValidator = bootStorage.blockValidator();
+    final BlockValidator blockValidatorForEnact = ledgerContext.blockValidatorForEnact();
+    final GovernanceWiring govWiring = ledgerContext.govWiring();
+    final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
+    final HeaderMonitor headerMonitor = bootStorage.headerMonitor();
+    final LedgerStateTracker ledgerStateTracker = ledgerContext.ledgerStateTracker();
+    final com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule =
+        bootConfig.leiosParamsSchedule();
+    final Mempool mempool = bootStorage.mempool();
+    final Mempool mempoolForEnact = ledgerContext.mempoolForEnact();
+    final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
+    // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
+    // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
+    // is a follow-loop BlockSink, so its distribution advances in lock-step with the headers the
+    // monitor validates.
+    if (headerMonitor != null) {
+      headerMonitor.setLiveDistribution(ledgerStateTracker);
+    }
+
+    StatefulValidationWiring.wireGovernanceValidation(
+        mempool, blockValidator, governanceTracker, snapshotQueryState);
+
+    RatifyMonitor ratifyMonitor =
+        buildRatifyMonitor(
+            govWiring.ratifySeed(),
+            governanceTracker,
+            ledgerStateTracker,
+            snapshotQueryState,
+            blockValidatorForEnact,
+            mempoolForEnact);
+    if (ratifyMonitor != null && leiosParamsSchedule != null) {
+      // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
+      ratifyMonitor.setEnactedParameterUpdatesSink(leiosParamsSchedule::enact);
+    } else if (leiosParamsSchedule != null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 [leios] no RATIFY monitor on this boot — the governed Leios parameters stay at"
+              + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
+    }
+    return new ArmedValidation(ratifyMonitor);
+  }
+}
