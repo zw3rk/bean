@@ -47,6 +47,9 @@ import java.util.Set;
  */
 public final class VoteDelegationState {
 
+  /** Conway genesis protocol major. Bootstrap delegation rules apply below {@link #POST_BOOTSTRAP_MAJOR}. */
+  public static final int CONWAY_GENESIS_MAJOR = 9;
+
   /** Conway bootstrap ends at the transition into major 10 ({@code Deleg.hs} / {@code HardFork.hs}). */
   public static final int POST_BOOTSTRAP_MAJOR = 10;
 

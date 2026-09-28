@@ -213,9 +213,10 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Major used for {@code delegVote}. Below 10 a re-delegation inserts into the new set and leaves
-   * the old one ({@code Deleg.hs:350-375}). Default 10 matches a post-bootstrap chain.
+   * the old one ({@code Deleg.hs:350-375}). A from-genesis fold starts at Conway genesis major 9.
+   * A snapshot boot seeds the served major without re-running the major-10 migration.
    */
-  private int drepDelegationMajor = VoteDelegationState.POST_BOOTSTRAP_MAJOR;
+  private int drepDelegationMajor = VoteDelegationState.CONWAY_GENESIS_MAJOR;
 
   /**
    * Stake credentials whose DRep delegation was cleared by {@code unreg_drep} or stake

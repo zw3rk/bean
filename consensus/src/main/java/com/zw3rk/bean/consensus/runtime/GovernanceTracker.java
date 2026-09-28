@@ -1004,17 +1004,27 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
-   * Enacted protocol major for {@code delegVote} / the Conway bootstrap bug. Crossing into major 10
-   * runs {@code updateDRepDelegations} ({@code HardFork.hs:75-105}). Default 10: a tracker that is
-   * never told otherwise folds post-bootstrap moves.
+   * Enacted protocol major for {@code delegVote} / the Conway bootstrap bug. A from-genesis tracker
+   * starts at Conway genesis major 9, not at 10: otherwise {@code updateDRepDelegations} never
+   * sees the crossing ({@code HardFork.hs:75-105}, {@code Epoch.hs:367-374}). Snapshot boot uses
+   * {@link #seedProtocolMajor} so a chain already past major 10 is not migrated again.
    */
-  private int protocolMajor = VoteDelegationState.POST_BOOTSTRAP_MAJOR;
+  private int protocolMajor = VoteDelegationState.CONWAY_GENESIS_MAJOR;
 
   /** Told the enacted major after this tracker has applied it, so the σ index can follow. */
   private java.util.function.IntConsumer protocolMajorListener = major -> {};
 
   public synchronized void onDRepProtocolMajor(java.util.function.IntConsumer listener) {
     this.protocolMajorListener = listener == null ? major -> {} : listener;
+  }
+
+  /**
+   * Install the major already in force (snapshot served pparams) without the major-10 migration.
+   * The migration runs only when a later enactment crosses into major 10.
+   */
+  public synchronized void seedProtocolMajor(int major) {
+    this.protocolMajor = major;
+    protocolMajorListener.accept(major);
   }
 
   public synchronized void setProtocolMajor(int major) {

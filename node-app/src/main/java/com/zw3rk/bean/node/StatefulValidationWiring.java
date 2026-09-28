@@ -176,7 +176,8 @@ public final class StatefulValidationWiring {
         try {
           int major = Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong());
           mempool.setProtocolMajor(major);
-          governanceTracker.setProtocolMajor(major);
+          // The served major is already in force. Do not migrate a post-major-10 snapshot.
+          governanceTracker.seedProtocolMajor(major);
         } catch (RuntimeException unreadable) {
           // keep the compiled-in default, as the block path's supplier does
         }

@@ -65,6 +65,22 @@ final class GovernanceBoot {
   private GovernanceBoot() {}
 
   /**
+   * Feed {@code pp}'s enacted protocol major to the DRep-delegation indexes. Same number the block
+   * path reads from served pparams ({@link BlockValidator#enactedProtocolMajorOrDefault}), not the
+   * header signal. A crossing into major 10 migrates once; the same major again does not.
+   */
+  private static void adoptDelegatedProtocolMajor(GovernanceTracker tracker, byte[] pp) {
+    if (tracker == null || pp == null) {
+      return;
+    }
+    try {
+      tracker.setProtocolMajor(Math.toIntExact(Enact.protocolVersionOf(pp).major()));
+    } catch (RuntimeException unreadable) {
+      // Keep the previous major. Guessing 10 would skip the bootstrap migration.
+    }
+  }
+
+  /**
    * Boot stage: the HE-B1 recurring-RATIFY monitor (and, behind its flag, the enact sink).
    *
    * <p><b>K-ENACTSEED.</b> This block used to be guarded by {@code govSeed != null && … &&
@@ -170,8 +186,12 @@ final class GovernanceBoot {
                 // the compiled-in constant — admitting (or refusing) on different terms than
                 // the block path would then apply. Same source as the pparams beside it.
                 try {
-                  mempoolForEnact.setProtocolMajor(
-                      Math.toIntExact(Enact.protocolVersionOf(pp).major()));
+                  int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
+                  mempoolForEnact.setProtocolMajor(enactedMajor);
+                  // The block path reads BlockValidator.enactedProtocolMajorOrDefault (served
+                  // pparams). The header signal is not authority (ProtocolVersionEnactor). The
+                  // same enacted major must reach the delegation indexes, not only the mempool.
+                  governanceTracker.setProtocolMajor(enactedMajor);
                 } catch (RuntimeException unreadable) {
                   // Leave the previous major in place rather than guess; the block path's own
                   // supplier falls back the same way.
@@ -189,6 +209,12 @@ final class GovernanceBoot {
     final java.util.function.BiConsumer<Long, byte[]> sink =
         (effectiveEpoch, pp) -> {
           seed.adoptCandidatePParams().accept(pp);
+          // Monitor-only and from-genesis do not enter the mempool branch above. The delegation
+          // indexes still take the candidate major, or a from-genesis fold stays at major 9
+          // after the chain has enacted 10. BlockValidator.enactedProtocolMajorOrDefault is the
+          // block path's authority and is unwired without a snapshot (it would return the
+          // compiled-in major 11). ProtocolVersionEnactor only observes the header signal.
+          adoptDelegatedProtocolMajor(governanceTracker, pp);
           consensusSink.accept(effectiveEpoch, pp);
         };
     RatifyMonitor ratifyMonitor =
