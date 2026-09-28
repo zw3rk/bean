@@ -76,11 +76,15 @@ final class SnapshotGeneration {
   static final String SOURCE_KIND_GENESIS = "shelley-genesis-v2";
 
   /**
-   * Reader-semantics token for a Mithril-snapshot {@code tables}-seeded raw base. Unversioned
-   * because no reader change has invalidated it; the same bump rule applies the moment {@code
-   * RawUtxoBootstrap.fromTables} changes what it extracts from unchanged tables bytes.
+   * Reader-semantics token for a Mithril-snapshot {@code tables}-seeded raw base. Bump this when
+   * {@code RawUtxoBootstrap.fromTables} changes what it extracts from unchanged tables bytes, or a
+   * warm boot reopens the old store and the fixed reader never runs.
+   *
+   * <p>{@code tables-v2} = tag-3 {@code DataHash32} is four little-endian words, re-emitted
+   * big-endian. {@code tables} stored those bytes raw, so every tag-3 datum hash was byte-reversed
+   * in groups of 8.
    */
-  static final String SOURCE_KIND_TABLES = "tables";
+  static final String SOURCE_KIND_TABLES = "tables-v2";
 
   private static final int MAGIC = 0x4253474e; // BSGN
   private static final int SCHEMA = 1;
