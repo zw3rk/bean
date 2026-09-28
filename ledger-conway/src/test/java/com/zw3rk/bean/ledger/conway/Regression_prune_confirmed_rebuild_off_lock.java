@@ -47,7 +47,8 @@ import org.junit.jupiter.api.Timeout;
  * a pparams change, {@code pruneConfirmed} (the adopt path) reaches the full rebuild through its
  * nested {@code revalidate()} while it already holds the mempool monitor, so that rebuild still
  * evaluates scripts under the monitor. M-GOD2-RESIDUE moved the direct {@code revalidate()} caller
- * off the monitor and left this nested one.
+ * off the monitor and left this nested one. {@code setProtocolParams} now runs that rebuild itself,
+ * off the monitor, before it returns — the worker below is that call.
  *
  * <p>Two forced interleavings, no sleeps. (a) observes the worker inside the evaluator, as the
  * residue regression does, and fails if a mempool read is BLOCKED on the monitor that worker owns.
@@ -68,14 +69,16 @@ final class Regression_prune_confirmed_rebuild_off_lock {
 
   @Test
   @Timeout(300)
-  @DisplayName("(-) a mempool read is not held behind pruneConfirmed's pparams rebuild")
+  @DisplayName("(-) a mempool read is not held behind the pparams rebuild")
   void readIsNotHeldBehindPruneConfirmedRebuild() throws Exception {
     Held h = held(0x51);
-    h.mempool.setProtocolParams(new ProtocolParams(0, 0)); // forces the full-rebuild branch
     Thread worker =
-        new Thread(() -> h.mempool.pruneConfirmed(List.of(), 1L), "prune-rebuild");
-    assertNotHeldBehind(h.mempool::currentSlot, worker, "pruneConfirmed");
+        new Thread(
+            () -> h.mempool.setProtocolParams(new ProtocolParams(0, 0)), "pparams-rebuild");
+    assertNotHeldBehind(h.mempool::currentSlot, worker, "setProtocolParams");
     assertEquals(1, h.mempool.size(), "the passing transaction stays held");
+    assertFalse(
+        h.mempool.forgeRebuildPending(), "the rebuild that setProtocolParams runs releases the forge");
   }
 
   @Test
@@ -84,12 +87,13 @@ final class Regression_prune_confirmed_rebuild_off_lock {
   void forgeSnapshotMidRebuildDoesNotPackAStaleTx() throws Exception {
     Held h = held(0x52);
     byte[] id = Phase2AdmitFixture.txId(h.tx);
-    h.mempool.setProtocolParams(new ProtocolParams(0, 0));
     CountDownLatch evaluating = new CountDownLatch(1);
     CountDownLatch sampled = new CountDownLatch(1);
     AtomicReference<List<Mempool.Tx>> snap = new AtomicReference<>();
     AtomicReference<Mempool.ForgeValidationState> state = new AtomicReference<>();
-    Thread worker = new Thread(() -> h.mempool.pruneConfirmed(List.of(), 1L), "prune-rebuild");
+    Thread worker =
+        new Thread(
+            () -> h.mempool.setProtocolParams(new ProtocolParams(0, 0)), "pparams-rebuild");
     Thread sampler =
         new Thread(
             () -> {
@@ -109,7 +113,7 @@ final class Regression_prune_confirmed_rebuild_off_lock {
     sampler.start();
     worker.start();
     while (!Phase2AdmitFixture.inEvaluator(worker)) {
-      assertTrue(worker.isAlive(), "pruneConfirmed finished before it evaluated scripts");
+      assertTrue(worker.isAlive(), "setProtocolParams finished before it evaluated scripts");
       Thread.onSpinWait();
     }
     // The latch is the interleaving: the sampler reads only after this observation.
@@ -117,7 +121,7 @@ final class Regression_prune_confirmed_rebuild_off_lock {
     assertTrue(sampled.await(60, TimeUnit.SECONDS), "the forge sampler did not finish");
     assertTrue(
         worker.isAlive() && Phase2AdmitFixture.inEvaluator(worker),
-        "the forge snapshot must be read while pruneConfirmed is still evaluating scripts");
+        "the forge snapshot must be read while setProtocolParams is still evaluating scripts");
     boolean packed =
         snap.get().stream().anyMatch(tx -> Arrays.equals(tx.transaction().txId(), id));
     assertFalse(

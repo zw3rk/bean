@@ -32,9 +32,10 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
 /**
  * PRUNE-NESTED-REBUILD measurement. After a pparams change the adopt path's {@code pruneConfirmed}
- * reaches the full Plutus rebuild through its nested {@code revalidate()}. This bench times that
- * call (wall) and how long a mempool read blocks once the call is inside the evaluator (the
- * adopt-path hold). Not a gate: it prints numbers and asserts nothing about them.
+ * reaches the full Plutus rebuild through {@code setProtocolParams}, which withholds the forge
+ * until that rebuild commits. This bench times that withhold (arm to release) and how long a
+ * mempool read blocks once the call is inside the evaluator. Not a gate: it prints numbers and
+ * asserts nothing about them.
  *
  * <pre>{@code
  * BEAN_BENCH=1 nix develop -c gradle --no-daemon --rerun-tasks :ledger-conway:test \
@@ -68,34 +69,34 @@ final class MempoolPruneConfirmedMonitorBench {
 
   private static void pruneAfterPparamsChange(
       WitnessSet.PlutusScript script, int iterations, int held) throws Exception {
-    long[] wall = new long[REPS];
+    long[] window = new long[REPS];
     long[] stall = new long[REPS];
     for (int i = 0; i < REPS; i++) {
       Fixture f = fixture(script, held, 0x300 + i * held);
-      // A new parameter object forces the full-rebuild branch even when the scalars match.
-      f.mempool.setProtocolParams(new ProtocolParams(0, 0));
       long[] w = new long[1];
-      Thread pruner =
+      // setProtocolParams arms the withhold and releases it when its rebuild commits. That call
+      // is how long a producer forges empty after a pparams change.
+      Thread updater =
           new Thread(
               () -> {
                 long t0 = System.nanoTime();
-                f.mempool.pruneConfirmed(List.of(), 1L);
+                f.mempool.setProtocolParams(new ProtocolParams(0, 0));
                 w[0] = System.nanoTime() - t0;
               },
-              "bench-prune");
-      pruner.start();
-      stall[i] = readWhileInEvaluator(f.mempool, pruner);
-      pruner.join();
-      wall[i] = w[0];
-      if (stall[i] < 0) {
-        throw new AssertionError("fixture: prune left the evaluator before the read started");
+              "bench-withhold");
+      updater.start();
+      stall[i] = readWhileInEvaluator(f.mempool, updater);
+      updater.join();
+      window[i] = w[0];
+      if (f.mempool.forgeRebuildPending()) {
+        throw new AssertionError("fixture: the withhold did not release");
       }
       if (f.mempool.size() != held) {
-        throw new AssertionError("fixture: prune dropped held txs: " + f.mempool.size());
+        throw new AssertionError("fixture: rebuild dropped held txs: " + f.mempool.size());
       }
     }
-    report("prune countdown=" + iterations + " held=" + held + " wall", wall);
-    report("prune countdown=" + iterations + " held=" + held + " read-stall", stall);
+    report("withhold countdown=" + iterations + " held=" + held + " window", window);
+    report("withhold countdown=" + iterations + " held=" + held + " read-stall", stall);
   }
 
   /** Time {@code currentSlot} once {@code worker} is inside the evaluator; -1 if it never is. */
