@@ -70,11 +70,12 @@ final class Regression_m_god2_residue_rebuild_off_monitor {
   @DisplayName("(-) a mempool read is not held behind the pparams-change rebuild's CEK")
   void readIsNotHeldBehindTheRebuild() throws Exception {
     Held h = held(0x41);
-    h.mempool.setProtocolParams(new ProtocolParams(0, 0)); // forces the full-rebuild branch
-    Thread worker = new Thread(h.mempool::revalidate, "residue-rebuild");
-    // Not pruneConfirmed: with the rebuild pending, a prune runs that rebuild itself (see the
-    // class comment), so the probe is a plain monitor read.
-    assertNotHeldBehind(h.mempool::currentSlot, worker, "revalidate() rebuild");
+    // setProtocolParams arms the withhold and runs the rebuild before it returns. A later
+    // revalidate() is incremental and never enters the evaluator.
+    Thread worker =
+        new Thread(
+            () -> h.mempool.setProtocolParams(new ProtocolParams(0, 0)), "residue-rebuild");
+    assertNotHeldBehind(h.mempool::currentSlot, worker, "setProtocolParams rebuild");
     assertEquals(1, h.mempool.size(), "the passing transaction stays held");
   }
 
@@ -113,8 +114,9 @@ final class Regression_m_god2_residue_rebuild_off_monitor {
   @DisplayName("(+) a pparams change during the rebuild's CEK re-evaluates under the monitor")
   void aStateChangeDuringTheRebuildIsReevaluated() throws Exception {
     Held h = held(0x44);
-    h.mempool.setProtocolParams(new ProtocolParams(0, 0));
-    Thread worker = new Thread(h.mempool::revalidate, "residue-rebuild");
+    Thread worker =
+        new Thread(
+            () -> h.mempool.setProtocolParams(new ProtocolParams(0, 0)), "residue-rebuild");
     worker.start();
     awaitInEvaluator(worker);
     // The off-monitor verdict was costed under the parameters now being replaced.
