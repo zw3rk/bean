@@ -349,6 +349,61 @@ final class Regression_kenactseed_from_genesis_returns_enacted_deposit {
   }
 
   /**
+   * Conway entry installs an empty completed pulser (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Translation.hs:71-83}). Epoch-0 proposals therefore enact at epoch 2, not epoch 1, and
+   * the deposit is returned at that later boundary.
+   */
+  @Test
+  void eraEntryEmptyPulserEnactsAtEpochTwoNotEpochOne() {
+    byte[] proposal = proposalBody();
+    Governance.GovActionId action = new Governance.GovActionId(ConwayTx.txId(proposal), 0);
+    LedgerState ledger = genesisLedger(action);
+    LedgerStateTracker tracker =
+        new LedgerStateTracker(ledger, EpochSchedule.forNetwork("preview"));
+    var wiring = fromGenesisGovernance(tracker);
+    RatifyMonitor monitor =
+        FullNodeMain.buildRatifyMonitor(
+            wiring.ratifySeed(), wiring.governanceTracker(), tracker, null, null, null);
+    assertNotNull(monitor);
+
+    var block1 = SyntheticLeiosBlocks.v2Block(1, 10L, filled(32, 1), null, false, null, List.of());
+    wiring
+        .governanceTracker()
+        .applyBlock(
+            new LedgerPoint(10L, block1.headerHash()),
+            block1.block(),
+            List.of(
+                standaloneTx(certsBody(true)),
+                standaloneTx(proposal),
+                standaloneTx(votesBody(action))));
+
+    var block2 =
+        SyntheticLeiosBlocks.v2Block(
+            2, EPOCH_LENGTH + 5, block1.headerHash(), null, false, null, List.of());
+    LedgerPoint at2 = new LedgerPoint(EPOCH_LENGTH + 5, block2.headerHash());
+    tracker.applyBlock(at2, block2.block());
+    assertEquals(
+        List.of(),
+        monitor.enactedIdsForEpoch(1L).stream().map(Governance.GovActionId::toString).toList(),
+        "the era-entry pulser is empty, so the boundary into epoch 1 enacts nothing");
+    monitor.applyBlock(at2, block2.block());
+
+    var block3 =
+        SyntheticLeiosBlocks.v2Block(
+            3, 2 * EPOCH_LENGTH + 5, block2.headerHash(), null, false, null, List.of());
+    LedgerPoint at3 = new LedgerPoint(2 * EPOCH_LENGTH + 5, block3.headerHash());
+    tracker.applyBlock(at3, block3.block());
+    assertEquals(
+        List.of(action),
+        monitor.enactedIdsForEpoch(2L),
+        "epoch-0 votes are in the pulser frozen at the boundary into epoch 1, consumed at epoch 2");
+    assertEquals(
+        DEPOSIT,
+        ledger.rewardBalanceOf(RETURN_CRED),
+        "the deposit is returned at the enactment boundary, which is epoch 2");
+  }
+
+  /**
    * (−) The same fixture without the on-chain hot-key authorization. The committee member cannot
    * vote (a committee vote is cast under its HOT credential), the committee gate fails at quorum
    * 1/1, nothing is enacted, and the deposit is not returned.

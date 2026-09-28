@@ -20,12 +20,15 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
@@ -126,6 +129,31 @@ public final class RatifyMonitor implements BlockSink {
     this.snapshotOutcome = java.util.Objects.requireNonNull(outcome, "outcome");
   }
 
+  /**
+   * Conway entry installs an empty completed pulser ({@code setCompleteDRepPulsingState def
+   * ratifyState}, cardano-ledger {@code a8202cd7f3} {@code Conway/Translation.hs:71-83}): nothing
+   * enacted, nothing expired. The boundary into {@code entryEpoch + 1} consumes it and enacts
+   * nothing. Proposals of {@code entryEpoch} are frozen when this monitor enters {@code entryEpoch
+   * + 1} and enact at {@code entryEpoch + 2}.
+   */
+  public synchronized void seedEmptyEraEntryPulser(
+      long entryEpoch, byte[] pparams, GovRelation relation) {
+    Inputs none =
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            cred -> false,
+            List.of(),
+            0L,
+            new CommitteeState(List.of(), Ratio.ZERO, false, false),
+            id -> 0L,
+            0L);
+    byte[] pp = pparams == null ? new byte[0] : pparams.clone();
+    rememberFreeze(
+        entryEpoch,
+        new PulserFreeze(
+            GovState.EMPTY, none, pp, java.util.Objects.requireNonNull(relation, "relation")));
+  }
+
   private long lastMonitoredEpoch = Long.MIN_VALUE;
   private long skippedEnactments;
 
@@ -135,10 +163,8 @@ public final class RatifyMonitor implements BlockSink {
    * expiry, the enact-state pparams and the prev-gov-action relation. Two slots: the one being
    * consumed and the one just taken.
    *
-   * <p>The from-genesis path does not invent a freeze for the epoch the node booted inside.
-   * {@code Regression_kenactseed_from_genesis_returns_enacted_deposit} pins enactment of epoch-0
-   * votes at the boundary into epoch 1; that test is not edited. The freeze applies from the first
-   * epoch this monitor actually enters.
+   * <p>A from-genesis Conway chain seeds an empty pulser for epoch 0, matching era entry. A later
+   * Conway entry epoch is not known on this boot, so it is not invented.
    */
   private long freezeEpochA = Long.MIN_VALUE;
 

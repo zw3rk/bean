@@ -249,6 +249,11 @@ final class GovernanceBoot {
                 ratify.prevGovActionIds(),
                 ratify.enacted(),
                 ratify.expired()));
+      } else if ("conway-genesis".equals(seed.origin()) && seed.bootstrapEpoch() == 0L) {
+        // Conway/Translation.hs:71-83 at a8202cd7f3: era entry installs an empty completed
+        // pulser. The boundary into epoch 1 enacts nothing. Bean's live boot has no separate
+        // Conway-entry epoch, so this is only the from-genesis chain that starts at epoch 0.
+        rm.seedEmptyEraEntryPulser(0L, seed.currentPParams().get(), seed.initialRelation());
       }
     }
     LOG.log(
