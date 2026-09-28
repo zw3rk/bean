@@ -20,11 +20,16 @@ import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 /**
  * The multi-peer path's ledger gate on a candidate branch (finding <b>A1</b> of the 2026-09-08
@@ -79,6 +84,14 @@ import java.util.concurrent.atomic.AtomicLong;
  * records gate total, phase-1, phase-2, and ancestor-state reconstruction. The property is
  * default-off. Unset, {@link #configure} installs no recorder and the judge calls are the untimed
  * ones. The samples never change a verdict.
+ *
+ * <p><b>MONITOR is asynchronous.</b> The executor does not call {@link #validate} for MONITOR. It
+ * pins the parent state, adopts, then {@link #enqueueMonitor} hands the chunk to one daemon
+ * worker. The queue holds {@link #MONITOR_QUEUE_CAPACITY} chunks. A full queue drops the chunk and
+ * counts {@link #MONITOR_DROPPED}. The follow thread never waits. ENFORCE still calls {@link
+ * #validate} on the follow thread, and a direct {@link #validate} stays synchronous in every mode
+ * so a caller that asks for a verdict still gets one on this thread. OFF is not a gate: {@link
+ * #configure} returns null.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -109,6 +122,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   public static final String MODE_PROPERTY = "cardano.bean.multipeer.ledgerGate";
 
+  /** Prometheus-free counter name. A full worker queue drops the chunk's blocks under this name. */
+  public static final String MONITOR_DROPPED = "multipeer_gate_monitor_dropped";
+
+  /** One chunk per slot. The follow thread offers; it does not wait for a slot. */
+  static final int MONITOR_QUEUE_CAPACITY = 32;
+
   private final BlockValidator validator;
   private final Mode mode;
   private final boolean strictWireEnforce;
@@ -121,6 +140,25 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong phase2Divergent = new AtomicLong();
   private final AtomicLong unavailable = new AtomicLong();
   private final AtomicLong refused = new AtomicLong();
+  private final AtomicLong dropped = new AtomicLong();
+  private final AtomicLong workerFaults = new AtomicLong();
+  /** Jobs accepted onto the queue. Paired with {@link #finished} so a test can wait for the drain. */
+  private final AtomicLong accepted = new AtomicLong();
+  private final AtomicLong finished = new AtomicLong();
+
+  private final ArrayBlockingQueue<MonitorJob> queue =
+      new ArrayBlockingQueue<>(MONITOR_QUEUE_CAPACITY);
+  private final AtomicBoolean workerStarted = new AtomicBoolean();
+  private volatile Thread worker;
+  private volatile boolean closed;
+  /** Null in production. A harness may observe verdicts; the gate itself keeps none. */
+  private volatile Consumer<Verdict> asyncVerdictSink;
+
+  private record MonitorJob(
+      LedgerPoint ancestor,
+      boolean forwardExtend,
+      List<ReorgCoordinator.ForkBlock> branch,
+      BlockValidator pinned) {}
 
   public MultiPeerBranchLedgerGate(BlockValidator validator, Mode mode, boolean strictWireEnforce) {
     this(validator, mode, strictWireEnforce, null);
@@ -277,6 +315,155 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return refused.get();
   }
 
+  /** Blocks dropped because the monitor queue was full. The counter name is {@link #MONITOR_DROPPED}. */
+  public long monitorDropped() {
+    return dropped.get();
+  }
+
+  /** Throws on the worker. Counted and logged, never handed back to the follow thread. */
+  public long monitorWorkerFaults() {
+    return workerFaults.get();
+  }
+
+  @Override
+  public boolean judgesAfterAdopt() {
+    return mode == Mode.MONITOR;
+  }
+
+  @Override
+  public Object captureForMonitor(
+      LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+    if (closed || mode != Mode.MONITOR || validator == null || branch == null || branch.isEmpty()) {
+      return null;
+    }
+    // Forward: pin the parent now, while it is still the tip. A rollback keeps the raw blocks;
+    // the worker reconstructs the anchored state and does not read the live tip.
+    BlockValidator pinned = forwardExtend ? validator.captureParentFork(ancestor) : null;
+    return new MonitorJob(ancestor, forwardExtend, List.copyOf(branch), pinned);
+  }
+
+  @Override
+  public void enqueueMonitor(Object capture) {
+    if (closed || !(capture instanceof MonitorJob job)) {
+      return;
+    }
+    ensureWorker();
+    // Count the job before the offer so a worker that finishes it cannot look "drained" early.
+    accepted.incrementAndGet();
+    if (closed || !queue.offer(job)) {
+      accepted.decrementAndGet();
+      if (!closed) {
+        dropped.addAndGet(job.branch().size());
+        LOG.log(
+            System.Logger.Level.WARNING,
+            MONITOR_DROPPED
+                + " "
+                + job.branch().size()
+                + " (queue full; the follow thread did not wait)");
+      }
+      return;
+    }
+    if (closed && queue.remove(job)) {
+      dropped.addAndGet(job.branch().size());
+      finished.incrementAndGet();
+    }
+  }
+
+  /**
+   * Wait until every accepted chunk has been judged or dropped. A timeout returns false and does
+   * not change the counters. ENFORCE never enqueues, so this returns immediately.
+   */
+  public boolean awaitMonitor(Duration timeout) throws InterruptedException {
+    long deadline = System.nanoTime() + timeout.toNanos();
+    while (accepted.get() != finished.get()) {
+      if (System.nanoTime() >= deadline) {
+        return false;
+      }
+      Thread.sleep(10);
+    }
+    return true;
+  }
+
+  /** Observe worker verdicts. Production leaves this unset and retains no verdict text. */
+  public void setAsyncVerdictSink(Consumer<Verdict> sink) {
+    this.asyncVerdictSink = sink;
+  }
+
+  /**
+   * Stop the worker. The current chunk may finish; anything still queued is dropped and counted.
+   * A worker that does not stop within 200 ms is left as a daemon — shutdown abandons it.
+   */
+  public void close() {
+    closed = true;
+    Thread running = worker;
+    if (running != null) {
+      running.interrupt();
+      try {
+        running.join(200);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    }
+    MonitorJob job;
+    while ((job = queue.poll()) != null) {
+      dropped.addAndGet(job.branch().size());
+      finished.incrementAndGet();
+    }
+  }
+
+  private void ensureWorker() {
+    if (!workerStarted.compareAndSet(false, true)) {
+      return;
+    }
+    Thread thread = new Thread(this::runWorker, "multipeer-gate-monitor");
+    thread.setDaemon(true);
+    worker = thread;
+    thread.start();
+  }
+
+  private void runWorker() {
+    while (!closed && !Thread.currentThread().isInterrupted()) {
+      MonitorJob job;
+      try {
+        job = queue.poll(200, TimeUnit.MILLISECONDS);
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        break;
+      }
+      if (job == null) {
+        continue;
+      }
+      try {
+        judgeJob(job);
+      } catch (Throwable thrown) {
+        workerFaults.incrementAndGet();
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "multi-peer branch ledger gate async worker fault (counted, not propagated): "
+                + thrown,
+            thrown);
+      } finally {
+        finished.incrementAndGet();
+      }
+    }
+  }
+
+  private void judgeJob(MonitorJob job) {
+    long started = System.nanoTime();
+    try {
+      Verdict verdict =
+          validateNow(job.ancestor(), job.forwardExtend(), job.branch(), job.pinned(), true);
+      Consumer<Verdict> sink = asyncVerdictSink;
+      if (sink != null) {
+        sink.accept(verdict);
+      }
+    } finally {
+      if (timing != null) {
+        timing.addGateTotal(System.nanoTime() - started);
+      }
+    }
+  }
+
   @Override
   public Verdict validate(boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
     return validate(null, forwardExtend, branch);
@@ -286,26 +473,32 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   public Verdict validate(
       LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
     if (timing == null) {
-      return validateNow(ancestor, forwardExtend, branch);
+      return validateNow(ancestor, forwardExtend, branch, null, false);
     }
     long started = System.nanoTime();
     try {
-      return validateNow(ancestor, forwardExtend, branch);
+      return validateNow(ancestor, forwardExtend, branch, null, false);
     } finally {
       timing.addGateTotal(System.nanoTime() - started);
     }
   }
 
   private Verdict validateNow(
-      LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
-    if (mode == Mode.OFF || validator == null || branch == null || branch.isEmpty()) {
+      LedgerPoint ancestor,
+      boolean forwardExtend,
+      List<ReorgCoordinator.ForkBlock> branch,
+      BlockValidator judgeWith,
+      boolean async) {
+    BlockValidator use = judgeWith != null ? judgeWith : validator;
+    if (mode == Mode.OFF || use == null || branch == null || branch.isEmpty()) {
       return Verdict.valid();
     }
     if (!forwardExtend && ancestors == null) {
       return unavailableVerdict(
           "candidate forks below our tip (or is the bootstrap branch) and no ancestor-state "
               + "reconstruction is wired; judging it against live-tip state would be the wrong "
-              + "state");
+              + "state",
+          async);
     }
 
     List<BlockValidator.BranchBlock> blocks = new ArrayList<>(branch.size());
@@ -314,7 +507,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       try {
         BlockView view = BlockView.decode(fb.rawBlock());
         if (!view.isConway() && !view.isDijkstra()) {
-          return unavailableVerdict("branch carries a block this gate cannot shape-decode");
+          return unavailableVerdict("branch carries a block this gate cannot shape-decode", async);
         }
         body = ConwayShapedBody.of(view, strictWireEnforce);
       } catch (RuntimeException undecodable) {
@@ -323,26 +516,27 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
             "branch block at slot "
                 + fb.point().slot()
                 + " could not be decoded for validation: "
-                + undecodable);
+                + undecodable,
+            async);
       }
       blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), body));
     }
 
     if (!forwardExtend) {
-      return judgeFromAncestor(ancestor, branch.get(0).stored().prevHash(), blocks);
+      return judgeFromAncestor(ancestor, branch.get(0).stored().prevHash(), blocks, async);
     }
     BlockValidator.BranchJudgement judgement;
     try {
       judgement =
           timing == null
-              ? validator.judgeBranchFromLiveTip(blocks)
-              : validator.judgeBranchFromLiveTip(blocks, timing);
+              ? use.judgeBranchFromLiveTip(blocks)
+              : use.judgeBranchFromLiveTip(blocks, timing);
     } catch (RuntimeException thrown) {
       // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
       // inability to judge, so it maps to INVALID rather than STATE_UNAVAILABLE.
-      return invalidVerdict("validation threw: " + thrown, true);
+      return invalidVerdict("validation threw: " + thrown, true, async);
     }
-    return verdictOf(judgement);
+    return verdictOf(judgement, use, async);
   }
 
   /**
@@ -352,14 +546,18 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * Anything not retained at exactly that point is {@link Decision#STATE_UNAVAILABLE}.
    */
   private Verdict judgeFromAncestor(
-      LedgerPoint ancestor, byte[] firstParent, List<BlockValidator.BranchBlock> blocks) {
+      LedgerPoint ancestor,
+      byte[] firstParent,
+      List<BlockValidator.BranchBlock> blocks,
+      boolean async) {
     LedgerPoint anchor = ancestor != null ? ancestor : ancestors.appliedPoint().orElse(null);
     if (anchor == null || !Arrays.equals(anchor.hash(), firstParent)) {
       return unavailableVerdict(
           "branch does not descend from a known ancestor"
               + (ancestor == null
                   ? " (bootstrap: it does not extend the applied ledger point)"
-                  : ""));
+                  : ""),
+          async);
     }
     List<String> phase1 = new ArrayList<>();
     List<String> phase2 = new ArrayList<>();
@@ -380,7 +578,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               ? ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock)
               : ancestors.judge(anchor, blocks, validator.epochOfSlot(), perBlock, timing);
     } catch (RuntimeException thrown) {
-      return invalidVerdict("validation threw: " + thrown, true);
+      return invalidVerdict("validation threw: " + thrown, true, async);
     }
     if (outcome == AnchoredBranchLedger.Outcome.STATE_UNAVAILABLE) {
       return unavailableVerdict(
@@ -388,9 +586,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + anchor.slot()
               + " is not retained (UTxO handle, accounts/certs/governance history, per-epoch"
               + " parameters, or the slot→epoch schedule); judging against live-tip state would be"
-              + " the wrong state");
+              + " the wrong state",
+          async);
     }
-    return verdictOf(new BlockValidator.BranchJudgement(phase1, phase2));
+    return verdictOf(new BlockValidator.BranchJudgement(phase1, phase2), validator, async);
   }
 
   /**
@@ -399,7 +598,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    * the validator's phase-2 posture enforces — the single-peer semantics, so {@code
    * -Dcardano.bean.phase2.enforce=false} is the phase-2 kill-switch here too.
    */
-  private Verdict verdictOf(BlockValidator.BranchJudgement judgement) {
+  private Verdict verdictOf(
+      BlockValidator.BranchJudgement judgement, BlockValidator judged, boolean async) {
     if (judgement.clean()) {
       validated.incrementAndGet();
       return Verdict.valid();
@@ -413,11 +613,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     boolean refusable =
         !judgement.phase1().isEmpty()
-            || (validator.phase2Enforce() && !judgement.phase2().isEmpty());
-    return invalidVerdict(String.join("; ", detail), refusable);
+            || (judged.phase2Enforce() && !judgement.phase2().isEmpty());
+    return invalidVerdict(String.join("; ", detail), refusable, async);
   }
 
-  private Verdict invalidVerdict(String detail, boolean refusable) {
+  private Verdict invalidVerdict(String detail, boolean refusable, boolean async) {
     divergent.incrementAndGet();
     boolean refuse = refusable && mode == Mode.ENFORCE;
     if (refuse) {
@@ -430,13 +630,15 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
                 ? "REFUSING adoption"
                 : mode == Mode.ENFORCE
                     ? "phase-2 monitor-only, adopting anyway"
-                    : "monitor-only, adopting anyway")
+                    : async
+                        ? "async, monitor-only, adopting anyway"
+                        : "monitor-only, adopting anyway")
             + "): "
             + detail);
     return new Verdict(Decision.INVALID, refuse, detail);
   }
 
-  private Verdict unavailableVerdict(String detail) {
+  private Verdict unavailableVerdict(String detail, boolean async) {
     unavailable.incrementAndGet();
     boolean refuse = mode == Mode.ENFORCE;
     if (refuse) {
@@ -447,7 +649,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         "⚠ multi-peer branch NOT ledger-validated ("
             + (refuse
                 ? "REFUSING adoption — enforce will not adopt what it cannot check"
-                : "monitor-only, adopting anyway")
+                : async ? "async, monitor-only, adopting anyway" : "monitor-only, adopting anyway")
             + "): "
             + detail);
     return new Verdict(Decision.STATE_UNAVAILABLE, refuse, detail);

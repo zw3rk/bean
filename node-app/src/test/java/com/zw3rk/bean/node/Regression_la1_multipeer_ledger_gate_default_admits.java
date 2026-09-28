@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -337,6 +338,16 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
 
   private static final String SUFFIX_ONLY = "slot 4:"; // the prefix (slot 3) must be clean
 
+  /** Drain the MONITOR worker. The expected counter values are unchanged. */
+  private static void awaitMonitor(MultiPeerBranchLedgerGate gate) {
+    try {
+      assertTrue(gate.awaitMonitor(Duration.ofSeconds(5)), "monitor worker drained");
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new AssertionError("interrupted while waiting for the monitor worker", interrupted);
+    }
+  }
+
   // ── (−) Characterization: the shipped default ADOPTS an invalid forward branch ────────────────
 
   private void invalidBranchIsAdoptedAtTheShippedDefault(
@@ -359,8 +370,12 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
           MultiPeerBranchLedgerGate.Mode.MONITOR,
           gate.mode(),
           "and it is MONITOR that made that happen, not an absent gate");
+      // The count moved off the follow thread. The expected value is the same. This wait is the
+      // drain, not a loosened timeout: these assertions had none.
+      awaitMonitor(gate);
       assertEquals(1, gate.divergentBranches(), "the divergence WAS seen");
       assertEquals(0, gate.refusedBranches(), "it was simply not acted on");
+      gate.close();
     }
   }
 
@@ -452,9 +467,14 @@ final class Regression_la1_multipeer_ledger_gate_default_admits {
 
       assertEquals(ChainSelection.Outcome.SWITCHED, report.outcome(), "a clean branch adopts");
       assertEquals(3, h.tipBlockNo());
+      if (mode == MultiPeerBranchLedgerGate.Mode.MONITOR) {
+        // Same drain as the divergent case. ENFORCE still counts before executeReport returns.
+        awaitMonitor(gate);
+      }
       assertEquals(1, gate.validatedBranches());
       assertEquals(0, gate.divergentBranches());
       assertEquals(0, gate.refusedBranches());
+      gate.close();
     }
   }
 

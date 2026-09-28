@@ -26,8 +26,9 @@ import java.util.List;
  * MultiPeerBranchLedgerGate#configure} installs no recorder and calls the untimed judge methods.
  * Samples do not change the verdict, the counters, or the log lines.
  *
- * <p>One recorder belongs to one gate and is filled on the thread that calls {@code validate}. It
- * is not safe to share across threads.
+ * <p>One recorder belongs to one gate. MONITOR writes it on the worker; a direct {@code validate}
+ * writes it on the caller. The mutators and readers are synchronized so those two do not tear a
+ * sample.
  */
 public final class MultiPeerGateTiming {
 
@@ -46,46 +47,46 @@ public final class MultiPeerGateTiming {
     return Boolean.getBoolean(PROPERTY);
   }
 
-  void recordBlock(long slot, int redeemers, long phase1Nanos, long phase2Nanos) {
+  synchronized void recordBlock(long slot, int redeemers, long phase1Nanos, long phase2Nanos) {
     blocks.add(new BlockSample(slot, redeemers, phase1Nanos, phase2Nanos));
   }
 
   /** Ancestor-state work in {@link AnchoredBranchLedger} that is not phase-1 or phase-2. */
-  void addReconstruct(long nanos) {
+  synchronized void addReconstruct(long nanos) {
     reconstructNanos += nanos;
     reconstructCalls++;
   }
 
   /** Wall time of one {@code validate} call, including decode, both phases, and reconstruction. */
-  void addGateTotal(long nanos) {
+  synchronized void addGateTotal(long nanos) {
     gateTotalNanos += nanos;
   }
 
-  public int blockCount() {
+  public synchronized int blockCount() {
     return blocks.size();
   }
 
-  public BlockSample blockAt(int index) {
+  public synchronized BlockSample blockAt(int index) {
     return blocks.get(index);
   }
 
-  public List<BlockSample> blocks() {
+  public synchronized List<BlockSample> blocks() {
     return List.copyOf(blocks);
   }
 
-  public long gateTotalNanos() {
+  public synchronized long gateTotalNanos() {
     return gateTotalNanos;
   }
 
-  public long reconstructNanos() {
+  public synchronized long reconstructNanos() {
     return reconstructNanos;
   }
 
-  public int reconstructCalls() {
+  public synchronized int reconstructCalls() {
     return reconstructCalls;
   }
 
-  public long phase1Nanos() {
+  public synchronized long phase1Nanos() {
     long sum = 0L;
     for (BlockSample sample : blocks) {
       sum += sample.phase1Nanos();
@@ -93,7 +94,7 @@ public final class MultiPeerGateTiming {
     return sum;
   }
 
-  public long phase2Nanos() {
+  public synchronized long phase2Nanos() {
     long sum = 0L;
     for (BlockSample sample : blocks) {
       sum += sample.phase2Nanos();
@@ -102,7 +103,7 @@ public final class MultiPeerGateTiming {
   }
 
   /** Phase-1 plus phase-2. Reconstruction subtracts this from the ancestor-judge wall time. */
-  long phaseNanos() {
+  synchronized long phaseNanos() {
     return phase1Nanos() + phase2Nanos();
   }
 }

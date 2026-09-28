@@ -91,6 +91,31 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     }
 
     /**
+     * MONITOR judges after adoption, on one background worker. ENFORCE and every other validator
+     * stay synchronous: the default is false, so a lambda or a test double is unchanged and {@link
+     * #validate} still runs on the follow thread.
+     */
+    default boolean judgesAfterAdopt() {
+      return false;
+    }
+
+    /**
+     * Pin the parent state a MONITOR worker must judge against. Called on the follow thread before
+     * the reorg, and must not judge. The token is opaque to the executor. Null means nothing to
+     * hand off.
+     */
+    default Object captureForMonitor(
+        LedgerPoint ancestor, boolean forwardExtend, List<ReorgCoordinator.ForkBlock> branch) {
+      return null;
+    }
+
+    /**
+     * Hand {@code capture} to the worker after a successful reorg. Must not block. A full queue
+     * drops the chunk.
+     */
+    default void enqueueMonitor(Object capture) {}
+
+    /**
      * {@code refuse} is the only thing the executor acts on. A monitoring configuration reports
      * {@code INVALID} or {@code STATE_UNAVAILABLE} with {@code refuse=false} — persist-only, and
      * deliberately not the same thing as having validated the branch.
@@ -610,10 +635,16 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
     // A1: validate the ordered candidate branch BEFORE anything is published. This is the gate the
     // multi-peer path never had — the branch builder checks identity, body commitment and wire
     // strictness, none of which establish transaction authorization or value conservation.
+    // MONITOR does not judge here. It pins the parent state and, after a successful reorg, hands
+    // the chunk to one worker. ENFORCE and every other validator stay on the synchronous call.
     BranchLedgerValidator ledgerGate = branchLedgerValidator;
-    if (ledgerGate != null) {
+    Object monitorHandoff = null;
+    boolean forwardExtend = !bootstrap && rollbackDepth == 0;
+    if (ledgerGate != null && ledgerGate.judgesAfterAdopt()) {
+      monitorHandoff = ledgerGate.captureForMonitor(ancestorPoint, forwardExtend, built.get());
+    } else if (ledgerGate != null) {
       BranchLedgerValidator.Verdict verdict =
-          ledgerGate.validate(ancestorPoint, !bootstrap && rollbackDepth == 0, built.get());
+          ledgerGate.validate(ancestorPoint, forwardExtend, built.get());
       if (verdict.refuse()) {
         // Refused: return WITHOUT calling coordinator.reorg, so ChainDb and every derived sink are
         // left exactly as they were. The candidate is simply not adopted.
@@ -645,6 +676,9 @@ public final class ChainDbReorgExecutor implements ChainSelection.ReorgExecutor 
       // when
       // the rollback stayed at or above the frontier (the volatile truncate already repaired it).
       deepReanchorGuard.rederiveIfBelowFrontier(ancestorPoint, frontierBefore);
+    }
+    if (switched && ledgerGate != null && monitorHandoff != null) {
+      ledgerGate.enqueueMonitor(monitorHandoff);
     }
     return new ExecReport(
         switched ? ChainSelection.Outcome.SWITCHED : ChainSelection.Outcome.REJECTED_TOO_DEEP,

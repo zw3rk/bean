@@ -492,6 +492,10 @@ final class SnapshotBoot {
     }
     BlockValidator blockValidator =
         new BlockValidator(snapshotUtxo.liveView(), pparams, networkId, enforceValidation);
+    if (snapshotUtxo instanceof SnapshotUtxoLsm lsm) {
+      // MONITOR captures this at hand-off. The live view above still follows the tip.
+      blockValidator.setParentUtxoPin(lsm::pinnedLiveView);
+    }
     blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's
     // unit) so time-checking validators agree with the network.

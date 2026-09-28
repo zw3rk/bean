@@ -19,8 +19,10 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
@@ -34,10 +36,12 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -176,6 +180,24 @@ public final class BlockValidator {
 
   /** live reward-account state for the withdrawal drain rule; null => fails closed (#204). */
   private RewardAccountView rewardAccounts;
+
+  /** Parent-point reward lookup used by {@link #captureParentFork}. Null keeps the live view. */
+  private RewardHistory rewardHistory;
+
+  /** Parent-point certificate lookup used by {@link #captureParentFork}. Null keeps the live source. */
+  private CertHistory certHistory;
+
+  /**
+   * Read once at MONITOR hand-off. The live {@link #drepDelegations} view stays the synchronous
+   * path; this source exists so the worker can pin the delegation state that was current then.
+   */
+  private Supplier<VoteDelegationState> drepStateSource;
+
+  /**
+   * Supplies a UTxO map pinned to the parent handle. Null keeps {@link #liveView}, which is correct
+   * only when that map does not move under the judge (unit tests).
+   */
+  private Supplier<Map<Transaction.Input, UtxoEntry>> parentUtxoPin;
 
   /**
    * L-PRET: the network's absolute-slot → epoch map, for the POOL pool-retirement bound. Wired
@@ -634,6 +656,40 @@ public final class BlockValidator {
     this.rewardAccounts = rewardAccounts;
   }
 
+  /** Reward accounts at a retained chain point. Production wires {@code LedgerStateTracker::lookupAt}. */
+  @FunctionalInterface
+  public interface RewardHistory {
+    Optional<RewardAccountView.Accounts> at(LedgerPoint point, Collection<Credential> credentials);
+  }
+
+  /** Certificate state at a retained chain point. Production wires {@code LedgerStateTracker::certStateAt}. */
+  @FunctionalInterface
+  public interface CertHistory {
+    Optional<CertState> at(
+        LedgerPoint point, Collection<Credential> credentials, Collection<String> poolIds);
+  }
+
+  public void setRewardHistory(RewardHistory rewardHistory) {
+    this.rewardHistory = rewardHistory;
+  }
+
+  public void setCertHistory(CertHistory certHistory) {
+    this.certHistory = certHistory;
+  }
+
+  /** Pin DRep delegations at hand-off. Does not replace the live delegation view. */
+  public void setDrepStateSource(Supplier<VoteDelegationState> drepStateSource) {
+    this.drepStateSource = drepStateSource;
+  }
+
+  /**
+   * UTxO read at MONITOR hand-off. {@code pin.get()} must be the parent state, not a view that
+   * follows later adopts.
+   */
+  public void setParentUtxoPin(Supplier<Map<Transaction.Input, UtxoEntry>> parentUtxoPin) {
+    this.parentUtxoPin = parentUtxoPin;
+  }
+
   /**
    * Isolated validator with identical enforcement/configuration but caller-supplied candidate
    * state. No mutable live view or source is retained by the returned validator.
@@ -676,6 +732,88 @@ public final class BlockValidator {
     int forkMajor = enactedProtocolMajorOrDefault();
     fork.enactedProtocolMajor = () -> forkMajor;
     return fork;
+  }
+
+  /**
+   * A validator whose parent state is the state at {@code parent}, captured now. Call this before
+   * the tip moves. UTxO, governance, rewards, certificates, treasury, DRep delegations, and the
+   * enacted major are pinned. The DRep delegator index has no historical snapshot and is copied
+   * live — a later {@code unreg_drep} can disagree with a synchronous judge.
+   */
+  BlockValidator captureParentFork(LedgerPoint parent) {
+    Map<Transaction.Input, UtxoEntry> utxo =
+        parentUtxoPin != null ? parentUtxoPin.get() : liveView;
+    GovState gov = govStateSource == null ? null : govStateSource.get();
+    RewardAccountView accounts = pinnedRewards(parent);
+    BlockValidator fork = forkFor(utxo, accounts, gov, null, pparams);
+    fork.setValidationCertStateSource(pinnedCerts(parent));
+    fork.setEpochOfSlot(epochOfSlot);
+    fork.setDRepDelegatorIndex(drepDelegatorIndex);
+    fork.setTreasury(frozenTreasury(parent));
+    fork.setDRepDelegations(frozenDrep());
+    return fork;
+  }
+
+  private RewardAccountView pinnedRewards(LedgerPoint parent) {
+    if (rewardHistory == null || parent == null) {
+      return rewardAccounts;
+    }
+    RewardHistory history = rewardHistory;
+    return new RewardAccountView() {
+      @Override
+      public Accounts lookup(Collection<Credential> credentials) {
+        return history
+            .at(parent, credentials)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "reward accounts at parent slot " + parent.slot() + " are not retained"));
+      }
+
+      @Override
+      public long accountsVersion() {
+        return 0L;
+      }
+    };
+  }
+
+  private CertStateSource pinnedCerts(LedgerPoint parent) {
+    if (certHistory == null || parent == null) {
+      return validationCertStateSource;
+    }
+    CertHistory history = certHistory;
+    return (credentials, poolIds) ->
+        history
+            .at(parent, credentials, poolIds)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "certificate state at parent slot " + parent.slot() + " is not retained"));
+  }
+
+  private LedgerValidator.TreasuryView frozenTreasury(LedgerPoint parent) {
+    if (treasury == null) {
+      return null;
+    }
+    long epoch = -1L;
+    if (parent != null && epochOfSlot != null) {
+      epoch = epochOfSlot.applyAsLong(parent.slot());
+    }
+    OptionalLong value = treasury.treasuryInEpoch(epoch);
+    if (value.isEmpty() && epoch >= 0) {
+      value = treasury.treasuryInEpoch(-1L);
+    }
+    OptionalLong frozen = value;
+    long frozenEpoch = epoch;
+    return asked -> asked < 0 || asked == frozenEpoch ? frozen : OptionalLong.empty();
+  }
+
+  private LedgerValidator.DRepDelegationView frozenDrep() {
+    if (drepStateSource != null) {
+      VoteDelegationState pinned = drepStateSource.get();
+      return staker -> pinned != null && pinned.delegationOf(staker).isPresent();
+    }
+    return drepDelegations;
   }
 
   /**

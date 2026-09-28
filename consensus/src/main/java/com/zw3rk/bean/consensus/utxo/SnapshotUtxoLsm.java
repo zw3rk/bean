@@ -1074,17 +1074,35 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   @Override
   public Map<Transaction.Input, UtxoEntry> liveView() {
+    return utxoView(null);
+  }
+
+  /**
+   * The same lookup as {@link #liveView}, pinned to the {@link LedgerHandle} current at this call.
+   * Later adopts replace {@link #head}; this map keeps answering the parent handle. O(1): the
+   * handle is immutable and the volatile chain already retains it.
+   */
+  public Map<Transaction.Input, UtxoEntry> pinnedLiveView() {
+    return utxoView(head);
+  }
+
+  /** {@code pinned == null} reads {@link #head} on every lookup. A non-null handle stays put. */
+  private Map<Transaction.Input, UtxoEntry> utxoView(LedgerHandle pinned) {
     return new AbstractMap<>() {
+      private LedgerHandle handle() {
+        return pinned != null ? pinned : head;
+      }
+
       @Override
       public UtxoEntry get(Object key) {
         return key instanceof Transaction.Input in
-            ? rawConwayTxOut(in).map(ConwayTx::decodeTxOutEntry).orElse(null)
+            ? rawConwayTxOut(handle(), in).map(ConwayTx::decodeTxOutEntry).orElse(null)
             : null;
       }
 
       @Override
       public boolean containsKey(Object key) {
-        return key instanceof Transaction.Input in && rawConwayTxOut(in).isPresent();
+        return key instanceof Transaction.Input in && rawConwayTxOut(handle(), in).isPresent();
       }
 
       @Override
@@ -1102,10 +1120,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
-   * The raw Conway TxOut bytes for one input over the live view (layers over settled), or empty.
+   * The raw Conway TxOut bytes for one input over {@code handle} (layers over settled), or empty.
    */
-  private Optional<byte[]> rawConwayTxOut(Transaction.Input in) {
-    return head.lookup(in.txId(), in.index()) instanceof UtxoLookup.Present p
+  private static Optional<byte[]> rawConwayTxOut(LedgerHandle handle, Transaction.Input in) {
+    return handle.lookup(in.txId(), in.index()) instanceof UtxoLookup.Present p
         ? Optional.of(p.value())
         : Optional.empty();
   }

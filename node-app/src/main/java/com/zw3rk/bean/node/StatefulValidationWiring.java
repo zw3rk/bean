@@ -133,7 +133,9 @@ public final class StatefulValidationWiring {
         blockValidator.setTreasury(ledgerStateTracker::treasuryInEpoch);
         blockValidator.setDRepDelegatorIndex(delegators);
         blockValidator.setRewardAccounts(ledgerStateTracker);
+        blockValidator.setRewardHistory(ledgerStateTracker::lookupAt);
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
+        blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();
       }
     } else {
@@ -183,6 +185,8 @@ public final class StatefulValidationWiring {
           staker -> governanceTracker.delegationState().delegationOf(staker).isPresent();
       mempool.setDRepDelegations(drepDelegations);
       blockValidator.setDRepDelegations(drepDelegations);
+      // MONITOR pins the delegation object at hand-off. The live view above stays synchronous.
+      blockValidator.setDrepStateSource(governanceTracker::delegationState);
       // The rule is gated on the enacted major (gone in Dijkstra), and the mempool learns it
       // only from the enact sink. Seed it from the served pparams, the block path's own source.
       if (snapshotQueryState != null) {
