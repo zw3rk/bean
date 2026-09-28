@@ -16,16 +16,12 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.BootServices.buildFromGenesisEpochNonce;
 import static com.zw3rk.bean.node.BootServices.printEnforcementPosture;
 import static com.zw3rk.bean.node.BootServices.recordForgeRunProvenance;
 import static com.zw3rk.bean.node.BootServices.resolveEpochNonceView;
 import static com.zw3rk.bean.node.BootServices.startLeadershipScheduleEmitter;
-import static com.zw3rk.bean.node.BootServices.startMithrilSigner;
 import static com.zw3rk.bean.node.BootServices.startRelaySelfCheck;
-import static com.zw3rk.bean.node.BootServices.startStakeConsistencyCheck;
 import static com.zw3rk.bean.node.BootServices.startTipEventSinks;
-import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
 import static com.zw3rk.bean.node.LeiosBootWiring.buildLeiosProducerService;
 import static com.zw3rk.bean.node.LeiosBootWiring.ledgerCertVerifier;
 import static com.zw3rk.bean.node.LeiosBootWiring.leiosMaxKeyAgeEpochs;
@@ -37,7 +33,6 @@ import static com.zw3rk.bean.node.MempoolBoot.seedMempoolReadiness;
 import static com.zw3rk.bean.node.MultiPeerFollowBoot.followMultiPeer;
 import static com.zw3rk.bean.node.PeerDiscoveryWiring.resolveDynamicPeers;
 import static com.zw3rk.bean.node.PeerDiscoveryWiring.serveInboundPeerSharing;
-import static com.zw3rk.bean.node.SnapshotBoot.rebuildFromGenesisCertState;
 import static com.zw3rk.bean.node.SnapshotBoot.replayFromGenesisUtxoWindow;
 import static com.zw3rk.bean.node.SnapshotBoot.replaySettledChainIntoCoreSink;
 
@@ -55,7 +50,6 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
-import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
@@ -67,7 +61,6 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
-import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -413,12 +406,10 @@ public final class FullNodeMain {
     BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
     final NodeConfig cfg = bootConfig.cfg();
     final List<String> configuredRoots = bootConfig.configuredRoots();
-    final Optional<ConwayGenesis> conwayGenesis = bootConfig.conwayGenesis();
     final Path dbDir = bootConfig.dbDir();
     final boolean enforceBootstrapWitnesses = bootConfig.enforceBootstrapWitnesses();
     final boolean enforceExactChainExtensions = bootConfig.enforceExactChainExtensions();
     final boolean enforceValidation = bootConfig.enforceValidation();
-    final java.util.OptionalLong genesisGovActionLifetime = bootConfig.genesisGovActionLifetime();
     final int hotTarget = bootConfig.hotTarget();
     final Path leadershipIcal = bootConfig.leadershipIcal();
     final int ledgerPeerTarget = bootConfig.ledgerPeerTarget();
@@ -435,10 +426,7 @@ public final class FullNodeMain {
     final PraosParams praos = bootConfig.praos();
     final boolean producerMode = bootConfig.producerMode();
     final int producerProtocolMajor = bootConfig.producerProtocolMajor();
-    final int securityParamK = bootConfig.securityParamK();
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
-    final Path shelleyGenesisFile = bootConfig.shelleyGenesisFile();
-    final String shelleyGenesisJson = bootConfig.shelleyGenesisJson();
     final Path socket = bootConfig.socket();
     final NetworkTarget target = bootConfig.target();
     final boolean warmPool = bootConfig.warmPool();
@@ -465,7 +453,6 @@ public final class FullNodeMain {
     final ChainDbChainReader reader = bootStorage.reader();
     final com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
         bootStorage.sharedRtt();
-    final boolean sigmaResume = bootStorage.sigmaResume();
     final Point snapshotPoint = bootStorage.snapshotPoint();
     final String snapshotPostureRow = bootStorage.snapshotPostureRow();
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
@@ -479,15 +466,11 @@ public final class FullNodeMain {
     final java.util.concurrent.atomic.AtomicReference<LeiosCertObservation> certObservationReport =
         localServices.certObservationReport();
     final ChainNodeQueryState chainQueryState = localServices.chainQueryState();
-    final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
-        ledgerCheckpointerRef = localServices.ledgerCheckpointerRef();
     final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
         localServices.multiForkSinkRef();
     final LocalStateQueryDispatcher queries = localServices.queries();
     final AtomicBoolean relayHealthReady = localServices.relayHealthReady();
     final AtomicBoolean running = localServices.running();
-    final java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> sigmaFoldReport =
-        localServices.sigmaFoldReport();
     final SnapshotNodeQueryState snapshotQueryState = localServices.snapshotQueryState();
     try (NodeToClientServer localClient =
             new NodeToClientServer(socket, target.magic(), mempool, queries, reader);
@@ -519,199 +502,17 @@ public final class FullNodeMain {
       hooks.onStage("serve");
       ServeStage.Serving serving =
           ServeStage.start(bootConfig, bootStorage, localServices, localClient, relay);
-      final java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop =
-          serving.mithrilSignerStop();
       hooks.onStage("ledger-state");
-      // L-RAT: the governance enactor needs the live treasury pot, but the LedgerStateTracker that
-      // owns it is built below. Hand the wiring a supplier over this holder and fill it once the
-      // tracker exists; until then it reads 0, which stalls a treasury withdrawal instead of
-      // enacting it against an unbounded pot.
-      java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> treasurySource =
-          new java.util.concurrent.atomic.AtomicReference<>();
-      GovernanceWiring govWiring =
-          buildGovernance(
-              snapshotStateBytes,
-              snapshotQueryState,
-              network,
-              basePoint,
-              sigmaResume,
-              snapshotUtxo,
-              ledgerResume,
-              blockValidator,
-              mempool,
-              () -> {
-                LedgerStateTracker tracker = treasurySource.get();
-                return tracker == null
-                    ? 0L
-                    : tracker.ledgerState().pots().map(Pots::treasury).orElse(0L);
-              },
-              conwayGenesis,
-              shelleyGenesis,
-              // L-RWPP: the one-shot enactor's pparams also carry rho/tau/a0/nOpt, which the reward
-              // calculation must pick up. Late-bound through the same holder as the treasury: the
-              // enactor fires on a followed block, long after the tracker is armed below.
-              (effectiveEpoch, pp) -> {
-                LedgerStateTracker tracker = treasurySource.get();
-                if (tracker != null) {
-                  tracker.stageEnactedRewardParams(effectiveEpoch, pp);
-                }
-              });
-      SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
-      GovernanceTracker governanceTracker = govWiring.governanceTracker();
-      ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
-      GovernanceEnactor govEnactor = govWiring.govEnactor();
-      final EpochSchedule govEpochs = govWiring.govEpochs();
-      final java.util.function.LongSupplier liveGovActionLifetime =
-          govWiring.liveGovActionLifetime();
-      VoteDelegationState seedVoteDelegation = govWiring.seedVoteDelegation();
-      // The RatifyMonitor block below still captures these copies in its enact/refresh lambdas;
-      // blockValidator is reassigned above, so not effectively final — keep the final copies here
-      // (the same values buildGovernance captured for its own enact consumer).
-      final BlockValidator blockValidatorForEnact = blockValidator;
-      final Mempool mempoolForEnact = mempool;
-
-      // Plan 1b/1c: keep the live cert/stake/pool state, per-epoch pool distribution, and
-      // pots/rewards current with the followed chain — seeded from the snapshot. This is the source
-      // the Praos leadership validation will consume past the snapshot epoch (removing the header
-      // monitor's epoch-boundary pause) and the epoch reward engine. Seeding the incremental stake
-      // scans the snapshot UTxO once (O(n)); gated to Preview/Preprod (linear epoch schedule, f =
-      // 1/20). Defensive: a SNAPSHOT seeding failure disables the tracker, never the node. A
-      // from-genesis seeding failure does NOT (BEAN-ADR-20260817-06): --shelley-genesis was
-      // supplied, so it throws — on a warm boot nothing else parses the genesis, and the
-      // snapshot-less boot's relaxed mempool means requireProducerValidationStateSource below
-      // cannot catch a null tracker either.
-      LedgerStateTracker ledgerStateTracker =
-          buildLedgerStateTracker(
-              snapshotStateBytes,
-              snapshotUtxo,
-              network,
-              target.magic(),
-              shelleyGenesis,
-              shelleyGenesisJson,
-              // #157 WP-C: on a TRUST resume, restore σ from the checkpoint at settledPoint (+ re-
-              // derive incremental stake from the resumed overlay) instead of snapshot-seeding; the
-              // boot replay then folds only (settledPoint, tip]. Empty ⇒ the unchanged snapshot
-              // seed.
-              sigmaResume ? ledgerResume : Optional.empty(),
-              genesisGovActionLifetime, // sigma-8b
-              securityParamK); // K-KPARAM: the undo log covers exactly what the store admits
-      StatefulValidationWiring.armLedgerStateSources(
-          producerMode,
-          mempool,
-          ledgerStateTracker,
-          governanceTracker,
-          blockValidator,
-          treasurySource,
-          sigmaFoldReport);
-
-      // #204: the forge's mempool-readiness point is deliberately NOT seeded here. The boot replay
-      // below has not run yet, so the chain tip at this instant is exactly the stale-derived-state
-      // situation the gate exists to catch. It is seeded after every replay path completes — see
-      // seedMempoolReadiness.
-
-      // #157 WP-D: arm the INDEPENDENT settled-frontier σ+gov checkpointer (mirrors #78's
-      // SettledNonceCheckpointer for η). It owns its OWN σ+gov trackers — seeded identically to the
-      // live ones (restore-on-TRUST / snapshot-seed) but NOT shared (the live pair runs at the
-      // volatile tip; these lag at the settled tip, the point the LedgerCheckpoint must key to).
-      // The
-      // 60s cadence + shutdown hook drive its advance() (set above via ledgerCheckpointerRef).
-      // Cost:
-      // a second σ+gov seed + fold — opt-in behind the default-OFF flag, owner-gated per network.
-      if (ledgerCheckpointMode.enabled()
-          && snapshotStateBytes != null
-          && snapshotUtxo != null
-          && ledgerStateTracker != null
-          && governanceTracker != null) {
-        try {
-          LedgerStateTracker settledSigma =
-              buildLedgerStateTracker(
-                  snapshotStateBytes,
-                  snapshotUtxo,
-                  network,
-                  target.magic(),
-                  shelleyGenesis,
-                  shelleyGenesisJson,
-                  sigmaResume ? ledgerResume : Optional.empty(),
-                  genesisGovActionLifetime, // sigma-8b
-                  securityParamK); // K-KPARAM
-          GovernanceTracker settledGov;
-          if (sigmaResume) {
-            var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
-            settledGov =
-                new GovernanceTracker(
-                    gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
-          } else if (govSeed != null) {
-            settledGov =
-                new GovernanceTracker(
-                    govSeed.seed().govState(),
-                    seedVoteDelegation,
-                    govEpochs::epochOf,
-                    liveGovActionLifetime);
-          } else {
-            settledGov = new GovernanceTracker();
-          }
-          LedgerPoint settledSeedPoint =
-              sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
-          if (settledSigma != null && settledSeedPoint != null) {
-            ledgerCheckpointerRef.set(
-                new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, settledSeedPoint));
-            LOG.log(
-                System.Logger.Level.INFO,
-                String.format(
-                    "↻ #157 %s: settled σ+gov checkpointer armed (seeded at slot %d) — writes the"
-                        + " LedgerCheckpoint at the settled tip on the 60s cadence + shutdown",
-                    ledgerCheckpointMode, settledSeedPoint.slot()));
-          }
-        } catch (RuntimeException e) {
-          LOG.log(
-              System.Logger.Level.WARNING,
-              "↻ #157 settled checkpointer disabled (writes off this run): " + e);
-        }
-      }
-
-      // #117 from-genesis CertState rebuild. The from-genesis tracker (above) is seeded at GENESIS
-      // —
-      // epoch 0, bootstrap pool only — but the durable UTxO overlay makes the live follow RESUME
-      // FROM THE TIP, not genesis. The tracker is a follow BlockSink, so without this it would
-      // never
-      // fold the historical pool-registration / stake-delegation certs (registered far behind the
-      // tip) and every pool would read registered=false / σ=0 — a from-genesis producer could never
-      // be VRF-elected. Replay the local durable chain (ChainDb, genesis→tip) through the tracker
-      // now, BEFORE the follow starts, to rebuild the CertState. Fold-only (the blocks are settled/
-      // trusted locally — no re-validation), CertState-only (the persisted UTxO overlay is already
-      // correct and untouched), and idempotent per point (the follow's resume re-application skips
-      // what this folded). A no-op on a true cold from-genesis boot (an empty store). Guarded to
-      // the
-      // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
-      if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
-        rebuildFromGenesisCertState(
-            chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target, configuredRoots);
-      }
-
-      FromGenesisEpochNonce fromGenesisEpochNonce =
-          buildFromGenesisEpochNonce(
-              producerMode, snapshotStateBytes, shelleyGenesis, shelleyGenesisFile, chainDb);
-
-      startMithrilSigner(
-          cfg,
-          target,
-          shelleyGenesis,
-          chainDb,
-          ledgerStateTracker,
-          poolKeysDirs,
-          dbDir,
-          mithrilSignerStop);
-
-      bindLiveLedgerIntoQueries(
-          snapshotQueryState,
-          chainQueryState,
-          ledgerStateTracker,
-          governanceTracker,
-          networkId,
-          snapshotStateBytes);
-
-      startStakeConsistencyCheck(ledgerStateTracker, snapshotUtxo, running);
-
+      LedgerStage.LedgerContext ledgerContext =
+          LedgerStage.build(bootConfig, bootStorage, localServices, serving);
+      final BlockValidator blockValidatorForEnact = ledgerContext.blockValidatorForEnact();
+      final FromGenesisEpochNonce fromGenesisEpochNonce = ledgerContext.fromGenesisEpochNonce();
+      final GovernanceEnactor govEnactor = ledgerContext.govEnactor();
+      final GovernanceWiring govWiring = ledgerContext.govWiring();
+      final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
+      final LedgerStateTracker ledgerStateTracker = ledgerContext.ledgerStateTracker();
+      final Mempool mempoolForEnact = ledgerContext.mempoolForEnact();
+      final ProtocolVersionEnactor pvEnactor = ledgerContext.pvEnactor();
       // P2P (--ledger-peers): curate the multi-peer follow set from the governor's sources — the
       // --peers roots plus stake-weighted, DNS-resolved ledger-pool relays. The governor selects;
       // the multi-peer follower connects. The selection is wrapped in a supplier so the follow
