@@ -176,8 +176,9 @@ final class Regression_lfee_dj_dijkstra_prices_script_term {
   }
 
   /**
-   * {@code {0: [[vkey, sig]], 5: [[0 (spend), 0, 0 (data), [mem, 0]]]}} — one vkey witness over
-   * {@code bodyId} and one spend redeemer declaring {@code mem} memory units.
+   * {@code {0: [[vkey, sig]], 5: {[0 (spend), 0] => [0 (data), [mem, 0]]}}} — one vkey witness
+   * over {@code bodyId} and one spend redeemer declaring {@code mem} memory units. Key 5 is the
+   * Conway map, not the legacy list.
    */
   private static byte[] witnessSetWithRedeemer(byte[] bodyId, long mem) {
     return new CborWriter()
@@ -188,10 +189,11 @@ final class Regression_lfee_dj_dijkstra_prices_script_term {
         .writeBytes(vkey())
         .writeBytes(Ed25519.sign(SEED, bodyId))
         .writeUInt(5)
-        .writeArrayHeader(1)
-        .writeArrayHeader(4)
+        .writeMapHeader(1)
+        .writeArrayHeader(2)
         .writeUInt(0)
         .writeUInt(0)
+        .writeArrayHeader(2)
         .writeUInt(0)
         .writeArrayHeader(2)
         .writeUInt(mem)
