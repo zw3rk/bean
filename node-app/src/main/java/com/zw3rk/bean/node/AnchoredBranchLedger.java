@@ -60,9 +60,11 @@ import java.util.function.LongUnaryOperator;
  * --peers} each candidate header has already passed its peer's {@code PeerHeaderValidator}.
  *
  * <p><b>Protocol major.</b> Each block's validator is a {@link BlockValidator#forkForEpoch} fork,
- * armed with the parameters and the protocol major in force for that block's epoch (L-A4r). Known
- * limit: a block in an epoch the live tip has not entered yet gets the latest known parameters and
- * major, because the enactment at that boundary is not known until the live tip crosses it.
+ * armed with the parameters and the protocol major in force for that block's epoch (L-A4r). A block
+ * in an epoch the live tip has not entered yet gets what that boundary enacts when it is already
+ * decided ({@link BlockValidator#scheduleProtocolParams}, L-A4r-AHEAD): today only the boundary
+ * after a snapshot boot, from the snapshot's {@code futurePParams}. Otherwise it gets the latest
+ * known parameters and major.
  */
 public final class AnchoredBranchLedger {
 
