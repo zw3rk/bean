@@ -803,7 +803,8 @@ public final class Mempool {
   // work. Consulted only by pruneConfirmed(ids, spends, slot); default-off behaviour is unchanged.
 
   /**
-   * Every input a held tx reads ({@code spend ∪ reference}, {@link Transaction#readInputs}), mapped
+   * Every input a held tx must still resolve ({@code spend ∪ collateral ∪ reference}, upstream
+   * {@code allInputs}; {@link Transaction#readInputs()} omits collateral), mapped
    * to the tx-id hexes of its <b>readers</b> — a reference input may be shared by several held txs
    * (a spend is unique by the progressive-overlay admission, but the index deliberately does not
    * rely on that). A block spend hitting this map means some held tx's input-resolution verdict may
@@ -825,9 +826,9 @@ public final class Mempool {
 
   /**
    * How many held txs carry state the incremental pass judges beyond inputs + interval + TTL:
-   * withdrawals (the #204 drain rule) or what {@code requireParentStateRules} re-checks (pool
-   * registrations, governance proposals, votes/governance). Any such tx disables the fast path —
-   * their verdicts depend on live account/cert/gov state the indices cannot see.
+   * withdrawals (the #204 drain rule), a declared {@code current_treasury_value}, or what {@code
+   * requireParentStateRules} re-checks (pool registrations, governance proposals, votes). Any such
+   * tx disables the fast path — those verdicts depend on live state the input index cannot see.
    */
   private int accountRelevantHeld;
 
@@ -3756,8 +3757,9 @@ public final class Mempool {
         return stale.getMessage();
       }
     }
-    // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
-    for (Transaction.Input input : tx.transaction().readInputs()) {
+    // BadInputsUTxO: spend, reference, or collateral the block spent (or a dropped mempool
+    // ancestor produced) is gone. Upstream allInputs is the union of those three.
+    for (Transaction.Input input : adoptionInputs(tx.transaction())) {
       if (!working.containsKey(input)) {
         return "input spent on-chain: " + input;
       }
@@ -5565,7 +5567,7 @@ public final class Mempool {
   /** R1/I6: register a newly-held tx with the detector/closure indices. Funnel-only caller. */
   private void indexHeld(String idHex, Tx tx) {
     Transaction t = tx.transaction();
-    for (Transaction.Input in : t.readInputs()) {
+    for (Transaction.Input in : adoptionInputs(t)) {
       watchedInputRefs.computeIfAbsent(in, k -> new HashSet<>(4)).add(idHex);
     }
     Transaction.ValidityInterval interval = t.validityInterval();
@@ -5583,7 +5585,7 @@ public final class Mempool {
   /** R1/I6: unregister a dropped/removed tx from the indices. Funnel-only caller. */
   private void unindexHeld(String idHex, Tx tx) {
     Transaction t = tx.transaction();
-    for (Transaction.Input in : t.readInputs()) {
+    for (Transaction.Input in : adoptionInputs(t)) {
       Set<String> readers = watchedInputRefs.get(in);
       if (readers != null && readers.remove(idHex) && readers.isEmpty()) {
         watchedInputRefs.remove(in);
@@ -5602,13 +5604,30 @@ public final class Mempool {
   }
 
   /**
-   * R1: whether {@code incrementalDropReason} judges this tx against live account/cert/gov state —
-   * withdrawals (the #204 drain rule) plus everything {@link
-   * LedgerValidator#requireParentStateRules} re-checks (pool registrations, governance proposals,
-   * votes; {@code governance()} over-approximates votes, which only costs an extra full pass).
+   * Inputs whose disappearance is {@code BadInputsUTxO}: spend ∪ collateral ∪ reference. {@link
+   * Transaction#readInputs()} is only the first and the third.
+   */
+  private static Iterable<Transaction.Input> adoptionInputs(Transaction tx) {
+    Transaction.Collateral collateral = tx.collateral();
+    if (collateral == null || collateral.inputs().isEmpty()) {
+      return tx.readInputs();
+    }
+    LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>(tx.readInputs());
+    all.addAll(collateral.inputs());
+    return all;
+  }
+
+  /**
+   * R1: whether {@code incrementalDropReason} judges this tx against live state that is not an input
+   * and not a validity interval. That is the withdrawal drain, a declared {@code
+   * current_treasury_value} (absent is {@code -1}), the DRep-delegation check on a withdrawal, and
+   * everything {@link LedgerValidator#requireParentStateRules} re-checks (pool registrations,
+   * governance proposals, votes). {@code governance()} over-approximates votes, which only costs an
+   * extra full pass. TTL and the validity interval have their own buckets.
    */
   private static boolean isAccountRelevant(Transaction t) {
     return !t.withdrawalEntries().isEmpty()
+        || t.currentTreasuryValue() >= 0
         || t.certificates().poolRegistration()
         || !t.governanceProposals().isEmpty()
         || !t.governance().isEmpty();

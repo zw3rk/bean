@@ -104,7 +104,20 @@ public final class DelegationCerts {
       List<VoteDelegation> voteDelegations,
       List<Credential> dRepRegistrations,
       List<Credential> dRepUnregistrations,
-      List<CommitteeCert> committeeCerts) {
+      List<CommitteeCert> committeeCerts,
+      List<Credential> stakeDeregistrations) {
+
+    /**
+     * The pre-stake-deregistration form. A transaction with no stake deregistration is exactly this
+     * case, so existing call sites stay source-compatible.
+     */
+    public TxDelegations(
+        List<VoteDelegation> voteDelegations,
+        List<Credential> dRepRegistrations,
+        List<Credential> dRepUnregistrations,
+        List<CommitteeCert> committeeCerts) {
+      this(voteDelegations, dRepRegistrations, dRepUnregistrations, committeeCerts, List.of());
+    }
 
     /**
      * The DRep-only form. Kept as a secondary constructor so the many callers that predate the
@@ -124,7 +137,8 @@ public final class DelegationCerts {
       return voteDelegations.isEmpty()
           && dRepRegistrations.isEmpty()
           && dRepUnregistrations.isEmpty()
-          && committeeCerts.isEmpty();
+          && committeeCerts.isEmpty()
+          && stakeDeregistrations.isEmpty();
     }
   }
 
@@ -159,6 +173,7 @@ public final class DelegationCerts {
     List<Credential> registrations = new ArrayList<>();
     List<Credential> unregistrations = new ArrayList<>();
     List<CommitteeCert> committeeCerts = new ArrayList<>();
+    List<Credential> stakeDeregistrations = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -166,6 +181,10 @@ public final class DelegationCerts {
           int tag = new StrictCborReader(r).readWord32();
           int read = 1; // the discriminant
           switch (tag) {
+            case 1, 8 -> { // stake deregistration: drop this account's DRep delegation
+              stakeDeregistrations.add(readCredential(r));
+              read += 1;
+            }
             case 9 -> { // (9, stake_credential, drep)
               Credential staker = readCredential(r);
               DRep drep = decodeDRep(r);
@@ -219,7 +238,8 @@ public final class DelegationCerts {
             r.skipValue();
           }
         });
-    return new TxDelegations(delegations, registrations, unregistrations, committeeCerts);
+    return new TxDelegations(
+        delegations, registrations, unregistrations, committeeCerts, stakeDeregistrations);
   }
 
   /** {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]}. */

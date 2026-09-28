@@ -446,7 +446,7 @@ public final class GovernanceTracker implements BlockSink {
       recordPendingDelTouches(d);
     }
     govState = govState.applyAll(govs);
-    delegationState = delegationState.applyAll(dels);
+    delegationState = delegationState.applyAll(dels, protocolMajor);
     for (DelegationCerts.TxDelegations d : dels) {
       applyCommitteeCerts(d); // K-ENACTSEED: the live cold → hot committee authorizations
     }
@@ -579,6 +579,14 @@ public final class GovernanceTracker implements BlockSink {
     }
     for (Credential cred : d.dRepUnregistrations()) {
       pendingRegistered.computeIfAbsent(cred, delegationState::isRegistered);
+      // Unreg clears every staker still in this DRep's set. Snapshot them first or a reorg
+      // cannot put the account delegation back.
+      for (Credential staker : delegationState.delegatorsOf(cred)) {
+        pendingDelegations.computeIfAbsent(staker, delegationState::delegationOf);
+      }
+    }
+    for (Credential staker : d.stakeDeregistrations()) {
+      pendingDelegations.computeIfAbsent(staker, delegationState::delegationOf);
     }
     for (DelegationCerts.CommitteeCert c : d.committeeCerts()) {
       pendingCommitteeHot.computeIfAbsent(
@@ -728,7 +736,7 @@ public final class GovernanceTracker implements BlockSink {
       DelegationCerts.TxDelegations delegations = DelegationCerts.fromTxBody(bodyBytes);
       if (!delegations.isEmpty()) {
         recordPendingDelTouches(delegations);
-        delegationState = delegationState.applyTx(delegations);
+        delegationState = delegationState.applyAll(java.util.List.of(delegations), protocolMajor);
         applyCommitteeCerts(delegations); // K-ENACTSEED, as in applyBlock
       }
     } catch (RuntimeException e) {
@@ -993,5 +1001,28 @@ public final class GovernanceTracker implements BlockSink {
   /** The vote-delegation state (staker → DRep, registered DReps) as of the last applied block. */
   public synchronized VoteDelegationState delegationState() {
     return delegationState;
+  }
+
+  /**
+   * Enacted protocol major for {@code delegVote} / the Conway bootstrap bug. Crossing into major 10
+   * runs {@code updateDRepDelegations} ({@code HardFork.hs:75-105}). Default 10: a tracker that is
+   * never told otherwise folds post-bootstrap moves.
+   */
+  private int protocolMajor = VoteDelegationState.POST_BOOTSTRAP_MAJOR;
+
+  /** Told the enacted major after this tracker has applied it, so the σ index can follow. */
+  private java.util.function.IntConsumer protocolMajorListener = major -> {};
+
+  public synchronized void onDRepProtocolMajor(java.util.function.IntConsumer listener) {
+    this.protocolMajorListener = listener == null ? major -> {} : listener;
+  }
+
+  public synchronized void setProtocolMajor(int major) {
+    if (protocolMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
+        && major >= VoteDelegationState.POST_BOOTSTRAP_MAJOR) {
+      delegationState = delegationState.migrateIntoProtocolVersion10();
+    }
+    this.protocolMajor = major;
+    protocolMajorListener.accept(major);
   }
 }
