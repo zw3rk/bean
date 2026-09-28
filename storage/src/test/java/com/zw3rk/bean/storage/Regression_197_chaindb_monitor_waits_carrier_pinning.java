@@ -115,7 +115,7 @@ final class Regression_197_chaindb_monitor_waits_carrier_pinning {
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
       }
-      immutable.append(bn, sl, h, hd, bd);
+      immutable.append(bn, sl, h, hd, bd, false);
     };
   }
 
