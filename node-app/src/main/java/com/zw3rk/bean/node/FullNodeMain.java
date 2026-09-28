@@ -501,13 +501,10 @@ public final class FullNodeMain {
       hooks.onStage("ledger-state");
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
-      final BlockValidator blockValidatorForEnact = ledgerContext.blockValidatorForEnact();
       final FromGenesisEpochNonce fromGenesisEpochNonce = ledgerContext.fromGenesisEpochNonce();
       final GovernanceEnactor govEnactor = ledgerContext.govEnactor();
-      final GovernanceWiring govWiring = ledgerContext.govWiring();
       final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
       final LedgerStateTracker ledgerStateTracker = ledgerContext.ledgerStateTracker();
-      final Mempool mempoolForEnact = ledgerContext.mempoolForEnact();
       final ProtocolVersionEnactor pvEnactor = ledgerContext.pvEnactor();
       hooks.onStage("peer-selection");
       PeerSelectionStage.PeerSelection peerSelection =
@@ -521,35 +518,10 @@ public final class FullNodeMain {
       final com.zw3rk.bean.consensus.LeiosHeaderFormatDetector leiosHeaderDetector =
           peerSelection.leiosHeaderDetector();
       final List<String> peers = peerSelection.peers();
-      // G1b: feed the live per-epoch stake distribution to the header monitor so leadership (σ) is
-      // checked past the snapshot epoch (removing the monitor's epoch-boundary pause). The tracker
-      // is a follow-loop BlockSink, so its distribution advances in lock-step with the headers the
-      // monitor validates.
-      if (headerMonitor != null) {
-        headerMonitor.setLiveDistribution(ledgerStateTracker);
-      }
-
-      StatefulValidationWiring.wireGovernanceValidation(
-          mempool, blockValidator, governanceTracker, snapshotQueryState);
-
-      RatifyMonitor ratifyMonitor =
-          buildRatifyMonitor(
-              govWiring.ratifySeed(),
-              governanceTracker,
-              ledgerStateTracker,
-              snapshotQueryState,
-              blockValidatorForEnact,
-              mempoolForEnact);
-      if (ratifyMonitor != null && leiosParamsSchedule != null) {
-        // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
-        ratifyMonitor.setEnactedParameterUpdatesSink(leiosParamsSchedule::enact);
-      } else if (leiosParamsSchedule != null) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "🌿 [leios] no RATIFY monitor on this boot — the governed Leios parameters stay at"
-                + " their dijkstra-genesis values; an enacted change is NOT followed (L-GOVPARAM)");
-      }
-
+      hooks.onStage("validation");
+      ValidationStage.ArmedValidation armedValidation =
+          ValidationStage.arm(bootConfig, bootStorage, ledgerContext, localServices);
+      final RatifyMonitor ratifyMonitor = armedValidation.ratifyMonitor();
       // ADR-0023 L2.3 A1 (#64): the follower owns a MultiForkUtxo (one LedgerHandle per candidate
       // over the snapshot's shared settled backing) and drives the volatile UTxO window through a
       // MultiForkUtxoSink — which publishes the selected fork to the live N2C view via
