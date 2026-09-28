@@ -461,6 +461,92 @@ and the generator will spend the UTxO mid-build, producing `BadInputsUTxO`.
 
 ---
 
+## 9. Deploying the 2026-09-28 σ fixes to a snapshot-booted node
+
+Two defects survive in a node that was booted from a snapshot **before** those fixes. Deploying the
+new build does not, by itself, repair either one. This check is read-only. It does not submit, and
+it does not re-seed. Run it only against a node whose socket you started. Do not point it at a
+producer you did not boot for the test.
+
+`cardano-cli` still cannot query a Dijkstra ledger (section 1). The check speaks Node-to-Client
+itself (`LocalStateQuery`: epoch, `GetFilteredDelegationsAndRewardAccounts`, `GetUTxOByTxIn`). It
+compares those answers with public Koios. Magic-164 has no public Koios. Use the check on preview,
+preprod, or mainnet. On darwin-2 the re-seed and the kill-switch below still apply; there is no
+Koios oracle.
+
+Build the classpath once, from a bean checkout:
+
+```bash
+nix develop -c gradle :node-app:leiosClasspath
+```
+
+Then, with at least one stake address and one datum-hash input that the node still holds:
+
+```bash
+scripts/deploy-gate-check.sh check \
+  --socket /path/to/node.socket \
+  --network preview \
+  --era 6 \
+  --stake-address stake_test1... \
+  --tx-in <txid>#<ix>
+```
+
+`--network` selects the magic and the Koios host (`preview`, `preprod`, `mainnet`). Pass `--era 7`
+on a Dijkstra tip. Conway is era 6. Exit 0 means both lines are NOT AFFECTED. Exit 1 means at least
+one is AFFECTED. Exit 2 is usage.
+
+Pick a stake address that still has a reward at the node's epoch. The Koios figure is the sum of
+`account_reward_history` rows whose `spendable_epoch` is that epoch (the credit the boundary
+applied). An account that has already withdrawn that credit is 0 on a correct node too — do not
+use it. Pick a `--tx-in` whose output carries a datum hash (not an inline datum). Koios `tx_info`
+is the expected hash. The input must still be unspent at the node's tip, or the node has nothing
+to serve.
+
+### FEE-POT-UNDERCREDIT
+
+The node under-credited the fee pot, so reward balances stay low. The first full withdrawal is then
+rejected (`IncompleteWithdrawals`, issue #204) because validation is enforced by default.
+
+- **AFFECTED.** `node` is below `koios` for that account and epoch. The evidence line says
+  `node is low (re-seed)`. Restarting the same db does not fix it. Re-seed (below).
+- **NOT AFFECTED.** The balance equals Koios. No re-seed for this bug.
+
+### SNAPSHOT-DATAHASH32
+
+Tag-3 (ada-only plus a datum hash) outputs were stored with each 8-byte word reversed. A script
+that needs that datum fails phase-2. A fixed build rebuilds the store on boot when the generation
+manifest is missing or is not `tables-v2`. A node still serving the old `utxo.idx` / `utxo.dat`
+pair, with no `tables-v2` manifest, is still affected.
+
+- **AFFECTED.** The hash from `GetUTxOByTxIn` differs from Koios. The evidence line says
+  `tag-3 word swap` when the difference is exactly those four reversed words. Boot the fixed build
+  so it rebuilds the store. Do not keep serving the old pair.
+- **NOT AFFECTED.** The hashes match. The store was built, or rebuilt, by the fixed reader.
+
+### Re-seed
+
+Do this when FEE-POT-UNDERCREDIT is AFFECTED, and whenever you are about to trust a db that was
+folded by the unfixed build.
+
+1. Stop the node.
+2. Move the whole db directory aside. Do not resume it. The ledger checkpoint in that directory
+   holds the low balances. The fixed code does not rewrite them.
+3. Fetch a fresh Mithril snapshot (a new `state` plus its immutable chunks). Point the fixed build
+   at that state with `--snapshot`, and at an empty db directory. Rewards and the live fee pot are
+   seeded from that snapshot (`utxosFees`, not the old checkpoint).
+4. Let the fixed build open the UTxO store. A legacy pair with no `tables-v2` manifest is rebuilt
+   on that boot. That is what clears SNAPSHOT-DATAHASH32. Keep the moved-aside db until the check
+   below is NOT AFFECTED, then delete it only when you no longer need the rollback copy.
+5. Run the check again against the new socket. Both lines must say NOT AFFECTED before you follow
+   with enforcement left on.
+
+### Kill-switch
+
+`BEAN_ENFORCE_VALIDATION=0`, or the flag `--monitor`, puts validation back in monitor mode. The
+node logs a withdrawal it would have rejected, and it does not halt the follow. This is a stop-gap
+while you re-seed. It does not repair reward balances, and it does not repair datum hashes. Leave
+enforcement on once the check says NOT AFFECTED for both.
+
 ## Ratify gap — a skipped boundary enacts nothing
 
 This sits with section 9 (deploying the σ fixes to a snapshot-booted node) once that section is on

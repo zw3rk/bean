@@ -246,6 +246,19 @@ tasks.register<JavaExec>("localNode") {
     }
 }
 
+// Read-only deploy gate. Queries an N2C socket. Does not submit.
+//   nix develop -c gradle :node-app:deployGateCheck -PgateArgs="check --socket ... --network preview ..."
+tasks.register<JavaExec>("deployGateCheck") {
+    group = "application"
+    description = "Read-only check: fee-pot under-credit and tag-3 datum hashes versus Koios."
+    mainClass.set("com.zw3rk.bean.node.deploy.DeployGateCheckMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("gateArgs")) {
+        args((project.property("gateArgs") as String).split(" ").filter { it.isNotBlank() })
+    }
+}
+
 // Full node: follow the network, diffuse the mempool over N2N, and serve N2C — so cardano-cli can
 // submit through us and the tx reaches the network.
 //   nix develop -c gradle :node-app:fullNode -PnodeArgs="--network preview --socket <path>"
