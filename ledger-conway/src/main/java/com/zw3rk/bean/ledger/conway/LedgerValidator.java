@@ -149,6 +149,19 @@ public final class LedgerValidator implements AdmissionRules {
   /** L-SDH monitor counter: block transactions whose declared {@code script_data_hash} differed. */
   private long scriptIntegrityDivergences = 0;
 
+  /** L-SDH: transactions whose hash could be compared (a match or a mismatch). */
+  private long scriptIntegrityJudged = 0;
+
+  private final List<String> scriptIntegrityDetails = new ArrayList<>();
+
+  /** L-DISJ count mode: transactions the block path built a script-purpose plan for. */
+  private long scriptPlanJudged = 0;
+
+  /** L-DISJ count mode: plans that failed. Enforcement still throws instead of counting. */
+  private long scriptPlanDivergences = 0;
+
+  private final List<String> scriptPlanDetails = new ArrayList<>();
+
   /** Enable or disable L-SDH enforcement on the block path (see {@link #scriptIntegrityEnforce}). */
   public void setScriptIntegrityEnforce(boolean enforce) {
     this.scriptIntegrityEnforce = enforce;
@@ -159,11 +172,73 @@ public final class LedgerValidator implements AdmissionRules {
     return scriptIntegrityDivergences;
   }
 
+  /** L-SDH: block transactions whose {@code script_data_hash} was compared. */
+  public long scriptIntegrityJudgedCount() {
+    return scriptIntegrityJudged;
+  }
+
+  /** Each L-SDH mismatch message, including the tx id. */
+  public List<String> scriptIntegrityDivergenceDetails() {
+    return List.copyOf(scriptIntegrityDetails);
+  }
+
+  /**
+   * Block-path script-purpose plan. Enforcement rejects. Count mode
+   * ({@link ScriptPurposePlan#COUNT_PROPERTY}) records a failure and returns null, so acceptance
+   * stays the default-off path. Both off returns null without building the plan.
+   */
+  ScriptPurposePlan.Plan followScriptPlan(Transaction tx, WitnessSet witnesses) {
+    if (scriptPlanEnforce) {
+      return ScriptPurposePlan.enforce(tx, witnesses, utxo, true, protocolMajor);
+    }
+    if (!ScriptPurposePlan.countConfigured()) {
+      return null;
+    }
+    scriptPlanJudged++;
+    try {
+      ScriptPurposePlan.build(tx, witnesses, utxo, protocolMajor);
+    } catch (ValidationException violation) {
+      scriptPlanDivergences++;
+      scriptPlanDetails.add(violation.getMessage());
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[ledger] ⚠ script-plan divergence: "
+              + violation.getMessage()
+              + " (monitor-only, L-DISJ; -D"
+              + ScriptPurposePlan.COUNT_PROPERTY
+              + "=true counts)");
+    }
+    return null;
+  }
+
+  /** Transactions the block-path script-purpose plan actually built under count mode. */
+  public long scriptPlanJudgedCount() {
+    return scriptPlanJudged;
+  }
+
+  /** Count-mode script-purpose plan failures. Zero while count mode is off. */
+  public long scriptPlanDivergenceCount() {
+    return scriptPlanDivergences;
+  }
+
+  /** Each count-mode script-purpose failure, tx id included in the message. */
+  public List<String> scriptPlanDivergenceDetails() {
+    return List.copyOf(scriptPlanDetails);
+  }
+
   /** ISVALID-GAPS: the {@link MonitoredRule}s this validator enforces on the block path. */
   private final Set<MonitoredRule> blockEnforced = configuredBlockEnforcement();
 
   /** ISVALID-GAPS: block-path violations counted per {@link MonitoredRule} while not enforced. */
   private final Map<MonitoredRule, Long> monitoredDivergences =
+      new java.util.EnumMap<>(MonitoredRule.class);
+
+  /** Times each monitored rule compared a concrete value, as opposed to returning unjudged. */
+  private final Map<MonitoredRule, Long> monitoredJudged =
+      new java.util.EnumMap<>(MonitoredRule.class);
+
+  /** Count-mode failure messages. Each one names the tx, except the block reference-script cap. */
+  private final Map<MonitoredRule, List<String>> monitoredDetails =
       new java.util.EnumMap<>(MonitoredRule.class);
 
   private static Set<MonitoredRule> configuredBlockEnforcement() {
@@ -190,6 +265,20 @@ public final class LedgerValidator implements AdmissionRules {
     return monitoredDivergences.getOrDefault(rule, 0L);
   }
 
+  /** Times {@code rule} compared a value on this validator. An early return is not a judgement. */
+  public long monitoredJudged(MonitoredRule rule) {
+    return monitoredJudged.getOrDefault(rule, 0L);
+  }
+
+  /** Count-mode failure messages for {@code rule}. */
+  public List<String> monitoredDivergenceDetails(MonitoredRule rule) {
+    return List.copyOf(monitoredDetails.getOrDefault(rule, List.of()));
+  }
+
+  private void noteJudged(MonitoredRule rule) {
+    monitoredJudged.merge(rule, 1L, Long::sum);
+  }
+
   /**
    * Run a block-path {@code check} for {@code rule}. A violation rejects only when the rule is
    * enforced; otherwise it is counted and logged, and the transaction applies as the chain says.
@@ -202,6 +291,9 @@ public final class LedgerValidator implements AdmissionRules {
         throw violation;
       }
       monitoredDivergences.merge(rule, 1L, Long::sum);
+      monitoredDetails
+          .computeIfAbsent(rule, ignored -> new ArrayList<>())
+          .add(violation.getMessage());
       LOG.log(
           System.Logger.Level.WARNING,
           "[ledger] ⚠ "
@@ -967,9 +1059,7 @@ public final class LedgerValidator implements AdmissionRules {
     }
     // The chain-INVALID branch needs neither arm: applyInvalid runs requireCollateralRules
     // unconditionally (see its javadoc), which subsumes both.
-    ScriptPurposePlan.Plan scriptPlan =
-        ScriptPurposePlan.enforce(
-            tx, blockTx.witnessSet(), utxo, scriptPlanEnforce, protocolMajor);
+    ScriptPurposePlan.Plan scriptPlan = followScriptPlan(tx, blockTx.witnessSet());
     // L-SDH: UTXOW's script_data_hash binding. Like D-AUX above, it sits above the is_valid split.
     requireScriptIntegrity(blockTx, scriptPlan);
     // M5: evaluate Plutus phase-2 scripts. Deferred-authorized for now — all scripts
@@ -1138,13 +1228,21 @@ public final class LedgerValidator implements AdmissionRules {
         ws.redeemers().isEmpty()
             ? Set.of()
             : Phase2Validator.plutusLanguagesUsed(blockTx.tx(), ws, utxo, plan);
+    byte[] bodyBytes = blockTx.bodyBytes();
+    byte[] witnessBytes = blockTx.witnessBytes();
+    CostModels costModels = pparams == null ? null : pparams.costModels();
+    // scriptIntegrityMismatch returns empty both for a match and for "cannot judge". Only a
+    // readable body and witness set, with cost models when Plutus runs, is a real comparison.
+    if (bodyBytes == null
+        || witnessBytes == null
+        || !isKeyedMap(bodyBytes)
+        || !isKeyedMap(witnessBytes)
+        || (!languages.isEmpty() && (costModels == null || costModels.isEmpty()))) {
+      return;
+    }
+    scriptIntegrityJudged++;
     Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> mismatch =
-        scriptIntegrityMismatch(
-            blockTx.bodyBytes(),
-            blockTx.witnessBytes(),
-            languages,
-            pparams == null ? null : pparams.costModels(),
-            protocolMajor);
+        scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, protocolMajor);
     if (mismatch.isEmpty()) {
       return;
     }
@@ -1153,6 +1251,7 @@ public final class LedgerValidator implements AdmissionRules {
       throw new ValidationException(message, mismatch.get());
     }
     scriptIntegrityDivergences++;
+    scriptIntegrityDetails.add(message);
     LOG.log(
         System.Logger.Level.WARNING,
         "[ledger] ⚠ script_data_hash divergence: " + message + " (monitor-only, L-SDH)");
@@ -1716,6 +1815,7 @@ public final class LedgerValidator implements AdmissionRules {
         notDelegated.add(staker.hash());
       }
     }
+    noteJudged(MonitoredRule.WITHDRAWALS_DELEGATED);
     if (!notDelegated.isEmpty()) {
       throw new ValidationException(
           notDelegated.size()
@@ -1763,6 +1863,9 @@ public final class LedgerValidator implements AdmissionRules {
       epoch = epochOfSlot.applyAsLong(slot.getAsLong());
     }
     OptionalLong actual = treasury.treasuryInEpoch(epoch);
+    if (actual.isPresent()) {
+      noteJudged(MonitoredRule.TREASURY_VALUE);
+    }
     if (actual.isPresent() && actual.getAsLong() != declared) {
       throw new ValidationException(
           "current_treasury_value "
@@ -1893,6 +1996,7 @@ public final class LedgerValidator implements AdmissionRules {
     }
     long cap = dijkstra ? pparams.refScriptSizeCapPerBlock() : MAX_REF_SCRIPT_SIZE_PER_BLOCK;
     long total = totalRefScriptSizeInBlock(protocolMajor, txs, utxo::get);
+    noteJudged(MonitoredRule.REF_SCRIPT_BLOCK_CAP);
     blockMonitored(
         MonitoredRule.REF_SCRIPT_BLOCK_CAP,
         () -> {
@@ -2262,6 +2366,9 @@ public final class LedgerValidator implements AdmissionRules {
   private void requireOutputAddresses(Transaction tx, boolean blockPath) {
     if (networkId < 0) {
       return;
+    }
+    if (blockPath && (!tx.outputs().isEmpty() || tx.collateral().returnOutput() != null)) {
+      noteJudged(MonitoredRule.OUTPUT_ADDRESS);
     }
     for (Transaction.Output output : tx.outputs()) {
       requireOutputAddress(tx, output.address(), "output address", blockPath);
@@ -3271,10 +3378,17 @@ public final class LedgerValidator implements AdmissionRules {
   private void requireInvalidTxUtxoRules(ConwayBlockBody.BlockTransaction blockTx) {
     Transaction tx = blockTx.tx();
     WitnessSet ws = blockTx.witnessSet();
-    witnesses.requireWitnesses(tx, ws, tx.inputs());
-    witnesses.requireScriptWitnessesPresent(tx, ws, tx.inputs()); // TX-10 (missing)
-    witnesses.requireNoExtraneousScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (extraneous)
-    requirePricedValueConservation(tx);
+    try {
+      witnesses.requireWitnesses(tx, ws, tx.inputs());
+      witnesses.requireScriptWitnessesPresent(tx, ws, tx.inputs()); // TX-10 (missing)
+      witnesses.requireNoExtraneousScriptWitnesses(tx, ws, tx.inputs()); // TX-10 (extraneous)
+      if (requirePricedValueConservation(tx)) {
+        noteJudged(MonitoredRule.INVALID_TX_RULES);
+      }
+    } catch (ValidationException rejected) {
+      noteJudged(MonitoredRule.INVALID_TX_RULES);
+      throw rejected;
+    }
   }
 
   /**
@@ -3298,10 +3412,10 @@ public final class LedgerValidator implements AdmissionRules {
    * <p>Not judged (returns) when a price it needs is unknown: no parameters, an unset deposit
    * parameter, or a refund or pool whose registration the wired {@link CertState} cannot name.
    */
-  private void requirePricedValueConservation(Transaction tx) {
+  private boolean requirePricedValueConservation(Transaction tx) {
     requireAssetConservation(tx);
     if (pparams == null) {
-      return;
+      return false;
     }
     long keyDeposit = pparams.keyDeposit();
     long poolDeposit = pparams.poolDeposit();
@@ -3314,14 +3428,14 @@ public final class LedgerValidator implements AdmissionRules {
       switch (c) {
         case Cert.RegStaking r -> {
           if (keyDeposit <= 0) {
-            return;
+            return false;
           }
           produced = produced.add(u64(keyDeposit));
           registeredHere.add(r.stake());
         }
         case Cert.RegDeleg r -> {
           if (keyDeposit <= 0) {
-            return;
+            return false;
           }
           produced = produced.add(u64(keyDeposit));
           registeredHere.add(r.stake());
@@ -3330,18 +3444,18 @@ public final class LedgerValidator implements AdmissionRules {
           if (registeredHere.remove(u.stake())) {
             consumed = consumed.add(u64(keyDeposit)); // > 0: its registration was priced above
           } else if (certState == null) {
-            return; // whether the account exists, and what it deposited, is unknown
+            return false; // whether the account exists, and what it deposited, is unknown
           } else if (certState.isStakeRegistered(u.stake())) {
             OptionalLong recorded = certState.stakeDeposit(u.stake());
             if (recorded.isEmpty()) {
-              return;
+              return false;
             }
             consumed = consumed.add(u64(recorded.getAsLong()));
           }
         }
         case Cert.PoolRegister p -> {
           if (certState == null || poolDeposit <= 0) {
-            return;
+            return false;
           }
           String poolId = HEX.formatHex(p.poolId());
           if (!certState.isPoolRegistered(poolId) && newPools.add(poolId)) {
@@ -3350,7 +3464,7 @@ public final class LedgerValidator implements AdmissionRules {
         }
         case Cert.RegDRep r -> {
           if (drepDeposit <= 0) {
-            return;
+            return false;
           }
           produced = produced.add(u64(drepDeposit));
         }
@@ -3361,7 +3475,7 @@ public final class LedgerValidator implements AdmissionRules {
     int proposals = tx.governanceProposals().size();
     if (proposals > 0) {
       if (pparams.govActionDeposit() <= 0) {
-        return;
+        return false;
       }
       produced =
           produced.add(u64(pparams.govActionDeposit()).multiply(BigInteger.valueOf(proposals)));
@@ -3391,6 +3505,7 @@ public final class LedgerValidator implements AdmissionRules {
                   consumed.longValue(), MultiAsset.EMPTY, produced.longValue(), MultiAsset.EMPTY)
               : null);
     }
+    return true;
   }
 
   private void requireValueConservation(Transaction tx) {

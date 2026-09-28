@@ -44,6 +44,13 @@ public final class ScriptPurposePlan {
 
   public static final String ENFORCE_PROPERTY = "cardano.bean.script-plan.enforce";
 
+  /**
+   * Count-only gate for the block path. Off by default, and it never changes acceptance: a
+   * failure is logged and counted, then the transaction applies as the chain says. Enforcement
+   * stays {@link #ENFORCE_PROPERTY}.
+   */
+  public static final String COUNT_PROPERTY = "cardano.bean.script-plan.count";
+
   private static final HexFormat HEX = HexFormat.of();
 
   private ScriptPurposePlan() {}
@@ -99,6 +106,11 @@ public final class ScriptPurposePlan {
   /** The property is false when absent: no acceptance change without an explicit owner flip. */
   public static boolean enforcementConfigured() {
     return Boolean.getBoolean(ENFORCE_PROPERTY);
+  }
+
+  /** True only when the process asked to count plan failures without enforcing them. */
+  public static boolean countConfigured() {
+    return Boolean.getBoolean(COUNT_PROPERTY);
   }
 
   /**
