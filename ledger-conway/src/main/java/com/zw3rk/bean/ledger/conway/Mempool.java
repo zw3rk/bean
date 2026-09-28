@@ -529,7 +529,37 @@ public final class Mempool {
       boolean certStateRequired,
       GovState govState,
       boolean govStateRequired,
-      int networkId) {}
+      int networkId,
+      LedgerValidator.TreasuryView treasury,
+      LedgerValidator.DRepDelegationView drepDelegations,
+      int protocolMajor) {
+
+    /**
+     * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
+     * The major is the validator default: forge used to leave the validator's own major alone, and
+     * {@code 0} would turn off the PV11 rules those callers still rely on.
+     */
+    public ForgeValidationState(
+        Map<Transaction.Input, UtxoEntry> base,
+        ProtocolParams pparams,
+        CertStateSource certState,
+        boolean certStateRequired,
+        GovState govState,
+        boolean govStateRequired,
+        int networkId) {
+      this(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          null,
+          null,
+          Phase2Validator.DEFAULT_PROTOCOL_MAJOR);
+    }
+  }
 
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
@@ -1714,7 +1744,10 @@ public final class Mempool {
         sources.certStateRequired(),
         sources.govState() == null ? null : sources.govState().get(),
         sources.govStateRequired(),
-        sources.networkId());
+        sources.networkId(),
+        treasury,
+        drepDelegations,
+        effectiveProtocolMajor());
   }
 
   /**
@@ -1851,8 +1884,9 @@ public final class Mempool {
     v.setTreasury(treasury); // ISVALID-GAPS item 1; null leaves the treasury rule inert
     v.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2; null leaves it inert
     v.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears this set
-    // ISVALID-GAPS item 2 is gated on the protocol major, so the validator needs the enacted one.
-    v.setProtocolMajor(protocolMajor);
+    // ISVALID-GAPS item 2 is gated on the protocol major. A Dijkstra tip is 12 even when the
+    // seeded field is still the Conway major (BEAN-AR2-26).
+    v.setProtocolMajor(effectiveProtocolMajor());
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
     // rebuilt overlay cannot silently revert that pass to per-transaction resolution (#204).
     v.pinAccounts(accountsPass);
@@ -3269,6 +3303,10 @@ public final class Mempool {
    */
   public synchronized void setDijkstraTip(java.util.function.BooleanSupplier tipIsDijkstra) {
     this.dijkstraTip = tipIsDijkstra == null ? () -> false : tipIsDijkstra;
+    // The validator may already exist. WdrlNotDelegatedToDRep reads its major, not phase-2's.
+    if (validator != null) {
+      validator.setProtocolMajor(effectiveProtocolMajor());
+    }
   }
 
   /**
@@ -3707,6 +3745,17 @@ public final class Mempool {
         return nolongerDrains.getMessage();
       }
     }
+    // WS11: treasury and DRep-delegation move without a pparams change, so the incremental path
+    // must re-judge them. A dropped predecessor has not replayed its delegation, so a withdrawal
+    // that needed it fails here and cascades.
+    if (validator != null) {
+      try {
+        validator.recheckTreasuryValue(tx.transaction());
+        validator.recheckWithdrawalsDelegated(tx.transaction());
+      } catch (ValidationException stale) {
+        return stale.getMessage();
+      }
+    }
     // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
     for (Transaction.Input input : tx.transaction().readInputs()) {
       if (!working.containsKey(input)) {
@@ -3742,8 +3791,12 @@ public final class Mempool {
     if (accountsPass != null) {
       accountsPass.applyValidated(tx);
     }
-    if (certStatePass != null && validator != null) {
-      validator.replayCertificateEffects(tx);
+    if (validator != null) {
+      if (certStatePass != null) {
+        validator.replayCertificateEffects(tx); // includes the DRep-delegation overlay
+      } else {
+        validator.replayDRepDelegationEffects(tx);
+      }
     }
     if (govStatePass != null && validator != null) {
       validator.replayGovernanceEffects(tx);
@@ -4788,7 +4841,7 @@ public final class Mempool {
   public synchronized void setProtocolMajor(int enactedMajor) {
     this.protocolMajor = enactedMajor;
     if (validator != null) {
-      validator.setProtocolMajor(enactedMajor); // ISVALID-GAPS item 2 reads it at admission
+      validator.setProtocolMajor(effectiveProtocolMajor()); // Dijkstra tip forces 12
     }
   }
 

@@ -1874,6 +1874,21 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>Not judged when no {@link DRepDelegationView} is wired.
    */
+  /** Current-treasury re-check for incremental revalidation and the pre-sign forge subset. */
+  void recheckTreasuryValue(Transaction tx) {
+    requireTreasuryValue(tx, OptionalLong.empty());
+  }
+
+  /** DRep-delegation re-check for incremental revalidation and the pre-sign forge subset. */
+  void recheckWithdrawalsDelegated(Transaction tx) {
+    requireWithdrawalsDelegated(tx);
+  }
+
+  /** Replay only the DRep-delegation overlay. Does not touch certificate state. */
+  void replayDRepDelegationEffects(Transaction tx) {
+    recordDRepDelegationEffects(tx);
+  }
+
   private void requireWithdrawalsDelegated(Transaction tx) {
     if (drepDelegations == null
         || protocolMajor <= CONWAY_BOOTSTRAP_MAJOR
