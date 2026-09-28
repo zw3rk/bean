@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.plutus.uplc;
 
+import java.util.ArrayDeque;
+
 /**
  * Validates that a byte sequence is a well-formed Plutus {@code Data} CBOR encoding — bean's
  * transliteration of upstream {@code PlutusCore.Data.decodeData}.
@@ -178,14 +180,94 @@ final class PlutusDataValidator {
     }
   }
 
+  /**
+   * One step of the iterative walk. {@code VALUE} is a single {@code Data} node. {@code SEQ} is a
+   * list or map still owing {@code remaining} entries ({@code -1} is not used; indefinite sequences
+   * set {@link #indefinite}). A break is legal only on an entry boundary ({@code slot == 0}), matching
+   * {@code decodeSequenceLenIndef}, which checks the break before each entry rather than between a
+   * map key and its value. {@code BREAK} is the tag-102 indefinite-array terminator, checked after
+   * the two elements.
+   */
+  private static final class Step {
+    static final int VALUE = 0;
+    static final int SEQ = 1;
+    static final int BREAK = 2;
+
+    final int kind;
+    final int depth;
+    final int childDepth;
+    final int itemsPerEntry;
+    final boolean indefinite;
+    long remaining;
+    int slot;
+
+    private Step(
+        int kind, int depth, int childDepth, int itemsPerEntry, boolean indefinite, long remaining) {
+      this.kind = kind;
+      this.depth = depth;
+      this.childDepth = childDepth;
+      this.itemsPerEntry = itemsPerEntry;
+      this.indefinite = indefinite;
+      this.remaining = remaining;
+    }
+
+    static Step value(int depth) {
+      return new Step(VALUE, depth, 0, 0, false, 0);
+    }
+
+    static Step sequence(int childDepth, int itemsPerEntry, boolean indefinite, long remaining) {
+      return new Step(SEQ, 0, childDepth, itemsPerEntry, indefinite, remaining);
+    }
+
+    static Step expectBreak() {
+      return new Step(BREAK, 0, 0, 0, false, 0);
+    }
+  }
+
   /** Validate the Data value at offset 0 and return the offset just past it. */
   private static int validatePrefix(byte[] cbor) {
     int[] pos = {0};
-    validateValue(cbor, pos, 0);
+    ArrayDeque<Step> stack = new ArrayDeque<>();
+    stack.push(Step.value(0));
+    while (!stack.isEmpty()) {
+      Step step = stack.peek();
+      if (step.kind == Step.BREAK) {
+        stack.pop();
+        int brk = readByte(cbor, pos, "general Constr break");
+        if (brk != 0xFF) {
+          throw new IllegalArgumentException("data: Expected exactly two elements");
+        }
+        continue;
+      }
+      if (step.kind == Step.SEQ) {
+        if (step.indefinite) {
+          if (pos[0] >= cbor.length) {
+            throw new IllegalArgumentException(
+                "data: indefinite-length sequence is not terminated by a break");
+          }
+          if (step.slot == 0 && (cbor[pos[0]] & 0xFF) == 0xFF) {
+            pos[0]++;
+            stack.pop();
+            continue;
+          }
+        } else if (step.slot == 0) {
+          if (step.remaining == 0) {
+            stack.pop();
+            continue;
+          }
+          step.remaining--;
+        }
+        step.slot = step.slot + 1 == step.itemsPerEntry ? 0 : step.slot + 1;
+        stack.push(Step.value(step.childDepth));
+        continue;
+      }
+      stack.pop();
+      dispatchValue(cbor, pos, step.depth, stack);
+    }
     return pos[0];
   }
 
-  private static void validateValue(byte[] b, int[] pos, int depth) {
+  private static void dispatchValue(byte[] b, int[] pos, int depth, ArrayDeque<Step> stack) {
     if (depth > BuiltinCbor.MAX_DATA_DEPTH) {
       throw new IllegalArgumentException(
           "data: CBOR nesting exceeds " + BuiltinCbor.MAX_DATA_DEPTH);
@@ -196,15 +278,29 @@ final class PlutusDataValidator {
     switch (major) {
       case 0, 1 -> skipDefiniteHeaderValue(b, pos, additional); // TypeUInt/TypeNInt (+64 forms)
       case 2 -> validateBoundedBytes(b, pos, additional);
-      case 4 -> validateSequence(b, pos, additional, depth, 1); // list: one Data per item
-      case 5 -> validateSequence(b, pos, additional, depth, 2); // map: a key and a value per item
-      case 6 -> validateTagged(b, pos, additional, depth);
+      case 4 -> pushSequence(b, pos, additional, depth, 1, stack); // list
+      case 5 -> pushSequence(b, pos, additional, depth, 2, stack); // map
+      case 6 -> dispatchTag(b, pos, additional, depth, stack);
       default ->
           // major 3 = text string, major 7 = simple/float/bool/null: upstream's peekTokenType
           // catch-all `fail ("Unrecognized value of type " ++ show t)`.
           throw new IllegalArgumentException(
               "data: CBOR major type " + major + " is not a Plutus Data value");
     }
+  }
+
+  /** A list ({@code itemsPerEntry == 1}) or map ({@code itemsPerEntry == 2}) of {@code Data}. */
+  private static void pushSequence(
+      byte[] b, int[] pos, int additional, int depth, int itemsPerEntry, ArrayDeque<Step> stack) {
+    if (additional == 31) {
+      stack.push(Step.sequence(depth + 1, itemsPerEntry, true, 0));
+      return;
+    }
+    long n = definiteLength(b, pos, additional);
+    if (n < 0) {
+      throw new IllegalArgumentException("data: sequence length exceeds the signed 64-bit bound");
+    }
+    stack.push(Step.sequence(depth + 1, itemsPerEntry, false, n));
   }
 
   /** A definite-length bytestring (≤64 bytes) or an indefinite one whose chunks are each ≤64. */
@@ -238,41 +334,9 @@ final class PlutusDataValidator {
     advance(b, pos, len, "bytestring payload");
   }
 
-  /**
-   * A list ({@code itemsPerEntry == 1}) or map ({@code itemsPerEntry == 2}) of {@code Data}.
-   * Definite forms must carry exactly the declared count; indefinite forms must reach a break —
-   * upstream's {@code decodeSequenceLenN} / {@code decodeSequenceLenIndef}.
-   */
-  private static void validateSequence(
-      byte[] b, int[] pos, int additional, int depth, int itemsPerEntry) {
-    if (additional == 31) {
-      while (true) {
-        if (pos[0] >= b.length) {
-          throw new IllegalArgumentException(
-              "data: indefinite-length sequence is not terminated by a break");
-        }
-        if ((b[pos[0]] & 0xFF) == 0xFF) {
-          pos[0]++;
-          return;
-        }
-        for (int i = 0; i < itemsPerEntry; i++) {
-          validateValue(b, pos, depth + 1);
-        }
-      }
-    }
-    long n = definiteLength(b, pos, additional);
-    if (n < 0) {
-      throw new IllegalArgumentException("data: sequence length exceeds the signed 64-bit bound");
-    }
-    for (long i = 0; i < n; i++) {
-      for (int k = 0; k < itemsPerEntry; k++) {
-        validateValue(b, pos, depth + 1);
-      }
-    }
-  }
-
   /** A CBOR tag: bignum (2/3) or a Constr tag (121-127, 1280-1400, 102). */
-  private static void validateTagged(byte[] b, int[] pos, int additional, int depth) {
+  private static void dispatchTag(
+      byte[] b, int[] pos, int additional, int depth, ArrayDeque<Step> stack) {
     if (additional == 31) {
       throw new IllegalArgumentException("data: indefinite-length CBOR tag");
     }
@@ -290,7 +354,7 @@ final class PlutusDataValidator {
       if ((header >> 5) != 4) {
         throw new IllegalArgumentException("data: Constr fields must be a CBOR array");
       }
-      validateSequence(b, pos, header & 0x1F, depth, 1);
+      pushSequence(b, pos, header & 0x1F, depth, 1, stack);
       return;
     }
     if (tag == 102) {
@@ -320,13 +384,11 @@ final class PlutusDataValidator {
       if ((argsHeader >> 5) != 4) {
         throw new IllegalArgumentException("data: general Constr fields must be a CBOR array");
       }
-      validateSequence(b, pos, argsHeader & 0x1F, depth, 1);
+      // The break is checked after the argument list, so it is pushed first.
       if (indefinite) {
-        int brk = readByte(b, pos, "general Constr break");
-        if (brk != 0xFF) {
-          throw new IllegalArgumentException("data: Expected exactly two elements");
-        }
+        stack.push(Step.expectBreak());
       }
+      pushSequence(b, pos, argsHeader & 0x1F, depth, 1, stack);
       return;
     }
     throw new IllegalArgumentException("data: Unrecognized tag " + tag);

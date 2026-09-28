@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -32,6 +33,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.lang.foreign.MemorySegment;
 import java.util.HexFormat;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -83,6 +87,14 @@ class Regression_ws31_preprod_block_cbor_depth {
     assertArrayEquals(TX_HASH, tx.tx().txId());
     assertEquals(1, tx.witnessSet().nativeScripts().size());
     assertEquals(NATIVE_SCRIPT_BYTES, tx.witnessSet().nativeScripts().get(0).rawScript().length);
+    // Phase-1 walks the same tree. The leaf key did not sign, so the script is unsatisfied,
+    // and the walk must finish (it is iterative) rather than overflow the follower thread.
+    assertFalse(
+        tx.witnessSet()
+            .nativeScripts()
+            .get(0)
+            .script()
+            .satisfied(Set.of(), OptionalLong.empty(), OptionalLong.empty()));
   }
 
   @Test
@@ -103,6 +115,84 @@ class Regression_ws31_preprod_block_cbor_depth {
   void servingForwardsTheConwayBytes() throws IOException {
     byte[] bare = resource("preprod-133883340.block.cbor");
     assertArrayEquals(bare, BlockView.canonicalBareBlock(bare));
+  }
+
+  /**
+   * Size-derived ceilings, on a thread constructed the way production constructs threads ({@code
+   * new Thread}, no stack-size argument, and no {@code -Xss} on the node tasks). A one-byte-per-level
+   * array uses the whole size as depth. A native script costs three bytes per {@code script_all}
+   * level, so it cannot reach depth 16 384 inside {@code maxTxSize}; the full-size script is the
+   * bound that one can.
+   */
+  @Test
+  void sizeDerivedNestingDecodesOnTheProductionStack() throws Exception {
+    onProductionStack(
+        () -> {
+          skip(nestedArrays(16_384)); // maxTxSize bytes, one frame per byte
+          skip(nestedArrays(90_112)); // maxBlockBodySize bytes
+          byte[] script = scriptAllFilling(16_384);
+          assertTrue(script.length <= 16_384, () -> script.length + " exceeds maxTxSize");
+          byte[] witness = new byte[script.length + 6];
+          witness[0] = (byte) 0xA1; // map of 1
+          witness[1] = 0x01; // native scripts
+          witness[2] = (byte) 0xD9; // tag 258
+          witness[3] = 0x01;
+          witness[4] = 0x02;
+          witness[5] = (byte) 0x81; // one script
+          System.arraycopy(script, 0, witness, 6, script.length);
+          var decoded = ConwayTx.decodeWitnessSet(witness).nativeScripts().get(0).script();
+          assertFalse(decoded.satisfied(Set.of(), OptionalLong.empty(), OptionalLong.empty()));
+        });
+  }
+
+  private static void skip(byte[] cbor) {
+    new CborReader(MemorySegment.ofArray(cbor)).skipValue();
+  }
+
+  /** {@code 0x81} repeated {@code bytes} times, closed by {@code 0x00}. Depth equals {@code bytes}. */
+  private static byte[] nestedArrays(int bytes) {
+    byte[] cbor = new byte[bytes + 1];
+    java.util.Arrays.fill(cbor, 0, bytes, (byte) 0x81);
+    cbor[bytes] = 0x00;
+    return cbor;
+  }
+
+  /**
+   * {@code script_all} chain, {@code 82 01 81} per level, closed by a pubkey script. The level count
+   * is the most that fits in {@code maxBytes}.
+   */
+  private static byte[] scriptAllFilling(int maxBytes) {
+    byte[] leaf = new byte[32];
+    leaf[0] = (byte) 0x82;
+    leaf[1] = 0x00;
+    leaf[2] = 0x58;
+    leaf[3] = 0x1c;
+    int levels = (maxBytes - leaf.length) / 3;
+    byte[] out = new byte[levels * 3 + leaf.length];
+    for (int i = 0; i < levels; i++) {
+      out[i * 3] = (byte) 0x82;
+      out[i * 3 + 1] = 0x01;
+      out[i * 3 + 2] = (byte) 0x81;
+    }
+    System.arraycopy(leaf, 0, out, levels * 3, leaf.length);
+    return out;
+  }
+
+  /** Production threads are {@code new Thread(runnable)} with the JVM default stack. No {@code -Xss}. */
+  private static void onProductionStack(Runnable body) throws Exception {
+    AtomicReference<Throwable> failed = new AtomicReference<>();
+    Thread thread = new Thread(() -> {
+      try {
+        body.run();
+      } catch (Throwable t) {
+        failed.set(t);
+      }
+    });
+    thread.start();
+    thread.join();
+    if (failed.get() != null) {
+      throw new AssertionError(failed.get());
+    }
   }
 
   private static byte[] resource(String name) throws IOException {
