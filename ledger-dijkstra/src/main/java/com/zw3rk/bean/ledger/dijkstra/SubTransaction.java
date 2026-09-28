@@ -171,8 +171,8 @@ public record SubTransaction(
    * empty typed witness set with a "Dijkstra novelty" deferral reason.)
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
-    // Same PV12 redeemer-container rule as the top-level Dijkstra transaction.
-    ConwayTx.requireRedeemerEncoding(rawWitnessSet, 12);
+    // Same PV12 list refusal as the top-level Dijkstra transaction, outside the novelty catch.
+    DijkstraTx.refuseListRedeemers(rawWitnessSet);
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
     } catch (IllegalStateException | CborException malformedOrNovel) {

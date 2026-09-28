@@ -211,10 +211,10 @@ public final class DijkstraTx {
    * unchanged (both paths reject); only the diagnosis is now truthful.
    */
   private static Optional<WitnessSet> typeWitnessSet(byte[] rawWitnessSet) {
-    // Dijkstra's protocol major is 12 (ProtVerLow = ProtVerHigh). A list-encoded or empty
-    // redeemer container fails here, outside the novelty catch, so it is not deferred as a
-    // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583).
-    ConwayTx.requireRedeemerEncoding(rawWitnessSet, 12);
+    // PV12 list refusal stays outside the novelty catch, so a list container is not deferred as a
+    // guarding redeemer (a8202cd7f3, Alonzo/TxWits.hs:552-583). A malformed witness set throws;
+    // CborException is not swallowed. Non-empty is ConwayTx.decodeRedeemers, which this calls next.
+    refuseListRedeemers(rawWitnessSet);
     try {
       return Optional.of(ConwayTx.decodeWitnessSet(rawWitnessSet));
     } catch (IllegalStateException | CborException malformedOrNovel) {
@@ -222,6 +222,30 @@ public final class DijkstraTx {
         throw malformedOrNovel; // genuinely malformed — not a Dijkstra novelty
       }
       return Optional.empty(); // a recognised Dijkstra witness novelty (deferred by the validator)
+    }
+  }
+
+  /**
+   * PV 12: a present redeemer container that is not a map is refused. cardano-ledger {@code
+   * a8202cd7f3}, {@code Alonzo/TxWits.hs}: anything other than a map fails with {@code List
+   * encoding of redeemers not supported starting with PV 12}. No catch: a witness set that
+   * is not a map throws {@link CborException} and does not pass.
+   */
+  static void refuseListRedeemers(byte[] rawWitnessSet) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      if (key != 5) {
+        r.skipValue();
+        continue;
+      }
+      if (r.peekMajorType() != 5) {
+        throw new IllegalStateException(
+            "List encoding of redeemers not supported starting with PV 12");
+      }
+      return;
     }
   }
 

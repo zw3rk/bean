@@ -247,7 +247,16 @@ public final class Mempool {
      * Dijkstra's 3-element form alike, since the original bytes are retained verbatim.
      */
     public static Tx decode(byte[] txCbor) {
-      ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(txCbor);
+      return decode(txCbor, 9);
+    }
+
+    /**
+     * As {@link #decode(byte[])}, at {@code protocolMajor}. The redeemer-container rule for that
+     * major is applied while the witness set is parsed. See {@link
+     * ConwayTx#decodeTransaction(byte[], int)}.
+     */
+    public static Tx decode(byte[] txCbor, int protocolMajor) {
+      ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(txCbor, protocolMajor);
       return new Tx(
           d.body(),
           d.witnessSet(),
@@ -2266,11 +2275,9 @@ public final class Mempool {
       // Dijkstra tip is excluded: its native codec remains a staged capability, not a Conway rule
       // enforcement target (M-06/M-07 deferral).
       StrictWireValidation.enforceStandalone(standaloneTxCbor, strictWireEnforce && !dijkstra);
-      tx = Tx.decode(standaloneTxCbor);
-      // PV12 list redeemers, and empty redeemer containers from PV9. Checked on the raw witness
-      // bytes so N2C and TxSubmission admission refuse what a stock node cannot decode
-      // (cardano-ledger a8202cd7f3, Alonzo/TxWits.hs:552-583). Below PV12 the list form stays.
-      ConwayTx.requireRedeemerEncoding(tx.rawWitnessSet(), effectiveProtocolMajor());
+      // The redeemer-container rule is part of this decode, at the enacted major. From PV9 a
+      // present container must be non-empty; at PV12 the list form is refused. Not a second walk.
+      tx = Tx.decode(standaloneTxCbor, effectiveProtocolMajor());
     } catch (RuntimeException e) {
       return observed(
           standaloneTxCbor,

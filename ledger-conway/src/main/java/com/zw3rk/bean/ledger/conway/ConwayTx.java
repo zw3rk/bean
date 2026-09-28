@@ -81,6 +81,18 @@ public final class ConwayTx {
    * drive byte-for-byte block inclusion.
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
+    // Conway era (PV 9–11): a present redeemer container must be non-empty; the list form stays.
+    return decodeTransaction(txCbor, 9);
+  }
+
+  /**
+   * As {@link #decodeTransaction(byte[])}, with the redeemer-container rule for {@code
+   * protocolMajor}. From PV 9 a present container must be non-empty, both forms. At PV 12 a
+   * non-map container is refused ({@code List encoding of redeemers not supported starting with PV
+   * 12}). Below PV 9 neither rule applies, so a historical decoder is not stricter than the
+   * network. One parse of the witness bytes — not a second walk.
+   */
+  static DecodedTransaction decodeTransaction(byte[] txCbor, int protocolMajor) {
     CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
     // Conway: [body, witness_set, bool valid, auxiliary_data/null] (4 elements). The Dijkstra era
     // dropped the top-level is_valid bool, so a Dijkstra tx is [body, witness_set,
@@ -111,7 +123,7 @@ public final class ConwayTx {
     }
     return new DecodedTransaction(
         decodeBody(rawBody),
-        decodeWitnessSet(rawWitnessSet),
+        decodeWitnessSet(rawWitnessSet, protocolMajor),
         rawBody,
         rawWitnessSet,
         rawAuxiliaryData,
@@ -1355,9 +1367,17 @@ public final class ConwayTx {
    * returned sets.
    */
   public static List<WitnessSet> decodeWitnessSets(MemorySegment segment) {
+    return decodeWitnessSets(segment, 9);
+  }
+
+  /**
+   * As {@link #decodeWitnessSets(MemorySegment)}, at {@code protocolMajor}. See {@link
+   * #decodeTransaction(byte[], int)}.
+   */
+  public static List<WitnessSet> decodeWitnessSets(MemorySegment segment, int protocolMajor) {
     CborReader r = new CborReader(segment);
     List<WitnessSet> sets = new ArrayList<>();
-    forEachItem(r, () -> sets.add(decodeWitnessSet(r)));
+    forEachItem(r, () -> sets.add(decodeWitnessSet(r, protocolMajor)));
     return sets;
   }
 
@@ -1445,9 +1465,18 @@ public final class ConwayTx {
     return null;
   }
 
-  /** Decode a single witness set from its raw bytes. */
+  /** Decode a single witness set from its raw bytes, under the Conway (PV 9) redeemer rule. */
   public static WitnessSet decodeWitnessSet(byte[] witnessBytes) {
-    return decodeWitnessSet(new CborReader(MemorySegment.ofArray(witnessBytes)));
+    return decodeWitnessSet(witnessBytes, 9);
+  }
+
+  /**
+   * As {@link #decodeWitnessSet(byte[])}, at {@code protocolMajor}. From PV 9 a present redeemer
+   * container must be non-empty. At PV 12 the list form is refused. Below PV 9 the historical
+   * decoder is unchanged. The list form stays legal on this Conway decoder below PV 12.
+   */
+  public static WitnessSet decodeWitnessSet(byte[] witnessBytes, int protocolMajor) {
+    return decodeWitnessSet(new CborReader(MemorySegment.ofArray(witnessBytes)), protocolMajor);
   }
 
   /**
@@ -1557,7 +1586,7 @@ public final class ConwayTx {
     return ConwayOutputCodec.decodeTxOutEntry(conwayTxOut);
   }
 
-  private static WitnessSet decodeWitnessSet(CborReader r) {
+  private static WitnessSet decodeWitnessSet(CborReader r, int protocolMajor) {
     List<WitnessSet.VkeyWitness> vkeyWitnesses = new ArrayList<>();
     List<WitnessSet.BootstrapWitness> bootstrapWitnesses = new ArrayList<>();
     boolean[] bootstrapWitnessesPresent = {false};
@@ -1608,7 +1637,13 @@ public final class ConwayTx {
             case 4 -> { // plutus_data (set / list)
               forEachSetItem(r, () -> plutusDatums.add(bytes(r.readRawItem())));
             }
-            case 5 -> decodeRedeemers(r, redeemers); // Conway map form or legacy array form
+            case 5 -> { // redeemers. PV12 refuses a non-map here; the list form stays legal below.
+              if (protocolMajor >= 12 && r.peekMajorType() != 5) {
+                throw new IllegalStateException(
+                    "List encoding of redeemers not supported starting with PV 12");
+              }
+              decodeRedeemers(r, redeemers, protocolMajor >= 9);
+            }
             case 6 -> { // plutus_v2_script (set)
               forEachSetItem(
                   r,
@@ -1683,61 +1718,14 @@ public final class ConwayTx {
   }
 
   /**
-   * Redeemer-container rules from cardano-ledger {@code a8202cd7f3}, {@code
-   * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxWits.hs:552-583}.
-   *
-   * <p>From protocol version 9 the redeemer value, when key 5 is present, must be non-empty ({@code
-   * Expected redeemers map to be non-empty} / {@code Empty list found, expected non-empty}). From
-   * protocol version 12 only the map form is legal ({@code List encoding of redeemers not supported
-   * starting with PV 12}); the list form stays legal below that, including on a pre-PV12 block.
-   * Absent key 5 is the ordinary "no redeemers" witness set and is not this check. A negative
-   * major is "no version supplied" and checks nothing, so historical unversioned decoders stay as
-   * they are.
-   *
-   * @throws IllegalStateException when the container is illegal at {@code protocolMajor}
+   * True when a container header just read is empty, definite ({@code count == 0}) or indefinite
+   * and already at the break. {@code tryReadBreak} does not consume a real element, so a non-empty
+   * indefinite container stays positioned on its first entry.
    */
-  public static void requireRedeemerEncoding(byte[] witnessSet, int protocolMajor) {
-    if (witnessSet == null || protocolMajor < 9) {
-      return;
-    }
-    CborReader r = new CborReader(MemorySegment.ofArray(witnessSet));
-    long n = r.readMapHeader();
-    boolean indef = n < 0;
-    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
-      long key = r.readUInt();
-      if (key != 5) {
-        r.skipValue();
-        continue;
-      }
-      int shape = r.peekMajorType();
-      if (shape != 5) {
-        if (protocolMajor >= 12) {
-          throw new IllegalStateException(
-              "List encoding of redeemers not supported starting with PV 12");
-        }
-        if (shape == 6) {
-          r.readTag();
-          shape = r.peekMajorType();
-        }
-        if (shape == 4 && emptyCollection(r)) {
-          throw new IllegalStateException("Empty list found, expected non-empty");
-        }
-        return;
-      }
-      if (emptyCollection(r)) {
-        throw new IllegalStateException("Expected redeemers map to be non-empty");
-      }
-      return;
-    }
-  }
-
-  /** True when the map or array about to be read has no elements, definite or indefinite. */
-  private static boolean emptyCollection(CborReader r) {
-    long count = r.peekMajorType() == 5 ? r.readMapHeader() : r.readArrayHeader();
+  private static boolean emptyHeader(long count, CborReader r) {
     if (count == 0) {
       return true;
     }
-    // Indefinite and already at the break: empty. tryReadBreak does not consume a real element.
     return count < 0 && r.tryReadBreak();
   }
 
@@ -1763,8 +1751,16 @@ public final class ConwayTx {
    * last-wins. Both the eval loop and the {@code ScriptContextBuilder} redeemers map then see
    * exactly the node's deduplicated set. Regression: {@code
    * Regression_duplicate_redeemer_pointer_dedup}.
+   *
+   * <p>From PV 9 ({@code requireNonEmpty}) a present container must be non-empty, both forms
+   * (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/TxWits.hs:552-583}: {@code Expected redeemers
+   * map to be non-empty} / {@code Empty list found, expected non-empty}). The list form stays legal
+   * here. Conway decode is also used below PV 12. PV 12's list refusal is the witness-set
+   * arm and the Dijkstra decoders, not this method. A malformed value throws; nothing here
+   * catches {@code CborException}.
    */
-  private static void decodeRedeemers(CborReader r, List<WitnessSet.Redeemer> out) {
+  private static void decodeRedeemers(
+      CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty) {
     // (tag<<32 | index) -> redeemer, last-wins, preserving first-seen iteration position (the
     // downstream ScriptContext + eval re-sort by RdmrPtr Ord anyway). A LinkedHashMap keeps the
     // result deterministic; replacing the value on a duplicate key is exactly Map.fromList
@@ -1773,6 +1769,9 @@ public final class ConwayTx {
     if (r.peekMajorType() == 5) { // Conway map form
       long n = r.readMapHeader();
       boolean indef = n < 0;
+      if (requireNonEmpty && emptyHeader(n, r)) {
+        throw new IllegalStateException("Expected redeemers map to be non-empty");
+      }
       for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
         r.readArrayHeader(); // key: [tag, index]
         // redeemer_tag is 0..5 in Conway, 6 (guarding) in Dijkstra — the node decodes it as a Word8
@@ -1790,22 +1789,28 @@ public final class ConwayTx {
         long steps = readExecutionUnit(r, "steps");
         byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
-    } else { // legacy array form
-      forEachSetItem(
-          r,
-          () -> {
-            r.readArrayHeader(); // [tag, index, data, ex_units]
-            // Full-64-bit tag and index domain check, exactly as the map-form branch above
-            // (C-CRIT-01, DEF-02).
-            StrictCborReader sr = new StrictCborReader(r);
-            int tag = sr.readSmallTag(6);
-            int index = sr.readWord32();
-            byte[] data = bytes(r.readRawItem());
-            r.readArrayHeader(); // ex_units: [mem, steps]
-            long mem = readExecutionUnit(r, "memory");
-            long steps = readExecutionUnit(r, "steps");
-            byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
-          });
+    } else { // legacy array form (optionally set-tagged). Legal below PV 12.
+      if (r.peekMajorType() == 6) {
+        ConwayCbor.requireSetTag258(r);
+      }
+      long n = r.readArrayHeader();
+      boolean indef = n < 0;
+      if (requireNonEmpty && emptyHeader(n, r)) {
+        throw new IllegalStateException("Empty list found, expected non-empty");
+      }
+      for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+        r.readArrayHeader(); // [tag, index, data, ex_units]
+        // Full-64-bit tag and index domain check, exactly as the map-form branch above
+        // (C-CRIT-01, DEF-02).
+        StrictCborReader sr = new StrictCborReader(r);
+        int tag = sr.readSmallTag(6);
+        int index = sr.readWord32();
+        byte[] data = bytes(r.readRawItem());
+        r.readArrayHeader(); // ex_units: [mem, steps]
+        long mem = readExecutionUnit(r, "memory");
+        long steps = readExecutionUnit(r, "steps");
+        byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
+      }
     }
     out.addAll(byPtr.values());
   }

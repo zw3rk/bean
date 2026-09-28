@@ -238,7 +238,9 @@ public final class MultiEraReplay {
     // once
     // inside decodeBodies for its txid hash; that per-body copy is the remaining floor — #22 L3.)
     List<Transaction> txs = ConwayTx.decodeBodies(bodies, preConway);
-    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(witnessSets);
+    // Below PV 9 an empty redeemer list is legal. Conway requires a present container to be
+    // non-empty. The list form stays legal on this decoder (it is also used below PV 12).
+    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : 9);
     Set<Integer> inv = invalid != null ? ConwayTx.decodeInvalidTransactions(invalid) : Set.of();
     return new Segwit(txs, sets, inv);
   }

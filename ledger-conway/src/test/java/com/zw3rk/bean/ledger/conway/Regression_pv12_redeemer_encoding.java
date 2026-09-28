@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import java.util.Arrays;
-import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -31,8 +30,9 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Protocol version 12 rejects the legacy list. Protocol version 9 and above rejects an empty
  * redeemer map and an empty redeemer list. Below version 12 the list stays legal (#156). The
- * mempool ({@link Mempool#admit}) is the N2C and TxSubmission admission path; {@link
- * LedgerValidator#applyBlockTransaction} is the block path.
+ * mempool ({@link Mempool#admit}) is the N2C and TxSubmission admission path; it gets the refusal
+ * from the decoder it already runs. The block path does not re-parse witness bytes. A PV 12 list
+ * is refused by {@link ConwayTx#decodeTransaction(byte[], int)} and by the Dijkstra decoders.
  */
 final class Regression_pv12_redeemer_encoding {
 
@@ -90,21 +90,17 @@ final class Regression_pv12_redeemer_encoding {
 
   @Test
   void blockPathAtPv12RejectsListRedeemers() {
-    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(standalone(listRedeemers()));
-    ConwayBlockBody.BlockTransaction blockTx =
-        new ConwayBlockBody.BlockTransaction(
-            decoded.body(),
-            decoded.rawBody(),
-            decoded.witnessSet(),
-            decoded.rawWitnessSet(),
-            null,
-            true);
-    LedgerValidator validator = new LedgerValidator(Map.of());
-    validator.setProtocolMajor(12);
-    ValidationException rejected =
-        assertThrows(ValidationException.class, () -> validator.applyBlockTransaction(blockTx));
+    // The block path used to re-parse witness bytes after decode. That seam is gone: placeholder
+    // bytes beside a built WitnessSet are not a witness map, and catching a CBOR failure there
+    // fails open. The PV 12 list rule is the decoder admission runs at major 12.
+    IllegalStateException rejected =
+        assertThrows(
+            IllegalStateException.class,
+            () -> ConwayTx.decodeTransaction(standalone(listRedeemers()), 12));
     assertTrue(
-        rejected.getMessage().contains("List encoding of redeemers not supported starting with PV 12"),
+        rejected
+            .getMessage()
+            .contains("List encoding of redeemers not supported starting with PV 12"),
         rejected.getMessage());
   }
 

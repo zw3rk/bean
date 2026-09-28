@@ -220,7 +220,10 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, boolean preConway) {
     try {
       Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
-      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes);
+      // Below PV 9 an empty redeemer list is legal. Conway (PV 9–11) requires a present container
+      // to be non-empty and still accepts the list form. A Dijkstra block's list refusal is the
+      // Dijkstra decoder, not a second walk of these bytes.
+      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, preConway ? 8 : 9);
       return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
     } catch (RuntimeException refused) {
       return undecodable(bodyBytes, witnessBytes, auxBytes, valid, refused);
