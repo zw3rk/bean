@@ -82,7 +82,7 @@ final class BootStageOrderBootHarnessTest {
     assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hooks));
 
     assertEquals(
-        List.of("config", "storage", "local-services", "ledger-state", "wired"),
+        List.of("config", "storage", "local-services", "serve", "ledger-state", "wired"),
         stages,
         "the boot stages, in boot order");
     assertSame(

@@ -1,0 +1,261 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import static com.zw3rk.bean.node.FullNodeMain.runIsolatedShutdownSteps;
+
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.relay.RelayServer;
+import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.node.FullNodeMain.ShutdownStep;
+import com.zw3rk.bean.node.localclient.NodeToClientServer;
+import com.zw3rk.bean.node.perf.LiveMetrics;
+import com.zw3rk.bean.node.perf.MetricsServer;
+import com.zw3rk.bean.node.perf.PeersJson;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.EbTxStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Boot stage 4 of {@link FullNodeMain#run}, the first inside the listeners' try-with-resources:
+ * start the N2C server and the inbound N2N relay, the live metrics surface, register the ordered
+ * node-shutdown hook, and log the follow banner.
+ *
+ * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
+ * FullNodeMain}'s name so the log lines are unchanged.
+ */
+final class ServeStage {
+
+  // The logger keeps FullNodeMain's name so every moved log line reads exactly as before.
+  private static final System.Logger LOG = System.getLogger(FullNodeMain.class.getName());
+
+  private ServeStage() {}
+
+  /** The context this stage hands to the stages after it. */
+  record Serving(
+      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
+
+  /**
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
+   * the threads they start and the lines they log are unchanged.
+   */
+  static Serving start(
+      BootConfigStage.BootConfig bootConfig,
+      StorageStage.BootStorage bootStorage,
+      LocalServicesStage.LocalServices localServices,
+      NodeToClientServer localClient,
+      RelayServer relay)
+      throws Exception {
+    final NodeConfig cfg = bootConfig.cfg();
+    final ChainDb chainDb = bootStorage.chainDb();
+    final ConsumerRegistry consumers = bootStorage.consumers();
+    final EbTxStore ebTxStore = bootStorage.ebTxStore();
+    final TxIngestActivity ingest = localServices.ingest();
+    final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
+        ledgerCheckpointerRef = localServices.ledgerCheckpointerRef();
+    final Mempool mempool = bootStorage.mempool();
+    final int metricsPort = bootConfig.metricsPort();
+    final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
+        localServices.multiForkSinkRef();
+    final String network = bootConfig.network();
+    final java.util.concurrent.atomic.AtomicReference<CandidateRegistry> peerCandidates =
+        bootStorage.peerCandidates();
+    final RawUtxoStore rawUtxo = bootStorage.rawUtxo();
+    final AtomicBoolean running = localServices.running();
+    final com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
+        bootStorage.sharedRtt();
+    final Point snapshotPoint = bootStorage.snapshotPoint();
+    final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
+    final Path socket = bootConfig.socket();
+    final NetworkTarget target = bootConfig.target();
+    localClient.start();
+    if (relay != null) {
+      // Wired BEFORE start(): accepting connections before the registry is set would race one
+      // connection onto the default (harmless here, since both resolve to shared(), but the
+      // ordering is the one that matters once a caller ever wires a non-default registry).
+      relay.ingestActivity(ingest);
+      relay.start();
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "📡 N2N relay listening on port %d — inbound peers sync our chain (forged blocks"
+                  + " diffuse to whoever dials us)",
+              relay.port()));
+    }
+    // Live performance metrics surface (opt-in via --metrics-port; lode/plan/live-performance-
+    // framework.md §4 C8). LiveMetrics opens its own RecordingStream over the bean.block events
+    // and
+    // aggregates the propagation/adoption CDFs; MetricsServer exposes them on /metrics; a
+    // periodic
+    // thread logs the one-line summary. All null (and zero overhead) when the port is 0. Declared
+    // final here so the shutdown hook can close them.
+    final LiveMetrics liveMetrics = metricsPort > 0 ? new LiveMetrics(2048) : null;
+    // A-MED-19: bind LOOPBACK unless --metrics-bind/BEAN_METRICS_BIND names an interface. The
+    // endpoint is unauthenticated producer telemetry; it used to bind the wildcard address while
+    // this line advertised `localhost`, inviting the operator to skip the firewall rule.
+    final MetricsServer metricsServer =
+        liveMetrics != null
+            ? new MetricsServer(
+                metricsPort,
+                cfg.metricsBind(),
+                liveMetrics::snapshot,
+                ingest,
+                () -> MetricsServer.MempoolGauges.of(mempool),
+                () ->
+                    PeersJson.render(consumers, sharedRtt, ingest, peerCandidates.get()),
+                // O-PEERS: /peers does NOT inherit --metrics-bind. Off-box it is withheld
+                // unless the operator opted in separately with --peers-expose.
+                cfg.peersExpose())
+            : null;
+    if (liveMetrics != null) {
+      liveMetrics.start();
+      metricsServer.start();
+      NodeBootstrap.startSummaryLoop(liveMetrics, running::get);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "📈 live metrics on http://%s/metrics (one-line summary every 10s)",
+              metricsServer.endpoint()));
+      if (metricsServer.exposedOffBox()) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            String.format(
+                "⚠ metrics endpoint %s is UNAUTHENTICATED and reachable off-box (--metrics-bind)"
+                    + " — firewall it to the scraper%s",
+                metricsServer.endpoint(),
+                metricsServer.peersServed()
+                    // O-PEERS: say which of the two is published, never assume the operator
+                    // knows /peers rode along with the metrics bind.
+                    ? ", and --peers-expose PUBLISHES this producer's peer topology there"
+                    : " (/peers is withheld; --peers-expose publishes it)"));
+      }
+    }
+    Path servedSocket = socket;
+    // The Mithril signer stops FIRST, from inside this hook, instead of registering a second
+    // unordered hook of its own — unordered hooks run CONCURRENTLY, so the signer could read a
+    // closing ImmutableDb (A-MED-22, related Low). Set by the signer start-up below; a node
+    // without the signer leaves it null and the step is a no-op.
+    final java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    Runtime.getRuntime()
+        .addShutdownHook(
+            new Thread(
+                () -> {
+                  running.set(false);
+                  // A-MED-22: every step is ISOLATED. These are all failure-capable (persistUpTo
+                  // throws transiently — the periodic checkpoint loop above guards and retries it
+                  // for exactly that reason), and an unguarded throw killed the hook thread, so
+                  // chainDb.close()/ebTxStore.close()/rawUtxo.close() never ran: an unclean
+                  // ImmutableDb close, an unflushed last-k sidecar and #193 EB sidecar, and a
+                  // staler resume on the next boot. A failure now logs; the rest still run.
+                  runIsolatedShutdownSteps(
+                      List.of(
+                          new ShutdownStep(
+                              "stop mithril signer",
+                              () -> {
+                                Runnable stop = mithrilSignerStop.get();
+                                if (stop != null) {
+                                  stop.run();
+                                }
+                              }),
+                          new ShutdownStep(
+                              "close metrics server",
+                              () -> {
+                                if (metricsServer != null) {
+                                  metricsServer.close();
+                                }
+                              }),
+                          new ShutdownStep(
+                              "close live metrics",
+                              () -> {
+                                if (liveMetrics != null) {
+                                  liveMetrics.close();
+                                }
+                              }),
+                          new ShutdownStep(
+                              "final UTxO-overlay checkpoint",
+                              () -> {
+                                // Option C: bound the shutdown checkpoint to the chain store's
+                                // DURABLE (immutable) tip too — even a clean close leaves the
+                                // ChainDb's < k volatile fragment unflushed (ChainDb.settleLoop
+                                // close-drain settles only beyond k), so a live-tip checkpoint
+                                // here would also realign on the next start. Read the durable tip
+                                // before chainDb.close() below.
+                                long durableSlot =
+                                    chainDb.immutable().tipSlot().orElse(Long.MIN_VALUE);
+                                MultiForkUtxoSink finalSink = multiForkSinkRef.get();
+                                if (finalSink != null) {
+                                  // ADR-0023 A1: fold + checkpoint via the multi-fork sink,
+                                  // bounded to the tip.
+                                  finalSink.persistUpTo(durableSlot);
+                                } else if (snapshotUtxo != null) {
+                                  // checkpoint ≤ durable tip → RESUME
+                                  snapshotUtxo.persistUpTo(durableSlot);
+                                }
+                              }),
+                          new ShutdownStep(
+                              "final settled ledger checkpoint",
+                              () -> {
+                                // #157 WP-D: final settled σ+gov checkpoint at the same durable
+                                // tip (best-effort; self-gated on the #78 η checkpoint, so
+                                // never a torn set). A SIGKILL/OOM that skips this hook just
+                                // leaves a stale/absent bundle ⇒ the next boot fresh-folds.
+                                SettledLedgerCheckpointer finalLedgerCk =
+                                    ledgerCheckpointerRef.get();
+                                if (finalLedgerCk != null) {
+                                  finalLedgerCk.advance(chainDb);
+                                }
+                              }),
+                          new ShutdownStep(
+                              "close raw UTxO store",
+                              () -> {
+                                if (rawUtxo != null) {
+                                  rawUtxo.close(); // release the mmap'd off-heap UTxO segments
+                                }
+                              }),
+                          new ShutdownStep(
+                              "close EB tx sidecar",
+                              () -> {
+                                if (ebTxStore != null) {
+                                  ebTxStore.close(); // #193: flush + close the EB tx-body sidecar
+                                }
+                              }),
+                          new ShutdownStep("close chain db", chainDb::close)));
+                },
+                "node-shutdown"));
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "🫘 cardano-bean full node: following %s (%s:%d)%s, diffusing the mempool over N2N, "
+                + "serving N2C on %s — point `cardano-cli ... --socket-path %s` here",
+            network,
+            target.host(),
+            target.port(),
+            snapshotPoint != null
+                ? " from snapshot slot " + snapshotPoint.slotNo()
+                : " from genesis",
+            servedSocket.toAbsolutePath(),
+            servedSocket));
+    return new Serving(mithrilSignerStop);
+  }
+}
