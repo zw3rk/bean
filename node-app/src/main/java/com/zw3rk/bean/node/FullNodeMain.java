@@ -37,14 +37,12 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
@@ -431,8 +429,6 @@ public final class FullNodeMain {
     final DiffusionTracker diffusion = bootStorage.diffusion();
     final EbTxStore ebTxStore = bootStorage.ebTxStore();
     final HeaderMonitor headerMonitor = bootStorage.headerMonitor();
-    final LedgerCheckpointResume.Mode ledgerCheckpointMode = bootStorage.ledgerCheckpointMode();
-    final Optional<LedgerCheckpointResume.Validated> ledgerResume = bootStorage.ledgerResume();
     final java.util.concurrent.atomic.AtomicReference<LeiosServable> leiosVoteLayerRef =
         bootStorage.leiosVoteLayerRef();
     final Mempool mempool = bootStorage.mempool();
@@ -488,10 +484,8 @@ public final class FullNodeMain {
       LedgerStage.LedgerContext ledgerContext =
           LedgerStage.build(bootConfig, bootStorage, localServices, serving);
       final FromGenesisEpochNonce fromGenesisEpochNonce = ledgerContext.fromGenesisEpochNonce();
-      final GovernanceEnactor govEnactor = ledgerContext.govEnactor();
       final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
       final LedgerStateTracker ledgerStateTracker = ledgerContext.ledgerStateTracker();
-      final ProtocolVersionEnactor pvEnactor = ledgerContext.pvEnactor();
       hooks.onStage("peer-selection");
       PeerSelectionStage.PeerSelection peerSelection =
           PeerSelectionStage.select(bootConfig, ledgerContext, relay);
@@ -507,7 +501,6 @@ public final class FullNodeMain {
       hooks.onStage("validation");
       ValidationStage.ArmedValidation armedValidation =
           ValidationStage.arm(bootConfig, bootStorage, ledgerContext, localServices);
-      final RatifyMonitor ratifyMonitor = armedValidation.ratifyMonitor();
       hooks.onStage("fold-sinks");
       FoldSinkStage.FoldSinks foldSinks =
           FoldSinkStage.build(bootConfig, bootStorage, ledgerContext, localServices);
@@ -522,161 +515,29 @@ public final class FullNodeMain {
       final java.util.concurrent.atomic.AtomicReference<
               com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore>
           demoLeiosStoreRef = foldSinks.demoLeiosStoreRef();
-      final EbFoldingBlockSink.ClosureResolver ebClosure = foldSinks.ebClosure();
-      final BlockSink foldedGovernanceSink = foldSinks.foldedGovernanceSink();
-      final BlockSink foldedLedgerStateSink = foldSinks.foldedLedgerStateSink();
       final BlockSink foldedUtxoSink = foldSinks.foldedUtxoSink();
       final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
           foldSinks.leiosProducerRef();
       final MultiForkUtxoSink multiForkSink = foldSinks.multiForkSink();
-      final java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
-          parentAnnouncement = foldSinks.parentAnnouncement();
-      // master: the composed governance/UTxO/ledger-state sink the follow loop feeds.
-      BlockSink followSink =
-          NodeBootstrap.composeFollowSink(
-              snapshotUtxo,
-              foldedUtxoSink,
-              foldedGovernanceSink,
-              pvEnactor,
-              govEnactor,
-              foldedLedgerStateSink,
-              mempool,
-              ratifyMonitor,
-              ebClosure,
-              // MW7: the certification-gated EB mempool drain resolves a CertRB's parent hash to
-              // the parent's announcement — (announce slot, EB hash), the same identity
-              // EbFoldingBlockSink folds by — so a certified EB's txs are drained at the CertRB,
-              // not just racily at the announcing RB. Reuses the parentAnnouncement resolver built
-              // above; inert on a non-Leios chain (it short-circuits on a non-Dijkstra header).
-              parentAnnouncement);
-      // Fast-restart (lode/research/consensus/fast-restart-rca.md): capture the CORE state sink —
-      // the composed UTxO/governance/σ fan-out BEFORE the observer wrappers below (forge-adoption,
-      // Leios announcement) are layered on. The boot-time SettledSinkReplay folds the local settled
-      // chain through THIS sink (not the wrapped one), so replaying historical blocks advances the
-      // UTxO + σ without emitting spurious forge-adoption verdicts / announcement voting contexts.
-      final BlockSink settledReplayCoreSink = followSink;
-      // #157 WP-F: in VERIFY mode wrap the core replay sink so the FRESH boot fold cross-checks the
-      // live σ + governance against the validated checkpoint at its settled point, byte-for-byte,
-      // and
-      // logs any divergence — without touching the fold or leadership (a latent resume bug can
-      // never
-      // reach forging). Identity when not verifying. TRUST mode resumes the state instead (no fresh
-      // fold to compare); the offline LedgerCheckpointParityTest is TRUST's byte-exact gate.
-      final BlockSink replaySink =
-          (ledgerCheckpointMode == LedgerCheckpointResume.Mode.VERIFY
-                  && ledgerResume.isPresent()
-                  && settledReplayCoreSink != null
-                  && ledgerStateTracker != null
-                  && governanceTracker != null)
-              ? new CheckpointVerifyingBlockSink(
-                  settledReplayCoreSink, ledgerResume.get(), ledgerStateTracker, governanceTracker)
-              : settledReplayCoreSink;
-      // magic-164 respin: observe every adopted Dijkstra RB whose 12-field header carries a
-      // leios_announcement and register its announcing-RB voting context with the producer
-      // (onRbAnnouncement) — announcements ride ChainSync headers on the respun net, so adoption
-      // is where "RB X announced EB Y" is learned. Lazy producer ref (built below); inert on a
-      // non-producing follower or off the Leios wire.
-      if (cfg.leiosWire() != NodeConfig.LeiosWire.NONE && followSink != null) {
-        followSink = new LeiosAnnouncementBlockSink(followSink, leiosProducerRef::get);
-      }
-      // #119: fan the followed blocks into the from-genesis nonce engine too, so its epoch nonce η
-      // stays current with the chain (a passive observer — empty appliedPoint, so it never
-      // constrains the follow's resume point; idempotent on re-delivery). Both follow topologies
-      // (single- and multi-peer) feed followSink, so the producer's η tracks the adopted chain.
-      if (fromGenesisEpochNonce != null && followSink != null) {
-        followSink = new CompositeBlockSink(List.of(followSink, fromGenesisEpochNonce));
-      }
-      // M-04: self-forges enter the same stateful adoption fan-out as followed blocks. Capture it
-      // before the network-only forge-adoption observer below: a local apply must advance ledger
-      // state/readiness, but must not pretend the network has observed our forge.
-      final BlockSink localAdoptionSink =
-          followSink == null ? null : new AdoptionSinkCoordinator(followSink);
-      followSink = localAdoptionSink;
-      // FAD-09: the per-led-slot KPI ledger joins local led-slot outcomes with the later adoption
-      // verdicts into forge-adoption-ledger-<network>.csv. Producer-only; relays/followers forge no
-      // denominator rows.
-      final ForgeAdoptionLedger forgeAdoptionLedger =
-          producerMode ? new ForgeAdoptionLedger(network) : null;
-      // #114/#151: the per-forge network ADOPTION verdict (📥 [adoption] … ADOPTED/ORPHANED). The
-      // verdict is read off bean's OWN local-canonical chain: because bean follows the network and
-      // rolls back off orphaned blocks, once the followed frontier settles past a forge's slot
-      // chainDb.atNumber(N) is authoritative — it carries our hash iff the network kept our block,
-      // a different hash iff it replaced it. (The prior "follow it back by hash" design was
-      // inverted:
-      // ChainSync never re-delivers a block we already hold, so every canonical self-forge timed
-      // out
-      // to ORPHANED — preprod 0% while ~80% on-chain; task #149 RCA.) The follow feed advances the
-      // observed network frontier via the composite sink + NodeFollower.onFollowed; the local
-      // oracle
-      // is trusted only while bean's follow tracks the network (the tip-slot supplier feeds the
-      // liveness guard) so a wedged fork can't masquerade as adopted. Producer-only — a pure
-      // follower
-      // forges nothing. Feeds watch-forge-adoption-<network>.sh and the FAD-09 adoption ledger.
-      // 2026-08-28 orphan-run containment (defects A+B of the RCA): the poison bench consumes the
-      // tracker's verdict stream, joins it with each forge's body manifest, and (a) ALWAYS raises
-      // the [forge-poison] alarm on a run of consecutive non-empty orphans — a producer must never
-      // again fail silently for 8.5 h — and (b) under -Dcardano.bean.forge.poisonBench=true also
-      // benches the riders of refusal-shaped orphans out of future bodies (opt-in; see
-      // ProducerWiring.POISON_BENCH). The winner-slot oracle is the same local-canonical chain the
-      // tracker reads its verdicts from.
-      final ForgePoisonBench forgePoisonBench =
-          producerMode
-              ? new ForgePoisonBench(
-                  n ->
-                      chainDb
-                          .atNumber(n)
-                          .map(sb -> java.util.OptionalLong.of(sb.slotNo()))
-                          .orElse(java.util.OptionalLong.empty()),
-                  System.out::println)
-              : null;
-      final ForgeAdoptionTracker forgeAdoption =
-          producerMode
-              ? new ForgeAdoptionTracker(
-                  ForgeAdoptionTracker.DEFAULT_GRACE_SLOTS,
-                  System.out::println,
-                  verdict -> {
-                    // FAD-09 ledger first (the pre-bench behaviour), then the poison bench.
-                    if (forgeAdoptionLedger != null) {
-                      forgeAdoptionLedger.onAdoptionVerdict(verdict);
-                    }
-                    forgePoisonBench.onVerdict(verdict);
-                  },
-                  n -> chainDb.atNumber(n).map(ImmutableDb.StoredBlock::hash),
-                  () -> chainDb.tip().map(ImmutableDb.StoredBlock::slotNo).orElse(Long.MIN_VALUE))
-              : null;
-      if (forgeAdoption != null && followSink != null) {
-        followSink = new CompositeBlockSink(List.of(followSink, forgeAdoption));
-      }
-
-      // #171 adopt-best-before-forge (LIVE-SAFE): on the single-peer (--target) PRODUCER path,
-      // share
-      // ONE SinglePeerForkReorg between the follow loop and the producer. The follow loop
-      // accumulates
-      // the network's competing branch (forked below our tip because we forged our own fork and
-      // lost
-      // the height race) and, with the equal-height ABANDON policy on, reorgs onto it the instant
-      // the
-      // network matches our height — dropping our un-diffusable private fork. The producer only
-      // READS
-      // the engine's lock-free forgeShouldDeferToNetworkBranch snapshot to skip a forge that would
-      // land on that known-losing fork. ALL reorg / sink mutation stays on the follow thread — the
-      // producer never enters the sink apply path (the reverted first #171 reorged from the forge
-      // thread and wedged the live node). Built over the FINALISED followSink so its reorg re-folds
-      // exactly the sink the follow feeds. Null on the multi-peer path (peers present — it has its
-      // own selectAndMaybeSwitch) and for a pure follower ⇒ preview/preprod (--peers) + relays are
-      // entirely untouched.
+      hooks.onStage("follow-sinks");
+      FollowSinkStage.FollowSinks followSinks =
+          FollowSinkStage.compose(
+              bootConfig,
+              bootStorage,
+              ledgerContext,
+              peerSelection,
+              armedValidation,
+              foldSinks);
+      final BlockSink followSink = followSinks.followSink();
+      final ForgeAdoptionTracker forgeAdoption = followSinks.forgeAdoption();
+      final ForgeAdoptionLedger forgeAdoptionLedger = followSinks.forgeAdoptionLedger();
+      final ForgePoisonBench forgePoisonBench = followSinks.forgePoisonBench();
+      final BlockSink localAdoptionSink = followSinks.localAdoptionSink();
+      final BlockSink replaySink = followSinks.replaySink();
+      final BlockSink settledReplayCoreSink = followSinks.settledReplayCoreSink();
+      final SinglePeerForkReorg singlePeerForkReorg = followSinks.singlePeerForkReorg();
       final SinglePeerValidationWindow singlePeerValidationWindow =
-          new SinglePeerValidationWindow(
-              headerMonitor, multiForkSink, blockValidator, ledgerStateTracker, governanceTracker);
-      final SinglePeerForkReorg singlePeerForkReorg =
-          (peers.isEmpty() && producerMode)
-              ? new SinglePeerForkReorg(
-                  chainDb,
-                  followSink,
-                  /* abandonOwnForkAtEqualHeight= */ true,
-                  singlePeerValidationWindow)
-              : null;
-
+          followSinks.singlePeerValidationWindow();
       // G7: optional block production (--producer), on a virtual thread alongside the follow.
       // Forges
       // on the shared ChainDb tip with the live η (maintained across epochs) + this pool's live σ
