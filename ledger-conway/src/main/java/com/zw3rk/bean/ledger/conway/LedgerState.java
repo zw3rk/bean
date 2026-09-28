@@ -2011,6 +2011,16 @@ public final class LedgerState implements RewardAccountView {
     this.poolDeposit = deposit;
   }
 
+  /**
+   * Seed {@code PState.psRetiring} from the bootstrap snapshot ({@link
+   * SnapshotLoader#loadPendingRetirements}). A retirement certified before the snapshot is not
+   * replayed; without this map {@link #reapRetiredPools} never refunds that pool's deposit.
+   * Seeding is pre-block, like the other snapshot seeds, so it is not journaled.
+   */
+  public void seedPendingRetirements(Map<String, Long> retiring) {
+    pendingRetirements.putAll(retiring);
+  }
+
   /** Seed the reward-formula params (ρ, τ, a0, nOpt) from the bootstrap snapshot. */
   public void seedRewardParams(RewardParams params) {
     this.rewardParams = params;

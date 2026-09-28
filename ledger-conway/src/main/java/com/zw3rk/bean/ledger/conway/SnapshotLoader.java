@@ -1288,6 +1288,60 @@ public final class SnapshotLoader {
   }
 
   /**
+   * Pools already scheduled to retire: {@code PState.psRetiring} (field 3), pool-id hex to the
+   * epoch at which POOLREAP drops the pool and refunds its deposit. cardano-ledger {@code
+   * a8202cd7f3} encodes {@code PState} as four fields ({@code CertState.hs}: {@code psVRFKeyHashes},
+   * {@code psStakePools}, {@code psFutureStakePoolParams}, {@code psRetiring}). A shorter array —
+   * synthetic fixtures that predate the field — has nothing to seed and yields an empty map.
+   *
+   * <p>A retirement certified before the snapshot is not in the blocks the node replays.
+   * {@code reapRetiredPools} refunds only pools already in {@code pendingRetirements}. Dropping this
+   * map leaves the reward account at its snapshot balance, so the exact-drain withdrawal of the
+   * refund fails {@code IncompleteWithdrawals}.
+   */
+  public static Map<String, Long> loadPendingRetirements(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState
+    long arity = r.readArrayHeader(); // PState
+    if (arity >= 0 && arity < 4) {
+      return Map.of();
+    }
+    if (arity < 0) {
+      int seen = 0;
+      while (!r.atBreak()) {
+        if (seen == 3) {
+          return readRetiringMap(r);
+        }
+        r.skipValue();
+        seen++;
+      }
+      return Map.of();
+    }
+    r.skipValue(); // 0 psVRFKeyHashes
+    r.skipValue(); // 1 psStakePools
+    r.skipValue(); // 2 psFutureStakePoolParams
+    return readRetiringMap(r);
+  }
+
+  /** {@code psRetiring = {poolId => epoch}}. */
+  private static Map<String, Long> readRetiringMap(CborReader r) {
+    HexFormat hex = HexFormat.of();
+    Map<String, Long> retiring = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = CborSegments.bytes(r.readByteString());
+      retiring.put(hex.formatHex(poolId), r.readUInt());
+    }
+    return retiring;
+  }
+
+  /**
    * The <b>current</b> registered pool parameters for every pool — {@code PState → psStakePools →
    * {poolId => StakePoolState}}, the byte-exact source for the N2C {@code GetStakePoolParams} (17)
    * / {@code GetPoolState} (19) replies (cardano-ledger {@code getPoolParameters}/{@code
