@@ -21,6 +21,7 @@ import static com.zw3rk.bean.node.BootServices.startMithrilSigner;
 import static com.zw3rk.bean.node.BootServices.startStakeConsistencyCheck;
 import static com.zw3rk.bean.node.FullNodeMain.buildGovernance;
 import static com.zw3rk.bean.node.FullNodeMain.buildLedgerStateTracker;
+import static com.zw3rk.bean.node.FullNodeMain.seedFromGenesisDRepMajor;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
 import static com.zw3rk.bean.node.SnapshotBoot.rebuildFromGenesisCertState;
 
@@ -262,6 +263,14 @@ final class LedgerStage {
             System.Logger.Level.WARNING,
             "↻ #157 settled checkpointer disabled (writes off this run): " + e);
       }
+    }
+
+    // Before any certificate fold. ValidationStage attaches the ledger listener later, so the seed
+    // writes both indexes here. Absent genesis, or a major that is not positive, leaves major 9.
+    // Snapshot boot seeds the served major later and must not be overwritten with the Shelley
+    // genesis major.
+    if (snapshotStateBytes == null) {
+      seedFromGenesisDRepMajor(governanceTracker, ledgerStateTracker, shelleyGenesis);
     }
 
     // #117 from-genesis CertState rebuild. The from-genesis tracker (above) is seeded at GENESIS

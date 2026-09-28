@@ -1126,6 +1126,15 @@ public final class LedgerStateTracker
   }
 
   /**
+   * Install the major already in force without the major-10 migration. From-genesis boot calls this
+   * before the first certificate. The listener in validation is not attached yet, so the governance
+   * tracker's seed does not reach {@link com.zw3rk.bean.ledger.conway.LedgerState} on its own.
+   */
+  public synchronized void seedDRepDelegationProtocolMajor(int major) {
+    ledgerState.seedDRepDelegationProtocolMajor(major);
+  }
+
+  /**
    * WS11: whether an {@code unreg_drep} or stake deregistration folded here cleared {@code
    * staker}. False when the set was not restored (pre-v10 checkpoint).
    */

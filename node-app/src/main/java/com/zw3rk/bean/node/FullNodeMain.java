@@ -495,6 +495,35 @@ public final class FullNodeMain {
   }
 
   /**
+   * From-genesis DRep major. The same {@link ShelleyGenesis#protocolMajor()} value {@link
+   * #armFromGenesisMempool} passes to {@link #seedMempoolProtocolMajor}. {@link
+   * GovernanceTracker#seedProtocolMajor} does not run the major-10 migration. Call before any
+   * certificate is folded. Conway genesis major 9 remains only when genesis is absent or the major
+   * is not positive.
+   *
+   * <p>The ledger listener is attached later in {@link ValidationStage}. A seed that listener never
+   * sees leaves the ledger index at 9, so this seeds that index directly.
+   */
+  static void seedFromGenesisDRepMajor(
+      GovernanceTracker governanceTracker,
+      LedgerStateTracker ledgerStateTracker,
+      Optional<ShelleyGenesis> shelleyGenesis) {
+    if (shelleyGenesis == null || shelleyGenesis.isEmpty()) {
+      return;
+    }
+    int major = shelleyGenesis.get().protocolMajor();
+    if (major <= 0) {
+      return;
+    }
+    if (governanceTracker != null) {
+      governanceTracker.seedProtocolMajor(major);
+    }
+    if (ledgerStateTracker != null) {
+      ledgerStateTracker.seedDRepDelegationProtocolMajor(major);
+    }
+  }
+
+  /**
    * L-RATFRZ — the constitutional committee as the monitor's own enacted chain has evolved it. The
    * seed (snapshot {@code ConwayGovState} or conway-genesis) describes the committee at the boot;
    * an enacted {@code UpdateCommittee} or {@code NoConfidence} replaces it (upstream {@code

@@ -213,8 +213,10 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Major used for {@code delegVote}. Below 10 a re-delegation inserts into the new set and leaves
-   * the old one ({@code Deleg.hs:350-375}). A from-genesis fold starts at Conway genesis major 9.
-   * A snapshot boot seeds the served major without re-running the major-10 migration.
+   * the old one ({@code Deleg.hs:350-375}). Nothing known starts at Conway genesis major 9. A
+   * from-genesis boot with a positive genesis protocol major calls {@link
+   * #seedDRepDelegationProtocolMajor} before any certificate. That seed does not migrate. Major 9
+   * remains only when genesis is absent or the major is not positive.
    */
   private int drepDelegationMajor = VoteDelegationState.CONWAY_GENESIS_MAJOR;
 
@@ -591,6 +593,22 @@ public final class LedgerState implements RewardAccountView {
         stakeDRep.put(staker, e.getKey());
       }
     }
+  }
+
+  /**
+   * The major {@link #moveDRepDelegator} is using. Conway genesis major 9 until a seed replaces it.
+   */
+  public int drepDelegationProtocolMajor() {
+    return drepDelegationMajor;
+  }
+
+  /**
+   * Install the major already in force. Does not run the major-10 migration. A from-genesis boot
+   * calls this before the first certificate. The listener that follows the governance tracker's
+   * seed is attached later, so that seed alone leaves this index at 9.
+   */
+  public void seedDRepDelegationProtocolMajor(int major) {
+    this.drepDelegationMajor = major;
   }
 
   /**

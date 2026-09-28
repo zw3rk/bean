@@ -724,7 +724,8 @@ public final class GovernanceTracker implements BlockSink {
 
   /**
    * Fold one valid transaction body's governance (proposals + votes) and vote-delegation
-   * certificates into the running state. Package-visible for unit testing without a full block.
+   * certificates into the running state. Public for unit tests that drive a fold without a full
+   * block, including a from-genesis boot test in another package.
    *
    * <p><b>Defensive:</b> a failure to decode the governance/delegation content of a single
    * transaction is caught and skipped — it must never propagate out and stall the follow loop. The
@@ -732,7 +733,7 @@ public final class GovernanceTracker implements BlockSink {
    * far preferable to wedging the follower on one surprising transaction (cf. the non-canonical
    * integer that stalled the catch-up).
    */
-  synchronized void applyTxBody(byte[] bodyBytes) {
+  public synchronized void applyTxBody(byte[] bodyBytes) {
     applyTxBody(bodyBytes, -1);
   }
 
@@ -1064,10 +1065,13 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
-   * Enacted protocol major for {@code delegVote} / the Conway bootstrap bug. A from-genesis tracker
-   * starts at Conway genesis major 9, not at 10: otherwise {@code updateDRepDelegations} never
-   * sees the crossing ({@code HardFork.hs:75-105}, {@code Epoch.hs:367-374}). Snapshot boot uses
-   * {@link #seedProtocolMajor} so a chain already past major 10 is not migrated again.
+   * Enacted protocol major for {@code delegVote} / the Conway bootstrap bug. Nothing known starts
+   * at Conway genesis major 9, not at 10: a chain that really starts at 9 must still see the
+   * crossing ({@code HardFork.hs:75-105}, {@code Epoch.hs:367-374}). A from-genesis boot with a
+   * positive genesis protocol major calls {@link #seedProtocolMajor} before any certificate. That
+   * seed does not migrate. Major 9 remains only when genesis is absent or the major is not
+   * positive. Snapshot boot also uses {@link #seedProtocolMajor} so a chain already past major 10
+   * is not migrated again.
    */
   private int protocolMajor = VoteDelegationState.CONWAY_GENESIS_MAJOR;
 

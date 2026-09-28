@@ -252,6 +252,21 @@ final class NodeBootstrap {
     // fold, and the stake comes from the ledger mark (the UTxO sink has already applied the block).
     // Monitor-only (logs candidate enacted pparams; never applies), so its position cannot affect
     // adoption.
+    //
+    // One block late versus Epoch.hs:367-374. This sink runs after both delegation folds, so the
+    // crossing block's certificates fold at the pre-boundary major. GovernanceBoot's ratify sink
+    // then calls setProtocolMajor, and both indexes migrate together. Upstream runs HARDFORK
+    // before that block's body. The residual is a DRep certificate in that first PV10 block (vote
+    // re-delegation, reg_drep, unreg_drep, update_drep, or a stake-and-vote delegation). Dormant on
+    // preview, preprod, and mainnet. Koios block_tx_info on 2026-09-29: the first block of the
+    // first epoch whose epoch_params.protocol_major is 10, with the previous epoch at 9, has an
+    // empty certificates array, so there is no Koios cert type string.
+    // preview epoch 743 hash 3c4ffb12c723eea6fe3535816e28fb38a21ef402b03ddc5f7396d4bb0a111ee4
+    //   height 2645981 abs_slot 64195215 tx_count 2
+    // preprod epoch 181 hash 6474bfe0f8b66e5d12e9cc6d37c2ebfc8718146eb51b250448a652ce2e03fee7
+    //   height 2912264 abs_slot 76550443 tx_count 7
+    // mainnet epoch 537 hash d107fce1d682c3ac3cc9ad5b5acdbcfb4130098c1a7edb0cba95ec259bc622b9
+    //   height 11416646 abs_slot 146620809 tx_count 56
     if (ratifyMonitor != null) {
       sinks.add(ratifyMonitor);
     }
