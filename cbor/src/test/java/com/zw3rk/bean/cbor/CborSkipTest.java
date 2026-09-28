@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.cbor;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -261,5 +262,76 @@ final class CborSkipTest {
     assertTrue(
         truncReader.skipStackCapacityForTest() <= truncated.length,
         "allocated " + truncReader.skipStackCapacityForTest() + " exceeds " + truncated.length);
+  }
+
+  /**
+   * A map pushes the value frame before it reads the key byte. Key-nested maps put the next map in
+   * that key, so the pending value frame sits under the key's own children. Each chain is one item
+   * that fills its buffer. Depth 50_000 is past the old recursive cap. The walk must skip, and the
+   * stack high water must stay within the input length.
+   */
+  @Test
+  void skipsMapChainsThatExactlyFillTheBuffer() {
+    int depth = 50_000;
+    assertArrayEquals(
+        new byte[] {(byte) 0xA1, (byte) 0xA1, 0x00, 0x00, 0x00}, keyNestedDefiniteMaps(2));
+    assertArrayEquals(
+        new byte[] {(byte) 0xA1, 0x00, (byte) 0xA1, 0x00, 0x00}, valueNestedDefiniteMaps(2));
+    assertArrayEquals(
+        new byte[] {(byte) 0xBF, 0x00, (byte) 0xBF, 0x00, 0x00, (byte) 0xFF, (byte) 0xFF},
+        valueNestedIndefiniteMaps(2));
+
+    assertExactFillSkips(keyNestedDefiniteMaps(depth));
+    assertExactFillSkips(valueNestedDefiniteMaps(depth));
+    assertExactFillSkips(valueNestedIndefiniteMaps(depth));
+  }
+
+  /** The payload is the whole buffer. Skipping it must consume every byte and stay in budget. */
+  private static void assertExactFillSkips(byte[] payload) {
+    CborReader exact = reader(payload);
+    assertDoesNotThrow(exact::skipValue);
+    assertEquals(payload.length, exact.position(), "skip stopped short of a one-item buffer");
+    assertTrue(
+        exact.skipStackHighWaterForTest() <= payload.length,
+        "high water " + exact.skipStackHighWaterForTest() + " exceeds " + payload.length);
+    assertTrue(
+        exact.skipStackCapacityForTest() <= payload.length,
+        "allocated " + exact.skipStackCapacityForTest() + " exceeds " + payload.length);
+    skipThenExpectSentinel(payload);
+  }
+
+  /**
+   * Key-nested one-pair maps: {@code A1} repeated {@code depth} times, then uint 0 repeated {@code
+   * depth + 1} times. Length {@code 2 * depth + 1}.
+   */
+  private static byte[] keyNestedDefiniteMaps(int depth) {
+    byte[] payload = new byte[2 * depth + 1];
+    java.util.Arrays.fill(payload, 0, depth, (byte) 0xA1);
+    return payload;
+  }
+
+  /**
+   * Value-nested one-pair maps: {@code A1 00} repeated {@code depth} times, then a closing uint 0.
+   * Length {@code 2 * depth + 1}.
+   */
+  private static byte[] valueNestedDefiniteMaps(int depth) {
+    byte[] payload = new byte[2 * depth + 1];
+    for (int i = 0; i < depth; i++) {
+      payload[2 * i] = (byte) 0xA1;
+    }
+    return payload;
+  }
+
+  /**
+   * Value-nested indefinite maps: {@code BF 00} repeated {@code depth} times, a closing uint 0,
+   * then one {@code FF} per map. Length {@code 3 * depth + 1}.
+   */
+  private static byte[] valueNestedIndefiniteMaps(int depth) {
+    byte[] payload = new byte[3 * depth + 1];
+    for (int i = 0; i < depth; i++) {
+      payload[2 * i] = (byte) 0xBF;
+    }
+    java.util.Arrays.fill(payload, 2 * depth + 1, payload.length, (byte) 0xFF);
+    return payload;
   }
 }
