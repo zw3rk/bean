@@ -159,9 +159,19 @@ final class SnapshotBoot {
     boolean sigmaResumeEngaged = false;
     if (snapshotUtxo != null && basePoint != null && snapshotUtxo.currentPoint() != null) {
       LedgerPoint resume = snapshotUtxo.currentPoint();
+      // The checkpoint does not carry the pulser freeze the next boundary consumes. TRUST
+      // without it ratifies that boundary from this epoch's votes (WS25 High 3). Fresh-fold
+      // from the snapshot instead; the snapshot's forced DRComplete is the pulser.
+      boolean trustLedger = trustResume && RatifyMonitor.checkpointCarriesPulserFreeze();
+      if (trustResume && !trustLedger) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "↻ #157 TRUST resume refused: checkpoint has no persisted pulser freeze —"
+                + " fresh-folding from the snapshot (forced DRComplete)");
+      }
       OverlayResumePolicy.Start start =
-          OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint, trustResume);
-      if (start == OverlayResumePolicy.Start.RESUME_FROM_CHECKPOINT && trustResume) {
+          OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint, trustLedger);
+      if (start == OverlayResumePolicy.Start.RESUME_FROM_CHECKPOINT && trustLedger) {
         // #157 producer TRUST resume: keep the overlay at the validated settled point and let the
         // boot replay fold only (settledPoint, tip] from local disk (the settled residue + the #20
         // volatile fragment). Unlike the relay resume below we do NOT roll the chain back — the

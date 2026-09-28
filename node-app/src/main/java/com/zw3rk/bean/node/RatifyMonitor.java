@@ -157,6 +157,18 @@ public final class RatifyMonitor implements BlockSink {
             GovState.EMPTY, none, pp, java.util.Objects.requireNonNull(relation, "relation")));
   }
 
+  /**
+   * Whether a ledger checkpoint carries the pulser freeze the next boundary consumes: the freeze
+   * taken at the boundary into the checkpoint's epoch. {@code GovStateCheckpointCodec} does not
+   * store it (WS29 owns that format bump). Without the freeze, TRUST resume ratifies the next
+   * boundary from an end-of-epoch capture that includes that epoch's votes (WS25 High 3). Until
+   * the freeze is persisted this is false, and boot fresh-folds from the snapshot, which carries
+   * the forced {@code DRComplete}.
+   */
+  public static boolean checkpointCarriesPulserFreeze() {
+    return false;
+  }
+
   private long lastMonitoredEpoch = Long.MIN_VALUE;
   private long skippedEnactments;
 
@@ -486,10 +498,39 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * True when {@code epoch} is past the first monitored boundary and this monitor has no pulser
+   * frozen at the boundary into {@code epoch - 1}. The first monitored epoch may use the snapshot
+   * outcome or the live capture. A later epoch must not.
+   */
+  private boolean missingPriorPulser(long epoch) {
+    if (epoch <= firstEpoch) {
+      return false;
+    }
+    if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
+      return false;
+    }
+    return rememberedFreeze(epoch - 1) == null;
+  }
+
+  /** No actions enacted, and the monitor's relation left where it is. Does not store a freeze. */
+  private RatifyLoop.Outcome noEnactment() {
+    byte[] pp = currentPParams.get();
+    if (pp == null) {
+      pp = new byte[0];
+    } else {
+      pp = pp.clone();
+    }
+    return new RatifyLoop.Outcome(pp, relation, List.of(), List.of());
+  }
+
+  /**
    * Compute the candidate RATIFY outcome for {@code epoch} from the pulser frozen when the epoch
    * was entered. Pure w.r.t. the served state (applies nothing); package-visible so a test can
    * drive it without a block. Does <em>not</em> advance {@link #relation} — {@link #applyBlock}
    * does that once per boundary.
+   *
+   * <p>When a freeze for {@code epoch - 1} exists, the outcome is that pulser, as before. A later
+   * epoch with no such freeze enacts nothing and does not store the live capture.
    */
   synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
     // Upstream consumes the pulser created by setFreshDRepPulsingState at the boundary INTO
@@ -505,6 +546,12 @@ public final class RatifyMonitor implements BlockSink {
         rememberFreeze(epoch, retarget(basisFor(epoch), snapshotOutcome.enacted()));
       }
       return snapshotOutcome;
+    }
+    if (missingPriorPulser(epoch)) {
+      // No pulser was frozen at the boundary into epoch-1. Tallying the live capture would
+      // ratify this epoch's own votes (WS25 High 3). Enact nothing, and do not store that
+      // capture. A freeze that does exist is read below, unchanged.
+      return noEnactment();
     }
     PulserFreeze basis = stored != null ? stored : basisFor(epoch);
     PulserFreeze signal = previous != null ? previous : basis;
@@ -778,8 +825,10 @@ public final class RatifyMonitor implements BlockSink {
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     retryPendingEnact();
     long epoch = epochs.epochOf(point.slot());
-    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
-      return; // before the first monitored boundary, or already monitored this epoch
+    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch || missingPriorPulser(epoch)) {
+      // Before the first monitored boundary, already monitored this epoch, or no pulser for
+      // epoch-1. A block that is not a real boundary must not arm, prune, or freeze.
+      return;
     }
     RatifyLoop.Outcome computed;
     try {
