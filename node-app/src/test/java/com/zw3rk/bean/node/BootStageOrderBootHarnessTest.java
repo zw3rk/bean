@@ -81,7 +81,8 @@ final class BootStageOrderBootHarnessTest {
 
     assertThrows(StopBoot.class, () -> FullNodeMain.run(args, hooks));
 
-    assertEquals(List.of("ledger-state", "wired"), stages, "the boot stages, in boot order");
+    assertEquals(
+        List.of("config", "ledger-state", "wired"), stages, "the boot stages, in boot order");
     assertSame(
         DijkstraTxLevels.INSTANCE,
         atLedgerStage[0],

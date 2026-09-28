@@ -31,14 +31,9 @@ import static com.zw3rk.bean.node.BootServices.startStakeConsistencyCheck;
 import static com.zw3rk.bean.node.BootServices.startTipEventSinks;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
 import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
-import static com.zw3rk.bean.node.GovernanceBoot.loadConwayGenesis;
-import static com.zw3rk.bean.node.LeiosBootWiring.DEFAULT_MAX_RB_BODY_SIZE;
-import static com.zw3rk.bean.node.LeiosBootWiring.DEFAULT_SLOT_LENGTH_MILLIS;
 import static com.zw3rk.bean.node.LeiosBootWiring.buildLeiosProducerService;
 import static com.zw3rk.bean.node.LeiosBootWiring.ledgerCertVerifier;
 import static com.zw3rk.bean.node.LeiosBootWiring.leiosMaxKeyAgeEpochs;
-import static com.zw3rk.bean.node.LeiosBootWiring.leiosScheduleFor;
-import static com.zw3rk.bean.node.LeiosBootWiring.resolveLeiosParams;
 import static com.zw3rk.bean.node.LeiosBootWiring.startDemoLeiosWire;
 import static com.zw3rk.bean.node.LeiosBootWiring.startLeiosCommitteeRefresher;
 import static com.zw3rk.bean.node.LeiosBootWiring.wireEbTxObservers;
@@ -47,7 +42,6 @@ import static com.zw3rk.bean.node.MempoolBoot.assembleMempool;
 import static com.zw3rk.bean.node.MempoolBoot.seedMempoolReadiness;
 import static com.zw3rk.bean.node.MultiPeerFollowBoot.followMultiPeer;
 import static com.zw3rk.bean.node.PeerDiscoveryWiring.resolveDynamicPeers;
-import static com.zw3rk.bean.node.PeerDiscoveryWiring.resolveLedgerPeerTarget;
 import static com.zw3rk.bean.node.PeerDiscoveryWiring.serveInboundPeerSharing;
 import static com.zw3rk.bean.node.SnapshotBoot.buildSnapshotValidators;
 import static com.zw3rk.bean.node.SnapshotBoot.loadVerifiedSnapshot;
@@ -77,7 +71,6 @@ import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
-import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
@@ -129,7 +122,6 @@ import com.zw3rk.bean.storage.ChainExtension;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb;
 import com.zw3rk.bean.storage.RawUtxoStore;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -436,170 +428,45 @@ public final class FullNodeMain {
    */
   static void run(String[] args, BootHooks hooks) throws Exception {
     installBootGuards();
-    NodeConfig cfg = NodeConfig.parse(args);
-    String network = cfg.network();
-    Path socket = cfg.socket();
-    Path snapshotState = cfg.snapshotState();
-    Path shelleyGenesisFile = cfg.shelleyGenesis();
-    // T1.5 (#51): parse the shelley-genesis once when given, so the producer can seed its consensus
-    // state from it on a snapshot-less net (system-start, epoch schedule, and the per-pool σ from
-    // staking) — the four blockers that previously disabled production on the magic-164 devnet. The
-    // raw JSON is kept too: the staking block (pools/stake) is dropped by ShelleyGenesis (a clock/
-    // consensus record), and GenesisStakeDistribution re-parses it from the JSON to derive σ.
-    String shelleyGenesisJson =
-        shelleyGenesisFile == null ? null : Files.readString(shelleyGenesisFile);
-    // sigma-8b: govActionLifetime lives in the CONWAY genesis, which bean's CLI never took. Without
-    // it the from-genesis path never tracks tabled proposal deposits (LedgerState gates tracking on
-    // a seeded lifetime), so NO deposit is ever returned -- neither at expiry (sigma-4) nor at
-    // enactment (sigma-8a) -- and every returned deposit the chain credits is missing from sigma.
-    // Measured on musashi: two enacted actions' 1e11 deposits (2e11 total) missing from the
-    // proposer's reward balance deflated bean's total active stake by 0.24%, which lowered EVERY
-    // pool's apparent performance and under-paid every reward by the same fraction, every epoch --
-    // eventually transposing weight-adjacent committee seats (the epoch-63 14/15 flip). Convention:
-    // the conway genesis sits NEXT TO the shelley one as conway-genesis.json (true for the musashi
-    // supervisor and the upstream testnet config); absent or unparsable leaves the lifetime
-    // unseeded, the prior behaviour.
-    // K-ENACTSEED widens that read from the single lifetime scalar to the WHOLE governance seed
-    // (committee, voting thresholds, the governance scalars): from genesis this file is the only
-    // source of everything RATIFY needs that is not folded off the chain, and without it the
-    // recurring monitor -- and with it the ENACTMENT deposit return -- could never be armed.
-    Optional<ConwayGenesis> conwayGenesis = loadConwayGenesis(shelleyGenesisFile);
-    java.util.OptionalLong genesisGovActionLifetime =
-        conwayGenesis
-            .map(ConwayGenesis::govActionLifetimeIfPresent)
-            .orElse(java.util.OptionalLong.empty());
-    Optional<ShelleyGenesis> shelleyGenesis =
-        shelleyGenesisJson == null
-            ? Optional.empty()
-            : Optional.of(ShelleyGenesis.parse(shelleyGenesisJson));
-    // WHICH LEIOS WIRE THIS NODE SPEAKS, taken from the network's own configuration rather than
-    // from a flag that can drift from it: dijkstra-genesis.json sits next to the shelley genesis
-    // (the same sibling convention as conway-genesis.json above), it is part of the pinned config
-    // set the supervisor fetches from the authoring repository, and prototype-2026w36 added nine
-    // REQUIRED Leios parameters to it that w35 does not have. An explicit
-    // -Dcardano.bean.leios.prototype outranks it, for the interval where a node must speak one
-    // generation while the config still says the other.
-    Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis =
-        com.zw3rk.bean.node.genesis.DijkstraGenesis.readSibling(shelleyGenesisFile);
-    LeiosPrototype leiosPrototype =
-        LeiosPrototype.resolveOverride(System.getProperty(LeiosPrototype.PROPERTY))
-            .orElseGet(
-                () ->
-                    dijkstraGenesis
-                        .map(com.zw3rk.bean.node.genesis.DijkstraGenesis::prototype)
-                        .orElse(LeiosPrototype.W35));
-    LeiosPrototype.arm(leiosPrototype);
-    // D-POP: the tag-19 proof-of-possession check every LedgerValidator in this process runs —
-    // mempool admission, block apply, forge retention, dry-run — and every DijkstraLedgerValidator
-    // without its own. ledger-conway cannot depend on the BLS binding, so the composition root
-    // supplies it, once, before any validator is built. It resolves the PoP tag and probes the BLS
-    // backend here, so a bad -Dcardano.bean.leios.pop.dst or a missing backend stops the boot
-    // instead of escaping applyBlockTransaction on the first tag-19 certificate.
-    final com.zw3rk.bean.crypto.BlsVote.PopDst leiosPopDst =
-        com.zw3rk.bean.node.leios.LeiosPopVerifier.installProcessWide();
-    BootConfigStage.armTransactionLevelProjection();
-    // S_RB and the slot length have no Leios-genesis key: the maximum ranking-block body is the
-    // shelley genesis maxBlockBodySize, and the period lengths are MILLISECONDS that only the
-    // shelley genesis slotLength can turn into the slot counts LeiosParams holds.
-    long slotLengthMs =
-        shelleyGenesis.map(g -> g.slotLengthSeconds() * 1000L).orElse(DEFAULT_SLOT_LENGTH_MILLIS);
-    long maxRankingBlockBodySize =
-        shelleyGenesis
-            .map(g -> g.pparamScalars().getOrDefault("maxBlockBodySize", DEFAULT_MAX_RB_BODY_SIZE))
-            .orElse(DEFAULT_MAX_RB_BODY_SIZE);
-    final LeiosParams leiosParams =
-        resolveLeiosParams(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
-    // L-GOVPARAM: from w36 the Leios parameters are governed, so the genesis file is only where
-    // they START. The schedule overlays every enacted ParameterChange (keys 40-48) per entering
-    // epoch; the RATIFY monitor feeds it and the producer reads through it. Under w35 there is
-    // nothing governed and the compiled parameters stand (identity source).
-    final java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch;
+    hooks.onStage("config");
+    BootConfigStage.BootConfig bootConfig = BootConfigStage.resolve(args);
+    final AdmissionMode admissionMode = bootConfig.admissionMode();
+    final Path ancillaryVkey = bootConfig.ancillaryVkey();
+    final NodeConfig cfg = bootConfig.cfg();
+    final List<String> configuredRoots = bootConfig.configuredRoots();
+    final Optional<ConwayGenesis> conwayGenesis = bootConfig.conwayGenesis();
+    final Path dbDir = bootConfig.dbDir();
+    final boolean enforceBootstrapWitnesses = bootConfig.enforceBootstrapWitnesses();
+    final boolean enforceExactChainExtensions = bootConfig.enforceExactChainExtensions();
+    final boolean enforcePinnedSnapshotRoots = bootConfig.enforcePinnedSnapshotRoots();
+    final boolean enforceValidation = bootConfig.enforceValidation();
+    final java.util.OptionalLong genesisGovActionLifetime = bootConfig.genesisGovActionLifetime();
+    final int hotTarget = bootConfig.hotTarget();
+    final boolean insecureSnapshot = bootConfig.insecureSnapshot();
+    final Path leadershipIcal = bootConfig.leadershipIcal();
+    final int ledgerPeerTarget = bootConfig.ledgerPeerTarget();
+    final LeiosParams leiosParams = bootConfig.leiosParams();
+    final java.util.function.LongFunction<LeiosParams> leiosParamsForEpoch =
+        bootConfig.leiosParamsForEpoch();
     final com.zw3rk.bean.node.leios.LeiosParamsSchedule leiosParamsSchedule =
-        leiosScheduleFor(leiosPrototype, dijkstraGenesis, slotLengthMs, maxRankingBlockBodySize);
-    leiosParamsForEpoch =
-        leiosParamsSchedule != null ? leiosParamsSchedule::paramsFor : epoch -> leiosParams;
-    LOG.log(
-        System.Logger.Level.WARNING,
-        "🌿 leios wire: "
-            + leiosPrototype
-            + " pop_dst="
-            + leiosPopDst
-            + " ("
-            + dijkstraGenesis
-                .map(g -> g.describe(slotLengthMs, maxRankingBlockBodySize))
-                .orElse("no dijkstra-genesis beside the shelley genesis")
-            + ")");
-    Path leadershipIcal = cfg.leadershipIcal();
-    boolean enforceValidation = cfg.enforceValidation();
-    boolean enforceExactChainExtensions =
-        EnforcementPosture.resolveExactChainExtensions(
-            enforceValidation, System.getProperty("cardano.bean.chain-extension.enforce"));
-    boolean enforcePinnedSnapshotRoots =
-        EnforcementPosture.resolvePinnedSnapshotRoots(
-            enforceValidation, System.getProperty("cardano.bean.snapshot-roots.enforce"));
-    boolean enforceBootstrapWitnesses =
-        EnforcementPosture.resolveBootstrapWitnesses(
-            enforceValidation, System.getProperty("cardano.bean.bootstrap-witness.enforce"));
-    List<String> peers = cfg.peers();
-    // The configured --peers roots, captured before `peers` is reassigned to the governor sample
-    // below (ledger-peer churn). The SHADOW-stage peer-governor treats these as local roots.
-    final List<String> configuredRoots = cfg.peers();
-    final NodeConfig.PeerGovernorMode peerGovernorMode = cfg.peerGovernorMode();
-    // #64 warm/hot split: --warm-pool oversamples the ledger-peer set to ~1.5× the hot ceiling so a
-    // hotTarget-sized HOT (consuming) set is the freshest slice of a wider WARM pool — the rest
-    // hold
-    // their session + diffuse our chain without consuming. hotTarget stays the configured
-    // ledger-peer
-    // count (the fixed hot ceiling); the supplier samples the wider warm target. OFF ⇒ unchanged.
-    // The
-    // single assignment keeps ledgerPeerTarget effectively final (captured by the supplier
-    // lambdas).
-    final boolean warmPool = cfg.warmPool();
-    final int hotTarget = cfg.ledgerPeerTarget();
-    int ledgerPeerTarget = resolveLedgerPeerTarget(warmPool, hotTarget);
-    boolean insecureSnapshot = cfg.insecureSnapshot();
-    Path ancillaryVkey = cfg.ancillaryVkey();
-    boolean producerMode = cfg.producerMode();
-    java.util.List<Path> poolKeysDirs = cfg.poolKeysDirs();
-    int producerProtocolMajor = cfg.producerProtocolMajor();
-    int listenPort = cfg.listenPort();
-    int metricsPort = cfg.metricsPort();
-    String targetSpec = cfg.targetSpec();
-    AdmissionMode admissionMode = cfg.admissionMode();
-
-    NetworkTarget target =
-        targetSpec != null ? NetworkTarget.fromSpec(targetSpec) : NetworkTarget.resolve(network);
-    // K-KPARAM: the Ouroboros security parameter k of the network we are ACTUALLY on. Read from
-    // the supplied shelley-genesis, else from the published table for a public Cardano magic, else
-    // the boot fails closed — see SecurityParam. It bounds the committed store's deep-rollback
-    // guard, the multi-peer BAN-vs-re-anchor verdict + each candidate fragment's window, and the
-    // ledger tracker's undo log; all three used to be mainnet's 2160 on every network.
-    // K-FPARAM / C-KESGEN: the per-network Praos constants (k, f, the stabilisation window, the
-    // KES bounds), resolved ONCE from the same genesis and threaded to the follow validators, the
-    // forge and the schedule emitter — one value of each, never a compiled mainnet constant.
-    final PraosParams praos = PraosParams.resolve(target.magic(), shelleyGenesis);
-    final int securityParamK = praos.securityParam();
-    LOG.log(
-        System.Logger.Level.INFO,
-        "⛓️  Praos constants from the supplied shelley-genesis: " + praos.describe());
-    ProducerWiring.validateProtocolMajorOverride(
-        producerProtocolMajor,
-        producerMode,
-        target.magic(),
-        NodeConfig.isEnvTrue(System.getenv("BEAN_ALLOW_PUBLIC_PRODUCER_PROTOCOL_MAJOR_OVERRIDE")));
-    // The per-node state directory. --db-dir overrides it (T1.3 #49 — N co-located instances on one
-    // host); absent ⇒ the historical `db/<network>` default, so an unflagged deployment is
-    // byte-identical. EVERYTHING this instance owns flows from here: ChainDb, the off-heap UTxO
-    // base, the LSM overlay + its point file, the derived N2C socket, dumps.
-    Path dbDir = cfg.dbDir() != null ? cfg.dbDir() : Path.of("db", network);
-    Files.createDirectories(dbDir);
-    if (socket == null) {
-      socket = dbDir.resolve("node.socket");
-    }
-    if (socket.getParent() != null) {
-      Files.createDirectories(socket.getParent());
-    }
-
+        bootConfig.leiosParamsSchedule();
+    final int listenPort = bootConfig.listenPort();
+    final int metricsPort = bootConfig.metricsPort();
+    final String network = bootConfig.network();
+    final NodeConfig.PeerGovernorMode peerGovernorMode = bootConfig.peerGovernorMode();
+    List<String> peers = bootConfig.peers();
+    final java.util.List<Path> poolKeysDirs = bootConfig.poolKeysDirs();
+    final PraosParams praos = bootConfig.praos();
+    final boolean producerMode = bootConfig.producerMode();
+    final int producerProtocolMajor = bootConfig.producerProtocolMajor();
+    final int securityParamK = bootConfig.securityParamK();
+    final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
+    final Path shelleyGenesisFile = bootConfig.shelleyGenesisFile();
+    final String shelleyGenesisJson = bootConfig.shelleyGenesisJson();
+    final Path snapshotState = bootConfig.snapshotState();
+    final Path socket = bootConfig.socket();
+    final NetworkTarget target = bootConfig.target();
+    final boolean warmPool = bootConfig.warmPool();
     MithrilSnapshotVerification.VerificationPolicy snapshotPolicy =
         snapshotVerificationPolicy(producerMode, target, insecureSnapshot, enforcePinnedSnapshotRoots);
     SnapshotBundleLoader.Bundle snap =
