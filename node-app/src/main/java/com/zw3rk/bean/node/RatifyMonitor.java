@@ -172,6 +172,18 @@ public final class RatifyMonitor implements BlockSink {
   private PulserFreeze freezeA;
   private PulserFreeze freezeB;
 
+  /**
+   * Governance, delegation, and the best-effort inputs (committee, expiry, Yes-proof) as they were
+   * before the first block of {@code pendingEpoch} was folded. Stake is not stored here: the UTxO
+   * sink has already folded that block, so the stake is read later from the ledger snapshots.
+   */
+  private long capturedThroughEpoch = Long.MIN_VALUE;
+
+  private long pendingEpoch = Long.MIN_VALUE;
+  private GovState pendingGov;
+  private VoteDelegationState pendingDelegation;
+  private Inputs pendingBase;
+
   private record PulserFreeze(GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {}
 
   /**
@@ -361,32 +373,104 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
-   * Compute the candidate RATIFY outcome for {@code epoch} from the live governance state +
-   * distributions. Pure w.r.t. the served state (applies nothing); package-visible so a test can
+   * Snapshot governance before {@code point}'s block is folded. The follow sink calls this ahead of
+   * the governance tracker: TICK has not applied the block body, so this is the end of the previous
+   * epoch. A later block in the same epoch does not overwrite it.
+   */
+  public synchronized void captureGovernanceBeforeCrossingBlock(LedgerPoint point) {
+    if (point == null) {
+      return;
+    }
+    captureGovernanceBeforeCrossingBlock(epochs.epochOf(point.slot()));
+  }
+
+  /**
+   * As {@link #captureGovernanceBeforeCrossingBlock(LedgerPoint)} for a caller that already knows
+   * the epoch. Does not overwrite a freeze already stored for {@code epoch} (the era-entry empty
+   * pulser, or a snapshot already taken).
+   */
+  public synchronized void captureGovernanceBeforeCrossingBlock(long epoch) {
+    if (epoch <= capturedThroughEpoch) {
+      return;
+    }
+    if (rememberedFreeze(epoch) != null) {
+      capturedThroughEpoch = epoch;
+      return;
+    }
+    GovState gov = liveGovState.get();
+    VoteDelegationState delegation = liveDelegation.get();
+    Inputs base = bestEffortInputs.apply(epoch + 1);
+    pendingEpoch = epoch;
+    pendingGov = gov;
+    pendingDelegation = delegation;
+    pendingBase = base;
+    capturedThroughEpoch = epoch;
+  }
+
+  /**
+   * Dijkstra SNAP runs after the deposit returns, and the enacted-id query runs before that tick.
+   * Re-read stake into the freeze already stored for {@code epoch} without replacing its
+   * pre-block governance. No-op when that freeze was not taken from a pre-block snapshot.
+   */
+  public synchronized void refreshFreezeStake(long epoch) {
+    try {
+      PulserFreeze stored = rememberedFreeze(epoch);
+      if (stored == null
+          || pendingEpoch != epoch
+          || pendingGov == null
+          || pendingDelegation == null) {
+        return;
+      }
+      PulserFreeze rebuilt = assemble(pendingGov, pendingDelegation, epoch, pendingBase);
+      rememberFreeze(epoch, retarget(rebuilt, stored.relation()));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: freeze stake for epoch " + epoch + " not refreshed: " + e);
+    }
+  }
+
+  /**
+   * Compute the candidate RATIFY outcome for {@code epoch} from the pulser frozen when the epoch
+   * was entered. Pure w.r.t. the served state (applies nothing); package-visible so a test can
    * drive it without a block. Does <em>not</em> advance {@link #relation} — {@link #applyBlock}
    * does that once per boundary.
    */
   synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
     // Upstream consumes the pulser created by setFreshDRepPulsingState at the boundary INTO
-    // epoch-1 (Conway and Dijkstra Epoch.hs, a8202cd7f3). Everything that pulser froze —
-    // proposals, votes, distributions, committee, enact state, treasury — is what this boundary
-    // ratifies. Changes during epoch-1, including a new DRep delegation, wait until the next one.
+    // epoch-1 (Conway and Dijkstra Epoch.hs, a8202cd7f3): the ledger at the end of epoch-2, before
+    // the first block of epoch-1. The freeze stored for `epoch` is the same kind of snapshot for
+    // the end of epoch-1, taken before the first block of `epoch` is folded.
     PulserFreeze previous = rememberedFreeze(epoch - 1);
-    PulserFreeze liveNow = captureLive(epoch);
+    PulserFreeze stored = rememberedFreeze(epoch);
     if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
-      if (rememberedFreeze(epoch) == null) {
-        rememberFreeze(epoch, retarget(liveNow, snapshotOutcome.enacted()));
+      // The decoded RatifyState is the answer. Do not tally, and do not replace a pre-block
+      // snapshot's governance with the post-fold live state.
+      if (stored == null) {
+        rememberFreeze(epoch, retarget(basisFor(epoch), snapshotOutcome.enacted()));
       }
       return snapshotOutcome;
     }
-    PulserFreeze signal = previous != null ? previous : liveNow;
+    PulserFreeze basis = stored != null ? stored : basisFor(epoch);
+    PulserFreeze signal = previous != null ? previous : basis;
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(
             signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
-    if (rememberedFreeze(epoch) == null) {
-      rememberFreeze(epoch, retarget(liveNow, outcome.enacted()));
+    if (stored == null) {
+      rememberFreeze(epoch, retarget(basis, outcome.enacted()));
     }
     return outcome;
+  }
+
+  /**
+   * The freeze to store for {@code epoch}: the pre-block governance snapshot when the follow sink
+   * took one, otherwise the suppliers as they stand now.
+   */
+  private PulserFreeze basisFor(long epoch) {
+    if (pendingEpoch == epoch && pendingGov != null && pendingDelegation != null) {
+      return assemble(pendingGov, pendingDelegation, epoch, pendingBase);
+    }
+    return captureLive(epoch);
   }
 
   /**
@@ -396,19 +480,33 @@ public final class RatifyMonitor implements BlockSink {
    * that lands during this epoch is not in the next boundary's tally.
    */
   private PulserFreeze captureLive(long enteringEpoch) {
-    GovState gov = liveGovState.get();
-    Inputs base = bestEffortInputs.apply(enteringEpoch + 1);
-    return assemble(gov, base);
+    return assemble(liveGovState.get(), liveDelegation.get(), enteringEpoch, null);
   }
 
   private static PulserFreeze retarget(PulserFreeze src, GovRelation relation) {
     return new PulserFreeze(src.gov(), src.inputs(), src.pparams(), relation);
   }
 
-  private PulserFreeze assemble(GovState gov, Inputs base) {
+  /** Keep the pre-block committee and expiry; the treasury is the post-tick pot. */
+  private static Inputs withTreasury(Inputs base, long treasury) {
+    return new Inputs(
+        base.dRepDistribution(),
+        base.dRepExpired(),
+        base.spoStakes(),
+        base.totalActiveStake(),
+        base.committee(),
+        base.expiresAfter(),
+        treasury,
+        base.dRepYesProof());
+  }
+
+  private PulserFreeze assemble(
+      GovState gov, VoteDelegationState delegation, long enteringEpoch, Inputs frozenBase) {
+    Inputs fresh = bestEffortInputs.apply(enteringEpoch + 1);
+    Inputs base = frozenBase == null ? fresh : withTreasury(frozenBase, fresh.treasury());
     Inputs live =
         LiveRatifyInputs.assemble(
-            liveDelegation.get(),
+            delegation,
             stakeOf,
             livePoolStakes.get(),
             base.dRepExpired(),
@@ -626,6 +724,17 @@ public final class RatifyMonitor implements BlockSink {
       if (freezeEpochB > epoch) {
         freezeEpochB = Long.MIN_VALUE;
         freezeB = null;
+      }
+      // A reorg across the boundary drops the pre-block snapshot so the replacement first block
+      // freezes the restored end of the previous epoch. A point still inside the epoch keeps both.
+      if (capturedThroughEpoch > epoch) {
+        capturedThroughEpoch = epoch;
+      }
+      if (pendingEpoch > epoch) {
+        pendingEpoch = Long.MIN_VALUE;
+        pendingGov = null;
+        pendingDelegation = null;
+        pendingBase = null;
       }
     }
     // L-ENACT2: a pending candidate for an epoch the rollback re-opened is recomputed when the

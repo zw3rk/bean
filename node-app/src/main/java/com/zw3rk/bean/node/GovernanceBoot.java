@@ -17,7 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static com.zw3rk.bean.node.FullNodeMain.MAX_LOVELACE_SUPPLY;
-import static com.zw3rk.bean.node.FullNodeMain.livePoolStakes;
+import static com.zw3rk.bean.node.FullNodeMain.spoVotingPoolStakes;
 
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
@@ -199,7 +199,7 @@ final class GovernanceBoot {
             governanceTracker::govState,
             governanceTracker::delegationState,
             c -> lst.ledgerState().utxoStakeOf(c) + lst.ledgerState().rewardBalanceOf(c),
-            () -> livePoolStakes(lst),
+            () -> spoVotingPoolStakes(lst),
             seed.currentPParams(),
             seed.bestEffortInputs(),
             sink,
@@ -238,6 +238,9 @@ final class GovernanceBoot {
       // enacted ids (and therefore on the same side of SNAP). The tracked entry is consumed, so
       // the later expiry scan cannot pay them again.
       lst.setRemovedDueToEnactmentForEpoch(rm::removedDueToEnactmentForEpoch);
+      // W36 only (the tracker calls this after SNAP). Rewrites stake on the pre-block freeze;
+      // it does not change which ids this boundary returns.
+      lst.setAfterEpochTick(rm::refreshFreezeStake);
       com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState ratify =
           governanceTracker.snapshotRatify();
       if (ratify != null) {

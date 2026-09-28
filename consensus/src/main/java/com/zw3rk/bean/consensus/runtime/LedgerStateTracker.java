@@ -284,6 +284,16 @@ public final class LedgerStateTracker
   }
 
   /**
+   * Called after a W36 tick, once SNAP has frozen the mark and before this block's transactions
+   * are folded. The ratify monitor uses it to put that mark into the pulser it already stored.
+   */
+  private java.util.function.LongConsumer afterEpochTick = epoch -> {};
+
+  public synchronized void setAfterEpochTick(java.util.function.LongConsumer hook) {
+    this.afterEpochTick = hook == null ? epoch -> {} : hook;
+  }
+
+  /**
    * L-RWPP: an enact sink applied {@code enactedPParams} (a served Conway positional array) as the
    * pparams in force from {@code epochInForce} on; hand its ρ/τ/a₀/nOpt to the reward calculation,
    * which uses them for the reward of {@code epochInForce} and later (see {@link
@@ -938,6 +948,9 @@ public final class LedgerStateTracker
         // Dropping the tracked entry is bean's deposit-obligation update, and it happens in
         // that return, so the obligation moves before the freeze too.
         ledgerState.tickEpoch(update, depositsReturnedAtBoundary(ledgerState.currentEpoch() + 1));
+        // SNAP just froze the mark from the pre-body ledger. Stake in the pulser for this epoch
+        // is that mark; the enacted ids above already came from the previous pulser.
+        afterEpochTick.accept(ledgerState.currentEpoch());
       } else {
         ledgerState.tickEpoch(update);
         // Conway Epoch.hs:289 then :331-357 — SNAP already ran inside the tick. The return,

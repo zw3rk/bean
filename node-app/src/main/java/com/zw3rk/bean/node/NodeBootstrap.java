@@ -215,7 +215,9 @@ final class NodeBootstrap {
     // driven through the multi-fork ledger. Falls back to `utxo` for the non-SnapshotUtxoLsm paths.
     sinks.add(utxoSink != null ? utxoSink : utxo);
     if (governance != null) {
-      sinks.add(governance);
+      // Freeze the pulser before this sink folds the block. The monitor itself stays last.
+      sinks.add(
+          ratifyMonitor == null ? governance : new PreFoldGovernanceSink(ratifyMonitor, governance));
     }
     if (govEnactor != null) {
       sinks.add(govEnactor);
@@ -245,9 +247,11 @@ final class NodeBootstrap {
     if (mempool != null) {
       sinks.add(new MempoolPruneBlockSink(mempool, ebClosure, parentAnnouncement));
     }
-    // HE-B1: the recurring-RATIFY monitor LAST — it reads the live governance/ledger state the
-    // sinks above advance, so ordering it after them gives it this block's folded state. Monitor-
-    // only (logs candidate enacted pparams; never applies), so its position cannot affect adoption.
+    // HE-B1: the recurring-RATIFY monitor LAST — its applyBlock reads the folded governance state.
+    // The pulser freeze is NOT taken here. PreFoldGovernanceSink snapshots governance before the
+    // fold, and the stake comes from the ledger mark (the UTxO sink has already applied the block).
+    // Monitor-only (logs candidate enacted pparams; never applies), so its position cannot affect
+    // adoption.
     if (ratifyMonitor != null) {
       sinks.add(ratifyMonitor);
     }
