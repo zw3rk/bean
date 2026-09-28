@@ -457,9 +457,35 @@ public final class RatifyMonitor implements BlockSink {
         GovernanceEnactment.enactForEpoch(
             signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
     if (stored == null) {
+      // Pre-prune. applyBlock replaces this gov after onOutcome. A caller that never
+      // applies the boundary is not a live path.
       rememberFreeze(epoch, retarget(basis, outcome.enacted()));
     }
     return outcome;
+  }
+
+  /**
+   * The freeze consumed at the next boundary. Same removal as {@code
+   * GovernanceTracker.pruneRatified}: enacted, expired, and the siblings and descendants
+   * {@code idsRemovedByEnactment} drops. Stake and the post-enact relation stay.
+   */
+  private void freezePrunedProposals(long epoch, RatifyLoop.Outcome outcome) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.gov() == null) {
+      return;
+    }
+    java.util.Set<GovActionId> removed =
+        stored.gov().idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+    if (removed.isEmpty()) {
+      return;
+    }
+    rememberFreeze(
+        epoch,
+        new PulserFreeze(
+            stored.gov().removeProposals(removed),
+            stored.inputs(),
+            stored.pparams(),
+            stored.relation()));
   }
 
   /**
@@ -646,6 +672,11 @@ public final class RatifyMonitor implements BlockSink {
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
       // again (a TreasuryWithdrawals or InfoAction has no prev-action chain to stop it).
       onOutcome.accept(point, outcome);
+      // Upstream setFreshDRepPulsingState runs AFTER proposalsApplyEnactment. The gov
+      // remembered above is still the pre-prune snapshot; drop enacted, expired, and
+      // removedDueToEnactment from it now, or the next boundary ratifies them again.
+      // The crossing block is not in this snapshot.
+      freezePrunedProposals(epoch, outcome);
       var pv = Enact.protocolVersionOf(outcome.pparams());
       LOG.log(
           System.Logger.Level.INFO,
