@@ -465,9 +465,16 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
-   * The freeze consumed at the next boundary. Same removal as {@code
-   * GovernanceTracker.pruneRatified}: enacted, expired, and the siblings and descendants
-   * {@code idsRemovedByEnactment} drops. Stake and the post-enact relation stay.
+   * The freeze consumed at the next boundary. Upstream {@code setFreshDRepPulsingState} sees
+   * {@code epochState2}, which is the state after enactment: pruned proposals, enacted pparams,
+   * the enacted committee, the treasury after withdrawals, and {@code ensPrevGovActionIds}.
+   *
+   * <p>{@code outcome.enacted()} is that relation. {@code outcome.pparams()} is the enacted
+   * parameter array ({@code RatifyLoop.enactInto}). The treasury on the stored inputs is the
+   * post-tick pot (donations and unclaimed deposits already moved by the ledger tick) and does
+   * not yet subtract enacted {@code TreasuryWithdrawals}. The committee supplier ({@code
+   * bestEffortInputs}) has been advanced by {@code onOutcome} ({@code LiveCommittee.adopt}) and
+   * is re-read here; the snapshot taken before the boundary still has the old seats.
    */
   private void freezePrunedProposals(long epoch, RatifyLoop.Outcome outcome) {
     PulserFreeze stored = rememberedFreeze(epoch);
@@ -476,16 +483,46 @@ public final class RatifyMonitor implements BlockSink {
     }
     java.util.Set<GovActionId> removed =
         stored.gov().idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
-    if (removed.isEmpty()) {
-      return;
+    GovState gov = removed.isEmpty() ? stored.gov() : stored.gov().removeProposals(removed);
+    byte[] pp = outcome.pparams() != null ? outcome.pparams() : stored.pparams();
+    rememberFreeze(epoch, new PulserFreeze(gov, postEnactInputs(epoch, stored, outcome), pp, outcome.enacted()));
+  }
+
+  private Inputs postEnactInputs(long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome) {
+    Inputs in = stored.inputs();
+    long treasury = in.treasury();
+    if (treasury != GovernanceEnactment.UNBOUNDED_TREASURY) {
+      for (GovActionId id : outcome.enactedIds()) {
+        var action = stored.gov().proposal(id).map(p -> p.action()).orElse(null);
+        if (action instanceof Governance.GovAction.TreasuryWithdrawals tw) {
+          var total = tw.totalWithdrawal();
+          if (total.signum() > 0 && total.bitLength() <= 63) {
+            long coin = total.longValueExact();
+            treasury = treasury > coin ? treasury - coin : 0L;
+          }
+        }
+      }
     }
-    rememberFreeze(
-        epoch,
-        new PulserFreeze(
-            stored.gov().removeProposals(removed),
-            stored.inputs(),
-            stored.pparams(),
-            stored.relation()));
+    CommitteeState committee = in.committee();
+    try {
+      Inputs fresh = bestEffortInputs.apply(epoch + 1);
+      if (fresh != null && fresh.committee() != null) {
+        committee = fresh.committee();
+      }
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: post-enact committee for epoch " + epoch + " not re-read: " + e);
+    }
+    return new Inputs(
+        in.dRepDistribution(),
+        in.dRepExpired(),
+        in.spoStakes(),
+        in.totalActiveStake(),
+        committee,
+        in.expiresAfter(),
+        treasury,
+        in.dRepYesProof());
   }
 
   /**
