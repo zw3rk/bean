@@ -53,6 +53,10 @@ final class Regression_ws13_eta_post_freeze_hole_does_not_veto_the_next_epoch {
     live.applyBlock(point(10, filled(0x01)), block(10, filled(0x01)));
     live.applyBlock(new LedgerPoint(85, filled(0xAA)), GARBAGE);
     live.applyBlock(point(90, filled(0x03)), block(90, filled(0x03)));
+    // Epoch 1's own candidate freezes at slot 184. Folding past it makes epoch 2's η servable
+    // unless the hole's carried evolving nonce still vetoes it. Without this block, forEpoch(2)
+    // is null only because the fold has not reached it.
+    live.applyBlock(point(190, filled(0x04)), block(190, filled(0x04)));
 
     assertNotNull(
         live.forEpoch(1),

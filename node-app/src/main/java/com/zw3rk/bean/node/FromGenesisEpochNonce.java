@@ -509,9 +509,10 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
 
   @Override
   public synchronized byte[] forEpoch(long epoch) {
-    if (!holes.isEmpty() && epoch > epochs.epochOf(holes.first())) {
-      // K-ETASWALLOW: η for this epoch is missing an adopted block's VRF contribution. A block
-      // forged with it is rejected network-wide; skipping the slot costs only the slot.
+    if (holeVetoes(epoch)) {
+      // K-ETASWALLOW: η for this epoch is missing an adopted block's VRF contribution, or lab is
+      // not the real last block of the previous epoch. A block forged with it is rejected
+      // network-wide; skipping the slot costs only the slot.
       return null;
     }
     long cur = replay.currentEpoch();
@@ -538,6 +539,61 @@ public final class FromGenesisEpochNonce implements EpochNonceView, BlockSink {
     // A further-future or already-passed epoch: unknowable from the fold ⇒ null (the producer skips
     // the slot rather than forge a stale/undefined-η block — better a missed slot than a reject).
     return null;
+  }
+
+  /**
+   * Whether a hole taints {@code epoch}.
+   *
+   * <p>A hole in epoch {@code e} changes η of {@code e+1} only when it is strictly before {@code
+   * e}'s freeze slot ({@code firstSlot(e+1) - ceil(4k/f)}), because {@code applyContribution} stops
+   * tracking the candidate there, or when it is the last folded or adopted block of {@code e},
+   * because {@code tickEpoch} publishes {@code lab} as {@code lastEpochBlock}. Every later epoch
+   * stays vetoed: {@code tickEpoch} carries {@code evolving}, so the missing VRF contribution
+   * enters the next candidate.
+   */
+  private boolean holeVetoes(long epoch) {
+    if (holes.isEmpty()) {
+      return false;
+    }
+    long holeEpoch = epochs.epochOf(holes.first());
+    if (epoch <= holeEpoch) {
+      return false;
+    }
+    if (epoch > holeEpoch + 1) {
+      return true;
+    }
+    long freeze = epochs.firstSlotOf(holeEpoch + 1) - replay.conwayStabilityWindow();
+    long lastObserved = lastObservedSlot(holeEpoch);
+    for (long hole : holes) {
+      if (epochs.epochOf(hole) != holeEpoch) {
+        continue;
+      }
+      if (hole < freeze || hole >= lastObserved) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Latest folded or adopted slot in {@code epoch}, or {@link Long#MIN_VALUE} when none. Folded
+   * slots come from the undo log, which still holds them while the tip has moved into a later
+   * epoch. A later block that has aged out of the log can only make this smaller, which vetoes
+   * rather than serves.
+   */
+  private long lastObservedSlot(long epoch) {
+    long last = Long.MIN_VALUE;
+    for (Step step : steps) {
+      if (epochs.epochOf(step.slot()) == epoch && step.slot() > last) {
+        last = step.slot();
+      }
+    }
+    for (long hole : holes) {
+      if (epochs.epochOf(hole) == epoch && hole > last) {
+        last = hole;
+      }
+    }
+    return last;
   }
 
   @Override
