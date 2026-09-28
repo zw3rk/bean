@@ -366,20 +366,31 @@ public final class CborReader {
   }
 
   /**
-   * Anti-runaway backstop on the {@link #skipValue()} work-stack depth. The iterative skip cannot
-   * {@code StackOverflowError} (its stack is on the heap), so this is <em>not</em> the old
-   * recursion guard — it sits far above the deepest structure any size-limited Cardano message can
-   * encode, so it never rejects data cardano-node accepts (CBOR-DEPTH). A transaction is bounded by
-   * {@code maxTxSize} (≈ 16 KiB), within which the most deeply-nested native script (CBOR {@code
-   * [1,[…]]} ≈ 3 bytes/level) reaches depth ≈ 5 400. 8 192 clears that real-chain depth with ~50%
-   * headroom while still bounding the backstop's own cost: at the limit the two work-stack arrays
-   * ({@code long[]} + {@code boolean[]}) top out around 72 KiB combined, down from ~576 KiB at the
-   * old 1&nbsp;&lt;&lt;&nbsp;16 (65 536) — so an unauthenticated TxSubmission2/BlockFetch peer can
-   * no longer force a ~512 KiB allocation per decode via skipValue growth alone (S-MED-01). A
-   * genuinely pathological blob (e.g. a few-hundred-KiB nesting bomb) still trips a clean {@link
-   * CborException} (a protocol error → teardown) rather than growing further.
+   * Anti-runaway backstop on the {@link #skipValue()} work-stack depth. The skip is iterative
+   * (CBOR-DEPTH), so this is not a JVM-stack guard. It must not reject a block the network accepts.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3} has no nesting counter. {@code TimelockRaw.decRaw} recurses
+   * through {@code decCBOR} ({@code Allegra/Scripts.hs:240}), {@code decodeMetadatum} recurses
+   * through {@code decodeListN} ({@code Metadata.hs:223-229}), and {@code decodeNestedCbor} ({@code
+   * Binary/Decoding.hs:222-225}) only checks tag 24. cborg 0.2.10.0 ({@code cborg >=0.2.10} at that
+   * pin; {@code Codec.CBOR.Read} and {@code Codec.CBOR.Decoding}) has no depth check. Plutus {@code
+   * decodeData} at {@code 252301cbb7} ({@code Data.hs:209-307}) recurses through {@code
+   * decodeListOf} with no counter. The only ceiling is the enclosing object's size (BND-25).
+   *
+   * <p>A {@code 0x81} chain puts one frame on the work stack per byte, so an item of {@code N}
+   * bytes reaches loop-start {@code sp == N}. The block path skips one stored block. That item is
+   * at most {@code maxBlockBodySize + maxBlockHeaderSize} plus the three-byte {@code [era, block]}
+   * wrapper. Preprod epoch 313 (and the historical enacted maximum) is 90 112 + 1 100. The guard
+   * below throws when {@code sp >= MAX - 1}, because the stack is grown up to {@code MAX} and the
+   * check is {@code sp + 2 > length}. {@code MAX = 90112 + 1100 + 3 + 2} therefore lets a max-size
+   * block through. A few-hundred-KiB nesting bomb still trips a clean {@link CborException}.
+   *
+   * <p>8 192 rejected a real block. Preprod slot 133883340 is a 5 383-deep {@code script_all}
+   * ({@code 82 01 81} per level — two containers, not one). The block's container depth is 10 773
+   * and {@code skipValue} reaches {@code sp} 10 775. The old note counted script levels (~5 400),
+   * not CBOR frames.
    */
-  private static final int MAX_NESTING_DEPTH = 8192;
+  private static final int MAX_NESTING_DEPTH = 90_112 + 1_100 + 3 + 2;
 
   /** Initial work-stack capacity for {@link #skipValue()} (covers all real Cardano nesting). */
   private static final int INITIAL_SKIP_STACK = 32;
