@@ -39,6 +39,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
@@ -481,8 +482,7 @@ public final class RatifyMonitor implements BlockSink {
     if (stored == null || stored.gov() == null) {
       return;
     }
-    java.util.Set<GovActionId> removed =
-        stored.gov().idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+    java.util.Set<GovActionId> removed = idsRemovedByThisOutcome(epoch, outcome);
     GovState gov = removed.isEmpty() ? stored.gov() : stored.gov().removeProposals(removed);
     byte[] pp = outcome.pparams() != null ? outcome.pparams() : stored.pparams();
     rememberFreeze(epoch, new PulserFreeze(gov, postEnactInputs(epoch, stored, outcome), pp, outcome.enacted()));
@@ -593,6 +593,18 @@ public final class RatifyMonitor implements BlockSink {
     return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation);
   }
 
+  /**
+   * Proposals in the pulser stored for {@code epoch}. The next boundary ratifies the pulser stored
+   * for the epoch before it. Package-visible so a regression can see a pruned sibling.
+   */
+  synchronized Set<GovActionId> frozenProposalIds(long epoch) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.gov() == null) {
+      return Set.of();
+    }
+    return Set.copyOf(stored.gov().tabledProposals().keySet());
+  }
+
   private PulserFreeze rememberedFreeze(long epoch) {
     if (freezeEpochA == epoch) {
       return freezeA;
@@ -659,17 +671,31 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * The ids {@link #freezePrunedProposals} drops from the pulser stored for {@code epoch}: {@code
+   * GovState.idsRemovedByEnactment} on that pulser and this outcome, not on the live gov. The live
+   * gov may already contain the crossing block. A sibling folded after the pre-block capture is
+   * not in this set, and must not have its deposit returned here.
+   */
+  private java.util.Set<GovActionId> idsRemovedByThisOutcome(long epoch, RatifyLoop.Outcome outcome) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    GovState gov = stored != null && stored.gov() != null ? stored.gov() : liveGovState.get();
+    if (gov == null || outcome == null) {
+      return java.util.Set.of();
+    }
+    return gov.idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+  }
+
+  /**
    * Proposals {@code proposalsApplyEnactment} drops because one of {@code epoch}'s enacted actions
    * took their place: the siblings of each enacted id and those siblings' descendants. Not the
    * enacted ids (those are {@link #enactedIdsForEpoch}) and not the expiry set (the ledger returns
    * those from each action's own lifetime).
    *
    * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Proposals.hs:503-555}: expiry is
-   * removed first, then each enacted id contributes {@code removedDueToEnactment}. Bean's gov-state
-   * removal is the same set ({@link GovState#idsRemovedByEnactment}); this is the part whose
-   * deposits were left tracked until expiry. Called at the same instant as {@link
-   * #enactedIdsForEpoch}, before {@link #applyBlock} prunes, so the live proposals are still
-   * tabled. Best-effort empty on failure, like that method, so a throw cannot stall the boundary
+   * removed first, then each enacted id contributes {@code removedDueToEnactment}. The set is
+   * {@link #idsRemovedByThisOutcome}, the same call {@link #freezePrunedProposals} uses, minus the
+   * enacted and expired ids. Called at the same instant as {@link #enactedIdsForEpoch}, before
+   * {@link #applyBlock} prunes. Best-effort empty on failure, so a throw cannot stall the boundary
    * or drop the enacted return.
    */
   public synchronized List<GovActionId> removedDueToEnactmentForEpoch(long epoch) {
@@ -681,10 +707,10 @@ public final class RatifyMonitor implements BlockSink {
     }
     try {
       HashSet<GovActionId> enacted = new HashSet<>(outcome.enactedIds());
+      HashSet<GovActionId> expired = new HashSet<>(outcome.expiredIds());
       List<GovActionId> due = new ArrayList<>();
-      for (GovActionId id :
-          liveGovState.get().idsRemovedByEnactment(outcome.enactedIds(), List.of())) {
-        if (!enacted.contains(id)) {
+      for (GovActionId id : idsRemovedByThisOutcome(epoch, outcome)) {
+        if (!enacted.contains(id) && !expired.contains(id)) {
           due.add(id);
         }
       }
