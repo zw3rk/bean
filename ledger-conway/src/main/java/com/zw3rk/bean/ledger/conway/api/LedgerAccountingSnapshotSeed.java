@@ -73,6 +73,7 @@ final class LedgerAccountingSnapshotSeed {
     ledger.seedPoolVrfKeys(SnapshotLoader.loadStakePoolVrfKeys(state));
     ledger.seedPoolParams(SnapshotLoader.loadPoolParameters(state, 2));
     ledger.seedPots(SnapshotLoader.loadPots(state));
+    ledger.seedLiveFeePot(SnapshotLoader.loadUtxosFees(state));
     ledger.seedRewardParams(SnapshotLoader.loadRewardParams(state));
     ledger.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(state, true));
     ledger.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(state, false));

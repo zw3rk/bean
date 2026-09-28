@@ -402,6 +402,27 @@ public final class SnapshotLoader {
   }
 
   /**
+   * The live fee pot ({@code utxosFees}, UTxOState index 2). Distinct from {@link #loadPots}'s
+   * {@code ssFee}: mid-epoch the live pot is the frozen snapshot plus every fee since the boundary.
+   */
+  public static long loadUtxosFees(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    r.readArrayHeader(); // NewEpochState
+    r.skipValue(); // nesEL
+    r.skipValue(); // nesBprev
+    r.skipValue(); // nesBcur
+    r.readArrayHeader(); // EpochState
+    r.skipValue(); // AccountState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.skipValue(); // CertState
+    r.readArrayHeader(); // UTxOState
+    r.skipValue(); // utxo
+    r.skipValue(); // deposited
+    return nonNegative(r.readUInt(), "utxosFees");
+  }
+
+  /**
    * {@link CborReader#readUInt} returns a CBOR uint at or above 2^63 as a negative {@code long}. No
    * pot can be that large (the maximum supply is 4.5e16), so refuse it rather than seed a negative
    * pot (L-SNAP).
