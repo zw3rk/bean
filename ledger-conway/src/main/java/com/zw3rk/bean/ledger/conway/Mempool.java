@@ -1298,16 +1298,25 @@ public final class Mempool {
     // M-GOD2-RESIDUE: evaluate the held Plutus transactions against the new posture off the
     // monitor; the upgrade below reuses each verdict whose capture still describes its state.
     List<Phase2Job> jobs;
+    int ticket;
     synchronized (this) {
+      ticket = beginFullRebuildPass();
       jobs = capturePass(tipUtxo, pparams, slotTime, List.of(), List.copyOf(accepted.values()));
     }
+    awaitOffMonitorPause();
     Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
     synchronized (this) {
-      precomputedPhase2.putAll(verdicts);
+      boolean published = false;
       try {
-        upgradeToFullValidation(tipUtxo, pparams, networkId, slotTime);
+        precomputedPhase2.putAll(verdicts);
+        try {
+          upgradeToFullValidation(tipUtxo, pparams, networkId, slotTime);
+          published = true;
+        } finally {
+          precomputedPhase2.clear();
+        }
       } finally {
-        precomputedPhase2.clear();
+        endFullRebuildPass(ticket, published);
       }
     }
   }
@@ -1376,7 +1385,7 @@ public final class Mempool {
       endAccountsPass();
     }
     refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
-    releaseForgeRebuildPending();
+    // The forge gate is opened by endFullRebuildPass, and only by the last owed pass.
     if (TRACE && !previous.isEmpty()) {
       trace(
           "setFullValidation: re-validated "
@@ -1419,10 +1428,45 @@ public final class Mempool {
   }
 
   /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
+  /** Bumped on every arm. A pass snapshotted at an older value must not publish or open the forge. */
+  private int forgeRebuildOwed;
+
+  /** Full-rebuild passes that have left the monitor and not yet finished their commit. */
+  private int forgeRebuildsInFlight;
+
+  /** Highest owed value whose rebuild actually published. 0 before the first. */
+  private int forgeRebuildCommitted;
+
   private void armForgeRebuildPending() {
     forgeRebuildPending = true;
+    forgeRebuildOwed++;
     if ((forgeViewEpoch & 1L) == 0L) {
       forgeViewEpoch++;
+    }
+  }
+
+  /** Caller holds the monitor. Counts this pass until {@link #endFullRebuildPass}. */
+  private int beginFullRebuildPass() {
+    forgeRebuildsInFlight++;
+    return forgeRebuildOwed;
+  }
+
+  /**
+   * Caller holds the monitor. Opens the forge only when every in-flight pass has finished and the
+   * newest owed rebuild is the one that published. An earlier finisher leaves the gate armed.
+   */
+  private void endFullRebuildPass(int ticket, boolean published) {
+    if (forgeRebuildsInFlight > 0) {
+      forgeRebuildsInFlight--;
+    }
+    if (published && ticket == forgeRebuildOwed) {
+      forgeRebuildCommitted = ticket;
+    }
+    if (forgeRebuildsInFlight == 0 && forgeRebuildCommitted == forgeRebuildOwed) {
+      pparamsChangedSinceRebuild = false;
+      releaseForgeRebuildPending();
+    } else if (forgeRebuildPending) {
+      pparamsChangedSinceRebuild = true;
     }
   }
 
@@ -1473,6 +1517,41 @@ public final class Mempool {
   /** How many rebuilds have thrown since this mempool was constructed. */
   synchronized long rebuildFailureCount() {
     return rebuildFailures;
+  }
+
+  /**
+   * Test seam: the next full-rebuild pass counts down {@code arrived} and waits for {@code go}
+   * off the monitor, before phase-2. One shot. The caller must not hold this monitor.
+   */
+  void pauseNextOffMonitorPass(java.util.concurrent.CountDownLatch arrived, java.util.concurrent.CountDownLatch go) {
+    synchronized (this) {
+      this.offMonitorArrived = Objects.requireNonNull(arrived, "arrived");
+      this.offMonitorGo = Objects.requireNonNull(go, "go");
+    }
+  }
+
+  private java.util.concurrent.CountDownLatch offMonitorArrived;
+  private java.util.concurrent.CountDownLatch offMonitorGo;
+
+  private void awaitOffMonitorPause() {
+    java.util.concurrent.CountDownLatch arrived;
+    java.util.concurrent.CountDownLatch go;
+    synchronized (this) {
+      arrived = offMonitorArrived;
+      go = offMonitorGo;
+      offMonitorArrived = null;
+      offMonitorGo = null;
+    }
+    if (arrived == null) {
+      return;
+    }
+    arrived.countDown();
+    try {
+      go.await();
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("off-monitor rebuild pause interrupted", interrupted);
+    }
   }
 
   /**
@@ -3199,7 +3278,9 @@ public final class Mempool {
     // M-GOD2-RESIDUE: evaluate the held Plutus transactions' scripts off the monitor first; the
     // rebuild below reuses each verdict whose capture still describes the state it validates in.
     List<Phase2Job> jobs;
+    int ticket;
     synchronized (this) {
+      ticket = beginFullRebuildPass();
       jobs =
           capturePass(
               fullValidation ? newTipUtxo : null,
@@ -3208,13 +3289,22 @@ public final class Mempool {
               List.of(),
               List.copyOf(accepted.values()));
     }
+    awaitOffMonitorPause();
     Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
     synchronized (this) {
-      precomputedPhase2.putAll(verdicts);
+      boolean published = false;
       try {
-        rebuild(newTipUtxo);
+        precomputedPhase2.putAll(verdicts);
+        try {
+          // Apply even if a newer arm is already owed: this pass re-evaluates under the
+          // parameters it now sees. It must not be the pass that opens the forge.
+          rebuild(newTipUtxo);
+          published = true;
+        } finally {
+          precomputedPhase2.clear();
+        }
       } finally {
-        precomputedPhase2.clear();
+        endFullRebuildPass(ticket, published);
       }
     }
   }
@@ -3311,7 +3401,7 @@ public final class Mempool {
       }
     }
     refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
-    releaseForgeRebuildPending();
+    // The forge gate is opened by endFullRebuildPass, and only by the last owed pass.
     if (TRACE && (kept > 0 || previous.size() + aged > 0)) {
       trace(
           "REVALIDATE kept="
@@ -3379,6 +3469,7 @@ public final class Mempool {
    */
   public void revalidate() {
     List<Phase2Job> jobs;
+    int ticket;
     synchronized (this) {
       if (incrementalRevalidationSafe()) {
         revalidateIncremental();
@@ -3387,6 +3478,7 @@ public final class Mempool {
       }
       // Relaxed mode (witness re-check), no base yet, or pparams changed: full rebuild. M-GOD2-
       // RESIDUE: capture its held Plutus transactions here and evaluate them off the monitor.
+      ticket = beginFullRebuildPass();
       jobs =
           capturePass(
               fullValidation ? validationBase : null,
@@ -3395,23 +3487,32 @@ public final class Mempool {
               List.of(),
               List.copyOf(accepted.values()));
     }
+    awaitOffMonitorPause();
     Map<String, Phase2Verdict> verdicts = evaluateOffMonitor(jobs);
     synchronized (this) {
-      precomputedPhase2.putAll(verdicts);
+      boolean published = false;
       try {
-        // Re-decided: the state may have moved while the monitor was free.
-        if (incrementalRevalidationSafe()) {
-          revalidateIncremental();
-        } else {
-          rebuild(fullValidation && validationBase != null ? validationBase : Map.of());
+        precomputedPhase2.putAll(verdicts);
+        try {
+          // Re-decided: the state may have moved while the monitor was free. A pass whose
+          // ticket is no longer the newest still rebuilds (so it cannot commit a stale
+          // phase-2 verdict) but endFullRebuildPass will not let it open the forge.
+          if (incrementalRevalidationSafe()) {
+            revalidateIncremental();
+          } else {
+            rebuild(fullValidation && validationBase != null ? validationBase : Map.of());
+            published = true;
+          }
+        } finally {
+          precomputedPhase2.clear();
         }
+        // T22: publish to the lock-free forge reader. The incremental branch drops in place (no
+        // refresh of its own); the rebuild branch already refreshed, so the guard makes this a
+        // no-op.
+        refreshForgeSnapshot();
       } finally {
-        precomputedPhase2.clear();
+        endFullRebuildPass(ticket, published);
       }
-      // T22: publish to the lock-free forge reader. The incremental branch drops in place (no
-      // refresh of its own); the rebuild branch already refreshed, so the guard makes this a
-      // no-op.
-      refreshForgeSnapshot();
     }
   }
 
