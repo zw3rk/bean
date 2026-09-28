@@ -65,9 +65,12 @@ public final class MemPackTxOut {
 
   private static final int BASE_ADDRESS_LEN = 57; // header + 28-byte payment + 28-byte stake
 
-  /** Host order of MemPack {@code Word64}, matching {@code Addr28Extra} and {@code DataHash32}. */
+  /**
+   * MemPack {@code Word64} order for {@code DataHash32}. The writer is cardano-node, which is
+   * little-endian. On a little-endian JVM this is the same order {@code nativeOrder()} returns.
+   */
   private static final ValueLayout.OfLong LONG_NATIVE =
-      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder());
+      ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN);
 
   /** Conway canonical map-key order: shorter byte strings first, then unsigned-lexicographic. */
   private static final Comparator<byte[]> CANONICAL =

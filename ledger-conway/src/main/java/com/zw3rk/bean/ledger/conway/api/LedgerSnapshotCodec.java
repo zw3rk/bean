@@ -1023,7 +1023,8 @@ final class LedgerSnapshotCodec {
 
   private static long longNative(MemorySegment segment, long offset) {
     requireSlice(segment, offset, 8, "native u64");
-    return segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.nativeOrder()), offset);
+    // MemPack Word64 is little-endian (cardano-node). Same as nativeOrder() on a little-endian JVM.
+    return segment.get(ValueLayout.JAVA_LONG_UNALIGNED.withOrder(ByteOrder.LITTLE_ENDIAN), offset);
   }
 
   private static int u16Native(MemorySegment segment, long offset) {
