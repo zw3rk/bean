@@ -225,6 +225,8 @@ public final class SnapshotLedgerStateFactory {
             "pool relays/metadata raw-wire unavailable (N2C re-emit re-encoded): " + e);
       }
       ls.seedPots(SnapshotLoader.loadPots(snapshotStateBytes));
+      // ssFee stays the reward-update input; the live pot is utxosFees (preview e1431).
+      ls.seedLiveFeePot(SnapshotLoader.loadUtxosFees(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
       ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
       ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));

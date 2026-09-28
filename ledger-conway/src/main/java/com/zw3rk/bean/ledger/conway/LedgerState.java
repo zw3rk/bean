@@ -1722,12 +1722,29 @@ public final class LedgerState implements RewardAccountView {
    */
   public void seedPots(Pots seed) {
     this.pots = seed;
-    // sigma-7b: seed the fee snapshot alongside. On the from-genesis path this is 0 (exact: the
-    // genesis ssFee is empty). On the mid-epoch snapshot path the node's utxosFees is the closest
-    // available stand-in for the un-decoded ssFee -- it overstates by the fees accrued since the
-    // last boundary, an approximation confined to the FIRST post-seed boundary and no worse than
-    // the pre-sigma-7b behaviour (which consumed the whole live pot at every boundary).
+    // sigma-7b: the frozen fee snapshot is ssFee. A snapshot seed must then call seedLiveFeePot
+    // with utxosFees — this line alone would also put ssFee in the live pot and drop the fees
+    // accrued since the boundary (preview e1431). Genesis seeds both at 0, so it does not.
     this.rewardFeeSnapshot = seed == null ? 0 : seed.fees();
+  }
+
+  /**
+   * Install the snapshot's live fee pot ({@code utxosFees}) without touching the frozen {@code
+   * ssFee} ({@link #rewardFeeSnapshot}).
+   *
+   * <p>Mid-epoch {@code utxosFees = ssFee + fees accrued since the last boundary} (cardano-ledger
+   * {@code a8202cd7f3}, {@code Snap.hs:101} copies the pot into {@code ssFee} and does not zero it;
+   * {@code IncrementalStake.hs:126} later subtracts {@code deltaF = -ssFee}). {@link #seedPots}
+   * from {@link SnapshotLoader#loadPots} stores {@code ssFee} in both fields. Leaving the live pot
+   * there makes the first boundary's debit erase the fees accrued since the snapshot's previous
+   * boundary, so the next reward update — the one the preview e1431 soak withdrew — is short.
+   * Call this after {@link #seedPots}.
+   */
+  public void seedLiveFeePot(long utxosFees) {
+    if (pots == null) {
+      throw new IllegalStateException("seedPots before seedLiveFeePot");
+    }
+    setPots(new Pots(pots.treasury(), pots.reserves(), utxosFees));
   }
 
   /**
