@@ -39,6 +39,8 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
@@ -204,6 +206,58 @@ public final class RatifyMonitor implements BlockSink {
 
   public synchronized long skippedEnactments() {
     return skippedEnactments;
+  }
+
+  /**
+   * The epoch this monitor has entered, or empty before the first monitored boundary. A resume
+   * whose tip is already past the bootstrap epoch stays empty until a block in that tip's epoch is
+   * applied, so a caller must not treat the bootstrap epoch as the tip.
+   */
+  public synchronized OptionalLong observedTipEpoch() {
+    if (lastMonitoredEpoch == Long.MIN_VALUE) {
+      return OptionalLong.empty();
+    }
+    return OptionalLong.of(lastMonitoredEpoch);
+  }
+
+  /**
+   * The protocol-parameter array the boundary into {@code epoch} puts in force, from the pulser
+   * frozen when {@code epoch - 1} was entered. This is upstream {@code nextEpochPParams} after
+   * {@code solidifyNextEpochPParams} has forced the thunk {@code predictFuturePParams} stored at
+   * that earlier boundary (Conway {@code Rules/Epoch.hs} sets {@code cgsCurPParamsL .~
+   * nextEpochPParams govState0}; Dijkstra has the same order). A candidate block in {@code epoch}
+   * while the tip is still in {@code epoch - 1} is judged under this array, because ticking the
+   * anchored state across the boundary runs EPOCH and installs it.
+   *
+   * <p>Empty when that freeze is not stored. Does not read the live governance state and does not
+   * store a freeze: {@link #candidateForEpoch} would, and a caller judging a fork must not.
+   */
+  public synchronized Optional<byte[]> decidedPParamsForEpoch(long epoch) {
+    try {
+      if (snapshotOutcome != null
+          && snapshotOutcomeEpoch != null
+          && snapshotOutcomeEpoch == epoch) {
+        byte[] pp = snapshotOutcome.pparams();
+        return pp == null ? Optional.empty() : Optional.of(pp.clone());
+      }
+      PulserFreeze signal = rememberedFreeze(epoch - 1);
+      if (signal == null
+          || signal.gov() == null
+          || signal.pparams() == null
+          || signal.inputs() == null) {
+        return Optional.empty();
+      }
+      byte[] pp =
+          GovernanceEnactment.enactForEpoch(
+                  signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs())
+              .pparams();
+      return pp == null ? Optional.empty() : Optional.of(pp.clone());
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: decided pparams for epoch " + epoch + " unavailable: " + e);
+      return Optional.empty();
+    }
   }
 
   /** Monitor-only (the shipped default): computes + logs candidate pparams, applies nothing. */

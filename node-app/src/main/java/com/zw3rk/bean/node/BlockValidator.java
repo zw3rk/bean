@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.ledger.conway.CertState;
 import com.zw3rk.bean.ledger.conway.CertStateSource;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
@@ -29,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -42,7 +44,9 @@ import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.OptionalLong;
 import java.util.function.Function;
+import java.util.function.LongFunction;
 import java.util.function.Supplier;
 
 /**
@@ -97,7 +101,36 @@ public final class BlockValidator {
   /** L-A4r-AHEAD: see {@link #scheduleProtocolParams}; {@code null} when nothing is scheduled. */
   private Scheduled scheduled;
 
+  /**
+   * L-A4r-AHEAD: the epoch the monitor has entered, and the frozen pulser's decided parameter
+   * array for an epoch the tip has not. Null until {@link #followFrozenPulser}. An unwired
+   * validator keeps the historical floor.
+   */
+  private volatile Supplier<OptionalLong> tipEpoch;
+
+  private volatile LongFunction<Optional<byte[]>> decidedRaw;
+
   private record Scheduled(long epoch, ProtocolParams params, int major) {}
+
+  /** A pulser answer for one epoch ahead of the tip. {@code params == null} is unavailable. */
+  private static final class PulserQuery {
+    static final PulserQuery NO = new PulserQuery(false, null, 0);
+    static final PulserQuery UNAVAILABLE = new PulserQuery(true, null, 0);
+
+    final boolean applies;
+    final ProtocolParams params;
+    final int major;
+
+    private PulserQuery(boolean applies, ProtocolParams params, int major) {
+      this.applies = applies;
+      this.params = params;
+      this.major = major;
+    }
+
+    static PulserQuery of(ProtocolParams params, int major) {
+      return new PulserQuery(true, params, major);
+    }
+  }
 
   private final int networkId;
   private final boolean enforce;
@@ -359,21 +392,27 @@ public final class BlockValidator {
    * The protocol major in force for {@code epoch} (L-A4r). With no enactment recorded after {@code
    * epoch}, that is the live major; otherwise it is the major recorded at or before {@code epoch},
    * with the major in force when the source was wired as the base. A candidate epoch beyond the
-   * live tip's gets the scheduled major when one is known ({@link #scheduleProtocolParams}, L-A4r-
-   * AHEAD), else the live major. The live source is read outside this object's monitor, as {@link
-   * #setEnactedProtocolMajor} does.
+   * live tip's gets the scheduled major when that exact epoch was scheduled ({@link
+   * #scheduleProtocolParams}), else the frozen pulser's major ({@link #followFrozenPulser}). The
+   * live source is read outside this object's monitor, as {@link #setEnactedProtocolMajor} does.
    */
   int enactedProtocolMajorForEpoch(long epoch) {
+    PulserQuery pulser = queryPulser(epoch);
     Integer historical = null;
     synchronized (this) {
-      Scheduled ahead = scheduledFor(epoch);
-      if (ahead != null && enactedProtocolMajor != null) {
-        // L-A4r-AHEAD: only beside a wired live major; unwired, the whole path stays on the
-        // compiled-in default.
-        historical = ahead.major();
-      } else if (enactedMajorByEpoch.higherKey(epoch) != null) {
-        Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
-        historical = inForce == null ? null : inForce.getValue();
+      boolean covered = recordedCovers(epoch);
+      if (!covered && pulser.applies && pulser.params != null) {
+        historical = pulser.major;
+      } else if (!pulser.applies || covered) {
+        Scheduled ahead = covered ? null : scheduledExact(epoch);
+        if (ahead != null && enactedProtocolMajor != null) {
+          // L-A4r-AHEAD: only beside a wired live major; unwired, the whole path stays on the
+          // compiled-in default.
+          historical = ahead.major();
+        } else if (enactedMajorByEpoch.higherKey(epoch) != null) {
+          Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
+          historical = inForce == null ? null : inForce.getValue();
+        }
       }
     }
     return historical != null ? historical : enactedProtocolMajorOrDefault();
@@ -382,7 +421,9 @@ public final class BlockValidator {
   /**
    * An isolated validator for a candidate block in {@code epoch}: the parameters and the protocol
    * major in force for that epoch, over the caller's candidate state. Empty when no parameters are
-   * retained for the epoch.
+   * retained for the epoch, including when the epoch is ahead of the tip and the frozen pulser has
+   * no result for it (L-A4r-AHEAD). That empty answer is {@code STATE_UNAVAILABLE} on the branch
+   * path, never the latest known parameters.
    */
   Optional<BlockValidator> forkForEpoch(
       long epoch,
@@ -401,12 +442,12 @@ public final class BlockValidator {
   }
 
   /**
-   * L-A4r-AHEAD: the parameters and protocol major in force from an epoch the live tip has not
-   * entered, when they are already decided. Upstream fixes the enactment at the boundary into E+1
-   * one epoch early: the pulser started at the boundary into E ratifies from state frozen there, so
-   * both branches of a fork that crosses E+1 enact the same thing. This records history only; the
-   * live parameters and the live major are not changed. A later enactment recorded at or after
-   * {@code epoch} replaces it, and a schedule behind the recorded history is ignored.
+   * L-A4r-AHEAD: the parameters and protocol major the snapshot already decided for one epoch the
+   * live tip has not entered ({@code bootstrapEpoch + 1}). Upstream fixes that enactment one epoch
+   * early. This records history only; the live parameters and the live major are not changed. A
+   * later enactment recorded at or after {@code epoch} replaces it, and a schedule behind the
+   * recorded history is ignored. The schedule is that one epoch, not every later one: those come
+   * from {@link #followFrozenPulser}.
    */
   public synchronized void scheduleProtocolParams(long epoch, ProtocolParams params, int major) {
     if (params == null || protocolParamsByEpoch.ceilingKey(epoch) != null) {
@@ -415,19 +456,96 @@ public final class BlockValidator {
     scheduled = new Scheduled(epoch, params, major);
   }
 
-  /** The schedule in force for {@code epoch}, or {@code null}. Caller holds the monitor. */
-  private Scheduled scheduledFor(long epoch) {
-    Scheduled s = scheduled;
-    return s != null && epoch >= s.epoch() ? s : null;
+  /**
+   * L-A4r-AHEAD: an epoch the live tip has not entered is judged under {@code monitor}'s frozen
+   * pulser ({@link RatifyMonitor#decidedPParamsForEpoch}), for every boundary, not only the
+   * snapshot's. The value is what EPOCH installs: {@code nextEpochPParams} after {@code
+   * solidifyNextEpochPParams} has forced the thunk {@code predictFuturePParams} stored at the
+   * previous boundary. A missing freeze is unavailable, not the latest known parameters. Null
+   * clears the wiring.
+   */
+  public void followFrozenPulser(RatifyMonitor monitor) {
+    if (monitor == null) {
+      this.tipEpoch = null;
+      this.decidedRaw = null;
+      return;
+    }
+    this.tipEpoch = monitor::observedTipEpoch;
+    this.decidedRaw = monitor::decidedPParamsForEpoch;
   }
 
-  synchronized Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
-    Scheduled ahead = scheduledFor(epoch);
-    if (ahead != null) {
-      return Optional.of(ahead.params());
+  /** The schedule for exactly {@code epoch}, or {@code null}. Caller holds the monitor. */
+  private Scheduled scheduledExact(long epoch) {
+    Scheduled s = scheduled;
+    return s != null && epoch == s.epoch() ? s : null;
+  }
+
+  /** Whether an enactment at or after {@code epoch} is already recorded. Caller holds the monitor. */
+  private boolean recordedCovers(long epoch) {
+    return protocolParamsByEpoch.ceilingKey(epoch) != null;
+  }
+
+  /**
+   * The frozen pulser's answer when {@code epoch} is strictly ahead of the observed tip and neither
+   * recorded history nor the snapshot schedule covers it. {@link PulserQuery#NO} leaves the
+   * historical floor in place. Does not hold this validator's monitor across the pulser call.
+   */
+  private PulserQuery queryPulser(long epoch) {
+    Supplier<OptionalLong> tipSource = this.tipEpoch;
+    LongFunction<Optional<byte[]>> source = this.decidedRaw;
+    if (tipSource == null || source == null) {
+      return PulserQuery.NO;
     }
-    Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
-    return effective == null ? Optional.empty() : Optional.of(effective.getValue());
+    OptionalLong tip;
+    try {
+      tip = tipSource.get();
+    } catch (RuntimeException e) {
+      return PulserQuery.UNAVAILABLE;
+    }
+    if (tip.isEmpty() || epoch <= tip.getAsLong()) {
+      return PulserQuery.NO;
+    }
+    synchronized (this) {
+      if (recordedCovers(epoch) || scheduledExact(epoch) != null) {
+        return PulserQuery.NO;
+      }
+    }
+    Optional<byte[]> raw;
+    try {
+      raw = source.apply(epoch);
+    } catch (RuntimeException e) {
+      return PulserQuery.UNAVAILABLE;
+    }
+    if (raw == null || raw.isEmpty()) {
+      return PulserQuery.UNAVAILABLE;
+    }
+    try {
+      byte[] pp = raw.orElseThrow();
+      ProtocolParams params = SnapshotLoader.protocolParamsFromArray(pp);
+      int major = Math.toIntExact(Enact.protocolVersionOf(pp).major());
+      return PulserQuery.of(params, major);
+    } catch (RuntimeException e) {
+      return PulserQuery.UNAVAILABLE;
+    }
+  }
+
+  Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
+    PulserQuery pulser = queryPulser(epoch);
+    synchronized (this) {
+      if (recordedCovers(epoch)) {
+        Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
+        return effective == null ? Optional.empty() : Optional.of(effective.getValue());
+      }
+      if (pulser.applies) {
+        return pulser.params == null ? Optional.empty() : Optional.of(pulser.params);
+      }
+      Scheduled ahead = scheduledExact(epoch);
+      if (ahead != null) {
+        return Optional.of(ahead.params());
+      }
+      Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
+      return effective == null ? Optional.empty() : Optional.of(effective.getValue());
+    }
   }
 
   /**
