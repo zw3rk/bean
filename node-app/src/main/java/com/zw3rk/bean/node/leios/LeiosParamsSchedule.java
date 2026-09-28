@@ -33,12 +33,17 @@ import java.util.TreeMap;
  *
  * <p><b>Which boundary.</b> A {@code ParameterChange} enacted at the boundary INTO epoch {@code e}
  * is in force for every slot of {@code e} and later, and for none before: enactment happens only
- * at an epoch boundary (Conway {@code EPOCH} rule), so the parameters never change mid-epoch, and
- * the Leios committee for {@code e} ({@code getLeiosCommittee}) is selected from the parameters in
- * force in {@code e}. {@link #enact} is therefore keyed by the entering epoch — the same epoch the
- * RATIFY monitor's enacted-id source is asked for when the ledger crosses into it (see {@code
- * FullNodeMain.buildRatifyMonitor}) — and {@link #paramsFor} answers for any epoch by folding
- * every entry at or below it.
+ * at an epoch boundary (Conway {@code EPOCH} rule), so the parameters never change mid-epoch.
+ * {@link #paramsFor}{@code (e)} is that set. It is not the committee size the network seats
+ * during {@code e}. Upstream stores {@code ppLeiosCommitteeSize} on the mark taken at the
+ * boundary into {@code e-1} — Dijkstra SNAP runs after enactment, so that size is the one in
+ * force in {@code e-1} — and {@code mkSetSnapShot} seats the committee of {@code e} from it. τ
+ * for {@code e} is {@code paramsFor(e)} ({@code getCurrentThreshold}). {@link
+ * com.zw3rk.bean.node.leios.LeiosProducerService#seatingParamsFor} is that split, shared by
+ * the vote committee and the certificate committee. {@link #enact} is keyed by the entering
+ * epoch — the same epoch the RATIFY monitor's enacted-id source is asked for when the ledger
+ * crosses into it (see {@code FullNodeMain.buildRatifyMonitor}) — and {@link #paramsFor} answers
+ * for any epoch by folding every entry at or below it.
  *
  * <p>Why a separate overlay rather than the served pparams array: bean serves a Conway-length
  * array, so {@code Enact.applyParameterChange} skips keys 40–48 (logged, counted). Widening the

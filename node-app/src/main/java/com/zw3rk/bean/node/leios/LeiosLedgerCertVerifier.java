@@ -183,7 +183,8 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
       if (dist.isEmpty()) {
         return Optional.empty();
       }
-      LeiosParams seating = paramsFor.apply(Math.max(0, epoch - 1));
+      // Same split as the vote committee (C3). Size from the mark, τ from this epoch.
+      LeiosParams seating = LeiosProducerService.seatingParamsFor(paramsFor, epoch);
       LeiosParams threshold = paramsFor.apply(epoch);
       return LeiosProducerService.buildCommitteeState(
               epoch, dist.get(), Map.of(), List.of(), seating, prototype)
