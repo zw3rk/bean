@@ -235,6 +235,14 @@ public final class LedgerState implements RewardAccountView {
   private final Map<String, Long> pendingRetirements = new HashMap<>();
 
   /**
+   * Re-registrations not yet activated: pool id (hex) → the parameters POOLREAP copies onto the
+   * live pool. Seeded from {@code PState.psFutureStakePoolParams}. Empty until that seed, and
+   * cleared at the first boundary. Not applied at seed time — SNAP must still freeze the
+   * pre-activation parameters.
+   */
+  private final Map<String, FutureStakePool> futureStakePools = new HashMap<>();
+
+  /**
    * Registered pools' relays: pool id (hex) → {@link Relay}s, for P2P ledger-peer discovery (NOT
    * reward-relevant — kept separate from {@link #poolParams}, which holds the frozen reward set).
    * Best-effort: not rolled back (a stale relay just yields an unreachable peer that is dropped).
@@ -1118,15 +1126,57 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * Activate {@code psFutureStakePoolParams} before the retired set is read.
+   *
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code PoolReap.hs} {@code poolReapTransition}: {@code
+   * psStakePools} is the merge of the future-params map onto the current pools ({@code
+   * dropMissing} / {@code preserveMissing} / {@code zipWithMatched}), then {@code
+   * psFutureStakePoolParams} is emptied, and only then is {@code psRetiring} restricted to this
+   * epoch. {@code mkStakePoolState} keeps the current deposit and delegators and replaces the VRF,
+   * pledge, cost, margin, reward account, owners, relays, and metadata. A future row whose pool is
+   * not registered is not inserted.
+   *
+   * <p>Conway's EPOCH runs SNAP on the pre-activation state and POOLREAP second ({@code
+   * Conway/Rules/Epoch.hs} {@code epochTransition}). Calling this at the start of {@link
+   * #reapRetiredPools} puts the same step after {@link #freezeLiveSnapshot} on the W35 arm and
+   * before it on the W36 arm. The deposit and the delegation map are separate fields here, so
+   * replacing {@link #currentPoolParams} leaves both untouched. The undo of the clear is recorded
+   * first, so a rollback restores the per-pool parameters and then the map.
+   */
+  private void activateFutureStakePools() {
+    if (futureStakePools.isEmpty()) {
+      return;
+    }
+    Map<String, FutureStakePool> prior = Map.copyOf(futureStakePools);
+    recordUndo(
+        () -> {
+          futureStakePools.clear();
+          futureStakePools.putAll(prior);
+        });
+    futureStakePools.clear();
+    for (Map.Entry<String, FutureStakePool> entry : prior.entrySet()) {
+      String hex = entry.getKey();
+      if (!registeredPools.containsKey(hex) && !currentPoolParams.containsKey(hex)) {
+        continue;
+      }
+      FutureStakePool future = entry.getValue();
+      putPool(hex, future.vrfKeyHash());
+      putPoolParams(hex, future.params());
+    }
+  }
+
+  /**
    * Reap pools whose scheduled retirement epoch has been reached: at the boundary into {@code
    * newEpoch}, remove every pool with {@code pendingRetirements ≤ newEpoch} from the
    * registered-pool set, its parameters, and the pending map — so it drops out of the per-epoch
    * {@link PoolDistribution} (which is filtered by {@link #registeredPools}) — refund its deposit,
    * and <b>clear the delegations pointing at it</b> ({@link #clearDelegationsTo}). cardano-ledger's
    * POOLREAP. Each removal records its inverse so a reorg across the boundary restores the pool
-   * bit-for-bit.
+   * bit-for-bit. {@link #activateFutureStakePools} runs first, so a pool that both re-registers and
+   * retires refunds to the reward account in the future parameters.
    */
   private void reapRetiredPools(long newEpoch) {
+    activateFutureStakePools();
     List<String> due = new ArrayList<>();
     for (Map.Entry<String, Long> e : pendingRetirements.entrySet()) {
       if (e.getValue() <= newEpoch) {
@@ -2019,6 +2069,16 @@ public final class LedgerState implements RewardAccountView {
    */
   public void seedPendingRetirements(Map<String, Long> retiring) {
     pendingRetirements.putAll(retiring);
+  }
+
+  /**
+   * Seed {@code PState.psFutureStakePoolParams} ({@link SnapshotLoader#loadFutureStakePoolParams}).
+   * The map is applied by {@link #activateFutureStakePools} at the next POOLREAP, not here: SNAP
+   * must freeze the parameters the snapshot already recorded. Seeding is pre-block, like {@link
+   * #seedPendingRetirements}, so it is not journaled.
+   */
+  public void seedFutureStakePools(Map<String, FutureStakePool> future) {
+    futureStakePools.putAll(future);
   }
 
   /** Seed the reward-formula params (ρ, τ, a0, nOpt) from the bootstrap snapshot. */
@@ -3364,7 +3424,12 @@ public final class LedgerState implements RewardAccountView {
       // WS11 (v10): credentialed DRep → stake credentials in its drepDelegs. Empty in every
       // checkpoint written before v10. An empty map is unknown, not "nobody delegates" —
       // drepDelegationCleared is the only negative answer, and that set is not in the checkpoint.
-      Map<Credential, Set<Credential>> drepDelegators) {
+      Map<Credential, Set<Credential>> drepDelegators,
+      // POOLREAP (v11): pool id hex → the re-registration that takes effect at the next boundary
+      // (upstream psFutureStakePoolParams). Empty before v11, and whenever field 2 was empty.
+      // Applied by activateFutureStakePools, not at restore: SNAP must freeze the pre-activation
+      // parameters first.
+      Map<String, FutureStakePool> futureStakePools) {
 
     /**
      * Without the recorded DRep deposits — the v8 shape. Kept so every construction site written
@@ -3414,6 +3479,7 @@ public final class LedgerState implements RewardAccountView {
           pendingTreasuryDonation,
           rewardFeeSnapshot,
           stagedRewardParams,
+          Map.of(),
           Map.of(),
           Map.of(),
           Map.of());
@@ -3641,6 +3707,7 @@ public final class LedgerState implements RewardAccountView {
       drepDeposits = drepDeposits == null ? Map.of() : Map.copyOf(drepDeposits);
       poolRegistrationEpochs = canonicalRegistrationEpochs(poolRegistrationEpochs);
       drepDelegators = canonicalDrepDelegators(drepDelegators);
+      futureStakePools = futureStakePools == null ? Map.of() : Map.copyOf(futureStakePools);
     }
   }
 
@@ -3682,7 +3749,8 @@ public final class LedgerState implements RewardAccountView {
         stagedRewardParams,
         drepDeposits,
         registrationEpochsForSnapshot(),
-        drepDelegatorsForSnapshot());
+        drepDelegatorsForSnapshot(),
+        futureStakePools);
   }
 
   /** Pool id hex → ascending registration epochs, for {@link Snapshot#poolRegistrationEpochs()}. */
@@ -3755,6 +3823,10 @@ public final class LedgerState implements RewardAccountView {
     blocksPrevEpoch.putAll(snap.blocksPrevEpoch());
     pendingRetirements.clear();
     pendingRetirements.putAll(snap.pendingRetirements());
+    // v11. Empty from an older checkpoint: nothing activates at the next boundary, which is the
+    // pre-bump behaviour (field 2 was never seeded).
+    futureStakePools.clear();
+    futureStakePools.putAll(snap.futureStakePools());
     // Completeness-bug fields: non-UTxO-derivable accounting state (some feeds a later boundary's σ
     // / pots / treasury). Restored verbatim so restore() == snapshot() exactly.
     stakeDeposits.clear();

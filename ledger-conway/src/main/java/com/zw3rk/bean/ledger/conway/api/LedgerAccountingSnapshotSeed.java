@@ -109,6 +109,9 @@ final class LedgerAccountingSnapshotSeed {
     // Same hole as the live tracker: psRetiring is not replayed, and POOLREAP refunds only the
     // seeded map. A PState shorter than four fields contributes nothing.
     ledger.seedPendingRetirements(SnapshotLoader.loadPendingRetirements(state));
+    // psFutureStakePoolParams is not replayed either. A PState shorter than three fields
+    // contributes nothing. Activation is the boundary's, not this seed's.
+    ledger.seedFutureStakePools(SnapshotLoader.loadFutureStakePoolParams(state));
     var gov = SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state));
     ledger.seedProposalDeposits(gov.govState().tabledProposals(), gov.expiresAfter());
     ledger.seedGovActionLifetime(SnapshotLoader.loadGovActionLifetime(rawProtocol));

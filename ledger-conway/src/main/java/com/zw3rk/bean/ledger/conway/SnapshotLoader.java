@@ -35,6 +35,7 @@ import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * Reads a Cardano ledger-state snapshot (the UTxO-HD {@code state} file: {@code [1, [ledgerState,
@@ -1326,6 +1327,129 @@ public final class SnapshotLoader {
     r.skipValue(); // 1 psStakePools
     r.skipValue(); // 2 psFutureStakePoolParams
     return readRetiringMap(r);
+  }
+
+  /**
+   * Re-registrations waiting for the epoch boundary: {@code PState.psFutureStakePoolParams} (field
+   * 2), pool-id hex to the {@link FutureStakePool} POOLREAP copies onto the live pool.
+   * cardano-ledger {@code a8202cd7f3} ({@code StakePool.hs} {@code EncCBOR StakePoolParams}) encodes
+   * each value as {@code [id, vrf, (leios key when the encoding version is at least 12), pledge,
+   * cost, margin, reward account, owners, relays, metadata]}. A {@code PState} shorter than three
+   * fields — synthetic fixtures that predate the field — has nothing to seed.
+   *
+   * <p>The reward update pays the {@code go} snapshot. SNAP freezes the pre-activation parameters,
+   * and Conway runs that SNAP before POOLREAP. Dropping field 2 leaves every later freeze, and
+   * therefore every later reward, on the parameters the pool had before the re-registration.
+   */
+  public static Map<String, FutureStakePool> loadFutureStakePoolParams(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState
+    long arity = r.readArrayHeader(); // PState
+    if (arity >= 0 && arity < 3) {
+      return Map.of();
+    }
+    if (arity < 0) {
+      int seen = 0;
+      while (!r.atBreak()) {
+        if (seen == 2) {
+          return readFutureParamsMap(r);
+        }
+        r.skipValue();
+        seen++;
+      }
+      return Map.of();
+    }
+    r.skipValue(); // 0 psVRFKeyHashes
+    r.skipValue(); // 1 psStakePools
+    return readFutureParamsMap(r);
+  }
+
+  /** {@code psFutureStakePoolParams = {poolId => StakePoolParams}}. */
+  private static Map<String, FutureStakePool> readFutureParamsMap(CborReader r) {
+    HexFormat hex = HexFormat.of();
+    Map<String, FutureStakePool> future = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = CborSegments.bytes(r.readByteString());
+      future.put(hex.formatHex(poolId), readFutureStakePool(r));
+    }
+    return future;
+  }
+
+  /**
+   * One {@code StakePoolParams} value. The map key is the pool id; the embedded id (index 0) is the
+   * same hash and is not a second identity. An optional Leios key sits between the VRF and the
+   * pledge only when the next token is an array or null ({@link PoolParameters#readOptionalLeiosKey}),
+   * which is encoding version ≥ 12. The mainnet epoch-652 snapshot has no such slot: pledge is an
+   * unsigned integer. The reward account is the 29-byte stake address; a credential pair is
+   * accepted so a fixture can use either form.
+   */
+  private static FutureStakePool readFutureStakePool(CborReader r) {
+    long len = r.readArrayHeader();
+    if (len >= 0 && len < 9) {
+      throw new IllegalStateException("StakePoolParams expected at least 9 fields but found " + len);
+    }
+    int seen = 0;
+    r.skipValue(); // 0 pool id (the map key)
+    seen++;
+    byte[] vrf = CborSegments.bytes(r.readByteString()); // 1
+    seen++;
+    PoolParameters.LeiosKeySlot leios = PoolParameters.readOptionalLeiosKey(r);
+    seen += leios.consumed();
+    long pledge = r.readUInt();
+    seen++;
+    long cost = r.readUInt();
+    seen++;
+    Ratio margin = readRational(r);
+    seen++;
+    Credential rewardAccount = readFutureRewardAccount(r);
+    seen++;
+    List<Credential> owners = readOwners(r);
+    seen++;
+    byte[] rawRelays = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    seen++;
+    List<Relay> relays = Relay.decodeList(new CborReader(MemorySegment.ofArray(rawRelays)));
+    byte[] rawMetadata = readStrictMaybePoolMetadataWire(r);
+    seen++;
+    if (len < 0) {
+      while (!r.tryReadBreak()) {
+        r.skipValue();
+      }
+    } else {
+      for (long i = seen; i < len; i++) {
+        r.skipValue();
+      }
+    }
+    PoolParameters params =
+        new PoolParameters(pledge, cost, margin, rewardAccount, owners, relays)
+            .withRawWire(Optional.of(rawRelays), Optional.of(rawMetadata))
+            .withLeiosKey(leios.rawKey());
+    return new FutureStakePool(vrf, params);
+  }
+
+  /** Reward account of a future-params row: a stake address, or a credential pair. */
+  private static Credential readFutureRewardAccount(CborReader r) {
+    int major = r.peekMajorType();
+    if (major == 2) {
+      Credential credential =
+          Addresses.rewardAccountCredential(CborSegments.bytes(r.readByteString()));
+      if (credential == null) {
+        throw new IllegalStateException(
+            "psFutureStakePoolParams reward account is not a stake address");
+      }
+      return credential;
+    }
+    if (major == 4) {
+      return readCredential(r);
+    }
+    throw new IllegalStateException(
+        "psFutureStakePoolParams reward account has major type " + major);
   }
 
   /** {@code psRetiring = {poolId => epoch}}. */

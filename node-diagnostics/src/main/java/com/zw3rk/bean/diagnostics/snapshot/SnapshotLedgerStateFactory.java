@@ -232,6 +232,9 @@ public final class SnapshotLedgerStateFactory {
       // A retirement certified before the snapshot is not in the replayed blocks. POOLREAP refunds
       // only pools already in pendingRetirements (mainnet e652: pool f340eef5… → epoch 653).
       ls.seedPendingRetirements(SnapshotLoader.loadPendingRetirements(snapshotStateBytes));
+      // Same hole as psRetiring. POOLREAP activates field 2 after SNAP (Conway EPOCH). Seeding
+      // without applying, or applying at seed time, would pay the wrong margin at the boundary.
+      ls.seedFutureStakePools(SnapshotLoader.loadFutureStakePoolParams(snapshotStateBytes));
       ls.seedBlocksPrevEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, true));
       ls.seedBlocksThisEpoch(SnapshotLoader.loadBlocks(snapshotStateBytes, false));
       Map<Credential, Long> rewardBalances = new HashMap<>();
