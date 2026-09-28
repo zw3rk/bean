@@ -108,8 +108,45 @@ public final class RatifyMonitor implements BlockSink {
   public synchronized void setEnactedParameterUpdatesSink(BiConsumer<Long, List<byte[]>> sink) {
     this.enactedParameterUpdates = java.util.Objects.requireNonNull(sink, "sink");
   }
+
+  /**
+   * The snapshot's forced answer for one entering epoch ({@code bootstrapEpoch + 1}). Returned as
+   * is: no re-tally. Null on a from-genesis boot.
+   */
+  private Long snapshotOutcomeEpoch;
+
+  private RatifyLoop.Outcome snapshotOutcome;
+
+  /**
+   * Install the snapshot {@code RatifyState} as the outcome of {@code enteringEpoch}. Call before
+   * any block.
+   */
+  public synchronized void seedSnapshotOutcome(long enteringEpoch, RatifyLoop.Outcome outcome) {
+    this.snapshotOutcomeEpoch = enteringEpoch;
+    this.snapshotOutcome = java.util.Objects.requireNonNull(outcome, "outcome");
+  }
+
   private long lastMonitoredEpoch = Long.MIN_VALUE;
   private long skippedEnactments;
+
+  /**
+   * Pulser inputs frozen when this monitor entered an epoch, consumed at the next boundary.
+   * Proposals and votes, the assembled DRep and stake-pool distributions, committee, treasury,
+   * expiry, the enact-state pparams and the prev-gov-action relation. Two slots: the one being
+   * consumed and the one just taken.
+   *
+   * <p>The from-genesis path does not invent a freeze for the epoch the node booted inside.
+   * {@code Regression_kenactseed_from_genesis_returns_enacted_deposit} pins enactment of epoch-0
+   * votes at the boundary into epoch 1; that test is not edited. The freeze applies from the first
+   * epoch this monitor actually enters.
+   */
+  private long freezeEpochA = Long.MIN_VALUE;
+
+  private long freezeEpochB = Long.MIN_VALUE;
+  private PulserFreeze freezeA;
+  private PulserFreeze freezeB;
+
+  private record PulserFreeze(GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {}
 
   /**
    * L-ENACT2: how many blocks a failed enact fan-out is re-delivered before it is abandoned — the
@@ -304,8 +341,45 @@ public final class RatifyMonitor implements BlockSink {
    * does that once per boundary.
    */
   synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
-    Inputs base = bestEffortInputs.apply(epoch);
+    // Upstream consumes the pulser created by setFreshDRepPulsingState at the boundary INTO
+    // epoch-1 (Conway and Dijkstra Epoch.hs, a8202cd7f3). Everything that pulser froze —
+    // proposals, votes, distributions, committee, enact state, treasury — is what this boundary
+    // ratifies. Changes during epoch-1, including a new DRep delegation, wait until the next one.
+    PulserFreeze previous = rememberedFreeze(epoch - 1);
+    PulserFreeze liveNow = captureLive(epoch);
+    if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
+      if (rememberedFreeze(epoch) == null) {
+        rememberFreeze(epoch, retarget(liveNow, snapshotOutcome.enacted()));
+      }
+      return snapshotOutcome;
+    }
+    PulserFreeze signal = previous != null ? previous : liveNow;
+    RatifyLoop.Outcome outcome =
+        GovernanceEnactment.enactForEpoch(
+            signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
+    if (rememberedFreeze(epoch) == null) {
+      rememberFreeze(epoch, retarget(liveNow, outcome.enacted()));
+    }
+    return outcome;
+  }
+
+  /**
+   * Live pulser inputs as of this call. Committee terms and the DRep yes-proof are read for {@code
+   * reCurrentEpoch = enteringEpoch} ({@code bestEffortInputs} subtracts one, so it is asked for
+   * {@code enteringEpoch + 1}). Stored and reused one boundary later, so a delegation or a vote
+   * that lands during this epoch is not in the next boundary's tally.
+   */
+  private PulserFreeze captureLive(long enteringEpoch) {
     GovState gov = liveGovState.get();
+    Inputs base = bestEffortInputs.apply(enteringEpoch + 1);
+    return assemble(gov, base);
+  }
+
+  private static PulserFreeze retarget(PulserFreeze src, GovRelation relation) {
+    return new PulserFreeze(src.gov(), src.inputs(), src.pparams(), relation);
+  }
+
+  private PulserFreeze assemble(GovState gov, Inputs base) {
     Inputs live =
         LiveRatifyInputs.assemble(
             liveDelegation.get(),
@@ -313,20 +387,11 @@ public final class RatifyMonitor implements BlockSink {
             livePoolStakes.get(),
             base.dRepExpired(),
             base.committee(),
-            // L-GOVPRUNE: a proposal the live fold tabled carries its own gasExpiresAfter
-            // (proposedIn + the govActionLifetime in force then). The snapshot seed knows only the
-            // proposals present at the snapshot and gave every later one a far-future expiry, so
-            // on a snapshot boot nothing tabled after the snapshot could ever expire. The live meta
-            // wins where it exists; the seed answers for the rest.
             id ->
                 gov.proposalMeta(id)
                     .map(GovState.ProposalMeta::expiresAfter)
                     .orElseGet(() -> base.expiresAfter().applyAsLong(id)),
-            // L-RAT: the treasury bound travels with the per-epoch base inputs, exactly as the
-            // committee and expiry do. Dropping it here is what let a withdrawal ratify against
-            // Long.MAX_VALUE instead of the real pot.
             base.treasury());
-    // L-RATFRZ: the DRep-Yes proof travels with the per-epoch base like the committee and expiry.
     live =
         new Inputs(
             live.dRepDistribution(),
@@ -337,7 +402,37 @@ public final class RatifyMonitor implements BlockSink {
             live.expiresAfter(),
             live.treasury(),
             base.dRepYesProof());
-    return GovernanceEnactment.enactForEpoch(gov, currentPParams.get(), relation, epoch, live);
+    byte[] pp = currentPParams.get();
+    return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation);
+  }
+
+  private PulserFreeze rememberedFreeze(long epoch) {
+    if (freezeEpochA == epoch) {
+      return freezeA;
+    }
+    if (freezeEpochB == epoch) {
+      return freezeB;
+    }
+    return null;
+  }
+
+  /** Keep the freeze for {@code epoch - 1} (this boundary still reads it) and store {@code epoch}. */
+  private void rememberFreeze(long epoch, PulserFreeze state) {
+    if (freezeEpochA == epoch) {
+      freezeA = state;
+      return;
+    }
+    if (freezeEpochB == epoch) {
+      freezeB = state;
+      return;
+    }
+    if (freezeEpochA != epoch - 1) {
+      freezeEpochA = epoch;
+      freezeA = state;
+    } else {
+      freezeEpochB = epoch;
+      freezeB = state;
+    }
   }
 
   /**
@@ -495,6 +590,17 @@ public final class RatifyMonitor implements BlockSink {
     // next boundary from the live state (monitor-only, so an imprecise rollback only affects logs).
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
       lastMonitoredEpoch = epochs.epochOf(point.slot());
+    }
+    if (point != null) {
+      long epoch = epochs.epochOf(point.slot());
+      if (freezeEpochA > epoch) {
+        freezeEpochA = Long.MIN_VALUE;
+        freezeA = null;
+      }
+      if (freezeEpochB > epoch) {
+        freezeEpochB = Long.MIN_VALUE;
+        freezeB = null;
+      }
     }
     // L-ENACT2: a pending candidate for an epoch the rollback re-opened is recomputed when the
     // boundary is re-crossed, not re-delivered.

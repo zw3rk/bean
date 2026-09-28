@@ -168,6 +168,94 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * The pulser's {@code psProposals}: the proposals and votes frozen at the boundary into the
+   * snapshot's epoch. RATIFY at the next boundary consumes this set, not idx 0. Idx 0 is a
+   * superset — it also holds proposals and votes added during the snapshot epoch, which upstream
+   * does not enact until the boundary after that ({@code Epoch.hs} at {@code a8202cd7f3}, the
+   * comment above {@code proposalsApplyEnactment}).
+   */
+  public static GovState decodePulsingProposals(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState
+    r.skipValue(); // idx 0: live proposals (the superset)
+    r.skipValue(); // idx 1: committee
+    for (int i = 2; i <= 5; i++) {
+      r.skipValue(); // constitution, cur/prev/future pparams
+    }
+    r.readArrayHeader(); // DRComplete = [PulsingSnapshot, RatifyState]
+    r.readArrayHeader(); // PulsingSnapshot = [psProposals, psDRepDistr, psDRepState, psPoolDistr]
+    Map<GovActionId, ProposalProcedure> tabled = new LinkedHashMap<>();
+    Map<GovActionId, Map<Voter, Vote>> votes = new LinkedHashMap<>();
+    Map<GovActionId, Long> ignoredExpiry = new LinkedHashMap<>();
+    forEachItem(r, () -> decodeGovActionState(r, tabled, votes, ignoredExpiry));
+    return GovState.seeded(tabled, votes);
+  }
+
+  /**
+   * The snapshot pulser's forced answer. {@code EncCBOR DRepPulsingState} at cardano-ledger
+   * {@code a8202cd7f3} writes {@code DRComplete} (snapshot, {@code RatifyState}), and {@code
+   * RatifyState} is {@code [EnactState, rsEnacted, rsExpired, rsDelayed]} ({@code
+   * Governance/Internal.hs:664-671}). {@code rsEnactState.ensCurPParams} is the protocol
+   * parameters after those enactments; {@code rsEnacted} / {@code rsExpired} are the actions the
+   * boundary into the next epoch removes. The one-shot applies this record. It does not re-tally.
+   */
+  public record DecodedRatifyState(
+      byte[] curPParams,
+      long treasury,
+      GovRelation prevGovActionIds,
+      List<GovActionId> enacted,
+      List<GovActionId> expired,
+      boolean delayed) {
+
+    public DecodedRatifyState {
+      curPParams = curPParams.clone();
+      enacted = List.copyOf(enacted);
+      expired = List.copyOf(expired);
+    }
+
+    @Override
+    public byte[] curPParams() {
+      return curPParams.clone();
+    }
+  }
+
+  /** @throws RuntimeException when the pulser is not a decodable {@code DRComplete} RatifyState */
+  public static DecodedRatifyState decodeRatifyState(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState
+    for (int i = 0; i < 6; i++) {
+      r.skipValue(); // proposals .. futurePParams
+    }
+    r.readArrayHeader(); // DRComplete = [PulsingSnapshot, RatifyState]
+    r.skipValue(); // PulsingSnapshot
+    if (r.readArrayHeader() < 4) {
+      throw new IllegalArgumentException(
+          "RatifyState shorter than [enact, enacted, expired, delayed]");
+    }
+    r.readArrayHeader(); // EnactState
+    r.skipValue(); // ensCommittee
+    r.skipValue(); // ensConstitution
+    byte[] curPParams = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    r.skipValue(); // ensPrevPParams
+    long treasury = r.readUInt();
+    r.skipValue(); // ensWithdrawals
+    List<Optional<GovActionId>> roots = decodeRoots(r);
+    if (roots.size() < 4) {
+      throw new IllegalArgumentException("ensPrevGovActionIds shorter than 4");
+    }
+    GovRelation relation = new GovRelation(roots.get(2), roots.get(3), roots.get(1), roots.get(0));
+    Map<GovActionId, ProposalProcedure> enactedTabled = new LinkedHashMap<>();
+    Map<GovActionId, Map<Voter, Vote>> enactedVotes = new LinkedHashMap<>();
+    Map<GovActionId, Long> enactedExpiry = new LinkedHashMap<>();
+    forEachItem(r, () -> decodeGovActionState(r, enactedTabled, enactedVotes, enactedExpiry));
+    List<GovActionId> expired = new ArrayList<>();
+    forEachItem(r, () -> expired.add(decodeGovActionId(r)));
+    boolean delayed = r.readBool();
+    return new DecodedRatifyState(
+        curPParams, treasury, relation, List.copyOf(enactedTabled.keySet()), expired, delayed);
+  }
+
+  /**
    * The <b>verbatim</b> ordered {@code GovActionState} CBOR of each tabled proposal from the
    * snapshot's {@code ConwayGovState} proposals omap ({@code proposals = [roots, omap]}) — so the
    * N2C {@code GetProposals} (31) reply re-emits them <em>byte-identically</em> to a stock

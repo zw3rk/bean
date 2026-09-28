@@ -238,6 +238,18 @@ final class GovernanceBoot {
       // enacted ids (and therefore on the same side of SNAP). The tracked entry is consumed, so
       // the later expiry scan cannot pay them again.
       lst.setRemovedDueToEnactmentForEpoch(rm::removedDueToEnactmentForEpoch);
+      com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState ratify =
+          governanceTracker.snapshotRatify();
+      if (ratify != null) {
+        // First boundary: the snapshot's own enacted/expired sets. No re-tally.
+        rm.seedSnapshotOutcome(
+            seed.bootstrapEpoch() + 1,
+            new com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome(
+                ratify.curPParams(),
+                ratify.prevGovActionIds(),
+                ratify.enacted(),
+                ratify.expired()));
+      }
     }
     LOG.log(
         System.Logger.Level.WARNING,
@@ -515,6 +527,35 @@ final class GovernanceBoot {
                 oneShotEnactSink(
                     blockValidator, mempool, rewardParamsSink, snapshotQueryState::enact))
             : null;
+    // The snapshot serialises the pulser FORCED (DRComplete = snapshot + RatifyState). That record
+    // is upstream's answer for the boundary into bootstrapEpoch+1. Re-tallying the live gov state
+    // would count votes cast during the snapshot epoch. If RatifyState does not decode, tally
+    // psProposals and say so — still not the live set, and not the first followed block.
+    if (govEnactor != null && snapshotStateBytes != null && governanceTracker != null) {
+      byte[] rawGov = SnapshotLoader.rawConwayGovState(snapshotStateBytes);
+      try {
+        SnapshotGovStateLoader.DecodedRatifyState ratify =
+            SnapshotGovStateLoader.decodeRatifyState(rawGov);
+        govEnactor.adoptSnapshotRatifyState(ratify);
+        governanceTracker.seedSnapshotRatify(ratify);
+      } catch (RuntimeException unreadable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-EARLY: snapshot RatifyState did not decode ("
+                + unreadable
+                + "); the one-shot will tally psProposals");
+        try {
+          govEnactor.ratifyPulsingProposals(SnapshotGovStateLoader.decodePulsingProposals(rawGov));
+        } catch (RuntimeException proposalsUnreadable) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "RATIFY-EARLY: psProposals also unreadable; the one-shot enacts nothing at its"
+                  + " boundary: "
+                  + proposalsUnreadable);
+          govEnactor.ratifyPulsingProposals(GovState.EMPTY);
+        }
+      }
+    }
     // L-A4r-AHEAD: what the boundary after the snapshot enacts is already decided in the snapshot,
     // so a candidate fork that crosses it before the live tip does is judged under it. Not on a
     // TRUST resume, whose tip can be epochs past the snapshot's.
