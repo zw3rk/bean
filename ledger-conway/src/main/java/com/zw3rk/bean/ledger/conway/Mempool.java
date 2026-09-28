@@ -803,7 +803,8 @@ public final class Mempool {
   // work. Consulted only by pruneConfirmed(ids, spends, slot); default-off behaviour is unchanged.
 
   /**
-   * Every input a held tx reads ({@code spend ∪ reference}, {@link Transaction#readInputs}), mapped
+   * Every input a held tx must still resolve ({@code spend ∪ collateral ∪ reference}, upstream
+   * {@code allInputs}; {@link Transaction#readInputs()} omits collateral), mapped
    * to the tx-id hexes of its <b>readers</b> — a reference input may be shared by several held txs
    * (a spend is unique by the progressive-overlay admission, but the index deliberately does not
    * rely on that). A block spend hitting this map means some held tx's input-resolution verdict may
@@ -3756,8 +3757,9 @@ public final class Mempool {
         return stale.getMessage();
       }
     }
-    // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
-    for (Transaction.Input input : tx.transaction().readInputs()) {
+    // BadInputsUTxO: spend, reference, or collateral the block spent (or a dropped mempool
+    // ancestor produced) is gone. Upstream allInputs is the union of those three.
+    for (Transaction.Input input : adoptionInputs(tx.transaction())) {
       if (!working.containsKey(input)) {
         return "input spent on-chain: " + input;
       }
@@ -5565,7 +5567,7 @@ public final class Mempool {
   /** R1/I6: register a newly-held tx with the detector/closure indices. Funnel-only caller. */
   private void indexHeld(String idHex, Tx tx) {
     Transaction t = tx.transaction();
-    for (Transaction.Input in : t.readInputs()) {
+    for (Transaction.Input in : adoptionInputs(t)) {
       watchedInputRefs.computeIfAbsent(in, k -> new HashSet<>(4)).add(idHex);
     }
     Transaction.ValidityInterval interval = t.validityInterval();
@@ -5583,7 +5585,7 @@ public final class Mempool {
   /** R1/I6: unregister a dropped/removed tx from the indices. Funnel-only caller. */
   private void unindexHeld(String idHex, Tx tx) {
     Transaction t = tx.transaction();
-    for (Transaction.Input in : t.readInputs()) {
+    for (Transaction.Input in : adoptionInputs(t)) {
       Set<String> readers = watchedInputRefs.get(in);
       if (readers != null && readers.remove(idHex) && readers.isEmpty()) {
         watchedInputRefs.remove(in);
@@ -5599,6 +5601,20 @@ public final class Mempool {
     if (isAccountRelevant(t)) {
       accountRelevantHeld--;
     }
+  }
+
+  /**
+   * Inputs whose disappearance is {@code BadInputsUTxO}: spend ∪ collateral ∪ reference. {@link
+   * Transaction#readInputs()} is only the first and the third.
+   */
+  private static Iterable<Transaction.Input> adoptionInputs(Transaction tx) {
+    Transaction.Collateral collateral = tx.collateral();
+    if (collateral == null || collateral.inputs().isEmpty()) {
+      return tx.readInputs();
+    }
+    LinkedHashSet<Transaction.Input> all = new LinkedHashSet<>(tx.readInputs());
+    all.addAll(collateral.inputs());
+    return all;
   }
 
   /**
