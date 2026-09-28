@@ -656,6 +656,22 @@ public final class Mempool {
   private boolean pparamsChangedSinceRebuild;
 
   /**
+   * PRUNE-NESTED-REBUILD: a full rebuild is owed, so the lock-free forge view must not be packed.
+   * Armed under the monitor wherever {@link #pparamsChangedSinceRebuild} is set. Released only
+   * after {@link #refreshForgeSnapshot()} publishes the rebuilt held set. Readers never wait and
+   * never take this monitor — a forge that waited while holding the monitor the rebuild needs
+   * would deadlock — so a mid-rebuild read gets an empty snapshot instead of a tx still validated
+   * under the previous parameters.
+   *
+   * <p>{@link #forgeViewEpoch} is even while the published view is current and odd while a rebuild
+   * is owed. It bumps on each arm and each release, so a caller that already copied {@link
+   * #forgeSnapshot()} can see that the copy predates the rebuild.
+   */
+  private volatile boolean forgeRebuildPending;
+
+  private volatile long forgeViewEpoch;
+
+  /**
    * Safety cap on capacity-pressure evictions per admit — bounds worst-case work under the lock.
    */
   private static final int MAX_EVICTIONS = 4096;
@@ -1344,6 +1360,7 @@ public final class Mempool {
       endAccountsPass();
     }
     refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
+    releaseForgeRebuildPending();
     if (TRACE && !previous.isEmpty()) {
       trace(
           "setFullValidation: re-validated "
@@ -1375,6 +1392,44 @@ public final class Mempool {
     // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
     // under; force the next revalidate onto the full-rebuild path so they are re-checked.
     this.pparamsChangedSinceRebuild = true;
+    armForgeRebuildPending();
+  }
+
+  /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
+  private void armForgeRebuildPending() {
+    forgeRebuildPending = true;
+    if ((forgeViewEpoch & 1L) == 0L) {
+      forgeViewEpoch++;
+    }
+  }
+
+  /**
+   * The rebuilt snapshot is already published. Release the forge. Under the monitor, and only
+   * after {@link #refreshForgeSnapshot()}: the {@code forgeRebuildPending = false} write follows
+   * that snapshot write, so a reader that observes a clear gate also observes the rebuilt view.
+   */
+  private void releaseForgeRebuildPending() {
+    if (!forgeRebuildPending && (forgeViewEpoch & 1L) == 0L) {
+      return;
+    }
+    if ((forgeViewEpoch & 1L) == 1L) {
+      forgeViewEpoch++;
+    }
+    forgeRebuildPending = false;
+  }
+
+  /**
+   * Epoch of the lock-free forge view. Even: {@link #forgeSnapshot()} was validated under the
+   * current parameters. Odd: a full rebuild is owed and the snapshot is withheld. Bumps when a
+   * rebuild is armed and again when it commits.
+   */
+  public long forgeViewEpoch() {
+    return forgeViewEpoch;
+  }
+
+  /** True while the lock-free forge view is withheld for a full rebuild. */
+  public boolean forgeRebuildPending() {
+    return forgeRebuildPending;
   }
 
   /** The current admission mode ({@link AdmissionMode#STRICT} by default). */
@@ -1444,6 +1499,7 @@ public final class Mempool {
     }
     if (fullValidation) {
       pparamsChangedSinceRebuild = true;
+      armForgeRebuildPending();
       revalidate();
     }
   }
@@ -1469,6 +1525,7 @@ public final class Mempool {
     }
     if (fullValidation) {
       pparamsChangedSinceRebuild = true;
+      armForgeRebuildPending();
       revalidate();
     }
   }
@@ -1488,8 +1545,14 @@ public final class Mempool {
    * state is preserved so an armed validator fails closed for only the transactions that need it.
    */
   public ForgeValidationState forgeValidationState() {
+    // Withhold while a rebuild is owed: the sources already name the new parameters, and pairing
+    // them with a snapshot validated under the old ones is how a stale tx gets signed.
+    if (forgeRebuildPending) {
+      return null;
+    }
+    long epoch = forgeViewEpoch;
     ForgeValidationSources sources = forgeValidationSources;
-    if (sources == null) {
+    if (sources == null || forgeRebuildPending || forgeViewEpoch != epoch) {
       return null;
     }
     return new ForgeValidationState(
@@ -3155,6 +3218,7 @@ public final class Mempool {
       }
     }
     refreshForgeSnapshot(); // T22: publish the rebuilt held set to the lock-free forge reader
+    releaseForgeRebuildPending();
     if (TRACE && (kept > 0 || previous.size() + aged > 0)) {
       trace(
           "REVALIDATE kept="
@@ -3600,8 +3664,26 @@ public final class Mempool {
    * {@code ids} the union of the chunk's confirmed ids and {@code confirmingSlot} the chunk's last
    * slot — sound because a survivor's drop reason depends only on the final UTxO + slot, both
    * reflected here.
+   *
+   * <p>PRUNE-NESTED-REBUILD: the removal runs under the monitor, then {@link #revalidate()} runs
+   * <em>after</em> that section. A pparams change makes {@code revalidate} take the full rebuild,
+   * whose phase-2 pass evaluates off the monitor (M-GOD2-RESIDUE). Calling it from a {@code
+   * synchronized} method kept the monitor held across that pass, because the lock is re-entrant.
+   * When a rebuild is owed the forge view is withheld before the monitor is released, and released
+   * only once the rebuild publishes — see {@link #forgeRebuildPending}.
    */
-  public synchronized void pruneConfirmed(Collection<byte[]> ids, long confirmingSlot) {
+  public void pruneConfirmed(Collection<byte[]> ids, long confirmingSlot) {
+    synchronized (this) {
+      drainConfirmed(ids, confirmingSlot);
+      if (pparamsChangedSinceRebuild) {
+        armForgeRebuildPending();
+      }
+    }
+    revalidate();
+  }
+
+  /** {@link #pruneConfirmed(Collection, long)}'s removal. Caller holds the monitor. */
+  private void drainConfirmed(Collection<byte[]> ids, long confirmingSlot) {
     this.currentSlot =
         confirmingSlot; // advance the validity-interval clock (setCurrentSlot inlined)
     // Plan item (b): how many of this block's ids were actually HELD. `kept=10000 dropped=0` with
@@ -3629,10 +3711,6 @@ public final class Mempool {
       evictSettledDrained();
     }
     lastConfirmedHeld = held;
-    // Single overlay rebuild for BOTH the removal and the survivor re-check: revalidate() →
-    // revalidateIncremental() builds ONE fresh overlay over the block-updated base and drops any
-    // survivor whose input the block spent — and refreshes the lock-free forge snapshot.
-    revalidate();
   }
 
   /**
@@ -3669,7 +3747,27 @@ public final class Mempool {
    * ({@link #revalShadowDivergences()}) — log-and-count, never a crash; the shadowed call ends in
    * the full pass's (correct) state either way.
    */
-  public synchronized void pruneConfirmed(
+  public void pruneConfirmed(
+      Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
+    synchronized (this) {
+      if (!pruneConfirmedFast(ids, blockSpentInputs, confirmingSlot)) {
+        drainConfirmed(ids, confirmingSlot);
+        if (pparamsChangedSinceRebuild) {
+          armForgeRebuildPending();
+        }
+      } else {
+        return;
+      }
+    }
+    // The full pass, off the caller's monitor section, so a pparams rebuild evaluates off it.
+    revalidate();
+  }
+
+  /**
+   * The R1/R7 decisions of {@link #pruneConfirmed(Collection, Collection, long)}. Returns true when
+   * the fast path finished the call (the caller must not revalidate). Caller holds the monitor.
+   */
+  private boolean pruneConfirmedFast(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
     long decisionSlot = effectiveNow(confirmingSlot);
     // Plan item (b): the pre-gate declines are attributed individually. As one &&-chain they were
@@ -3696,12 +3794,12 @@ public final class Mempool {
         // inside the shadow would re-read a clock that has already moved, which is exactly the
         // movement the classifier exists to detect — it would mask every benign race as unsound.
         shadowVerifyNoOp(ids, confirmingSlot, decisionSlot);
-        return;
+        return true;
       }
       // The no-op fast path: the held set, its overlay and every verdict are already correct
       // against the block-updated live base; only the validity-interval clock moves.
       this.currentSlot = confirmingSlot;
-      return;
+      return true;
     }
     // R7: the block DID confirm something held — the case R1 must decline and, on a network where
     // this node is the transaction source, the case that is always taken. Remove exactly the
@@ -3716,9 +3814,9 @@ public final class Mempool {
       if (revalShadowEvery > 0 && revalBoundedVerdicts % revalShadowEvery == 0) {
         shadowVerifyBounded(effectiveNow(confirmingSlot));
       }
-      return;
+      return true;
     }
-    pruneConfirmed(ids, confirmingSlot);
+    return false;
   }
 
   /**
@@ -4259,7 +4357,18 @@ public final class Mempool {
    * wants. Callers must not rely on getting a distinct instance and must not mutate it.
    */
   public List<Tx> forgeSnapshot() {
-    return cachedSnapshot; // single volatile read; immutable; no lock
+    // Empty while a rebuild is owed. Do not wait: the caller must not hold this monitor, and a
+    // wait here would deadlock a rebuild that needs it. The second read drops a snapshot copied
+    // across the arm.
+    if (forgeRebuildPending) {
+      return List.of();
+    }
+    long epoch = forgeViewEpoch;
+    List<Tx> snap = cachedSnapshot; // volatile; immutable; no lock
+    if (forgeRebuildPending || forgeViewEpoch != epoch) {
+      return List.of();
+    }
+    return snap;
   }
 
   /**
