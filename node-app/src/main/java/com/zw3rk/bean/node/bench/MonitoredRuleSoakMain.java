@@ -22,9 +22,10 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
-import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -42,10 +43,8 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
-import com.zw3rk.bean.storage.LsmUtxoStore;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -75,7 +74,7 @@ import java.util.Optional;
  *   --chunks &lt;dir&gt;     immutable {@code NNNNN.chunk} files, in chain order by file number
  *   --network &lt;name&gt;   preview | preprod | mainnet
  *   --out &lt;file&gt;       JSON report
- *   --work &lt;dir&gt;       optional UTxO cache (reused when utxo.idx is already there)
+ *   --work &lt;dir&gt;       optional UTxO cache (a legacy utxo.idx pair is rebuilt, not reopened)
  * </pre>
  */
 public final class MonitoredRuleSoakMain {
@@ -147,8 +146,6 @@ public final class MonitoredRuleSoakMain {
     boolean deleteWork = work == null;
     Path workDir = work != null ? work : Files.createTempDirectory("monitored-soak");
     Files.createDirectories(workDir);
-    Path utxoDir = workDir.resolve("utxo");
-    Files.createDirectories(utxoDir);
     List<Path> chunkFiles = chunkFiles(chunks);
 
     LOG.log(
@@ -162,16 +159,10 @@ public final class MonitoredRuleSoakMain {
             + " chunks "
             + chunkFiles.size());
 
-    RawUtxoStore rawUtxo =
-        Files.isRegularFile(utxoDir.resolve("utxo.idx"))
-            ? RawUtxoStore.open(utxoDir)
-            : RawUtxoBootstrap.fromTables(tables, networkId, utxoDir);
     Path chainTmp = Files.createTempDirectory(workDir, "chain-");
-    try (ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
-      LsmUtxoStore overlay =
-          LsmUtxoStore.create(chainTmp.resolve("overlay-lsm"), BloomFilter.DEFAULT_BITS_PER_KEY);
-      SnapshotUtxoLsm utxo =
-          new SnapshotUtxoLsm(tables, networkId, rawUtxo, overlay, point, null);
+    try (TablesBase tablesBase = openTablesBase(workDir, tables, networkId, point, tablesFactory());
+        ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
+      LiveUtxo utxo = tablesBase.live();
       LedgerStateTracker ledger =
           SnapshotLedgerStateFactory.build(
               stateBytes,
@@ -221,7 +212,6 @@ public final class MonitoredRuleSoakMain {
             System.Logger.Level.INFO,
             "wrote " + sigmaOut + " boundaries " + sigma.rows().size());
       }
-      rawUtxo.close();
       return cursor.started && cursor.slotSpan(point.slot()) >= epochLength && cursor.clean(validator)
           ? 0
           : 1;
@@ -231,6 +221,58 @@ public final class MonitoredRuleSoakMain {
       } else {
         deleteRecursively(chainTmp);
       }
+    }
+  }
+
+  /**
+   * Open the snapshot UTxO through {@link SnapshotUtxoStores}, which is the production boot path.
+   * A legacy {@code utxo.idx} pair (the pre-{@code tables-v2} store the soak used to reopen) does
+   * not match {@code SOURCE_KIND_TABLES}, so it is rebuilt from {@code tables} and then deleted.
+   */
+  static TablesBase openTablesBase(
+      Path workDir,
+      Path tables,
+      int networkId,
+      LedgerPoint point,
+      SnapshotUtxoStores.RawBaseFactory factory)
+      throws IOException {
+    return new TablesBase(
+        SnapshotUtxoStores.build(workDir, tables, networkId, null, point, point, factory));
+  }
+
+  private static SnapshotUtxoStores.RawBaseFactory tablesFactory() {
+    return new SnapshotUtxoStores.RawBaseFactory() {
+      @Override
+      public RawUtxoStore fromTables(Path tablesFile, int id, Path dir) throws IOException {
+        return RawUtxoBootstrap.fromTables(tablesFile, id, dir);
+      }
+
+      @Override
+      public RawUtxoStore fromGenesis(Path shelleyGenesisFile, Path dir) {
+        throw new UnsupportedOperationException("monitored soak is tables-backed");
+      }
+    };
+  }
+
+  /** The production raw base and its live overlay. */
+  static final class TablesBase implements AutoCloseable {
+    private final SnapshotUtxoStores.Stores stores;
+
+    private TablesBase(SnapshotUtxoStores.Stores stores) {
+      this.stores = stores;
+    }
+
+    RawUtxoStore raw() {
+      return stores.rawUtxo();
+    }
+
+    LiveUtxo live() {
+      return stores.snapshotUtxo();
+    }
+
+    @Override
+    public void close() {
+      stores.close();
     }
   }
 
