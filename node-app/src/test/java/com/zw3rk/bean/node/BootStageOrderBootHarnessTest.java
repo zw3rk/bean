@@ -92,6 +92,7 @@ final class BootStageOrderBootHarnessTest {
             "validation",
             "fold-sinks",
             "follow-sinks",
+            "production",
             "wired"),
         stages,
         "the boot stages, in boot order");
