@@ -365,9 +365,8 @@ public final class CborReader {
     return readByteString();
   }
 
-  /**
-   * Anti-runaway backstop on the {@link #skipValue()} work-stack depth. The skip is iterative
-   * (CBOR-DEPTH), so this is not a JVM-stack guard. It must not reject a block the network accepts.
+  /*
+   * Work-stack bound for {@link #skipValue()} is the bytes still in the reader, not a fixed depth.
    *
    * <p>cardano-ledger {@code a8202cd7f3} has no nesting counter. {@code TimelockRaw.decRaw} recurses
    * through {@code decCBOR} ({@code Allegra/Scripts.hs:240}), {@code decodeMetadatum} recurses
@@ -376,24 +375,39 @@ public final class CborReader {
    * pin; {@code Codec.CBOR.Read} and {@code Codec.CBOR.Decoding}) has no depth check. Plutus {@code
    * decodeData} at {@code 252301cbb7} ({@code Data.hs:209-307}) recurses through {@code
    * decodeListOf} with no counter. The only ceiling is the enclosing object's size (BND-25).
+   * {@code maxBlockBodySize} is a protocol parameter governance can raise, so a constant cap is a
+   * future wedge. 8 192 rejected preprod slot 133883340 (container depth 10 773, {@code sp} 10 775).
+   * The retired cap ({@code 90_112 + 1_100 + 3 + 2}) still rejects a well-formed chain deeper than
+   * today's block once that parameter moves, so it is not the bound.
    *
-   * <p>A {@code 0x81} chain puts one frame on the work stack per byte, so an item of {@code N}
-   * bytes reaches loop-start {@code sp == N}. The block path skips one stored block. That item is
-   * at most {@code maxBlockBodySize + maxBlockHeaderSize} plus the three-byte {@code [era, block]}
-   * wrapper. Preprod epoch 313 (and the historical enacted maximum) is 90 112 + 1 100. The guard
-   * below throws when {@code sp >= MAX - 1}, because the stack is grown up to {@code MAX} and the
-   * check is {@code sp + 2 > length}. {@code MAX = 90112 + 1100 + 3 + 2} therefore lets a max-size
-   * block through. A few-hundred-KiB nesting bomb still trips a clean {@link CborException}.
-   *
-   * <p>8 192 rejected a real block. Preprod slot 133883340 is a 5 383-deep {@code script_all}
-   * ({@code 82 01 81} per level — two containers, not one). The block's container depth is 10 773
-   * and {@code skipValue} reaches {@code sp} 10 775. The old note counted script levels (~5 400),
-   * not CBOR frames.
+   * <p>A frame is a {@code long} plus a {@code boolean} (about 9 bytes) and a walk gains at most one
+   * frame per input byte. The stack therefore never allocates more slots than {@code limit - pos}
+   * at the start of the skip (S-MED-01). A well-formed item fits in those bytes and is not rejected
+   * for depth. A frame past that budget names a child the buffer does not hold, which is truncation
+   * ({@link CborUnderflowException}), not a depth error. A Java array cannot be longer than {@link
+   * Integer#MAX_VALUE}; a remaining window that does not fit in an {@code int} saturates there,
+   * which is still one slot per byte rather than a protocol constant.
    */
-  private static final int MAX_NESTING_DEPTH = 90_112 + 1_100 + 3 + 2;
-
-  /** Initial work-stack capacity for {@link #skipValue()} (covers all real Cardano nesting). */
+  /** Initial work-stack capacity for {@link #skipValue()} (covers ordinary Cardano nesting). */
   private static final int INITIAL_SKIP_STACK = 32;
+
+  /**
+   * Peak frames of the latest {@link #skipValue()}. Read by {@link #skipStackHighWaterForTest()}.
+   */
+  private int skipStackHighWater;
+
+  /** Slots allocated by the latest {@link #skipValue()}. Never above the input length. */
+  private int skipStackCapacity;
+
+  /** Test seam: frames reached by the latest {@link #skipValue()}. */
+  int skipStackHighWaterForTest() {
+    return skipStackHighWater;
+  }
+
+  /** Test seam: work-stack slots allocated by the latest {@link #skipValue()}. */
+  int skipStackCapacityForTest() {
+    return skipStackCapacity;
+  }
 
   /**
    * Consume exactly one CBOR item of any type (descending into arrays/maps/tags), advancing past
@@ -407,134 +421,160 @@ public final class CborReader {
    * size, so any structure that fits in a tx/block decodes without exhausting the JVM stack.
    *
    * <p>Throws {@link CborUnderflowException} on a truncated item, or {@link CborException} on a
-   * malformed item (indefinite string, reserved major-7 info, over-range count) or if nesting
-   * exceeds {@link #MAX_NESTING_DEPTH}.
+   * malformed item (indefinite string, reserved major-7 info, over-range count).
    */
   public void skipValue() {
-    // Work-stack frames: counts[i] = items still to consume at level i; isMap[i] marks a map level
-    // (two items — key then value — per remaining pair). counts[i] == -1 means an indefinite-length
-    // container, terminated by a break (0xFF), which for a map may appear only at a key position.
-    long[] counts = new long[INITIAL_SKIP_STACK];
-    boolean[] isMap = new boolean[INITIAL_SKIP_STACK];
-    int sp = 0;
-    counts[sp] = 1; // a single top-level item to skip
-    isMap[sp] = false;
-    sp++;
-    while (sp > 0) {
-      // One loop iteration consumes at most one item header and pushes at most two frames (a map
-      // pushes the pending value frame, then reading the key may push the key's child frame), so
-      // ensure room for two before any push.
-      if (sp + 2 > counts.length) {
-        if (counts.length >= MAX_NESTING_DEPTH) {
-          throw new CborException(
-              "CBOR nesting depth exceeds " + MAX_NESTING_DEPTH + " — refusing to descend further");
+    // One slot per byte still in the reader. An empty window is already end of input.
+    long remaining = limit - pos;
+    if (remaining <= 0) {
+      skipStackHighWater = 0;
+      skipStackCapacity = 0;
+      throw new CborUnderflowException("unexpected end of CBOR input");
+    }
+    int budget = remaining > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) remaining;
+    // counts[i] = items still to consume at level i; isMap[i] marks a map level (two items — key
+    // then value — per remaining pair). counts[i] == -1 means an indefinite-length container,
+    // terminated by a break (0xFF), which for a map may appear only at a key position.
+    SkipStack stack = new SkipStack(budget);
+    try {
+      stack.push(1, false); // a single top-level item to skip
+      while (stack.sp > 0) {
+        int top = stack.sp - 1;
+        if (stack.counts[top] == 0) {
+          stack.sp--; // definite container exhausted
+          continue;
         }
-        int grown = Math.min(counts.length * 2, MAX_NESTING_DEPTH);
+        if (stack.counts[top] < 0) {
+          // Indefinite container: a break here ends it (for a map, this is a key position).
+          if (tryReadBreak()) {
+            stack.sp--;
+            continue;
+          }
+        } else {
+          stack.counts[top]--; // one item (or, for a map, one pair) of a definite container
+        }
+        if (stack.isMap[top]) {
+          // Read the value AFTER the key's whole subtree: push the value frame now, then read the
+          // key below; the key's children stack on top of the value, so they are consumed first.
+          stack.push(1, false);
+        }
+        // Read exactly one item header, pushing a child frame for a non-empty container.
+        int initial = readRawByte() & 0xFF;
+        int major = initial >>> 5;
+        int ai = initial & 0x1F;
+        switch (major) {
+          case 0, 1 -> readArgument(ai); // integer: consume its argument bytes, no children
+          case 2, 3 -> { // byte / text string
+            if (ai == 31) {
+              // Indefinite-length string: skip its definite-length chunks up to the break. Cardano
+              // emits these on-chain (Preview slot 114401367), so skipValue must match the read
+              // path
+              // and accept them (CBOR-5 reversed; Regression_cbor_indefinite_length_strings).
+              readIndefiniteString(major);
+            } else {
+              advance(readArgument(ai));
+            }
+          }
+          case 6 -> { // tag: exactly one tagged item follows
+            readArgument(ai);
+            stack.push(1, false);
+          }
+          case 4 -> { // array
+            if (ai == 31) {
+              stack.push(-1, false); // indefinite
+            } else {
+              long n = readArgument(ai);
+              if (n < 0) { // high bit set: a count ≥ 2^63 — reject (CBOR-2)
+                throw new CborException("array count exceeds the supported range");
+              }
+              if (n > 0) {
+                stack.push(n, false);
+              }
+            }
+          }
+          case 5 -> { // map
+            if (ai == 31) {
+              stack.push(-1, true); // indefinite
+            } else {
+              long n = readArgument(ai);
+              if (n < 0) { // high bit set: a pair count ≥ 2^63 — reject (CBOR-4)
+                throw new CborException("map count exceeds the supported range");
+              }
+              if (n > 0) {
+                stack.push(n, true); // n pairs (key+value handled by the isMap branch above)
+              }
+            }
+          }
+          case 7 -> { // simple value / float
+            switch (ai) {
+              case 24 -> {
+                // A simple value in the following byte; RFC 8949 §3.3 requires values 0..31 to use
+                // the single initial byte, so 0xF8 followed by a byte < 32 is non-canonical
+                // (CBOR-6).
+                int simple = readRawByte() & 0xFF;
+                if (simple < 32) {
+                  throw new CborException(
+                      "non-canonical simple value " + simple + " (0xF8 prefix)");
+                }
+              }
+              case 25 -> advance(2);
+              case 26 -> advance(4);
+              case 27 -> advance(8);
+              case 28, 29, 30 ->
+                  throw new CborException(
+                      "reserved additional information " + ai + " in major type 7");
+              case 31 ->
+                  throw new CborException(
+                      "unexpected break (0xFF) outside an indefinite-length item");
+              default -> {
+                /* ai < 24: false/true/null/undefined/simple value — no further bytes */
+              }
+            }
+          }
+          default -> throw new CborException("invalid CBOR major type " + major);
+        }
+      }
+    } finally {
+      skipStackHighWater = stack.highWater;
+      skipStackCapacity = stack.counts.length;
+    }
+  }
+
+  /**
+   * Frames for {@link #skipValue()}. Grows by doubling up to {@code budget} slots and refuses a
+   * further push: that frame would outnumber the bytes the peer sent.
+   */
+  private static final class SkipStack {
+    private long[] counts;
+    private boolean[] isMap;
+    private int sp;
+    private final int budget;
+    private int highWater;
+
+    SkipStack(int budget) {
+      this.budget = budget;
+      int initial = Math.min(INITIAL_SKIP_STACK, budget);
+      counts = new long[initial];
+      isMap = new boolean[initial];
+    }
+
+    void push(long count, boolean map) {
+      if (sp >= budget) {
+        throw new CborUnderflowException("unexpected end of CBOR input");
+      }
+      if (sp == counts.length) {
+        int grown = counts.length << 1;
+        if (grown < 0 || grown > budget) {
+          grown = budget;
+        }
         counts = Arrays.copyOf(counts, grown);
         isMap = Arrays.copyOf(isMap, grown);
       }
-      int top = sp - 1;
-      if (counts[top] == 0) {
-        sp--; // definite container exhausted
-        continue;
-      }
-      if (counts[top] < 0) {
-        // Indefinite container: a break here ends it (for a map, this is a key position).
-        if (tryReadBreak()) {
-          sp--;
-          continue;
-        }
-      } else {
-        counts[top]--; // consume one item (or, for a map, one pair) of a definite container
-      }
-      if (isMap[top]) {
-        // Read the value AFTER the key's whole subtree: push the value frame now, then read the key
-        // below; the key's children stack on top of the value, so they are consumed first.
-        counts[sp] = 1;
-        isMap[sp] = false;
-        sp++;
-      }
-      // Read exactly one item header, pushing a child frame for a non-empty container.
-      int initial = readRawByte() & 0xFF;
-      int major = initial >>> 5;
-      int ai = initial & 0x1F;
-      switch (major) {
-        case 0, 1 -> readArgument(ai); // integer: consume its argument bytes, no children
-        case 2, 3 -> { // byte / text string
-          if (ai == 31) {
-            // Indefinite-length string: skip its definite-length chunks up to the break. Cardano
-            // emits these on-chain (Preview slot 114401367), so skipValue must match the read path
-            // and accept them (CBOR-5 reversed; Regression_cbor_indefinite_length_strings).
-            readIndefiniteString(major);
-          } else {
-            advance(readArgument(ai));
-          }
-        }
-        case 6 -> { // tag: exactly one tagged item follows
-          readArgument(ai);
-          counts[sp] = 1;
-          isMap[sp] = false;
-          sp++;
-        }
-        case 4 -> { // array
-          if (ai == 31) {
-            counts[sp] = -1; // indefinite
-            isMap[sp] = false;
-            sp++;
-          } else {
-            long n = readArgument(ai);
-            if (n < 0) { // high bit set: a count ≥ 2^63 — reject (CBOR-2)
-              throw new CborException("array count exceeds the supported range");
-            }
-            if (n > 0) {
-              counts[sp] = n;
-              isMap[sp] = false;
-              sp++;
-            }
-          }
-        }
-        case 5 -> { // map
-          if (ai == 31) {
-            counts[sp] = -1; // indefinite
-            isMap[sp] = true;
-            sp++;
-          } else {
-            long n = readArgument(ai);
-            if (n < 0) { // high bit set: a pair count ≥ 2^63 — reject (CBOR-4)
-              throw new CborException("map count exceeds the supported range");
-            }
-            if (n > 0) {
-              counts[sp] = n; // n pairs (key+value handled by the isMap branch above)
-              isMap[sp] = true;
-              sp++;
-            }
-          }
-        }
-        case 7 -> { // simple value / float
-          switch (ai) {
-            case 24 -> {
-              // A simple value in the following byte; RFC 8949 §3.3 requires values 0..31 to use
-              // the single initial byte, so 0xF8 followed by a byte < 32 is non-canonical (CBOR-6).
-              int simple = readRawByte() & 0xFF;
-              if (simple < 32) {
-                throw new CborException("non-canonical simple value " + simple + " (0xF8 prefix)");
-              }
-            }
-            case 25 -> advance(2);
-            case 26 -> advance(4);
-            case 27 -> advance(8);
-            case 28, 29, 30 ->
-                throw new CborException(
-                    "reserved additional information " + ai + " in major type 7");
-            case 31 ->
-                throw new CborException(
-                    "unexpected break (0xFF) outside an indefinite-length item");
-            default -> {
-              /* ai < 24: false/true/null/undefined/simple value — no further bytes */
-            }
-          }
-        }
-        default -> throw new CborException("invalid CBOR major type " + major);
+      counts[sp] = count;
+      isMap[sp] = map;
+      sp++;
+      if (sp > highWater) {
+        highWater = sp;
       }
     }
   }

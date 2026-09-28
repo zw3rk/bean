@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.cbor;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -213,21 +214,52 @@ final class CborSkipTest {
     byte[] bomb = new byte[200_000];
     java.util.Arrays.fill(bomb, (byte) 0x81); // array(1), repeated
     CborException ex = assertThrows(CborException.class, () -> reader(bomb).skipValue());
-    assertTrue(ex.getMessage().contains("nesting depth"), ex.getMessage());
+    assertTrue(ex.getMessage().contains("end of CBOR input"), ex.getMessage());
+  }
+
+  /** {@code depth} single-element arrays closed by the integer 0. Length is {@code depth + 1}. */
+  private static byte[] nestedArray(int depth) {
+    byte[] payload = new byte[depth + 1];
+    java.util.Arrays.fill(payload, 0, depth, (byte) 0x81);
+    payload[depth] = 0x00;
+    return payload;
   }
 
   @Test
-  void rejectsNestingJustOverTheLoweredBound() {
-    // S-MED-01: MAX_NESTING_DEPTH was lowered from 65 536 to 8 192 — still well above the ~5 400
-    // depth reachable by the deepest maxTxSize-bounded native script (see
-    // skipsDeeplyNestedWellFormedStructureWithoutRejecting, above, which stays well under the new
-    // bound at 5 000) — to shrink the work-stack allocation an unauthenticated TxSubmission2 /
-    // BlockFetch peer can force via skipValue growth. 10 000 levels sat comfortably under the old
-    // 65 536 bound but must now be rejected under the new 8 192 one.
-    int depth = 10_000;
-    byte[] bomb = new byte[depth];
-    java.util.Arrays.fill(bomb, (byte) 0x81); // array(1), repeated
-    CborException ex = assertThrows(CborException.class, () -> reader(bomb).skipValue());
-    assertTrue(ex.getMessage().contains("nesting depth"), ex.getMessage());
+  void skipsWellFormedDeepNestingWithinTheInputLength() {
+    // (a) 10_000 containers, one byte each, closed by a one-byte integer. The real preprod
+    // script is 10_773 containers; this class must skip. The retired ~5_400 premise was wrong.
+    skipThenExpectSentinel(nestedArray(10_000));
+
+    // Deeper than the retired MAX_NESTING_DEPTH (90_112 + 1_100 + 3 + 2) and still one frame
+    // per byte, so the item fits in its own bytes. A fixed cap rejects a well-formed item.
+    assertDoesNotThrow(() -> skipThenExpectSentinel(nestedArray(100_000)));
+
+    // (b) A truncated 0x81 chain has no closing byte. End of input, not a depth error, and not
+    // an Error (OOM / StackOverflowError would fail this test as an uncaught Error).
+    byte[] truncated = new byte[10_000];
+    java.util.Arrays.fill(truncated, (byte) 0x81);
+    CborReader truncReader = reader(truncated);
+    CborException ex = assertThrows(CborException.class, () -> truncReader.skipValue());
+    assertTrue(ex.getMessage().contains("end of CBOR input"), ex.getMessage());
+
+    // (c) S-MED-01: the work stack gains at most one frame per input byte, so neither the depth
+    // reached nor the slots allocated may pass the input length. Checked on the deep well-formed
+    // item (the case the retired constant rejected) and on the truncated chain.
+    byte[] deep = nestedArray(100_000);
+    CborReader deepReader = reader(deep);
+    deepReader.skipValue();
+    assertTrue(
+        deepReader.skipStackHighWaterForTest() <= deep.length,
+        "high water " + deepReader.skipStackHighWaterForTest() + " exceeds " + deep.length);
+    assertTrue(
+        deepReader.skipStackCapacityForTest() <= deep.length,
+        "allocated " + deepReader.skipStackCapacityForTest() + " exceeds " + deep.length);
+    assertTrue(
+        truncReader.skipStackHighWaterForTest() <= truncated.length,
+        "high water " + truncReader.skipStackHighWaterForTest() + " exceeds " + truncated.length);
+    assertTrue(
+        truncReader.skipStackCapacityForTest() <= truncated.length,
+        "allocated " + truncReader.skipStackCapacityForTest() + " exceeds " + truncated.length);
   }
 }
