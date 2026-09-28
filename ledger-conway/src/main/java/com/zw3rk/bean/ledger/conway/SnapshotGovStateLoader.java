@@ -390,6 +390,39 @@ public final class SnapshotGovStateLoader {
     return out;
   }
 
+  /**
+   * WS11: {@code drepDelegs} (DRepState field 3) — credentialed DRep → stake credentials. A short
+   * DRepState (no delegator field) contributes an empty set, which callers must not read as "nobody
+   * delegates".
+   */
+  public static Map<Credential, java.util.Set<Credential>> decodeDRepDelegators(byte[] rawVState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
+    r.readArrayHeader();
+    Map<Credential, java.util.Set<Credential>> out = new LinkedHashMap<>();
+    forEachMapEntry(
+        r,
+        () -> {
+          Credential drep = readCredential(r);
+          long n = r.readArrayHeader();
+          if (n < 4) {
+            for (long i = 0; i < n; i++) {
+              r.skipValue();
+            }
+            return;
+          }
+          r.skipValue(); // expiry
+          r.skipValue(); // anchor
+          r.skipValue(); // deposit
+          java.util.Set<Credential> members = new java.util.LinkedHashSet<>();
+          ConwayCbor.forEachSetItem(r, () -> members.add(readCredential(r)));
+          for (long i = 4; i < n; i++) {
+            r.skipValue();
+          }
+          out.put(drep, members);
+        });
+    return out;
+  }
+
   public static java.util.Set<Credential> decodeRegisteredDReps(byte[] rawVState) {
     CborReader r = new CborReader(MemorySegment.ofArray(rawVState));
     r.readArrayHeader(); // VState = [vsDReps, vsCommitteeState, vsNumDormantEpochs]

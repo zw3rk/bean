@@ -1850,6 +1850,7 @@ public final class Mempool {
     v.setEpochOfSlot(epochOfSlot);
     v.setTreasury(treasury); // ISVALID-GAPS item 1; null leaves the treasury rule inert
     v.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2; null leaves it inert
+    v.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears this set
     // ISVALID-GAPS item 2 is gated on the protocol major, so the validator needs the enacted one.
     v.setProtocolMajor(protocolMajor);
     // Inside a pass this carries the pass's single instant onto a validator built mid-pass, so a
@@ -1884,6 +1885,20 @@ public final class Mempool {
     this.drepDelegations = drepDelegations;
     if (validator != null) {
       validator.setDRepDelegations(drepDelegations);
+    }
+  }
+
+  /**
+   * WS11: the {@code drepDelegs} index, forwarded to every validator. Null leaves an {@code
+   * unreg_drep} unable to name its delegators. An empty index is not "nobody delegates".
+   */
+  private volatile LedgerValidator.DRepDelegatorIndex drepDelegatorIndex;
+
+  /** Wire {@link #drepDelegatorIndex}; read per validator. */
+  public synchronized void setDRepDelegatorIndex(LedgerValidator.DRepDelegatorIndex index) {
+    this.drepDelegatorIndex = index;
+    if (validator != null) {
+      validator.setDRepDelegatorIndex(index);
     }
   }
 

@@ -202,6 +202,23 @@ public final class LedgerState implements RewardAccountView {
   private final Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
 
   /**
+   * WS11: credentialed DRep → the stake credentials in its {@code drepDelegs}. In memory only until
+   * the v10 checkpoint (WS12). {@link #restore} clears it. An empty map is unknown, not "nobody
+   * delegates": {@link #drepDelegationCleared} is the only negative answer, and it is empty after a
+   * restore, so a withdrawal is never rejected merely because this set was not persisted.
+   */
+  private final Map<Credential, Set<Credential>> drepDelegators = new HashMap<>();
+
+  /** Reverse of {@link #drepDelegators}, so a move or a stake deregistration is O(1). */
+  private final Map<Credential, Credential> stakeDRep = new HashMap<>();
+
+  /**
+   * Stake credentials whose DRep delegation was cleared by {@code unreg_drep} or stake
+   * deregistration. Not inferred from an absent {@link #drepDelegators} entry.
+   */
+  private final Set<Credential> clearedDrepDelegation = new HashSet<>();
+
+  /**
    * Pools scheduled to retire: pool id (hex) → the epoch the retirement takes effect. A
    * pool-retirement certificate records its target here; {@link #reapRetiredPools} drops the pool
    * when the chain crosses into that epoch (cardano-ledger's POOLREAP at the EPOCH rule). A
@@ -512,6 +529,136 @@ public final class LedgerState implements RewardAccountView {
         case StakeDelegationCerts.DRepDeregistration u -> removeDRepDeposit(u.drep());
         default -> throw new IllegalArgumentException("not a DRep certificate: " + cert);
       }
+    }
+    // WS11: drepDelegs, in wire order. Upstream clearDRepDelegations (GovCert.hs:246-254) drops the
+    // set on unreg_drep; a vote-delegation moves one stake credential; a stake deregistration
+    // removes it. Folded from delegatorChanges rather than `ordered` so the relative order of a
+    // vote-deleg and an unreg_drep is the certificate order.
+    for (StakeDelegationCerts.DRepDelegatorChange change : certs.delegatorChanges()) {
+      switch (change) {
+        case StakeDelegationCerts.DRepDelegatorChange.Move m ->
+            moveDRepDelegator(m.staker(), m.drep());
+        case StakeDelegationCerts.DRepDelegatorChange.DropDRep d -> dropDRepDelegators(d.drep());
+        case StakeDelegationCerts.DRepDelegatorChange.DropStake d -> dropStakeDelegator(d.staker());
+      }
+    }
+  }
+
+  /**
+   * The stake credentials currently in {@code drep}'s {@code drepDelegs}. Empty when this DRep has
+   * none <em>or</em> when the set is unknown (a restore before the v10 checkpoint). Callers must
+   * not treat empty as "nobody delegates".
+   */
+  public Set<Credential> delegatorsOf(Credential drep) {
+    Set<Credential> members = drepDelegators.get(drep);
+    return members == null || members.isEmpty() ? Set.of() : Set.copyOf(members);
+  }
+
+  /**
+   * Whether {@code staker}'s DRep delegation was cleared by an {@code unreg_drep} or a stake
+   * deregistration folded into this state. False after {@link #restore}: the cleared set is not
+   * checkpointed yet, and guessing "not delegated" would reject withdrawals the network accepts.
+   */
+  public boolean drepDelegationCleared(Credential staker) {
+    return clearedDrepDelegation.contains(staker);
+  }
+
+  /**
+   * Seed {@code drepDelegs} from a snapshot {@code VState}. Not journaled. Does not mark anyone
+   * cleared.
+   */
+  public void seedDRepDelegators(Map<Credential, Set<Credential>> byDrep) {
+    if (byDrep == null) {
+      return;
+    }
+    for (Map.Entry<Credential, Set<Credential>> e : byDrep.entrySet()) {
+      if (e.getKey() == null || e.getValue() == null) {
+        continue;
+      }
+      Set<Credential> members = new HashSet<>(e.getValue());
+      members.remove(null);
+      if (members.isEmpty()) {
+        continue;
+      }
+      drepDelegators.put(e.getKey(), members);
+      for (Credential staker : members) {
+        stakeDRep.put(staker, e.getKey());
+      }
+    }
+  }
+
+  private void moveDRepDelegator(Credential staker, Credential drep) {
+    Credential priorDrep = stakeDRep.get(staker);
+    boolean priorCleared = clearedDrepDelegation.contains(staker);
+    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorCleared));
+    detachDRepDelegator(staker);
+    clearedDrepDelegation.remove(staker);
+    if (drep != null) {
+      drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
+      stakeDRep.put(staker, drep);
+    }
+  }
+
+  private void dropStakeDelegator(Credential staker) {
+    Credential priorDrep = stakeDRep.get(staker);
+    boolean priorCleared = clearedDrepDelegation.contains(staker);
+    recordUndo(() -> restoreDRepDelegator(staker, priorDrep, priorCleared));
+    detachDRepDelegator(staker);
+    clearedDrepDelegation.add(staker);
+  }
+
+  private void dropDRepDelegators(Credential drep) {
+    Set<Credential> members = drepDelegators.get(drep);
+    if (members == null || members.isEmpty()) {
+      return;
+    }
+    List<Credential> copy = List.copyOf(members);
+    Map<Credential, Boolean> priorCleared = new HashMap<>();
+    for (Credential staker : copy) {
+      priorCleared.put(staker, clearedDrepDelegation.contains(staker));
+    }
+    recordUndo(
+        () -> {
+          for (Credential staker : copy) {
+            detachDRepDelegator(staker);
+            clearedDrepDelegation.remove(staker);
+            drepDelegators.computeIfAbsent(drep, k -> new HashSet<>()).add(staker);
+            stakeDRep.put(staker, drep);
+            if (Boolean.TRUE.equals(priorCleared.get(staker))) {
+              clearedDrepDelegation.add(staker);
+            }
+          }
+        });
+    for (Credential staker : copy) {
+      detachDRepDelegator(staker);
+      clearedDrepDelegation.add(staker);
+    }
+  }
+
+  private void detachDRepDelegator(Credential staker) {
+    Credential old = stakeDRep.remove(staker);
+    if (old == null) {
+      return;
+    }
+    Set<Credential> members = drepDelegators.get(old);
+    if (members == null) {
+      return;
+    }
+    members.remove(staker);
+    if (members.isEmpty()) {
+      drepDelegators.remove(old);
+    }
+  }
+
+  private void restoreDRepDelegator(Credential staker, Credential priorDrep, boolean priorCleared) {
+    detachDRepDelegator(staker);
+    clearedDrepDelegation.remove(staker);
+    if (priorDrep != null) {
+      drepDelegators.computeIfAbsent(priorDrep, k -> new HashSet<>()).add(staker);
+      stakeDRep.put(staker, priorDrep);
+    }
+    if (priorCleared) {
+      clearedDrepDelegation.add(staker);
     }
   }
 
@@ -3425,6 +3572,10 @@ public final class LedgerState implements RewardAccountView {
    */
   public void restore(Snapshot snap) {
     poolRegistrationEpochs.clear(); // C2: in memory only; unknown until registrations refold
+    // WS11: not in the checkpoint yet. Empty means unknown, not "nobody delegates".
+    drepDelegators.clear();
+    stakeDRep.clear();
+    clearedDrepDelegation.clear();
     snapshots =
         snap.snapshots()
             .map(s -> new StakeSnapshots(s.mark(), s.set(), s.go(), s.currentEpoch()))

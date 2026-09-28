@@ -1018,6 +1018,21 @@ public final class LedgerStateTracker
     return ledgerState;
   }
 
+  /** WS11: stake credentials in {@code drep}'s {@code drepDelegs}. Empty is unknown or none. */
+  public synchronized java.util.Set<com.zw3rk.bean.ledger.conway.Credential> drepDelegatorsOf(
+      com.zw3rk.bean.ledger.conway.Credential drep) {
+    return ledgerState.delegatorsOf(drep);
+  }
+
+  /**
+   * WS11: whether an {@code unreg_drep} or stake deregistration folded here cleared {@code
+   * staker}. False when the set was not restored (pre-v10 checkpoint).
+   */
+  public synchronized boolean drepDelegationCleared(
+      com.zw3rk.bean.ledger.conway.Credential staker) {
+    return ledgerState.drepDelegationCleared(staker);
+  }
+
   /**
    * Immutable targeted parent-state snapshot for phase-1 certificate validation. Resolving the
    * requested stake credentials and pools under this monitor makes the projection atomic with

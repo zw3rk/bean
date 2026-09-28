@@ -21,6 +21,8 @@ import static com.zw3rk.bean.node.GovernanceBoot.enactedProtocolMajor;
 
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -112,8 +114,24 @@ public final class StatefulValidationWiring {
       mempool.requireCertState();
       // ISVALID-GAPS item 1: the treasury-value rule. Enforced at admission, monitored on blocks.
       mempool.setTreasury(ledgerStateTracker::treasuryInEpoch);
+      // WS11: drepDelegs lives on the ledger. Empty after a pre-v10 restore is unknown, not a
+      // reject. The boolean delegation view stays the governance tracker's.
+      LedgerValidator.DRepDelegatorIndex delegators =
+          new LedgerValidator.DRepDelegatorIndex() {
+            @Override
+            public java.util.Set<Credential> delegatorsOf(Credential drep) {
+              return ledgerStateTracker.drepDelegatorsOf(drep);
+            }
+
+            @Override
+            public boolean cleared(Credential staker) {
+              return ledgerStateTracker.drepDelegationCleared(staker);
+            }
+          };
+      mempool.setDRepDelegatorIndex(delegators);
       if (blockValidator != null) {
         blockValidator.setTreasury(ledgerStateTracker::treasuryInEpoch);
+        blockValidator.setDRepDelegatorIndex(delegators);
         blockValidator.setRewardAccounts(ledgerStateTracker);
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
         blockValidator.requireValidationCertState();
