@@ -30,8 +30,10 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
@@ -39,6 +41,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -159,15 +162,74 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
-   * Whether a ledger checkpoint carries the pulser freeze the next boundary consumes: the freeze
-   * taken at the boundary into the checkpoint's epoch. {@code GovStateCheckpointCodec} does not
-   * store it (WS29 owns that format bump). Without the freeze, TRUST resume ratifies the next
-   * boundary from an end-of-epoch capture that includes that epoch's votes (WS25 High 3). Until
-   * the freeze is persisted this is false, and boot fresh-folds from the snapshot, which carries
-   * the forced {@code DRComplete}.
+   * Whether {@code dbDir} holds a pulser-freeze sidecar whose point is {@code settledPoint} and
+   * whose payload decodes. The gov checkpoint codec does not store the freeze (WS29 owns that
+   * bump). A checkpoint without a matching sidecar must not be TRUST-resumed.
    */
-  public static boolean checkpointCarriesPulserFreeze() {
-    return false;
+  public static boolean checkpointCarriesPulserFreeze(Path dbDir, Point settledPoint) {
+    if (dbDir == null || settledPoint == null) {
+      return false;
+    }
+    try {
+      return PulserFreezeSidecarStore.load(dbDir, settledPoint)
+          .filter(PulserFreezeSidecarCodec::decodable)
+          .isPresent();
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  /**
+   * Bytes to write beside the checkpoint for the freeze taken at the boundary into {@code point}'s
+   * epoch. Empty when this monitor has no such freeze.
+   */
+  public synchronized Optional<byte[]> exportPulserSidecar(Point point) {
+    if (point == null) {
+      return Optional.empty();
+    }
+    try {
+      long epoch = epochs.epochOf(point.slotNo());
+      PulserFreeze stored = rememberedFreeze(epoch);
+      if (stored == null || stored.gov() == null || stored.inputs() == null) {
+        return Optional.empty();
+      }
+      return Optional.of(
+          PulserFreezeSidecarCodec.encode(
+              epoch, stored.gov(), stored.inputs(), stored.pparams(), stored.relation()));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: pulser sidecar for slot " + point.slotNo() + " not written: " + e);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Install a sidecar payload whose epoch is {@code point}'s epoch. Later blocks in that epoch do
+   * not arm. The next boundary consumes this freeze, not the live gov.
+   */
+  public synchronized boolean installPulserSidecar(Point point, byte[] payload) {
+    if (point == null || payload == null) {
+      return false;
+    }
+    PulserFreezeSidecarCodec.Decoded decoded = PulserFreezeSidecarCodec.decode(payload);
+    if (decoded == null) {
+      return false;
+    }
+    long epoch = epochs.epochOf(point.slotNo());
+    if (decoded.epoch() != epoch || decoded.gov() == null || decoded.inputs() == null) {
+      return false;
+    }
+    byte[] pp = decoded.pparams() == null ? new byte[0] : decoded.pparams();
+    GovRelation rel = decoded.relation() == null ? GovRelation.ROOT : decoded.relation();
+    rememberFreeze(epoch, new PulserFreeze(decoded.gov(), decoded.inputs(), pp, rel));
+    if (lastMonitoredEpoch < epoch) {
+      lastMonitoredEpoch = epoch;
+    }
+    if (capturedThroughEpoch < epoch) {
+      capturedThroughEpoch = epoch;
+    }
+    return true;
   }
 
   private long lastMonitoredEpoch = Long.MIN_VALUE;

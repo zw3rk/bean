@@ -326,7 +326,14 @@ final class StorageStage {
     // kept) vs snapshot-seeded.
     OverlayResume overlayResume =
         resumeSnapshotOverlay(
-            snapshotUtxo, basePoint, snapshotStateBytes, trustResume, chainDb, snapshotPoint);
+            snapshotUtxo,
+            basePoint,
+            snapshotStateBytes,
+            trustResume,
+            chainDb,
+            snapshotPoint,
+            dbDir,
+            ledgerResume.map(v -> v.checkpoint().settledPoint()).orElse(null));
     snapshotPoint = overlayResume.snapshotPoint();
     final boolean sigmaResume = overlayResume.sigmaResume();
 

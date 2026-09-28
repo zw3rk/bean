@@ -99,6 +99,27 @@ final class ValidationStage {
       // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
       ratifyMonitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
     }
+    if (ratifyMonitor != null) {
+      var checkpointer = localServices.ledgerCheckpointerRef().get();
+      if (checkpointer != null) {
+        checkpointer.setPulserSidecar(ratifyMonitor::exportPulserSidecar);
+      }
+      if (bootStorage.sigmaResume() && bootStorage.ledgerResume().isPresent()) {
+        com.zw3rk.bean.network.protocols.Point settled =
+            bootStorage.ledgerResume().get().checkpoint().settledPoint();
+        byte[] payload =
+            com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore.load(
+                    bootConfig.dbDir(), settled)
+                .orElse(null);
+        if (payload == null || !ratifyMonitor.installPulserSidecar(settled, payload)) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "↻ #157 TRUST resume has no usable pulser sidecar at slot "
+                  + settled.slotNo()
+                  + " — the monitor will not ratify until a boundary-taken freeze exists");
+        }
+      }
+    }
     if (ratifyMonitor == null && bootStorage.fromGenesisMempoolBase() != null) {
       LOG.log(
           System.Logger.Level.WARNING,

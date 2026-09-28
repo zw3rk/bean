@@ -155,14 +155,17 @@ final class SnapshotBoot {
       byte[] snapshotStateBytes,
       boolean trustResume,
       ChainDb chainDb,
-      Point snapshotPoint) {
+      Point snapshotPoint,
+      java.nio.file.Path dbDir,
+      Point checkpointPoint) {
     boolean sigmaResumeEngaged = false;
     if (snapshotUtxo != null && basePoint != null && snapshotUtxo.currentPoint() != null) {
       LedgerPoint resume = snapshotUtxo.currentPoint();
-      // The checkpoint does not carry the pulser freeze the next boundary consumes. TRUST
-      // without it ratifies that boundary from this epoch's votes (WS25 High 3). Fresh-fold
+      // TRUST without the pulser sidecar ratifies the next boundary from this epoch's votes
+      // (WS25 High 3). A sidecar whose point is not the checkpoint's is ignored. Fresh-fold
       // from the snapshot instead; the snapshot's forced DRComplete is the pulser.
-      boolean trustLedger = trustResume && RatifyMonitor.checkpointCarriesPulserFreeze();
+      boolean trustLedger =
+          trustResume && RatifyMonitor.checkpointCarriesPulserFreeze(dbDir, checkpointPoint);
       if (trustResume && !trustLedger) {
         LOG.log(
             System.Logger.Level.WARNING,

@@ -1,0 +1,367 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
+import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.SpoStake;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.ledger.conway.VoteTally.DefaultVote;
+import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
+import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Payload of the pulser-freeze sidecar. The gov bytes are the existing gov checkpoint codec. This
+ * class does not change that codec's format. Predicates are stored as the values they return for
+ * the proposals and DReps in this freeze, so a resume tallies the same set.
+ */
+final class PulserFreezeSidecarCodec {
+
+  private static final int ARITY = 12;
+
+  record Decoded(long epoch, GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {}
+
+  private PulserFreezeSidecarCodec() {}
+
+  static boolean decodable(byte[] payload) {
+    return decode(payload) != null;
+  }
+
+  static byte[] encode(
+      long epoch, GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {
+    CborWriter w = new CborWriter().writeArrayHeader(ARITY);
+    w.writeUInt(epoch);
+    w.writeBytes(GovStateCheckpointCodec.encode(gov, VoteDelegationState.EMPTY));
+    w.writeBytes(pparams == null ? new byte[0] : pparams);
+    writeRelation(w, relation == null ? GovRelation.ROOT : relation);
+    writeDReps(w, inputs.dRepDistribution(), inputs.dRepExpired());
+    writeSpos(w, inputs.spoStakes());
+    w.writeUInt(inputs.totalActiveStake());
+    writeCommittee(w, inputs.committee());
+    w.writeInt(inputs.treasury());
+    writeExpired(w, inputs.dRepDistribution(), inputs.dRepExpired());
+    writeYes(w, gov, inputs);
+    writeExpiry(w, gov, inputs);
+    return w.toByteArray();
+  }
+
+  static Decoded decode(byte[] payload) {
+    if (payload == null || payload.length == 0) {
+      return null;
+    }
+    try {
+      CborReader r = new CborReader(MemorySegment.ofArray(payload));
+      if (r.readArrayHeader() != ARITY) {
+        return null;
+      }
+      long epoch = r.readUInt();
+      GovState gov =
+          GovStateCheckpointCodec.decode(CborSegments.bytes(r.readByteString())).gov();
+      byte[] pparams = CborSegments.bytes(r.readByteString());
+      GovRelation relation = readRelation(r);
+      Map<DRep, Long> drep = readDReps(r);
+      List<SpoStake> spos = readSpos(r);
+      long total = r.readUInt();
+      CommitteeState committee = readCommittee(r);
+      long treasury = r.readInt();
+      Set<Credential> expired = readExpired(r);
+      Map<GovActionId, Boolean> yes = readYes(r);
+      Map<GovActionId, Long> expiry = readExpiry(r);
+      Inputs inputs =
+          new Inputs(
+              new DRepStakeDistribution(drep),
+              expired::contains,
+              spos,
+              total,
+              committee,
+              id -> expiry.getOrDefault(id, Long.MAX_VALUE),
+              treasury,
+              (dRep, action) -> Boolean.TRUE.equals(yes.get(action)));
+      return new Decoded(epoch, gov, inputs, pparams, relation);
+    } catch (RuntimeException ignored) {
+      return null;
+    }
+  }
+
+  private static void writeRelation(CborWriter w, GovRelation relation) {
+    w.writeArrayHeader(4);
+    writeId(w, relation.committee());
+    writeId(w, relation.constitution());
+    writeId(w, relation.hardFork());
+    writeId(w, relation.pparams());
+  }
+
+  private static GovRelation readRelation(CborReader r) {
+    if (r.readArrayHeader() != 4) {
+      throw new IllegalStateException("relation");
+    }
+    return new GovRelation(readId(r), readId(r), readId(r), readId(r));
+  }
+
+  private static void writeId(CborWriter w, Optional<GovActionId> id) {
+    if (id.isEmpty()) {
+      w.writeArrayHeader(0);
+      return;
+    }
+    GovActionId g = id.get();
+    w.writeArrayHeader(2).writeBytes(g.txId()).writeUInt(g.index());
+  }
+
+  private static Optional<GovActionId> readId(CborReader r) {
+    long n = r.readArrayHeader();
+    if (n == 0) {
+      return Optional.empty();
+    }
+    if (n != 2) {
+      throw new IllegalStateException("gov id");
+    }
+    return Optional.of(new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()));
+  }
+
+  private static void writeDReps(CborWriter w, DRepStakeDistribution distr, java.util.function.Predicate<Credential> expired) {
+    Map<DRep, Long> per = distr == null ? Map.of() : distr.perDRep();
+    w.writeArrayHeader(per.size());
+    for (Map.Entry<DRep, Long> e : per.entrySet()) {
+      DRep drep = e.getKey();
+      if (drep instanceof DRep.Credentialed c) {
+        w.writeArrayHeader(4).writeUInt(0);
+        writeCred(w, c.credential());
+        w.writeUInt(e.getValue());
+      } else if (drep instanceof DRep.Abstain) {
+        w.writeArrayHeader(2).writeUInt(1).writeUInt(e.getValue());
+      } else if (drep instanceof DRep.NoConfidence) {
+        w.writeArrayHeader(2).writeUInt(2).writeUInt(e.getValue());
+      } else {
+        throw new IllegalStateException("drep");
+      }
+    }
+    // expired is written separately; the parameter keeps the call site honest about the image.
+    if (expired == null) {
+      throw new IllegalStateException("expired");
+    }
+  }
+
+  private static Map<DRep, Long> readDReps(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<DRep, Long> out = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      long fields = r.readArrayHeader();
+      long tag = r.readUInt();
+      if (tag == 0) {
+        if (fields != 4) {
+          throw new IllegalStateException("drep cred");
+        }
+        Credential c = readCred(r);
+        out.put(new DRep.Credentialed(c), r.readUInt());
+      } else if (tag == 1) {
+        out.put(new DRep.Abstain(), r.readUInt());
+      } else if (tag == 2) {
+        out.put(new DRep.NoConfidence(), r.readUInt());
+      } else {
+        throw new IllegalStateException("drep tag");
+      }
+    }
+    return out;
+  }
+
+  private static void writeExpired(
+      CborWriter w, DRepStakeDistribution distr, java.util.function.Predicate<Credential> expired) {
+    List<Credential> hit = new ArrayList<>();
+    if (distr != null && expired != null) {
+      for (DRep drep : distr.perDRep().keySet()) {
+        if (drep instanceof DRep.Credentialed c && expired.test(c.credential())) {
+          hit.add(c.credential());
+        }
+      }
+    }
+    w.writeArrayHeader(hit.size());
+    for (Credential c : hit) {
+      writeCred(w, c);
+    }
+  }
+
+  private static Set<Credential> readExpired(CborReader r) {
+    long n = r.readArrayHeader();
+    Set<Credential> out = new HashSet<>();
+    for (long i = 0; i < n; i++) {
+      out.add(readCred(r));
+    }
+    return out;
+  }
+
+  private static void writeSpos(CborWriter w, List<SpoStake> stakes) {
+    List<SpoStake> list = stakes == null ? List.of() : stakes;
+    w.writeArrayHeader(list.size());
+    for (SpoStake s : list) {
+      w.writeArrayHeader(4);
+      writeCred(w, s.poolId());
+      w.writeUInt(s.stake()).writeUInt(s.defaultVote().ordinal());
+    }
+  }
+
+  private static List<SpoStake> readSpos(CborReader r) {
+    long n = r.readArrayHeader();
+    List<SpoStake> out = new ArrayList<>();
+    DefaultVote[] votes = DefaultVote.values();
+    for (long i = 0; i < n; i++) {
+      if (r.readArrayHeader() != 4) {
+        throw new IllegalStateException("spo");
+      }
+      Credential pool = readCred(r);
+      long stake = r.readUInt();
+      int ordinal = (int) r.readUInt();
+      if (ordinal < 0 || ordinal >= votes.length) {
+        throw new IllegalStateException("default vote");
+      }
+      out.add(new SpoStake(pool, stake, votes[ordinal]));
+    }
+    return out;
+  }
+
+  private static void writeCommittee(CborWriter w, CommitteeState committee) {
+    CommitteeState c =
+        committee == null
+            ? new CommitteeState(List.of(), Ratio.ZERO, false, false)
+            : committee;
+    w.writeArrayHeader(5);
+    w.writeArrayHeader(c.members().size());
+    for (CommitteeMember m : c.members()) {
+      if (m.hotCredential().isPresent()) {
+        Credential hot = m.hotCredential().get();
+        w.writeArrayHeader(4)
+            .writeBool(true)
+            .writeBool(hot.isScript())
+            .writeBytes(hot.hash())
+            .writeBool(m.active());
+      } else {
+        w.writeArrayHeader(2).writeBool(false).writeBool(m.active());
+      }
+    }
+    w.writeInteger(c.quorum().numerator()).writeInteger(c.quorum().denominator());
+    w.writeBool(c.elected()).writeBool(c.healthy());
+  }
+
+  private static CommitteeState readCommittee(CborReader r) {
+    if (r.readArrayHeader() != 5) {
+      throw new IllegalStateException("committee");
+    }
+    long n = r.readArrayHeader();
+    List<CommitteeMember> members = new ArrayList<>();
+    for (long i = 0; i < n; i++) {
+      long fields = r.readArrayHeader();
+      boolean hot = r.readBool();
+      if (hot) {
+        if (fields != 4) {
+          throw new IllegalStateException("member");
+        }
+        boolean script = r.readBool();
+        byte[] hash = CborSegments.bytes(r.readByteString());
+        Credential cred = script ? Credential.scriptHash(hash) : Credential.keyHash(hash);
+        members.add(new CommitteeMember(Optional.of(cred), r.readBool()));
+      } else {
+        members.add(new CommitteeMember(Optional.empty(), r.readBool()));
+      }
+    }
+    Ratio quorum = new Ratio(r.readBigInteger(), r.readBigInteger());
+    return new CommitteeState(members, quorum, r.readBool(), r.readBool());
+  }
+
+  private static void writeYes(CborWriter w, GovState gov, Inputs inputs) {
+    List<GovActionId> ids = new ArrayList<>(gov.tabledProposals().keySet());
+    w.writeArrayHeader(ids.size());
+    for (GovActionId id : ids) {
+      boolean counts = false;
+      try {
+        counts = inputs.dRepYesProof().provablyActive(null, id);
+      } catch (RuntimeException ignored) {
+        counts = false;
+      }
+      w.writeArrayHeader(3).writeBytes(id.txId()).writeUInt(id.index()).writeBool(counts);
+    }
+  }
+
+  private static Map<GovActionId, Boolean> readYes(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<GovActionId, Boolean> out = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      if (r.readArrayHeader() != 3) {
+        throw new IllegalStateException("yes");
+      }
+      out.put(
+          new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()),
+          r.readBool());
+    }
+    return out;
+  }
+
+  private static void writeExpiry(CborWriter w, GovState gov, Inputs inputs) {
+    List<GovActionId> ids = new ArrayList<>(gov.tabledProposals().keySet());
+    w.writeArrayHeader(ids.size());
+    for (GovActionId id : ids) {
+      long exp;
+      try {
+        exp = inputs.expiresAfter().applyAsLong(id);
+      } catch (RuntimeException ignored) {
+        exp = Long.MAX_VALUE;
+      }
+      w.writeArrayHeader(3).writeBytes(id.txId()).writeUInt(id.index()).writeInt(exp);
+    }
+  }
+
+  private static Map<GovActionId, Long> readExpiry(CborReader r) {
+    long n = r.readArrayHeader();
+    Map<GovActionId, Long> out = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      if (r.readArrayHeader() != 3) {
+        throw new IllegalStateException("expiry");
+      }
+      out.put(
+          new GovActionId(CborSegments.bytes(r.readByteString()), (int) r.readUInt()),
+          r.readInt());
+    }
+    return out;
+  }
+
+  private static void writeCred(CborWriter w, Credential c) {
+    w.writeBool(c.isScript()).writeBytes(c.hash());
+  }
+
+  private static Credential readCred(CborReader r) {
+    boolean script = r.readBool();
+    byte[] hash = CborSegments.bytes(r.readByteString());
+    return script ? Credential.scriptHash(hash) : Credential.keyHash(hash);
+  }
+}

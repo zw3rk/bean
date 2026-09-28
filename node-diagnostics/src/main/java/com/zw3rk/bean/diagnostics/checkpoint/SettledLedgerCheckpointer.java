@@ -79,6 +79,17 @@ public final class SettledLedgerCheckpointer {
   private long cursorBlockNo; // Long.MIN_VALUE until the first stored block is folded
   private long lastWrittenSlot = Long.MIN_VALUE;
 
+  /**
+   * Payload of the pulser sidecar for a settled point, or empty when the live monitor has no
+   * freeze for that epoch. Set after the monitor exists. Absent keeps the checkpoint without a
+   * sidecar, and the next boot fresh-folds.
+   */
+  private java.util.function.Function<Point, Optional<byte[]>> pulserSidecar = point -> Optional.empty();
+
+  public void setPulserSidecar(java.util.function.Function<Point, Optional<byte[]>> source) {
+    this.pulserSidecar = source == null ? point -> Optional.empty() : source;
+  }
+
   /** Best-effort write outcome plus the immutable input consumed by this pass. */
   public record AdvanceResult(
       Optional<Long> writtenSlot, long blocksScanned, long immutableBytesScanned) {
@@ -219,6 +230,17 @@ public final class SettledLedgerCheckpointer {
       byte[] gov =
           GovStateCheckpointCodec.encode(settledGov.govState(), settledGov.delegationState());
       LedgerCheckpointStore.write(dbDir, new LedgerCheckpoint(settledPoint, sigma, gov));
+      try {
+        Optional<byte[]> pulser = pulserSidecar.apply(settledPoint);
+        if (pulser.isPresent()) {
+          PulserFreezeSidecarStore.write(dbDir, settledPoint, pulser.get());
+        }
+      } catch (RuntimeException | java.io.IOException sidecarFailed) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "[ledger-checkpoint] pulser sidecar not written (TRUST stays on the fresh fold): "
+                + sidecarFailed);
+      }
       lastWrittenSlot = cursorSlot;
       return result(Optional.of(cursorSlot), budget);
     } catch (RuntimeException | java.io.IOException best) {
