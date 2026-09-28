@@ -511,6 +511,12 @@ final class GovernanceBoot {
                 oneShotEnactSink(
                     blockValidator, mempool, rewardParamsSink, snapshotQueryState::enact))
             : null;
+    // L-A4r-AHEAD: what the boundary after the snapshot enacts is already decided in the snapshot,
+    // so a candidate fork that crosses it before the live tip does is judged under it. Not on a
+    // TRUST resume, whose tip can be epochs past the snapshot's.
+    if (govSeed != null && blockValidator != null && !sigmaResume) {
+      scheduleSnapshotNextEpoch(blockValidator, snapshotStateBytes, govSeed.bootstrapEpoch());
+    }
     if (govSeed != null) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -540,6 +546,48 @@ final class GovernanceBoot {
             govEpochs,
             basePoint,
             treasury));
+  }
+
+  /**
+   * L-A4r-AHEAD: schedule, in {@code blockValidator}'s per-epoch history, the parameters and
+   * protocol major the boundary into {@code bootstrapEpoch + 1} puts in force, read from the
+   * snapshot's {@code futurePParams} ({@link SnapshotGovStateLoader#decodeNextEpochPParams}). Only
+   * a change is scheduled, and the live validator is not touched. A decode failure schedules
+   * nothing, which keeps the previous behaviour (the latest known parameters and major).
+   * Package-visible for the regression test.
+   *
+   * @return whether a change was scheduled
+   */
+  static boolean scheduleSnapshotNextEpoch(
+      BlockValidator blockValidator, byte[] snapshotStateBytes, long bootstrapEpoch) {
+    try {
+      Optional<byte[]> next =
+          SnapshotGovStateLoader.decodeNextEpochPParams(
+              SnapshotLoader.rawConwayGovState(snapshotStateBytes));
+      if (next.isEmpty()
+          || java.util.Arrays.equals(
+              next.orElseThrow(), SnapshotLoader.rawProtocolParams(snapshotStateBytes))) {
+        return false;
+      }
+      byte[] pp = next.orElseThrow();
+      ProtocolParams params = SnapshotLoader.protocolParamsFromArray(pp);
+      int major = Math.toIntExact(Enact.protocolVersionOf(pp).major());
+      blockValidator.scheduleProtocolParams(bootstrapEpoch + 1, params, major);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚖️  epoch %d parameters are decided in the snapshot (protocol major %d); candidate"
+                  + " forks crossing that boundary are judged under them (L-A4r-AHEAD)",
+              bootstrapEpoch + 1, major));
+      return true;
+    } catch (RuntimeException unreadable) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "snapshot futurePParams unreadable; candidate forks past the snapshot's epoch keep the"
+              + " latest known parameters: "
+              + unreadable);
+      return false;
+    }
   }
 
   /**

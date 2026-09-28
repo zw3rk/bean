@@ -404,6 +404,54 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * L-A4r-AHEAD: the raw {@code PParams} array that the boundary after the snapshot's epoch puts in
+   * force, from {@code futurePParams} ({@code ConwayGovState} idx 5), or empty when that boundary
+   * changes nothing and {@code curPParams} carries over.
+   *
+   * <p>Upstream decides this one epoch early. The pulser started at the boundary into the
+   * snapshot's epoch E ratifies from state frozen there, and the boundary into E+1 sets {@code
+   * cgsCurPParams} to {@code nextEpochPParams govState0} ({@code Conway/Rules/Epoch.hs}), which
+   * reads this field.
+   *
+   * <p>{@code FuturePParams} encodes as a sum ({@code State/Governance.hs}): {@code [0]} no update,
+   * {@code [1, pp]} a definite update, {@code [2, maybe pp]} a potential one, where {@code maybe}
+   * is {@code []} or {@code [pp]}. Encoding forces the potential value, so it is the pulser's
+   * result. It becomes definite at the first block in the last two stability windows of E ({@code
+   * solidifyNextEpochPParams}); a potential update is taken as the result because a chain with no
+   * block in those {@code 6k/f} slots violates chain growth.
+   *
+   * @throws IllegalArgumentException on an unknown sum tag or an indefinite-length container
+   */
+  public static Optional<byte[]> decodeNextEpochPParams(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    if (r.readArrayHeader() < 6) {
+      throw new IllegalArgumentException("ConwayGovState has no futurePParams field");
+    }
+    for (int i = 0; i < 5; i++) {
+      r.skipValue(); // proposals, committee, constitution, curPParams, prevPParams
+    }
+    long length = r.readArrayHeader();
+    long tag = r.readUInt();
+    if (tag == 0 && length == 1) {
+      return Optional.empty(); // NoPParamsUpdate
+    }
+    if (tag == 1 && length == 2) {
+      return Optional.of(r.readRawItem().toArray(ValueLayout.JAVA_BYTE)); // DefinitePParamsUpdate
+    }
+    if (tag == 2 && length == 2) {
+      long present = r.readArrayHeader(); // PotentialPParamsUpdate (Maybe PParams)
+      if (present == 0) {
+        return Optional.empty();
+      }
+      if (present == 1) {
+        return Optional.of(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      }
+    }
+    throw new IllegalArgumentException(
+        "unexpected futurePParams encoding: tag " + tag + ", length " + length);
+  }
+
+  /**
    * L-RATFRZ: each snapshot proposal's {@code gasProposedIn} — field 5 of the verbatim {@code
    * GovActionState} ({@link #loadProposalGovActionStatesRaw}).
    */

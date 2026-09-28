@@ -92,6 +92,11 @@ public final class BlockValidator {
   /** L-A4r: the protocol major enacted on entry to each epoch (see {@link #forkForEpoch}). */
   private final NavigableMap<Long, Integer> enactedMajorByEpoch = new TreeMap<>();
 
+  /** L-A4r-AHEAD: see {@link #scheduleProtocolParams}; {@code null} when nothing is scheduled. */
+  private Scheduled scheduled;
+
+  private record Scheduled(long epoch, ProtocolParams params, int major) {}
+
   private final int networkId;
   private final boolean enforce;
 
@@ -290,6 +295,9 @@ public final class BlockValidator {
   /** Record parameters enacted on entry to {@code effectiveEpoch}. */
   public synchronized void refreshProtocolParams(long effectiveEpoch, ProtocolParams updated) {
     this.pparams = updated;
+    if (scheduled != null && effectiveEpoch >= scheduled.epoch()) {
+      scheduled = null; // L-A4r-AHEAD: the live tip's own enactment wins
+    }
     protocolParamsByEpoch.put(effectiveEpoch, updated);
     while (protocolParamsByEpoch.size() > MAX_PPARAM_HISTORY) {
       protocolParamsByEpoch.pollFirstEntry();
@@ -318,14 +326,19 @@ public final class BlockValidator {
    * The protocol major in force for {@code epoch} (L-A4r). With no enactment recorded after {@code
    * epoch}, that is the live major; otherwise it is the major recorded at or before {@code epoch},
    * with the major in force when the source was wired as the base. A candidate epoch beyond the
-   * live tip's gets the live major: the enactment at a boundary the live tip has not crossed is not
-   * known yet — the same approximation {@link #protocolParamsForEpoch} makes. The live source is
-   * read outside this object's monitor, as {@link #setEnactedProtocolMajor} does.
+   * live tip's gets the scheduled major when one is known ({@link #scheduleProtocolParams}, L-A4r-
+   * AHEAD), else the live major. The live source is read outside this object's monitor, as {@link
+   * #setEnactedProtocolMajor} does.
    */
   int enactedProtocolMajorForEpoch(long epoch) {
     Integer historical = null;
     synchronized (this) {
-      if (enactedMajorByEpoch.higherKey(epoch) != null) {
+      Scheduled ahead = scheduledFor(epoch);
+      if (ahead != null && enactedProtocolMajor != null) {
+        // L-A4r-AHEAD: only beside a wired live major; unwired, the whole path stays on the
+        // compiled-in default.
+        historical = ahead.major();
+      } else if (enactedMajorByEpoch.higherKey(epoch) != null) {
         Map.Entry<Long, Integer> inForce = enactedMajorByEpoch.floorEntry(epoch);
         historical = inForce == null ? null : inForce.getValue();
       }
@@ -354,7 +367,32 @@ public final class BlockValidator {
     return Optional.of(fork);
   }
 
+  /**
+   * L-A4r-AHEAD: the parameters and protocol major in force from an epoch the live tip has not
+   * entered, when they are already decided. Upstream fixes the enactment at the boundary into E+1
+   * one epoch early: the pulser started at the boundary into E ratifies from state frozen there, so
+   * both branches of a fork that crosses E+1 enact the same thing. This records history only; the
+   * live parameters and the live major are not changed. A later enactment recorded at or after
+   * {@code epoch} replaces it, and a schedule behind the recorded history is ignored.
+   */
+  public synchronized void scheduleProtocolParams(long epoch, ProtocolParams params, int major) {
+    if (params == null || protocolParamsByEpoch.ceilingKey(epoch) != null) {
+      return;
+    }
+    scheduled = new Scheduled(epoch, params, major);
+  }
+
+  /** The schedule in force for {@code epoch}, or {@code null}. Caller holds the monitor. */
+  private Scheduled scheduledFor(long epoch) {
+    Scheduled s = scheduled;
+    return s != null && epoch >= s.epoch() ? s : null;
+  }
+
   synchronized Optional<ProtocolParams> protocolParamsForEpoch(long epoch) {
+    Scheduled ahead = scheduledFor(epoch);
+    if (ahead != null) {
+      return Optional.of(ahead.params());
+    }
     Map.Entry<Long, ProtocolParams> effective = protocolParamsByEpoch.floorEntry(epoch);
     return effective == null ? Optional.empty() : Optional.of(effective.getValue());
   }
