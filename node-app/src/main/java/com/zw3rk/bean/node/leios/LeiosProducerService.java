@@ -1354,6 +1354,45 @@ public final class LeiosProducerService {
   }
 
   /**
+   * Parameters that seat the committee of {@code epoch} (C3).
+   *
+   * <p>Upstream stores {@code ppLeiosCommitteeSize} on the mark and {@code mkSetSnapShot} seats
+   * epoch {@code msEpochNo + 1} with that size. Dijkstra SNAP runs after enactment, so the size
+   * captured with the mark is the size in force in {@code epoch - 1}. τ and every other field stay
+   * those in force in {@code epoch} ({@code getCurrentThreshold}). W35 does not read {@code
+   * committeeSize}, so a size-only difference does not move a W35 seat.
+   *
+   * <p>When the size is unchanged this returns {@code paramsFor.apply(epoch)} itself. A stable
+   * network therefore seats on the same object it did before the split. Epoch 0 has no previous
+   * mark; it seats with its own size.
+   *
+   * <p>The vote committee (boot and refresh) and the certificate committee both call this, so the
+   * two cannot pick different sizes.
+   */
+  public static LeiosParams seatingParamsFor(
+      java.util.function.LongFunction<LeiosParams> paramsFor, long epoch) {
+    java.util.Objects.requireNonNull(paramsFor, "paramsFor");
+    LeiosParams inForce = paramsFor.apply(epoch);
+    long capturedSize = paramsFor.apply(Math.max(0L, epoch - 1L)).committeeSize();
+    if (inForce.committeeSize() == capturedSize) {
+      return inForce;
+    }
+    return new LeiosParams(
+        inForce.lHdr(),
+        inForce.lVote(),
+        inForce.lDiff(),
+        inForce.sizeRb(),
+        inForce.sizeEb(),
+        inForce.sizeEbTx(),
+        inForce.sigmaCNum(),
+        inForce.sigmaCDen(),
+        inForce.tauNum(),
+        inForce.tauDen(),
+        capturedSize,
+        inForce.minCertificationGap());
+  }
+
+  /**
    * Build the live producer service from the active pool stake distribution joined with each pool's
    * registered {@code leios_key} ({@link LeiosBlsStakeLoader#join}), plus this bean's own pools and
    * their operator BLS signing keys. Returns empty when the join carried nothing or no local pool
@@ -1733,7 +1772,8 @@ public final class LeiosProducerService {
             w32Distribution,
             w32Operators,
             localPoolIds,
-            paramsForEpoch.apply(sourceEpoch), // L-GOVPARAM: the size in force in that epoch
+            // C3: size from the mark (epoch-1). τ and the other fields stay epoch E's.
+            seatingParamsFor(paramsForEpoch, sourceEpoch),
             LeiosPrototype.active());
     CommitteeState installed = null;
     boolean suspensionImposed = false;

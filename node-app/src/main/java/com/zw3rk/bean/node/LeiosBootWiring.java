@@ -499,7 +499,8 @@ final class LeiosBootWiring {
                   w32Input.get(),
                   credentials.operatorSecretsByPoolIdHex(),
                   credentials.localPoolIds(),
-                  leiosParamsForEpoch.apply(epoch), // L-GOVPARAM: what is in force NOW
+                  // C3: seat with the size captured on the mark. τ stays epoch E's (seatingParamsFor).
+                  LeiosProducerService.seatingParamsFor(leiosParamsForEpoch, epoch),
                   mempool,
                   new LeiosProducerStore())
               .orElse(null);
