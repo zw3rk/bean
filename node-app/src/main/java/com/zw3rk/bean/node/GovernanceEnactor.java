@@ -97,6 +97,19 @@ public final class GovernanceEnactor implements BlockSink {
   private final java.util.function.LongSupplier treasury;
   private final BiConsumer<Long, byte[]> enact;
 
+  /**
+   * The snapshot's forced {@code DRComplete} {@code RatifyState}. When set, the one boundary this
+   * enactor fires adopts it and does not tally.
+   */
+  private SnapshotGovStateLoader.DecodedRatifyState snapshotRatify;
+
+  /**
+   * Fallback signal when {@link #snapshotRatify} could not be decoded: the pulser's {@code
+   * psProposals}, tallied once. Not the live gov state, and not "whatever the first followed block
+   * showed".
+   */
+  private GovState pulsingProposals;
+
   private GovRelation govRelation;
   private boolean enacted;
 
@@ -196,6 +209,26 @@ public final class GovernanceEnactor implements BlockSink {
     this.govRelation = seed.govRelation();
   }
 
+  /**
+   * Install the snapshot's {@code DRComplete} {@code RatifyState}. The one boundary then adopts
+   * {@code rsEnactState} / {@code rsEnacted} / {@code rsExpired} and does not tally. Call before
+   * any block.
+   */
+  public synchronized void adoptSnapshotRatifyState(
+      SnapshotGovStateLoader.DecodedRatifyState state) {
+    this.snapshotRatify = java.util.Objects.requireNonNull(state, "state");
+    this.pulsingProposals = null;
+  }
+
+  /**
+   * Fallback when {@code RatifyState} did not decode: tally {@code psProposals} instead of the live
+   * gov state. The caller logs that fallback. Call before any block.
+   */
+  public synchronized void ratifyPulsingProposals(GovState frozen) {
+    this.pulsingProposals = java.util.Objects.requireNonNull(frozen, "frozen");
+    this.snapshotRatify = null;
+  }
+
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
     if (enacted) {
@@ -203,7 +236,7 @@ public final class GovernanceEnactor implements BlockSink {
     }
     try {
       if (epochs.epochOf(point.slot()) < targetEpoch) {
-        return; // still before the boundary
+        return; // still before the boundary; the signal is the snapshot, not this block
       }
       runEnactment();
       enacted = true; // fire once; later boundaries' distributions are stale (see class note)
@@ -264,9 +297,31 @@ public final class GovernanceEnactor implements BlockSink {
               committeeMinSize,
               treasury.getAsLong());
       byte[] before = currentPParams.get();
-      RatifyLoop.Outcome outcome =
-          GovernanceEnactment.enactForEpoch(
-              liveGovState.get(), before, govRelation, targetEpoch, inputs);
+      RatifyLoop.Outcome outcome;
+      if (snapshotRatify != null) {
+        // The ledger already ran RATIFY. Re-tallying the live gov state would count votes cast
+        // during the snapshot epoch, one boundary early.
+        outcome =
+            new RatifyLoop.Outcome(
+                snapshotRatify.curPParams(),
+                snapshotRatify.prevGovActionIds(),
+                snapshotRatify.enacted(),
+                snapshotRatify.expired());
+      } else if (pulsingProposals != null) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "RATIFY-EARLY: snapshot RatifyState unavailable; tallying psProposals for the one-shot"
+                + " boundary (not the live gov state)");
+        outcome =
+            GovernanceEnactment.enactForEpoch(
+                pulsingProposals, before, govRelation, targetEpoch, inputs);
+      } else {
+        // No snapshot pulser was installed (unit tests, and a boot that has no gov seed). The
+        // snapshot boot always installs one of the two arms above.
+        outcome =
+            GovernanceEnactment.enactForEpoch(
+                liveGovState.get(), before, govRelation, targetEpoch, inputs);
+      }
       if (Arrays.equals(outcome.pparams(), before)) {
         return; // nothing enacted: no consumer to update
       }

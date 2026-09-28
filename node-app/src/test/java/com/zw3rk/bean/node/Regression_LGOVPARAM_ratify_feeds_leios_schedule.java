@@ -46,8 +46,10 @@ import org.junit.jupiter.api.Test;
  * L-GOVPARAM, end to end on the from-genesis boot wiring K-ENACTSEED built: a {@code
  * ParameterChange} of the Leios committee size (key 43) and τ (key 44), ratified by the genesis
  * committee and a DRep, reaches the {@link LeiosParamsSchedule} through {@link
- * RatifyMonitor#setEnactedParameterUpdatesSink} while the ledger crosses into epoch 1 — and is in
- * force for epoch 1 and not for epoch 0.
+ * RatifyMonitor#setEnactedParameterUpdatesSink} while the ledger crosses into epoch 2 — and is in
+ * force for epoch 2 and not for epoch 0 or epoch 1. Conway era entry installs an empty pulser
+ * (cardano-ledger {@code a8202cd7f3} {@code Translation.hs:71-83}), so an epoch-0 vote enacts at
+ * epoch 2. Owner approved 2026-09-28.
  *
  * <p>The fixture is the K-ENACTSEED one ({@code
  * Regression_kenactseed_from_genesis_returns_enacted_deposit}) with the proposal's update map
@@ -237,10 +239,18 @@ final class Regression_LGOVPARAM_ratify_feeds_leios_schedule {
             2, EPOCH_LENGTH + 5, block1.headerHash(), null, false, null, List.of());
     tracker.applyBlock(new LedgerPoint(EPOCH_LENGTH + 5, block2.headerHash()), block2.block());
     assertEquals(1L, ledger.currentEpoch(), "the fixture crossed into epoch 1");
+    assertEquals(900, schedule.paramsFor(1).committeeSize(), "epoch 1 keeps the genesis size");
 
-    assertEquals(500, schedule.paramsFor(1).committeeSize(), "enacted size, from epoch 1");
-    assertEquals(4, schedule.paramsFor(1).tauNum());
-    assertEquals(5, schedule.paramsFor(1).tauDen());
+    var block3 =
+        SyntheticLeiosBlocks.v2Block(
+            3, 2 * EPOCH_LENGTH + 5, block2.headerHash(), null, false, null, List.of());
+    tracker.applyBlock(new LedgerPoint(2 * EPOCH_LENGTH + 5, block3.headerHash()), block3.block());
+    assertEquals(2L, ledger.currentEpoch(), "the fixture crossed into epoch 2");
+
+    assertEquals(500, schedule.paramsFor(2).committeeSize(), "enacted size, from epoch 2");
+    assertEquals(4, schedule.paramsFor(2).tauNum());
+    assertEquals(5, schedule.paramsFor(2).tauDen());
+    assertEquals(900, schedule.paramsFor(1).committeeSize(), "epoch 1 keeps the genesis size");
     assertEquals(900, schedule.paramsFor(0).committeeSize(), "epoch 0 keeps the genesis size");
     assertEquals(3, schedule.paramsFor(0).tauNum());
   }

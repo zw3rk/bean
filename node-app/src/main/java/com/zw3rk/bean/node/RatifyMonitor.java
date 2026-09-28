@@ -20,12 +20,15 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
@@ -36,6 +39,7 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.LongFunction;
@@ -108,8 +112,80 @@ public final class RatifyMonitor implements BlockSink {
   public synchronized void setEnactedParameterUpdatesSink(BiConsumer<Long, List<byte[]>> sink) {
     this.enactedParameterUpdates = java.util.Objects.requireNonNull(sink, "sink");
   }
+
+  /**
+   * The snapshot's forced answer for one entering epoch ({@code bootstrapEpoch + 1}). Returned as
+   * is: no re-tally. Null on a from-genesis boot.
+   */
+  private Long snapshotOutcomeEpoch;
+
+  private RatifyLoop.Outcome snapshotOutcome;
+
+  /**
+   * Install the snapshot {@code RatifyState} as the outcome of {@code enteringEpoch}. Call before
+   * any block.
+   */
+  public synchronized void seedSnapshotOutcome(long enteringEpoch, RatifyLoop.Outcome outcome) {
+    this.snapshotOutcomeEpoch = enteringEpoch;
+    this.snapshotOutcome = java.util.Objects.requireNonNull(outcome, "outcome");
+  }
+
+  /**
+   * Conway entry installs an empty completed pulser ({@code setCompleteDRepPulsingState def
+   * ratifyState}, cardano-ledger {@code a8202cd7f3} {@code Conway/Translation.hs:71-83}): nothing
+   * enacted, nothing expired. The boundary into {@code entryEpoch + 1} consumes it and enacts
+   * nothing. Proposals of {@code entryEpoch} are frozen when this monitor enters {@code entryEpoch
+   * + 1} and enact at {@code entryEpoch + 2}.
+   */
+  public synchronized void seedEmptyEraEntryPulser(
+      long entryEpoch, byte[] pparams, GovRelation relation) {
+    Inputs none =
+        new Inputs(
+            new DRepStakeDistribution(Map.of()),
+            cred -> false,
+            List.of(),
+            0L,
+            new CommitteeState(List.of(), Ratio.ZERO, false, false),
+            id -> 0L,
+            0L);
+    byte[] pp = pparams == null ? new byte[0] : pparams.clone();
+    rememberFreeze(
+        entryEpoch,
+        new PulserFreeze(
+            GovState.EMPTY, none, pp, java.util.Objects.requireNonNull(relation, "relation")));
+  }
+
   private long lastMonitoredEpoch = Long.MIN_VALUE;
   private long skippedEnactments;
+
+  /**
+   * Pulser inputs frozen when this monitor entered an epoch, consumed at the next boundary.
+   * Proposals and votes, the assembled DRep and stake-pool distributions, committee, treasury,
+   * expiry, the enact-state pparams and the prev-gov-action relation. Two slots: the one being
+   * consumed and the one just taken.
+   *
+   * <p>A from-genesis Conway chain seeds an empty pulser for epoch 0, matching era entry. A later
+   * Conway entry epoch is not known on this boot, so it is not invented.
+   */
+  private long freezeEpochA = Long.MIN_VALUE;
+
+  private long freezeEpochB = Long.MIN_VALUE;
+  private PulserFreeze freezeA;
+  private PulserFreeze freezeB;
+
+  /**
+   * Governance, delegation, and the best-effort inputs (committee, expiry, Yes-proof) as they were
+   * before the first block of {@code pendingEpoch} was folded. Stake is not stored here: the UTxO
+   * sink has already folded that block, so the stake is read later from the ledger snapshots.
+   */
+  private long capturedThroughEpoch = Long.MIN_VALUE;
+
+  private long pendingEpoch = Long.MIN_VALUE;
+  private GovState pendingGov;
+  private VoteDelegationState pendingDelegation;
+  private Inputs pendingBase;
+
+  private record PulserFreeze(GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {}
 
   /**
    * L-ENACT2: how many blocks a failed enact fan-out is re-delivered before it is abandoned — the
@@ -298,35 +374,211 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
-   * Compute the candidate RATIFY outcome for {@code epoch} from the live governance state +
-   * distributions. Pure w.r.t. the served state (applies nothing); package-visible so a test can
+   * Snapshot governance before {@code point}'s block is folded. The follow sink calls this ahead of
+   * the governance tracker: TICK has not applied the block body, so this is the end of the previous
+   * epoch. A later block in the same epoch does not overwrite it.
+   */
+  public synchronized void captureGovernanceBeforeCrossingBlock(LedgerPoint point) {
+    if (point == null) {
+      return;
+    }
+    captureGovernanceBeforeCrossingBlock(epochs.epochOf(point.slot()));
+  }
+
+  /**
+   * As {@link #captureGovernanceBeforeCrossingBlock(LedgerPoint)} for a caller that already knows
+   * the epoch. Does not overwrite a freeze already stored for {@code epoch} (the era-entry empty
+   * pulser, or a snapshot already taken).
+   */
+  public synchronized void captureGovernanceBeforeCrossingBlock(long epoch) {
+    if (epoch <= capturedThroughEpoch) {
+      return;
+    }
+    if (rememberedFreeze(epoch) != null) {
+      capturedThroughEpoch = epoch;
+      return;
+    }
+    GovState gov = liveGovState.get();
+    VoteDelegationState delegation = liveDelegation.get();
+    Inputs base = bestEffortInputs.apply(epoch + 1);
+    pendingEpoch = epoch;
+    pendingGov = gov;
+    pendingDelegation = delegation;
+    pendingBase = base;
+    capturedThroughEpoch = epoch;
+  }
+
+  /**
+   * Dijkstra SNAP runs after the deposit returns, and the enacted-id query runs before that tick.
+   * Re-read stake into the freeze already stored for {@code epoch} without replacing its
+   * pre-block governance. No-op when that freeze was not taken from a pre-block snapshot.
+   */
+  public synchronized void refreshFreezeStake(long epoch) {
+    try {
+      PulserFreeze stored = rememberedFreeze(epoch);
+      if (stored == null
+          || pendingEpoch != epoch
+          || pendingGov == null
+          || pendingDelegation == null) {
+        return;
+      }
+      PulserFreeze rebuilt = assemble(pendingGov, pendingDelegation, epoch, pendingBase);
+      rememberFreeze(epoch, retarget(rebuilt, stored.relation()));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: freeze stake for epoch " + epoch + " not refreshed: " + e);
+    }
+  }
+
+  /**
+   * Compute the candidate RATIFY outcome for {@code epoch} from the pulser frozen when the epoch
+   * was entered. Pure w.r.t. the served state (applies nothing); package-visible so a test can
    * drive it without a block. Does <em>not</em> advance {@link #relation} — {@link #applyBlock}
    * does that once per boundary.
    */
   synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
-    Inputs base = bestEffortInputs.apply(epoch);
-    GovState gov = liveGovState.get();
+    // Upstream consumes the pulser created by setFreshDRepPulsingState at the boundary INTO
+    // epoch-1 (Conway and Dijkstra Epoch.hs, a8202cd7f3): the ledger at the end of epoch-2, before
+    // the first block of epoch-1. The freeze stored for `epoch` is the same kind of snapshot for
+    // the end of epoch-1, taken before the first block of `epoch` is folded.
+    PulserFreeze previous = rememberedFreeze(epoch - 1);
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
+      // The decoded RatifyState is the answer. Do not tally, and do not replace a pre-block
+      // snapshot's governance with the post-fold live state.
+      if (stored == null) {
+        rememberFreeze(epoch, retarget(basisFor(epoch), snapshotOutcome.enacted()));
+      }
+      return snapshotOutcome;
+    }
+    PulserFreeze basis = stored != null ? stored : basisFor(epoch);
+    PulserFreeze signal = previous != null ? previous : basis;
+    RatifyLoop.Outcome outcome =
+        GovernanceEnactment.enactForEpoch(
+            signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
+    if (stored == null) {
+      // Pre-prune. applyBlock replaces this gov after onOutcome. A caller that never
+      // applies the boundary is not a live path.
+      rememberFreeze(epoch, retarget(basis, outcome.enacted()));
+    }
+    return outcome;
+  }
+
+  /**
+   * The freeze consumed at the next boundary. Upstream {@code setFreshDRepPulsingState} sees
+   * {@code epochState2}, which is the state after enactment: pruned proposals, enacted pparams,
+   * the enacted committee, the treasury after withdrawals, and {@code ensPrevGovActionIds}.
+   *
+   * <p>{@code outcome.enacted()} is that relation. {@code outcome.pparams()} is the enacted
+   * parameter array ({@code RatifyLoop.enactInto}). The treasury on the stored inputs is the
+   * post-tick pot (donations and unclaimed deposits already moved by the ledger tick) and does
+   * not yet subtract enacted {@code TreasuryWithdrawals}. The committee supplier ({@code
+   * bestEffortInputs}) has been advanced by {@code onOutcome} ({@code LiveCommittee.adopt}) and
+   * is re-read here; the snapshot taken before the boundary still has the old seats.
+   */
+  private void freezePrunedProposals(long epoch, RatifyLoop.Outcome outcome) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.gov() == null) {
+      return;
+    }
+    java.util.Set<GovActionId> removed = idsRemovedByThisOutcome(epoch, outcome);
+    GovState gov = removed.isEmpty() ? stored.gov() : stored.gov().removeProposals(removed);
+    byte[] pp = outcome.pparams() != null ? outcome.pparams() : stored.pparams();
+    rememberFreeze(epoch, new PulserFreeze(gov, postEnactInputs(epoch, stored, outcome), pp, outcome.enacted()));
+  }
+
+  private Inputs postEnactInputs(long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome) {
+    Inputs in = stored.inputs();
+    long treasury = in.treasury();
+    if (treasury != GovernanceEnactment.UNBOUNDED_TREASURY) {
+      for (GovActionId id : outcome.enactedIds()) {
+        var action = stored.gov().proposal(id).map(p -> p.action()).orElse(null);
+        if (action instanceof Governance.GovAction.TreasuryWithdrawals tw) {
+          var total = tw.totalWithdrawal();
+          if (total.signum() > 0 && total.bitLength() <= 63) {
+            long coin = total.longValueExact();
+            treasury = treasury > coin ? treasury - coin : 0L;
+          }
+        }
+      }
+    }
+    CommitteeState committee = in.committee();
+    try {
+      Inputs fresh = bestEffortInputs.apply(epoch + 1);
+      if (fresh != null && fresh.committee() != null) {
+        committee = fresh.committee();
+      }
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: post-enact committee for epoch " + epoch + " not re-read: " + e);
+    }
+    return new Inputs(
+        in.dRepDistribution(),
+        in.dRepExpired(),
+        in.spoStakes(),
+        in.totalActiveStake(),
+        committee,
+        in.expiresAfter(),
+        treasury,
+        in.dRepYesProof());
+  }
+
+  /**
+   * The freeze to store for {@code epoch}: the pre-block governance snapshot when the follow sink
+   * took one, otherwise the suppliers as they stand now.
+   */
+  private PulserFreeze basisFor(long epoch) {
+    if (pendingEpoch == epoch && pendingGov != null && pendingDelegation != null) {
+      return assemble(pendingGov, pendingDelegation, epoch, pendingBase);
+    }
+    return captureLive(epoch);
+  }
+
+  /**
+   * Live pulser inputs as of this call. Committee terms and the DRep yes-proof are read for {@code
+   * reCurrentEpoch = enteringEpoch} ({@code bestEffortInputs} subtracts one, so it is asked for
+   * {@code enteringEpoch + 1}). Stored and reused one boundary later, so a delegation or a vote
+   * that lands during this epoch is not in the next boundary's tally.
+   */
+  private PulserFreeze captureLive(long enteringEpoch) {
+    return assemble(liveGovState.get(), liveDelegation.get(), enteringEpoch, null);
+  }
+
+  private static PulserFreeze retarget(PulserFreeze src, GovRelation relation) {
+    return new PulserFreeze(src.gov(), src.inputs(), src.pparams(), relation);
+  }
+
+  /** Keep the pre-block committee and expiry; the treasury is the post-tick pot. */
+  private static Inputs withTreasury(Inputs base, long treasury) {
+    return new Inputs(
+        base.dRepDistribution(),
+        base.dRepExpired(),
+        base.spoStakes(),
+        base.totalActiveStake(),
+        base.committee(),
+        base.expiresAfter(),
+        treasury,
+        base.dRepYesProof());
+  }
+
+  private PulserFreeze assemble(
+      GovState gov, VoteDelegationState delegation, long enteringEpoch, Inputs frozenBase) {
+    Inputs fresh = bestEffortInputs.apply(enteringEpoch + 1);
+    Inputs base = frozenBase == null ? fresh : withTreasury(frozenBase, fresh.treasury());
     Inputs live =
         LiveRatifyInputs.assemble(
-            liveDelegation.get(),
+            delegation,
             stakeOf,
             livePoolStakes.get(),
             base.dRepExpired(),
             base.committee(),
-            // L-GOVPRUNE: a proposal the live fold tabled carries its own gasExpiresAfter
-            // (proposedIn + the govActionLifetime in force then). The snapshot seed knows only the
-            // proposals present at the snapshot and gave every later one a far-future expiry, so
-            // on a snapshot boot nothing tabled after the snapshot could ever expire. The live meta
-            // wins where it exists; the seed answers for the rest.
             id ->
                 gov.proposalMeta(id)
                     .map(GovState.ProposalMeta::expiresAfter)
                     .orElseGet(() -> base.expiresAfter().applyAsLong(id)),
-            // L-RAT: the treasury bound travels with the per-epoch base inputs, exactly as the
-            // committee and expiry do. Dropping it here is what let a withdrawal ratify against
-            // Long.MAX_VALUE instead of the real pot.
             base.treasury());
-    // L-RATFRZ: the DRep-Yes proof travels with the per-epoch base like the committee and expiry.
     live =
         new Inputs(
             live.dRepDistribution(),
@@ -337,7 +589,49 @@ public final class RatifyMonitor implements BlockSink {
             live.expiresAfter(),
             live.treasury(),
             base.dRepYesProof());
-    return GovernanceEnactment.enactForEpoch(gov, currentPParams.get(), relation, epoch, live);
+    byte[] pp = currentPParams.get();
+    return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation);
+  }
+
+  /**
+   * Proposals in the pulser stored for {@code epoch}. The next boundary ratifies the pulser stored
+   * for the epoch before it. Package-visible so a regression can see a pruned sibling.
+   */
+  synchronized Set<GovActionId> frozenProposalIds(long epoch) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.gov() == null) {
+      return Set.of();
+    }
+    return Set.copyOf(stored.gov().tabledProposals().keySet());
+  }
+
+  private PulserFreeze rememberedFreeze(long epoch) {
+    if (freezeEpochA == epoch) {
+      return freezeA;
+    }
+    if (freezeEpochB == epoch) {
+      return freezeB;
+    }
+    return null;
+  }
+
+  /** Keep the freeze for {@code epoch - 1} (this boundary still reads it) and store {@code epoch}. */
+  private void rememberFreeze(long epoch, PulserFreeze state) {
+    if (freezeEpochA == epoch) {
+      freezeA = state;
+      return;
+    }
+    if (freezeEpochB == epoch) {
+      freezeB = state;
+      return;
+    }
+    if (freezeEpochA != epoch - 1) {
+      freezeEpochA = epoch;
+      freezeA = state;
+    } else {
+      freezeEpochB = epoch;
+      freezeB = state;
+    }
   }
 
   /**
@@ -377,17 +671,31 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * The ids {@link #freezePrunedProposals} drops from the pulser stored for {@code epoch}: {@code
+   * GovState.idsRemovedByEnactment} on that pulser and this outcome, not on the live gov. The live
+   * gov may already contain the crossing block. A sibling folded after the pre-block capture is
+   * not in this set, and must not have its deposit returned here.
+   */
+  private java.util.Set<GovActionId> idsRemovedByThisOutcome(long epoch, RatifyLoop.Outcome outcome) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    GovState gov = stored != null && stored.gov() != null ? stored.gov() : liveGovState.get();
+    if (gov == null || outcome == null) {
+      return java.util.Set.of();
+    }
+    return gov.idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+  }
+
+  /**
    * Proposals {@code proposalsApplyEnactment} drops because one of {@code epoch}'s enacted actions
    * took their place: the siblings of each enacted id and those siblings' descendants. Not the
    * enacted ids (those are {@link #enactedIdsForEpoch}) and not the expiry set (the ledger returns
    * those from each action's own lifetime).
    *
    * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Proposals.hs:503-555}: expiry is
-   * removed first, then each enacted id contributes {@code removedDueToEnactment}. Bean's gov-state
-   * removal is the same set ({@link GovState#idsRemovedByEnactment}); this is the part whose
-   * deposits were left tracked until expiry. Called at the same instant as {@link
-   * #enactedIdsForEpoch}, before {@link #applyBlock} prunes, so the live proposals are still
-   * tabled. Best-effort empty on failure, like that method, so a throw cannot stall the boundary
+   * removed first, then each enacted id contributes {@code removedDueToEnactment}. The set is
+   * {@link #idsRemovedByThisOutcome}, the same call {@link #freezePrunedProposals} uses, minus the
+   * enacted and expired ids. Called at the same instant as {@link #enactedIdsForEpoch}, before
+   * {@link #applyBlock} prunes. Best-effort empty on failure, so a throw cannot stall the boundary
    * or drop the enacted return.
    */
   public synchronized List<GovActionId> removedDueToEnactmentForEpoch(long epoch) {
@@ -399,10 +707,10 @@ public final class RatifyMonitor implements BlockSink {
     }
     try {
       HashSet<GovActionId> enacted = new HashSet<>(outcome.enactedIds());
+      HashSet<GovActionId> expired = new HashSet<>(outcome.expiredIds());
       List<GovActionId> due = new ArrayList<>();
-      for (GovActionId id :
-          liveGovState.get().idsRemovedByEnactment(outcome.enactedIds(), List.of())) {
-        if (!enacted.contains(id)) {
+      for (GovActionId id : idsRemovedByThisOutcome(epoch, outcome)) {
+        if (!enacted.contains(id) && !expired.contains(id)) {
           due.add(id);
         }
       }
@@ -427,6 +735,11 @@ public final class RatifyMonitor implements BlockSink {
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
       // again (a TreasuryWithdrawals or InfoAction has no prev-action chain to stop it).
       onOutcome.accept(point, outcome);
+      // Upstream setFreshDRepPulsingState runs AFTER proposalsApplyEnactment. The gov
+      // remembered above is still the pre-prune snapshot; drop enacted, expired, and
+      // removedDueToEnactment from it now, or the next boundary ratifies them again.
+      // The crossing block is not in this snapshot.
+      freezePrunedProposals(epoch, outcome);
       var pv = Enact.protocolVersionOf(outcome.pparams());
       LOG.log(
           System.Logger.Level.INFO,
@@ -495,6 +808,28 @@ public final class RatifyMonitor implements BlockSink {
     // next boundary from the live state (monitor-only, so an imprecise rollback only affects logs).
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
       lastMonitoredEpoch = epochs.epochOf(point.slot());
+    }
+    if (point != null) {
+      long epoch = epochs.epochOf(point.slot());
+      if (freezeEpochA > epoch) {
+        freezeEpochA = Long.MIN_VALUE;
+        freezeA = null;
+      }
+      if (freezeEpochB > epoch) {
+        freezeEpochB = Long.MIN_VALUE;
+        freezeB = null;
+      }
+      // A reorg across the boundary drops the pre-block snapshot so the replacement first block
+      // freezes the restored end of the previous epoch. A point still inside the epoch keeps both.
+      if (capturedThroughEpoch > epoch) {
+        capturedThroughEpoch = epoch;
+      }
+      if (pendingEpoch > epoch) {
+        pendingEpoch = Long.MIN_VALUE;
+        pendingGov = null;
+        pendingDelegation = null;
+        pendingBase = null;
+      }
     }
     // L-ENACT2: a pending candidate for an epoch the rollback re-opened is recomputed when the
     // boundary is re-crossed, not re-delivered.

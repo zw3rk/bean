@@ -274,7 +274,12 @@ final class Regression_removed_due_to_enactment_deposit {
         Optional.empty());
   }
 
-  /** Fold the four proposals, enact A at the first boundary, then cross one more boundary. */
+  /**
+   * Fold the four proposals, enact A, then cross one more boundary. From-genesis Conway entry
+   * installs an empty pulser ({@code Translation.hs:71-83}, the same rule as the approved
+   * LGOVPARAM epoch-2 assertion), so epoch-0 votes enact when entering epoch 2, not epoch 1.
+   * The removal mark is the one frozen at that second crossing.
+   */
   private Case cross(LeiosPrototype prototype) {
     Actions actions = new Actions();
     LedgerState ledger = ledger(prototype, actions);
@@ -316,7 +321,6 @@ final class Regression_removed_due_to_enactment_deposit {
             2, EPOCH_LENGTH + 5, block1.headerHash(), null, false, null, List.of());
     LedgerPoint at2 = new LedgerPoint(EPOCH_LENGTH + 5, block2.headerHash());
     tracker.applyBlock(at2, block2.block());
-    long markAtRemoval = ledger.poolDistributionForEpoch(2L).orElseThrow().totalActiveStake();
     monitor.applyBlock(at2, block2.block());
 
     var block3 =
@@ -324,8 +328,16 @@ final class Regression_removed_due_to_enactment_deposit {
             3, 2 * EPOCH_LENGTH + 5, block2.headerHash(), null, false, null, List.of());
     LedgerPoint at3 = new LedgerPoint(2 * EPOCH_LENGTH + 5, block3.headerHash());
     tracker.applyBlock(at3, block3.block());
-    long markAtNext = ledger.poolDistributionForEpoch(3L).orElseThrow().totalActiveStake();
+    long markAtRemoval = ledger.poolDistributionForEpoch(3L).orElseThrow().totalActiveStake();
     monitor.applyBlock(at3, block3.block());
+
+    var block4 =
+        SyntheticLeiosBlocks.v2Block(
+            4, 3 * EPOCH_LENGTH + 5, block3.headerHash(), null, false, null, List.of());
+    LedgerPoint at4 = new LedgerPoint(3 * EPOCH_LENGTH + 5, block4.headerHash());
+    tracker.applyBlock(at4, block4.block());
+    long markAtNext = ledger.poolDistributionForEpoch(4L).orElseThrow().totalActiveStake();
+    monitor.applyBlock(at4, block4.block());
 
     return new Case(ledger, actions, markAtRemoval, markAtNext);
   }

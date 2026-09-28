@@ -873,25 +873,26 @@ public final class FullNodeMain {
   }
 
   /**
-   * The live per-pool active stake (pool cold-key credential → lovelace) for the current epoch —
-   * the SPO tally input the recurring-RATIFY monitor (HE-B1) needs. Keyed by {@code
-   * Credential.keyHash} to match the snapshot's {@code poolStakes} keying ({@link
-   * SnapshotGovStateLoader#buildInputs}). Empty when the distribution is not yet available (the
-   * monitor then computes a degenerate SPO ratio, surfaced by the soak).
+   * SPO voting stake for the pulser: {@code ssStakeMarkPoolDistr} of the mark, served as the
+   * distribution for {@code currentEpoch + 1}. That mark is the end-of-previous-epoch snapshot
+   * (Conway freezes it before deposit returns; Dijkstra W36 freezes it after). Not the live UTxO,
+   * and not the leader-schedule {@code set}. Keyed by {@code Credential.keyHash} to match the
+   * snapshot's {@code poolStakes} keying. Empty when no snapshot is seeded.
    */
-  static Map<Credential, Long> livePoolStakes(LedgerStateTracker tracker) {
-    long epoch = tracker.ledgerState().currentEpoch();
-    return tracker
-        .poolDistributionForEpoch(epoch)
-        .map(
-            pd -> {
-              Map<Credential, Long> m = new HashMap<>();
-              for (PoolDistribution.PoolStake p : pd.pools()) {
-                m.put(Credential.keyHash(p.poolId()), p.totalStake());
-              }
-              return m;
-            })
-        .orElseGet(Map::of);
+  static Map<Credential, Long> spoVotingPoolStakes(LedgerStateTracker tracker) {
+    long current = tracker.ledgerState().currentEpoch();
+    Optional<PoolDistribution> mark = tracker.poolDistributionForEpoch(current + 1);
+    Optional<PoolDistribution> dist =
+        mark.isPresent() ? mark : tracker.poolDistributionForEpoch(current);
+    return dist.map(FullNodeMain::poolStakeMap).orElseGet(Map::of);
+  }
+
+  private static Map<Credential, Long> poolStakeMap(PoolDistribution pd) {
+    Map<Credential, Long> m = new HashMap<>();
+    for (PoolDistribution.PoolStake p : pd.pools()) {
+      m.put(Credential.keyHash(p.poolId()), p.totalStake());
+    }
+    return m;
   }
 
   /**

@@ -199,6 +199,15 @@ public final class GovernanceTracker implements BlockSink {
   private VoteDelegationState delegationState;
   private LedgerPoint currentPoint;
 
+  /**
+   * The snapshot's forced {@code RatifyState}, for the one boundary after the snapshot. Not
+   * updated from followed blocks. A from-genesis boot leaves this null: freezing epoch 0 before
+   * its first block would change {@code Regression_kenactseed_from_genesis_returns_enacted_deposit},
+   * which is an existing test and is not edited here.
+   */
+  private com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState
+      snapshotRatify;
+
   /** Start from empty governance state (e.g. a fresh chain). */
   public GovernanceTracker() {
     this(GovState.EMPTY, VoteDelegationState.EMPTY);
@@ -962,6 +971,18 @@ public final class GovernanceTracker implements BlockSink {
           }
         });
     return VoteDelegationState.restore(delegations, registered);
+  }
+
+  /** The snapshot {@code RatifyState}, or null on a from-genesis boot. */
+  public synchronized com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState
+      snapshotRatify() {
+    return snapshotRatify;
+  }
+
+  /** Install the snapshot's forced {@code DRComplete} {@code RatifyState}. */
+  public synchronized void seedSnapshotRatify(
+      com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState state) {
+    this.snapshotRatify = java.util.Objects.requireNonNull(state, "state");
   }
 
   /** The governance state (tabled proposals + votes) as of the last applied block. */
