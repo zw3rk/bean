@@ -70,11 +70,12 @@ import org.junit.jupiter.api.Test;
  *   <li>a DRep registers, a staker with 1 ADA of rewards delegates its vote to it;
  *   <li>a 1e11-deposit {@code ParameterChange} is tabled;
  *   <li>the committee hot key and the DRep both vote Yes;
- *   <li>the next block crosses the epoch boundary.
+ *   <li>the following two blocks cross into epoch 1 and then epoch 2. Conway entry's empty
+ *       pulser (Translation.hs:71-83) enacts nothing at epoch 1; the epoch-0 votes enact at epoch 2.
  * </ol>
  *
- * <p>The (−) twin removes only the hot-key authorization: the same votes, the same boundary, and no
- * enactment — so the assertion below cannot pass by accident on an unratified action.
+ * <p>The (−) twin removes only the hot-key authorization: the same votes, the same boundaries, and
+ * no enactment — so the assertion below cannot pass by accident on an unratified action.
  */
 final class Regression_kenactseed_from_genesis_returns_enacted_deposit {
 
@@ -290,31 +291,35 @@ final class Regression_kenactseed_from_genesis_returns_enacted_deposit {
                 standaloneTx(proposal),
                 standaloneTx(votesBody(action))));
 
-    // Block 2 crosses into epoch 1. The tracker's sink runs first (it consults the enacted-ids
-    // source inside the boundary's undo frame), the monitor's second — the production order, and
-    // the reason RatifyMonitor.enactedIdsForEpoch is documented as pre-advance: both must see the
-    // same entering-epoch relation.
+    // Block 2 crosses into epoch 1. That boundary consumes the empty era-entry pulser, so it
+    // enacts nothing. The monitor then freezes the epoch-0 proposals for the next boundary.
     var block2 =
         SyntheticLeiosBlocks.v2Block(
             2, EPOCH_LENGTH + 5, block1.headerHash(), null, false, null, List.of());
     LedgerPoint at2 = new LedgerPoint(EPOCH_LENGTH + 5, block2.headerHash());
     tracker.applyBlock(at2, block2.block());
-    // Read the same answer the tracker's installed source just got — BEFORE the monitor's own
-    // applyBlock threads `relation` past the enactment, after which the action no longer chains.
+    monitor.applyBlock(at2, block2.block());
+
+    // Block 3 crosses into epoch 2: the enactment boundary. The tracker's sink runs first.
+    var block3 =
+        SyntheticLeiosBlocks.v2Block(
+            3, 2 * EPOCH_LENGTH + 5, block2.headerHash(), null, false, null, List.of());
+    LedgerPoint at3 = new LedgerPoint(2 * EPOCH_LENGTH + 5, block3.headerHash());
+    tracker.applyBlock(at3, block3.block());
     log.addAll(
-        monitor.enactedIdsForEpoch(1L).stream().map(Governance.GovActionId::toString).toList());
+        monitor.enactedIdsForEpoch(2L).stream().map(Governance.GovActionId::toString).toList());
 
     java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
     java.io.PrintStream original = System.out;
     try {
       System.setOut(new java.io.PrintStream(captured, true, java.nio.charset.StandardCharsets.UTF_8));
-      monitor.applyBlock(at2, block2.block());
+      monitor.applyBlock(at3, block3.block());
     } finally {
       System.setOut(original);
     }
     log.add(captured.toString(java.nio.charset.StandardCharsets.UTF_8));
 
-    assertEquals(1L, ledger.currentEpoch(), "the fixture must actually cross the boundary");
+    assertEquals(2L, ledger.currentEpoch(), "the fixture must actually cross into epoch 2");
     return ledger.rewardBalanceOf(RETURN_CRED);
   }
 
@@ -336,7 +341,8 @@ final class Regression_kenactseed_from_genesis_returns_enacted_deposit {
         DEPOSIT,
         returned,
         "the ENACTED action's 1e11 deposit must be credited to its return account at the"
-            + " enactment boundary — this is the sigma drift K-ENACTSEED names");
+            + " enactment boundary (epoch 2, after Conway entry's empty pulser) — this is the"
+            + " sigma drift K-ENACTSEED names");
     assertEquals(
         2,
         enacted.size(),
