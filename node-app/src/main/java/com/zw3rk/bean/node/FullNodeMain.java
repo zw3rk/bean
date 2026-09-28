@@ -16,14 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
-import static com.zw3rk.bean.node.BootServices.printEnforcementPosture;
-import static com.zw3rk.bean.node.BootServices.resolveEpochNonceView;
-import static com.zw3rk.bean.node.BootServices.startLeadershipScheduleEmitter;
-import static com.zw3rk.bean.node.BootServices.startRelaySelfCheck;
-import static com.zw3rk.bean.node.MempoolBoot.seedMempoolReadiness;
 import static com.zw3rk.bean.node.MultiPeerFollowBoot.followMultiPeer;
-import static com.zw3rk.bean.node.SnapshotBoot.replayFromGenesisUtxoWindow;
-import static com.zw3rk.bean.node.SnapshotBoot.replaySettledChainIntoCoreSink;
 
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
@@ -38,7 +31,6 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
-import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.AdmissionMode;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
@@ -383,17 +375,12 @@ public final class FullNodeMain {
     final NodeConfig cfg = bootConfig.cfg();
     final List<String> configuredRoots = bootConfig.configuredRoots();
     final Path dbDir = bootConfig.dbDir();
-    final boolean enforceBootstrapWitnesses = bootConfig.enforceBootstrapWitnesses();
-    final boolean enforceExactChainExtensions = bootConfig.enforceExactChainExtensions();
-    final boolean enforceValidation = bootConfig.enforceValidation();
     final int hotTarget = bootConfig.hotTarget();
-    final Path leadershipIcal = bootConfig.leadershipIcal();
     final int listenPort = bootConfig.listenPort();
     final String network = bootConfig.network();
     final NodeConfig.PeerGovernorMode peerGovernorMode = bootConfig.peerGovernorMode();
     final java.util.List<Path> poolKeysDirs = bootConfig.poolKeysDirs();
     final PraosParams praos = bootConfig.praos();
-    final boolean producerMode = bootConfig.producerMode();
     final Optional<ShelleyGenesis> shelleyGenesis = bootConfig.shelleyGenesis();
     final Path socket = bootConfig.socket();
     final NetworkTarget target = bootConfig.target();
@@ -414,10 +401,8 @@ public final class FullNodeMain {
     final com.zw3rk.bean.network.protocols.keepalive.RttTracker sharedRtt =
         bootStorage.sharedRtt();
     final Point snapshotPoint = bootStorage.snapshotPoint();
-    final String snapshotPostureRow = bootStorage.snapshotPostureRow();
     final byte[] snapshotStateBytes = bootStorage.snapshotStateBytes();
     final LiveUtxo snapshotUtxo = bootStorage.snapshotUtxo();
-    final SnapshotUtxoStores.Stores stores = bootStorage.stores();
     hooks.onStage("local-services");
     LocalServicesStage.LocalServices localServices =
         LocalServicesStage.start(bootConfig, bootStorage);
@@ -479,7 +464,6 @@ public final class FullNodeMain {
       hooks.onStage("fold-sinks");
       FoldSinkStage.FoldSinks foldSinks =
           FoldSinkStage.build(bootConfig, bootStorage, ledgerContext, localServices);
-      final BlockSink foldedUtxoSink = foldSinks.foldedUtxoSink();
       final java.util.concurrent.atomic.AtomicReference<LeiosProducerService> leiosProducerRef =
           foldSinks.leiosProducerRef();
       final MultiForkUtxoSink multiForkSink = foldSinks.multiForkSink();
@@ -494,7 +478,6 @@ public final class FullNodeMain {
               foldSinks);
       final BlockSink followSink = followSinks.followSink();
       final ForgeAdoptionTracker forgeAdoption = followSinks.forgeAdoption();
-      final BlockSink replaySink = followSinks.replaySink();
       final BlockSink settledReplayCoreSink = followSinks.settledReplayCoreSink();
       final SinglePeerForkReorg singlePeerForkReorg = followSinks.singlePeerForkReorg();
       final SinglePeerValidationWindow singlePeerValidationWindow =
@@ -514,90 +497,17 @@ public final class FullNodeMain {
       final LeiosProducerService leiosProducer = production.leiosProducer();
       final LiveEpochNonce liveEpochNonce = production.liveEpochNonce();
       final TipEvents tipEvents = production.tipEvents();
-      // --leadership-ical: emit our pools' leadership schedule from the live state, one file per
-      // epoch (leadership-<epoch>.ics beside the --ical path) — the current epoch and the next.
-      // Each epoch's η comes from the live follow (the next epoch's once past the
-      // randomness-stabilisation window), and σ from the ledger tracker's self-frozen mark — so the
-      // running node writes the schedules directly (no Mithril snapshot at the prior epoch needed).
-      // A virtual thread polls until the inputs are available and re-emits when the epoch advances.
-      //
-      // η source by follow topology (EpochNonceView) — the SAME η the producer forges with:
-      //   - multi-peer:            LiveEpochNonce (the network η published on each adoption);
-      //   - single-peer + snapshot: HeaderMonitorEpochNonceView (the monitor's per-header-folded
-      // η);
-      //   - from-genesis (any peers): FromGenesisEpochNonce (#119) — the real network η folded from
-      //                             η₀ + the local chain; checked FIRST so the schedule uses the
-      //                             SAME real Praos nonce the producer now forges with (above), not
-      //                             the neutral genesis seed;
-      //   - single-peer genesis (no producer): SeedEpochNonceView — the neutral genesis seed, kept
-      //                             only as a defensive fallback (superseded by #119 when
-      // producing).
-      final boolean fromGenesisSeed = snapshotStateBytes == null && shelleyGenesis.isPresent();
-      EpochNonceView nonceView =
-          resolveEpochNonceView(
-              fromGenesisEpochNonce,
-              liveEpochNonce,
-              headerMonitor,
-              fromGenesisSeed,
-              producerMode,
-              shelleyGenesis,
-              reader);
-      startLeadershipScheduleEmitter(
-          leadershipIcal,
-          producerMode,
-          nonceView,
-          target,
-          network,
-          shelleyGenesis,
-          praos,
-          ledgerStateTracker,
-          poolKeysDirs,
-          fromGenesisSeed,
-          running);
-
-      startRelaySelfCheck(
-          producerMode, ledgerStateTracker, reader, target, poolKeysDirs, network, running);
-
-      printEnforcementPosture(
-          enforceValidation,
-          peers,
-          headerMonitor,
-          blockValidator,
-          enforceBootstrapWitnesses,
-          enforceExactChainExtensions,
-          snapshotPostureRow);
-
-      replaySettledChainIntoCoreSink(
-          snapshotStateBytes, settledReplayCoreSink, snapshotUtxo, chainDb, replaySink);
-
-      replayFromGenesisUtxoWindow(snapshotStateBytes, snapshotUtxo, foldedUtxoSink, chainDb);
-
-      // #204: every replay path above has now finished, so this is the first instant at which the
-      // chain store and the derived state can legitimately agree. Seed the forge's
-      // mempool-readiness
-      // point — but only from a point they demonstrably SHARE.
-      seedMempoolReadiness(
-          mempool,
-          chainDb,
-          ledgerStateTracker,
-          snapshotUtxo != null,
-          snapshotUtxo == null ? null : snapshotUtxo.currentPoint());
-
-      // Follow seam: all boot wiring is complete; the (blocking, network) follow loop has NOT
-      // started. In production this is a no-op (BootHooks.PRODUCTION); a test harness observes the
-      // wired components here and unwinds before any peer is dialed. See BootHooks/BootProbe.
-      hooks.onWired(
-          new BootProbe(
-              chainDb,
-              mempool,
-              ledgerStateTracker,
-              snapshotUtxo,
-              peers,
-              producerMode,
-              blockValidator,
-              headerMonitor,
-              stores));
-
+      hooks.onStage("finish");
+      FinishStage.finish(
+          bootConfig,
+          bootStorage,
+          localServices,
+          ledgerContext,
+          peerSelection,
+          foldSinks,
+          followSinks,
+          production,
+          hooks);
       // The follow loop blocks the main thread until shutdown; the N2C server + tx-diffusion run on
       // virtual threads. The shared mempool links a client submit to N2N diffusion. With a snapshot
       // we catch up from its chain point rather than re-syncing the whole chain from genesis.
