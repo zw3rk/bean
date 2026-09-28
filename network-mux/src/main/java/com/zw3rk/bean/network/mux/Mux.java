@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -161,6 +162,9 @@ public final class Mux implements AutoCloseable {
   private volatile long maxIngressBufferedBytes = DEFAULT_MAX_INGRESS_BUFFERED_BYTES;
   // N-SDU: the deadline for one SDU, from its first header byte to its last payload byte.
   private volatile int sduReadTimeoutMillis = DEFAULT_SDU_READ_TIMEOUT_MILLIS;
+  // The scheduler that arms that deadline. Production uses WRITE_WATCHDOG; tests inject one that
+  // can hold the task after it has been accepted so the cancel race is deterministic.
+  private volatile ScheduledExecutorService sduWatchdog = WRITE_WATCHDOG;
   // Set by the SDU watchdog when it closes the bearer, so the read failure names the deadline.
   private volatile boolean sduTimedOut;
   private volatile boolean running;
@@ -295,6 +299,12 @@ public final class Mux implements AutoCloseable {
    */
   Mux sduReadTimeoutMillis(int millis) {
     this.sduReadTimeoutMillis = millis;
+    return this;
+  }
+
+  /** Test seam: arm N-SDU deadlines on {@code watchdog} instead of {@link #WRITE_WATCHDOG}. */
+  Mux sduWatchdog(ScheduledExecutorService watchdog) {
+    this.sduWatchdog = watchdog == null ? WRITE_WATCHDOG : watchdog;
     return this;
   }
 
@@ -708,10 +718,22 @@ public final class Mux implements AutoCloseable {
   private Sdu readSdu(byte[] header) {
     int got = bearer.readSome(header, 0, SduHeader.SIZE);
     int timeoutMillis = sduReadTimeoutMillis;
+    // Same race as writeWithDeadline: cancel(false) does not stop a task that has already been
+    // dequeued. Whichever of the read and the watchdog flips settled first wins, so a deadline
+    // that fires as the SDU completes does not close a healthy bearer.
+    AtomicBoolean settled = new AtomicBoolean(false);
     ScheduledFuture<?> watchdog =
         timeoutMillis > 0
-            ? WRITE_WATCHDOG.schedule(
-                this::sduDeadlineExpired, timeoutMillis, TimeUnit.MILLISECONDS)
+            ? sduWatchdog.schedule(
+                () -> {
+                  if (settled.compareAndSet(false, true)) {
+                    sduTimedOut = true; // only a watchdog that won the race
+                    closedLocally = true; // our teardown (peer stalled mid-SDU), not a peer reset
+                    bearer.close();
+                  }
+                },
+                timeoutMillis,
+                TimeUnit.MILLISECONDS)
             : null;
     try {
       if (got < SduHeader.SIZE) {
@@ -779,17 +801,10 @@ public final class Mux implements AutoCloseable {
       }
       throw e;
     } finally {
-      if (watchdog != null) {
-        watchdog.cancel(false);
+      if (watchdog != null && settled.compareAndSet(false, true)) {
+        watchdog.cancel(false); // the read settled first — the watchdog must not close the bearer
       }
     }
-  }
-
-  /** The SDU deadline expired: close the bearer so the blocked read throws (N-SDU). */
-  private void sduDeadlineExpired() {
-    sduTimedOut = true;
-    closedLocally = true; // our teardown (peer stalled mid-SDU), not a peer reset
-    bearer.close();
   }
 
   /**
