@@ -1318,6 +1318,22 @@ public final class Mempool {
       ProtocolParams pparams,
       int networkId,
       SlotTime slotTime) {
+    try {
+      upgradeToFullValidationNow(tipUtxo, pparams, networkId, slotTime);
+    } catch (RuntimeException failed) {
+      if (forgeRebuildPending) {
+        pparamsChangedSinceRebuild = true;
+      }
+      noteRebuildFailure(failed);
+      throw failed;
+    }
+  }
+
+  private void upgradeToFullValidationNow(
+      Map<Transaction.Input, UtxoEntry> tipUtxo,
+      ProtocolParams pparams,
+      int networkId,
+      SlotTime slotTime) {
     this.pparams = pparams;
     this.networkId = networkId;
     this.slotTime = slotTime;
@@ -1380,19 +1396,26 @@ public final class Mempool {
    * limits) rather than the snapshot's frozen values. Rebuilds the validator over the current
    * working view with the new pparams (the {@link LedgerValidator} holds pparams as a final field).
    * A no-op before full validation is wired (relaxed mode / tests).
+   *
+   * <p>The parameter change withholds the forge, then {@link #revalidate()} runs <em>before this
+   * returns</em> and outside the monitor. Leaving the withhold armed until the next adopted block
+   * made a producer forge empty for that whole gap.
    */
-  public synchronized void setProtocolParams(ProtocolParams updated) {
-    if (!fullValidation) {
-      return;
+  public void setProtocolParams(ProtocolParams updated) {
+    synchronized (this) {
+      if (!fullValidation) {
+        return;
+      }
+      this.pparams = updated;
+      updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
+      updateForgeValidationSources();
+      this.validator = newValidator(working, updated);
+      // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
+      // under; force the next revalidate onto the full-rebuild path so they are re-checked.
+      this.pparamsChangedSinceRebuild = true;
+      armForgeRebuildPending();
     }
-    this.pparams = updated;
-    updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
-    updateForgeValidationSources();
-    this.validator = newValidator(working, updated);
-    // PERF-8: the parameter-dependent rules may now differ from what the held txs were admitted
-    // under; force the next revalidate onto the full-rebuild path so they are re-checked.
-    this.pparamsChangedSinceRebuild = true;
-    armForgeRebuildPending();
+    revalidate();
   }
 
   /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
@@ -1430,6 +1453,44 @@ public final class Mempool {
   /** True while the lock-free forge view is withheld for a full rebuild. */
   public boolean forgeRebuildPending() {
     return forgeRebuildPending;
+  }
+
+  /** Failures of {@link #rebuild} / {@link #upgradeToFullValidation} that left the gate armed. */
+  private long rebuildFailures;
+
+  /**
+   * Test seam: the next rebuild throws {@code fault} after it has cleared the incremental-path
+   * flag and before it publishes. One shot. The forge stays withheld.
+   */
+  void failNextRebuild(RuntimeException fault) {
+    synchronized (this) {
+      this.rebuildFault = Objects.requireNonNull(fault, "fault");
+    }
+  }
+
+  private RuntimeException rebuildFault;
+
+  /** How many rebuilds have thrown since this mempool was constructed. */
+  synchronized long rebuildFailureCount() {
+    return rebuildFailures;
+  }
+
+  /**
+   * A rebuild threw before it published. The withhold stays (a stale tx must not be packed). The
+   * full-rebuild flag stays set so the next adopt retries instead of taking the incremental path
+   * and leaving the gate armed forever. Logged on powers-of-two counts so a stuck producer is
+   * loud without a line per block.
+   */
+  private void noteRebuildFailure(RuntimeException failed) {
+    rebuildFailures++;
+    if (Long.bitCount(rebuildFailures) == 1) {
+      LOG.log(
+          System.Logger.Level.ERROR,
+          "mempool rebuild failed ("
+              + rebuildFailures
+              + "); the forge stays withheld until a later rebuild commits",
+          failed);
+    }
   }
 
   /** The current admission mode ({@link AdmissionMode#STRICT} by default). */
@@ -1491,16 +1552,22 @@ public final class Mempool {
   }
 
   /** Arm fail-closed certificate validation after wiring, then re-check every held transaction. */
-  public synchronized void requireCertState() {
-    this.certStateRequired = true;
-    updateForgeValidationSources();
-    if (validator != null) {
-      validator.requireCertState();
+  public void requireCertState() {
+    boolean owed;
+    synchronized (this) {
+      this.certStateRequired = true;
+      updateForgeValidationSources();
+      if (validator != null) {
+        validator.requireCertState();
+      }
+      owed = fullValidation;
+      if (owed) {
+        pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
     }
-    if (fullValidation) {
-      pparamsChangedSinceRebuild = true;
-      armForgeRebuildPending();
-      revalidate();
+    if (owed) {
+      revalidate(); // off the monitor, same shape as setProtocolParams
     }
   }
 
@@ -1517,16 +1584,22 @@ public final class Mempool {
   }
 
   /** Arm fail-closed governance validation after the production source has been wired. */
-  public synchronized void requireGovState() {
-    this.govStateRequired = true;
-    updateForgeValidationSources();
-    if (validator != null) {
-      validator.requireGovState();
+  public void requireGovState() {
+    boolean owed;
+    synchronized (this) {
+      this.govStateRequired = true;
+      updateForgeValidationSources();
+      if (validator != null) {
+        validator.requireGovState();
+      }
+      owed = fullValidation;
+      if (owed) {
+        pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
     }
-    if (fullValidation) {
-      pparamsChangedSinceRebuild = true;
-      armForgeRebuildPending();
-      revalidate();
+    if (owed) {
+      revalidate(); // off the monitor, same shape as setProtocolParams
     }
   }
 
@@ -3149,10 +3222,30 @@ public final class Mempool {
   /** {@link #revalidate(Map)}'s full rebuild, under the monitor. */
   private void rebuild(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
     revalidationPasses++; // instrumentation: the full O(mempool) rebuild pass
+    try {
+      rebuildNow(newTipUtxo);
+    } catch (RuntimeException failed) {
+      // Publish did not happen. Keep the withhold, and keep the full-rebuild flag so the next
+      // adopt retries. Clearing the flag here would let the incremental path skip the retry and
+      // leave the forge empty until something else rebuilt.
+      if (forgeRebuildPending) {
+        pparamsChangedSinceRebuild = true;
+      }
+      noteRebuildFailure(failed);
+      throw failed;
+    }
+  }
+
+  private void rebuildNow(Map<Transaction.Input, UtxoEntry> newTipUtxo) {
     // This is the full rebuild (clear + re-run full Conway phase-1 on every survivor). It re-checks
     // every rule against the current pparams, so it clears the PERF-8 fallback flag: subsequent
     // no-arg revalidate()s may take the incremental fast path again.
     pparamsChangedSinceRebuild = false;
+    RuntimeException fault = rebuildFault;
+    rebuildFault = null;
+    if (fault != null) {
+      throw fault;
+    }
     // TTL/age backstop (#135): carry forward only txs within maxAgeSlots of their FIRST admission,
     // so a stale tx cannot linger and wedge capacity. Snapshot the admission slots before the
     // rebuild clears them; disabled (keeps all) when maxAgeSlots <= 0 (the default).
