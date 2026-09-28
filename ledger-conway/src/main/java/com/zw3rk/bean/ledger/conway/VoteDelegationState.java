@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import com.zw3rk.bean.ledger.conway.DelegationCerts.CertificateStep;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.TxDelegations;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.VoteDelegation;
@@ -111,7 +112,8 @@ public final class VoteDelegationState {
   }
 
   /**
-   * Fold a whole block in one copy of the maps. Major &lt; 10 keeps a re-delegated staker in the old
+   * Fold a whole block in one copy of the maps, one certificate at a time, in {@link
+   * TxDelegations#certificateOrder()}. Major &lt; 10 keeps a re-delegated staker in the old
    * credentialed DRep's set ({@code preserveIncorrectDelegation}). Unregistering that DRep then
    * clears the account even if it has since moved. Empty input returns {@code this}.
    */
@@ -131,45 +133,66 @@ public final class VoteDelegationState {
     Set<Credential> registered = new LinkedHashSet<>(registeredDReps);
     Map<Credential, Set<Credential>> reverse = mutableReverse(drepDelegs);
     for (TxDelegations d : ds) {
-      registered.addAll(d.dRepRegistrations());
-      for (Credential unreg : d.dRepUnregistrations()) {
-        registered.remove(unreg);
-        Set<Credential> members = reverse.remove(unreg);
+      for (CertificateStep step : d.certificateOrder()) {
+        applyStep(step, bootstrap, forward, registered, reverse);
+      }
+    }
+    return new VoteDelegationState(Map.copyOf(forward), Set.copyOf(registered), freeze(reverse));
+  }
+
+  private static void applyStep(
+      CertificateStep step,
+      boolean bootstrap,
+      Map<Credential, DRep> forward,
+      Set<Credential> registered,
+      Map<Credential, Set<Credential>> reverse) {
+    switch (step) {
+      case CertificateStep.RegisterDRep reg -> registered.add(reg.drep());
+      case CertificateStep.UnregisterDRep unreg -> {
+        registered.remove(unreg.drep());
+        Set<Credential> members = reverse.remove(unreg.drep());
         if (members != null) {
           for (Credential staker : members) {
             forward.remove(staker);
           }
         }
       }
-      for (Credential staker : d.stakeDeregistrations()) {
+      case CertificateStep.DeregisterStake drop -> {
+        Credential staker = drop.staker();
         DRep prior = forward.remove(staker);
         Credential old = credentialOf(prior);
         if (old != null) {
           removeMember(reverse, old, staker);
         }
       }
-      for (VoteDelegation vd : d.voteDelegations()) {
-        boolean existed = forward.containsKey(vd.staker());
-        DRep prior = forward.get(vd.staker());
-        Credential old = credentialOf(prior);
-        Credential neu = credentialOf(vd.target());
-        forward.put(vd.staker(), vd.target());
-        boolean insertOnly = neu != null && (!existed || bootstrap);
-        if (insertOnly) {
-          addMember(reverse, neu, vd.staker());
-        } else if (existed) {
-          if (old != null && (neu == null || !old.equals(neu))) {
-            removeMember(reverse, old, vd.staker());
-          }
-          if (neu != null && (old == null || !old.equals(neu))) {
-            addMember(reverse, neu, vd.staker());
-          }
-        } else if (neu != null) {
-          addMember(reverse, neu, vd.staker());
-        }
-      }
+      case CertificateStep.Delegate vote ->
+          applyVote(vote.delegation(), bootstrap, forward, reverse);
     }
-    return new VoteDelegationState(Map.copyOf(forward), Set.copyOf(registered), freeze(reverse));
+  }
+
+  private static void applyVote(
+      VoteDelegation vd,
+      boolean bootstrap,
+      Map<Credential, DRep> forward,
+      Map<Credential, Set<Credential>> reverse) {
+    boolean existed = forward.containsKey(vd.staker());
+    DRep prior = forward.get(vd.staker());
+    Credential old = credentialOf(prior);
+    Credential neu = credentialOf(vd.target());
+    forward.put(vd.staker(), vd.target());
+    boolean insertOnly = neu != null && (!existed || bootstrap);
+    if (insertOnly) {
+      addMember(reverse, neu, vd.staker());
+    } else if (existed) {
+      if (old != null && (neu == null || !old.equals(neu))) {
+        removeMember(reverse, old, vd.staker());
+      }
+      if (neu != null && (old == null || !old.equals(neu))) {
+        addMember(reverse, neu, vd.staker());
+      }
+    } else if (neu != null) {
+      addMember(reverse, neu, vd.staker());
+    }
   }
 
   /**

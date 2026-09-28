@@ -84,6 +84,21 @@ public final class DelegationCerts {
   public record VoteDelegation(Credential staker, DRep target) {}
 
   /**
+   * One DRep-delegation effect, in certificate order. Upstream CERTS is a left fold ({@code
+   * GovCert.hs:233-254}, {@code Deleg.hs} {@code processDelegationInternal}). The type buckets
+   * above do not carry that order; {@link TxDelegations#certificateOrder()} does.
+   */
+  public sealed interface CertificateStep {
+    record RegisterDRep(Credential drep) implements CertificateStep {}
+
+    record UnregisterDRep(Credential drep) implements CertificateStep {}
+
+    record DeregisterStake(Credential staker) implements CertificateStep {}
+
+    record Delegate(VoteDelegation delegation) implements CertificateStep {}
+  }
+
+  /**
    * One committee cold credential's hot-key change, in certificate order: {@code hot} present is an
    * {@code auth_committee_hot} (tag 14) binding that hot credential, {@code hot} empty is a {@code
    * resign_committee_cold} (tag 15) removing whatever was bound. Both live in <b>one ordered
@@ -105,7 +120,33 @@ public final class DelegationCerts {
       List<Credential> dRepRegistrations,
       List<Credential> dRepUnregistrations,
       List<CommitteeCert> committeeCerts,
-      List<Credential> stakeDeregistrations) {
+      List<Credential> stakeDeregistrations,
+      List<CertificateStep> certificateOrder) {
+
+    public TxDelegations {
+      certificateOrder = certificateOrder == null ? List.of() : List.copyOf(certificateOrder);
+    }
+
+    /**
+     * Bucket constructor. Callers that never saw a wire order keep the historical grouped fold
+     * (registrations, unregistrations, stake deregistrations, vote delegations). {@link
+     * #decodeCertificates} passes the real certificate order instead.
+     */
+    public TxDelegations(
+        List<VoteDelegation> voteDelegations,
+        List<Credential> dRepRegistrations,
+        List<Credential> dRepUnregistrations,
+        List<CommitteeCert> committeeCerts,
+        List<Credential> stakeDeregistrations) {
+      this(
+          voteDelegations,
+          dRepRegistrations,
+          dRepUnregistrations,
+          committeeCerts,
+          stakeDeregistrations,
+          groupedOrder(
+              dRepRegistrations, dRepUnregistrations, stakeDeregistrations, voteDelegations));
+    }
 
     /**
      * The pre-stake-deregistration form. A transaction with no stake deregistration is exactly this
@@ -132,6 +173,31 @@ public final class DelegationCerts {
     }
 
     public static final TxDelegations EMPTY = new TxDelegations(List.of(), List.of(), List.of());
+
+    /**
+     * The pre-wire-order fold: every registration, then every unregistration, then every stake
+     * deregistration, then every vote delegation. Synthetic callers have no certificate order.
+     */
+    private static List<CertificateStep> groupedOrder(
+        List<Credential> dRepRegistrations,
+        List<Credential> dRepUnregistrations,
+        List<Credential> stakeDeregistrations,
+        List<VoteDelegation> voteDelegations) {
+      List<CertificateStep> steps = new ArrayList<>();
+      for (Credential drep : dRepRegistrations) {
+        steps.add(new CertificateStep.RegisterDRep(drep));
+      }
+      for (Credential drep : dRepUnregistrations) {
+        steps.add(new CertificateStep.UnregisterDRep(drep));
+      }
+      for (Credential staker : stakeDeregistrations) {
+        steps.add(new CertificateStep.DeregisterStake(staker));
+      }
+      for (VoteDelegation vote : voteDelegations) {
+        steps.add(new CertificateStep.Delegate(vote));
+      }
+      return steps;
+    }
 
     public boolean isEmpty() {
       return voteDelegations.isEmpty()
@@ -174,6 +240,7 @@ public final class DelegationCerts {
     List<Credential> unregistrations = new ArrayList<>();
     List<CommitteeCert> committeeCerts = new ArrayList<>();
     List<Credential> stakeDeregistrations = new ArrayList<>();
+    List<CertificateStep> order = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -182,33 +249,43 @@ public final class DelegationCerts {
           int read = 1; // the discriminant
           switch (tag) {
             case 1, 8 -> { // stake deregistration: drop this account's DRep delegation
-              stakeDeregistrations.add(readCredential(r));
+              Credential staker = readCredential(r);
+              stakeDeregistrations.add(staker);
+              order.add(new CertificateStep.DeregisterStake(staker));
               read += 1;
             }
             case 9 -> { // (9, stake_credential, drep)
               Credential staker = readCredential(r);
               DRep drep = decodeDRep(r);
-              delegations.add(new VoteDelegation(staker, drep));
+              VoteDelegation vote = new VoteDelegation(staker, drep);
+              delegations.add(vote);
+              order.add(new CertificateStep.Delegate(vote));
               read += 2;
             }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep)
               Credential staker = readCredential(r);
               r.skipValue(); // pool_keyhash
               DRep drep = decodeDRep(r);
-              delegations.add(new VoteDelegation(staker, drep));
+              VoteDelegation vote = new VoteDelegation(staker, drep);
+              delegations.add(vote);
+              order.add(new CertificateStep.Delegate(vote));
               read += 3;
             }
             case 12 -> { // (12, stake_credential, drep, coin)
               Credential staker = readCredential(r);
               DRep drep = decodeDRep(r);
-              delegations.add(new VoteDelegation(staker, drep));
+              VoteDelegation vote = new VoteDelegation(staker, drep);
+              delegations.add(vote);
+              order.add(new CertificateStep.Delegate(vote));
               read += 2; // coin consumed by the trailing skip
             }
             case 13 -> { // (13, stake_credential, pool_keyhash, drep, coin)
               Credential staker = readCredential(r);
               r.skipValue(); // pool_keyhash
               DRep drep = decodeDRep(r);
-              delegations.add(new VoteDelegation(staker, drep));
+              VoteDelegation vote = new VoteDelegation(staker, drep);
+              delegations.add(vote);
+              order.add(new CertificateStep.Delegate(vote));
               read += 3; // coin consumed by the trailing skip
             }
             case 14 -> { // (14, committee_cold_credential, committee_hot_credential)
@@ -222,11 +299,15 @@ public final class DelegationCerts {
               read += 1; // anchor consumed by the trailing skip
             }
             case 16 -> { // (16, drep_credential, coin, anchor/nil)
-              registrations.add(readCredential(r));
+              Credential drep = readCredential(r);
+              registrations.add(drep);
+              order.add(new CertificateStep.RegisterDRep(drep));
               read += 1; // coin + anchor consumed by the trailing skip
             }
             case 17 -> { // (17, drep_credential, coin)
-              unregistrations.add(readCredential(r));
+              Credential drep = readCredential(r);
+              unregistrations.add(drep);
+              order.add(new CertificateStep.UnregisterDRep(drep));
               read += 1; // coin consumed by the trailing skip
             }
             // tag 18 (drep_update) and every other certificate carry neither a DRep
@@ -239,7 +320,7 @@ public final class DelegationCerts {
           }
         });
     return new TxDelegations(
-        delegations, registrations, unregistrations, committeeCerts, stakeDeregistrations);
+        delegations, registrations, unregistrations, committeeCerts, stakeDeregistrations, order);
   }
 
   /** {@code drep = [0, addr_keyhash // 1, script_hash // 2 // 3]}. */
