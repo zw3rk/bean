@@ -17,6 +17,11 @@
 # Re-seed deliberately, with `scripts/check-file-size-trend.sh --seed`, as part of a tech-debt sweep
 # (rule 7) — never to quiet a warning.
 #
+# RE-SEEDED ENTRIES
+#   2026-09-28, 09-18/09-21 review remediation sweep (ARCH-GOD, owner decision): FullNodeMain.java
+#   re-seeded at its final count after the run() split, 1304 lines (was 5961 here, 7357 at its
+#   peak). That is below the threshold, so it leaves the list; this line records the count.
+#
 # FORMAT
 #   lines<TAB>path, sorted by path. Comments only in this leading block.
 lines	path
@@ -28,7 +33,6 @@ lines	path
 4819	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/Mempool.java
 2371	ledger-conway/src/main/java/com/zw3rk/bean/ledger/conway/api/LedgerAccountingProvider.java
 1667	network-protocols/src/main/java/com/zw3rk/bean/network/protocols/leios/demo/LeiosEbFollower.java
-5961	node-app/src/main/java/com/zw3rk/bean/node/FullNodeMain.java
 5472	node-app/src/main/java/com/zw3rk/bean/node/MultiPeerFollower.java
 1958	node-app/src/main/java/com/zw3rk/bean/node/NodeFollower.java
 2303	node-app/src/main/java/com/zw3rk/bean/node/ProducerWiring.java
