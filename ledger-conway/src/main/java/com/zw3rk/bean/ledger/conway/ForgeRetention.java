@@ -107,6 +107,9 @@ final class ForgeRetention {
             // address-shape re-check below) run here as they did at admission.
             : new LedgerValidator(forgeUtxo, parentState.pparams(), parentState.networkId());
     if (parentStateValidator != null) {
+      parentStateValidator.setTreasury(parentState.treasury());
+      parentStateValidator.setDRepDelegations(parentState.drepDelegations());
+      parentStateValidator.setProtocolMajor(parentState.protocolMajor());
       CertStateSource certStateSource = parentState.certState();
       CertState certState =
           certStateSource == null
@@ -193,6 +196,19 @@ final class ForgeRetention {
         continue;
       }
       if (parentStateValidator != null) {
+        try {
+          parentStateValidator.recheckTreasuryValue(tx.transaction());
+          parentStateValidator.recheckWithdrawalsDelegated(tx.transaction());
+        } catch (ValidationException stale) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "⚒️  dropping packed tx "
+                  + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
+                  + " before signing: "
+                  + stale.getMessage()
+                  + " (treasury or DRep delegation)");
+          continue;
+        }
         try {
           parentStateValidator.requireParentStateRules(tx.transaction());
         } catch (ValidationException parentStateChanged) {

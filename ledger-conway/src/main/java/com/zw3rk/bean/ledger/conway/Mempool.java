@@ -529,7 +529,10 @@ public final class Mempool {
       boolean certStateRequired,
       GovState govState,
       boolean govStateRequired,
-      int networkId) {}
+      int networkId,
+      LedgerValidator.TreasuryView treasury,
+      LedgerValidator.DRepDelegationView drepDelegations,
+      int protocolMajor) {}
 
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
   // matching the node — else a time-locked tx falsely fails phase-2 and is wrongly rejected. Null
@@ -1714,7 +1717,10 @@ public final class Mempool {
         sources.certStateRequired(),
         sources.govState() == null ? null : sources.govState().get(),
         sources.govStateRequired(),
-        sources.networkId());
+        sources.networkId(),
+        treasury,
+        drepDelegations,
+        effectiveProtocolMajor());
   }
 
   /**
@@ -3707,6 +3713,17 @@ public final class Mempool {
         return nolongerDrains.getMessage();
       }
     }
+    // WS11: treasury and DRep-delegation move without a pparams change, so the incremental path
+    // must re-judge them. A dropped predecessor has not replayed its delegation, so a withdrawal
+    // that needed it fails here and cascades.
+    if (validator != null) {
+      try {
+        validator.recheckTreasuryValue(tx.transaction());
+        validator.recheckWithdrawalsDelegated(tx.transaction());
+      } catch (ValidationException stale) {
+        return stale.getMessage();
+      }
+    }
     // BadInputsUTxO: an input the block spent (or a dropped mempool ancestor produced) is gone.
     for (Transaction.Input input : tx.transaction().readInputs()) {
       if (!working.containsKey(input)) {
@@ -3742,8 +3759,12 @@ public final class Mempool {
     if (accountsPass != null) {
       accountsPass.applyValidated(tx);
     }
-    if (certStatePass != null && validator != null) {
-      validator.replayCertificateEffects(tx);
+    if (validator != null) {
+      if (certStatePass != null) {
+        validator.replayCertificateEffects(tx); // includes the DRep-delegation overlay
+      } else {
+        validator.replayDRepDelegationEffects(tx);
+      }
     }
     if (govStatePass != null && validator != null) {
       validator.replayGovernanceEffects(tx);
