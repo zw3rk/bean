@@ -583,6 +583,15 @@ public final class LedgerStateTracker
       boolean valid;
       if (rawBody != null && txLevels().isHierarchy(rawBody)) {
         valid = StandaloneTxEnvelope.isValid(bodyBytes);
+        // Dijkstra top-level `is_valid=false` is a decode failure upstream
+        // (decodeDijkstraTopTx: "Value `false` not allowed"), not a collateral fold. Failing here
+        // keeps σ off the collateral branch below, matching the UTxO path.
+        if (!valid) {
+          throw new IllegalStateException(
+              "applyTxBody: Dijkstra hierarchy entry carries is_valid=false, which no Dijkstra"
+                  + " transaction rule admits (phase-2 invalidity is a block-level"
+                  + " invalid_transactions index set)");
+        }
       } else if (StandaloneTxEnvelope.isCborArray(bodyBytes)) {
         // Standalone transaction wire form [body, witness_set, valid, aux] — recover the body bytes
         // and its is_valid flag (Dijkstra drops the flag ⇒ decodeTransaction defaults valid=true).
