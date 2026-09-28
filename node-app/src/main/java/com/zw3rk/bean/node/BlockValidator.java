@@ -210,6 +210,14 @@ public final class BlockValidator {
    */
   static final int DIVERGENCE_DETAIL_CAP = 64;
 
+  /** WS11: {@code drepDelegs} for {@code unreg_drep}. Null leaves the clear unable to name anyone. */
+  private LedgerValidator.DRepDelegatorIndex drepDelegatorIndex;
+
+  /** Wire {@link #drepDelegatorIndex}. */
+  public void setDRepDelegatorIndex(LedgerValidator.DRepDelegatorIndex drepDelegatorIndex) {
+    this.drepDelegatorIndex = drepDelegatorIndex;
+  }
+
   /** Monitor mode (log divergences, never block adoption). */
   public BlockValidator(
       Map<Transaction.Input, UtxoEntry> liveView, ProtocolParams pparams, int networkId) {
@@ -582,6 +590,7 @@ public final class BlockValidator {
     validator.setEpochOfSlot(epochOfSlot);
     validator.setTreasury(treasury); // ISVALID-GAPS item 1 (monitor-only on this path)
     validator.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2 (monitor-only)
+    validator.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears drepDelegs
     // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE
     // Conway validator — it has the decoded Conway projection, not the Dijkstra body, so there is
     // no per-transaction prototype to thread and this is one of the composition roots that falls

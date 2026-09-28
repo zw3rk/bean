@@ -285,6 +285,19 @@ public final class StakeDelegationCerts {
    * keyDeposit} after a governance change — so this is the byte-exact source rather than the live
    * pparam.
    */
+  /**
+   * One change to the credentialed-DRep → delegator set, in certificate wire order. {@code drep}
+   * null on {@link DRepDelegatorChange.Move} means the stake credential left every credentialed
+   * DRep (always-abstain or always-no-confidence).
+   */
+  public sealed interface DRepDelegatorChange {
+    record Move(Credential staker, Credential drep) implements DRepDelegatorChange {}
+
+    record DropDRep(Credential drep) implements DRepDelegatorChange {}
+
+    record DropStake(Credential staker) implements DRepDelegatorChange {}
+  }
+
   public record TxStakeCerts(
       List<PoolDelegation> poolDelegations,
       List<Credential> stakeRegistrations,
@@ -298,15 +311,19 @@ public final class StakeDelegationCerts {
       // out of `ordered` and of isEmpty(): they bind no stake, pool or pot — they touch only the
       // recorded-DRep-deposit map, which no stake certificate touches, so folding them after
       // `ordered` is order-equivalent to upstream's single in-order CERTS fold.
-      List<StakeCert> drepCerts) {
+      List<StakeCert> drepCerts,
+      // WS11: vote-deleg / unreg_drep / stake-dereg events that edit drepDelegs, in wire order.
+      List<DRepDelegatorChange> delegatorChanges) {
 
     /**
-     * {@code ordered} and {@code drepCerts} are normalised to immutable copies (never {@code
-     * null}); the type-bucketed lists keep their existing (uncopied) semantics.
+     * {@code ordered}, {@code drepCerts} and {@code delegatorChanges} are normalised to immutable
+     * copies (never {@code null}); the type-bucketed lists keep their existing (uncopied)
+     * semantics.
      */
     public TxStakeCerts {
       ordered = ordered == null ? List.of() : List.copyOf(ordered);
       drepCerts = drepCerts == null ? List.of() : List.copyOf(drepCerts);
+      delegatorChanges = delegatorChanges == null ? List.of() : List.copyOf(delegatorChanges);
     }
 
     /** Without DRep certificates — the pre-L-REFUND-DREPSEED shape. */
@@ -328,16 +345,17 @@ public final class StakeDelegationCerts {
           registrationDeposits,
           mirMoves,
           ordered,
+          List.of(),
           List.of());
     }
 
     /**
      * Whether folding this transaction changes {@link LedgerState} at all: a stake/pool/pot effect
-     * ({@code !isEmpty()}) or a DRep deposit record. The gate every fold site must use — {@link
-     * #isEmpty()} alone would skip a transaction whose only certificate is a DRep registration.
+     * ({@code !isEmpty()}), a DRep deposit record, or a {@code drepDelegs} edit. The gate every fold
+     * site must use — {@link #isEmpty()} alone would skip a vote-only or DRep-only certificate.
      */
     public boolean hasLedgerEffect() {
-      return !isEmpty() || !drepCerts.isEmpty();
+      return !isEmpty() || !drepCerts.isEmpty() || !delegatorChanges.isEmpty();
     }
 
     public static final TxStakeCerts EMPTY =
@@ -504,6 +522,7 @@ public final class StakeDelegationCerts {
     // appends a StakeRegistration then a PoolDelegation, mirroring registerStakeKey >> delegate.
     List<StakeCert> ordered = new ArrayList<>();
     List<StakeCert> drepCerts = new ArrayList<>();
+    List<DRepDelegatorChange> delegatorChanges = new ArrayList<>();
     forEachItem(
         r,
         () -> {
@@ -529,6 +548,7 @@ public final class StakeDelegationCerts {
               Credential c = readCredential(r);
               deregistrations.add(c);
               ordered.add(new StakeDeregistration(c));
+              delegatorChanges.add(new DRepDelegatorChange.DropStake(c));
               read += 1;
             }
             case 2 -> { // (2, stake_credential, pool_keyhash) — delegate
@@ -539,13 +559,21 @@ public final class StakeDelegationCerts {
               ordered.add(d);
               read += 2;
             }
+            case 9 -> { // (9, stake_credential, drep) — vote delegation only
+              Credential staker = readCredential(r);
+              delegatorChanges.add(
+                  new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
+              read += 2;
+            }
             case 10 -> { // (10, stake_credential, pool_keyhash, drep) — delegate (+vote)
               Credential staker = readCredential(r);
               byte[] pool = CborSegments.bytes(r.readByteString());
               PoolDelegation d = new PoolDelegation(staker, pool);
               poolDelegations.add(d);
               ordered.add(d);
-              read += 2; // drep consumed by the trailing skip
+              delegatorChanges.add(
+                  new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
+              read += 3;
             }
             case 11 -> { // (11, stake_credential, pool_keyhash, coin) — register + delegate
               Credential staker = readCredential(r);
@@ -565,7 +593,8 @@ public final class StakeDelegationCerts {
               PoolDelegation d = new PoolDelegation(staker, pool);
               registrations.add(staker);
               poolDelegations.add(d);
-              r.skipValue(); // drep (field 3)
+              delegatorChanges.add(
+                  new DRepDelegatorChange.Move(staker, readCredentialedDRep(r)));
               long deposit = r.readUInt(); // coin = field 4
               registrationDeposits.put(staker, deposit);
               ordered.add(new StakeRegistration(staker, java.util.OptionalLong.of(deposit)));
@@ -575,7 +604,7 @@ public final class StakeDelegationCerts {
             case 12 -> { // (12, stake_credential, drep, coin) — register (no pool)
               Credential c = readCredential(r);
               registrations.add(c);
-              r.skipValue(); // drep (field 2)
+              delegatorChanges.add(new DRepDelegatorChange.Move(c, readCredentialedDRep(r)));
               long deposit = r.readUInt(); // coin = field 3
               registrationDeposits.put(c, deposit);
               ordered.add(new StakeRegistration(c, java.util.OptionalLong.of(deposit)));
@@ -668,10 +697,12 @@ public final class StakeDelegationCerts {
               read += 2; // the anchor is consumed by the trailing skip
             }
             case 17 -> { // (17, drep_credential, coin) — unreg_drep_cert
-              drepCerts.add(new DRepDeregistration(readCredential(r)));
+              Credential drep = readCredential(r);
+              drepCerts.add(new DRepDeregistration(drep));
+              delegatorChanges.add(new DRepDelegatorChange.DropDRep(drep));
               read += 1; // the refund is consumed by the trailing skip
             }
-            // tag 5 (genesis_key_delegation), 9 (vote-only), 14/15 (committee) and 18
+            // tag 5 (genesis_key_delegation), 14/15 (committee) and 18
             // (update_drep: expiry + anchor only, no deposit) carry no stake/pool/pot/deposit
             // binding: skip whole.
             default -> {}
@@ -690,7 +721,29 @@ public final class StakeDelegationCerts {
         registrationDeposits,
         mirMoves,
         ordered,
-        drepCerts);
+        drepCerts,
+        delegatorChanges);
+  }
+
+  /**
+   * A credentialed DRep ({@code [0, keyhash]} / {@code [1, scripthash]}), or null for
+   * always-abstain ({@code [2]}), always-no-confidence ({@code [3]}), or an unknown tag. Unknown
+   * tags are consumed, not thrown: a throw here would wedge the follow.
+   */
+  private static Credential readCredentialedDRep(CborReader r) {
+    long n = r.readArrayHeader();
+    int tag = new StrictCborReader(r).readWord32();
+    int read = 1;
+    Credential cred = null;
+    if (tag == 0 || tag == 1) {
+      byte[] hash = CborSegments.bytes(r.readByteString());
+      cred = tag == 0 ? Credential.keyHash(hash) : Credential.scriptHash(hash);
+      read = 2;
+    }
+    for (long i = read; i < n; i++) {
+      r.skipValue();
+    }
+    return cred;
   }
 
   /**

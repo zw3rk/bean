@@ -350,6 +350,25 @@ public final class LedgerValidator implements AdmissionRules {
     this.drepDelegations = drepDelegations;
   }
 
+  /**
+   * The credentialed-DRep → delegator set {@code clearDRepDelegations} reads. Null leaves an
+   * {@code unreg_drep} unable to name its delegators. An empty answer is not "nobody delegates":
+   * the boolean view above still decides a withdrawal.
+   */
+  public interface DRepDelegatorIndex {
+    Set<Credential> delegatorsOf(Credential drep);
+
+    /** True only when this stake credential's DRep delegation was cleared. Never inferred. */
+    boolean cleared(Credential staker);
+  }
+
+  private DRepDelegatorIndex drepDelegatorIndex;
+
+  /** Wire {@link #drepDelegatorIndex}. Null leaves the clear unable to name delegators. */
+  public void setDRepDelegatorIndex(DRepDelegatorIndex drepDelegatorIndex) {
+    this.drepDelegatorIndex = drepDelegatorIndex;
+  }
+
   /** Enable or disable the authoritative script-purpose acceptance checks (default: disabled). */
   /**
    * BEAN-AR-20260818-41 — the ENACTED protocol major, or {@link
@@ -882,27 +901,86 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Pass-local vote target. Absent = not moved this pass. Empty = left every credentialed DRep.
+   * Present = delegated to that DRep by an earlier transaction of this pass.
+   */
+  private final Map<Credential, Optional<Credential>> passDrepTarget = new HashMap<>();
+
+  /**
    * ISVALID-GAPS item 2: fold an accepted transaction's certificates into {@link
    * #drepDelegationEffects}. A (re-)registered or deregistered account has no DRep delegation
    * (upstream creates or removes the account); a vote delegation sets one.
    *
-   * <p>Not modelled: from protocol version 10 upstream also clears the delegations of every
-   * delegator of a DRep that unregisters. bean cannot enumerate those here, so it keeps them
-   * delegated. That errs only towards accepting, never towards a false reject.
+   * <p>WS11: {@code unreg_drep} clears every delegator of that DRep before a later transaction is
+   * judged. cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/GovCert.hs:244-254}
+   * {@code clearDRepDelegations} sets {@code dRepDelegationAccountStateL} to {@code Nothing} for
+   * each member of {@code drepDelegs}. The names come from {@link #drepDelegatorIndex} plus moves
+   * already recorded in this pass. An empty index clears nobody — empty is unknown, not "no
+   * delegators".
    */
   private void recordDRepDelegationEffects(Transaction tx) {
     for (Cert c : tx.certificates().certs()) {
       switch (c) {
-        case Cert.RegStaking r -> drepDelegationEffects.put(r.stake(), false);
-        case Cert.UnRegStaking u -> drepDelegationEffects.put(u.stake(), false);
-        case Cert.RegDeleg r -> drepDelegationEffects.put(r.stake(), delegatesVote(r.delegatee()));
+        case Cert.RegStaking r -> {
+          drepDelegationEffects.put(r.stake(), false);
+          passDrepTarget.put(r.stake(), Optional.empty());
+        }
+        case Cert.UnRegStaking u -> {
+          drepDelegationEffects.put(u.stake(), false);
+          passDrepTarget.put(u.stake(), Optional.empty());
+        }
+        case Cert.RegDeleg r -> {
+          boolean votes = delegatesVote(r.delegatee());
+          drepDelegationEffects.put(r.stake(), votes);
+          if (votes) {
+            passDrepTarget.put(r.stake(), Optional.ofNullable(credentialedDrep(r.delegatee())));
+          }
+        }
         case Cert.DelegStaking d -> {
           if (delegatesVote(d.delegatee())) {
             drepDelegationEffects.put(d.stake(), true);
+            passDrepTarget.put(d.stake(), Optional.ofNullable(credentialedDrep(d.delegatee())));
           }
         }
+        case Cert.UnRegDRep u -> clearDelegatorsOf(u.drep());
         default -> {}
       }
+    }
+  }
+
+  /** Credentialed DRep of a vote delegatee, or null for abstain / no-confidence. */
+  private static Credential credentialedDrep(Cert.Delegatee delegatee) {
+    Cert.DRep drep =
+        switch (delegatee) {
+          case Cert.Delegatee.Vote v -> v.drep();
+          case Cert.Delegatee.StakeVote v -> v.drep();
+          default -> null;
+        };
+    return drep instanceof Cert.DRep.Cred cred ? cred.credential() : null;
+  }
+
+  /**
+   * Mark every stake credential that still delegates to {@code drep} as not delegated, for later
+   * transactions in this pass or block.
+   */
+  private void clearDelegatorsOf(Credential drep) {
+    Set<Credential> who = new LinkedHashSet<>();
+    if (drepDelegatorIndex != null) {
+      who.addAll(drepDelegatorIndex.delegatorsOf(drep));
+    }
+    for (Map.Entry<Credential, Optional<Credential>> e : passDrepTarget.entrySet()) {
+      if (e.getValue().isPresent() && drep.equals(e.getValue().get())) {
+        who.add(e.getKey());
+      }
+    }
+    who.removeIf(
+        staker -> {
+          Optional<Credential> moved = passDrepTarget.get(staker);
+          return moved != null && (moved.isEmpty() || !drep.equals(moved.orElse(null)));
+        });
+    for (Credential staker : who) {
+      drepDelegationEffects.put(staker, false);
+      passDrepTarget.put(staker, Optional.empty());
     }
   }
 
@@ -1811,7 +1889,13 @@ public final class LedgerValidator implements AdmissionRules {
         continue; // credKeyHash is Nothing for a script; a malformed account has no key hash
       }
       Boolean effect = drepDelegationEffects.get(staker);
-      if (!(effect != null ? effect : drepDelegations.isDRepDelegated(staker))) {
+      boolean delegated =
+          effect != null
+              ? effect
+              : drepDelegatorIndex != null && drepDelegatorIndex.cleared(staker)
+                  ? false
+                  : drepDelegations.isDRepDelegated(staker);
+      if (!delegated) {
         notDelegated.add(staker.hash());
       }
     }

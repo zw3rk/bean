@@ -134,12 +134,27 @@ public final class LedgerStateCheckpointCodec {
    * decodes with no deposits, so every DRep falls back to the refund rule's parameter bound — the
    * pre-bump behaviour — and a producer restart needs no wipe.
    *
-   * <p><b>A state with no recorded DRep deposit is written as v8</b>, byte-identical to what the
-   * v8 writer produced. This is the same minimal-encoding rule the self-describing entries already
-   * follow (an unstaged reward-params entry keeps its v7 five elements): the version word names the
-   * layout the stream actually uses, never more. A v8 reader can therefore still read such a
-   * stream, correctly — it lacks nothing — while a stream that does carry DRep deposits is v9 and
-   * refused by a v8 reader, which is what the bump is for.
+   * <p><b>A state with no recorded DRep deposit, no registration stamps, and no DRep delegators is
+   * written as v8</b>, byte-identical to what the v8 writer produced. This is the same
+   * minimal-encoding rule the self-describing entries already follow (an unstaged reward-params
+   * entry keeps its v7 five elements): the version word names the layout the stream actually uses,
+   * never more. A v8 reader can therefore still read such a stream, correctly — it lacks nothing —
+   * while a stream that does carry DRep deposits is v9 and refused by a v8 reader, which is what
+   * the bump is for.
+   *
+   * <p>v10 appends two fields, in order. First the per-pool <b>registration-epoch stamps</b>
+   * ({@link LedgerState.Snapshot#poolRegistrationEpochs()} — upstream's {@code bksRegisteredIn},
+   * L-CERTFOLLOW C2). Expiry of a Leios key is judged from the latest stamp at or before the
+   * freeze. A checkpoint that drops them restores every stamp as unknown, and unknown counts as not
+   * expired, so a key that had already aged out is seated again after restart. Second, the
+   * credentialed-DRep → stake-credential <b>delegator sets</b> ({@link
+   * LedgerState.Snapshot#drepDelegators()} — upstream's {@code drepDelegs}). An empty map is
+   * unknown, not "nobody delegates"; {@code drepDelegationCleared} is the only negative answer and
+   * is not in this checkpoint, so a v2–v9 restore cannot reject a withdrawal merely because the set
+   * was absent. The top-level arity grows from 22 to 24. A v10 stream always carries the v9
+   * DRep-deposit field (empty when none are recorded), then the stamp map, then the delegator map.
+   * A v2–v9 checkpoint decodes with no stamps and no delegators. A state with deposits but neither
+   * v10 field stays v9, byte-identical; a state with either v10 field is v10.
    *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
@@ -148,9 +163,11 @@ public final class LedgerStateCheckpointCodec {
    * introducing versioning where none exists — its own workstream, on its own recorded trigger.
    * Coupling them would have parked this correctness fix behind that one.
    */
-  public static final int FORMAT_VERSION = 9;
+  public static final int FORMAT_VERSION = 10;
 
-  /** The prior versions v9 still decodes (see the version history above). */
+  /** The prior versions v10 still decodes (see the version history above). */
+  private static final int FORMAT_VERSION_V9 = 9;
+
   private static final int FORMAT_VERSION_V8 = 8;
 
   private static final int FORMAT_VERSION_V7 = 7;
@@ -172,8 +189,11 @@ public final class LedgerStateCheckpointCodec {
    */
   private static final int TOP_ARITY_V8 = 21;
 
+  /** The v10 top-level arity: v9's plus the registration-epoch stamps and the DRep delegators. */
+  private static final int TOP_ARITY_V10 = 24;
+
   /** The v9 top-level arity: v8's plus the recorded DRep deposits. */
-  private static final int TOP_ARITY = 22;
+  private static final int TOP_ARITY_V9 = 22;
 
   /** The v5 top-level arity ({@code <18 payload fields>}), still decodable. */
   private static final int TOP_ARITY_V5 = 20;
@@ -189,7 +209,8 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
-      case FORMAT_VERSION -> TOP_ARITY;
+      case FORMAT_VERSION -> TOP_ARITY_V10;
+      case FORMAT_VERSION_V9 -> TOP_ARITY_V9;
       case FORMAT_VERSION_V8, FORMAT_VERSION_V7, FORMAT_VERSION_V6 -> TOP_ARITY_V8;
       case FORMAT_VERSION_V5 -> TOP_ARITY_V5;
       default -> TOP_ARITY_LEGACY;
@@ -213,12 +234,14 @@ public final class LedgerStateCheckpointCodec {
   /** Serialize a checkpoint to a self-describing, deterministically-ordered CBOR byte string. */
   public static byte[] encode(LedgerState.Snapshot s) {
     CborWriter w = new CborWriter();
-    // v9 only when there is a DRep deposit to carry; otherwise exactly the v8 layout (see
-    // FORMAT_VERSION).
-    boolean v9 = !s.drepDeposits().isEmpty();
-    w.writeArrayHeader(v9 ? TOP_ARITY : TOP_ARITY_V8)
-        .writeText(MAGIC)
-        .writeUInt(v9 ? FORMAT_VERSION : FORMAT_VERSION_V8);
+    // v10 when a registration stamp or a DRep-delegator set has to travel. Otherwise exactly the
+    // v9 layout when a DRep deposit is recorded, and exactly the v8 layout when none of those are
+    // (see FORMAT_VERSION).
+    boolean v10 = !s.poolRegistrationEpochs().isEmpty() || !s.drepDelegators().isEmpty();
+    boolean v9 = v10 || !s.drepDeposits().isEmpty();
+    int version = v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
+    int arity = v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
+    w.writeArrayHeader(arity).writeText(MAGIC).writeUInt(version);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
     writeOptionalPots(w, s.pots(), s.rewardFeeSnapshot());
@@ -241,9 +264,16 @@ public final class LedgerStateCheckpointCodec {
     writeLeiosKeys(w, s.poolLeiosKeys());
     // v6: the mid-epoch treasury_donation accumulator.
     w.writeUInt(s.pendingTreasuryDonation());
-    // v9: the recorded DRep deposits.
+    // v9: the recorded DRep deposits. A v10 stream carries the field even when it is empty, so the
+    // stamp map that follows stays at a fixed position.
     if (v9) {
       writeCredLongMap(w, s.drepDeposits());
+    }
+    // v10: stamps, then delegators. Both fields are present even when one of them is empty, so a
+    // reader can tell them apart by position.
+    if (v10) {
+      writeRegistrationEpochs(w, s.poolRegistrationEpochs());
+      writeDrepDelegators(w, s.drepDelegators());
     }
     return w.toByteArray();
   }
@@ -381,6 +411,24 @@ public final class LedgerStateCheckpointCodec {
     }
   }
 
+  /**
+   * Registration-epoch stamps, sorted by pool-id hex: {@code {poolIdHex => [epoch, ...]}} with the
+   * epochs ascending. Every epoch is a non-negative uint — {@link LedgerState} does not record a
+   * stamp when the epoch is unknown.
+   */
+  private static void writeRegistrationEpochs(CborWriter w, Map<String, List<Long>> m) {
+    List<String> keys = sortedKeys(m);
+    w.writeMapHeader(keys.size());
+    for (String k : keys) {
+      w.writeText(k);
+      List<Long> epochs = m.get(k);
+      w.writeArrayHeader(epochs.size());
+      for (Long epoch : epochs) {
+        w.writeUInt(epoch);
+      }
+    }
+  }
+
   private static void writeRelay(CborWriter w, Relay r) {
     switch (r) {
       case Relay.Address a ->
@@ -486,14 +534,17 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY
+    if (topArity != TOP_ARITY_V10
+        && topArity != TOP_ARITY_V9
         && topArity != TOP_ARITY_V8
         && topArity != TOP_ARITY_V5
         && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
-              + TOP_ARITY
+              + TOP_ARITY_V10
               + " (or the older "
+              + TOP_ARITY_V9
+              + " / "
               + TOP_ARITY_V8
               + " / "
               + TOP_ARITY_V5
@@ -508,6 +559,7 @@ public final class LedgerStateCheckpointCodec {
     }
     int version = Math.toIntExact(r.readUInt());
     if (version != FORMAT_VERSION
+        && version != FORMAT_VERSION_V9
         && version != FORMAT_VERSION_V8
         && version != FORMAT_VERSION_V7
         && version != FORMAT_VERSION_V6
@@ -549,7 +601,16 @@ public final class LedgerStateCheckpointCodec {
     // pre-bump behaviour exactly — an older checkpoint restores as it always did.
     long pendingTreasuryDonation = version >= FORMAT_VERSION_V6 ? r.readUInt() : 0L;
     // v9: the recorded DRep deposits; absent (and empty) before v9 — the parameter-bound fallback.
-    Map<Credential, Long> drepDeposits = version >= FORMAT_VERSION ? readCredLongMap(r) : Map.of();
+    // Gated on v9, not on FORMAT_VERSION: a v10 stream carries the field too, and a v9 stream must
+    // still be read after the bump.
+    Map<Credential, Long> drepDeposits =
+        version >= FORMAT_VERSION_V9 ? readCredLongMap(r) : Map.of();
+    // v10: stamps, then delegators. Absent (stamps unknown, delegators unknown) before v10.
+    // An empty delegator map is not "nobody delegates" — see LedgerState#drepDelegationCleared.
+    Map<String, List<Long>> poolRegistrationEpochs =
+        version >= FORMAT_VERSION ? readRegistrationEpochs(r) : Map.of();
+    Map<Credential, Set<Credential>> drepDelegators =
+        version >= FORMAT_VERSION ? readDrepDelegators(r) : Map.of();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -573,7 +634,58 @@ public final class LedgerStateCheckpointCodec {
         pendingTreasuryDonation,
         potsEntry.feeSnapshot(),
         stagedRewardParams,
-        drepDeposits);
+        drepDeposits,
+        poolRegistrationEpochs,
+        drepDelegators);
+  }
+
+  /**
+   * DRep delegators, sorted by credential: {@code {drep => [staker, ...]}}. Both the map keys and
+   * each member array use {@link #CRED_ORDER}.
+   */
+  private static void writeDrepDelegators(CborWriter w, Map<Credential, Set<Credential>> m) {
+    List<Credential> keys = new ArrayList<>(m.keySet());
+    keys.sort(CRED_ORDER);
+    w.writeMapHeader(keys.size());
+    for (Credential drep : keys) {
+      writeCredential(w, drep);
+      List<Credential> members = new ArrayList<>(m.get(drep));
+      members.sort(CRED_ORDER);
+      w.writeArrayHeader(members.size());
+      for (Credential staker : members) {
+        writeCredential(w, staker);
+      }
+    }
+  }
+
+  private static Map<Credential, Set<Credential>> readDrepDelegators(CborReader r) {
+    long n = requireMap(r, "drep delegators");
+    Map<Credential, Set<Credential>> out = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      Credential drep = readCredential(r);
+      long m = requireArrayNonNeg(r, "drep delegator set");
+      Set<Credential> members = new HashSet<>();
+      for (long j = 0; j < m; j++) {
+        members.add(readCredential(r));
+      }
+      out.put(drep, members);
+    }
+    return out;
+  }
+
+  private static Map<String, List<Long>> readRegistrationEpochs(CborReader r) {
+    long n = requireMap(r, "pool registration epochs");
+    Map<String, List<Long>> out = new HashMap<>();
+    for (long i = 0; i < n; i++) {
+      String poolIdHex = r.readTextString();
+      long m = requireArrayNonNeg(r, "registration epochs");
+      List<Long> epochs = new ArrayList<>();
+      for (long j = 0; j < m; j++) {
+        epochs.add(r.readUInt());
+      }
+      out.put(poolIdHex, epochs);
+    }
+    return out;
   }
 
   private static Map<String, LedgerState.LeiosKeyState> readLeiosKeys(CborReader r) {

@@ -102,6 +102,8 @@ final class LedgerAccountingSnapshotSeed {
     // L-REFUND-DREPSEED: and every pre-snapshot DRep's recorded deposit (VState DRepState field 2).
     ledger.seedDRepDeposits(
         SnapshotGovStateLoader.decodeDRepDeposits(SnapshotLoader.rawVState(state)));
+    ledger.seedDRepDelegators(
+        SnapshotGovStateLoader.decodeDRepDelegators(SnapshotLoader.rawVState(state)));
     byte[] rawProtocol = SnapshotLoader.rawProtocolParams(state);
     ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
     var gov = SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(state));
