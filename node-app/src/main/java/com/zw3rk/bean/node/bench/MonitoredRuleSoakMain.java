@@ -1,0 +1,441 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.bench;
+
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
+import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
+import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Enact;
+import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.MonitoredRule;
+import com.zw3rk.bean.ledger.conway.ProtocolParams;
+import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
+import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.BlockValidator;
+import com.zw3rk.bean.node.NativeCrypto;
+import com.zw3rk.bean.node.NetworkTarget;
+import com.zw3rk.bean.node.NodeFollower;
+import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
+import com.zw3rk.bean.storage.BloomFilter;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+/**
+ * Replay settled immutable chunks through the production {@link BlockValidator} path and report
+ * every monitored rule in count mode.
+ *
+ * <p>Reuses the snapshot UTxO bootstrap from {@link ReplayBenchmarkMain} and the same {@link
+ * NodeFollower#adoptDecodedBlock} the benchmark drives. Treasury and DRep delegation come from a
+ * snapshot-seeded {@link LedgerStateTracker} and {@link GovernanceTracker}, folded as the sink
+ * after each check, which is the order the follower uses. No {@code *.blockEnforce} flag is set.
+ * This process turns script-plan <em>counting</em> on when the operator did not already; that flag
+ * does not reject.
+ *
+ * <pre>
+ *   --snapshot &lt;dir&gt;   ledger directory (state + tables), or an ancillary extract
+ *   --chunks &lt;dir&gt;     immutable {@code NNNNN.chunk} files, in chain order by file number
+ *   --network &lt;name&gt;   preview | preprod | mainnet
+ *   --out &lt;file&gt;       JSON report
+ *   --work &lt;dir&gt;       optional UTxO cache (reused when utxo.idx is already there)
+ * </pre>
+ */
+public final class MonitoredRuleSoakMain {
+
+  private static final System.Logger LOG =
+      System.getLogger(MonitoredRuleSoakMain.class.getName());
+  private static final long MAX_LOVELACE = 45_000_000_000_000_000L;
+  private static final int FORWARD_UNDO = 8;
+
+  private MonitoredRuleSoakMain() {}
+
+  public static void main(String[] args) throws Exception {
+    Path snapshot = null;
+    Path chunks = null;
+    Path out = null;
+    Path work = null;
+    String network = "preview";
+    for (int i = 0; i + 1 < args.length; i += 2) {
+      switch (args[i]) {
+        case "--snapshot" -> snapshot = Path.of(args[i + 1]);
+        case "--chunks" -> chunks = Path.of(args[i + 1]);
+        case "--out" -> out = Path.of(args[i + 1]);
+        case "--work" -> work = Path.of(args[i + 1]);
+        case "--network" -> network = args[i + 1];
+        default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
+      }
+    }
+    if (snapshot == null || chunks == null || out == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "usage: monitoredSoak --snapshot <dir> --chunks <dir> --network <net> --out <report.json>"
+              + " [--work <dir>]");
+      System.exit(2);
+      return;
+    }
+    // Count mode for this soak process only. Absent means off everywhere else, including the node.
+    if (System.getProperty(ScriptPurposePlan.COUNT_PROPERTY) == null) {
+      System.setProperty(ScriptPurposePlan.COUNT_PROPERTY, "true");
+    }
+    NativeCrypto.requireLibsodiumEd25519();
+    NativeCrypto.installLibsodiumBlake2b();
+    int code = run(snapshot, chunks, network, out, work);
+    System.exit(code);
+  }
+
+  static int run(Path snapshot, Path chunks, String network, Path out, Path work)
+      throws IOException {
+    Path ledgerDir = ledgerDir(snapshot);
+    byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
+    Path tables = ledgerDir.resolve("tables");
+    LedgerPoint point = SnapshotLoader.loadChainPoint(stateBytes);
+    if (point == null) {
+      throw new IllegalArgumentException("snapshot has no chain point: " + ledgerDir);
+    }
+    EpochSchedule epochs = EpochSchedule.forNetwork(network);
+    long epochLength = epochs.shelleyEpochLength();
+    int networkId = NetworkTarget.resolve(network).magic() == 764824073L ? 1 : 0;
+    ProtocolParams pparams = SnapshotLoader.loadProtocolParams(stateBytes);
+    int major = enactedMajor(stateBytes);
+
+    boolean deleteWork = work == null;
+    Path workDir = work != null ? work : Files.createTempDirectory("monitored-soak");
+    Files.createDirectories(workDir);
+    Path utxoDir = workDir.resolve("utxo");
+    Files.createDirectories(utxoDir);
+    List<Path> chunkFiles = chunkFiles(chunks);
+
+    LOG.log(
+        System.Logger.Level.INFO,
+        "soak snapshot slot "
+            + point.slot()
+            + " epoch "
+            + epochs.epochOf(point.slot())
+            + " major "
+            + major
+            + " chunks "
+            + chunkFiles.size());
+
+    RawUtxoStore rawUtxo =
+        Files.isRegularFile(utxoDir.resolve("utxo.idx"))
+            ? RawUtxoStore.open(utxoDir)
+            : RawUtxoBootstrap.fromTables(tables, networkId, utxoDir);
+    Path chainTmp = Files.createTempDirectory(workDir, "chain-");
+    try (ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
+      LsmUtxoStore overlay =
+          LsmUtxoStore.create(chainTmp.resolve("overlay-lsm"), BloomFilter.DEFAULT_BITS_PER_KEY);
+      SnapshotUtxoLsm utxo =
+          new SnapshotUtxoLsm(tables, networkId, rawUtxo, overlay, point, null);
+      LedgerStateTracker ledger =
+          SnapshotLedgerStateFactory.build(
+              stateBytes,
+              utxo,
+              network,
+              true,
+              Optional.<SnapshotLedgerStateFactory.GenesisBootstrap>empty(),
+              Optional.<LedgerCheckpointResume.Validated>empty(),
+              20L,
+              MAX_LOVELACE,
+              FORWARD_UNDO);
+      if (ledger == null) {
+        throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
+      }
+      GovernanceTracker governance = governance(stateBytes, epochs);
+      BlockValidator validator =
+          new BlockValidator(utxo.liveView(), pparams, networkId, false);
+      validator.setSlotTime(SlotTime.forNetwork(network));
+      validator.setEpochOfSlot(epochs::epochOf);
+      validator.setEnactedProtocolMajor(() -> major);
+      validator.setTreasury(ledger::treasuryInEpoch);
+      validator.setRewardAccounts(ledger);
+      validator.setDRepDelegations(
+          staker -> governance.delegationState().delegationOf(staker).isPresent());
+      validator.setGovStateSource(governance::govState);
+
+      BlockSink sink = new CompositeBlockSink(List.of(utxo, ledger, governance));
+      ReplayCursor cursor = replay(chainDb, sink, validator, chunkFiles, point.hash());
+      Map<String, Object> report =
+          report(network, point, epochs, epochLength, major, cursor, validator);
+      if (out.getParent() != null) {
+        Files.createDirectories(out.getParent());
+      }
+      Files.writeString(out, Json.write(report) + "\n");
+      LOG.log(System.Logger.Level.INFO, "wrote " + out);
+      rawUtxo.close();
+      return cursor.started && cursor.slotSpan(point.slot()) >= epochLength && cursor.clean(validator)
+          ? 0
+          : 1;
+    } finally {
+      if (deleteWork) {
+        deleteRecursively(workDir);
+      } else {
+        deleteRecursively(chainTmp);
+      }
+    }
+  }
+
+  private static GovernanceTracker governance(byte[] stateBytes, EpochSchedule epochs) {
+    VoteDelegationState votes =
+        VoteDelegationState.restore(
+            SnapshotLoader.loadVoteDelegations(stateBytes),
+            SnapshotGovStateLoader.decodeRegisteredDReps(SnapshotLoader.rawVState(stateBytes)));
+    GovState gov =
+        SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(stateBytes)).govState();
+    long lifetime =
+        SnapshotLoader.loadGovActionLifetime(SnapshotLoader.rawProtocolParams(stateBytes));
+    return new GovernanceTracker(gov, votes, epochs::epochOf, () -> lifetime);
+  }
+
+  private static int enactedMajor(byte[] stateBytes) {
+    try {
+      return (int) Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(stateBytes)).major();
+    } catch (RuntimeException noVersion) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "snapshot protocol version unreadable, using the compiled-in major: " + noVersion);
+      return com.zw3rk.bean.ledger.conway.Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
+    }
+  }
+
+  private static ReplayCursor replay(
+      ChainDb chainDb,
+      BlockSink sink,
+      BlockValidator validator,
+      List<Path> chunkFiles,
+      byte[] pointHash)
+      throws IOException {
+    ReplayCursor cursor = new ReplayCursor();
+    for (Path chunk : chunkFiles) {
+      byte[] bytes = Files.readAllBytes(chunk);
+      for (ImmutableChunk.Block block : ImmutableChunk.blocks(bytes)) {
+        BlockView view = BlockView.decode(block.raw());
+        if (!view.isConway()) {
+          if (cursor.started) {
+            throw new IllegalStateException(
+                "non-Conway block after the snapshot point in "
+                    + chunk.getFileName()
+                    + " era "
+                    + view.eraIndex());
+          }
+          cursor.skippedNonConway++;
+          continue;
+        }
+        byte[] hash = view.headerHash();
+        if (!cursor.started) {
+          if (Arrays.equals(hash, pointHash)) {
+            cursor.sawSnapshotPoint = true;
+            continue;
+          }
+          if (!Arrays.equals(view.header().prevHash(), pointHash)) {
+            continue;
+          }
+          cursor.started = true;
+          cursor.firstSlot = view.header().slot();
+        }
+        ConwayBlockBody body = ConwayBlockBody.decode(view.bodySegments());
+        NodeFollower.adoptDecodedBlock(
+            chainDb,
+            sink,
+            null,
+            validator,
+            view.headerCbor(),
+            new NodeFollower.DecodedBlock(view, body),
+            StageTimer.NOOP);
+        cursor.blocks++;
+        cursor.lastSlot = view.header().slot();
+        if (cursor.blocks % 500 == 0) {
+          LOG.log(
+              System.Logger.Level.INFO,
+              "soak blocks " + cursor.blocks + " slot " + cursor.lastSlot);
+        }
+      }
+    }
+    return cursor;
+  }
+
+  private static Map<String, Object> report(
+      String network,
+      LedgerPoint point,
+      EpochSchedule epochs,
+      long epochLength,
+      int major,
+      ReplayCursor cursor,
+      BlockValidator validator) {
+    Map<String, Object> root = new LinkedHashMap<>();
+    root.put("network", network);
+    root.put("snapshotSlot", point.slot());
+    root.put("snapshotEpoch", epochs.epochOf(point.slot()));
+    root.put("snapshotHash", HexFormat.of().formatHex(point.hash()));
+    root.put("enactedProtocolMajor", major);
+    root.put("epochLength", epochLength);
+    root.put("firstSlot", cursor.firstSlot);
+    root.put("lastSlot", cursor.lastSlot);
+    root.put("slotSpanAfterSnapshot", cursor.slotSpan(point.slot()));
+    root.put("coversFullEpoch", cursor.slotSpan(point.slot()) >= epochLength);
+    root.put("sawSnapshotPoint", cursor.sawSnapshotPoint);
+    root.put("blocks", cursor.blocks);
+    root.put("transactions", validator.transactionsChecked());
+    root.put("skippedNonConway", cursor.skippedNonConway);
+    root.put("phase1Divergences", validator.phase1DivergenceCount());
+    root.put("scriptPlanCount", ScriptPurposePlan.countConfigured());
+    List<Object> rules = new ArrayList<>();
+    for (MonitoredRule rule : MonitoredRule.values()) {
+      rules.add(
+          ruleRow(
+              rule.name(),
+              rule == MonitoredRule.REF_SCRIPT_BLOCK_CAP ? "block" : "transaction",
+              validator.monitoredJudged(rule),
+              validator.monitoredDivergenceCount(rule),
+              validator.monitoredDivergenceDetails(rule)));
+    }
+    rules.add(
+        ruleRow(
+            "SCRIPT_INTEGRITY",
+            "transaction",
+            validator.scriptIntegrityJudged(),
+            validator.scriptIntegrityDivergenceCount(),
+            validator.scriptIntegrityDivergenceDetails()));
+    rules.add(
+        ruleRow(
+            "SCRIPT_PLAN",
+            "transaction",
+            validator.scriptPlanJudged(),
+            validator.scriptPlanDivergenceCount(),
+            validator.scriptPlanDivergenceDetails()));
+    root.put("rules", rules);
+    return root;
+  }
+
+  private static Map<String, Object> ruleRow(
+      String name, String unit, long judged, long divergences, List<String> details) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("rule", name);
+    row.put("unit", unit);
+    row.put("judged", judged);
+    row.put("divergences", divergences);
+    row.put("details", details);
+    return row;
+  }
+
+  private static Path ledgerDir(Path snapshot) throws IOException {
+    if (Files.isRegularFile(snapshot.resolve("state"))
+        && Files.isRegularFile(snapshot.resolve("tables"))) {
+      return snapshot;
+    }
+    Path ledger = snapshot.resolve("ledger");
+    if (Files.isDirectory(ledger)) {
+      try (var children = Files.list(ledger)) {
+        return children
+            .filter(path -> Files.isRegularFile(path.resolve("state")))
+            .findFirst()
+            .orElseThrow(
+                () -> new IllegalArgumentException("no ledger state under " + snapshot));
+      }
+    }
+    throw new IllegalArgumentException("no state+tables under " + snapshot);
+  }
+
+  private static List<Path> chunkFiles(Path dir) throws IOException {
+    try (var stream = Files.list(dir)) {
+      List<Path> files =
+          stream
+              .filter(path -> path.getFileName().toString().endsWith(".chunk"))
+              .sorted(Comparator.comparingInt(MonitoredRuleSoakMain::chunkNumber))
+              .toList();
+      if (files.isEmpty()) {
+        throw new IllegalArgumentException("no .chunk files in " + dir);
+      }
+      return files;
+    }
+  }
+
+  private static int chunkNumber(Path path) {
+    String name = path.getFileName().toString();
+    return Integer.parseInt(name.substring(0, name.length() - ".chunk".length()));
+  }
+
+  private static void deleteRecursively(Path dir) {
+    if (dir == null || !Files.exists(dir)) {
+      return;
+    }
+    try (var paths = Files.walk(dir)) {
+      paths
+          .sorted((a, b) -> b.getNameCount() - a.getNameCount())
+          .forEach(
+              path -> {
+                try {
+                  Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                  // best-effort temp cleanup
+                }
+              });
+    } catch (IOException ignored) {
+      // best-effort temp cleanup
+    }
+  }
+
+  private static final class ReplayCursor {
+    boolean started;
+    boolean sawSnapshotPoint;
+    long blocks;
+    long skippedNonConway;
+    long firstSlot = -1;
+    long lastSlot = -1;
+
+    long slotSpan(long snapshotSlot) {
+      return lastSlot < 0 ? 0 : lastSlot - snapshotSlot;
+    }
+
+    boolean clean(BlockValidator validator) {
+      if (!started) {
+        return false;
+      }
+      for (MonitoredRule rule : MonitoredRule.values()) {
+        if (validator.monitoredDivergenceCount(rule) != 0) {
+          return false;
+        }
+      }
+      return validator.scriptIntegrityDivergenceCount() == 0
+          && validator.scriptPlanDivergenceCount() == 0
+          && validator.phase1DivergenceCount() == 0;
+    }
+  }
+}

@@ -22,7 +22,7 @@ INTEGRATION_RESULT_DIRS := \
   build check integration-check test-report test-report-selftest test-pairing-check \
   tech-debt-check secret-scan push-gate-check conformance-check conformance-index \
   conformance-upstream file-size-trend println-trend-check config-key-docs-check \
-  leios-key-cert \
+  leios-key-cert monitored-soak \
   install-hooks publish release deploy materialize
 
 help:
@@ -47,6 +47,7 @@ help:
 	  'push-secret gate  Installed by install-hooks; refuses to push a range carrying the unrotated key (S-2)' \
 	  'push-gate-check  Prove that gate is actually armed in THIS clone (AR2-29)' \
 	  'leios-key-cert  Emit a pool tag-19 Leios voting-key registration certificate (POOL_KEYS=DIR [PUBKEY=hex96] [DIJKSTRA_GENESIS=FILE | PROTOTYPE=w35|w36])' \
+	  'monitored-soak  Replay Mithril chunks through BlockValidator in count mode (SNAPSHOT= CHUNKS= OUT= [NETWORK=preview] [WORK=])' \
 	  'install-hooks  Symlink the committed governance hooks into .git/hooks' \
 	  'publish/release/deploy/materialize  Intentionally blocked'
 
@@ -325,6 +326,18 @@ leios-key-cert:
 	@gradle --no-daemon :node-app:leiosKeyCert \
 	  $(if $(POP_DST),-Dcardano.bean.leios.pop.dst=$(POP_DST),) \
 	  -PleiosKeyCertArgs="--pool-keys $(POOL_KEYS)$(if $(PUBKEY), --pubkey $(PUBKEY),)$(if $(OUT), --out $(OUT),)$(if $(PROTOTYPE), --prototype $(PROTOTYPE),)$(if $(DIJKSTRA_GENESIS), --dijkstra-genesis $(DIJKSTRA_GENESIS),)"
+
+# Offline replay of settled Mithril blocks through BlockValidator, every monitored rule in count
+# mode (and the script-purpose plan in count mode). Does not flip an enforcement default.
+# Fetch first: scripts/fetch-mithril-epoch.sh --network preview --epoch N --immutable N --chunks 42 --out DIR
+#   make monitored-soak SNAPSHOT=DIR/ancillary CHUNKS=DIR/immutable OUT=report.json NETWORK=preview
+NETWORK ?= preview
+monitored-soak:
+	@test -n "$(SNAPSHOT)" || { printf 'set SNAPSHOT=<ledger dir or ancillary dir>\n' >&2; exit 2; }
+	@test -n "$(CHUNKS)" || { printf 'set CHUNKS=<immutable chunk dir>\n' >&2; exit 2; }
+	@test -n "$(OUT)" || { printf 'set OUT=<report.json>\n' >&2; exit 2; }
+	nice -n 10 $(GRADLE) --no-daemon --max-workers=2 :node-app:monitoredSoak \
+	  -PsoakArgs="--snapshot $(SNAPSHOT) --chunks $(CHUNKS) --network $(NETWORK) --out $(OUT)$(if $(WORK), --work $(WORK),)"
 
 publish release deploy materialize:
 	@printf '%s\n' 'SEPARATE_AUTHORITY_REQUIRED' >&2
