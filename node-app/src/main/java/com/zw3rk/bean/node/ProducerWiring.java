@@ -542,13 +542,15 @@ final class ProducerWiring {
    *
    * <p>{@code candidates} is {@code held} after the pre-pack filters (EB reservation, poison bench,
    * {@link #retainValidAtForgeSlot}). Each filter judges one transaction alone, so it can withhold
-   * a parent and keep the child that spends it. The child was admitted against the overlay that
-   * <em>included</em> the parent's outputs; without the parent in the body its input exists
-   * nowhere, and the block fails {@code BadInputsUTxO} on every stock node. {@link
-   * Mempool#retainForgeable} cannot see this: it tells mempool-produced inputs from chain ones by
-   * the list it is given, and a withheld parent is absent from that list. So the withholding is
-   * closed here, against the <b>unfiltered</b> held set, before packing and before the EB overflow
-   * split.
+   * a parent and keep the child that depends on it. The child was admitted against the overlay that
+   * <em>included</em> the parent's outputs; without the parent in the body that output exists
+   * nowhere, and the block fails {@code BadInputsUTxO} on every stock node. Upstream's input set is
+   * {@code spendInputs ∪ collInputs ∪ refInputs} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Babbage/Rules/Utxo.hs:388-390}), so a collateral input is the same edge as a spend. {@link
+   * Mempool#retainForgeable} cannot see a parent removed before it is called: it tells
+   * mempool-produced inputs from chain ones by the list it is given, and a withheld parent is
+   * absent from that list. So the withholding is closed here, against the <b>unfiltered</b> held
+   * set, before packing and before the EB overflow split.
    *
    * <p>Iterates to a fixpoint, so the result does not depend on arrival order (a re-admitted parent
    * can sit after its child). Order of the survivors is preserved.
@@ -571,14 +573,7 @@ final class ProducerWiring {
       changed = false;
       List<Mempool.Tx> next = new java.util.ArrayList<>(kept.size());
       for (Mempool.Tx tx : kept) {
-        String parent = null;
-        for (Transaction.Input in : tx.transaction().readInputs()) {
-          String producer = HexFormat.of().formatHex(in.txId());
-          if (withheld.contains(producer)) {
-            parent = producer;
-            break;
-          }
-        }
+        String parent = withheldProducer(tx.transaction(), withheld);
         if (parent == null) {
           next.add(tx);
           continue;
@@ -596,7 +591,7 @@ final class ProducerWiring {
                           + id.substring(0, 12)
                           + " at slot "
                           + slot
-                          + ": it spends an output of "
+                          + ": it depends on an output of "
                           + parentId.substring(0, 12)
                           + ", which this forge withholds — packing it alone is BadInputsUTxO"
                           + " (M-FORGEDEP)"));
@@ -605,6 +600,30 @@ final class ProducerWiring {
       kept = next;
     }
     return kept;
+  }
+
+  /**
+   * The mempool transaction id a forge-withheld parent has, if {@code tx} spends, references, or
+   * pledges as collateral an output of one. Collateral is in upstream's {@code allInputs}
+   * (cardano-ledger {@code a8202cd7f3}, {@code Babbage/Rules/Utxo.hs:388-390}).
+   */
+  private static String withheldProducer(Transaction tx, java.util.Set<String> withheld) {
+    for (Transaction.Input in : tx.readInputs()) {
+      String producer = HexFormat.of().formatHex(in.txId());
+      if (withheld.contains(producer)) {
+        return producer;
+      }
+    }
+    Transaction.Collateral collateral = tx.collateral();
+    if (collateral != null) {
+      for (Transaction.Input in : collateral.inputs()) {
+        String producer = HexFormat.of().formatHex(in.txId());
+        if (withheld.contains(producer)) {
+          return producer;
+        }
+      }
+    }
+    return null;
   }
 
   /**

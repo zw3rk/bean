@@ -124,20 +124,13 @@ final class ForgeRetention {
       }
     }
     for (Tx tx : packed) {
-      String missingAncestor = null;
-      for (Transaction.Input in : tx.transaction().readInputs()) {
-        String producer = HEX.formatHex(in.txId());
-        if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
-          missingAncestor = producer;
-          break;
-        }
-      }
+      String missingAncestor = missingMempoolProducer(tx.transaction(), mempoolIds, keptIds);
       if (missingAncestor != null) {
         LOG.log(
             System.Logger.Level.WARNING,
             "⚒️  dropping packed tx "
                 + Mempool.shortId(HEX.formatHex(tx.transaction().txId()))
-                + " before signing: spends an output of "
+                + " before signing: depends on an output of "
                 + Mempool.shortId(missingAncestor)
                 + ", which the packed body does not carry (BadInputsUTxO)");
         continue;
@@ -218,5 +211,32 @@ final class ForgeRetention {
       kept.add(tx);
     }
     return kept;
+  }
+
+  /**
+   * A mempool transaction id this tx spends, references, or pledges as collateral, when that
+   * producer is not in the packed body. Collateral belongs to upstream's {@code allInputs}
+   * (cardano-ledger {@code a8202cd7f3}, {@code Babbage/Rules/Utxo.hs:388-390}: {@code spendInputs ∪
+   * collInputs ∪ refInputs ⊆ dom utxo}).
+   */
+  private static String missingMempoolProducer(
+      Transaction tx, Set<String> mempoolIds, Set<String> keptIds) {
+    String missing = missing(tx.readInputs(), mempoolIds, keptIds);
+    if (missing != null) {
+      return missing;
+    }
+    Transaction.Collateral collateral = tx.collateral();
+    return collateral == null ? null : missing(collateral.inputs(), mempoolIds, keptIds);
+  }
+
+  private static String missing(
+      List<Transaction.Input> inputs, Set<String> mempoolIds, Set<String> keptIds) {
+    for (Transaction.Input in : inputs) {
+      String producer = HEX.formatHex(in.txId());
+      if (mempoolIds.contains(producer) && !keptIds.contains(producer)) {
+        return producer;
+      }
+    }
+    return null;
   }
 }
