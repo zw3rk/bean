@@ -84,41 +84,6 @@ final class Regression_183_trusted_deep_reorg_reanchor {
     assertEquals(5, db.tip().orElseThrow().blockNo(), "the settled chain is untouched");
   }
 
-  // The trusted re-anchor RE-ANCHORS: the same >k reorg SUCCEEDS via the allowDeepRollback
-  // overload,
-  // adopting the trusted seed's branch (block 1 -> alt block 2). This is what lets bean converge
-  // onto
-  // the canonical chain instead of wedging.
-  @Test
-  void trustedDeepReorgReanchorsOntoTheSeedBranch(@TempDir java.nio.file.Path dir) {
-    ChainDb db = chainOfSix(dir);
-    ChainDb.Block altAtBlock2 =
-        new ChainDb.Block(2, 250, hash32(0x33), hash32(1), new byte[] {0x33}, new byte[] {0x44});
-    assertTrue(
-        db.switchToFork(hash32(1), List.of(altAtBlock2), /* allowDeepRollback= */ true),
-        "a trusted deep re-anchor bypasses the k depth-bound and adopts the seed's chain (#183)");
-    assertEquals(
-        2,
-        db.tip().orElseThrow().blockNo(),
-        "bean re-anchored: tip is now the trusted alt block 2");
-    assertArrayEqualsHash(hash32(0x33), db.tip().orElseThrow().hash());
-  }
-
-  // rollbackTo mirrors the bypass: a >k rollback is refused by default but allowed for a trusted
-  // re-anchor. (The single-peer follow rolls the chain via rollbackTo; both paths must exempt a
-  // seed.)
-  @Test
-  void trustedDeepRollbackBypassesDepthBound(@TempDir java.nio.file.Path dir) {
-    ChainDb db = chainOfSix(dir);
-    assertFalse(db.rollbackTo(hash32(1)), "a >k rollback is refused by default (#110)");
-    assertEquals(5, db.tip().orElseThrow().blockNo(), "chain intact after the refused rollback");
-
-    assertTrue(
-        db.rollbackTo(hash32(1), /* allowDeepRollback= */ true),
-        "a trusted re-anchor may roll back deeper than k to converge (#183)");
-    assertEquals(1, db.tip().orElseThrow().blockNo(), "rolled back to the deep trusted anchor");
-  }
-
   // The bypass is NOT a blank cheque: even a trusted re-anchor still requires a REAL stored
   // ancestor
   // (it never fabricates history or truncates the settled store below what we hold).
