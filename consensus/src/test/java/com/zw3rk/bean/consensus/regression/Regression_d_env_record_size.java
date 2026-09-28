@@ -18,15 +18,19 @@ package com.zw3rk.bean.consensus.regression;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.UtxoBlockDiff;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -35,6 +39,7 @@ import com.zw3rk.bean.storage.UtxoLookup;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -57,12 +62,16 @@ final class Regression_d_env_record_size {
 
   /** Body with one input (UTxO tombstone) and one InfoAction (governance table). */
   private static byte[] body() {
+    return body((byte) 0x11, 1_000_000L);
+  }
+
+  private static byte[] body(byte marker, long deposit) {
     return new CborWriter()
         .writeMapHeader(4)
         .writeUInt(0)
         .writeArrayHeader(1)
         .writeArrayHeader(2)
-        .writeBytes(filled(32, 0x11))
+        .writeBytes(filled(32, marker))
         .writeUInt(0)
         .writeUInt(1)
         .writeArrayHeader(0)
@@ -71,7 +80,7 @@ final class Regression_d_env_record_size {
         .writeUInt(20)
         .writeArrayHeader(1)
         .writeArrayHeader(4)
-        .writeUInt(1_000_000L)
+        .writeUInt(deposit)
         .writeBytes(filled(29, 0xE0))
         .writeArrayHeader(1)
         .writeUInt(6)
@@ -92,15 +101,20 @@ final class Regression_d_env_record_size {
         .toByteArray();
   }
 
-  /** {@code [body, witness_set, false, null]}. */
-  private static byte[] fourWithFalse(byte[] txBody) {
+  /** {@code [body, witness_set, is_valid, null]}. */
+  private static byte[] fourWithBool(byte[] txBody, boolean valid) {
     return new CborWriter()
         .writeArrayHeader(4)
         .writeEncoded(txBody)
         .writeEncoded(new CborWriter().writeMapHeader(0).toByteArray())
-        .writeBool(false)
+        .writeBool(valid)
         .writeNull()
         .toByteArray();
+  }
+
+  /** {@code [body, witness_set, false, null]}. */
+  private static byte[] fourWithFalse(byte[] txBody) {
+    return fourWithBool(txBody, false);
   }
 
   /** A body whose only effect on an invalid tx is collateral (keys 13 and 16). */
@@ -294,5 +308,107 @@ final class Regression_d_env_record_size {
     assertEquals(1, gov.govState().tabledCount(), "a real is_valid=true envelope still tables");
     assertEquals(1, utxo.size(), "and the UTxO hierarchy still spends its input");
     assertTrue(utxo.containsValue(UtxoLookup.TOMBSTONE));
+  }
+
+  /**
+   * A certified closure with one Dijkstra {@code is_valid=false} entry and one good entry. The
+   * false entry raises the same failure the UTxO fold skips per transaction. The composite must
+   * still apply the block: the good entry is folded by UTxO, σ and governance, the bad entry by
+   * none, and a later block still applies (follow is not wedged).
+   */
+  @Test
+  void aCertifiedClosureSkipsOnlyTheBadEntryAndDoesNotWedgeFollow() {
+    byte[] goodBody = body((byte) 0x11, 1_000_000L);
+    byte[] badBody = body((byte) 0x22, 2_000_000L);
+    byte[] good = fourWithBool(goodBody, true);
+    byte[] bad = fourWithFalse(badBody);
+    byte[] block = emptyConwayBlock(50L);
+    byte[] next = emptyConwayBlock(51L);
+    TxLevelProjection levels = hierarchy();
+
+    UtxoFold utxo = new UtxoFold(levels);
+    LedgerStateTracker sigma = new LedgerStateTracker();
+    sigma.setTxLevelProjection(levels);
+    GovernanceTracker gov = new GovernanceTracker();
+    BlockSink sink = new CompositeBlockSink(List.of(utxo, sigma, gov));
+
+    sink.applyCertifiedBlock(point(50L), block, List.of(bad, good));
+
+    assertAll(
+        () ->
+            assertEquals(
+                50L,
+                sigma.appliedPoint().orElseThrow().slot(),
+                "the certified block must commit; a rethrow wedges follow"),
+        () ->
+            assertEquals(
+                1,
+                gov.govState().tabledCount(),
+                "governance must table the good entry and not the false one"),
+        () ->
+            assertTrue(
+                gov.govState().proposal(new Governance.GovActionId(ConwayTx.txId(goodBody), 0))
+                    .isPresent(),
+                "the good proposal is folded"),
+        () ->
+            assertFalse(
+                gov.govState().proposal(new Governance.GovActionId(ConwayTx.txId(badBody), 0))
+                    .isPresent(),
+                "the is_valid=false proposal must not be collected"),
+        () ->
+            assertTrue(
+                utxo.diff.containsKey(new UtxoKey(filled(32, 0x11), 0)),
+                "UTxO folds the good entry's spend"),
+        () ->
+            assertFalse(
+                utxo.diff.containsKey(new UtxoKey(filled(32, 0x22), 0)),
+                "UTxO must skip the false entry"),
+        () ->
+            assertTrue(
+                sigma.sigmaFoldCensus().total() >= 1,
+                "σ counts the false entry instead of aborting the block"));
+
+    sink.applyCertifiedBlock(point(51L), next, List.of());
+    assertEquals(
+        51L,
+        sigma.appliedPoint().orElseThrow().slot(),
+        "the next block still applies — follow was not wedged on the bad entry");
+  }
+
+  /** The UTxO fold the live sink runs: {@link UtxoBlockDiff#of}, one diff per applied block. */
+  private static final class UtxoFold implements BlockSink {
+    private final TxLevelProjection levels;
+    private Map<UtxoKey, UtxoLookup> diff = Map.of();
+    private LedgerPoint at;
+
+    UtxoFold(TxLevelProjection levels) {
+      this.levels = levels;
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      applyBlock(point, rawBlock, List.of());
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+      BlockView view = BlockView.decode(rawBlock);
+      if (!view.isParsed()) {
+        return;
+      }
+      diff = UtxoBlockDiff.of(ConwayShapedBody.of(view), endorserBlockTxBodies, levels);
+      at = point;
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      at = point;
+      diff = Map.of();
+    }
+
+    @Override
+    public Optional<LedgerPoint> appliedPoint() {
+      return Optional.ofNullable(at);
+    }
   }
 }
