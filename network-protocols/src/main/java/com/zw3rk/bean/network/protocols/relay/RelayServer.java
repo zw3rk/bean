@@ -102,6 +102,33 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
   private static final System.Logger LOG = System.getLogger(RelayServer.class.getName());
 
   /**
+   * PROXY-HEADER-INTERRUPTIBLE — one shared daemon scheduler arms the PROXY-header watchdog of every
+   * inbound connection. The header parse checks its budget only before each read, so a sender that
+   * stops mid-header would hold a blocked read until the per-read {@code SO_TIMEOUT}; the watchdog
+   * closes the socket when the budget expires, which ends that read. This is the pattern and the
+   * rationale of {@code Mux}'s shared write/SDU watchdog (N-SDU, {@code c593472d8}): scheduling and
+   * then cancelling one timeout on a shared queue is far cheaper than a thread per connection, and a
+   * watchdog only fires on a stalled header (rare). {@code removeOnCancelPolicy} keeps the queue from
+   * holding the cancelled timeouts of the headers that complete at once. No per-connection or
+   * per-network state: each task closes over its own socket.
+   */
+  private static final java.util.concurrent.ScheduledThreadPoolExecutor PROXY_HEADER_WATCHDOG =
+      newProxyHeaderWatchdog();
+
+  private static java.util.concurrent.ScheduledThreadPoolExecutor newProxyHeaderWatchdog() {
+    java.util.concurrent.ScheduledThreadPoolExecutor exec =
+        new java.util.concurrent.ScheduledThreadPoolExecutor(
+            1,
+            r -> {
+              Thread t = new Thread(r, "relay-proxy-header-watchdog");
+              t.setDaemon(true);
+              return t;
+            });
+    exec.setRemoveOnCancelPolicy(true);
+    return exec;
+  }
+
+  /**
    * Default maximum simultaneous inbound connections (MUX-7). The accept loop refuses (and closes)
    * further sockets beyond this, so a connection-flood — each connection costing an ingress thread
    * plus per-protocol serving threads and reassembly buffers — cannot exhaust memory/threads. N2N
@@ -1177,7 +1204,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         PushbackInputStream pin = new PushbackInputStream(muxInput, ProxyProtocolHeader.PEEK_BYTES);
         muxInput = pin;
         try {
-          if (ProxyProtocolHeader.parse(pin, connectBudgetNanos)
+          if (parseProxyHeaderWithin(socket, pin, connectBudgetNanos)
               instanceof ProxyProtocolHeader.Proxied proxied) {
             // The real client endpoint becomes the peer identity for the registry/gauge/logs. Match
             // the `/ip:port` rendering RelayPeerRegistry.hostKey parses (no hostname component).
@@ -1496,6 +1523,52 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       }
       releaseIp(peerIp); // free the per-IP slot
       connectionSlots.release(); // free the connection slot (MUX-7)
+    }
+  }
+
+  /**
+   * PROXY-HEADER-INTERRUPTIBLE — {@link ProxyProtocolHeader#parse(PushbackInputStream, long)} under a
+   * watchdog that closes {@code socket} when {@code budgetNanos} expires. The parse checks the budget
+   * only before each read, so without the watchdog a sender that stops mid-header holds the read
+   * until the per-read {@code SO_TIMEOUT}, and a dribbler is cut up to one read window late. The
+   * watchdog ends the blocked read at the budget, as N-SDU's does for an SDU (ouroboros-network's
+   * {@code readSocket} runs the SDU under a {@code timeout} for the same reason; it has no PROXY
+   * protocol reader of its own). A non-positive budget means no deadline, as before.
+   *
+   * <p>Whichever of the parse and the watchdog settles first wins (the {@link
+   * java.util.concurrent.atomic.AtomicBoolean}), so a header that completes at the deadline is not
+   * closed under the handshake that follows. A read ended by the watchdog is reported as the same
+   * deadline {@link ProxyProtocolException} the parse's own check throws.
+   */
+  static ProxyProtocolHeader parseProxyHeaderWithin(
+      Socket socket, PushbackInputStream in, long budgetNanos) throws IOException {
+    if (budgetNanos <= 0) {
+      return ProxyProtocolHeader.parse(in, budgetNanos);
+    }
+    java.util.concurrent.atomic.AtomicBoolean settled =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+    java.util.concurrent.ScheduledFuture<?> watchdog =
+        PROXY_HEADER_WATCHDOG.schedule(
+            () -> {
+              if (settled.compareAndSet(false, true)) {
+                closeQuietly(socket); // budget spent mid-header: end the blocked read
+              }
+            },
+            budgetNanos,
+            java.util.concurrent.TimeUnit.NANOSECONDS);
+    try {
+      return ProxyProtocolHeader.parse(in, budgetNanos);
+    } catch (IOException e) {
+      if (settled.get() && !(e instanceof ProxyProtocolException)) {
+        throw new ProxyProtocolException(
+            "PROXY header not complete within the connection deadline (socket closed at the"
+                + " budget)");
+      }
+      throw e;
+    } finally {
+      if (settled.compareAndSet(false, true)) {
+        watchdog.cancel(false); // the parse settled first — the watchdog never fires
+      }
     }
   }
 
