@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.DelegationCerts.DRep;
@@ -29,19 +30,18 @@ import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
-import com.zw3rk.bean.ledger.conway.Ratio;
-import com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
-import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
+import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.network.protocols.Point;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
-import java.nio.file.Path;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
@@ -236,8 +236,8 @@ public final class RatifyMonitor implements BlockSink {
   private long skippedEnactments;
 
   /**
-   * Epochs that enacted nothing because the pulser for the previous epoch was never frozen. One
-   * per such epoch, not per block. The skipped boundary itself is {@link #skippedEnactments}.
+   * Epochs that enacted nothing because the pulser for the previous epoch was never frozen. One per
+   * such epoch, not per block. The skipped boundary itself is {@link #skippedEnactments}.
    */
   private long missingPulserEpochs;
 
@@ -553,8 +553,8 @@ public final class RatifyMonitor implements BlockSink {
 
   /**
    * Dijkstra SNAP runs after the deposit returns, and the enacted-id query runs before that tick.
-   * Re-read stake into the freeze already stored for {@code epoch} without replacing its
-   * pre-block governance. No-op when that freeze was not taken from a pre-block snapshot.
+   * Re-read stake into the freeze already stored for {@code epoch} without replacing its pre-block
+   * governance. No-op when that freeze was not taken from a pre-block snapshot.
    */
   public synchronized void refreshFreezeStake(long epoch) {
     try {
@@ -608,6 +608,17 @@ public final class RatifyMonitor implements BlockSink {
    *
    * <p>When a freeze for {@code epoch - 1} exists, the outcome is that pulser, as before. A later
    * epoch with no such freeze enacts nothing and does not store the live capture.
+   *
+   * <p>WS38 H1: {@code epoch}'s own pre-block capture ({@code basis}) is stored as {@code
+   * freeze(epoch)} <b>before</b> the tally below runs, not after. Before this, a throw from {@code
+   * GovernanceEnactment.enactForEpoch} (tallying {@code freeze(epoch - 1)}) left {@code
+   * freeze(epoch)} unset, so {@link #missingPriorPulser} was permanently true from {@code epoch +
+   * 1} on — one bad boundary turned RATIFY off forever. Storing the capture first bounds a tally
+   * exception to at most {@code epoch}'s own enactment (the same as before WS30): the freeze
+   * carried forward is unpruned (this epoch's candidate enactment is lost, so its proposals stay
+   * tabled), but {@code epoch + 1} finds a freeze and tallies normally. {@link #missingPriorPulser}
+   * now fires only when a capture was genuinely never taken (e.g. the pre-block snapshot itself
+   * throws, or a rollback drops both freeze slots).
    */
   synchronized RatifyLoop.Outcome candidateForEpoch(long epoch) {
     // Upstream consumes the pulser created by setFreshDRepPulsingState at the boundary INTO
@@ -616,44 +627,50 @@ public final class RatifyMonitor implements BlockSink {
     // the end of epoch-1, taken before the first block of `epoch` is folded.
     PulserFreeze previous = rememberedFreeze(epoch - 1);
     PulserFreeze stored = rememberedFreeze(epoch);
+    boolean freshCapture = stored == null;
+    if (freshCapture) {
+      // Store the raw, unpruned capture NOW — before anything below can throw. This is the H1
+      // fix: whatever happens to the tally, freeze(epoch) is no longer allowed to end up missing.
+      stored = basisFor(epoch);
+      rememberFreeze(epoch, stored);
+    }
     if (snapshotOutcome != null && snapshotOutcomeEpoch != null && snapshotOutcomeEpoch == epoch) {
       // The decoded RatifyState is the answer. Do not tally, and do not replace a pre-block
       // snapshot's governance with the post-fold live state.
-      if (stored == null) {
-        rememberFreeze(epoch, retarget(basisFor(epoch), snapshotOutcome.enacted()));
+      if (freshCapture) {
+        rememberFreeze(epoch, retarget(stored, snapshotOutcome.enacted()));
       }
       return snapshotOutcome;
     }
     if (missingPriorPulser(epoch)) {
       // No pulser was frozen at the boundary into epoch-1. Tallying the live capture would
-      // ratify this epoch's own votes (WS25 High 3). Enact nothing, and do not store that
-      // capture. A freeze that does exist is read below, unchanged.
+      // ratify this epoch's own votes (WS25 High 3). Enact nothing. freeze(epoch) — this
+      // epoch's own capture, stored above — is left as is for the boundary after this one.
       return noEnactment();
     }
-    PulserFreeze basis = stored != null ? stored : basisFor(epoch);
-    PulserFreeze signal = previous != null ? previous : basis;
+    PulserFreeze signal = previous != null ? previous : stored;
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(
             signal.gov(), signal.pparams(), signal.relation(), epoch, signal.inputs());
-    if (stored == null) {
+    if (freshCapture) {
       // Pre-prune. applyBlock replaces this gov after onOutcome. A caller that never
       // applies the boundary is not a live path.
-      rememberFreeze(epoch, retarget(basis, outcome.enacted()));
+      rememberFreeze(epoch, retarget(stored, outcome.enacted()));
     }
     return outcome;
   }
 
   /**
-   * The freeze consumed at the next boundary. Upstream {@code setFreshDRepPulsingState} sees
-   * {@code epochState2}, which is the state after enactment: pruned proposals, enacted pparams,
-   * the enacted committee, the treasury after withdrawals, and {@code ensPrevGovActionIds}.
+   * The freeze consumed at the next boundary. Upstream {@code setFreshDRepPulsingState} sees {@code
+   * epochState2}, which is the state after enactment: pruned proposals, enacted pparams, the
+   * enacted committee, the treasury after withdrawals, and {@code ensPrevGovActionIds}.
    *
    * <p>{@code outcome.enacted()} is that relation. {@code outcome.pparams()} is the enacted
    * parameter array ({@code RatifyLoop.enactInto}). The treasury on the stored inputs is the
-   * post-tick pot (donations and unclaimed deposits already moved by the ledger tick) and does
-   * not yet subtract enacted {@code TreasuryWithdrawals}. The committee supplier ({@code
-   * bestEffortInputs}) has been advanced by {@code onOutcome} ({@code LiveCommittee.adopt}) and
-   * is re-read here; the snapshot taken before the boundary still has the old seats.
+   * post-tick pot (donations and unclaimed deposits already moved by the ledger tick) and does not
+   * yet subtract enacted {@code TreasuryWithdrawals}. The committee supplier ({@code
+   * bestEffortInputs}) has been advanced by {@code onOutcome} ({@code LiveCommittee.adopt}) and is
+   * re-read here; the snapshot taken before the boundary still has the old seats.
    */
   private void freezePrunedProposals(long epoch, RatifyLoop.Outcome outcome) {
     PulserFreeze stored = rememberedFreeze(epoch);
@@ -663,7 +680,9 @@ public final class RatifyMonitor implements BlockSink {
     java.util.Set<GovActionId> removed = idsRemovedByThisOutcome(epoch, outcome);
     GovState gov = removed.isEmpty() ? stored.gov() : stored.gov().removeProposals(removed);
     byte[] pp = outcome.pparams() != null ? outcome.pparams() : stored.pparams();
-    rememberFreeze(epoch, new PulserFreeze(gov, postEnactInputs(epoch, stored, outcome), pp, outcome.enacted()));
+    rememberFreeze(
+        epoch,
+        new PulserFreeze(gov, postEnactInputs(epoch, stored, outcome), pp, outcome.enacted()));
   }
 
   private Inputs postEnactInputs(long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome) {
@@ -805,7 +824,9 @@ public final class RatifyMonitor implements BlockSink {
     return null;
   }
 
-  /** Keep the freeze for {@code epoch - 1} (this boundary still reads it) and store {@code epoch}. */
+  /**
+   * Keep the freeze for {@code epoch - 1} (this boundary still reads it) and store {@code epoch}.
+   */
   private void rememberFreeze(long epoch, PulserFreeze state) {
     if (freezeEpochA == epoch) {
       freezeA = state;
@@ -863,10 +884,11 @@ public final class RatifyMonitor implements BlockSink {
   /**
    * The ids {@link #freezePrunedProposals} drops from the pulser stored for {@code epoch}: {@code
    * GovState.idsRemovedByEnactment} on that pulser and this outcome, not on the live gov. The live
-   * gov may already contain the crossing block. A sibling folded after the pre-block capture is
-   * not in this set, and must not have its deposit returned here.
+   * gov may already contain the crossing block. A sibling folded after the pre-block capture is not
+   * in this set, and must not have its deposit returned here.
    */
-  private java.util.Set<GovActionId> idsRemovedByThisOutcome(long epoch, RatifyLoop.Outcome outcome) {
+  private java.util.Set<GovActionId> idsRemovedByThisOutcome(
+      long epoch, RatifyLoop.Outcome outcome) {
     PulserFreeze stored = rememberedFreeze(epoch);
     GovState gov = stored != null && stored.gov() != null ? stored.gov() : liveGovState.get();
     if (gov == null || outcome == null) {
