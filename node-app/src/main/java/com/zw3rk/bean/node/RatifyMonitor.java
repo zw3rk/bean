@@ -450,6 +450,24 @@ public final class RatifyMonitor implements BlockSink {
     }
   }
 
+  /**
+   * WS49: the enacted protocol-parameter array the freeze stored for {@code epoch} carries —
+   * whatever boundary at or before {@code epoch} put in force, exactly as {@link
+   * #freezePrunedProposals} recorded it. Unlike {@link #decidedPParamsForEpoch}, which PREDICTS an
+   * uncrossed boundary's outcome from the previous freeze, this reads a freeze already taken: the
+   * "latest enacted pparams" a TRUST resume installs from the checkpoint's sidecar (a never-
+   * restarted node's served state advances the same way, one boundary at a time).
+   *
+   * <p>Empty when no freeze is stored for {@code epoch}, or it never recorded an enacted array.
+   */
+  public synchronized Optional<byte[]> installedPParams(long epoch) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    if (stored == null || stored.pparams() == null || stored.pparams().length == 0) {
+      return Optional.empty();
+    }
+    return Optional.of(stored.pparams().clone());
+  }
+
   /** Monitor-only (the shipped default): computes + logs candidate pparams, applies nothing. */
   public RatifyMonitor(
       EpochSchedule epochs,

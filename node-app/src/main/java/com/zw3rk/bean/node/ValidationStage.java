@@ -25,9 +25,9 @@ import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 
 /**
- * Boot stage 7 of {@link FullNodeMain#run}: feed the live stake distribution to the header
- * monitor, wire and arm the live governance validation, and build the recurring-RATIFY monitor
- * with its Leios parameter sink.
+ * Boot stage 7 of {@link FullNodeMain#run}: feed the live stake distribution to the header monitor,
+ * wire and arm the live governance validation, and build the recurring-RATIFY monitor with its
+ * Leios parameter sink.
  *
  * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
  * FullNodeMain}'s name so the log lines are unchanged.
@@ -40,12 +40,11 @@ final class ValidationStage {
   private ValidationStage() {}
 
   /** The context this stage hands to the stages after it. */
-  record ArmedValidation(
-      RatifyMonitor ratifyMonitor) {}
+  record ArmedValidation(RatifyMonitor ratifyMonitor) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static ArmedValidation arm(
       BootConfigStage.BootConfig bootConfig,
@@ -55,6 +54,7 @@ final class ValidationStage {
       throws Exception {
     final BlockValidator blockValidator = bootStorage.blockValidator();
     final BlockValidator blockValidatorForEnact = ledgerContext.blockValidatorForEnact();
+    final GovernanceEnactor govEnactor = ledgerContext.govEnactor();
     final GovernanceWiring govWiring = ledgerContext.govWiring();
     final GovernanceTracker governanceTracker = ledgerContext.governanceTracker();
     final HeaderMonitor headerMonitor = bootStorage.headerMonitor();
@@ -117,6 +117,25 @@ final class ValidationStage {
               "↻ #157 TRUST resume has no usable pulser sidecar at slot "
                   + settled.slotNo()
                   + " — the monitor will not ratify until a boundary-taken freeze exists");
+        } else if (Boolean.getBoolean("cardano.bean.ratify.enact")) {
+          // WS49 item 1: with the recurring monitor APPLYING each boundary, a never-restarted node
+          // serves the LATEST enacted pparams; the installed freeze already carries that array
+          // (RatifyMonitor.installedPParams). Hand it to the served pparams/validator/mempool and
+          // stop the bootstrap one-shot's stale E+1 from overwriting them at the first replayed
+          // block (GovernanceBoot.resumeServedPParamsFromFreeze).
+          long freezeEpoch = govWiring.govEpochs().epochOf(settled.slotNo());
+          ratifyMonitor
+              .installedPParams(freezeEpoch)
+              .ifPresent(
+                  pp ->
+                      GovernanceBoot.resumeServedPParamsFromFreeze(
+                          govEnactor,
+                          bootStorage.ledgerResume().get().settledPoint(),
+                          freezeEpoch,
+                          blockValidatorForEnact,
+                          mempoolForEnact,
+                          snapshotQueryState::enact,
+                          pp));
         }
       }
     }

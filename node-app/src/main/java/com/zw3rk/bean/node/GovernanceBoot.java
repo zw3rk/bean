@@ -880,6 +880,65 @@ final class GovernanceBoot {
     return held;
   }
 
+  /**
+   * WS49 item 1: with {@code -Dcardano.bean.ratify.enact}, a TRUST resume past the one-shot's
+   * boundary must serve, validate and admit under the LATEST enacted pparams — what a
+   * never-restarted node would be serving — not the bootstrap boundary's stale {@code E+1} that
+   * {@link #resumeOneShot} narrowed the one-shot to. Call after the pulser sidecar installs
+   * successfully, with {@code freezePParams} read from the installed freeze ({@link
+   * RatifyMonitor#installedPParams}).
+   *
+   * <p>Hands {@code freezePParams} to the same three snapshot-restored consumers as {@link
+   * #resumeOneShot} (the served pparams, the block validator and the mempool — never the
+   * checkpointed governance tracker or σ, which already hold the boundary's effects), then narrows
+   * the one-shot enactor to a true no-op so its later fire at the first replayed block cannot
+   * overwrite them with the stale {@code E+1} values.
+   *
+   * <p>A no-op unless {@link #resumeOneShot}'s narrowing is already engaged (re-derived here from
+   * the same {@code settledPoint}): a checkpoint not yet past its boundary needs the one-shot's
+   * ordinary fire to REACH that boundary in the first place, and disarming it here would silently
+   * skip it. Package-visible for the regression test.
+   */
+  static void resumeServedPParamsFromFreeze(
+      GovernanceEnactor enactor,
+      LedgerPoint settledPoint,
+      long effectiveEpoch,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Consumer<byte[]> served,
+      byte[] freezePParams) {
+    if (enactor == null
+        || settledPoint == null
+        || freezePParams == null
+        || freezePParams.length == 0) {
+      return;
+    }
+    boolean held =
+        enactor.resumeAt(
+            settledPoint,
+            (epoch, pp) -> {
+              /* the freeze's array is served below; the one-shot must not overwrite it */
+            });
+    if (!held) {
+      return; // still ahead of the boundary: the one-shot's own fire must reach it
+    }
+    oneShotEnactSink(
+            blockValidator,
+            mempool,
+            (epoch, pp) -> {
+              /* σ's reward parameters are restored from the checkpoint */
+            },
+            served,
+            null) // governance's major is restored from the checkpoint
+        .accept(effectiveEpoch, freezePParams);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ TRUST resume at slot %d serves the installed freeze's latest enacted pparams"
+                + " (epoch %d); the one-shot boundary no longer overwrites them (WS49)",
+            settledPoint.slot(), effectiveEpoch));
+  }
+
   static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(
       BlockValidator blockValidator,
       Mempool mempool,
