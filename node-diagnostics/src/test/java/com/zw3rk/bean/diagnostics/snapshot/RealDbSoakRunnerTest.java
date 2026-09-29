@@ -76,6 +76,58 @@ final class RealDbSoakRunnerTest {
     assertFalse(contains(cleanup, "\\.\\s*toList\\s*\\("), cleanup);
   }
 
+  /**
+   * WS50: the live node seeds both DRep-delegation indexes with the served pparams' protocol major
+   * before any certificate fold (StatefulValidationWiring#drepMajorAtBoot,
+   * LedgerStage#armSettledPair) -- otherwise both default to the Conway-genesis major (9)
+   * regardless of the snapshot's real era. This soak built its fresh and settled tracker pairs
+   * straight from the snapshot with no such seed (WS39 flagged it: "Fresh and settled agree with
+   * each other, so the soak does not diverge, but it does not represent a PV10 network"). A real
+   * boot exercise needs an immutable-db + snapshot bundle this module does not fixture for unit
+   * tests, so this pins the wiring the same way {@code scratchCleanupStreamsPostOrder…} above pins
+   * {@code deleteScratch}'s shape: both tracker pairs are seeded before the engine folds.
+   */
+  @Test
+  void seedsTheDrepDelegationProtocolMajorForBothTrackerPairsBeforeTheEngineRuns()
+      throws Exception {
+    String source = Files.readString(sourceFile());
+    String runChecked = method(source, "private static RealDbSoakResult runChecked");
+    int freshSeedAt = indexOfOrThrow(runChecked, "seedDrepDelegationMajor(freshGovernance");
+    int settledSeedAt = indexOfOrThrow(runChecked, "seedDrepDelegationMajor(settledGovernance");
+    int engineRunAt = indexOfOrThrow(runChecked, "LedgerCheckpointSoakEngine.run(");
+
+    assertTrue(contains(runChecked, "seedDrepDelegationMajor\\(freshGovernance,\\s*freshSigma"));
+    assertTrue(
+        contains(runChecked, "seedDrepDelegationMajor\\(settledGovernance,\\s*settledSigma"));
+    assertTrue(freshSeedAt < engineRunAt, "the fresh pair must be seeded before the fold runs");
+    assertTrue(settledSeedAt < engineRunAt, "the settled pair must be seeded before the fold runs");
+  }
+
+  /**
+   * WS50: the seed itself must read the SERVED pparams' major (the same source {@code
+   * GovernanceBoot#enactedProtocolMajor} / {@code drepMajorAtBoot} read at a snapshot boot) and
+   * apply it through the same two calls {@code LedgerStage#armSettledPair} makes -- not a fresh
+   * default.
+   */
+  @Test
+  void drepDelegationMajorSeedUsesTheServedMajorAndTheLiveNodesTwoCalls() throws Exception {
+    String source = Files.readString(sourceFile());
+    String seed = method(source, "private static void seedDrepDelegationMajor");
+
+    assertTrue(contains(seed, "\\bEnact\\s*\\.\\s*protocolVersionOf\\s*\\("), seed);
+    assertTrue(contains(seed, "\\.\\s*seedProtocolMajor\\s*\\("), seed);
+    assertTrue(contains(seed, "\\.\\s*setDRepDelegationProtocolMajor\\s*\\("), seed);
+    assertTrue(contains(seed, "\\.\\s*registeredDReps\\s*\\(\\s*\\)"), seed);
+  }
+
+  private static int indexOfOrThrow(String source, String needle) {
+    int at = source.indexOf(needle);
+    if (at < 0) {
+      throw new IllegalStateException("not found: " + needle);
+    }
+    return at;
+  }
+
   private static Path sourceFile() {
     return List.of(REPOSITORY_SOURCE, PROJECT_SOURCE).stream()
         .filter(Files::isRegularFile)

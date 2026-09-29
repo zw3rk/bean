@@ -36,6 +36,7 @@ import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointSoakEngine.RestoredTrackers;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
+import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.Nonce;
@@ -200,6 +201,8 @@ public final class RealDbSoakRunner {
                 SnapshotLoader.rawProtocolParams(snapshot.stateBytes()));
         GovernanceTracker freshGovernance =
             governance(snapshot.stateBytes(), epochs, lifetime, progress);
+        // WS50: seed before any fold -- see seedDrepDelegationMajor.
+        seedDrepDelegationMajor(freshGovernance, freshSigma, snapshot.stateBytes(), progress);
 
         LedgerStateTracker settledSigma =
             request.checkSettledWriter()
@@ -214,6 +217,9 @@ public final class RealDbSoakRunner {
             request.checkSettledWriter()
                 ? governance(snapshot.stateBytes(), epochs, lifetime, progress)
                 : null;
+        if (settledGovernance != null) {
+          seedDrepDelegationMajor(settledGovernance, settledSigma, snapshot.stateBytes(), progress);
+        }
 
         LedgerCheckpointSoakEngine.RestoredTrackersFactory restore =
             (validated, overlayAtBoundary) -> {
@@ -342,8 +348,8 @@ public final class RealDbSoakRunner {
   }
 
   /**
-   * K-KPARAM: the undo log is as deep as the store this soak drives (the request's volatile
-   * depth), not mainnet's k.
+   * K-KPARAM: the undo log is as deep as the store this soak drives (the request's volatile depth),
+   * not mainnet's k.
    */
   private static LedgerStateTracker tracker(
       byte[] snapshot,
@@ -361,6 +367,37 @@ public final class RealDbSoakRunner {
         SLOT_COEFFICIENT_INVERSE,
         MAX_LOVELACE_SUPPLY,
         undoDepthK);
+  }
+
+  /**
+   * WS50: seed both DRep-delegation indexes with the served pparams' protocol major, the same two
+   * calls the live node makes at boot before any certificate fold ({@code
+   * StatefulValidationWiring#drepMajorAtBoot} for the live pair, {@code LedgerStage#armSettledPair}
+   * for the settled one -- this soak's fresh and settled pairs are both snapshot boots, never a
+   * TRUST resume, so both take the "snapshot boot: the served pparams' major" branch of {@code
+   * drepMajorAtBoot}). Unseeded, {@link GovernanceTracker} and {@link LedgerStateTracker} both
+   * default the DRep-delegation major to the Conway-genesis value (9) regardless of the snapshot's
+   * real era, so a PV10+ snapshot's delegation reverse-index folds under the bootstrap-phase
+   * migration rule instead of the one actually in force (WS39: "Fresh and settled agree with each
+   * other, so the soak does not diverge, but it does not represent a PV10 network"). Best-effort:
+   * an unreadable major keeps the compiled-in default, as the live path's own supplier does.
+   */
+  private static void seedDrepDelegationMajor(
+      GovernanceTracker governance,
+      LedgerStateTracker sigma,
+      byte[] snapshotStateBytes,
+      PrintStream progress) {
+    try {
+      int major =
+          Math.toIntExact(
+              Enact.protocolVersionOf(SnapshotLoader.rawProtocolParams(snapshotStateBytes))
+                  .major());
+      governance.seedProtocolMajor(major);
+      sigma.setDRepDelegationProtocolMajor(major, governance.delegationState().registeredDReps());
+    } catch (RuntimeException unreadable) {
+      progress.println(
+          "  DRep-delegation protocol major unreadable (keeping the default): " + unreadable);
+    }
   }
 
   private static GovernanceTracker governance(
