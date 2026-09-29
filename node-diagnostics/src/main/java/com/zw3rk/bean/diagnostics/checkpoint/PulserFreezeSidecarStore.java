@@ -61,8 +61,15 @@ public final class PulserFreezeSidecarStore {
    * boundary (upstream {@code Conway/Rules/Epoch.hs:345-347}), so they can hold the key of a
    * removed member, and its freeze does not name the committee it seats, which a TRUST resume now
    * restores from it.
+   *
+   * <p>WS44 / WS57: 4. Format 3 is refused too. WS44 fixed an under-credited fee pot (the
+   * collateral recorder skipped a block's fee return under a condition the checkpointed freeze's
+   * treasury/fee accounting carries forward); a sidecar written by a pre-WS44 binary bakes the
+   * under-credit into the freeze a TRUST resume restores. Production nodes upgrade from format-1
+   * sidecars (already refused above), so this costs production no extra refold; it protects only a
+   * dev/soak box that ran an intermediate integration build between WS48 and WS44.
    */
-  static final int FORMAT_VERSION = 3;
+  static final int FORMAT_VERSION = 4;
 
   private static final int ARITY = 5;
 
