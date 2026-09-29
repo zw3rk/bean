@@ -136,6 +136,26 @@ public final class RatifyMonitor implements BlockSink {
   private long committeeMinSize;
 
   /**
+   * WS57 L1: the committee hot-key prune {@link #applyBlock} must still run on a boundary whose
+   * {@code onOutcome} it skips (a missing prior pulser, or a tally throw) — upstream's committee
+   * intersect (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs:345-347}, {@code
+   * updateCommitteeState} at {@code :423-427}) runs at EVERY boundary, not only one whose RATIFY
+   * tally happens to succeed. It needs only the CURRENT committee (unaffected by a skipped tally,
+   * since nothing enacted this boundary changes it), never the outcome {@code onOutcome}'s other
+   * half ({@code pruneRatified}) needs — so it is safe to run independently. Default no-op.
+   */
+  private Consumer<LedgerPoint> pruneCommitteeHotKeysOnSkip = point -> {};
+
+  /**
+   * WS57 L1: install the hook {@link #applyBlock} calls on a boundary whose {@code onOutcome} it
+   * skips, so the committee hot-key map stays in step with the live committee even when a boundary
+   * enacts nothing. {@code null} restores the no-op default.
+   */
+  synchronized void setPruneCommitteeHotKeysOnSkip(Consumer<LedgerPoint> hook) {
+    this.pruneCommitteeHotKeysOnSkip = hook != null ? hook : point -> {};
+  }
+
+  /**
    * WS48: record {@code current} in every freeze (taken, like the freeze's committee seats, when
    * the freeze is stored and again after the boundary's enactment) and hand a TRUST resume's
    * installed committee to {@code restore}. The committee is monitor-local ({@code
@@ -332,6 +352,18 @@ public final class RatifyMonitor implements BlockSink {
    * not arm. The next boundary consumes this freeze, not the live gov. WS48: the committee the
    * freeze seats, when the payload determines it, replaces the tracked one ({@link
    * #trackCommittee}).
+   *
+   * <p>WS57 L1: {@link #relation} — the monitor's OWN enacted chain, threaded forward by {@link
+   * #applyBlock} ({@code relation = outcome.enacted()}) and otherwise left at the constructor's
+   * {@code initialRelation} (always {@link GovRelation#ROOT} on a TRUST resume) — is restored here
+   * too, from the SAME decoded freeze whose {@link PulserFreeze#relation} already carries it.
+   * Before this fix, the freeze this method stores was correct, but the field stayed {@code ROOT}
+   * until the first boundary's {@code applyBlock} completed successfully. Two paths never reach
+   * that: a tally throw at the very next boundary (the freeze it stores captures {@code basisFor},
+   * which reads THIS field), and a missing-pulser boundary's later self-heal capture ({@link
+   * #candidateForEpoch}'s {@code basisFor} path via {@link #enactedIdsForEpoch}) — both bake the
+   * stale {@code ROOT} into a freeze that is then carried forward forever, so every chained
+   * governance action never ratifies again while a never-restarted node keeps enacting normally.
    */
   public synchronized boolean installPulserSidecar(Point point, byte[] payload) {
     if (point == null || payload == null) {
@@ -353,6 +385,10 @@ public final class RatifyMonitor implements BlockSink {
       restoreCommittee.accept(seated);
     }
     if (lastMonitoredEpoch < epoch) {
+      // WS57 L1: this install is forward progress for the monitor (the only production call —
+      // ValidationStage's TRUST resume — always satisfies this on a fresh monitor); thread the
+      // restored root into the field a capture taken later reads, not just the freeze.
+      this.relation = rel;
       lastMonitoredEpoch = epoch;
     }
     if (capturedThroughEpoch < epoch) {
@@ -1159,6 +1195,10 @@ public final class RatifyMonitor implements BlockSink {
               + (epoch - 1)
               + "; enacting nothing; restart from a checkpoint with a sidecar or refold to"
               + " recover");
+      // WS57 L1: onOutcome is skipped (there is no outcome), but the committee-hot-key prune does
+      // not need one — run it anyway so a member dropped from the committee some other way is not
+      // carried in the hot-key map until the next boundary that DOES tally.
+      runPruneCommitteeHotKeysOnSkip(point);
       lastMonitoredEpoch = epoch;
       return;
     }
@@ -1191,6 +1231,9 @@ public final class RatifyMonitor implements BlockSink {
       // Monitor-only: never stall the follow loop. Log and move on.
       skippedEnactments++;
       LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor skipped epoch " + epoch + ": " + e);
+      // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
+      // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
+      runPruneCommitteeHotKeysOnSkip(point);
       lastMonitoredEpoch = epoch;
       return;
     }
@@ -1202,6 +1245,21 @@ public final class RatifyMonitor implements BlockSink {
     // epoch.
     pendingEnact = new PendingEnact(epoch, computed.pparams(), 0);
     retryPendingEnact();
+  }
+
+  /**
+   * WS57 L1: run {@link #pruneCommitteeHotKeysOnSkip} for a boundary that skips {@code onOutcome}.
+   * Best-effort, like every other hook {@link #applyBlock} calls: a throw here must not turn a
+   * skipped-tally boundary into a stalled follow loop.
+   */
+  private void runPruneCommitteeHotKeysOnSkip(LedgerPoint point) {
+    try {
+      pruneCommitteeHotKeysOnSkip.accept(point);
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: committee hot-key prune at slot " + point.slot() + " skipped: " + e);
+    }
   }
 
   /** L-ENACT2: (re-)deliver a pending candidate to every enact consumer; bounded. */

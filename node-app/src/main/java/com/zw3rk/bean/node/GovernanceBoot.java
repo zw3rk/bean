@@ -271,6 +271,12 @@ final class GovernanceBoot {
           seed.committee()::restore,
           governanceTracker::committeeHotAuthorizations,
           seed.committeeMinSize());
+      // WS57 L1: the same committee-hot-key prune as onOutcome's above, for a boundary that skips
+      // onOutcome entirely (a missing prior pulser, or a tally throw). It needs only the CURRENT
+      // committee, not the skipped outcome, so it can run independently of pruneRatified.
+      ratifyMonitor.setPruneCommitteeHotKeysOnSkip(
+          point ->
+              governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet()));
     }
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
