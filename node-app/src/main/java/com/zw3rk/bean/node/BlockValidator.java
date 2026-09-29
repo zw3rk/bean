@@ -30,8 +30,8 @@ import com.zw3rk.bean.ledger.conway.OverlayUtxoMap;
 import com.zw3rk.bean.ledger.conway.Phase2Validator;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
-import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.SlotTime;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.ledger.conway.ValidationException;
@@ -43,8 +43,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
-import java.util.TreeMap;
 import java.util.OptionalLong;
+import java.util.TreeMap;
 import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
@@ -102,9 +102,9 @@ public final class BlockValidator {
   private Scheduled scheduled;
 
   /**
-   * L-A4r-AHEAD: the epoch the monitor has entered, and the frozen pulser's decided parameter
-   * array for an epoch the tip has not. Null until {@link #followFrozenPulser}. An unwired
-   * validator keeps the historical floor.
+   * L-A4r-AHEAD: the epoch the monitor has entered, and the frozen pulser's decided parameter array
+   * for an epoch the tip has not. Null until {@link #followFrozenPulser}. An unwired validator
+   * keeps the historical floor.
    */
   private volatile Supplier<OptionalLong> tipEpoch;
 
@@ -210,8 +210,8 @@ public final class BlockValidator {
    * ISVALID-GAPS item 2: the live DRep delegations for the withdrawals-delegated rule, which this
    * path only monitors ({@link
    * com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}). Null leaves the rule
-   * inert. A {@link #forkFor} validator does not carry it: the live delegations are not a
-   * competing branch's.
+   * inert. A {@link #forkFor} validator does not carry it: the live delegations are not a competing
+   * branch's.
    */
   private LedgerValidator.DRepDelegationView drepDelegations;
 
@@ -233,7 +233,8 @@ public final class BlockValidator {
   private final List<String> scriptPlanDetails = new ArrayList<>();
   private final Map<MonitoredRule, Long> monitoredJudged = new EnumMap<>(MonitoredRule.class);
   private final Map<MonitoredRule, Long> monitoredDivergences = new EnumMap<>(MonitoredRule.class);
-  private final Map<MonitoredRule, List<String>> monitoredDetails = new EnumMap<>(MonitoredRule.class);
+  private final Map<MonitoredRule, List<String>> monitoredDetails =
+      new EnumMap<>(MonitoredRule.class);
 
   /**
    * Samples kept per detail list for the life of this validator. A rule that diverges on every
@@ -243,7 +244,9 @@ public final class BlockValidator {
    */
   static final int DIVERGENCE_DETAIL_CAP = 64;
 
-  /** WS11: {@code drepDelegs} for {@code unreg_drep}. Null leaves the clear unable to name anyone. */
+  /**
+   * WS11: {@code drepDelegs} for {@code unreg_drep}. Null leaves the clear unable to name anyone.
+   */
   private LedgerValidator.DRepDelegatorIndex drepDelegatorIndex;
 
   /** Wire {@link #drepDelegatorIndex}. */
@@ -463,6 +466,13 @@ public final class BlockValidator {
    * solidifyNextEpochPParams} has forced the thunk {@code predictFuturePParams} stored at the
    * previous boundary. A missing freeze is unavailable, not the latest known parameters. Null
    * clears the wiring.
+   *
+   * <p>WS38 M1: the caller ({@code GovernanceBoot.buildRatifyMonitor}) wires this only behind
+   * {@code -Dcardano.bean.ratify.enact} — the same flag that gates the recurring enact sink. With
+   * the flag off, this is never called (or a prior wiring is left as is): the fork path then falls
+   * through {@link #protocolParamsForEpoch} to the recorded/floor parameters, exactly like the live
+   * tip (whose served pparams the no-op enact sink also leaves on the floor). Both paths must read
+   * the same source — the monitor's candidate is unverified/best-effort until the flag is on.
    */
   public void followFrozenPulser(RatifyMonitor monitor) {
     if (monitor == null) {
@@ -480,7 +490,9 @@ public final class BlockValidator {
     return s != null && epoch == s.epoch() ? s : null;
   }
 
-  /** Whether an enactment at or after {@code epoch} is already recorded. Caller holds the monitor. */
+  /**
+   * Whether an enactment at or after {@code epoch} is already recorded. Caller holds the monitor.
+   */
   private boolean recordedCovers(long epoch) {
     return protocolParamsByEpoch.ceilingKey(epoch) != null;
   }
@@ -701,7 +713,8 @@ public final class BlockValidator {
         new LedgerValidator(view, pparams, networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
-    // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes nothing
+    // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes
+    // nothing
     // on paths that have no served pparams to read.
     validator.setProtocolMajor(enactedProtocolMajorOrDefault());
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
@@ -784,9 +797,9 @@ public final class BlockValidator {
   }
 
   /**
-   * As {@link #branchDivergences}, judged against this validator's own live view — valid ONLY for
-   * a branch whose common ancestor is the current tip (a forward extension), where the live view
-   * and the ancestor view are the same state. The caller establishes that; this method cannot.
+   * As {@link #branchDivergences}, judged against this validator's own live view — valid ONLY for a
+   * branch whose common ancestor is the current tip (a forward extension), where the live view and
+   * the ancestor view are the same state. The caller establishes that; this method cannot.
    */
   public List<String> branchDivergencesFromLiveTip(List<BranchBlock> branch) {
     return branchDivergences(liveView, branch);
@@ -1041,7 +1054,8 @@ public final class BlockValidator {
     transactionsChecked += decoded;
     List<String> phase2 = phase2Divergences(body);
     if (!phase2.isEmpty()) {
-      LOG.log(System.Logger.Level.WARNING, 
+      LOG.log(
+          System.Logger.Level.WARNING,
           "⚠ block phase-2 divergence at slot "
               + slot
               + " ("
@@ -1077,7 +1091,8 @@ public final class BlockValidator {
       votes += gov.votes().size();
     }
     if (proposals > 0 || votes > 0) {
-      LOG.log(System.Logger.Level.WARNING, 
+      LOG.log(
+          System.Logger.Level.WARNING,
           (divergences.isEmpty() ? "✓ GOV agree" : "⚠ GOV diverge")
               + " at slot "
               + slot
@@ -1091,7 +1106,8 @@ public final class BlockValidator {
     // governanceDivergences), so they log but never halt the follower.
     List<String> govState = governanceDivergences(body);
     if (!govState.isEmpty()) {
-      LOG.log(System.Logger.Level.WARNING, 
+      LOG.log(
+          System.Logger.Level.WARNING,
           "⚠ block GOV-state divergence at slot "
               + slot
               + " ("
@@ -1120,7 +1136,8 @@ public final class BlockValidator {
             ? divergences
             : divergences.stream().filter(d -> !d.contains("ProposalDepositIncorrect")).toList();
     boolean rejecting = enforce && !enforceable.isEmpty();
-    LOG.log(System.Logger.Level.WARNING, 
+    LOG.log(
+        System.Logger.Level.WARNING,
         "⚠ block phase-1 divergence at slot "
             + slot
             + " ("
@@ -1146,12 +1163,16 @@ public final class BlockValidator {
     return transactionsChecked;
   }
 
-  /** Phase-1 divergence strings {@link #check} logged. Separate from the monitored-rule counters. */
+  /**
+   * Phase-1 divergence strings {@link #check} logged. Separate from the monitored-rule counters.
+   */
   public long phase1DivergenceCount() {
     return phase1DivergenceTxs;
   }
 
-  /** Times {@code rule} actually compared a value on the block path, across every {@link #check}. */
+  /**
+   * Times {@code rule} actually compared a value on the block path, across every {@link #check}.
+   */
   public long monitoredJudged(MonitoredRule rule) {
     return monitoredJudged.getOrDefault(rule, 0L);
   }
@@ -1218,8 +1239,7 @@ public final class BlockValidator {
     monitoredJudged.merge(rule, judged, Long::sum);
     monitoredDivergences.merge(rule, divergences, Long::sum);
     if (!details.isEmpty()) {
-      appendCapped(
-          monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()), details);
+      appendCapped(monitoredDetails.computeIfAbsent(rule, ignored -> new ArrayList<>()), details);
     }
   }
 

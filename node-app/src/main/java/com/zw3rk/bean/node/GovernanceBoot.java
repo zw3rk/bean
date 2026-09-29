@@ -301,7 +301,17 @@ final class GovernanceBoot {
     // L-A4r-AHEAD: a candidate in E+1, while the tip is still in E, is judged under this monitor's
     // frozen pulser. Every boundary, not only the snapshot's futurePParams. A missing freeze is
     // unavailable on the fork path.
-    if (blockValidatorForEnact != null) {
+    //
+    // WS38 M1: gated on ratifyEnact, like the enact sink above — the fork path and the live tip
+    // must read the SAME parameter source. With the flag off (the shipped default) the monitor's
+    // candidate is unverified/best-effort (class docs) and the live tip's served pparams stay on
+    // the floor (the enact sink above is a no-op), so a fork wired to the frozen pulser could judge
+    // a candidate under parameters the live path never adopts — including enacting a stricter
+    // candidate the network did not, or missing a loosening one, and refusing a network fork across
+    // that boundary (SinglePeerForkReorg always refuses STATE_UNAVAILABLE, so an unwired fork also
+    // means "unavailable", not "the latest known parameters" — see forkForEpoch). With the flag on,
+    // both paths follow the monitor.
+    if (blockValidatorForEnact != null && ratifyEnact) {
       blockValidatorForEnact.followFrozenPulser(ratifyMonitor);
     }
     return ratifyMonitor;
