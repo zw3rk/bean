@@ -516,6 +516,19 @@ public final class Mempool {
    */
   private volatile ForgeValidationSources forgeValidationSources;
 
+  /**
+   * {@code protocolMajor} is the major {@link #effectiveProtocolMajor()} reported at the instant
+   * this configuration was published (WS43) — i.e. the major the currently-published held set
+   * ({@link #cachedSnapshot}) was actually judged under, not whatever {@link
+   * #effectiveProtocolMajor()} answers when a later reader happens to ask. {@link #setDijkstraTip}
+   * installs a {@code BooleanSupplier} that tracks the followed chain tip's era; once installed,
+   * its return value can move the instant the tip crosses the Conway→Dijkstra fork, with no further
+   * call into this class at all. Without freezing the major here, {@link #forgeValidationState()}
+   * would recompute it fresh on every lock-free call and could pair a NEW major with the OLD
+   * (pre-crossing) held set for the entire gap until the next {@link #revalidate()} — see {@link
+   * #majorDriftedSinceLastJudged()}, which closes that gap from the other side by forcing a rebuild
+   * once this value and the live one disagree.
+   */
   private record ForgeValidationSources(
       Map<Transaction.Input, UtxoEntry> base,
       ProtocolParams pparams,
@@ -523,7 +536,8 @@ public final class Mempool {
       boolean certStateRequired,
       Supplier<GovState> govState,
       boolean govStateRequired,
-      int networkId) {}
+      int networkId,
+      int protocolMajor) {}
 
   /**
    * Parent state pinned for one final forge-subset validation pass. {@code networkId} is the
@@ -1303,7 +1317,13 @@ public final class Mempool {
     this.forgeSafe = fullValidation && pparams != null;
   }
 
-  /** Publish one coherent lock-free configuration for the final forge-subset recheck. */
+  /**
+   * Publish one coherent lock-free configuration for the final forge-subset recheck. Called under
+   * the monitor at every point the held set is (re)judged — so {@code effectiveProtocolMajor()}
+   * read right here, right now, IS the major that judging just happened (or is about to happen)
+   * under; see {@link #majorDriftedSinceLastJudged()} and the field doc on {@link
+   * ForgeValidationSources}.
+   */
   private void updateForgeValidationSources() {
     this.forgeValidationSources =
         new ForgeValidationSources(
@@ -1313,7 +1333,8 @@ public final class Mempool {
             certStateRequired,
             govStateSource,
             govStateRequired,
-            networkId);
+            networkId,
+            effectiveProtocolMajor());
   }
 
   /**
@@ -1785,6 +1806,16 @@ public final class Mempool {
   /**
    * Resolve one parent-state snapshot for the lock-free final forge-subset recheck. A null supplied
    * state is preserved so an armed validator fails closed for only the transactions that need it.
+   *
+   * <p>WS43: the reported major comes from {@code sources.protocolMajor()} — the major {@link
+   * #updateForgeValidationSources()} froze at the last (re)judgement — never a fresh {@link
+   * #effectiveProtocolMajor()} read. {@code effectiveProtocolMajor()} can move on its own, with no
+   * call into this class at all, whenever a {@link #setDijkstraTip} supplier's return value changes
+   * as the followed chain tip crosses the Conway→Dijkstra fork. Reading it live here would let a
+   * reader pair the NEW major with a held set/forge snapshot still validated under the OLD one —
+   * the same hazard {@link #setProtocolMajor} and {@link #setDijkstraTip} close for a setter-driven
+   * change; {@link #majorDriftedSinceLastJudged()} closes it for this supplier-driven one by
+   * forcing a rebuild (and a fresh publish here) once the two disagree.
    */
   public ForgeValidationState forgeValidationState() {
     // Withhold while a rebuild is owed: the sources already name the new parameters, and pairing
@@ -1807,7 +1838,7 @@ public final class Mempool {
         sources.networkId(),
         treasury,
         drepDelegations,
-        effectiveProtocolMajor());
+        sources.protocolMajor());
   }
 
   /**
@@ -3602,19 +3633,33 @@ public final class Mempool {
    * ({@link #revalidateIncremental}) — re-checking only what an adopted block can change for an
    * already-admitted tx — instead of clearing the whole mempool and re-running full Conway phase-1
    * on every held tx. It falls back to the full rebuild when the pparams changed since the last
-   * rebuild (see {@link #pparamsChangedSinceRebuild}).
+   * rebuild (see {@link #pparamsChangedSinceRebuild}) — or (WS43) when {@link
+   * #effectiveProtocolMajor()} has drifted from the major the held set was last judged under, which
+   * a {@link #setDijkstraTip} supplier can do with no setter call at all as the followed chain tip
+   * crosses the Conway→Dijkstra fork. The incremental path never re-runs phase-2 script verdicts
+   * (see {@link #revalidateIncremental}'s doc), so a major change — setter-driven or
+   * supplier-driven — must always take the full rebuild.
    */
   public void revalidate() {
     List<Phase2Job> jobs;
     int ticket;
     synchronized (this) {
+      // WS43: catch a major that moved on its own since the held set was last judged — the one
+      // change setProtocolMajor/setDijkstraTip cannot see coming, because nothing calls them.
+      // Arm exactly as they do, before anything else, so a concurrent lock-free forge read cannot
+      // observe an open gate paired with a stale judgement while this pass is still deciding.
+      if (fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged()) {
+        pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
       if (incrementalRevalidationSafe()) {
         revalidateIncremental();
         refreshForgeSnapshot(); // T22: the incremental branch drops in place, so publish here
         return;
       }
-      // Relaxed mode (witness re-check), no base yet, or pparams changed: full rebuild. M-GOD2-
-      // RESIDUE: capture its held Plutus transactions here and evaluate them off the monitor.
+      // Relaxed mode (witness re-check), no base yet, pparams changed, or (WS43) the major
+      // drifted: full rebuild. M-GOD2-RESIDUE: capture its held Plutus transactions here and
+      // evaluate them off the monitor.
       ticket = beginFullRebuildPass();
       jobs =
           capturePass(
@@ -3656,6 +3701,21 @@ public final class Mempool {
   /** Whether {@link #revalidate()} may take the PERF-8 incremental path. */
   private boolean incrementalRevalidationSafe() {
     return fullValidation && validationBase != null && !pparamsChangedSinceRebuild;
+  }
+
+  /**
+   * WS43: whether {@link #effectiveProtocolMajor()} has moved since the held set was last judged —
+   * {@link #forgeValidationSources}' published {@code protocolMajor}. {@link #setProtocolMajor} and
+   * {@link #setDijkstraTip} each catch every major change THEY cause by comparing before/after
+   * under the monitor; this catches the one they cannot: the {@link #dijkstraTip} supplier they
+   * installed returning a different value later, with no call into this class at all, as the
+   * followed chain tip crosses the Conway→Dijkstra fork. {@code false} before anything has ever
+   * been published ({@link #forgeValidationSources} null) — nothing has been judged yet, so there
+   * is nothing to have drifted from.
+   */
+  private boolean majorDriftedSinceLastJudged() {
+    ForgeValidationSources sources = forgeValidationSources;
+    return sources != null && sources.protocolMajor() != effectiveProtocolMajor();
   }
 
   /**
