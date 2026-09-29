@@ -94,6 +94,8 @@ public final class CollateralFeeRecorder implements BlockSink {
     }
   }
 
+  private static final Balances NONE = new Balances(List.of(), List.of());
+
   private final BlockSink utxoSink;
   private final CoinLookup parentUtxo;
   private final CollateralFeeStore store;
@@ -233,6 +235,9 @@ public final class CollateralFeeRecorder implements BlockSink {
    */
   public static Balances balances(
       ConwayBlockBody body, TxLevelProjection levels, CoinLookup parentUtxo) {
+    if (body.transactions().stream().allMatch(ConwayBlockBody.BlockTransaction::valid)) {
+      return NONE; // no phase-2-invalid transaction: nothing forfeited (almost every block)
+    }
     Map<UtxoKey, Long> created = new HashMap<>();
     Set<UtxoKey> spent = new HashSet<>();
     List<CollateralFeeStore.Fee> fees = new ArrayList<>();
