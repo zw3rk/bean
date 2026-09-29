@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
@@ -70,6 +71,16 @@ final class MuxProtocolGuardTest {
 
     boolean isClosed() {
       return closed.getCount() == 0;
+    }
+
+    /**
+     * Await the close instead of sampling it: {@code Mux}'s ingress-teardown {@code finally} block
+     * closes each channel (unblocking a parked {@code receive}) BEFORE it closes the bearer, both
+     * on the mux-ingress thread, so a caller unblocked by the channel failure can race ahead of the
+     * bearer close that follows it.
+     */
+    boolean awaitClosed(long timeout, TimeUnit unit) throws InterruptedException {
+      return closed.await(timeout, unit);
     }
   }
 
@@ -138,7 +149,7 @@ final class MuxProtocolGuardTest {
 
   @Test
   @Timeout(10)
-  void ingressViolationClosesTheUnderlyingBearer() {
+  void ingressViolationClosesTheUnderlyingBearer() throws InterruptedException {
     byte[] header = new SduHeader(0, 99, false, 4).encode();
     OneFrameBearer bearer = new OneFrameBearer(header);
     Mux mux = new Mux(bearer);
@@ -147,7 +158,12 @@ final class MuxProtocolGuardTest {
 
     assertThrows(MuxException.class, () -> ch.receive(r -> r.readUInt()));
 
-    assertTrue(bearer.isClosed(), "ingress teardown must close the bearer/socket");
+    // ch.receive() above is unblocked by Mux's ingress-teardown finally block closing the channel,
+    // a step BEFORE that same finally block closes the bearer (both on the mux-ingress thread) —
+    // so isClosed() sampled right here can still read false. Await the close (well inside the 10 s
+    // test timeout) rather than race it.
+    assertTrue(
+        bearer.awaitClosed(5, TimeUnit.SECONDS), "ingress teardown must close the bearer/socket");
   }
 
   @Test
