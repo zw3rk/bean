@@ -265,6 +265,10 @@ final class GovernanceBoot {
                 governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
               }
             });
+    // WS58: a rollback across a boundary puts the parameter array back where this seed keeps it
+    // (the from-genesis holder; a no-op on a snapshot boot, whose served pparams are not the
+    // monitor's).
+    ratifyMonitor.trackParameters(seed.adoptCandidatePParams());
     if (seed.committee() != null) {
       // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
       // freeze puts it back. WS49: also the live hot keys (captured pre-block, so postEnact's

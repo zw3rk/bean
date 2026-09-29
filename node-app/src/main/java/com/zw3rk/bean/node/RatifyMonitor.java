@@ -156,6 +156,84 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * WS58: where the parameter array this monitor ratifies against ({@link #currentPParams}) is put
+   * back when a rollback crosses a boundary. The from-genesis seed's holder; a no-op on a snapshot
+   * boot, whose served pparams this monitor does not own.
+   */
+  private Consumer<byte[]> restorePParams = pp -> {};
+
+  /**
+   * WS58: what one boundary this monitor applied changed outside its freezes — the enacted
+   * relation, the tracked committee and the parameter array — as they were before that boundary's
+   * block, so a rollback to a point before the block restores them. Upstream they are fields of the
+   * epoch state the boundary produced (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Epoch.hs:322-329}: {@code cgsCommittee}, {@code cgsCurPParams}, and the enact
+   * state's previous-action ids), and a rollback restores the whole state from before the boundary.
+   */
+  private record BoundaryUndo(
+      long slot, GovRelation relation, CommitteeMembership committee, byte[] pparams) {}
+
+  /**
+   * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
+   * at most one boundary on every network bean follows (k = 108 against 1080-block epochs on
+   * magic-164, 432 against 4320 on preview, 2160 against 21600 on preprod and mainnet), and the
+   * freezes this monitor keeps cover only two epochs anyway, so a few entries suffice.
+   */
+  private final java.util.ArrayDeque<BoundaryUndo> boundaryUndos = new java.util.ArrayDeque<>();
+
+  private static final int MAX_BOUNDARY_UNDOS = 4;
+
+  /** WS58: the slot of the newest boundary evicted from {@link #boundaryUndos}. */
+  private long evictedBoundarySlot = Long.MIN_VALUE;
+
+  /**
+   * WS58: hand this monitor the way to put its parameter array back ({@link #currentPParams}'s
+   * holder) when a rollback crosses a boundary it applied.
+   */
+  synchronized void trackParameters(Consumer<byte[]> restore) {
+    this.restorePParams = java.util.Objects.requireNonNull(restore, "restore");
+  }
+
+  /** WS58: remember the state a boundary block is about to change. */
+  private void rememberBoundary(LedgerPoint point) {
+    byte[] pp;
+    try {
+      pp = currentPParams.get();
+    } catch (RuntimeException e) {
+      pp = null;
+    }
+    boundaryUndos.addLast(
+        new BoundaryUndo(
+            point.slot(), relation, currentCommittee(), pp == null ? null : pp.clone()));
+    while (boundaryUndos.size() > MAX_BOUNDARY_UNDOS) {
+      evictedBoundarySlot = boundaryUndos.removeFirst().slot();
+    }
+  }
+
+  /** WS58: undo every remembered boundary whose block is newer than {@code point}, newest first. */
+  private void undoBoundariesAfter(LedgerPoint point) {
+    while (!boundaryUndos.isEmpty() && boundaryUndos.peekLast().slot() > point.slot()) {
+      BoundaryUndo u = boundaryUndos.removeLast();
+      relation = u.relation();
+      if (u.committee() != null) {
+        restoreCommittee.accept(u.committee());
+      }
+      if (u.pparams() != null) {
+        restorePParams.accept(u.pparams().clone());
+      }
+    }
+    if (point.slot() < evictedBoundarySlot) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: rollback to slot "
+              + point.slot()
+              + " is older than the oldest boundary it remembers; the committee, the parameters and"
+              + " the enacted relation keep later values");
+      evictedBoundarySlot = Long.MIN_VALUE;
+    }
+  }
+
+  /**
    * WS48: record {@code current} in every freeze (taken, like the freeze's committee seats, when
    * the freeze is stored and again after the boundary's enactment) and hand a TRUST resume's
    * installed committee to {@code restore}. The committee is monitor-local ({@code
@@ -1205,9 +1283,14 @@ public final class RatifyMonitor implements BlockSink {
 
   @Override
   public synchronized void applyBlock(LedgerPoint point, byte[] rawBlock) {
-    retryPendingEnact();
     long epoch = epochs.epochOf(point.slot());
-    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
+    boolean boundary = epoch >= firstEpoch && epoch > lastMonitoredEpoch;
+    if (boundary) {
+      // WS58: before anything this block changes, the pending re-delivery below included.
+      rememberBoundary(point);
+    }
+    retryPendingEnact();
+    if (!boundary) {
       // Before the first monitored boundary, or this epoch was already handled. A block that is
       // not a new boundary must not arm, prune, or freeze.
       return;
@@ -1325,9 +1408,12 @@ public final class RatifyMonitor implements BlockSink {
 
   @Override
   public synchronized void rollbackTo(LedgerPoint point) {
-    // Re-arm so a re-crossed boundary is re-monitored; the relation is best-effort re-derived on
-    // the
-    // next boundary from the live state (monitor-only, so an imprecise rollback only affects logs).
+    // WS58: a rollback that crosses a boundary puts back the relation, the committee and the
+    // parameter array from before it, as the rest of the state is put back by its own journal.
+    if (point != null) {
+      undoBoundariesAfter(point);
+    }
+    // Re-arm so a re-crossed boundary is re-monitored.
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {
       lastMonitoredEpoch = epochs.epochOf(point.slot());
     }
