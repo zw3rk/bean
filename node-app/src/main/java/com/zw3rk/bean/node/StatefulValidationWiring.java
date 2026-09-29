@@ -39,9 +39,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * exist, wire it, then arm the rule — because arming first would fail every affected transaction
  * (the arm re-validates what the mempool holds) and skipping the arm would admit them unchecked.
  *
- * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run} so the order is testable against
- * real mempools and validators instead of by reading the source. The logger keeps {@code
- * FullNodeMain}'s name so the log lines are unchanged.
+ * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run} so the order is testable against real
+ * mempools and validators instead of by reading the source. The logger keeps {@code FullNodeMain}'s
+ * name so the log lines are unchanged.
  */
 public final class StatefulValidationWiring {
 
@@ -134,6 +134,11 @@ public final class StatefulValidationWiring {
         blockValidator.setDRepDelegatorIndex(delegators);
         blockValidator.setRewardAccounts(ledgerStateTracker);
         blockValidator.setRewardHistory(ledgerStateTracker::lookupAt);
+        // K-KPARAM / WS33 stale-pin review: historyPinStale covers BOTH lookupAt and certStateAt —
+        // they share the same bounded undo journal (LedgerState.history) — so one clock protects
+        // both the reward and the cert pin from the same lazy-lookup-throws-late defect the UTxO
+        // pin had (SnapshotUtxoLsm.parentPinStale).
+        blockValidator.setRewardHistoryClock(ledgerStateTracker::historyPinStale);
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
         blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();

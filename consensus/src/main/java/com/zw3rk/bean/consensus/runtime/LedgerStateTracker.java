@@ -320,9 +320,9 @@ public final class LedgerStateTracker
   /**
    * Called once the deposit return is in the balances the pulser must see, and before this block's
    * transactions are folded. Conway calls it after {@code returnEnactedProposalDeposits} (SNAP
-   * already ran; cardano-ledger {@code a8202cd7f3} {@code Epoch.hs:376} is after {@code :331}).
-   * W36 calls it after SNAP, which on that arm is after the return. The monitor re-reads stake
-   * into the freeze it already stored. It does not replace that freeze's governance.
+   * already ran; cardano-ledger {@code a8202cd7f3} {@code Epoch.hs:376} is after {@code :331}). W36
+   * calls it after SNAP, which on that arm is after the return. The monitor re-reads stake into the
+   * freeze it already stored. It does not replace that freeze's governance.
    */
   private java.util.function.LongConsumer afterEpochTick = epoch -> {};
 
@@ -763,10 +763,10 @@ public final class LedgerStateTracker
    * them, and bean does not know which rev the network runs — so the per-level certificate
    * application below is reached, in production, only for the PARENT level, which is unambiguous.
    * The loop stays level-generic because a test projection may legitimately project such levels,
-   * and because lifting the refusal must not then require changing the fold. And it does not reproduce the
-   * upstream survival of SUBCERTS/SUBGOV past an {@code is_valid=false} parent: that arm is
-   * unreachable in bean (a hierarchy needing phase-2 is deferred wholesale) and reads like an
-   * upstream defect, so it stays deferred rather than being implemented from a reading.
+   * and because lifting the refusal must not then require changing the fold. And it does not
+   * reproduce the upstream survival of SUBCERTS/SUBGOV past an {@code is_valid=false} parent: that
+   * arm is unreachable in bean (a hierarchy needing phase-2 is deferred wholesale) and reads like
+   * an upstream defect, so it stays deferred rather than being implemented from a reading.
    *
    * <p>Mutation only: the caller decodes the levels and their certificates first and raises its
    * {@code mutated} flag immediately before calling, so a decode failure leaves the state untouched
@@ -892,12 +892,13 @@ public final class LedgerStateTracker
    * follow — but it is counted, not swallowed. Dropping a collateral fold desynchronises σ's UTxO
    * half from the off-heap UTxO sink, which DOES apply it: the exact #159 drift class.
    *
-   * <p>For a Dijkstra {@code sub_transactions} hierarchy the collateral is the
-   * <b>parent's alone</b> and there is nothing else to fold: the parent's {@code is_valid} reaches every sub level
-   * through {@code SubLedgerEnv} ({@code Rules/Ledger.hs:384} → {@code Rules/SubLedger.hs:291}) and
-   * {@code dijkstraSubUtxoTransition} returns the state unchanged when it is false ({@code
-   * Rules/SubUtxo.hs:265-278}), while a {@code sub_transaction_body} cannot carry collateral at all
-   * (keys 13/16/17 are refused at decode). Mirrors {@code UtxoBlockDiff.applyLevels}'s invalid arm.
+   * <p>For a Dijkstra {@code sub_transactions} hierarchy the collateral is the <b>parent's
+   * alone</b> and there is nothing else to fold: the parent's {@code is_valid} reaches every sub
+   * level through {@code SubLedgerEnv} ({@code Rules/Ledger.hs:384} → {@code
+   * Rules/SubLedger.hs:291}) and {@code dijkstraSubUtxoTransition} returns the state unchanged when
+   * it is false ({@code Rules/SubUtxo.hs:265-278}), while a {@code sub_transaction_body} cannot
+   * carry collateral at all (keys 13/16/17 are refused at decode). Mirrors {@code
+   * UtxoBlockDiff.applyLevels}'s invalid arm.
    */
   private synchronized void applyInvalidCollateral(byte[] bodyBytes, FoldAuthority authority) {
     final int mark = ledgerState.undoMark();
@@ -926,7 +927,9 @@ public final class LedgerStateTracker
    * fresh chain / unit test). Normally advances by one epoch; the loop also handles a multi-epoch
    * gap (e.g. resuming after downtime). Package-visible for unit testing without a full block.
    */
-  /** Runaway-loop backstop for {@link #advanceEpochTo} (MEDIUM-07): a never-legitimate epoch gap. */
+  /**
+   * Runaway-loop backstop for {@link #advanceEpochTo} (MEDIUM-07): a never-legitimate epoch gap.
+   */
   private static final long MAX_EPOCH_ADVANCE = 100_000L;
 
   synchronized void advanceEpochTo(long slot) {
@@ -1115,8 +1118,8 @@ public final class LedgerStateTracker
    * treasury-value rule. Empty when the pots are not tracked, or when {@code epoch} is not the
    * epoch this state has folded into. The second case is the first block of an epoch: this state
    * crosses the boundary only while it applies that block, so before then it holds the previous
-   * epoch's treasury, which is not the one that block's transactions are judged against. A
-   * negative {@code epoch} asks for the current treasury.
+   * epoch's treasury, which is not the one that block's transactions are judged against. A negative
+   * {@code epoch} asks for the current treasury.
    */
   public synchronized java.util.OptionalLong treasuryInEpoch(long epoch) {
     if (epoch >= 0 && epoch != ledgerState.currentEpoch()) {
@@ -1161,8 +1164,8 @@ public final class LedgerStateTracker
   }
 
   /**
-   * WS11: whether an {@code unreg_drep} or stake deregistration folded here cleared {@code
-   * staker}. False when the set was not restored (pre-v10 checkpoint).
+   * WS11: whether an {@code unreg_drep} or stake deregistration folded here cleared {@code staker}.
+   * False when the set was not restored (pre-v10 checkpoint).
    */
   public synchronized boolean drepDelegationCleared(
       com.zw3rk.bean.ledger.conway.Credential staker) {
@@ -1216,6 +1219,25 @@ public final class LedgerStateTracker
       return Optional.of(validationCertState(credentials, poolIds));
     }
     return ledgerState.certStateAt(point, credentials, poolIds);
+  }
+
+  /**
+   * Staleness of a reward/cert-history pin taken at {@code point}, mirroring {@code
+   * SnapshotUtxoLsm.parentPinStale} for the OTHER bounded-retention structure {@code
+   * BlockValidator.captureParentFork} pins at MONITOR hand-off (K-KPARAM / WS33 stale-pin review).
+   * False while {@code point} is still the applied tip — the same fast path {@link #lookupAt} and
+   * {@link #certStateAt} take, so a fresh pin is never wrongly called stale — otherwise true once
+   * the bounded undo journal ({@link com.zw3rk.bean.ledger.conway.LedgerState#journalRetains})
+   * has evicted it. The returned supplier is read again, later, off the async MONITOR worker
+   * thread: {@link #appliedPoint} stays {@code synchronized} for that read, and {@code
+   * journalRetains} is a single {@code volatile} field read, so neither needs this method itself to
+   * hold the tracker's lock.
+   */
+  public java.util.function.BooleanSupplier historyPinStale(LedgerPoint point) {
+    if (point == null) {
+      return () -> false;
+    }
+    return () -> !point.equals(appliedPoint().orElse(null)) && !ledgerState.journalRetains(point);
   }
 
   private com.zw3rk.bean.ledger.conway.CertState validationCertState(

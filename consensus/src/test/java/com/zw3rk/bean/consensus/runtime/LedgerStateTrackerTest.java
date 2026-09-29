@@ -250,8 +250,8 @@ final class LedgerStateTrackerTest {
   }
 
   /**
-   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (3, op, vrf, pledge, cost, margin, reward,
-   * owners, []) ] }.
+   * transaction_body { 0: inputs, 1: [], 2: 0, 4: certs [ (3, op, vrf, pledge, cost, margin,
+   * reward, owners, []) ] }.
    */
   private static byte[] poolRegBody(byte[] poolId, byte[] vrf) {
     return new CborWriter()
@@ -570,7 +570,8 @@ final class LedgerStateTrackerTest {
   @org.junit.jupiter.api.Test
   void advanceEpochToRejectsAnImplausibleSlotGap() {
     // MEDIUM-07: a header with an astronomically large slot (e.g. 2^63) would make epochOf(slot)
-    // enormous and spin the per-epoch tick loop ~2^63/epochLength times. The runaway backstop rejects
+    // enormous and spin the per-epoch tick loop ~2^63/epochLength times. The runaway backstop
+    // rejects
     // it. A normal multi-epoch advance is unaffected (covered by the other advanceEpochTo tests).
     LedgerState ls = new LedgerState();
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
@@ -580,5 +581,38 @@ final class LedgerStateTrackerTest {
     // A legitimate multi-epoch advance still works.
     assertDoesNotThrow(() -> t.advanceEpochTo(2 * 86_400L));
     assertEquals(2L, t.ledgerState().currentEpoch());
+  }
+
+  /**
+   * K-KPARAM / WS33 stale-pin review (reward/cert-history class): {@link
+   * LedgerStateTracker#historyPinStale} is the clock {@code BlockValidator} wires next to the UTxO
+   * pin's, so the MONITOR gate can skip a reward/cert lookup the bounded undo journal has evicted
+   * instead of letting it throw and be mis-reported as a divergence. Drives {@link LedgerState}'s
+   * journal directly (not {@link LedgerStateTracker#applyBlock}), so {@code currentPoint} stays
+   * null throughout and this exercises the journal-delegation path, not the "still the live tip"
+   * fast path {@link LedgerStateTracker#lookupAt} also has.
+   */
+  @org.junit.jupiter.api.Test
+  void historyPinStaleFollowsTheJournalOnceThePointIsNoLongerCurrent() {
+    LedgerState ls = new LedgerState();
+    // The (LedgerState, EpochSchedule) constructor below arms the journal itself, at mainnet's k
+    // (DEFAULT_UNDO_DEPTH_K) — enough that this test's two blocks would never evict either one. Use
+    // the full constructor with undoDepthK=1 so the k=1 eviction below is reachable, instead of
+    // calling ls.enableJournal(1) first and having the tracker constructor overwrite it.
+    LedgerStateTracker t =
+        new LedgerStateTracker(ls, EpochSchedule.forNetwork("preview"), 0, 0, 0, 1);
+    ls.beginBlock(new LedgerPoint(100L, filled(32, 100)));
+    ls.commitBlock();
+
+    java.util.function.BooleanSupplier staleAt100 =
+        t.historyPinStale(new LedgerPoint(100L, filled(32, 100)));
+    assertFalse(staleAt100.getAsBoolean(), "100 is still the only (and newest) retained frame");
+
+    ls.beginBlock(new LedgerPoint(200L, filled(32, 200)));
+    ls.commitBlock();
+    assertTrue(staleAt100.getAsBoolean(), "evicted once the k=1 window holds only 200");
+
+    assertFalse(
+        t.historyPinStale(null).getAsBoolean(), "no point pinned at all ⇒ never reported stale");
   }
 }

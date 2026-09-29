@@ -663,7 +663,8 @@ final class LedgerStateTest {
     state.beginBlock(pt(100));
     state.commitBlock();
     state.beginBlock(pt(200));
-    state.applyRewardUpdate(new RewardsCalculator.Result(Map.of(credential, 7L), 0L, 7L, 0L, Map.of()));
+    state.applyRewardUpdate(
+        new RewardsCalculator.Result(Map.of(credential, 7L), 0L, 7L, 0L, Map.of()));
     state.commitBlock();
 
     RewardAccountView.Accounts ancestor =
@@ -680,6 +681,35 @@ final class LedgerStateTest {
     state.commitBlock();
 
     assertTrue(state.lookupAt(pt(100), List.of(key(0x31))).isEmpty());
+  }
+
+  /**
+   * K-KPARAM / WS33 stale-pin review (reward/cert-history class): {@link
+   * LedgerState#journalRetains} is the cheap pre-check {@code BlockValidator}'s reward/cert clock
+   * uses so a MONITOR pin evicted from the bounded undo journal is skipped as stale instead of
+   * letting {@link #lookupAt}/{@link LedgerState#certStateAt} fail and get mis-reported as a
+   * divergence. It must track the exact same retained window {@link #lookupAt} uses.
+   */
+  @Test
+  void journalRetainsIsFalseBeforeTheFirstCommitAndOnceEvicted() {
+    LedgerState state = new LedgerState();
+    assertFalse(state.journalRetains(pt(100)), "nothing committed yet");
+    assertFalse(state.journalRetains(null));
+
+    state.enableJournal(1);
+    state.beginBlock(pt(100));
+    state.commitBlock();
+    assertTrue(state.journalRetains(pt(100)), "still the only (and newest) retained frame");
+    assertTrue(
+        state.lookupAt(pt(100), List.of()).isPresent(), "journalRetains agrees with lookupAt");
+
+    state.beginBlock(pt(200));
+    state.commitBlock();
+    assertFalse(state.journalRetains(pt(100)), "evicted once the k=1 window holds only 200");
+    assertTrue(
+        state.lookupAt(pt(100), List.of()).isEmpty(),
+        "journalRetains agrees with lookupAt here too");
+    assertTrue(state.journalRetains(pt(200)));
   }
 
   @Test
@@ -946,7 +976,8 @@ final class LedgerStateTest {
   @Test
   void undoToMarkReportsFailureWithoutAnOpenFrame() {
     // Negative: with journaling off (seeding / the boot replay) there is no frame to unwind, so the
-    // caller must be told — it has to report the mutations as permanent rather than as a clean skip.
+    // caller must be told — it has to report the mutations as permanent rather than as a clean
+    // skip.
     LedgerState s = new LedgerState();
     assertEquals(-1, s.undoMark(), "no open frame ⇒ no savepoint");
     assertFalse(s.undoToMark(-1));
@@ -1012,7 +1043,8 @@ final class LedgerStateTest {
         com.zw3rk.bean.ledger.conway.Credential.keyHash(filledBytes(28, 0x11));
     s2.seedRegisteredStake(java.util.Set.of(c));
     s2.applyEnactedTreasuryWithdrawals(java.util.List.of(acct), java.util.List.of(300L));
-    assertEquals(700L, s2.pots().orElseThrow().treasury(), "a valid withdrawal debits the treasury");
+    assertEquals(
+        700L, s2.pots().orElseThrow().treasury(), "a valid withdrawal debits the treasury");
   }
 
   private static byte[] filledBytes(int n, int b) {

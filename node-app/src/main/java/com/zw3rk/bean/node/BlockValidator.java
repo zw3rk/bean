@@ -22,9 +22,9 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
-import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.GovStateChecks;
 import com.zw3rk.bean.ledger.conway.Governance;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
@@ -36,8 +36,8 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
-import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.ValidationException;
+import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
 import java.util.ArrayList;
@@ -185,7 +185,9 @@ public final class BlockValidator {
   /** Parent-point reward lookup used by {@link #captureParentFork}. Null keeps the live view. */
   private RewardHistory rewardHistory;
 
-  /** Parent-point certificate lookup used by {@link #captureParentFork}. Null keeps the live source. */
+  /**
+   * Parent-point certificate lookup used by {@link #captureParentFork}. Null keeps the live source.
+   */
   private CertHistory certHistory;
 
   /**
@@ -205,6 +207,15 @@ public final class BlockValidator {
    * store has flushed past that pin. Null in unit tests that pin a plain map.
    */
   private Function<LedgerPoint, BooleanSupplier> parentPinClock;
+
+  /**
+   * As {@link #parentPinClock}, but for {@link #rewardHistory} (and, by the same shape, {@link
+   * #certHistory}): the supplier goes true once the bounded undo journal has evicted the pinned
+   * point, so {@link #pinnedRewards}'s lazy lookup would otherwise throw. K-KPARAM / WS33 stale-pin
+   * review: without this, that throw was caught by the gate's generic {@code RuntimeException}
+   * handler and reported as a genuine divergence, not a stale/unjudged pin.
+   */
+  private Function<LedgerPoint, BooleanSupplier> rewardHistoryClock;
 
   /**
    * L-PRET: the network's absolute-slot → epoch map, for the POOL pool-retirement bound. Wired
@@ -663,13 +674,19 @@ public final class BlockValidator {
     this.rewardAccounts = rewardAccounts;
   }
 
-  /** Reward accounts at a retained chain point. Production wires {@code LedgerStateTracker::lookupAt}. */
+  /**
+   * Reward accounts at a retained chain point. Production wires {@code
+   * LedgerStateTracker::lookupAt}.
+   */
   @FunctionalInterface
   public interface RewardHistory {
     Optional<RewardAccountView.Accounts> at(LedgerPoint point, Collection<Credential> credentials);
   }
 
-  /** Certificate state at a retained chain point. Production wires {@code LedgerStateTracker::certStateAt}. */
+  /**
+   * Certificate state at a retained chain point. Production wires {@code
+   * LedgerStateTracker::certStateAt}.
+   */
   @FunctionalInterface
   public interface CertHistory {
     Optional<CertState> at(
@@ -705,10 +722,30 @@ public final class BlockValidator {
     this.parentPinClock = parentPinClock;
   }
 
-  /** The pin's staleness, snapshotted now. Null when no clock is wired. */
+  /**
+   * Clock for {@link #rewardHistory} (and {@link #certHistory}, the same bounded-retention shape).
+   * Called once at hand-off, same as {@link #setParentPinClock}; the returned supplier is read
+   * again before the async judge.
+   */
+  public void setRewardHistoryClock(Function<LedgerPoint, BooleanSupplier> rewardHistoryClock) {
+    this.rewardHistoryClock = rewardHistoryClock;
+  }
+
+  /**
+   * The pin's staleness, snapshotted now: stale if EITHER the UTxO clock or the reward/cert-history
+   * clock says so. Null only when neither is wired.
+   */
   BooleanSupplier parentPinStaleAt(LedgerPoint parent) {
-    Function<LedgerPoint, BooleanSupplier> clock = parentPinClock;
-    return clock == null ? null : clock.apply(parent);
+    BooleanSupplier utxoStale = parentPinClock == null ? null : parentPinClock.apply(parent);
+    BooleanSupplier rewardStale =
+        rewardHistoryClock == null ? null : rewardHistoryClock.apply(parent);
+    if (utxoStale == null) {
+      return rewardStale;
+    }
+    if (rewardStale == null) {
+      return utxoStale;
+    }
+    return () -> utxoStale.getAsBoolean() || rewardStale.getAsBoolean();
   }
 
   /**
@@ -762,8 +799,7 @@ public final class BlockValidator {
    * live — a later {@code unreg_drep} can disagree with a synchronous judge.
    */
   BlockValidator captureParentFork(LedgerPoint parent) {
-    Map<Transaction.Input, UtxoEntry> utxo =
-        parentUtxoPin != null ? parentUtxoPin.get() : liveView;
+    Map<Transaction.Input, UtxoEntry> utxo = parentUtxoPin != null ? parentUtxoPin.get() : liveView;
     GovState gov = govStateSource == null ? null : govStateSource.get();
     RewardAccountView accounts = pinnedRewards(parent);
     BlockValidator fork = forkFor(utxo, accounts, gov, null, pparams);
@@ -1038,7 +1074,9 @@ public final class BlockValidator {
     return judgeBranch(liveView, branch, null);
   }
 
-  /** As {@link #judgeBranchFromLiveTip(List)}, recording into {@code timing} when it is non-null. */
+  /**
+   * As {@link #judgeBranchFromLiveTip(List)}, recording into {@code timing} when it is non-null.
+   */
   BranchJudgement judgeBranchFromLiveTip(List<BranchBlock> branch, MultiPeerGateTiming timing) {
     return judgeBranch(liveView, branch, timing);
   }

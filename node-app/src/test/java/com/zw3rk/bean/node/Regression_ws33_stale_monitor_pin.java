@@ -19,6 +19,7 @@ package com.zw3rk.bean.node;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -259,6 +260,43 @@ final class Regression_ws33_stale_monitor_pin {
       release.countDown();
       gate.close();
     }
+  }
+
+  /**
+   * K-KPARAM / WS33 stale-pin review, RewardHistory finding: {@code
+   * BlockValidator.parentPinStaleAt} is what {@link MultiPeerBranchLedgerGate} reads to decide
+   * {@link MultiPeerBranchLedgerGate#MONITOR_STALE}, and it must reflect EITHER bounded-retention
+   * structure {@code captureParentFork} pins — the UTxO clock ({@link
+   * BlockValidator#setParentPinClock}) and the reward/cert-history clock ({@link
+   * BlockValidator#setRewardHistoryClock}) — not just one. Package-private access exercises {@code
+   * parentPinStaleAt} directly; no fixtures needed. The gate's OWN "a stale supplier is skipped,
+   * not judged, and not reported as a divergence" behaviour is unchanged and already covered by
+   * {@link #aFlushedPinIsCountedStaleAndNotJudged}; this test is only about which clocks feed that
+   * supplier.
+   */
+  @Test
+  void parentPinStaleAtCombinesTheUtxoAndRewardHistoryClocksWithOr() {
+    BlockValidator validator = new BlockValidator(new HashMap<>(), null, -1);
+    LedgerPoint parent = point(1);
+    assertNull(validator.parentPinStaleAt(parent), "neither clock wired");
+
+    validator.setParentPinClock(p -> () -> false);
+    assertFalse(validator.parentPinStaleAt(parent).getAsBoolean(), "only utxo clock, fresh");
+
+    validator.setParentPinClock(p -> () -> true);
+    assertTrue(validator.parentPinStaleAt(parent).getAsBoolean(), "only utxo clock, stale");
+
+    validator.setParentPinClock(null);
+    validator.setRewardHistoryClock(p -> () -> true);
+    assertTrue(validator.parentPinStaleAt(parent).getAsBoolean(), "only reward clock, stale");
+
+    validator.setParentPinClock(p -> () -> false);
+    assertTrue(
+        validator.parentPinStaleAt(parent).getAsBoolean(),
+        "OR: a stale reward clock wins even though the utxo clock says fresh");
+
+    validator.setRewardHistoryClock(p -> () -> false);
+    assertFalse(validator.parentPinStaleAt(parent).getAsBoolean(), "both clocks fresh");
   }
 
   private static List<ReorgCoordinator.ForkBlock> copies(int seed, int count) {

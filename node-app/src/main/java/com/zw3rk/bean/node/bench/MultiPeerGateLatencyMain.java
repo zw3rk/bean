@@ -289,6 +289,7 @@ public final class MultiPeerGateLatencyMain {
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
       validator.setRewardHistory(ledger::lookupAt);
+      validator.setRewardHistoryClock(ledger::historyPinStale);
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setDrepStateSource(governance::delegationState);
@@ -526,6 +527,7 @@ public final class MultiPeerGateLatencyMain {
       validator.setTreasury(ledger::treasuryInEpoch);
       validator.setRewardAccounts(ledger);
       validator.setRewardHistory(ledger::lookupAt);
+      validator.setRewardHistoryClock(ledger::historyPinStale);
       validator.setDRepDelegations(
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setDrepStateSource(governance::delegationState);

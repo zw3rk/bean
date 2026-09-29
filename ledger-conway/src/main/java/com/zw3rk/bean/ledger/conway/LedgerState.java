@@ -118,8 +118,8 @@ public final class LedgerState implements RewardAccountView {
    * (upstream's {@code DRepState.drepDeposit}). Seeded from the bootstrap snapshot's {@code VState}
    * ({@link #seedDRepDeposits}), then folded from every followed {@code reg_drep_cert} (16) and
    * {@code unreg_drep_cert} (17) — the only certificates that change it. Journaled (inverse +
-   * first-touch prior per block) so a reorg and a historical {@link #certStateAt} read are exact.
-   * A DRep absent here has no KNOWN deposit (e.g. restored from a pre-v9 checkpoint), which the
+   * first-touch prior per block) so a reorg and a historical {@link #certStateAt} read are exact. A
+   * DRep absent here has no KNOWN deposit (e.g. restored from a pre-v9 checkpoint), which the
    * refund rule treats as "fall back to the parameter bound", never as "reject".
    */
   private final Map<Credential, Long> drepDeposits = new HashMap<>();
@@ -193,9 +193,9 @@ public final class LedgerState implements RewardAccountView {
    * Expiry is judged from that stamp, and the key frozen into a snapshot carries the stamp of the
    * registration it came from: the latest stamp at or before the freeze.
    *
-   * <p>Checkpointed since format v10 ({@link Snapshot#poolRegistrationEpochs()}). A v2–v9 checkpoint
-   * restores it empty, and {@link #leiosKeyStampFor} then answers "unknown"; callers treat unknown
-   * as "not expired". Journalled like the rest of the fold, so a reorg restores it.
+   * <p>Checkpointed since format v10 ({@link Snapshot#poolRegistrationEpochs()}). A v2–v9
+   * checkpoint restores it empty, and {@link #leiosKeyStampFor} then answers "unknown"; callers
+   * treat unknown as "not expired". Journalled like the rest of the fold, so a reorg restores it.
    */
   private final Map<String, java.util.TreeSet<Long>> poolRegistrationEpochs = new HashMap<>();
 
@@ -290,8 +290,8 @@ public final class LedgerState implements RewardAccountView {
   /**
    * The {@code poolDeposit} protocol parameter (deployed pparams idx 6). A pool registered after
    * bootstrap locks this amount. {@code -1} until {@link #seedPoolDeposit}; a retirement of a pool
-   * with no stored deposit then refunds nothing. The reap itself refunds {@link #poolDeposits}
-   * when the snapshot (or that registration) recorded one — upstream's {@code spsDeposit}
+   * with no stored deposit then refunds nothing. The reap itself refunds {@link #poolDeposits} when
+   * the snapshot (or that registration) recorded one — upstream's {@code spsDeposit}
    * (cardano-ledger {@code a8202cd7f3}, {@code PoolReap.hs}).
    *
    * <p><b>BEAN-AR-20260818-25 proposed reading {@link CertState#poolDeposits()} here instead. Do
@@ -303,10 +303,10 @@ public final class LedgerState implements RewardAccountView {
   private long poolDeposit = -1;
 
   /**
-   * Per-pool registration deposit (pool id hex → lovelace). Seeded from {@code spsDeposit} when
-   * the snapshot's {@code StakePoolState} carries it, and recorded at the first registration of a
-   * pool that has none. Absent at reap time, the refund is {@link #poolDeposit}. A re-registration
-   * does not replace it: upstream's {@code mkStakePoolState} keeps the current deposit.
+   * Per-pool registration deposit (pool id hex → lovelace). Seeded from {@code spsDeposit} when the
+   * snapshot's {@code StakePoolState} carries it, and recorded at the first registration of a pool
+   * that has none. Absent at reap time, the refund is {@link #poolDeposit}. A re-registration does
+   * not replace it: upstream's {@code mkStakePoolState} keeps the current deposit.
    */
   private final Map<String, Long> poolDeposits = new HashMap<>();
 
@@ -451,6 +451,19 @@ public final class LedgerState implements RewardAccountView {
 
   private final Deque<BlockUndo> history = new ArrayDeque<>();
   private BlockUndo current;
+
+  /**
+   * Slot of the oldest frame still in {@link #history}, or {@link Long#MAX_VALUE} while nothing is
+   * retained yet (before the first commit, or with journaling off — {@link #journalK} {@code <= 0},
+   * under which {@link #history} never gains a frame at all). {@code volatile}: {@link
+   * #journalRetains} is read from the async MONITOR worker thread (K-KPARAM / WS33 stale-pin
+   * review, reward/cert-history class), well after the fold thread that owns {@link #history} has
+   * moved on, mirroring {@code SnapshotUtxoLsm}'s {@code volatile settledPoint}. {@code MAX_VALUE}
+   * as the "nothing retained" value means every real point reads as not-yet-retained rather than
+   * falsely "found" — the same direction {@link #lookupAt} itself fails in when {@link #history} is
+   * empty.
+   */
+  private volatile long oldestRetainedSlot = Long.MAX_VALUE;
 
   /**
    * The σ-fold census (see {@link #sigmaFoldCensus()}): monotonic, never journaled — a reorg must
@@ -1180,12 +1193,12 @@ public final class LedgerState implements RewardAccountView {
    * Activate {@code psFutureStakePoolParams} before the retired set is read.
    *
    * <p>cardano-ledger {@code a8202cd7f3}, {@code PoolReap.hs} {@code poolReapTransition}: {@code
-   * psStakePools} is the merge of the future-params map onto the current pools ({@code
-   * dropMissing} / {@code preserveMissing} / {@code zipWithMatched}), then {@code
-   * psFutureStakePoolParams} is emptied, and only then is {@code psRetiring} restricted to this
-   * epoch. {@code mkStakePoolState} keeps the current deposit and delegators and replaces the VRF,
-   * pledge, cost, margin, reward account, owners, relays, and metadata. A future row whose pool is
-   * not registered is not inserted.
+   * psStakePools} is the merge of the future-params map onto the current pools ({@code dropMissing}
+   * / {@code preserveMissing} / {@code zipWithMatched}), then {@code psFutureStakePoolParams} is
+   * emptied, and only then is {@code psRetiring} restricted to this epoch. {@code mkStakePoolState}
+   * keeps the current deposit and delegators and replaces the VRF, pledge, cost, margin, reward
+   * account, owners, relays, and metadata. A future row whose pool is not registered is not
+   * inserted.
    *
    * <p>Conway's EPOCH runs SNAP on the pre-activation state and POOLREAP second ({@code
    * Conway/Rules/Epoch.hs} {@code epochTransition}). Calling this at the start of {@link
@@ -2073,8 +2086,8 @@ public final class LedgerState implements RewardAccountView {
    * {@code IncrementalStake.hs:126} later subtracts {@code deltaF = -ssFee}). {@link #seedPots}
    * from {@link SnapshotLoader#loadPots} stores {@code ssFee} in both fields. Leaving the live pot
    * there makes the first boundary's debit erase the fees accrued since the snapshot's previous
-   * boundary, so the next reward update — the one the preview e1431 soak withdrew — is short.
-   * Call this after {@link #seedPots}.
+   * boundary, so the next reward update — the one the preview e1431 soak withdrew — is short. Call
+   * this after {@link #seedPots}.
    */
   public void seedLiveFeePot(long utxosFees) {
     if (pots == null) {
@@ -2129,8 +2142,8 @@ public final class LedgerState implements RewardAccountView {
   /**
    * Seed {@code PState.psRetiring} from the bootstrap snapshot ({@link
    * SnapshotLoader#loadPendingRetirements}). A retirement certified before the snapshot is not
-   * replayed; without this map {@link #reapRetiredPools} never refunds that pool's deposit.
-   * Seeding is pre-block, like the other snapshot seeds, so it is not journaled.
+   * replayed; without this map {@link #reapRetiredPools} never refunds that pool's deposit. Seeding
+   * is pre-block, like the other snapshot seeds, so it is not journaled.
    */
   public void seedPendingRetirements(Map<String, Long> retiring) {
     pendingRetirements.putAll(retiring);
@@ -2403,8 +2416,8 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
-   * L-REFUND-DREPSEED: seed every pre-snapshot DRep's recorded deposit from the bootstrap snapshot's
-   * {@code VState} ({@code DRepState} field 2, {@link
+   * L-REFUND-DREPSEED: seed every pre-snapshot DRep's recorded deposit from the bootstrap
+   * snapshot's {@code VState} ({@code DRepState} field 2, {@link
    * SnapshotGovStateLoader#decodeDRepDeposits}). Without it a DRep registered before the snapshot
    * point has no record, and its deregistration falls back to the one-sided parameter bound.
    */
@@ -2692,8 +2705,7 @@ public final class LedgerState implements RewardAccountView {
     // first-touch prior of each block), so the reconstruction at the point is exact.
     Map<Credential, Long> drepDepositsAtPoint = new HashMap<>();
     drepValues.forEach(
-        (credential, deposit) ->
-            deposit.ifPresent(d -> drepDepositsAtPoint.put(credential, d)));
+        (credential, deposit) -> deposit.ifPresent(d -> drepDepositsAtPoint.put(credential, d)));
     return Optional.of(
         new CertState(
             stakeDepositsAtPoint, Map.of(), poolDepositsAtPoint, drepDepositsAtPoint, Map.of()));
@@ -3023,9 +3035,9 @@ public final class LedgerState implements RewardAccountView {
    * including a sibling removed because a competitor enacted.
    *
    * @param enactedIds gov-action ids removed by ratification this boundary: the enacted ids and,
-   *     when the caller knows them, the siblings and descendants removed because of that
-   *     enactment ({@code removedDueToEnactment}). A non-tracked id is a no-op, so listing an id
-   *     twice does not pay it twice
+   *     when the caller knows them, the siblings and descendants removed because of that enactment
+   *     ({@code removedDueToEnactment}). A non-tracked id is a no-op, so listing an id twice does
+   *     not pay it twice
    */
   public void returnEnactedProposalDeposits(
       java.util.Collection<Governance.GovActionId> enactedIds) {
@@ -3556,10 +3568,10 @@ public final class LedgerState implements RewardAccountView {
     }
 
     /**
-     * Without the frozen fee snapshot and the staged reward params — the pre-v8 shape. Kept so every
-     * existing construction site (and every checkpoint written before the fields travelled) still
-     * means the same thing: restore re-derives the frozen value from the live fee pot, and nothing
-     * is staged.
+     * Without the frozen fee snapshot and the staged reward params — the pre-v8 shape. Kept so
+     * every existing construction site (and every checkpoint written before the fields travelled)
+     * still means the same thing: restore re-derives the frozen value from the live fee pot, and
+     * nothing is staged.
      */
     public Snapshot(
         Optional<Snapshots> snapshots,
@@ -4101,6 +4113,7 @@ public final class LedgerState implements RewardAccountView {
         history.removeFirst();
       }
       current = null;
+      oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
     }
   }
 
@@ -4119,6 +4132,7 @@ public final class LedgerState implements RewardAccountView {
     while (!history.isEmpty() && history.peekLast().point.slot() > point.slot()) {
       undo(history.removeLast());
     }
+    oldestRetainedSlot = history.isEmpty() ? Long.MAX_VALUE : history.peekFirst().point.slot();
   }
 
   /**
@@ -4140,6 +4154,21 @@ public final class LedgerState implements RewardAccountView {
       }
     }
     return true;
+  }
+
+  /**
+   * True while {@code point} is still inside the bounded undo journal's retained window — the same
+   * condition {@link #lookupAt}/{@link #certStateAt} need to find it, without paying for their O(k)
+   * walk. K-KPARAM / WS33 stale-pin review (reward/cert-history class): {@code
+   * BlockValidator.captureParentFork} pins a reward or cert lookup at MONITOR hand-off, but the
+   * async worker evaluates it later, well after the fold thread may have evicted that exact point —
+   * this lets the caller ask BEFORE that lookup fails and gets mis-reported as a divergence,
+   * exactly as {@code SnapshotUtxoLsm.parentPinStale} lets the UTxO pin ask before falling through
+   * to a settled store that has moved on. {@code false} before the first commit, or with journaling
+   * off ({@link #journalK} {@code <= 0}), exactly where {@link #lookupAt} would also find nothing.
+   */
+  public boolean journalRetains(LedgerPoint point) {
+    return point != null && point.slot() >= oldestRetainedSlot;
   }
 
   private void undo(BlockUndo block) {
