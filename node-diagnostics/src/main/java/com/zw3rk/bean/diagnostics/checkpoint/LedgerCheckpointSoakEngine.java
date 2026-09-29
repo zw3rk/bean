@@ -286,7 +286,22 @@ public final class LedgerCheckpointSoakEngine {
       PrintStream out)
       throws IOException {
 
-    BlockSink freshSink = new CompositeBlockSink(List.of(overlay, freshSigma, freshGov));
+    // WS44: the overlay resolves each phase-2-invalid transaction's forfeited collateral and
+    // records it; the fresh σ and every σ-only shadow read that record (the production shape).
+    com.zw3rk.bean.storage.CollateralFeeStore collateralFees =
+        com.zw3rk.bean.storage.CollateralFeeStore.inMemory();
+    com.zw3rk.bean.consensus.runtime.CollateralFeeSource feeSource =
+        com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(collateralFees);
+    freshSigma.setCollateralFeeSource(feeSource);
+    BlockSink freshSink =
+        new CompositeBlockSink(
+            List.of(
+                new com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder(
+                    overlay,
+                    com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder.of(overlay),
+                    collateralFees),
+                freshSigma,
+                freshGov));
     List<Shadow> shadows = new ArrayList<>();
     List<BoundaryReport> boundaryReports = new ArrayList<>();
 
@@ -428,6 +443,7 @@ public final class LedgerCheckpointSoakEngine {
                   b.slotNo());
             } else {
               RestoredTrackers rt = restoredFactory.restore(validated.get(), overlay);
+              rt.sigma().setCollateralFeeSource(feeSource); // WS44: a σ-only shadow
               byte[] rSig = LedgerStateCheckpointCodec.encode(rt.sigma().ledgerState().snapshot());
               byte[] rGov =
                   GovStateCheckpointCodec.encode(rt.gov().govState(), rt.gov().delegationState());

@@ -266,6 +266,11 @@ public final class RealDbSoakRunner {
                 config,
                 progress);
         observer.onEvent(new FoldCompleted(System.nanoTime() - foldStarted));
+        if (settledSigma != null) {
+          // WS44: the settled writer folds σ alone; it reads the collateral-fee record the
+          // engine's overlay wrote for the fresh σ.
+          settledSigma.setCollateralFeeSource(freshSigma.collateralFeeSource());
+        }
         SettledWriterResult settledWriter =
             request.checkSettledWriter()
                 ? runSettledWriter(
