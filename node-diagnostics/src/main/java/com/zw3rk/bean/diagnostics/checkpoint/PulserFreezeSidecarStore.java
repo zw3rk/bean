@@ -35,14 +35,23 @@ import java.util.Optional;
  * codec. The header carries the checkpoint's point. A file whose point does not match is ignored,
  * and TRUST resume falls back to the fresh fold.
  *
- * <p>Load never throws. A missing, truncated, or hash-mismatched file is empty.
+ * <p>Load never throws. A missing, truncated, or hash-mismatched file is empty, and so is a file of
+ * another format version.
  */
 public final class PulserFreezeSidecarStore {
 
   public static final String FILE_NAME = "ledger-checkpoint.pulser";
 
   static final String MAGIC = "bean-pulser-freeze";
-  static final int FORMAT_VERSION = 1;
+
+  /**
+   * WS46 (c): 2 marks a sidecar written after WS39. Format 1 is refused, so TRUST does not resume
+   * from it. Binaries before WS39 wrote format 1 with a freeze folded at major 9 and without the
+   * enacted-deposit returns and prunes, and nothing else in the file tells those apart from a
+   * correct one.
+   */
+  static final int FORMAT_VERSION = 2;
+
   private static final int ARITY = 5;
   private static final int SHA256_LEN = 32;
 
