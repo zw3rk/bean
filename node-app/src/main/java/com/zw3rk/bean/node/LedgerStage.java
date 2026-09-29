@@ -44,7 +44,9 @@ import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.CollateralFeeStore;
 import com.zw3rk.bean.storage.EbTxStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -78,7 +80,12 @@ final class LedgerStage {
       ProtocolVersionEnactor pvEnactor,
       // WS39: wraps the live follow composite; identity when no settled checkpointer is armed.
       java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
-          settledBracket) {}
+          settledBracket,
+      // WS56: the RATIFY monitor this stage armed for the from-genesis rebuild (null when the boot
+      // has no RATIFY seed), and whether it did; ValidationStage then uses it instead of building
+      // one.
+      RatifyMonitor ratifyMonitor,
+      boolean ratifyMonitorArmed) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
@@ -186,6 +193,65 @@ final class LedgerStage {
           liveGov.recordDecisionsInto(decisions);
           return decisions.bracket(composite);
         });
+  }
+
+  /**
+   * WS56: rebuild a from-genesis boot's governance, σ and RATIFY monitor together from the local
+   * chain, so a warm restart reaches the state the cold fold reached (WS52 H1). The monitor is
+   * armed first — with the DRep-major listener and the enacted-updates sink it would otherwise get
+   * in {@link ValidationStage} — so every boundary in the local history runs RATIFY exactly as the
+   * live composite ran it; the rebuild then folds the chain through {@link
+   * FromGenesisCertStateReplay#stateFold}. A cold boot (an empty chain store) folds nothing and the
+   * follow applies every block through the same monitor. Package-visible for the regression.
+   *
+   * @return the armed monitor, or {@code null} when the boot has no RATIFY seed
+   */
+  static RatifyMonitor rebuildFromGenesis(
+      ChainDb chainDb,
+      LedgerStateTracker sigma,
+      GovernanceWiring govWiring,
+      BlockValidator blockValidatorForEnact,
+      Mempool mempoolForEnact,
+      java.util.function.BiConsumer<Long, List<byte[]>> enactedUpdatesSink,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir) {
+    GovernanceTracker governance = govWiring.governanceTracker();
+    RatifyMonitor monitor = null;
+    if (governance != null) {
+      GovernanceBoot.followDRepMajor(governance, sigma);
+      monitor =
+          GovernanceBoot.buildRatifyMonitor(
+              govWiring.ratifySeed(),
+              governance,
+              sigma,
+              null, // a from-genesis boot serves no snapshot state
+              blockValidatorForEnact,
+              mempoolForEnact);
+      if (monitor != null && enactedUpdatesSink != null) {
+        // L-GOVPARAM / DIJKSTRA-PP31-FROMGENESIS: the enacted updates of the local history too.
+        monitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
+      }
+    }
+    rebuildFromGenesisCertState(
+        chainDb,
+        sigma,
+        ebTxStore,
+        wire,
+        target,
+        peerRoots,
+        collateralFees,
+        genesisUtxo,
+        networkId,
+        scratchDir,
+        governance,
+        monitor);
+    return monitor;
   }
 
   /**
@@ -418,20 +484,35 @@ final class LedgerStage {
     // what this folded). A no-op on a true cold from-genesis boot (an empty store). Guarded to
     // the
     // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
+    //
+    // WS56: governance and the RATIFY monitor are rebuilt in the same walk (rebuildFromGenesis), so
+    // the warm state equals the cold fold's; ValidationStage reuses the monitor armed here.
+    RatifyMonitor fromGenesisRatifyMonitor = null;
+    boolean ratifyMonitorArmed = false;
     if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
-      rebuildFromGenesisCertState(
-          chainDb,
-          ledgerStateTracker,
-          ebTxStore,
-          cfg.leiosWire(),
-          target,
-          configuredRoots,
-          // WS44: σ reads the collateral-fee record; a store the chain predates is backfilled
-          // once from the genesis UTxO base, in a scratch overlay next to the store.
-          bootStorage.collateralFees(),
-          bootStorage.rawUtxo(),
-          networkId,
-          dbDir.resolve("collateral-fee-backfill.tmp"));
+      fromGenesisRatifyMonitor =
+          rebuildFromGenesis(
+              chainDb,
+              ledgerStateTracker,
+              govWiring,
+              blockValidatorForEnact,
+              mempoolForEnact,
+              ValidationStage.enactedUpdatesSink(
+                  bootConfig.leiosParamsSchedule(),
+                  bootConfig.refScriptCapSchedule(),
+                  mempool,
+                  bootStorage.fromGenesisMempoolBase()),
+              ebTxStore,
+              cfg.leiosWire(),
+              target,
+              configuredRoots,
+              // WS44: σ reads the collateral-fee record; a store the chain predates is backfilled
+              // once from the genesis UTxO base, in a scratch overlay next to the store.
+              bootStorage.collateralFees(),
+              bootStorage.rawUtxo(),
+              networkId,
+              dbDir.resolve("collateral-fee-backfill.tmp"));
+      ratifyMonitorArmed = true;
     }
 
     FromGenesisEpochNonce fromGenesisEpochNonce =
@@ -466,6 +547,8 @@ final class LedgerStage {
         ledgerStateTracker,
         mempoolForEnact,
         pvEnactor,
-        settledBracket);
+        settledBracket,
+        fromGenesisRatifyMonitor,
+        ratifyMonitorArmed);
   }
 }

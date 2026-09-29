@@ -23,6 +23,7 @@ import static com.zw3rk.bean.node.FullNodeMain.seedMempoolProtocolMajor;
 import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
@@ -391,6 +392,44 @@ final class SnapshotBoot {
       RawUtxoStore genesisUtxo,
       int networkId,
       Path scratchDir) {
+    rebuildFromGenesisCertState(
+        chainDb,
+        ledgerStateTracker,
+        ebTxStore,
+        wire,
+        target,
+        peerRoots,
+        collateralFees,
+        genesisUtxo,
+        networkId,
+        scratchDir,
+        null,
+        null);
+  }
+
+  /**
+   * As above, folding {@code governance} and the RATIFY {@code monitor} together with σ, in the
+   * live composite's order ({@link FromGenesisCertStateReplay#stateFold}), so a warm restart
+   * rebuilds governance, the committee, the parameters and the monitor's freezes as well as σ, and
+   * σ gets the deposit returns the monitor answers at each boundary (WS56). The one-time collateral
+   * backfill walk folds its scratch UTxO in front of the same three. Both {@code null} is the
+   * σ-only rebuild.
+   */
+  static void rebuildFromGenesisCertState(
+      ChainDb chainDb,
+      LedgerStateTracker ledgerStateTracker,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir,
+      GovernanceTracker governance,
+      RatifyMonitor monitor) {
+    final BlockSink fold =
+        FromGenesisCertStateReplay.stateFold(ledgerStateTracker, governance, monitor);
     // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
     // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
     // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
@@ -493,7 +532,7 @@ final class SnapshotBoot {
     if (backfill) {
       backfillCollateralFees(
           chainDb,
-          ledgerStateTracker,
+          fold,
           bootEbTxs,
           bootFetcher,
           collateralFees,
@@ -501,7 +540,7 @@ final class SnapshotBoot {
           networkId,
           scratchDir);
     } else {
-      FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+      FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
     }
     if (ebTxStore != null) {
       // S-EBTX-GROW: the replay walked every block the local chain holds and marked the EB each
@@ -512,13 +551,14 @@ final class SnapshotBoot {
   }
 
   /**
-   * WS44 one-time backfill: the from-genesis σ rebuild's walk, through a scratch UTxO (recording
-   * each block's forfeited collateral) and then σ. Marks the store complete only if the scratch
-   * UTxO folded every block.
+   * WS44 one-time backfill: the from-genesis rebuild's walk, through a scratch UTxO (recording each
+   * block's forfeited collateral) and then {@code fold} (σ, with governance and the RATIFY monitor
+   * when the boot has them — WS56). Marks the store complete only if the scratch UTxO folded every
+   * block.
    */
   private static void backfillCollateralFees(
       ChainDb chainDb,
-      LedgerStateTracker tracker,
+      BlockSink fold,
       EbFoldingBlockSink.ClosureResolver bootEbTxs,
       EbFoldingBlockSink.ClosureFetcher bootFetcher,
       CollateralFeeStore collateralFees,
@@ -547,7 +587,7 @@ final class SnapshotBoot {
               + " (σ quarantines on the records it lacks): "
               + e);
       deleteRecursively(scratchDir);
-      FromGenesisCertStateReplay.rebuild(chainDb, tracker, bootEbTxs, bootFetcher);
+      FromGenesisCertStateReplay.rebuildThrough(chainDb, fold, bootEbTxs, bootFetcher);
       return;
     }
     boolean intact;
@@ -558,7 +598,7 @@ final class SnapshotBoot {
       CollateralBackfillSink sink =
           new CollateralBackfillSink(
               new CollateralFeeRecorder(scratch, CollateralFeeRecorder.of(scratch), collateralFees),
-              tracker);
+              fold);
       folded = FromGenesisCertStateReplay.rebuildThrough(chainDb, sink, bootEbTxs, bootFetcher);
       intact = sink.utxoIntact();
     } finally {
@@ -584,9 +624,10 @@ final class SnapshotBoot {
   }
 
   /**
-   * The backfill's sink: the recording scratch UTxO first, then σ, for every block. A scratch-UTxO
-   * failure is contained (logged once, the UTxO half stops) so the boot never fails on it; σ's own
-   * failures propagate exactly as the σ-only rebuild's do.
+   * The backfill's sink: the recording scratch UTxO first, then σ (with governance and the monitor
+   * in front of and behind it, WS56), for every block. A scratch-UTxO failure is contained (logged
+   * once, the UTxO half stops) so the boot never fails on it; σ's own failures propagate exactly as
+   * the rebuild's do.
    */
   private static final class CollateralBackfillSink implements BlockSink {
     private final BlockSink utxo;

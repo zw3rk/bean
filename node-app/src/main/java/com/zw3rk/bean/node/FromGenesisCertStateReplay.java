@@ -17,10 +17,14 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -145,6 +149,39 @@ public final class FromGenesisCertStateReplay {
   }
 
   /**
+   * WS56: the sink a from-genesis rebuild folds into — governance, σ and the RATIFY monitor, in the
+   * order the live composite applies them ({@code NodeBootstrap.composeFollowSink}): the monitor's
+   * pre-block capture and governance ({@link PreFoldGovernanceSink}), then σ, then the monitor. A
+   * from-genesis boot has no one-shot enactor, no protocol-version enactor and no mempool state
+   * that σ or governance read, and the UTxO overlay is durable, so those slots are not part of the
+   * rebuild.
+   *
+   * <p>Folding the three together is what makes a warm restart reach the state a cold fold reaches:
+   * the deposit returns σ asks for at a boundary, the proposal and committee hot-key prunes, the
+   * committee the chain enacted, the parameters RATIFY reads, the enacted major and the monitor's
+   * own pulser freezes are all functions of these blocks and of this state (the pulser is part of
+   * the epoch state and is re-snapshotted from it at every boundary: cardano-ledger {@code
+   * a8202cd7f3} {@code Conway/Rules/Epoch.hs:298-301,376}, {@code Conway/Governance.hs:469-507}).
+   * Rebuilt from σ alone, they restarted at genesis on every warm boot (WS52 H1).
+   *
+   * @param governance the governance tracker, or {@code null}: σ alone, as before
+   * @param monitor the RATIFY monitor, or {@code null} when this boot has no RATIFY seed
+   */
+  static BlockSink stateFold(
+      LedgerStateTracker sigma, GovernanceTracker governance, RatifyMonitor monitor) {
+    if (governance == null) {
+      return sigma;
+    }
+    List<BlockSink> sinks = new ArrayList<>();
+    sinks.add(monitor == null ? governance : new PreFoldGovernanceSink(monitor, governance));
+    sinks.add(sigma);
+    if (monitor != null) {
+      sinks.add(monitor);
+    }
+    return new CompositeBlockSink(sinks);
+  }
+
+  /**
    * As {@link #rebuild(ChainDb, LedgerStateTracker, EbFoldingBlockSink.ClosureResolver,
    * EbFoldingBlockSink.ClosureFetcher)} into any sink — the same walk, the same certification-gated
    * EB fold. WS44 uses it for the one-time collateral-fee backfill, whose sink folds a scratch UTxO
@@ -165,6 +202,7 @@ public final class FromGenesisCertStateReplay {
             "↻ from-genesis: rebuilding CertState from the local chain (%d block(s) → tracker)…",
             total));
     long folded = 0L;
+    final long started = System.nanoTime();
     // WP7: drive the replay through the SAME certification-gated fold decorator the live follow
     // uses — an EB's txs apply ONLY at the direct-child CertRB (closure then the empty cert
     // block); an announced-but-never-certified EB never touches the state. Historical cert blocks
@@ -222,9 +260,9 @@ public final class FromGenesisCertStateReplay {
     LOG.log(
         System.Logger.Level.INFO,
         String.format(
-            "✓ from-genesis: CertState rebuilt from %d local block(s) — the follow now resumes"
-                + " from the tip with pools/σ reflecting full history",
-            folded));
+            "✓ from-genesis: CertState rebuilt from %d local block(s) in %.1f s — the follow now"
+                + " resumes from the tip with pools/σ reflecting full history",
+            folded, (System.nanoTime() - started) / 1e9));
     return folded;
   }
 }

@@ -81,6 +81,19 @@ final class GovernanceBoot {
   }
 
   /**
+   * The governance tracker hands each enacted major to σ's DRep-delegation index, so both indexes
+   * migrate together. Moved out of {@link ValidationStage} (WS56): a from-genesis boot attaches it
+   * before its rebuild folds the chain, so a major enacted in the local history reaches σ as it did
+   * on the cold fold.
+   */
+  static void followDRepMajor(GovernanceTracker governance, LedgerStateTracker sigma) {
+    governance.onDRepProtocolMajor(
+        major ->
+            sigma.setDRepDelegationProtocolMajor(
+                major, governance.delegationState().registeredDReps()));
+  }
+
+  /**
    * Boot stage: the HE-B1 recurring-RATIFY monitor (and, behind its flag, the enact sink).
    *
    * <p><b>K-ENACTSEED.</b> This block used to be guarded by {@code govSeed != null && … &&

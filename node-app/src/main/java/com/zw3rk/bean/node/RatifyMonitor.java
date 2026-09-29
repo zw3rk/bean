@@ -429,6 +429,14 @@ public final class RatifyMonitor implements BlockSink {
 
   private record PendingEnact(long epoch, byte[] pparams, int attempts) {}
 
+  /**
+   * The enacted-action relation this monitor has threaded forward (the {@code ensPrevGovActionIds}
+   * of its last boundary). Package-visible for the WS56 regression.
+   */
+  synchronized GovRelation relation() {
+    return relation;
+  }
+
   public synchronized long skippedEnactments() {
     return skippedEnactments;
   }

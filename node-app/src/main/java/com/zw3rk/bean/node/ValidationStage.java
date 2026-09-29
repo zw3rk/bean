@@ -73,31 +73,35 @@ final class ValidationStage {
     }
 
     if (governanceTracker != null && ledgerStateTracker != null) {
-      governanceTracker.onDRepProtocolMajor(
-          major ->
-              ledgerStateTracker.setDRepDelegationProtocolMajor(
-                  major, governanceTracker.delegationState().registeredDReps()));
+      GovernanceBoot.followDRepMajor(governanceTracker, ledgerStateTracker);
     }
     StatefulValidationWiring.wireGovernanceValidation(
         mempool, blockValidator, governanceTracker, snapshotQueryState, bootStorage.sigmaResume());
 
+    // WS56: a from-genesis boot armed its monitor (and the updates sink) in LedgerStage, before the
+    // rebuild folded the local chain through it; that monitor carries the rebuilt freezes, so it is
+    // the one the follow uses. A second one would start at genesis.
     RatifyMonitor ratifyMonitor =
-        buildRatifyMonitor(
-            govWiring.ratifySeed(),
-            governanceTracker,
-            ledgerStateTracker,
-            snapshotQueryState,
-            blockValidatorForEnact,
-            mempoolForEnact);
-    java.util.function.BiConsumer<Long, java.util.List<byte[]>> enactedUpdatesSink =
-        enactedUpdatesSink(
-            leiosParamsSchedule,
-            bootConfig.refScriptCapSchedule(),
-            mempool,
-            bootStorage.fromGenesisMempoolBase());
-    if (ratifyMonitor != null && enactedUpdatesSink != null) {
-      // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
-      ratifyMonitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
+        ledgerContext.ratifyMonitorArmed()
+            ? ledgerContext.ratifyMonitor()
+            : buildRatifyMonitor(
+                govWiring.ratifySeed(),
+                governanceTracker,
+                ledgerStateTracker,
+                snapshotQueryState,
+                blockValidatorForEnact,
+                mempoolForEnact);
+    if (!ledgerContext.ratifyMonitorArmed() && ratifyMonitor != null) {
+      java.util.function.BiConsumer<Long, java.util.List<byte[]>> enactedUpdatesSink =
+          enactedUpdatesSink(
+              leiosParamsSchedule,
+              bootConfig.refScriptCapSchedule(),
+              mempool,
+              bootStorage.fromGenesisMempoolBase());
+      if (enactedUpdatesSink != null) {
+        // L-GOVPARAM: the enacted ParameterChange updates, per entering epoch, into the schedule.
+        ratifyMonitor.setEnactedParameterUpdatesSink(enactedUpdatesSink);
+      }
     }
     if (ratifyMonitor != null) {
       var checkpointer = localServices.ledgerCheckpointerRef().get();
