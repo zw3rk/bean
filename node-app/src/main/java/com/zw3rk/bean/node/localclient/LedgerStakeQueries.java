@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.FutureStakePool;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import java.util.ArrayList;
 import java.util.HexFormat;
@@ -126,6 +127,28 @@ final class LedgerStakeQueries {
         out.add(
             new StakingQueryCodec.StakePoolParam(
                 HEX.parseHex(hex), vrfOpt.get(), paramsOpt.get(), networkId));
+      }
+    }
+    return out;
+  }
+
+  /**
+   * {@code GetPoolState} (19) field 1 — {@code map<poolId, StakePoolParams>} of each queried pool's
+   * <b>pending re-registration</b> (upstream {@code psFutureStakePoolParams}, cardano-ledger {@code
+   * a8202cd7f3} {@code CertState.hs:235-239}), staged until the next POOLREAP activates it ({@link
+   * LedgerState#futureStakePools()}, WS40). A queried id with no pending row is skipped, exactly as
+   * {@link #collectPoolParams} skips an unregistered one.
+   */
+  static List<StakingQueryCodec.StakePoolParam> collectFutureStakePoolParams(
+      LedgerState ls, Set<String> ids, int networkId) {
+    List<StakingQueryCodec.StakePoolParam> out = new ArrayList<>();
+    Map<String, FutureStakePool> future = ls.futureStakePools();
+    for (String hex : ids) {
+      FutureStakePool f = future.get(hex);
+      if (f != null) {
+        out.add(
+            new StakingQueryCodec.StakePoolParam(
+                HEX.parseHex(hex), f.vrfKeyHash(), f.params(), networkId));
       }
     }
     return out;

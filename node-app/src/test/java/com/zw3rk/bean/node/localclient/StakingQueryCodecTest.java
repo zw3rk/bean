@@ -484,6 +484,31 @@ final class StakingQueryCodecTest {
   }
 
   @Test
+  void poolStateFourArgFormServesTheFutureMap() {
+    // Same fixture as poolStateIsFourElementArrayWrappable, plus one staged re-registration (pool
+    // 0x08) in the future map — the shape WS47 adds (field 1 of QueryPoolStateResult).
+    PoolParameters pp =
+        new PoolParameters(0L, 0L, Ratio.ZERO, Credential.keyHash(h28(0x55)), List.of(), List.of());
+    var registered = new StakingQueryCodec.StakePoolParam(h28(0x07), h32(0x99), pp, 0);
+    var future = new StakingQueryCodec.StakePoolParam(h28(0x08), h32(0xbb), pp, 0);
+    byte[] inner =
+        StakingQueryCodec.encodePoolState(
+            List.of(registered), List.of(future), Map.of(), Map.of());
+    CborReader r = new CborReader(MemorySegment.ofArray(inner));
+    assertEquals(4, r.readArrayHeader(), "QueryPoolStateResult is a 4-element array");
+    assertEquals(1, r.readMapHeader()); // registered
+    r.readByteString();
+    r.skipValue(); // the 9-field params
+    assertEquals(1, r.readMapHeader(), "future carries the staged pool");
+    assertArrayEquals(
+        h28(0x08), r.readByteString().toArray(ValueLayout.JAVA_BYTE), "future map key = pool id");
+    assertEquals(9, r.readArrayHeader(), "future value is a 9-element StakePoolParams too");
+    assertArrayEquals(
+        h28(0x08), r.readByteString().toArray(ValueLayout.JAVA_BYTE), "field 0 poolId");
+    assertArrayEquals(h32(0xbb), r.readByteString().toArray(ValueLayout.JAVA_BYTE), "field 1 vrf");
+  }
+
+  @Test
   void wrapCborProducesTag24OverABytestring() {
     // mkSerialised = Serialised = #6.24(bstr .cbor inner): a CBOR tag 24 over the byte string.
     byte[] inner = hex("83 01 02 03");

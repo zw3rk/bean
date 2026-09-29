@@ -1863,6 +1863,18 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * A snapshot of the pending re-registrations (pool id hex → the {@link FutureStakePool} POOLREAP
+   * will activate at the next boundary) — upstream's {@code psFutureStakePoolParams} (cardano-ledger
+   * {@code a8202cd7f3}, {@code CertState.hs:235-239}). Feeds the {@code GetPoolState} reply's future
+   * map (field 1 of {@code QueryPoolStateResult}), which used to be served empty regardless of
+   * whether one was staged (WS40 left this open: "bean tracks no future params" — bean has tracked
+   * them, in this very map, since WS40; only the query never read it). A defensive copy.
+   */
+  public java.util.Map<String, FutureStakePool> futureStakePools() {
+    return new java.util.HashMap<>(futureStakePools);
+  }
+
+  /**
    * The pool id (hex), other than {@code excludePoolIdHex}, currently registered — or staged in a
    * pending re-registration — with VRF key hash {@code vrfHex}. Empty when no other pool holds it.
    *

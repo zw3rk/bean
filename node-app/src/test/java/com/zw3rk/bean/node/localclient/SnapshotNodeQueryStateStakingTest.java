@@ -363,6 +363,58 @@ final class SnapshotNodeQueryStateStakingTest {
     r.readUInt(); // poolDeposit (0 in this pparams)
   }
 
+  /**
+   * WS47: a followed re-registration is staged in {@code futureStakePools} until POOLREAP (WS40) —
+   * {@code GetPoolState} field 1 must serve it, matching upstream's {@code psFutureStakePoolParams}
+   * (cardano-ledger {@code a8202cd7f3} {@code CertState.hs:235-239}). Before WS47 field 1 was always
+   * emitted empty regardless of what was staged.
+   */
+  @Test
+  void poolStateServesStagedReRegistrationInFutureMap() {
+    LedgerState ls = ledgerWithFullPool(); // pool 0x07, vrf 0x99, margin 1/50, live
+    com.zw3rk.bean.ledger.conway.PoolParameters reRegistered =
+        new com.zw3rk.bean.ledger.conway.PoolParameters(
+            1_000_000L,
+            340L,
+            new com.zw3rk.bean.ledger.conway.Ratio(
+                java.math.BigInteger.ONE, java.math.BigInteger.valueOf(5)), // NEW margin 1/5
+            Credential.keyHash(h28(0x55)),
+            List.of(Credential.keyHash(h28(0xaa))),
+            List.of(new com.zw3rk.bean.ledger.conway.Relay.Host("relay.bean", 3001)));
+    ls.applyStakeCerts(
+        new StakeDelegationCerts.TxStakeCerts(
+            List.of(),
+            List.of(),
+            List.of(),
+            // same pool id already registered ⇒ a RE-registration, staged not applied (WS40).
+            List.of(new StakeDelegationCerts.PoolRegistration(h28(0x07), h32(0x99), reRegistered)),
+            List.of()));
+
+    byte[] cbor = queryState(ls).poolStateCbor(null);
+    CborReader outer = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(24, outer.readTag(), "GetCBOR result is CBOR tag 24");
+    byte[] inner = readBytes(outer);
+    CborReader r = new CborReader(MemorySegment.ofArray(inner));
+    assertEquals(4, r.readArrayHeader(), "[registered, future, retiring, deposits]");
+    assertEquals(1, r.readMapHeader(), "registered: the pre-activation row, untouched");
+    assertArrayEquals(h28(0x07), readBytes(r));
+    assertEquals(9, r.readArrayHeader());
+    for (int i = 0; i < 9; i++) {
+      r.skipValue(); // don't care about the live (pre-activation) values here
+    }
+    assertEquals(1, r.readMapHeader(), "the staged re-registration must appear in the future map");
+    assertArrayEquals(h28(0x07), readBytes(r), "future map key = pool id");
+    assertEquals(9, r.readArrayHeader(), "future value is a 9-element StakePoolParams too");
+    assertArrayEquals(h28(0x07), readBytes(r), "field 0 poolId");
+    assertArrayEquals(h32(0x99), readBytes(r), "field 1 vrf (unchanged by this re-registration)");
+    r.readUInt(); // pledge
+    r.readUInt(); // cost
+    r.readTag(); // margin #6.30
+    r.readArrayHeader();
+    assertEquals(1L, r.readUInt());
+    assertEquals(5L, r.readUInt(), "future margin is the staged 1/5, not the live 1/50");
+  }
+
   // ---- I4: GetStakeSnapshots + GetStakeDistribution2 ----------------------------------------
 
   /**

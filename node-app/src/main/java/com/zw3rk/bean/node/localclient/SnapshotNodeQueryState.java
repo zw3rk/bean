@@ -391,6 +391,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     Set<String> ids = filter == null ? ls.registeredPoolIds() : filter;
     List<StakingQueryCodec.StakePoolParam> registered =
         LedgerStakeQueries.collectPoolParams(ls, ids, networkId);
+    // WS47: each queried pool's staged re-registration, if any (upstream psFutureStakePoolParams —
+    // WS40 already tracks it in LedgerState; only this query used to serve it empty).
+    List<StakingQueryCodec.StakePoolParam> future =
+        LedgerStakeQueries.collectFutureStakePoolParams(ls, ids, networkId);
 
     // retiring: poolId → the epoch the pending retirement takes effect (filtered to the queried
     // set).
@@ -408,7 +412,7 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
       // registration — the common case), mirroring the keyDeposit treatment for stake deposits.
       deposits.put(p.poolId(), poolDeposit);
     }
-    return StakingQueryCodec.encodePoolState(registered, retiring, deposits);
+    return StakingQueryCodec.encodePoolState(registered, future, retiring, deposits);
   }
 
   // ---- I4: GetStakeSnapshots (20, GetCBOR) + GetStakeDistribution2 (37) ------------------------

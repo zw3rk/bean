@@ -322,15 +322,35 @@ final class StakingQueryCodec {
   /**
    * {@code QueryPoolStateResult} (the {@code GetPoolState} inner result, before the GetCBOR
    * bytestring wrap) = a 4-element array {@code [ map<poolId,StakePoolParams>(registered),
-   * map<poolId,StakePoolParams>(future/pending — empty here, bean tracks no future params),
-   * map<poolId,epoch>(retiring), map<poolId,coin>(deposits) ]}. Pool-id keys are in {@code Ord}
-   * order throughout.
+   * map<poolId,StakePoolParams>(future/pending), map<poolId,epoch>(retiring),
+   * map<poolId,coin>(deposits) ]}. Pool-id keys are in {@code Ord} order throughout. Compat overload
+   * for a caller with no staged re-registrations to report — same as passing an empty {@code
+   * future} to the four-argument form below.
    */
   static byte[] encodePoolState(
       List<StakePoolParam> registered, Map<byte[], Long> retiring, Map<byte[], Long> deposits) {
+    return encodePoolState(registered, List.of(), retiring, deposits);
+  }
+
+  /**
+   * As above, additionally serving {@code future} — the pools' <b>staged re-registrations</b>
+   * (upstream {@code psFutureStakePoolParams}, cardano-ledger {@code a8202cd7f3} {@code
+   * CertState.hs:235-239}), keyed and shaped exactly like {@code registered} (both are a {@code
+   * map<poolId, StakePoolParams>} of the very same 9/10-element {@code StakePoolParams} value —
+   * upstream's {@code PState} carries both maps over the identical {@code StakePoolParams} type, so
+   * {@link #writePoolParamsMap} needs no separate encoder for this field). Before WS47 this field
+   * was always emitted empty ("bean tracks no future params"), although {@link
+   * com.zw3rk.bean.ledger.conway.LedgerState} has tracked the map since WS40 — only the query
+   * never read it.
+   */
+  static byte[] encodePoolState(
+      List<StakePoolParam> registered,
+      List<StakePoolParam> future,
+      Map<byte[], Long> retiring,
+      Map<byte[], Long> deposits) {
     CborWriter w = new CborWriter().writeArrayHeader(4);
     writePoolParamsMap(w, registered);
-    writePoolParamsMap(w, List.of()); // future params — none tracked
+    writePoolParamsMap(w, future);
     writePoolKeyedMap(w, retiring, CborWriter::writeUInt);
     writePoolKeyedMap(w, deposits, CborWriter::writeUInt);
     return w.toByteArray();
