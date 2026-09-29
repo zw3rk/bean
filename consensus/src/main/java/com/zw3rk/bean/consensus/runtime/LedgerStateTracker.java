@@ -186,6 +186,11 @@ public final class LedgerStateTracker
     this.collateralFees = source == null ? CollateralFeeSource.NONE : source;
   }
 
+  /** Where this tracker reads forfeited collateral fees (a σ-only fold beside it shares it). */
+  public synchronized CollateralFeeSource collateralFeeSource() {
+    return collateralFees;
+  }
+
   /**
    * Fold this tracker's transactions through {@code levels} instead of the process-wide armed
    * projection. {@code null} restores the armed one. Tests only; production arms once, at boot.

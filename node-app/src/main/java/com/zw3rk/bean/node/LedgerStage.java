@@ -167,6 +167,12 @@ final class LedgerStage {
           settledSigma.setDRepDelegationProtocolMajor(
               major, settledGov.delegationState().registeredDReps());
         });
+    // WS44: the settled σ folds each block k blocks after the live composite and without a UTxO,
+    // so it reads the forfeited collateral from the same per-block record the live UTxO sink
+    // wrote (the live composite finishes a block before the settled fold may take it, WS39).
+    // Unwired it would quarantine at the first phase-2-invalid transaction and the census gate
+    // would stop every later checkpoint write.
+    settledSigma.setCollateralFeeSource(liveSigma.collateralFeeSource());
     // WS38 H2: RATIFY/ENACT reach the live pair from outside the fold (deposit returns, the
     // proposal prune, the enacted major, staged reward parameters). The settled pair replays them
     // from the log at the same blocks. The live pair reports into it from the moment the follow
