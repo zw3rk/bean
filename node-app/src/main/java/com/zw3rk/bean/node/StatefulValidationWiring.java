@@ -155,6 +155,19 @@ public final class StatefulValidationWiring {
       BlockValidator blockValidator,
       GovernanceTracker governanceTracker,
       SnapshotNodeQueryState snapshotQueryState) {
+    wireGovernanceValidation(mempool, blockValidator, governanceTracker, snapshotQueryState, false);
+  }
+
+  /**
+   * As above. {@code resumed} is true when {@code governanceTracker} was restored from a TRUST
+   * checkpoint; see {@link #drepMajorAtBoot}.
+   */
+  public static void wireGovernanceValidation(
+      Mempool mempool,
+      BlockValidator blockValidator,
+      GovernanceTracker governanceTracker,
+      SnapshotNodeQueryState snapshotQueryState,
+      boolean resumed) {
     // GOV: wire the live governance state into the phase-1 block monitor so the DisallowedVoters
     // vote check can resolve each voted action's type (it defers to "unknown" until wired). The
     // proposal-deposit/network/treasury GOV checks already run in the monitor regardless.
@@ -176,15 +189,44 @@ public final class StatefulValidationWiring {
         try {
           int major = Math.toIntExact(enactedProtocolMajor(snapshotQueryState).getAsLong());
           mempool.setProtocolMajor(major);
-          // The served major is already in force. Do not migrate a post-major-10 snapshot.
-          governanceTracker.seedProtocolMajor(major);
         } catch (RuntimeException unreadable) {
           // keep the compiled-in default, as the block path's supplier does
         }
       }
+      // The major is already in force. Seeding does not migrate a post-major-10 state.
+      drepMajorAtBoot(resumed, governanceTracker, snapshotQueryState)
+          .ifPresent(governanceTracker::seedProtocolMajor);
       LOG.log(
           System.Logger.Level.WARNING,
           "✓ GOV vote validation wired (DisallowedVoters, monitor mode)");
+    }
+  }
+
+  /**
+   * The enacted major the DRep-delegation indexes start from on this boot, or empty to keep the
+   * default. The live pair and the settled checkpointer's pair are both seeded from here, so they
+   * start from the same major (WS39).
+   *
+   * <ul>
+   *   <li>TRUST resume ({@code resumed}): the major {@code restored} was restored with — the gov
+   *       checkpoint's, the one the writing run had reached at the settled point. The served
+   *       pparams on a resume are still the snapshot's and can name an older major.
+   *   <li>Snapshot boot: the served pparams' major. Unreadable is empty, as the block path's own
+   *       supplier falls back.
+   * </ul>
+   */
+  static java.util.OptionalInt drepMajorAtBoot(
+      boolean resumed, GovernanceTracker restored, SnapshotNodeQueryState served) {
+    if (resumed && restored != null) {
+      return java.util.OptionalInt.of(restored.delegationState().enactedMajor());
+    }
+    if (served == null) {
+      return java.util.OptionalInt.empty();
+    }
+    try {
+      return java.util.OptionalInt.of(Math.toIntExact(enactedProtocolMajor(served).getAsLong()));
+    } catch (RuntimeException unreadable) {
+      return java.util.OptionalInt.empty();
     }
   }
 

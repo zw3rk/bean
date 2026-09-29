@@ -79,7 +79,7 @@ final class ValidationStage {
                   major, governanceTracker.delegationState().registeredDReps()));
     }
     StatefulValidationWiring.wireGovernanceValidation(
-        mempool, blockValidator, governanceTracker, snapshotQueryState);
+        mempool, blockValidator, governanceTracker, snapshotQueryState, bootStorage.sigmaResume());
 
     RatifyMonitor ratifyMonitor =
         buildRatifyMonitor(
