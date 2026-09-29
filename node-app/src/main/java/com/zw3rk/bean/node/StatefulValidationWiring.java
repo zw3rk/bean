@@ -129,6 +129,8 @@ public final class StatefulValidationWiring {
             }
           };
       mempool.setDRepDelegatorIndex(delegators);
+      // WS47: VRFKeyHashAlreadyRegistered — enforced at admission/forge, monitored on blocks.
+      mempool.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);
       if (blockValidator != null) {
         blockValidator.setTreasury(ledgerStateTracker::treasuryInEpoch);
         blockValidator.setDRepDelegatorIndex(delegators);
@@ -142,6 +144,7 @@ public final class StatefulValidationWiring {
         blockValidator.setValidationCertStateSource(ledgerStateTracker::certStateForValidation);
         blockValidator.setCertHistory(ledgerStateTracker::certStateAt);
         blockValidator.requireValidationCertState();
+        blockValidator.setPoolVrfKeyHashSource(ledgerStateTracker::poolVrfKeyHashOwner);
       }
     } else {
       LOG.log(

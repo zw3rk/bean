@@ -248,6 +248,18 @@ public final class BlockValidator {
   }
 
   /**
+   * WS47: the live VRF-key-hash ownership source for {@code VRFKeyHashAlreadyRegistered}, which
+   * this path only monitors ({@link
+   * com.zw3rk.bean.ledger.conway.MonitoredRule#POOL_VRF_DUPLICATE}). Null leaves it inert.
+   */
+  private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
+
+  /** Wire the live VRF-ownership source (see {@link #poolVrfKeyHashSource}). */
+  public void setPoolVrfKeyHashSource(LedgerValidator.PoolVrfKeyHashSource source) {
+    this.poolVrfKeyHashSource = source;
+  }
+
+  /**
    * ISVALID-GAPS item 2: the live DRep delegations for the withdrawals-delegated rule, which this
    * path only monitors ({@link
    * com.zw3rk.bean.ledger.conway.MonitoredRule#WITHDRAWALS_DELEGATED}). Null leaves the rule
@@ -916,6 +928,7 @@ public final class BlockValidator {
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     validator.setEpochOfSlot(epochOfSlot);
     validator.setTreasury(treasury); // ISVALID-GAPS item 1 (monitor-only on this path)
+    validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47 (monitor-only on this path)
     validator.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2 (monitor-only)
     validator.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears drepDelegs
     // Finding 2: the phase-1 follow monitor validates Dijkstra RB transactions through a BARE

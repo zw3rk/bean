@@ -110,6 +110,7 @@ final class ForgeRetention {
       parentStateValidator.setTreasury(parentState.treasury());
       parentStateValidator.setDRepDelegations(parentState.drepDelegations());
       parentStateValidator.setProtocolMajor(parentState.protocolMajor());
+      parentStateValidator.setPoolVrfKeyHashSource(parentState.poolVrfKeyHashSource()); // WS47
       CertStateSource certStateSource = parentState.certState();
       CertState certState =
           certStateSource == null

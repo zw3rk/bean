@@ -192,6 +192,7 @@ public final class DijkstraLedgerValidator {
   private CertState certState;
   private GovState govState;
   private boolean certStateRequired;
+  private LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
   private boolean govStateRequired;
 
   /**
@@ -250,6 +251,16 @@ public final class DijkstraLedgerValidator {
 
   public void setCertState(CertState certState) {
     this.certState = certState;
+  }
+
+  /**
+   * WS47: the live VRF-ownership source, forwarded to every per-level {@link #conwayValidator}
+   * built — {@code VRFKeyHashAlreadyRegistered} is a POOL/CERTS rule, unchanged by the sub-level
+   * hierarchy, so it is re-checked exactly where {@link LedgerValidator#requireParentStateRules}
+   * already runs per level. {@code null} leaves it inert.
+   */
+  public void setPoolVrfKeyHashSource(LedgerValidator.PoolVrfKeyHashSource source) {
+    this.poolVrfKeyHashSource = source;
   }
 
   /**
@@ -333,6 +344,7 @@ public final class DijkstraLedgerValidator {
       validator.setRewardAccounts(rewardAccounts);
     }
     validator.setCertState(certState);
+    validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47
     validator.setWithdrawalPrototype(prototype);
     return validator;
   }

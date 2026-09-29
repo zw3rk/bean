@@ -553,7 +553,8 @@ public final class Mempool {
       int networkId,
       LedgerValidator.TreasuryView treasury,
       LedgerValidator.DRepDelegationView drepDelegations,
-      int protocolMajor) {
+      int protocolMajor,
+      LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource) {
 
     /**
      * Callers that predate the treasury, DRep, and major fields. A null view skips that re-check.
@@ -578,7 +579,8 @@ public final class Mempool {
           networkId,
           null,
           null,
-          Phase2Validator.DEFAULT_PROTOCOL_MAJOR);
+          Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+          null);
     }
   }
 
@@ -1838,7 +1840,8 @@ public final class Mempool {
         sources.networkId(),
         treasury,
         drepDelegations,
-        sources.protocolMajor());
+        sources.protocolMajor(),
+        poolVrfKeyHashSource);
   }
 
   /**
@@ -1973,6 +1976,7 @@ public final class Mempool {
     // composition root wires it, which leaves the rule inert (never a false reject).
     v.setEpochOfSlot(epochOfSlot);
     v.setTreasury(treasury); // ISVALID-GAPS item 1; null leaves the treasury rule inert
+    v.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47; null leaves the rule inert
     v.setDRepDelegations(drepDelegations); // ISVALID-GAPS item 2; null leaves it inert
     v.setDRepDelegatorIndex(drepDelegatorIndex); // WS11: unreg_drep clears this set
     // ISVALID-GAPS item 2 is gated on the protocol major. A Dijkstra tip is 12 even when the
@@ -1997,6 +2001,14 @@ public final class Mempool {
    * leaves it inert.
    */
   private volatile LedgerValidator.TreasuryView treasury;
+
+  /**
+   * WS47: the live VRF-key-hash ownership source, forwarded to every validator this mempool builds
+   * ({@link #newValidator}). Admission (and the forge-subset re-check, via {@link
+   * ForgeValidationState}) enforces {@code VRFKeyHashAlreadyRegistered}; {@code null} leaves it
+   * inert.
+   */
+  private volatile LedgerValidator.PoolVrfKeyHashSource poolVrfKeyHashSource;
 
   /**
    * ISVALID-GAPS item 2: the DRep delegations a key-hash withdrawal account must carry, forwarded
@@ -2032,6 +2044,14 @@ public final class Mempool {
     this.treasury = treasury;
     if (validator != null) {
       validator.setTreasury(treasury);
+    }
+  }
+
+  /** Wire the VRF-ownership source (see {@link #poolVrfKeyHashSource}); read per validator. */
+  public synchronized void setPoolVrfKeyHashSource(LedgerValidator.PoolVrfKeyHashSource source) {
+    this.poolVrfKeyHashSource = source;
+    if (validator != null) {
+      validator.setPoolVrfKeyHashSource(source);
     }
   }
 

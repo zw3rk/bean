@@ -1863,6 +1863,45 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The pool id (hex), other than {@code excludePoolIdHex}, currently registered — or staged in a
+   * pending re-registration — with VRF key hash {@code vrfHex}. Empty when no other pool holds it.
+   *
+   * <p>Backs {@code VRFKeyHashAlreadyRegistered} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/Rules/Pool.hs:264-306}: {@code psVRFKeyHashes} membership, checked {@code when
+   * (hardforkConwayDisallowDuplicatedVRFKeys pv)}). Rather than maintain a separate {@code
+   * psVRFKeyHashes}-shaped map (and its own undo journal and checkpoint field), this derives the
+   * answer from {@link #registeredPools} and {@link #futureStakePools} — upstream's {@code
+   * psStakePools} and {@code psFutureStakePoolParams} respectively, which WS40 already keeps
+   * byte-faithful across registration, re-registration, activation ({@link #activateFutureStakePools}),
+   * retirement ({@link #reapRetiredPools}), rollback ({@code recordUndo}) and checkpoint restore. A
+   * derived query can never drift from those two maps, so the VRF-uniqueness answer is correct at
+   * every one of those points automatically, with no extra bookkeeping of its own.
+   *
+   * <p><b>Not modelled:</b> the one-time HARDFORK-crossing backfill that seeds {@code
+   * psVRFKeyHashes} from PRE-EXISTING duplicate VRF keys that predate the rule ({@code
+   * populateVRFKeyHashes}, {@code Conway/Rules/HardFork.hs:107-122}, and the {@code NonZero Word64}
+   * occurrence-count semantics {@code removeVRFKeyHashOccurrences} needs to tell two grandfathered
+   * co-owners of one legacy VRF apart at retirement). Bean has no path that can create a duplicate
+   * once this rule is enforced (every registration/re-registration is checked against it), so the
+   * gap only matters for real chain history that already contained a duplicate before the network's
+   * own crossing — unverifiable here without that live history (WS47 report).
+   */
+  public java.util.Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
+    for (java.util.Map.Entry<String, byte[]> e : registeredPools.entrySet()) {
+      if (!e.getKey().equals(excludePoolIdHex) && HEX.formatHex(e.getValue()).equals(vrfHex)) {
+        return java.util.Optional.of(e.getKey());
+      }
+    }
+    for (java.util.Map.Entry<String, FutureStakePool> e : futureStakePools.entrySet()) {
+      if (!e.getKey().equals(excludePoolIdHex)
+          && HEX.formatHex(e.getValue().vrfKeyHash()).equals(vrfHex)) {
+        return java.util.Optional.of(e.getKey());
+      }
+    }
+    return java.util.Optional.empty();
+  }
+
+  /**
    * A defensive copy of every credential's <b>folded</b> registration deposit ({@link
    * #stakeDeposits}), the post-snapshot {@code GetStakeDelegDeposits} source. Bulk read for the
    * {@link Snapshot} checkpoint (it is not UTxO-derivable and a followed re-registration can change

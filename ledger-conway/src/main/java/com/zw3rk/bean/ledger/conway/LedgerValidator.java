@@ -417,6 +417,28 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * Live pool-VRF-key-hash ownership, for {@link #requirePoolVrfKeyNotDuplicated}. Mirrors {@link
+   * TreasuryView}: one query method over mutable parent ledger state, supplied by the composition
+   * root rather than copied in.
+   */
+  public interface PoolVrfKeyHashSource {
+    /**
+     * The pool id (hex), other than {@code excludePoolIdHex}, currently registered — or staged in a
+     * pending re-registration — with VRF key hash {@code vrfHex} (hex). Empty when no other pool
+     * holds it.
+     */
+    Optional<String> owner(String vrfHex, String excludePoolIdHex);
+  }
+
+  /** null => {@link #requirePoolVrfKeyNotDuplicated} is not judged (unknown is not a mismatch). */
+  private PoolVrfKeyHashSource poolVrfKeyHashSource;
+
+  /** Wire the live VRF-ownership source (see {@link #poolVrfKeyHashSource}); null leaves it inert. */
+  public void setPoolVrfKeyHashSource(PoolVrfKeyHashSource source) {
+    this.poolVrfKeyHashSource = source;
+  }
+
+  /**
    * Which amount test the withdrawal rule applies. See {@link
    * #requireWithdrawals(Transaction, RewardAccountView.AccountFacts, WithdrawalRule)}.
    */
@@ -709,6 +731,10 @@ public final class LedgerValidator implements AdmissionRules {
   public void requireParentStateRules(Transaction tx) {
     if (tx.certificates().poolRegistration()) {
       requireValueConservation(tx);
+      // WS47: re-check VRF uniqueness too — incremental mempool revalidation and the forge-subset
+      // re-check use this seam, and so does DijkstraLedgerValidator's per-level path (its own
+      // sub_transaction_body certificates never reach applyTransaction).
+      requirePoolVrfKeyNotDuplicated(tx);
     }
     if (!tx.governanceProposals().isEmpty()) {
       requireGovernanceProposals(tx);
@@ -1075,6 +1101,11 @@ public final class LedgerValidator implements AdmissionRules {
     if (blockTx.valid()) {
       requireCertificateDeposits(tx);
       requirePoolRetirementEpoch(tx, slot);
+      // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered — count-and-log on the follow path, like every
+      // other newly-added rule pending soak evidence (MonitoredRule); a canonical block the network
+      // already accepted must never be rejected here. Enforced unconditionally at admission/forge
+      // (applyTransaction, requireParentStateRules) instead.
+      blockMonitored(MonitoredRule.POOL_VRF_DUPLICATE, () -> requirePoolVrfKeyNotDuplicated(tx));
     }
     // requireExUnits (ExUnitsTooBigUTxO) used to sit here; L-EXU hoisted it above requireMinFee.
     //
@@ -1854,6 +1885,13 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** The first Dijkstra protocol major ({@code Era.DIJKSTRA}). */
   private static final int DIJKSTRA_FIRST_MAJOR = 12;
+
+  /**
+   * {@code hardforkConwayDisallowDuplicatedVRFKeys} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/Era.hs:262}: {@code pvMajor pv > natVersion @10}) — the first major at or above which
+   * {@link #requirePoolVrfKeyNotDuplicated} binds.
+   */
+  private static final int VRF_DUPLICATE_DISALLOWED_MAJOR = 11;
 
   /**
    * ISVALID-GAPS item 2: {@code ConwayWdrlNotDelegatedToDRep}. cardano-ledger {@code a8202cd7f3},
@@ -2750,6 +2788,7 @@ public final class LedgerValidator implements AdmissionRules {
     // Ahead of conservation: it is what makes conservation's declared deposit/refund inputs
     // trustworthy (BEAN-AR-20260818-04).
     requireCertificateDeposits(tx);
+    requirePoolVrfKeyNotDuplicated(tx); // WS47: POOL Sum 6 VRFKeyHashAlreadyRegistered
     requireLeiosKeyRegistrations(tx, true); // D-POP: CERT tag-19 rule (both halves)
     requireValueConservation(tx);
     // TX-MINUTXO: the min-UTxO rule binds on the mempool admission path too, not only on the block
@@ -3255,6 +3294,49 @@ public final class LedgerValidator implements AdmissionRules {
       return;
     }
     requirePoolRetirementEpoch(tx, OptionalLong.of(slot));
+  }
+
+  /**
+   * POOL Sum 6 {@code VRFKeyHashAlreadyRegistered} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/Rules/Pool.hs:264-306}, shared unchanged by every later era's POOL rule): from protocol
+   * major {@link #VRF_DUPLICATE_DISALLOWED_MAJOR} ({@code hardforkConwayDisallowDuplicatedVRFKeys},
+   * {@code Shelley/Era.hs:262}), a pool registration whose VRF key hash is already registered to a
+   * DIFFERENT pool — live or staged in a pending re-registration — is refused. A re-registration
+   * keeping its own current or already-staged VRF is always allowed ({@code Pool.hs:280-282}'s
+   * {@code sppVrf == stakePoolState.spsVrfL || notMember}), which is exactly what excluding {@code
+   * poolIdHex} from the ownership query gives: an owner match against the pool's own id is not a
+   * collision.
+   *
+   * <p>Fail-open like every other gate in this class: inert below the threshold, and inert when no
+   * {@link #setPoolVrfKeyHashSource} is wired (a bare unit-test validator, or one built without a
+   * live ledger state) — never a false reject.
+   */
+  private void requirePoolVrfKeyNotDuplicated(Transaction tx) {
+    if (poolVrfKeyHashSource == null
+        || protocolMajor < VRF_DUPLICATE_DISALLOWED_MAJOR
+        || tx.certificates().certs().isEmpty()) {
+      return;
+    }
+    for (Cert c : tx.certificates().certs()) {
+      if (!(c instanceof Cert.PoolRegister reg)) {
+        continue;
+      }
+      String poolIdHex = HEX.formatHex(reg.poolId());
+      String vrfHex = HEX.formatHex(reg.vrfKeyHash());
+      Optional<String> owner = poolVrfKeyHashSource.owner(vrfHex, poolIdHex);
+      if (owner.isPresent()) {
+        throw new ValidationException(
+            "pool "
+                + poolIdHex
+                + " VRF key hash "
+                + vrfHex
+                + " is already registered to pool "
+                + owner.get()
+                + " (VRFKeyHashAlreadyRegistered) in tx "
+                + id(tx),
+            new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(reg.poolId(), reg.vrfKeyHash()));
+      }
+    }
   }
 
   private void requireCertificateDeposits(Transaction tx) {

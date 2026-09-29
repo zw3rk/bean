@@ -1318,6 +1318,15 @@ public final class LedgerStateTracker
     return ledgerState.isPoolRegistered(poolIdHex);
   }
 
+  /**
+   * WS47: the live {@link LedgerValidator.PoolVrfKeyHashSource} — the pool id (hex), other than
+   * {@code excludePoolIdHex}, currently registered or staged with VRF key hash {@code vrfHex}. See
+   * {@link LedgerState#poolVrfKeyHashOwner}.
+   */
+  public synchronized Optional<String> poolVrfKeyHashOwner(String vrfHex, String excludePoolIdHex) {
+    return ledgerState.poolVrfKeyHashOwner(vrfHex, excludePoolIdHex);
+  }
+
   /** The point of the last applied block — for the multi-peer tracker/chainDb consistency check. */
   public synchronized Optional<LedgerPoint> trackerPoint() {
     return Optional.ofNullable(currentPoint);

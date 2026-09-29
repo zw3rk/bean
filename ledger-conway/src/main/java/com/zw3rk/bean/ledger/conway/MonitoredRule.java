@@ -63,7 +63,16 @@ public enum MonitoredRule {
    * 32/16/16-bit pointer from version 9 ({@link Addresses#outputAddressViolation}). An address both
    * checks refuse is rejected as before; only the tightening is monitored.
    */
-  OUTPUT_ADDRESS("cardano.bean.outputAddress.blockEnforce");
+  OUTPUT_ADDRESS("cardano.bean.outputAddress.blockEnforce"),
+
+  /**
+   * {@code VRFKeyHashAlreadyRegistered} (POOL Sum 6): from protocol major 11 ({@code
+   * hardforkConwayDisallowDuplicatedVRFKeys}, cardano-ledger {@code a8202cd7f3} {@code
+   * Shelley/Era.hs:262}), a pool registration reusing a VRF key already registered to a different
+   * pool ({@code Shelley/Rules/Pool.hs:264-306}). Enforced unconditionally at mempool admission and
+   * forge; monitored here on the follow path, like every newly-added rule, pending soak evidence.
+   */
+  POOL_VRF_DUPLICATE("cardano.bean.poolVrfDuplicate.blockEnforce");
 
   private final String property;
 
