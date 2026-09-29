@@ -622,11 +622,20 @@ public final class LedgerState implements RewardAccountView {
    * drepDelegs} from the account pointers and drops a pointer at an unregistered DRep. {@code
    * registeredDReps} is the post-unreg registered set (deposits still recorded, or any other
    * registration source the caller has).
+   *
+   * <p>WS37 L1: the listener delivers this after the boundary block is committed, with no frame
+   * open. Upstream runs HARDFORK inside that block's EPOCH transition ({@code
+   * Conway/Rules/Epoch.hs:371-375}), so the migration and the prior major are journaled on that
+   * block's frame ({@link #recordUndoOnNewestFrame}); a rollback below it restores both.
    */
   public void setDRepDelegationProtocolMajor(int major, Set<Credential> registeredDReps) {
     if (drepDelegationMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
         && major >= VoteDelegationState.POST_BOOTSTRAP_MAJOR) {
       migrateDRepDelegations(registeredDReps == null ? Set.of() : registeredDReps);
+    }
+    int priorMajor = drepDelegationMajor;
+    if (priorMajor != major) {
+      recordUndoOnNewestFrame(() -> drepDelegationMajor = priorMajor);
     }
     drepDelegationMajor = major;
   }
@@ -636,7 +645,7 @@ public final class LedgerState implements RewardAccountView {
     Map<Credential, Set<Credential>> priorSets = new HashMap<>();
     drepDelegators.forEach((drep, members) -> priorSets.put(drep, new HashSet<>(members)));
     Set<Credential> priorCleared = new HashSet<>(clearedDrepDelegation);
-    recordUndo(
+    recordUndoOnNewestFrame(
         () -> {
           stakeDRep.clear();
           stakeDRep.putAll(prior);

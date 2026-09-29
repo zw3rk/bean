@@ -113,7 +113,11 @@ public final class GovernanceTracker implements BlockSink {
       // insertion-ordered and RATIFY breaks priority ties by tabling order, so a pruned proposal
       // re-appended at the end by a rollback would be ratified in the wrong order. Retained only
       // while this checkpoint is (at most one epoch boundary per k blocks), shared structure.
-      GovState prePrune) {}
+      GovState prePrune,
+      // WS37 L1: the enacted major immediately before this checkpoint changed it, or null. A
+      // rollback below this checkpoint restores it, as upstream restores the whole pre-EPOCH
+      // state (the major is part of the pparams HARDFORK compares).
+      Integer priorMajor) {}
 
   private final GovState seedGovState;
   private final VoteDelegationState seedDelegationState;
@@ -161,6 +165,9 @@ public final class GovernanceTracker implements BlockSink {
 
   private java.util.Map<Credential, java.util.Optional<Credential>> pendingCommitteeHot =
       new java.util.LinkedHashMap<>();
+
+  /** The major before this window's first {@link #setProtocolMajor} changed it, or null. */
+  private Integer pendingMajor;
 
   /**
    * task #27 — every transaction whose governance/delegation certs {@link #applyBlock}/{@link
@@ -524,7 +531,8 @@ public final class GovernanceTracker implements BlockSink {
             pendingRegistered,
             pendingDrepDelegs,
             pendingCommitteeHot,
-            prePrune));
+            prePrune,
+            pendingMajor));
     while (history.size() > maxHistory) {
       history.removeFirst();
     }
@@ -535,6 +543,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingMajor = null;
     currentPoint = point;
   }
 
@@ -700,7 +709,8 @@ public final class GovernanceTracker implements BlockSink {
               newest.priorRegistered(),
               newest.priorDrepDelegs(),
               newest.priorCommitteeHot(),
-              newest.prePrune() != null ? newest.prePrune() : before));
+              newest.prePrune() != null ? newest.prePrune() : before,
+              newest.priorMajor()));
     } else {
       commitCheckpoint(point, before); // a boundary block this tracker did not fold (see javadoc)
     }
@@ -845,10 +855,14 @@ public final class GovernanceTracker implements BlockSink {
     java.util.Map<Credential, java.util.Optional<Credential>> committeeOverrides =
         new java.util.LinkedHashMap<>();
     GovState orderBase = null; // L-GOVPRUNE: the OLDEST undone pre-prune state, if any
+    Integer majorBase = null; // WS37 L1: the OLDEST undone prior major, if any
     while (!history.isEmpty() && history.peekLast().point().slot() > point.slot()) {
       Checkpoint c = history.removeLast();
       if (c.prePrune() != null) {
         orderBase = c.prePrune();
+      }
+      if (c.priorMajor() != null) {
+        majorBase = c.priorMajor();
       }
       tabledOverrides.putAll(c.priorTabled());
       metaOverrides.putAll(c.priorMeta());
@@ -885,6 +899,10 @@ public final class GovernanceTracker implements BlockSink {
             }
           });
     }
+    if (majorBase != null) {
+      protocolMajor = majorBase;
+      delegationState = delegationState.withEnactedMajor(majorBase);
+    }
     currentPoint = point;
     // Any not-yet-committed delta was captured against the now-superseded pre-rollback state.
     pendingTabled = new java.util.LinkedHashMap<>();
@@ -894,6 +912,7 @@ public final class GovernanceTracker implements BlockSink {
     pendingRegistered = new java.util.LinkedHashMap<>();
     pendingDrepDelegs = new java.util.LinkedHashMap<>();
     pendingCommitteeHot = new java.util.LinkedHashMap<>();
+    pendingMajor = null;
   }
 
   /**
@@ -1092,19 +1111,76 @@ public final class GovernanceTracker implements BlockSink {
     protocolMajorListener.accept(major);
   }
 
+  /**
+   * Apply an enacted major. A crossing into 10 runs the {@code HardFork.hs:82-102} migration.
+   *
+   * <p>WS37 L1: the RATIFY sinks call this after the boundary block is committed. Upstream runs
+   * HARDFORK inside that block's EPOCH transition ({@code Conway/Rules/Epoch.hs:371-375}), so the
+   * migration's undo and the prior major go into THAT block's checkpoint, as {@link #pruneRatified}
+   * does, not into the next block's. A rollback below the block restores both. With an open pending
+   * window (the fold-then-commit test rhythm) they join that window instead.
+   */
   public synchronized void setProtocolMajor(int major) {
+    Checkpoint newest = atNewestCommittedBlock() ? history.removeLast() : null;
+    java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationsUndo =
+        newest != null ? newest.priorDelegations() : pendingDelegations;
+    java.util.Map<Credential, Set<Credential>> drepSetsUndo =
+        newest != null ? newest.priorDrepDelegs() : pendingDrepDelegs;
+    Integer priorMajor = newest != null ? newest.priorMajor() : pendingMajor;
+    if (priorMajor == null && major != protocolMajor) {
+      priorMajor = protocolMajor;
+    }
     if (protocolMajor < VoteDelegationState.POST_BOOTSTRAP_MAJOR
         && major >= VoteDelegationState.POST_BOOTSTRAP_MAJOR) {
       for (Credential drep : delegationState.drepDelegs().keySet()) {
-        touchDrepSet(drep);
+        drepSetsUndo.computeIfAbsent(drep, delegationState::delegatorsOf);
       }
-      for (Credential staker : delegationState.delegations().keySet()) {
-        pendingDelegations.computeIfAbsent(staker, delegationState::delegationOf);
+      for (java.util.Map.Entry<Credential, DelegationCerts.DRep> e :
+          delegationState.delegations().entrySet()) {
+        delegationsUndo.computeIfAbsent(e.getKey(), delegationState::delegationOf);
+        Credential target = credentialOf(e.getValue());
+        if (target != null) {
+          drepSetsUndo.computeIfAbsent(target, delegationState::delegatorsOf);
+        }
       }
       delegationState = delegationState.migrateIntoProtocolVersion10();
     }
     this.delegationState = delegationState.withEnactedMajor(major);
     this.protocolMajor = major;
+    if (newest != null) {
+      history.addLast(
+          new Checkpoint(
+              newest.point(),
+              newest.priorTabled(),
+              newest.priorMeta(),
+              newest.priorVotes(),
+              newest.priorDelegations(),
+              newest.priorRegistered(),
+              newest.priorDrepDelegs(),
+              newest.priorCommitteeHot(),
+              newest.prePrune(),
+              priorMajor));
+    } else {
+      pendingMajor = priorMajor;
+    }
     protocolMajorListener.accept(major);
+  }
+
+  /**
+   * True when this tracker sits exactly at its newest committed checkpoint with nothing pending:
+   * the instant after {@link #applyBlock} committed a block, where the boundary sinks run.
+   */
+  private boolean atNewestCommittedBlock() {
+    return currentPoint != null
+        && !history.isEmpty()
+        && history.peekLast().point().equals(currentPoint)
+        && pendingMajor == null
+        && pendingTabled.isEmpty()
+        && pendingMeta.isEmpty()
+        && pendingVotes.isEmpty()
+        && pendingDelegations.isEmpty()
+        && pendingRegistered.isEmpty()
+        && pendingDrepDelegs.isEmpty()
+        && pendingCommitteeHot.isEmpty();
   }
 }
