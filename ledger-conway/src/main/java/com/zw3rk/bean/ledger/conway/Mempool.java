@@ -1496,6 +1496,38 @@ public final class Mempool {
     revalidate();
   }
 
+  /**
+   * WS51 L5: atomically update the enacted protocol parameters and major together at a hard-fork
+   * enact boundary — arm once, publish both under the SAME monitor section, rebuild once. {@link
+   * #setProtocolParams} followed by {@link #setProtocolMajor} (what both {@code GovernanceBoot}
+   * enact sinks did) each arm/rebuild/publish independently: the first call's rebuild re-opens the
+   * forge with the NEW pparams paired with the OLD major before the second call even runs — a
+   * window {@link #forgeValidationState()} can hand a concurrent forge read — and the boundary pays
+   * two full O(pool) rebuilds instead of one. A no-op before full validation is wired (relaxed mode
+   * / tests), matching {@link #setProtocolParams}.
+   */
+  public void setProtocolParamsAndMajor(ProtocolParams updated, int enactedMajor) {
+    synchronized (this) {
+      if (!fullValidation) {
+        return;
+      }
+      // Arm before any lock-free-visible parameter write — same reasoning as setProtocolParams
+      // and setProtocolMajor individually, now covering both writes with one arm.
+      this.pparamsChangedSinceRebuild = true;
+      armForgeRebuildPending();
+      awaitBeforeForgeSourcesPublish();
+      this.pparams = updated;
+      // Set the major BEFORE building the validator: newValidator reads effectiveProtocolMajor(),
+      // so the rebuilt validator — and the rebuild this triggers below — sees pparams and major
+      // from the SAME instant, never the old-major/new-pparams pair the two-setter sequence could
+      // publish for one whole rebuild's worth of time.
+      this.protocolMajor = enactedMajor;
+      updateForgeSafe(); // T22: pparams -> null would drop forge-safety; keep the gate in step
+      this.validator = newValidator(working, updated);
+    }
+    revalidate(); // off the monitor; ONE rebuild publishes both values together
+  }
+
   /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
   /**
    * Bumped on every arm. A pass snapshotted at an older value must not publish or open the forge.

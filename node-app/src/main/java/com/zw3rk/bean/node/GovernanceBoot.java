@@ -195,21 +195,27 @@ final class GovernanceBoot {
                     effectiveEpoch, en, enactedMajorOrNull(pp)); // phase-1 + fork history
               }
               if (mempoolForEnact != null) {
-                mempoolForEnact.setProtocolParams(en); // mempool admission
                 // BEAN-AR2-26: and the enacted MAJOR, not just the scalars. -41 threaded it
                 // through the block path only, so the mempool kept costing phase-2 scripts at
                 // the compiled-in constant — admitting (or refusing) on different terms than
                 // the block path would then apply. Same source as the pparams beside it.
+                //
+                // WS51 L5: pparams and major are applied in ONE atomic pass (arm once, publish
+                // both, one rebuild) — setProtocolParams then setProtocolMajor separately left a
+                // window where a concurrent forge read paired the NEW pparams with the OLD major,
+                // and paid two full O(pool) rebuilds at every hard-fork boundary.
                 try {
                   int enactedMajor = Math.toIntExact(Enact.protocolVersionOf(pp).major());
-                  mempoolForEnact.setProtocolMajor(enactedMajor);
+                  mempoolForEnact.setProtocolParamsAndMajor(en, enactedMajor);
                   // The block path reads BlockValidator.enactedProtocolMajorOrDefault (served
                   // pparams). The header signal is not authority (ProtocolVersionEnactor). The
                   // same enacted major must reach the delegation indexes, not only the mempool.
                   governanceTracker.setProtocolMajor(enactedMajor);
                 } catch (RuntimeException unreadable) {
                   // Leave the previous major in place rather than guess; the block path's own
-                  // supplier falls back the same way.
+                  // supplier falls back the same way. pparams must still update — admission must
+                  // not stay on stale scalars just because the major read failed.
+                  mempoolForEnact.setProtocolParams(en);
                 }
               }
               sqs.enact(pp); // N2C-served pparams (GetCurrentPParams) — committed last
@@ -985,8 +991,9 @@ final class GovernanceBoot {
             effectiveEpoch, enacted, enactedMajorOrNull(pp)); // phase-1 + fork history (L-A4r)
       }
       if (mempool != null) {
-        mempool.setProtocolParams(enacted); // mempool admission
-        mempool.setProtocolMajor(enactedMajor); // mempool phase-2 costing
+        // WS51 L5: one atomic pass (arm once, publish both, one rebuild) — see the recurring
+        // enact sink above for why the two separate setters this replaced left a window open.
+        mempool.setProtocolParamsAndMajor(enacted, enactedMajor);
       }
       if (governanceTracker != null) {
         governanceTracker.setProtocolMajor(enactedMajor);
