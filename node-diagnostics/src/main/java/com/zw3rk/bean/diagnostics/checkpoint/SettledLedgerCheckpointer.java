@@ -19,6 +19,7 @@ package com.zw3rk.bean.diagnostics.checkpoint;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.runtime.RatifyDecisionLog;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerStateCheckpointCodec;
 import com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec;
@@ -68,6 +69,14 @@ public final class SettledLedgerCheckpointer {
 
   private final LedgerStateTracker settledTracker;
   private final GovernanceTracker settledGov;
+
+  /**
+   * WS39: what the live pair was told beyond each block (RATIFY/ENACT decisions, the enacted
+   * major). With it the settled pair folds a block only after the live pair finished it, and with
+   * the same decisions; without it (tests, offline tools) the settled pair folds the chain alone.
+   */
+  private final RatifyDecisionLog decisions;
+
   private final Path
       dbDir; // holds both the ledger-checkpoint bundle and the #78 praos-nonce sidecar
 
@@ -149,8 +158,25 @@ public final class SettledLedgerCheckpointer {
       GovernanceTracker settledGov,
       Path dbDir,
       LedgerPoint seedPoint) {
+    this(settledTracker, settledGov, dbDir, seedPoint, null);
+  }
+
+  /**
+   * As above, replaying the live pair's decisions from {@code decisions} (WS39). The node wires
+   * this one: the settled pair must reach the state the live pair reaches at the same point.
+   */
+  public SettledLedgerCheckpointer(
+      LedgerStateTracker settledTracker,
+      GovernanceTracker settledGov,
+      Path dbDir,
+      LedgerPoint seedPoint,
+      RatifyDecisionLog decisions) {
     this.settledTracker = settledTracker;
     this.settledGov = settledGov;
+    this.decisions = decisions;
+    if (decisions != null) {
+      decisions.answerSettled(settledTracker);
+    }
     this.dbDir = dbDir;
     this.cursorHash = seedPoint == null ? new byte[0] : seedPoint.hash().clone();
     this.cursorSlot = seedPoint == null ? Long.MIN_VALUE : seedPoint.slot();
@@ -281,8 +307,17 @@ public final class SettledLedgerCheckpointer {
       // b.body() is the bare cardanoBlock arm — the exact bytes the follow / boot replay feed the
       // sinks. Fold σ then gov; each is fold-only (settled blocks are trusted) + idempotent per
       // point.
-      settledTracker.applyBlock(p, b.body());
-      settledGov.applyBlock(p, b.body());
+      if (decisions != null) {
+        // WS39: with the live decisions at this block. Not yet known (the live pair has not
+        // finished it, or rolled it back) or no longer vouched for: stop BEFORE it. The cursor
+        // then falls short of the settled tip and advance writes nothing past this block.
+        if (!decisions.foldSettled(p, b.body(), settledTracker, settledGov)) {
+          return;
+        }
+      } else {
+        settledTracker.applyBlock(p, b.body());
+        settledGov.applyBlock(p, b.body());
+      }
       cursorHash = b.hash();
       cursorSlot = b.slotNo();
       cursorBlockNo = b.blockNo();

@@ -130,6 +130,20 @@ public final class LedgerStateTracker
       e -> List.of();
 
   /**
+   * WS39: where this LIVE tracker reports what it was told beyond each block, so the settled
+   * checkpointer's own tracker can be told the same at the same point. Null on every other tracker.
+   */
+  private RatifyDecisionLog decisionLog;
+
+  /** The block {@link #applyDecodedBlock} is folding, or null between blocks. */
+  private LedgerPoint foldingPoint;
+
+  /** WS39: report this tracker's non-fold inputs to {@code log} (the live tracker only). */
+  public synchronized void recordDecisionsInto(RatifyDecisionLog log) {
+    this.decisionLog = log;
+  }
+
+  /**
    * The σ-fold failure posture (see {@link #recordFoldFailure} / {@link #setFoldFailureEnforce}):
    * MONITOR by default — count + banner + keep folding, because wedging the follow on one payload
    * we cannot decode is worse than a σ that is missing it and says so. {@code
@@ -289,6 +303,9 @@ public final class LedgerStateTracker
   private Collection<Governance.GovActionId> depositsReturnedAtBoundary(long epoch) {
     Collection<Governance.GovActionId> enacted = enactedIdsForEpoch.apply(epoch);
     Collection<Governance.GovActionId> removed = removedDueToEnactmentForEpoch.apply(epoch);
+    if (decisionLog != null) {
+      decisionLog.sigmaDepositReturns(foldingPoint, epoch, enacted, removed);
+    }
     if (removed == null || removed.isEmpty()) {
       return enacted == null ? List.of() : enacted;
     }
@@ -322,6 +339,9 @@ public final class LedgerStateTracker
    * previous values, which is what happened before this sink existed.
    */
   public synchronized void stageEnactedRewardParams(long epochInForce, byte[] enactedPParams) {
+    if (decisionLog != null) {
+      decisionLog.sigmaStageRewardParams(currentPoint, epochInForce, enactedPParams);
+    }
     try {
       ledgerState.stageRewardParams(
           epochInForce,
@@ -512,6 +532,7 @@ public final class LedgerStateTracker
     // new mark is frozen from the prior epoch's final state, matching the ledger's TICK), then fold
     // the transactions — all recorded into the frame so a reorg undoes the whole block precisely.
     ledgerState.beginBlock(point);
+    foldingPoint = point;
     try {
       advanceEpochTo(point.slot());
       // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
@@ -581,6 +602,8 @@ public final class LedgerStateTracker
       // re-applies the block cleanly. Rethrow so NodeFollower also rewinds the composite + ChainDb.
       ledgerState.rollbackTo(priorPoint);
       throw e;
+    } finally {
+      foldingPoint = null;
     }
   }
 
@@ -1122,6 +1145,9 @@ public final class LedgerStateTracker
    */
   public synchronized void setDRepDelegationProtocolMajor(
       int major, java.util.Set<com.zw3rk.bean.ledger.conway.Credential> registeredDReps) {
+    if (decisionLog != null) {
+      decisionLog.sigmaDRepMajor(currentPoint, major, registeredDReps);
+    }
     ledgerState.setDRepDelegationProtocolMajor(major, registeredDReps);
   }
 

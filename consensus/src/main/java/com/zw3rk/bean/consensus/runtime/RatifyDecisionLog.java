@@ -1,0 +1,456 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.consensus.runtime;
+
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * WS39: what the LIVE σ and governance trackers were told at each block beyond the block itself, so
+ * the settled checkpointer's own pair reaches the SAME state at the same settled point.
+ *
+ * <p>The settled pair folds the immutable chain k blocks behind the live pair, but the chain is not
+ * all it needs. RATIFY/ENACT reach the live pair from outside the fold: the deposit-return answers
+ * σ asks for while it crosses a boundary, the proposal prune, the enacted major, the reward
+ * parameters an enactment stages, and the major the governance tracker hands σ's DRep index. The
+ * settled pair used to get none of them (WS37 H1, WS38 H2). Re-deciding them from the settled fold
+ * would be a second RATIFY that must agree with the first; this log instead replays the live
+ * decisions verbatim.
+ *
+ * <p><b>Keying.</b> Every effect belongs to the block whose composite application triggered it
+ * ({@link #bracket} opens and closes each block) and to a phase: before or after that tracker's own
+ * fold of the block, read from the tracker's position. The composite runs the one-shot enactor
+ * between the governance fold and the σ fold, so the same call can be "after" for one tracker and
+ * "before" for the other. σ's deposit-return answers are keyed by block and entered epoch.
+ *
+ * <p><b>Fail closed.</b> {@link #foldSettled} folds a settled block only after the live composite
+ * has finished it; before that it answers {@code false} and the checkpointer writes nothing past
+ * it. A live rollback drops the decisions above its target. The log is TAINTED — no settled block
+ * is folded again this run, so no further checkpoint is written — when it cannot vouch for parity:
+ * an effect outside a block, an effect whose phase cannot be placed, an aborted application that
+ * carried a state effect, a rollback below what the settled pair consumed, an answer the settled
+ * fold asks for that the live fold never gave, or more than {@link #MAX_PENDING} blocks waiting to
+ * be consumed. A missing checkpoint costs a refold; a wrong one is resumed from.
+ *
+ * <p>Thread-safe. The live side runs on the follow thread inside the trackers' monitors; the
+ * settled side on the checkpointer thread. The log never calls a tracker while it holds its own
+ * monitor.
+ */
+public final class RatifyDecisionLog {
+
+  private static final System.Logger LOG = System.getLogger(RatifyDecisionLog.class.getName());
+
+  /** Blocks with decisions that may wait for the settled consumer before the log gives up. */
+  public static final int MAX_PENDING = 1024;
+
+  /** One recorded non-fold call, replayed on the settled tracker of the same kind. */
+  private sealed interface Effect {}
+
+  private record StageRewardParams(long epochInForce, byte[] pparams) implements Effect {}
+
+  private record DRepMajor(int major, Set<Credential> registeredDReps) implements Effect {}
+
+  private record Prune(LedgerPoint point, List<GovActionId> enacted, List<GovActionId> expired)
+      implements Effect {}
+
+  private record GovMajor(int major) implements Effect {}
+
+  /** Everything the live pair was told while one block was applied. */
+  private static final class Decisions {
+    final LedgerPoint block;
+    final List<Effect> sigmaBefore = new ArrayList<>();
+    final List<Effect> sigmaAfter = new ArrayList<>();
+    final List<Effect> govBefore = new ArrayList<>();
+    final List<Effect> govAfter = new ArrayList<>();
+    final Map<Long, List<GovActionId>> enacted = new HashMap<>();
+    final Map<Long, List<GovActionId>> removed = new HashMap<>();
+
+    Decisions(LedgerPoint block) {
+      this.block = block;
+    }
+  }
+
+  private final TreeMap<Long, Decisions> bySlot = new TreeMap<>();
+
+  /** The block the live composite is applying, or null between blocks. */
+  private LedgerPoint open;
+
+  /** Whether {@link #open}'s record was created by this application (not a re-delivery). */
+  private boolean openCreated;
+
+  /** Whether this application recorded a state effect (not only answers). */
+  private boolean openChangedState;
+
+  /** The newest block the live composite finished, on its current chain. */
+  private LedgerPoint finished;
+
+  /** The newest block the settled pair consumed. */
+  private long consumedSlot = Long.MIN_VALUE;
+
+  /** Non-null once the log can no longer vouch for parity. */
+  private String taint;
+
+  /** The record the settled σ is folding; read by its answer suppliers on the same thread. */
+  private volatile Decisions settledFolding;
+
+  // ---- live side: the trackers ------------------------------------------------------------------
+
+  /** σ was told to stage enacted reward parameters while at {@code sigmaAt}. */
+  synchronized void sigmaStageRewardParams(LedgerPoint sigmaAt, long epochInForce, byte[] pparams) {
+    List<Effect> into = placeFor(sigmaAt, true);
+    if (into != null) {
+      into.add(new StageRewardParams(epochInForce, pparams == null ? null : pparams.clone()));
+    }
+  }
+
+  /** σ's DRep index was told the enacted major while at {@code sigmaAt}. */
+  synchronized void sigmaDRepMajor(LedgerPoint sigmaAt, int major, Set<Credential> registered) {
+    List<Effect> into = placeFor(sigmaAt, true);
+    if (into != null) {
+      into.add(new DRepMajor(major, registered == null ? Set.of() : Set.copyOf(registered)));
+    }
+  }
+
+  /** σ, folding {@code folding}, was answered these deposit returns for entering {@code epoch}. */
+  synchronized void sigmaDepositReturns(
+      LedgerPoint folding,
+      long epoch,
+      Collection<GovActionId> enactedIds,
+      Collection<GovActionId> removedIds) {
+    if (taint != null) {
+      return;
+    }
+    if (open == null || folding == null || !folding.equals(open)) {
+      taint("σ asked for deposit returns at " + folding + " outside the block in flight " + open);
+      return;
+    }
+    Decisions d = current();
+    if (d == null) {
+      return;
+    }
+    d.enacted.put(epoch, List.copyOf(enactedIds == null ? List.of() : enactedIds));
+    d.removed.put(epoch, List.copyOf(removedIds == null ? List.of() : removedIds));
+  }
+
+  /** Governance, at {@code govAt}, was told to prune what the boundary at {@code point} removed. */
+  synchronized void govPrune(
+      LedgerPoint govAt,
+      LedgerPoint point,
+      Collection<GovActionId> enacted,
+      Collection<GovActionId> expired) {
+    List<Effect> into = placeFor(govAt, false);
+    if (into != null) {
+      into.add(
+          new Prune(
+              point,
+              List.copyOf(enacted == null ? List.of() : enacted),
+              List.copyOf(expired == null ? List.of() : expired)));
+    }
+  }
+
+  /** Governance, at {@code govAt}, was told the enacted major. */
+  synchronized void govMajor(LedgerPoint govAt, int major) {
+    List<Effect> into = placeFor(govAt, false);
+    if (into != null) {
+      into.add(new GovMajor(major));
+    }
+  }
+
+  /**
+   * The list an effect of a tracker sitting at {@code trackerAt} belongs in: "after" when that
+   * tracker has folded the block in flight, "before" when it has not reached it yet. Anything else
+   * cannot be replayed at the same instant, so it taints.
+   */
+  private List<Effect> placeFor(LedgerPoint trackerAt, boolean sigma) {
+    if (taint != null) {
+      return null;
+    }
+    if (open == null) {
+      taint("a " + (sigma ? "σ" : "governance") + " decision arrived outside any block");
+      return null;
+    }
+    Decisions d = current();
+    if (d == null) {
+      return null;
+    }
+    boolean after = trackerAt != null && trackerAt.equals(open);
+    boolean before = trackerAt == null || trackerAt.slot() < open.slot();
+    if (!after && !before) {
+      taint(
+          "a "
+              + (sigma ? "σ" : "governance")
+              + " decision arrived at "
+              + trackerAt
+              + " while block "
+              + open
+              + " was applied");
+      return null;
+    }
+    openChangedState = true;
+    return sigma ? (after ? d.sigmaAfter : d.sigmaBefore) : (after ? d.govAfter : d.govBefore);
+  }
+
+  /** The record of the block in flight, created on first use. */
+  private Decisions current() {
+    if (open.slot() <= consumedSlot) {
+      taint("a decision arrived at " + open + ", which the settled pair already consumed");
+      return null;
+    }
+    Decisions d = bySlot.get(open.slot());
+    if (d != null && !d.block.equals(open)) {
+      taint("two blocks at slot " + open.slot() + ": " + d.block + " and " + open);
+      return null;
+    }
+    if (d == null) {
+      if (bySlot.size() >= MAX_PENDING) {
+        taint(MAX_PENDING + " blocks of decisions wait for the settled consumer");
+        return null;
+      }
+      d = new Decisions(open);
+      bySlot.put(open.slot(), d);
+      openCreated = true;
+    }
+    return d;
+  }
+
+  // ---- live side: the composite -----------------------------------------------------------------
+
+  /**
+   * Wrap the live composite so the log knows which block each decision belongs to and when that
+   * block is finished. Every application and rollback of the live pair must go through it.
+   */
+  public BlockSink bracket(BlockSink composite) {
+    return new Bracket(composite);
+  }
+
+  private synchronized void begin(LedgerPoint point) {
+    if (open != null) {
+      taint("block " + point + " applied while " + open + " is still in flight");
+    }
+    open = point;
+    openCreated = false;
+    openChangedState = false;
+  }
+
+  private synchronized void end(LedgerPoint point) {
+    if (finished == null || point.slot() >= finished.slot()) {
+      finished = point;
+    }
+    open = null;
+  }
+
+  private synchronized void abort(LedgerPoint point) {
+    if (openChangedState) {
+      // The composite rolled the block back, but a decision may have outlived it on a live
+      // tracker (a σ effect journaled on the parent's frame). The settled pair cannot follow that.
+      taint("the application of " + point + " failed after the live pair was told a decision");
+    } else if (openCreated) {
+      bySlot.remove(point.slot());
+    }
+    open = null;
+  }
+
+  private synchronized void rolledBackTo(LedgerPoint point) {
+    if (point == null) {
+      return;
+    }
+    if (point.slot() < consumedSlot) {
+      taint("the live pair rolled back to " + point + ", below the settled consumer");
+    }
+    bySlot.tailMap(point.slot(), false).clear();
+    if (finished != null && finished.slot() > point.slot()) {
+      finished = point;
+    }
+  }
+
+  private void taint(String why) {
+    if (taint == null) {
+      taint = why;
+      bySlot.clear();
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "[ledger-checkpoint] WS39 settled decisions unavailable for the rest of this run ("
+              + why
+              + "); no further LedgerCheckpoint is written, the next boot refolds");
+    }
+  }
+
+  /** Why the log stopped vouching for parity, or empty while it still does. */
+  public synchronized Optional<String> taint() {
+    return Optional.ofNullable(taint);
+  }
+
+  // ---- settled side
+  // ------------------------------------------------------------------------------
+
+  /**
+   * Serve the settled σ's deposit-return questions from the live answers. A question the live fold
+   * never answered at that block throws and taints; the log never invents an answer.
+   */
+  public void answerSettled(LedgerStateTracker settledSigma) {
+    settledSigma.setEnactedIdsForEpoch(epoch -> answer(true, epoch));
+    settledSigma.setRemovedDueToEnactmentForEpoch(epoch -> answer(false, epoch));
+  }
+
+  private List<GovActionId> answer(boolean enacted, long epoch) {
+    Decisions d = settledFolding;
+    List<GovActionId> ids = d == null ? null : (enacted ? d.enacted : d.removed).get(epoch);
+    if (ids == null) {
+      synchronized (this) {
+        taint(
+            "the settled fold asked for epoch "
+                + epoch
+                + " deposit returns the live fold never gave");
+      }
+      throw new IllegalStateException(
+          "WS39: no live deposit-return decision for epoch "
+              + epoch
+              + (d == null ? "" : " at " + d.block));
+    }
+    return ids;
+  }
+
+  /**
+   * Fold one settled block into the settled pair, together with every decision the live pair got at
+   * that block, in the live order. Returns {@code false}, and folds nothing, while the live
+   * composite has not finished this block or once the log is tainted.
+   */
+  public boolean foldSettled(
+      LedgerPoint point, byte[] rawBlock, LedgerStateTracker sigma, GovernanceTracker gov) {
+    Decisions d;
+    synchronized (this) {
+      if (taint != null || finished == null || finished.slot() < point.slot()) {
+        return false;
+      }
+      d = bySlot.get(point.slot());
+      if (d != null && !d.block.equals(point)) {
+        taint("the settled block " + point + " is not the live block " + d.block);
+        return false;
+      }
+      if (d == null) {
+        d = new Decisions(point); // the live pair was told nothing beyond this block
+      }
+    }
+    settledFolding = d;
+    try {
+      replay(d.sigmaBefore, sigma, gov);
+      sigma.applyBlock(point, rawBlock);
+      replay(d.sigmaAfter, sigma, gov);
+      replay(d.govBefore, sigma, gov);
+      gov.applyBlock(point, rawBlock);
+      replay(d.govAfter, sigma, gov);
+    } finally {
+      settledFolding = null;
+    }
+    synchronized (this) {
+      consumedSlot = Math.max(consumedSlot, point.slot());
+      bySlot.headMap(point.slot(), true).clear();
+      return taint == null;
+    }
+  }
+
+  private static void replay(
+      List<Effect> effects, LedgerStateTracker sigma, GovernanceTracker gov) {
+    for (Effect e : effects) {
+      switch (e) {
+        case StageRewardParams s -> sigma.stageEnactedRewardParams(s.epochInForce(), s.pparams());
+        case DRepMajor m -> sigma.setDRepDelegationProtocolMajor(m.major(), m.registeredDReps());
+        case Prune p -> gov.pruneRatified(p.point(), p.enacted(), p.expired());
+        case GovMajor m -> gov.setProtocolMajor(m.major());
+      }
+    }
+  }
+
+  /** The decorator {@link #bracket} returns. */
+  private final class Bracket implements BlockSink {
+    private final BlockSink delegate;
+
+    Bracket(BlockSink delegate) {
+      this.delegate = delegate;
+    }
+
+    private void around(LedgerPoint point, Runnable apply) {
+      begin(point);
+      try {
+        apply.run();
+      } catch (RuntimeException | Error e) {
+        abort(point);
+        throw e;
+      }
+      end(point);
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      around(point, () -> delegate.applyBlock(point, rawBlock));
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+      around(point, () -> delegate.applyBlock(point, rawBlock, endorserBlockTxBodies));
+    }
+
+    @Override
+    public void applyCertifiedBlock(
+        LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+      around(point, () -> delegate.applyCertifiedBlock(point, rawBlock, certifiedClosure));
+    }
+
+    @Override
+    public void applyDecoded(PreDecodedBlock pre) {
+      around(pre.point(), () -> delegate.applyDecoded(pre));
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      try {
+        delegate.rollbackTo(point);
+      } finally {
+        rolledBackTo(point);
+      }
+    }
+
+    @Override
+    public void beginReorgBatch() {
+      delegate.beginReorgBatch();
+    }
+
+    @Override
+    public void endReorgBatch() {
+      delegate.endReorgBatch();
+    }
+
+    @Override
+    public Optional<LedgerPoint> appliedPoint() {
+      return delegate.appliedPoint();
+    }
+
+    @Override
+    public boolean realignTo(LedgerPoint resumePoint) {
+      return delegate.realignTo(resumePoint);
+    }
+  }
+}

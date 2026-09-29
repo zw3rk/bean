@@ -28,6 +28,7 @@ import static com.zw3rk.bean.node.SnapshotBoot.rebuildFromGenesisCertState;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.runtime.RatifyDecisionLog;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
@@ -73,11 +74,15 @@ final class LedgerStage {
       GovernanceTracker governanceTracker,
       LedgerStateTracker ledgerStateTracker,
       Mempool mempoolForEnact,
-      ProtocolVersionEnactor pvEnactor) {}
+      ProtocolVersionEnactor pvEnactor,
+      // WS39: wraps the live follow composite; identity when no settled checkpointer is armed.
+      java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
+          settledBracket) {}
 
   /**
    * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
-   * composite must be wrapped in.
+   * composite must be wrapped in. Applying {@code bracket} also makes the live pair report its
+   * decisions, so it is applied once, to the composite every live block goes through.
    */
   record SettledArm(
       SettledLedgerCheckpointer checkpointer,
@@ -105,8 +110,19 @@ final class LedgerStage {
           settledSigma.setDRepDelegationProtocolMajor(
               major, settledGov.delegationState().registeredDReps());
         });
+    // WS38 H2: RATIFY/ENACT reach the live pair from outside the fold (deposit returns, the
+    // proposal prune, the enacted major, staged reward parameters). The settled pair replays them
+    // from the log at the same blocks. The live pair reports into it from the moment the follow
+    // composite is wrapped — after the boot seeding above and in ValidationStage, which both pairs
+    // get directly.
+    RatifyDecisionLog decisions = new RatifyDecisionLog();
     return new SettledArm(
-        new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, seedPoint), live -> live);
+        new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, seedPoint, decisions),
+        composite -> {
+          liveSigma.recordDecisionsInto(decisions);
+          liveGov.recordDecisionsInto(decisions);
+          return decisions.bracket(composite);
+        });
   }
 
   /**
@@ -247,6 +263,8 @@ final class LedgerStage {
     // 60s cadence + shutdown hook drive its advance() (set above via ledgerCheckpointerRef).
     // Cost:
     // a second σ+gov seed + fold — opt-in behind the default-OFF flag, owner-gated per network.
+    java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
+        settledBracket = live -> live;
     if (ledgerCheckpointMode.enabled()
         && snapshotStateBytes != null
         && snapshotUtxo != null
@@ -293,6 +311,7 @@ final class LedgerStage {
                       sigmaResume, settledGov, snapshotQueryState),
                   dbDir,
                   settledSeedPoint);
+          settledBracket = settled.bracket();
           ledgerCheckpointerRef.set(settled.checkpointer());
           LOG.log(
               System.Logger.Level.INFO,
@@ -366,6 +385,7 @@ final class LedgerStage {
         governanceTracker,
         ledgerStateTracker,
         mempoolForEnact,
-        pvEnactor);
+        pvEnactor,
+        settledBracket);
   }
 }

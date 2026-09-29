@@ -111,6 +111,11 @@ final class FollowSinkStage {
             // not just racily at the announcing RB. Reuses the parentAnnouncement resolver built
             // above; inert on a non-Leios chain (it short-circuits on a non-Dijkstra header).
             parentAnnouncement);
+    // WS39: every live application and rollback of the σ+gov pair goes through this composite, so
+    // the settled checkpointer's decision log wraps it here, before any replay or follow uses it.
+    if (followSink != null) {
+      followSink = ledgerContext.settledBracket().apply(followSink);
+    }
     // Fast-restart (lode/research/consensus/fast-restart-rca.md): capture the CORE state sink —
     // the composed UTxO/governance/σ fan-out BEFORE the observer wrappers below (forge-adoption,
     // Leios announcement) are layered on. The boot-time SettledSinkReplay folds the local settled

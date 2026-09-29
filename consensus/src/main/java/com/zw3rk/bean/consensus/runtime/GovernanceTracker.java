@@ -170,6 +170,17 @@ public final class GovernanceTracker implements BlockSink {
   private Integer pendingMajor;
 
   /**
+   * WS39: where this LIVE tracker reports the prune and major it is told after its fold, so the
+   * settled checkpointer's own tracker is told the same at the same point. Null elsewhere.
+   */
+  private RatifyDecisionLog decisionLog;
+
+  /** WS39: report this tracker's non-fold inputs to {@code log} (the live tracker only). */
+  public synchronized void recordDecisionsInto(RatifyDecisionLog log) {
+    this.decisionLog = log;
+  }
+
+  /**
    * task #27 — every transaction whose governance/delegation certs {@link #applyBlock}/{@link
    * #applyTxBody} failed to decode and skipped. Each drop is a <b>permanent</b> hole: the block
    * still commits, {@code currentPoint} advances past it, and it is never revisited — so {@link
@@ -664,6 +675,9 @@ public final class GovernanceTracker implements BlockSink {
       LedgerPoint point,
       java.util.List<Governance.GovActionId> enacted,
       java.util.Collection<Governance.GovActionId> expired) {
+    if (decisionLog != null) {
+      decisionLog.govPrune(currentPoint, point, enacted, expired);
+    }
     java.util.Set<Governance.GovActionId> removed =
         govState.idsRemovedByEnactment(enacted, expired);
     if (removed.isEmpty()) {
@@ -1121,6 +1135,9 @@ public final class GovernanceTracker implements BlockSink {
    * window (the fold-then-commit test rhythm) they join that window instead.
    */
   public synchronized void setProtocolMajor(int major) {
+    if (decisionLog != null) {
+      decisionLog.govMajor(currentPoint, major);
+    }
     Checkpoint newest = atNewestCommittedBlock() ? history.removeLast() : null;
     java.util.Map<Credential, java.util.Optional<DelegationCerts.DRep>> delegationsUndo =
         newest != null ? newest.priorDelegations() : pendingDelegations;
