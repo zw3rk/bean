@@ -16,8 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
@@ -39,37 +38,17 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
- * WS38 M2 — a <b>production-shaped</b> from-genesis boot (a genuinely {@code null} {@code
- * basePoint}, exactly what {@code SnapshotBundleLoader} always hands a snapshot-less boot — see
- * {@code SnapshotBundleLoader.java:122-141}) must still arm a {@code RatifyMonitor}, and that
- * monitor's live wiring must carry the DRep-delegation major across the PV10 boundary.
+ * WS52 H1 — owner decision 2026-09-29: a from-genesis boot ({@code basePoint == null}) arms NO
+ * recurring RATIFY monitor.
  *
- * <p><b>The defect.</b> {@code GovernanceBoot.buildRatifySeed}'s from-genesis arm returned {@code
- * null} whenever {@code basePoint == null} (the "no point to date the boot from" guard), which is
- * <em>every</em> real from-genesis boot: {@code SnapshotBundleLoader.load} only ever assigns {@code
- * basePoint} inside its snapshot-present branch. So on a real snapshot-less boot (magic-164) {@code
- * buildRatifyMonitor} always saw a {@code null} seed and never armed — no recurring RATIFY, no
- * enacted-deposit return, no {@code adoptDelegatedProtocolMajor} carrying the DRep-delegation major
- * across a from-genesis hard fork.
- *
- * <p><b>Why the existing K-ENACTSEED regression did not catch it.</b> {@code
- * Regression_kenactseed_from_genesis_returns_enacted_deposit} models "from genesis" correctly for
- * {@code snapshotStateBytes}/{@code snapshotQueryState} (both {@code null}), but its {@code
- * fromGenesisGovernance} helper hands {@code buildGovernance} a synthetic {@code new
- * LedgerPoint(0L, filled(32, 0))} for {@code basePoint} — byte-identical to {@code
- * FullNodeMain.GENESIS_POINT} — which walks straight past the null-basePoint guard this defect
- * lives in. Three other regressions in this package do the same. This test instead passes the value
- * a real from-genesis boot actually produces: {@code null}.
- *
- * <p><b>The fix</b> (cardano-ledger {@code a8202cd7f3}, Conway {@code Translation.hs:71-83}):
- * upstream installs governance state — the committee, both voting-threshold groups, an empty
- * completed pulser — at the CONWAY TRANSLATION, from the Conway genesis fields, with no other "boot
- * instant" to date it from. A from-genesis fold has no earlier point than the chain's origin
- * either, so {@code buildRatifySeed} now dates itself from {@code FullNodeMain.GENESIS_POINT} (slot
- * 0) exactly when {@code basePoint} is {@code null} — the same coalescing idiom {@code
- * FollowStage.java:161} already applies to the fold's own start point.
+ * <p>WS42 (WS38 M2) armed it from genesis, but a warm restart of a from-genesis node rebuilds σ with
+ * the σ-only replay, which has no RATIFY inputs and starts governance empty; a monitor running on
+ * that partial state makes σ depend on the node's restart history (σ drives leadership, header
+ * checks and Leios vote seats on magic-164). Until the σ-only rebuild replays the RATIFY decisions
+ * and governance inputs (a cold-vs-warm equality test), the from-genesis arm stays off, as before
+ * WS42. This pins that: the production-shaped from-genesis wiring yields no seed and no monitor.
  */
-final class Regression_m2_genesis_ratify_seed_null_basepoint {
+final class Regression_ws52_no_genesis_ratify_monitor {
 
   private static final long EPOCH_LENGTH = 86_400L; // preview's linear schedule
   private static final byte[] CC_COLD = filled(28, 0xC0);
@@ -267,11 +246,10 @@ final class Regression_m2_genesis_ratify_seed_null_basepoint {
    * <p>Before the fix this failed at the first assertion: {@code buildRatifySeed} returned {@code
    * null} for a null {@code basePoint}, so {@code buildRatifyMonitor} returned {@code null} too.
    */
-  @Test
-  void aNullBasePointBootStillArmsTheMonitorAndMigratesTheDrepMajorAtPv10() {
-    byte[] proposal = hardForkProposalBody();
-    Governance.GovActionId action = new Governance.GovActionId(ConwayTx.txId(proposal), 0);
 
+  /** (−) A production-shaped from-genesis boot has no RATIFY seed and therefore no monitor. */
+  @Test
+  void aNullBasePointBootArmsNoRatifyMonitor() {
     LedgerState ledger = new LedgerState();
     StakeSnapshot empty = new StakeSnapshot(Map.of(), Map.of());
     ledger.seedSnapshots(empty, empty, empty, 0L);
@@ -279,67 +257,14 @@ final class Regression_m2_genesis_ratify_seed_null_basepoint {
         new LedgerStateTracker(ledger, EpochSchedule.forNetwork("preview"));
 
     var wiring = fromGenesisGovernanceWithNoBasePoint(tracker);
-    assertNotNull(
+    assertNull(
         wiring.ratifySeed(),
-        "a null basePoint must not blank the from-genesis RatifySeed — Conway installs"
-            + " governance at the translation, not at a snapshot boot instant");
-    RatifyMonitor monitor =
+        "WS52 H1: a from-genesis boot (null basePoint) must not arm the recurring RATIFY monitor"
+            + " until the σ-only warm rebuild replays the RATIFY decisions");
+    assertNull(
         FullNodeMain.buildRatifyMonitor(
-            wiring.ratifySeed(), wiring.governanceTracker(), tracker, null, null, null);
-    assertNotNull(
-        monitor,
-        "a production-shaped from-genesis boot (null basePoint) must arm a RatifyMonitor —"
-            + " WS38 M2: it never did, so no from-genesis producer ever returned an enacted"
-            + " deposit or migrated the DRep-delegation major");
-
-    assertEquals(
-        com.zw3rk.bean.ledger.conway.VoteDelegationState.CONWAY_GENESIS_MAJOR,
-        wiring.governanceTracker().delegationState().enactedMajor(),
-        "starts at the Conway genesis major (9) — nothing has enacted yet");
-
-    // Block 1 (epoch 0): the committee authorizes its hot key, tables the hard fork, and votes.
-    var block1 = SyntheticLeiosBlocks.v2Block(1, 10L, filled(32, 1), null, false, null, List.of());
-    wiring
-        .governanceTracker()
-        .applyBlock(
-            new LedgerPoint(10L, block1.headerHash()),
-            block1.block(),
-            List.of(
-                standaloneTx(certsBody()),
-                standaloneTx(proposal),
-                standaloneTx(votesBody(action))));
-
-    // Block 2 crosses into epoch 1: Conway entry's empty era pulser (Translation.hs:71-83)
-    // consumes this boundary, so nothing enacts yet.
-    var block2 =
-        SyntheticLeiosBlocks.v2Block(
-            2, EPOCH_LENGTH + 5, block1.headerHash(), null, false, null, List.of());
-    LedgerPoint at2 = new LedgerPoint(EPOCH_LENGTH + 5, block2.headerHash());
-    tracker.applyBlock(at2, block2.block());
-    monitor.applyBlock(at2, block2.block());
-    assertEquals(
-        com.zw3rk.bean.ledger.conway.VoteDelegationState.CONWAY_GENESIS_MAJOR,
-        wiring.governanceTracker().delegationState().enactedMajor(),
-        "the era-entry pulser is empty — the boundary into epoch 1 enacts nothing");
-
-    // Block 3 crosses into epoch 2: the epoch-0 hard fork enacts, bumping the served major to 10.
-    var block3 =
-        SyntheticLeiosBlocks.v2Block(
-            3, 2 * EPOCH_LENGTH + 5, block2.headerHash(), null, false, null, List.of());
-    LedgerPoint at3 = new LedgerPoint(2 * EPOCH_LENGTH + 5, block3.headerHash());
-    tracker.applyBlock(at3, block3.block());
-    assertEquals(
-        List.of(action),
-        monitor.enactedIdsForEpoch(2L),
-        "the hard fork is the only tabled action, so it alone is the epoch-2 enactment");
-    monitor.applyBlock(at3, block3.block());
-
-    assertEquals(
-        com.zw3rk.bean.ledger.conway.VoteDelegationState.POST_BOOTSTRAP_MAJOR,
-        wiring.governanceTracker().delegationState().enactedMajor(),
-        "adoptDelegatedProtocolMajor must carry the enacted major into the DRep-delegation"
-            + " index at the PV10 boundary — WS29's from-genesis migration, dead while this"
-            + " monitor never armed");
+            wiring.ratifySeed(), wiring.governanceTracker(), tracker, null, null, null),
+        "no seed ⇒ no monitor");
   }
 
   /**
