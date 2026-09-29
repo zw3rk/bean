@@ -4243,6 +4243,32 @@ public final class LedgerState implements RewardAccountView {
     return point != null && point.slot() >= oldestRetainedSlot;
   }
 
+  /**
+   * WS57 L2b: the EXACT retention {@link #lookupAt}/{@link #certStateAt} actually need — {@code
+   * point}'s (slot, hash) identity present in the journal, not merely its slot number inside the
+   * window. {@link #journalRetains} above is a cheap slot-only pre-check that reads {@code true}
+   * whenever {@code point}'s SLOT is in range even when a reorg replaced that exact block: {@code
+   * rollbackTo} removes the reorged-away frame from {@link #history} (so the fast check's window
+   * moves on with new content), but {@code oldestRetainedSlot} can still be at or below the old
+   * point's slot once the replacement chain has committed enough blocks — the fast check then says
+   * "retained" for a point that is not actually in {@link #history} any more. A caller that already
+   * suspects the pin crossed a reorg (its point is no longer the live tip) must confirm with this
+   * O(k) walk before trusting a "not stale" answer from the fast check; {@link #lookupAt} and
+   * {@link #certStateAt} pay this walk unconditionally, so this agrees with what they will actually
+   * find.
+   */
+  public boolean journalRetainsExactly(LedgerPoint point) {
+    if (point == null) {
+      return false;
+    }
+    for (BlockUndo block : history) {
+      if (block.point.equals(point)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private void undo(BlockUndo block) {
     for (int i = block.undos.size() - 1; i >= 0; i--) {
       block.undos.get(i).run();

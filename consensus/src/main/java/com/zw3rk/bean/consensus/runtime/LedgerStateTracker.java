@@ -1313,12 +1313,32 @@ public final class LedgerStateTracker
    * thread: {@link #appliedPoint} stays {@code synchronized} for that read, and {@code
    * journalRetains} is a single {@code volatile} field read, so neither needs this method itself to
    * hold the tracker's lock.
+   *
+   * <p>WS57 L2b: {@code journalRetains} alone is slot-only — it reads {@code true} whenever {@code
+   * point}'s SLOT is inside the window even when a reorg replaced that exact block, because {@code
+   * oldestRetainedSlot} tracks the window's age bound, not which specific points are in it. A pin
+   * taken at a parent that a reorg then rolled past reads as "not stale", the lazy {@code
+   * pinnedRewards}/{@code pinnedCerts} lookup ({@code LedgerState.lookupAt}/{@code certStateAt}, an
+   * exact slot+hash match) then finds nothing and throws, and the caller (the MONITOR gate) counts
+   * a thrown validation as {@code INVALID} — a false divergence, not staleness. Once the point is
+   * no longer the live tip AND the fast check still claims it is retained, confirm with the exact
+   * O(k) walk ({@link com.zw3rk.bean.ledger.conway.LedgerState#journalRetainsExactly}) before
+   * answering "fresh": a point missing from the exact walk is on a branch this journal no longer
+   * has, so it counts stale even though its slot number alone still falls inside the window.
    */
   public java.util.function.BooleanSupplier historyPinStale(LedgerPoint point) {
     if (point == null) {
       return () -> false;
     }
-    return () -> !point.equals(appliedPoint().orElse(null)) && !ledgerState.journalRetains(point);
+    return () -> {
+      if (point.equals(appliedPoint().orElse(null))) {
+        return false;
+      }
+      if (!ledgerState.journalRetains(point)) {
+        return true;
+      }
+      return !ledgerState.journalRetainsExactly(point);
+    };
   }
 
   private com.zw3rk.bean.ledger.conway.CertState validationCertState(
