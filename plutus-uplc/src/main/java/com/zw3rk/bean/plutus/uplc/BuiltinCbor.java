@@ -833,6 +833,7 @@ final class BuiltinCbor {
   }
 
   private static void skipCborValue(byte[] data, int[] posRef, int depth) {
+    noteWalkNode();
     // F6: explicit nesting cap, for parity with equalsData/serialiseData (both MAX_DATA_DEPTH).
     // Not wire-reachable today (this runs only inside budget-gated CEK eval on the DeepStack
     // thread,
@@ -1010,6 +1011,22 @@ final class BuiltinCbor {
   // for indefinite lists and maps, the length and truncation checks of decodeCborArrayElements and
   // decodeCborMap, and the Constr tag ranges and tag-102 [index, fields] form of decodeCborConstr.
 
+  /**
+   * P-EQ linearity seam. Production leaves this null: the only cost is a null check per node entered.
+   * A test installs a one-element array on the walk thread; each entry to the one-pass size and
+   * equality walks, and each entry to {@link #skipCborValue}, adds one. Re-decoding a child walks
+   * that subtree again through {@code skipCborValue}, so the count is quadratic in depth. The
+   * one-pass walks enter once per node.
+   */
+  static long[] walkNodes;
+
+  private static void noteWalkNode() {
+    long[] c = walkNodes;
+    if (c != null) {
+      c[0]++;
+    }
+  }
+
   /** {@link ExMemory#dataSize} in one pass: 4 per node plus each leaf's words. */
   static long dataSizeOnePass(byte[] cbor) {
     return sizeAt(cbor, new int[] {0}, 0);
@@ -1019,6 +1036,7 @@ final class BuiltinCbor {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("dataSize: Data nesting exceeds " + MAX_DATA_DEPTH);
     }
+    noteWalkNode();
     return switch (classifyAt(b, p[0])) {
       case 4 -> 4 + ExMemory.memInteger(decodeCborInteger(b, p)); // I
       case 5 -> 4 + ExMemory.byteStringWords(decodeCborByteString(b, p).length); // B
@@ -1052,6 +1070,7 @@ final class BuiltinCbor {
     if (depth > MAX_DATA_DEPTH) {
       throw new CekMachine.CekException("equalsData: Data nesting exceeds " + MAX_DATA_DEPTH);
     }
+    noteWalkNode();
     int kind = classifyAt(a, pa[0]);
     if (kind != classifyAt(b, pb[0])) {
       return false;

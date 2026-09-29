@@ -345,38 +345,52 @@ final class Regression_p_eq_equals_data_is_linear {
 
   // ---- the scaling itself -----------------------------------------------------------------------
 
-  private static long bestNanos(Runnable f) {
-    long best = Long.MAX_VALUE;
-    for (int i = 0; i < 7; i++) {
-      long t0 = System.nanoTime();
-      f.run();
-      best = Math.min(best, System.nanoTime() - t0);
-    }
-    return best;
-  }
-
-  private static long applicationNanos(int depth) {
+  /**
+   * Node entries of one production {@code equalsData} application (both {@code dataSize} charges
+   * and the comparison) at {@code depth}. The one-pass walks enter once per node. The pre-fix
+   * oracle re-enters {@code skipCborValue} once per enclosing level; counted the same way its ratio
+   * is ~64 (red: {@code logs/ws36-p-eq-red.log}, 63.94).
+   */
+  private static long applicationNodes(int depth) {
     byte[] a = EqualsDataScalingMeasurement.nestedList(depth);
     byte[] b = EqualsDataScalingMeasurement.nestedList(depth);
-    return bestNanos(
-        () ->
-            DeepStack.run(
-                "p-eq",
-                () ->
-                    ExMemory.dataSize(a)
-                        + ExMemory.dataSize(b)
-                        + (BuiltinData.dataStructEquals(a, b) ? 1 : 0)));
+    long[] nodes = new long[1];
+    long charge =
+        DeepStack.run(
+            "p-eq",
+            () -> {
+              BuiltinCbor.walkNodes = nodes;
+              try {
+                return ExMemory.dataSize(a)
+                    + ExMemory.dataSize(b)
+                    + (BuiltinData.dataStructEquals(a, b) ? 1 : 0);
+              } finally {
+                BuiltinCbor.walkNodes = null;
+              }
+            });
+    // 4 words per list node, plus the integer leaf (the other test's 4*depth+5), twice, plus 1
+    // for the equal comparison. Using the charge keeps the walk from being discarded.
+    assertEquals(2 * (4L * depth + 5) + 1, charge, "depth " + depth);
+    return nodes[0];
   }
 
   @Test
   void eightTimesTheDepthCostsFarLessThanSixtyFourTimesTheWork() {
-    applicationNanos(8_000); // warm up
-    long small = applicationNanos(1_000);
-    long large = applicationNanos(8_000);
-    // Linear work gives a ratio near 8, the old quadratic walk near 64 (measured 54). The bound
-    // sits between with room for noise on a loaded machine.
-    double ratio = (double) large / Math.max(1, small);
-    assertTrue(ratio < 24, "equalsData application scaled by " + ratio + " for 8x the depth");
+    long small = applicationNodes(1_000);
+    long large = applicationNodes(8_000);
+    // One-pass work is one entry per node: 8x depth is a ratio near 8. The old walk re-enters
+    // skipCborValue once per enclosing level, so the same ratio is near 64. Timer noise cannot
+    // move a count. The bound sits between the two.
+    double ratio = (double) large / small;
+    assertTrue(
+        small > 0 && ratio < 24,
+        "equalsData application node-visits scaled by "
+            + ratio
+            + " for 8x the depth (small="
+            + small
+            + " large="
+            + large
+            + ")");
   }
 
   @Test
