@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.MAX_LOVELACE_SUPPLY;
 import static com.zw3rk.bean.node.FullNodeMain.spoVotingPoolStakes;
 
@@ -29,7 +30,6 @@ import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
-import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
@@ -114,7 +114,8 @@ final class GovernanceBoot {
     // the soak (enacting wrong pparams forks the node). See RatifyMonitor / the
     // conway-governance-
     // pparam-enactment sub-plan. The live DRep-stake + SPO inputs come from the governance/ledger
-    // trackers; the committee/expiry inputs are the seed's best-effort (RatifySeed.bestEffortInputs).
+    // trackers; the committee/expiry inputs are the seed's best-effort
+    // (RatifySeed.bestEffortInputs).
     if (ratifySeed == null || governanceTracker == null || ledgerStateTracker == null) {
       if (ledgerStateTracker != null) {
         LOG.log(
@@ -318,10 +319,10 @@ final class GovernanceBoot {
    * total active stake ~0.055 % and under-paying every pool every epoch through the
    * apparent-performance denominator.
    *
-   * <p>What the monitor actually needs is this record. A snapshot builds it from the decoded
-   * {@code ConwayGovState}/{@code VState}; a from-genesis boot builds it from {@code
-   * conway-genesis.json} plus the live folded state. Neither is a "fake seed" for the other: each
-   * is the authoritative source of these values on its own boot path.
+   * <p>What the monitor actually needs is this record. A snapshot builds it from the decoded {@code
+   * ConwayGovState}/{@code VState}; a from-genesis boot builds it from {@code conway-genesis.json}
+   * plus the live folded state. Neither is a "fake seed" for the other: each is the authoritative
+   * source of these values on its own boot path.
    *
    * @param epochs the network's epoch schedule
    * @param bootstrapEpoch the last epoch NOT monitored ({@code +1} is the first boundary)
@@ -747,10 +748,10 @@ final class GovernanceBoot {
    *
    * <p><b>DRep expiry has no exact live source on either arm.</b> Nothing on the live path tracks
    * {@code drepExpiry}. K-ENACTSEED reported every DRep as NOT expired, which keeps a stale No in
-   * the denominator (conservative) but also counts a stale YES (not conservative once an action
-   * can outlive {@code dRepActivity}). L-RATFRZ keeps "not expired" and additionally requires each
-   * Yes to be provably live — see {@link #recurringRatifyInputs}. Under-ratifying costs a late
-   * deposit return; over-ratifying would credit stake the network never credited.
+   * the denominator (conservative) but also counts a stale YES (not conservative once an action can
+   * outlive {@code dRepActivity}). L-RATFRZ keeps "not expired" and additionally requires each Yes
+   * to be provably live — see {@link #recurringRatifyInputs}. Under-ratifying costs a late deposit
+   * return; over-ratifying would credit stake the network never credited.
    */
   static RatifySeed buildRatifySeed(
       SnapshotLedgerStateFactory.GovernanceSeed govSeed,
@@ -809,9 +810,22 @@ final class GovernanceBoot {
           "snapshot",
           committee::adopt);
     }
-    if (genesisPParams.get() == null || basePoint == null) {
-      return null; // no genesis seed, or no point to date the boot from
+    if (genesisPParams.get() == null) {
+      return null; // no conway-genesis voting thresholds ⇒ no seed
     }
+    // WS38 M2: upstream installs governance — the committee, both voting-threshold groups, an
+    // empty completed pulser — at the CONWAY TRANSLATION (cardano-ledger a8202cd7f3,
+    // Conway/Translation.hs:71-83), from exactly the Conway genesis fields this arm already reads.
+    // There is no snapshot "boot instant" to date that from on a from-genesis boot, so basePoint is
+    // ALWAYS null here (SnapshotBundleLoader.java:122-141 assigns it only inside its
+    // snapshot-present branch) — this arm could therefore never date itself and stayed dead on
+    // every real from-genesis boot (magic-164), even though four regressions in this package
+    // exercise it: each substitutes a synthetic non-null LedgerPoint(0, zero hash) for the real
+    // null basePoint a boot actually has. A from-genesis fold has no earlier instant than the
+    // chain's own origin either, so origin (FullNodeMain.GENESIS_POINT, slot 0) is what dates it —
+    // the same null-coalescing idiom FollowStage.java:161 already applies to the fold's own start
+    // point.
+    LedgerPoint origin = basePoint != null ? basePoint : GENESIS_POINT;
     ConwayGenesis conway = conwayGenesis.orElseThrow(); // implied by a non-null genesisPParams
     LiveCommittee committee =
         new LiveCommittee(
@@ -820,7 +834,7 @@ final class GovernanceBoot {
             !conway.committeeMembers().isEmpty());
     return new RatifySeed(
         govEpochs,
-        govEpochs.epochOf(basePoint.slot()),
+        govEpochs.epochOf(origin.slot()),
         com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation.ROOT,
         genesisPParams::get,
         epoch ->
@@ -861,8 +875,8 @@ final class GovernanceBoot {
    * base. {@code enteringEpoch - 1} is upstream's {@code reCurrentEpoch}.
    *
    * <p><b>The electorate is live, like the distribution it is tallied against.</b> The DRep stake
-   * distribution is computed from the live delegations and registrations; the electorate used to
-   * be the snapshot's frozen {@code psDRepState}, which called every DRep registered after the
+   * distribution is computed from the live delegations and registrations; the electorate used to be
+   * the snapshot's frozen {@code psDRepState}, which called every DRep registered after the
    * snapshot expired (dropping its Yes AND its No) and never saw a DRep renew. The committee used
    * the snapshot's frozen hot keys and the boot membership. Now:
    *
@@ -885,18 +899,16 @@ final class GovernanceBoot {
    *       a later increase cannot widen the proof.
    * </ul>
    */
-  static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs
-      recurringRatifyInputs(
-          LiveCommittee committee,
-          GovernanceTracker governanceTracker,
-          long committeeMinSize,
-          long enteringEpoch,
-          long treasury,
-          java.util.function.ToLongFunction<
-                  com.zw3rk.bean.ledger.conway.Governance.GovActionId>
-              seedExpiry,
-          Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn,
-          long dRepActivity) {
+  static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs recurringRatifyInputs(
+      LiveCommittee committee,
+      GovernanceTracker governanceTracker,
+      long committeeMinSize,
+      long enteringEpoch,
+      long treasury,
+      java.util.function.ToLongFunction<com.zw3rk.bean.ledger.conway.Governance.GovActionId>
+          seedExpiry,
+      Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn,
+      long dRepActivity) {
     long ratifyEpoch = enteringEpoch - 1;
     java.util.Map<Credential, Optional<Credential>> hot =
         governanceTracker.committeeHotAuthorizations();
@@ -935,9 +947,7 @@ final class GovernanceBoot {
               live.proposalMeta(action)
                   .map(GovState.ProposalMeta::proposedIn)
                   .orElse(seedProposedIn.get(action));
-          return proposedIn != null
-              && dRepActivity > 0
-              && ratifyEpoch <= proposedIn + dRepActivity;
+          return proposedIn != null && dRepActivity > 0 && ratifyEpoch <= proposedIn + dRepActivity;
         });
   }
 
@@ -1056,9 +1066,7 @@ final class GovernanceBoot {
                       "🏛️  conway-genesis: govActionLifetime=%s seeded from %s (proposal-deposit"
                           + " tracking armed from genesis); %d committee member(s), voting"
                           + " thresholds %s",
-                      conway
-                          .govActionLifetimeIfPresent()
-                          .stream()
+                      conway.govActionLifetimeIfPresent().stream()
                           .mapToObj(Long::toString)
                           .findFirst()
                           .orElse("absent"),
