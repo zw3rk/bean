@@ -34,12 +34,13 @@ import java.util.TreeMap;
  *
  * <p>The settled pair folds the immutable chain k blocks behind the live pair, but the chain is not
  * all it needs. RATIFY/ENACT reach the live pair from outside the fold: the deposit-return answers
- * σ asks for while it crosses a boundary, the proposal prune, the enacted major, the reward
- * parameters an enactment stages, and the major the governance tracker hands σ's DRep index. The
- * governance fold also reads {@code govActionLifetime} from the served pparams, which an enactment
- * can change before the settled pair folds the same block. The settled pair used to get none of
- * them (WS37 H1, WS38 H2). Re-deciding them from the settled fold would be a second RATIFY that
- * must agree with the first; this log instead replays the live decisions verbatim.
+ * σ asks for while it crosses a boundary, the proposal prune, the committee hot-key prune (WS48),
+ * the enacted major, the reward parameters an enactment stages, and the major the governance
+ * tracker hands σ's DRep index. The governance fold also reads {@code govActionLifetime} from the
+ * served pparams, which an enactment can change before the settled pair folds the same block. The
+ * settled pair used to get none of them (WS37 H1, WS38 H2). Re-deciding them from the settled fold
+ * would be a second RATIFY that must agree with the first; this log instead replays the live
+ * decisions verbatim.
  *
  * <p><b>Keying.</b> Every effect belongs to the block whose composite application triggered it
  * ({@link #bracket} opens and closes each block) and to a phase: before or after that tracker's own
@@ -78,6 +79,9 @@ public final class RatifyDecisionLog {
       implements Effect {}
 
   private record GovMajor(int major) implements Effect {}
+
+  /** WS48: the committee hot keys pruned to {@code members} at the boundary {@code point}. */
+  private record CommitteePrune(LedgerPoint point, Set<Credential> members) implements Effect {}
 
   /** Everything the live pair was told while one block was applied. */
   private static final class Decisions {
@@ -189,6 +193,21 @@ public final class RatifyDecisionLog {
                     point,
                     List.copyOf(enacted == null ? List.of() : enacted),
                     List.copyOf(expired == null ? List.of() : expired)));
+          }
+        });
+  }
+
+  /**
+   * WS48: governance, at {@code govAt}, was told to prune the committee hot keys to the members of
+   * the committee the boundary at {@code point} put in force.
+   */
+  synchronized void govCommitteePrune(
+      LedgerPoint govAt, LedgerPoint point, Collection<Credential> members) {
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(govAt, false);
+          if (into != null) {
+            into.add(new CommitteePrune(point, Set.copyOf(members == null ? Set.of() : members)));
           }
         });
   }
@@ -466,6 +485,7 @@ public final class RatifyDecisionLog {
         case DRepMajor m -> sigma.setDRepDelegationProtocolMajor(m.major(), m.registeredDReps());
         case Prune p -> gov.pruneRatified(p.point(), p.enacted(), p.expired());
         case GovMajor m -> gov.setProtocolMajor(m.major());
+        case CommitteePrune c -> gov.pruneCommitteeHotKeys(c.point(), c.members());
       }
     }
   }

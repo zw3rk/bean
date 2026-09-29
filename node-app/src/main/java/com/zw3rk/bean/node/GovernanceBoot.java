@@ -240,6 +240,11 @@ final class GovernanceBoot {
               // committee. Read the enacted actions before the prune below removes them.
               seed.adoptOutcome().accept(governanceTracker.govState(), outcome);
               governanceTracker.pruneRatified(point, outcome.enactedIds(), outcome.expiredIds());
+              // WS48: then EPOCH intersects the committee state with the committee just put in
+              // force (Conway/Rules/Epoch.hs:345-347, a8202cd7f3), reorg-exactly at this block.
+              if (seed.committee() != null) {
+                governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
+              }
             });
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
@@ -350,6 +355,8 @@ final class GovernanceBoot {
    *     consensus-visible reads that holder: a snapshot-less boot has no BlockValidator, no served
    *     pparams and a relaxed mempool.
    * @param origin a short word for the boot banner, so a log says which seed armed the monitor
+   * @param committee the committee {@code adoptOutcome} evolves, or {@code null} when the caller
+   *     keeps none; the boundary prunes the committee hot keys to its members (WS48)
    */
   record RatifySeed(
       EpochSchedule epochs,
@@ -361,7 +368,35 @@ final class GovernanceBoot {
       java.util.function.Consumer<byte[]> adoptCandidatePParams,
       String origin,
       java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
-          adoptOutcome) {}
+          adoptOutcome,
+      LiveCommittee committee) {
+
+    /** Without a committee: the boundary does not prune the committee hot keys. */
+    RatifySeed(
+        EpochSchedule epochs,
+        long bootstrapEpoch,
+        com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation initialRelation,
+        java.util.function.Supplier<byte[]> currentPParams,
+        java.util.function.LongFunction<
+                com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs>
+            bestEffortInputs,
+        java.util.function.Consumer<byte[]> adoptCandidatePParams,
+        String origin,
+        java.util.function.BiConsumer<
+                GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
+            adoptOutcome) {
+      this(
+          epochs,
+          bootstrapEpoch,
+          initialRelation,
+          currentPParams,
+          bestEffortInputs,
+          adoptCandidatePParams,
+          origin,
+          adoptOutcome,
+          null);
+    }
+  }
 
   /**
    * Assemble the governance wiring: decode the snapshot's governance seed, build the epoch schedule
@@ -946,7 +981,8 @@ final class GovernanceBoot {
             /* the served pparams are authoritative on a snapshot boot */
           },
           "snapshot",
-          committee::adopt);
+          committee::adopt,
+          committee);
     }
     if (genesisPParams.get() == null) {
       return null; // no conway-genesis voting thresholds ⇒ no seed
@@ -989,7 +1025,8 @@ final class GovernanceBoot {
                 Math.min(conway.dRepActivity(), dRepActivityOf(genesisPParams.get()))),
         genesisPParams::set,
         "conway-genesis",
-        committee::adopt);
+        committee::adopt,
+        committee);
   }
 
   /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */

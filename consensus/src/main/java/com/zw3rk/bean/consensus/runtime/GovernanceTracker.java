@@ -744,6 +744,74 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * WS48: drop the hot key of every cold credential that is not a member of the committee the
+   * boundary at {@code point} put in force. Upstream EPOCH sets the committee to the enacted one
+   * and then intersects the committee state with its members (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Rules/Epoch.hs:325,345-347}, {@code updateCommitteeState} at {@code :423-427};
+   * Dijkstra {@code Rules/Epoch.hs:185,205}). A member is any cold credential in that committee,
+   * including one whose term has expired; after a {@code NoConfidence} there is none, so {@code
+   * members} is empty and every key goes. A removed member that a later {@code UpdateCommittee}
+   * re-adds, or a proposed member whose {@code UpdateCommittee} was not enacted at this boundary,
+   * must authorize again.
+   *
+   * <p>Upstream applies the block that crosses the boundary after EPOCH, so that block's own {@code
+   * auth_committee_hot} / {@code resign_committee_cold} certificates are not pruned here. This
+   * tracker has already folded that block when the boundary sink runs, so a credential the block
+   * touched keeps its folded value: that equals pruning the state before the block and then
+   * applying the block.
+   *
+   * <p>Reorg-exact, like {@link #pruneRatified}: each removed key goes into the undo delta of the
+   * checkpoint at {@code point}, so a rollback below it restores the key. A {@code point} this
+   * tracker is already past is refused (nothing removed).
+   *
+   * @return the cold credentials whose key was removed
+   */
+  public synchronized java.util.Set<Credential> pruneCommitteeHotKeys(
+      LedgerPoint point, java.util.Set<Credential> members) {
+    java.util.Objects.requireNonNull(members, "members");
+    if (decisionLog != null) {
+      decisionLog.govCommitteePrune(currentPoint, point, members);
+    }
+    boolean atNewestCheckpoint =
+        currentPoint != null
+            && currentPoint.equals(point)
+            && !history.isEmpty()
+            && history.peekLast().point().equals(point);
+    if (!atNewestCheckpoint && currentPoint != null && point.slot() <= currentPoint.slot()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "governance: refusing to prune committee hot keys at "
+              + point
+              + " — the tracker is at "
+              + currentPoint
+              + "; the keys stay");
+      return java.util.Set.of();
+    }
+    Checkpoint newest = atNewestCheckpoint ? history.peekLast() : null;
+    java.util.Map<Credential, java.util.Optional<Credential>> undo =
+        newest != null ? newest.priorCommitteeHot() : pendingCommitteeHot;
+    // The credentials the crossing block's own certificates wrote. With no newest checkpoint the
+    // block was not folded here, so nothing is exempt.
+    java.util.Set<Credential> crossingBlock =
+        newest != null ? java.util.Set.copyOf(undo.keySet()) : java.util.Set.of();
+    java.util.Set<Credential> removed = new java.util.LinkedHashSet<>();
+    for (java.util.Map.Entry<Credential, Credential> e : committeeHotKeys.entrySet()) {
+      Credential cold = e.getKey();
+      if (!members.contains(cold) && !crossingBlock.contains(cold)) {
+        removed.add(cold);
+      }
+    }
+    for (Credential cold : removed) {
+      undo.computeIfAbsent(cold, c -> java.util.Optional.ofNullable(committeeHotKeys.get(c)));
+      committeeHotKeys.remove(cold);
+    }
+    if (newest == null && !removed.isEmpty()) {
+      commitCheckpoint(point, null); // a boundary block this tracker did not fold (see javadoc)
+    }
+    return removed;
+  }
+
+  /**
    * Fold one transaction's committee certificates into {@link #committeeHotKeys}, in certificate
    * order: an {@code auth_committee_hot} binds (or rebinds) the cold credential's hot key, a
    * {@code resign_committee_cold} removes it.
