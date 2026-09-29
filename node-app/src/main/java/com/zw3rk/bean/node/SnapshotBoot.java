@@ -136,6 +136,36 @@ final class SnapshotBoot {
   record OverlayResume(Point snapshotPoint, boolean sigmaResume) {}
 
   /**
+   * Whether a TRUST resume may keep the checkpoint. Beside the validated checkpoint it needs the
+   * sidecar at the same point with a usable pulser freeze (WS25 High 3, WS38 L2) and, WS46 (b), the
+   * committee hot keys at that point: the gov checkpoint does not carry them, and the snapshot's
+   * keys miss every authorization made since. Package-visible for the regression test.
+   */
+  static boolean trustLedger(
+      boolean trustResume, java.nio.file.Path dbDir, Point checkpointPoint, EpochSchedule epochs) {
+    if (!trustResume) {
+      return false;
+    }
+    if (!RatifyMonitor.checkpointCarriesPulserFreeze(dbDir, checkpointPoint, epochs)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "↻ #157 TRUST resume refused: checkpoint has no persisted pulser freeze —"
+              + " fresh-folding from the snapshot (forced DRComplete)");
+      return false;
+    }
+    if (com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore.loadCommitteeHotKeys(
+            dbDir, checkpointPoint)
+        .isEmpty()) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "↻ #157 TRUST resume refused: the checkpoint sidecar carries no committee hot keys —"
+              + " fresh-folding from the snapshot (WS46)");
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Reconcile a reopened snapshot-path overlay with the checkpoint policy (OverlayResumePolicy):
    * TRUST-resume keeps the overlay at the validated checkpoint (σ/gov/η resume there); an untrusted
    * checkpoint resumes only when the chain store holds its block (else rebuild from the snapshot);
@@ -164,15 +194,7 @@ final class SnapshotBoot {
       // (the 3-arg overload), or a sidecar that passes this gate can still fail the install —
       // engaging TRUST with no freeze, which starts H1's missing-pulser cascade at the very next
       // boundary.
-      boolean trustLedger =
-          trustResume
-              && RatifyMonitor.checkpointCarriesPulserFreeze(dbDir, checkpointPoint, epochs);
-      if (trustResume && !trustLedger) {
-        LOG.log(
-            System.Logger.Level.WARNING,
-            "↻ #157 TRUST resume refused: checkpoint has no persisted pulser freeze —"
-                + " fresh-folding from the snapshot (forced DRComplete)");
-      }
+      boolean trustLedger = trustLedger(trustResume, dbDir, checkpointPoint, epochs);
       OverlayResumePolicy.Start start =
           OverlayResumePolicy.decide(snapshotStateBytes != null, resume, basePoint, trustLedger);
       if (start == OverlayResumePolicy.Start.RESUME_FROM_CHECKPOINT && trustLedger) {

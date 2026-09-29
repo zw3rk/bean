@@ -19,7 +19,6 @@ package com.zw3rk.bean.node;
 import static com.zw3rk.bean.node.BootServices.buildFromGenesisEpochNonce;
 import static com.zw3rk.bean.node.BootServices.startMithrilSigner;
 import static com.zw3rk.bean.node.BootServices.startStakeConsistencyCheck;
-import static com.zw3rk.bean.node.FullNodeMain.buildGovernance;
 import static com.zw3rk.bean.node.FullNodeMain.buildLedgerStateTracker;
 import static com.zw3rk.bean.node.FullNodeMain.seedFromGenesisDRepMajor;
 import static com.zw3rk.bean.node.GovernanceBoot.bindLiveLedgerIntoQueries;
@@ -33,6 +32,7 @@ import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
@@ -100,6 +100,36 @@ final class LedgerStage {
       VoteDelegationState seedVoteDelegation,
       EpochSchedule govEpochs,
       java.util.function.LongSupplier liveGovActionLifetime) {
+    return settledGovernance(
+        resume, govSeed, seedVoteDelegation, govEpochs, liveGovActionLifetime, Optional.empty());
+  }
+
+  /**
+   * As above, with the committee cold → hot keys seeded as the live tracker's are ({@link
+   * GovernanceBoot#seedCommitteeHotKeys}). WS46 (b): the settled checkpointer stores these keys at
+   * the settled point, so they must be the snapshot's (or the resumed checkpoint's) plus the fold,
+   * not the fold alone.
+   */
+  static GovernanceTracker settledGovernance(
+      Optional<LedgerCheckpointResume.Validated> resume,
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      VoteDelegationState seedVoteDelegation,
+      EpochSchedule govEpochs,
+      java.util.function.LongSupplier liveGovActionLifetime,
+      Optional<java.util.Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
+    GovernanceTracker settled =
+        settledGovernanceTracker(
+            resume, govSeed, seedVoteDelegation, govEpochs, liveGovActionLifetime);
+    GovernanceBoot.seedCommitteeHotKeys(settled, resumedCommitteeHotKeys, govSeed);
+    return settled;
+  }
+
+  private static GovernanceTracker settledGovernanceTracker(
+      Optional<LedgerCheckpointResume.Validated> resume,
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      VoteDelegationState seedVoteDelegation,
+      EpochSchedule govEpochs,
+      java.util.function.LongSupplier liveGovActionLifetime) {
     if (resume.isPresent()) {
       var gc = LedgerCheckpointResume.restoreGovernance(resume.get());
       return new GovernanceTracker(
@@ -153,8 +183,8 @@ final class LedgerStage {
   }
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static LedgerContext build(
       BootConfigStage.BootConfig bootConfig,
@@ -201,8 +231,16 @@ final class LedgerStage {
     // enacting it against an unbounded pot.
     java.util.concurrent.atomic.AtomicReference<LedgerStateTracker> treasurySource =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // WS46 (b): a TRUST resume seeds both governance trackers with the committee hot keys at the
+    // checkpoint's settled point, not the snapshot's.
+    final Optional<java.util.Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys =
+        sigmaResume && ledgerResume.isPresent()
+            ? Optional.of(
+                GovernanceBoot.resumedCommitteeHotKeys(
+                    dbDir, ledgerResume.get().checkpoint().settledPoint()))
+            : Optional.empty();
     GovernanceWiring govWiring =
-        buildGovernance(
+        GovernanceBoot.buildGovernance(
             snapshotStateBytes,
             snapshotQueryState,
             network,
@@ -228,14 +266,14 @@ final class LedgerStage {
               if (tracker != null) {
                 tracker.stageEnactedRewardParams(effectiveEpoch, pp);
               }
-            });
+            },
+            resumedCommitteeHotKeys);
     SnapshotLedgerStateFactory.GovernanceSeed govSeed = govWiring.govSeed();
     GovernanceTracker governanceTracker = govWiring.governanceTracker();
     ProtocolVersionEnactor pvEnactor = govWiring.pvEnactor();
     GovernanceEnactor govEnactor = govWiring.govEnactor();
     final EpochSchedule govEpochs = govWiring.govEpochs();
-    final java.util.function.LongSupplier liveGovActionLifetime =
-        govWiring.liveGovActionLifetime();
+    final java.util.function.LongSupplier liveGovActionLifetime = govWiring.liveGovActionLifetime();
     VoteDelegationState seedVoteDelegation = govWiring.seedVoteDelegation();
     // The RatifyMonitor block below still captures these copies in its enact/refresh lambdas;
     // blockValidator is reassigned above, so not effectively final — keep the final copies here
@@ -315,9 +353,9 @@ final class LedgerStage {
                 govSeed,
                 seedVoteDelegation,
                 govEpochs,
-                liveGovActionLifetime);
-        LedgerPoint settledSeedPoint =
-            sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
+                liveGovActionLifetime,
+                resumedCommitteeHotKeys);
+        LedgerPoint settledSeedPoint = sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
         if (settledSigma != null && settledSeedPoint != null) {
           SettledArm settled =
               armSettledPair(

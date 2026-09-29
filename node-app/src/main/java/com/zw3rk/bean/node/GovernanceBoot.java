@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.FullNodeMain.GovernanceWiring;
 import com.zw3rk.bean.node.FullNodeMain.LiveCommittee;
 import com.zw3rk.bean.node.genesis.ConwayGenesis;
@@ -420,6 +421,43 @@ final class GovernanceBoot {
       Optional<ConwayGenesis> conwayGenesis,
       Optional<ShelleyGenesis> shelleyGenesis,
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink) {
+    return buildGovernance(
+        snapshotStateBytes,
+        snapshotQueryState,
+        network,
+        basePoint,
+        sigmaResume,
+        snapshotUtxo,
+        ledgerResume,
+        blockValidator,
+        mempool,
+        treasury,
+        conwayGenesis,
+        shelleyGenesis,
+        rewardParamsSink,
+        Optional.empty());
+  }
+
+  /**
+   * As above. {@code resumedCommitteeHotKeys} is present on a TRUST resume: the committee hot keys
+   * at the checkpoint's settled point ({@link #resumedCommitteeHotKeys}), which seed the live
+   * governance tracker instead of the snapshot's (WS46 (b)).
+   */
+  static GovernanceWiring buildGovernance(
+      byte[] snapshotStateBytes,
+      SnapshotNodeQueryState snapshotQueryState,
+      String network,
+      LedgerPoint basePoint,
+      boolean sigmaResume,
+      LiveUtxo snapshotUtxo,
+      Optional<LedgerCheckpointResume.Validated> ledgerResume,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.LongSupplier treasury,
+      Optional<ConwayGenesis> conwayGenesis,
+      Optional<ShelleyGenesis> shelleyGenesis,
+      java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
+      Optional<Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
     // Decode the snapshot's governance seed (tabled proposals + votes, committee, prev-action
     // roots, and the pulser's pre-computed DRep/SPO stake distributions). Defensive: a decode
     // failure disables governance enactment but never stops the node following.
@@ -533,11 +571,7 @@ final class GovernanceBoot {
                       liveGovActionLifetime))
               : null;
     }
-    // The snapshot's VState authorizations seed the committee fold; from genesis there are none and
-    // every authorization is folded off the chain (GovernanceTracker.applyCommitteeCerts).
-    if (governanceTracker != null && govSeed != null) {
-      governanceTracker.seedCommitteeHotAuthorizations(govSeed.committeeHotAuthorizations());
-    }
+    seedCommitteeHotKeys(governanceTracker, resumedCommitteeHotKeys, govSeed);
 
     // Keep the served pparams' protocol version current with the followed chain (increment 6
     // step 3): when a followed Conway header's protocol version differs from the served one,
@@ -720,6 +754,48 @@ final class GovernanceBoot {
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
       java.util.function.Consumer<byte[]> served) {
     return oneShotEnactSink(blockValidator, mempool, rewardParamsSink, served, null);
+  }
+
+  /**
+   * WS46 (b): the committee cold → hot keys a TRUST resume starts from, stored beside the freeze at
+   * the checkpoint's settled point. The TRUST gate ({@code SnapshotBoot.trustLedger}) already
+   * refused a sidecar without them, so their absence here means the file changed during the boot:
+   * fail closed rather than tally with the snapshot's keys. The next boot's gate then refuses TRUST
+   * and fresh-folds.
+   */
+  static Map<Credential, Optional<Credential>> resumedCommitteeHotKeys(Path dbDir, Point settled) {
+    return com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore.loadCommitteeHotKeys(
+            dbDir, settled)
+        .orElseThrow(
+            () ->
+                new IllegalStateException(
+                    "TRUST resume: the checkpoint sidecar at slot "
+                        + (settled == null ? "?" : settled.slotNo())
+                        + " carries no committee hot keys (WS46); restart to fresh-fold"));
+  }
+
+  /**
+   * Seed {@code tracker}'s committee cold → hot keys, the same way for the live and the settled
+   * governance tracker. A TRUST resume takes the keys at the checkpoint's settled point; a snapshot
+   * boot the snapshot's VState; from genesis there are none and every authorization is folded off
+   * the chain ({@code GovernanceTracker.applyCommitteeCerts}).
+   *
+   * <p>RATIFY counts a committee member only through its hot key (cardano-ledger {@code a8202cd7f3}
+   * {@code Conway/Rules/Ratify.hs:143-163}), so a seed that misses an authorization made after the
+   * snapshot tallies that member as abstaining.
+   */
+  static void seedCommitteeHotKeys(
+      GovernanceTracker tracker,
+      Optional<Map<Credential, Optional<Credential>>> resumed,
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed) {
+    if (tracker == null) {
+      return;
+    }
+    if (resumed.isPresent()) {
+      tracker.seedCommitteeHotAuthorizations(resumed.get());
+    } else if (govSeed != null) {
+      tracker.seedCommitteeHotAuthorizations(govSeed.committeeHotAuthorizations());
+    }
   }
 
   /**

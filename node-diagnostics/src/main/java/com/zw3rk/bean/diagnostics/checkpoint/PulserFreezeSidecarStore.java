@@ -19,6 +19,7 @@ package com.zw3rk.bean.diagnostics.checkpoint;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.network.protocols.Point;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -26,14 +27,20 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 /**
  * The pulser-freeze sidecar next to {@link LedgerCheckpointStore}. It is not the gov checkpoint
  * codec. The header carries the checkpoint's point. A file whose point does not match is ignored,
- * and TRUST resume falls back to the fresh fold.
+ * and TRUST resume falls back to the fresh fold. Beside the freeze it carries the committee cold →
+ * hot keys at that point (WS46 (b)), which the gov checkpoint does not.
  *
  * <p>Load never throws. A missing, truncated, or hash-mismatched file is empty, and so is a file of
  * another format version.
@@ -53,6 +60,15 @@ public final class PulserFreezeSidecarStore {
   static final int FORMAT_VERSION = 2;
 
   private static final int ARITY = 5;
+
+  /** WS46 (b): the same fields, then the committee cold → hot keys at the point. */
+  private static final int ARITY_WITH_COMMITTEE = 6;
+
+  /** Script flag first, then unsigned-lexicographic hash: the gov checkpoint codec's order. */
+  private static final Comparator<Credential> CRED_ORDER =
+      Comparator.comparing(Credential::isScript)
+          .thenComparing(Credential::hash, Arrays::compareUnsigned);
+
   private static final int SHA256_LEN = 32;
 
   private PulserFreezeSidecarStore() {}
@@ -61,15 +77,33 @@ public final class PulserFreezeSidecarStore {
     return dbDir.resolve(FILE_NAME);
   }
 
-  /** Write {@code payload} for {@code point}, atomically. The payload is opaque to this store. */
+  /**
+   * Write {@code payload} for {@code point}, atomically, without committee hot keys. A TRUST resume
+   * refuses such a sidecar ({@link #loadCommitteeHotKeys} is empty). The payload is opaque to this
+   * store.
+   */
   public static void write(Path dir, Point point, byte[] payload) throws IOException {
+    write(dir, point, payload, null);
+  }
+
+  /**
+   * Write {@code payload} and the committee cold → hot keys at {@code point}, atomically. WS46 (b):
+   * the gov checkpoint does not carry these keys, so the settled checkpointer stores its settled
+   * governance's keys here, beside the freeze a TRUST resume already requires. Only present hot
+   * keys are stored, as {@code GovernanceTracker} holds them.
+   *
+   * @param committeeHotKeys the keys at {@code point}, or {@code null} to store none
+   */
+  public static void write(
+      Path dir, Point point, byte[] payload, Map<Credential, Optional<Credential>> committeeHotKeys)
+      throws IOException {
     Objects.requireNonNull(dir, "dir");
     Objects.requireNonNull(point, "point");
     Objects.requireNonNull(payload, "payload");
     Files.createDirectories(dir);
     Path file = defaultPath(dir);
     Path tmp = Files.createTempFile(dir, FILE_NAME + ".", ".tmp");
-    byte[] body = encodeBody(point, payload);
+    byte[] body = encodeBody(point, payload, committeeHotKeys);
     byte[] digest = sha256(body);
     byte[] out = new byte[body.length + digest.length];
     System.arraycopy(body, 0, out, 0, body.length);
@@ -92,6 +126,20 @@ public final class PulserFreezeSidecarStore {
    * empty.
    */
   public static Optional<byte[]> load(Path dir, Point expected) {
+    return loadDecoded(dir, expected).map(Decoded::payload);
+  }
+
+  /**
+   * The committee cold → hot keys stored with the payload, iff the file's point equals {@code
+   * expected} and the file carries them. Empty otherwise: no file, another point, damage, or a
+   * sidecar written without keys.
+   */
+  public static Optional<Map<Credential, Optional<Credential>>> loadCommitteeHotKeys(
+      Path dir, Point expected) {
+    return loadDecoded(dir, expected).map(Decoded::committeeHotKeys);
+  }
+
+  private static Optional<Decoded> loadDecoded(Path dir, Point expected) {
     if (dir == null || expected == null) {
       return Optional.empty();
     }
@@ -114,29 +162,51 @@ public final class PulserFreezeSidecarStore {
       if (decoded.slot() != expected.slotNo() || !Arrays.equals(decoded.hash(), expected.hash())) {
         return Optional.empty();
       }
-      return Optional.of(decoded.payload());
+      return Optional.of(decoded);
     } catch (IOException | RuntimeException ignored) {
       return Optional.empty();
     }
   }
 
-  private record Decoded(long slot, byte[] hash, byte[] payload) {}
+  /** {@code committeeHotKeys} is null when the sidecar carries none. */
+  private record Decoded(
+      long slot,
+      byte[] hash,
+      byte[] payload,
+      Map<Credential, Optional<Credential>> committeeHotKeys) {}
 
-  private static byte[] encodeBody(Point point, byte[] payload) {
-    return new CborWriter()
-        .writeArrayHeader(ARITY)
-        .writeText(MAGIC)
-        .writeUInt(FORMAT_VERSION)
-        .writeInt(point.slotNo())
-        .writeBytes(point.hash())
-        .writeBytes(payload)
-        .toByteArray();
+  /**
+   * {@code [magic, version, slot, hash, payload]}, plus {@code [[cold, hot], ...]} sorted by cold
+   * credential when keys are stored. A credential is {@code [isScript, hash]}.
+   */
+  private static byte[] encodeBody(
+      Point point, byte[] payload, Map<Credential, Optional<Credential>> committeeHotKeys) {
+    CborWriter w =
+        new CborWriter()
+            .writeArrayHeader(committeeHotKeys == null ? ARITY : ARITY_WITH_COMMITTEE)
+            .writeText(MAGIC)
+            .writeUInt(FORMAT_VERSION)
+            .writeInt(point.slotNo())
+            .writeBytes(point.hash())
+            .writeBytes(payload);
+    if (committeeHotKeys != null) {
+      List<Map.Entry<Credential, Credential>> pairs = new ArrayList<>();
+      committeeHotKeys.forEach((cold, hot) -> hot.ifPresent(h -> pairs.add(Map.entry(cold, h))));
+      pairs.sort(Map.Entry.comparingByKey(CRED_ORDER));
+      w.writeArrayHeader(pairs.size());
+      for (Map.Entry<Credential, Credential> e : pairs) {
+        w.writeArrayHeader(2);
+        writeCredential(w, e.getKey());
+        writeCredential(w, e.getValue());
+      }
+    }
+    return w.toByteArray();
   }
 
   private static Decoded decodeBody(byte[] body) {
     CborReader r = new CborReader(java.lang.foreign.MemorySegment.ofArray(body));
     long n = r.readArrayHeader();
-    if (n != ARITY) {
+    if (n != ARITY && n != ARITY_WITH_COMMITTEE) {
       throw new IllegalStateException("pulser sidecar arity " + n);
     }
     if (!MAGIC.equals(r.readTextString())) {
@@ -148,7 +218,37 @@ public final class PulserFreezeSidecarStore {
     long slot = r.readInt();
     byte[] hash = CborSegments.bytes(r.readByteString());
     byte[] payload = CborSegments.bytes(r.readByteString());
-    return new Decoded(slot, hash, payload);
+    Map<Credential, Optional<Credential>> committee = null;
+    if (n == ARITY_WITH_COMMITTEE) {
+      long pairs = r.readArrayHeader();
+      if (pairs < 0) {
+        throw new IllegalStateException("pulser sidecar committee length");
+      }
+      committee = new LinkedHashMap<>();
+      for (long i = 0; i < pairs; i++) {
+        if (r.readArrayHeader() != 2) {
+          throw new IllegalStateException("pulser sidecar committee pair");
+        }
+        Credential cold = readCredential(r);
+        if (committee.put(cold, Optional.of(readCredential(r))) != null) {
+          throw new IllegalStateException("pulser sidecar committee duplicate cold key");
+        }
+      }
+      committee = java.util.Collections.unmodifiableMap(committee);
+    }
+    return new Decoded(slot, hash, payload, committee);
+  }
+
+  private static void writeCredential(CborWriter w, Credential c) {
+    w.writeArrayHeader(2).writeBool(c.isScript()).writeBytes(c.hash());
+  }
+
+  private static Credential readCredential(CborReader r) {
+    if (r.readArrayHeader() != 2) {
+      throw new IllegalStateException("pulser sidecar credential");
+    }
+    boolean isScript = r.readBool();
+    return new Credential(isScript, CborSegments.bytes(r.readByteString()));
   }
 
   private static byte[] sha256(byte[] data) {

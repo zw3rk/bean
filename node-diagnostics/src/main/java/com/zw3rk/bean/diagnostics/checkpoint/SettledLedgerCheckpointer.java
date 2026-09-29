@@ -267,7 +267,10 @@ public final class SettledLedgerCheckpointer {
       try {
         Optional<byte[]> pulser = pulserSidecar.apply(settledPoint);
         if (pulser.isPresent()) {
-          PulserFreezeSidecarStore.write(dbDir, settledPoint, pulser.get());
+          // WS46 (b): with the committee hot keys the settled governance holds at this point. The
+          // gov blob does not carry them, and a TRUST resume needs them for the next freeze.
+          PulserFreezeSidecarStore.write(
+              dbDir, settledPoint, pulser.get(), settledGov.committeeHotAuthorizations());
         }
       } catch (RuntimeException | java.io.IOException sidecarFailed) {
         LOG.log(
