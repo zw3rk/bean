@@ -727,6 +727,17 @@ public final class BlockValidator {
   }
 
   /**
+   * WS57 L2c: whether {@link #captureParentFork} has a real parent pin to read. Without one it
+   * falls back to {@link #liveView} — correct only for a synchronous judge on this thread, where
+   * the live view IS the parent (nothing else can move it first). An async MONITOR caller must
+   * check this BEFORE capturing: judging later, off-thread, against a view that has kept moving
+   * since hand-off is judging the wrong state with no exception to catch it by.
+   */
+  boolean hasParentUtxoPin() {
+    return parentUtxoPin != null;
+  }
+
+  /**
    * Clock for {@link #setParentUtxoPin}. Called once at hand-off; the returned supplier is read
    * again before the async judge.
    */
@@ -1092,6 +1103,50 @@ public final class BlockValidator {
    */
   BranchJudgement judgeBranchFromLiveTip(List<BranchBlock> branch, MultiPeerGateTiming timing) {
     return judgeBranch(liveView, branch, timing);
+  }
+
+  /**
+   * WS57 L2a: a judgement that stops early once {@code branch}'s pin goes stale. {@code
+   * judgeBranch}/{@code judgeBranchFromLiveTip} check staleness once, before the whole chunk is
+   * judged; an async MONITOR chunk can be up to a quarter of the network's k blocks, and judging it
+   * takes real time, so a flush can move the settled frontier past the pin WHILE this loop runs.
+   * From that point on, a lazy reward/cert-history lookup this validator makes silently falls
+   * through to whatever the moved settled store now answers — the wrong state, with no exception to
+   * catch it by. Re-checking {@code staleBeforeBlock} before EVERY block (not just once) bounds the
+   * exposure to at most one block's worth of state movement: the moment it reports stale, judging
+   * stops and every remaining block is left unjudged (the caller counts it {@link
+   * MultiPeerBranchLedgerGate#MONITOR_STALE}, not a divergence). Blocks already threaded are
+   * unaffected — the pin was still fresh when each of them read it.
+   */
+  record StaleAwareJudgement(BranchJudgement judgement, int blocksJudged) {}
+
+  StaleAwareJudgement judgeBranchFromLiveTip(
+      List<BranchBlock> branch, BooleanSupplier staleBeforeBlock, MultiPeerGateTiming timing) {
+    OverlayUtxoMap threaded = new OverlayUtxoMap(liveView);
+    List<String> phase1 = new ArrayList<>();
+    List<String> phase2 = new ArrayList<>();
+    int judgedCount = 0;
+    for (BranchBlock b : branch) {
+      if (staleBeforeBlock != null && staleBeforeBlock.getAsBoolean()) {
+        break;
+      }
+      int redeemers = timing != null ? redeemerCount(b.body()) : 0;
+      long phase2Start = timing != null ? System.nanoTime() : 0L;
+      for (String d : phase2DivergencesOver(threaded, b.body())) {
+        phase2.add("slot " + b.slot() + ": " + d);
+      }
+      long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
+      long phase1Start = timing != null ? System.nanoTime() : 0L;
+      for (String d : divergencesOver(threaded, b.slot(), b.body())) {
+        phase1.add("slot " + b.slot() + ": " + d);
+      }
+      if (timing != null) {
+        long phase1Nanos = System.nanoTime() - phase1Start;
+        timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
+      }
+      judgedCount++;
+    }
+    return new StaleAwareJudgement(new BranchJudgement(phase1, phase2), judgedCount);
   }
 
   private static int redeemerCount(ConwayBlockBody body) {

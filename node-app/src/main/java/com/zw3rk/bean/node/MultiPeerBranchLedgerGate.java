@@ -99,6 +99,16 @@ import java.util.function.Consumer;
  * index, which has no historical snapshot. ENFORCE still calls {@link #validate} on the follow
  * thread, and a direct {@link #validate} stays synchronous in every mode so a caller that asks for
  * a verdict still gets one on this thread. OFF is not a gate: {@link #configure} returns null.
+ *
+ * <p><b>By design: a whole catch-up chunk can exceed the MONITOR budget.</b> {@code
+ * ChainDbReorgExecutor.DEFAULT_MAX_ADOPT_CHUNK} bounds one forward catch-up adoption at 512 blocks
+ * — sized for the follow's fetch budget, not for this queue. On preview (k=432, so {@link
+ * #monitorQueueBlockBudget()} is 108), a 512-block catch-up chunk is already bigger than the WHOLE
+ * queue budget, so {@link #offerWithinBudget} refuses it outright and it is dropped in full ({@link
+ * #MONITOR_DROPPED}) — MONITOR judges nothing for that catch-up. This is accepted, not a defect:
+ * the MONITOR queue exists to bound memory and lag behind the settled frontier during ordinary
+ * following, not to guarantee soak coverage of a bulk catch-up; ENFORCE (synchronous, unbounded by
+ * this queue) is unaffected, and a steady-state follow chunk is far below the budget.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -195,12 +205,19 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /** Null in production. A harness may observe verdicts; the gate itself keeps none. */
   private volatile Consumer<Verdict> asyncVerdictSink;
 
+  /**
+   * @param utxoPinWired WS57 L2c: false only for a forward-extend job whose {@code validator} had
+   *     no UTxO pin wired at hand-off ({@code pinned} is then null too — {@code captureForMonitor}
+   *     never falls back to a fork built on the live view). Always true for a fork-below-tip job:
+   *     that path reconstructs the exact ancestor state itself and never reads a live pin.
+   */
   private record MonitorJob(
       LedgerPoint ancestor,
       boolean forwardExtend,
       List<ReorgCoordinator.ForkBlock> branch,
       BlockValidator pinned,
-      BooleanSupplier stale) {}
+      BooleanSupplier stale,
+      boolean utxoPinWired) {}
 
   public MultiPeerBranchLedgerGate(BlockValidator validator, Mode mode, boolean strictWireEnforce) {
     this(validator, mode, strictWireEnforce, null);
@@ -454,9 +471,17 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     // Forward: pin the parent now, while it is still the tip. The staleness supplier is snapshotted
     // at the same moment. A rollback keeps the raw blocks; the worker reconstructs the anchored
     // state and does not read the live tip.
+    //
+    // WS57 L2c: a forward-extend job needs a REAL UTxO pin captured now. Without one,
+    // captureParentFork would fall back to the live view — a target that keeps moving until the
+    // worker gets to it, well after hand-off. Mark the job unpinned instead of building that fork;
+    // the worker reports it unavailable rather than ever judging against the wrong (moving) state.
+    boolean utxoPinWired = !forwardExtend || validator.hasParentUtxoPin();
     BooleanSupplier pinStale = forwardExtend ? validator.parentPinStaleAt(ancestor) : null;
-    BlockValidator pinned = forwardExtend ? validator.captureParentFork(ancestor) : null;
-    return new MonitorJob(ancestor, forwardExtend, List.copyOf(branch), pinned, pinStale);
+    BlockValidator pinned =
+        forwardExtend && utxoPinWired ? validator.captureParentFork(ancestor) : null;
+    return new MonitorJob(
+        ancestor, forwardExtend, List.copyOf(branch), pinned, pinStale, utxoPinWired);
   }
 
   @Override
@@ -592,31 +617,93 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   private void judgeJob(MonitorJob job) {
-    BooleanSupplier pinStale = job.stale();
-    if (pinStale != null && pinStale.getAsBoolean()) {
-      long blocks = job.branch().size();
-      stale.addAndGet(blocks);
-      LOG.log(
-          System.Logger.Level.WARNING,
-          MONITOR_STALE
-              + " "
-              + blocks
-              + " (settled frontier passed the pinned parent; not judged)");
+    if (job.forwardExtend() && !job.utxoPinWired()) {
+      // WS57 L2c: never judge a forward-extend job with no captured pin — that would mean reading
+      // BlockValidator's live, moving view off the follow thread. Report unavailable instead.
+      judged.addAndGet(job.branch().size());
+      publishVerdict(
+          unavailableVerdict(
+              "no UTxO pin was wired at MONITOR hand-off; judging would read the live, moving view"
+                  + " instead of the parent's",
+              true));
       return;
     }
-    judged.addAndGet(job.branch().size());
-    long started = System.nanoTime();
-    try {
-      Verdict verdict =
-          validateNow(job.ancestor(), job.forwardExtend(), job.branch(), job.pinned(), true);
-      Consumer<Verdict> sink = asyncVerdictSink;
-      if (sink != null) {
-        sink.accept(verdict);
+    if (!job.forwardExtend()) {
+      // Fork below the tip / bootstrap: AnchoredBranchLedger reconstructs the exact ancestor state
+      // itself (no live pin to go stale), so the once-per-chunk shape stays correct here.
+      judged.addAndGet(job.branch().size());
+      long started = System.nanoTime();
+      try {
+        publishVerdict(validateNow(job.ancestor(), false, job.branch(), job.pinned(), true));
+      } finally {
+        if (timing != null) {
+          timing.addGateTotal(System.nanoTime() - started);
+        }
       }
+      return;
+    }
+    judgeForwardExtendAsync(job);
+  }
+
+  /**
+   * WS57 L2a: forward-extend MONITOR judging, re-checking {@code job.stale()} before EVERY block
+   * instead of once for the whole chunk (see {@link BlockValidator#judgeBranchFromLiveTip(List,
+   * BooleanSupplier, MultiPeerGateTiming)}). A chunk can be up to a quarter of the network's k
+   * blocks, and judging it takes real time on this one worker thread; re-checking per block bounds
+   * how much state movement a stale pin can hide inside a single chunk to at most one block's
+   * worth, instead of the whole chunk's.
+   */
+  private void judgeForwardExtendAsync(MonitorJob job) {
+    List<ReorgCoordinator.ForkBlock> branch = job.branch();
+    List<BlockValidator.BranchBlock> blocks;
+    try {
+      blocks = decodeBranch(branch);
+    } catch (UndecodableBranch undecodable) {
+      judged.addAndGet(branch.size());
+      publishVerdict(unavailableVerdict(undecodable.getMessage(), true));
+      return;
+    }
+    BlockValidator use = job.pinned();
+    long started = System.nanoTime();
+    BlockValidator.StaleAwareJudgement result;
+    try {
+      result = use.judgeBranchFromLiveTip(blocks, job.stale(), timing);
+    } catch (RuntimeException thrown) {
+      // An enforcing BlockValidator signals by throwing. That is a definite rejection, not an
+      // inability to judge (staleness is a SEPARATE, earlier check inside judgeBranchFromLiveTip),
+      // so the whole chunk maps to INVALID rather than a partial credit.
+      judged.addAndGet(branch.size());
+      publishVerdict(invalidVerdict("validation threw: " + thrown, true, true));
+      return;
     } finally {
       if (timing != null) {
         timing.addGateTotal(System.nanoTime() - started);
       }
+    }
+    int judgedCount = result.blocksJudged();
+    int staleCount = blocks.size() - judgedCount;
+    if (staleCount > 0) {
+      stale.addAndGet(staleCount);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          MONITOR_STALE
+              + " "
+              + staleCount
+              + " (settled frontier passed the pinned parent during judging; not judged)");
+    }
+    if (judgedCount == 0) {
+      // The pin was already stale before the first block — nothing else to report, exactly as
+      // before this per-block recheck existed.
+      return;
+    }
+    judged.addAndGet(judgedCount);
+    publishVerdict(verdictOf(result.judgement(), use, true));
+  }
+
+  private void publishVerdict(Verdict verdict) {
+    Consumer<Verdict> sink = asyncVerdictSink;
+    if (sink != null) {
+      sink.accept(verdict);
     }
   }
 
@@ -657,25 +744,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
           async);
     }
 
-    List<BlockValidator.BranchBlock> blocks = new ArrayList<>(branch.size());
-    for (ReorgCoordinator.ForkBlock fb : branch) {
-      ConwayBlockBody body;
-      try {
-        BlockView view = BlockView.decode(fb.rawBlock());
-        if (!view.isConway() && !view.isDijkstra()) {
-          return unavailableVerdict("branch carries a block this gate cannot shape-decode", async);
-        }
-        body = ConwayShapedBody.of(view, strictWireEnforce);
-      } catch (RuntimeException undecodable) {
-        // Not "no divergences": we could not form the question, so we must not answer it.
-        return unavailableVerdict(
-            "branch block at slot "
-                + fb.point().slot()
-                + " could not be decoded for validation: "
-                + undecodable,
-            async);
-      }
-      blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), body));
+    List<BlockValidator.BranchBlock> blocks;
+    try {
+      blocks = decodeBranch(branch);
+    } catch (UndecodableBranch undecodable) {
+      return unavailableVerdict(undecodable.getMessage(), async);
     }
 
     if (!forwardExtend) {
@@ -693,6 +766,43 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return invalidVerdict("validation threw: " + thrown, true, async);
     }
     return verdictOf(judgement, use, async);
+  }
+
+  /** Signals a branch block this gate could not shape-decode — {@link #decodeBranch}. */
+  private static final class UndecodableBranch extends RuntimeException {
+    UndecodableBranch(String detail) {
+      super(detail, null, false, false);
+    }
+  }
+
+  /**
+   * Decode every block of {@code branch} for validation, oldest first. Shared by every judging path
+   * (sync and async, forward and ancestor). Throws {@link UndecodableBranch} — never "no
+   * divergences found" — for a block this gate cannot shape-decode: we could not form the question,
+   * so we must not answer it.
+   */
+  private List<BlockValidator.BranchBlock> decodeBranch(List<ReorgCoordinator.ForkBlock> branch) {
+    List<BlockValidator.BranchBlock> blocks = new ArrayList<>(branch.size());
+    for (ReorgCoordinator.ForkBlock fb : branch) {
+      ConwayBlockBody body;
+      try {
+        BlockView view = BlockView.decode(fb.rawBlock());
+        if (!view.isConway() && !view.isDijkstra()) {
+          throw new UndecodableBranch("branch carries a block this gate cannot shape-decode");
+        }
+        body = ConwayShapedBody.of(view, strictWireEnforce);
+      } catch (UndecodableBranch rethrow) {
+        throw rethrow;
+      } catch (RuntimeException undecodable) {
+        throw new UndecodableBranch(
+            "branch block at slot "
+                + fb.point().slot()
+                + " could not be decoded for validation: "
+                + undecodable);
+      }
+      blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), body));
+    }
+    return blocks;
   }
 
   /**
