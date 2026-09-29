@@ -65,6 +65,11 @@ import java.util.function.Supplier;
  * when the {@link EpochSchedule} self-checks against the snapshot ({@code epochOf(snapshotSlot) ==
  * nesEL}).
  *
+ * <p><b>TRUST resume (WS46):</b> the trigger is {@code epochOf(slot) >= bootstrapEpoch + 1}, so a
+ * resume from a checkpoint epochs past the boundary still fires at the first replayed block. The
+ * restored governance tracker and σ already hold the boundary there, so {@link #resumeAt} narrows
+ * the outcome to the consumers the resume starts from the snapshot.
+ *
  * <p><b>Rollback:</b> like {@link GovernanceTracker}/{@link ProtocolVersionEnactor} there is no
  * precise undo; a deep reorg past the boundary would need re-derivation from a checkpoint. A
  * rollback to before the boundary re-arms the trigger (best-effort); the soak's forward catch-up
@@ -76,8 +81,8 @@ public final class GovernanceEnactor implements BlockSink {
   private static final System.Logger LOG = System.getLogger(GovernanceEnactor.class.getName());
 
   /**
-   * L-RAT: how many blocks the boundary is retried before it is abandoned. A transient failure
-   * (a distribution not yet materialised, a momentary state gap) resolves within a block or two;
+   * L-RAT: how many blocks the boundary is retried before it is abandoned. A transient failure (a
+   * distribution not yet materialised, a momentary state gap) resolves within a block or two;
    * anything that survives this many is persistent, and retrying every block forever would turn a
    * degraded enactment into a hot loop.
    */
@@ -95,7 +100,9 @@ public final class GovernanceEnactor implements BlockSink {
 
   /** L-RAT: the live treasury pot RATIFY bounds treasury withdrawals against. */
   private final java.util.function.LongSupplier treasury;
-  private final BiConsumer<Long, byte[]> enact;
+
+  /** Every consumer of the outcome, or only the snapshot-restored ones after {@link #resumeAt}. */
+  private BiConsumer<Long, byte[]> enact;
 
   /**
    * The snapshot's forced {@code DRComplete} {@code RatifyState}. When set, the one boundary this
@@ -227,6 +234,28 @@ public final class GovernanceEnactor implements BlockSink {
   public synchronized void ratifyPulsingProposals(GovState frozen) {
     this.pulsingProposals = java.util.Objects.requireNonNull(frozen, "frozen");
     this.snapshotRatify = null;
+  }
+
+  /**
+   * WS46 (a): a TRUST resume. Call before any block, with the checkpoint's settled point.
+   *
+   * <p>When {@code settledPoint} is already in the boundary's epoch or later, the writing run
+   * crossed the boundary before it wrote the checkpoint, and the settled σ and governance it
+   * restores already carry this enactor's effects on them (the settled pair replays them from the
+   * decision log, WS39). Re-delivering them would put the snapshot-era major and reward parameters
+   * back over whatever the chain enacted since. From then on the outcome goes only to {@code
+   * snapshotRestoredConsumers}: the consumers a TRUST resume starts from the snapshot, which a run
+   * that never restarted moved to this outcome at the boundary.
+   *
+   * @return whether the checkpoint holds the boundary (the consumers were narrowed)
+   */
+  public synchronized boolean resumeAt(
+      LedgerPoint settledPoint, BiConsumer<Long, byte[]> snapshotRestoredConsumers) {
+    if (settledPoint == null || epochs.epochOf(settledPoint.slot()) < targetEpoch) {
+      return false; // the boundary is still ahead of the resumed state: enact it everywhere
+    }
+    this.enact = java.util.Objects.requireNonNull(snapshotRestoredConsumers, "consumers");
+    return true;
   }
 
   @Override

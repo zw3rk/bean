@@ -612,6 +612,16 @@ final class GovernanceBoot {
         }
       }
     }
+    // WS46 (a): a TRUST resume past the one-shot's boundary must not hand the snapshot-era major
+    // and reward parameters to the governance tracker and σ it just restored from the checkpoint.
+    if (govEnactor != null && sigmaResume && ledgerResume.isPresent()) {
+      resumeOneShot(
+          govEnactor,
+          ledgerResume.get().settledPoint(),
+          blockValidator,
+          mempool,
+          snapshotQueryState::enact);
+    }
     // L-A4r-AHEAD: what the boundary after the snapshot enacts is already decided in the snapshot,
     // so a candidate fork that crosses it before the live tip does is judged under it. Not on a
     // TRUST resume, whose tip can be epochs past the snapshot's.
@@ -710,6 +720,48 @@ final class GovernanceBoot {
       java.util.function.BiConsumer<Long, byte[]> rewardParamsSink,
       java.util.function.Consumer<byte[]> served) {
     return oneShotEnactSink(blockValidator, mempool, rewardParamsSink, served, null);
+  }
+
+  /**
+   * WS46 (a): tell the one-shot enactor where a TRUST resume starts. When the checkpoint's settled
+   * point is past the one-shot's boundary, the restored governance tracker and σ already hold that
+   * boundary's major and reward parameters, so only the consumers a TRUST resume starts from the
+   * snapshot take it: the block validator, the mempool and the N2C-served pparams (the same
+   * consumers, in the same order, as {@link #oneShotEnactSink}). Package-visible for the regression
+   * test.
+   *
+   * @return whether the checkpoint holds the boundary
+   */
+  static boolean resumeOneShot(
+      GovernanceEnactor enactor,
+      LedgerPoint settledPoint,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Consumer<byte[]> served) {
+    if (enactor == null || settledPoint == null) {
+      return false;
+    }
+    boolean held =
+        enactor.resumeAt(
+            settledPoint,
+            oneShotEnactSink(
+                blockValidator,
+                mempool,
+                (effectiveEpoch, pp) -> {
+                  /* σ's reward parameters are restored from the checkpoint */
+                },
+                served,
+                null)); // governance's major is restored from the checkpoint
+    if (held) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "↻ TRUST resume at slot %d is past the one-shot governance boundary: the checkpoint"
+                  + " holds its major and reward parameters; only the served pparams, the"
+                  + " validator and the mempool take it (WS46)",
+              settledPoint.slot()));
+    }
+    return held;
   }
 
   static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(
