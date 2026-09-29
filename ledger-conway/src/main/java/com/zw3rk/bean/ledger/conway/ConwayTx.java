@@ -87,10 +87,10 @@ public final class ConwayTx {
 
   /**
    * As {@link #decodeTransaction(byte[])}, with the redeemer-container rule for {@code
-   * protocolMajor}. From PV 9 a present container must be non-empty, both forms. At PV 12 a
-   * non-map container is refused ({@code List encoding of redeemers not supported starting with PV
-   * 12}). Below PV 9 neither rule applies, so a historical decoder is not stricter than the
-   * network. One parse of the witness bytes — not a second walk.
+   * protocolMajor}. From PV 9 a present container must be non-empty, both forms. At PV 12 a non-map
+   * container is refused ({@code List encoding of redeemers not supported starting with PV 12}).
+   * Below PV 9 neither rule applies, so a historical decoder is not stricter than the network. One
+   * parse of the witness bytes — not a second walk.
    */
   static DecodedTransaction decodeTransaction(byte[] txCbor, int protocolMajor) {
     CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
@@ -1038,8 +1038,8 @@ public final class ConwayTx {
    * runs the shared {@link LeiosKeyRegistrationRule} at admission (both halves, when a cert state
    * is wired) and at block apply (the proof only). Removing the support is a real change — five
    * test classes, a ledger-state map and a checkpoint-format field — so it is left standing and
-   * recorded here rather than half-removed;
-   * re-verify against the merged era before anything is built on it.
+   * recorded here rather than half-removed; re-verify against the merged era before anything is
+   * built on it.
    */
   private static final int MAX_CERTIFICATE_TAG = 19;
 
@@ -1755,9 +1755,21 @@ public final class ConwayTx {
    * <p>From PV 9 ({@code requireNonEmpty}) a present container must be non-empty, both forms
    * (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/TxWits.hs:552-583}: {@code Expected redeemers
    * map to be non-empty} / {@code Empty list found, expected non-empty}). The list form stays legal
-   * here. Conway decode is also used below PV 12. PV 12's list refusal is the witness-set
-   * arm and the Dijkstra decoders, not this method. A malformed value throws; nothing here
-   * catches {@code CborException}.
+   * here. Conway decode is also used below PV 12. PV 12's list refusal is the witness-set arm and
+   * the Dijkstra decoders, not this method. A malformed value throws; nothing here catches {@code
+   * CborException}.
+   *
+   * <p><b>WS51 M3: the legacy array form takes NO tag, at any protocol version.</b> Redeemers are
+   * not a {@code set<…>} in the Conway CDDL, so the {@code ConwayCbor.forEachSetItem} pairing (an
+   * optional tag that must be 258 when present) does not apply here — bean's rewrite of this branch
+   * kept it anyway, over-lenient. Upstream's decoder ({@code Alonzo/TxWits.hs:552-563}) dispatches
+   * on {@code peekTokenType}: only {@code TypeMapLenIndef}/{@code TypeMapLen} take the map form;
+   * anything else — a tag token included — falls to {@code decodeListRedeemers}, whose {@code
+   * decodeList} = {@code decodeCollection decodeListLenOrIndef} (cardano-ledger-binary {@code
+   * Decoder.hs:536-551}) reads a list-length token directly and fails on a tag. So a
+   * tag-258-wrapped legacy list must fail to decode here too — the natural {@link
+   * com.zw3rk.bean.cbor.CborException} from {@link CborReader#readArrayHeader()} finding a tag
+   * where it expects an array header does exactly that, with no special-cased rejection needed.
    */
   private static void decodeRedeemers(
       CborReader r, List<WitnessSet.Redeemer> out, boolean requireNonEmpty) {
@@ -1789,10 +1801,8 @@ public final class ConwayTx {
         long steps = readExecutionUnit(r, "steps");
         byPtr.put(ptrKey(tag, index), redeemer(tag, index, data, mem, steps));
       }
-    } else { // legacy array form (optionally set-tagged). Legal below PV 12.
-      if (r.peekMajorType() == 6) {
-        ConwayCbor.requireSetTag258(r);
-      }
+    } else { // legacy array form. Legal below PV 12. NO tag accepted here (WS51 M3) — a tag token
+      // falls straight through to readArrayHeader() below, which refuses it.
       long n = r.readArrayHeader();
       boolean indef = n < 0;
       if (requireNonEmpty && emptyHeader(n, r)) {
