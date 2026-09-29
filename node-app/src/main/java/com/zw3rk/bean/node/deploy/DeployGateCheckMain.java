@@ -288,54 +288,29 @@ public final class DeployGateCheckMain {
     return balance < 0 ? 0 : balance;
   }
 
+  /**
+   * WS38 L1: {@link #readReward} answers the account's WHOLE spendable reward balance (the node's
+   * {@code query stake-address-info}, tag 10). {@code account_reward_history}'s row for one epoch
+   * is that epoch's INCREMENTAL credit, not the balance — comparing the two made any account
+   * carrying an earlier unwithdrawn balance read "node is high" against a perfectly correct node,
+   * and the gate recommended a re-seed (on mainnet, a full refold that risks missing the epoch's
+   * one elected slot). {@code account_info}'s {@code rewards_available} is the account's whole
+   * spendable balance — the same quantity the node answers — so it is the only figure compared
+   * here; {@code epoch} is kept for the call site's shape but not otherwise used, since {@code
+   * account_info} has no epoch parameter.
+   */
   static long koiosReward(String base, String stakeAddress, long epoch) throws Exception {
-    String history =
-        post(
-            base + "/account_reward_history",
-            "{\"_stake_addresses\":[\""
-                + stakeAddress
-                + "\"],\"_epoch_no\":"
-                + (epoch - 2)
-                + "}");
-    long sum = 0;
-    boolean any = false;
-    int from = 0;
-    while (true) {
-      int spendable = history.indexOf("\"spendable_epoch\":", from);
-      if (spendable < 0) {
-        break;
-      }
-      int colon = history.indexOf(':', spendable);
-      int end = colon + 1;
-      while (end < history.length() && Character.isWhitespace(history.charAt(end))) {
-        end++;
-      }
-      int stop = end;
-      while (stop < history.length() && Character.isDigit(history.charAt(stop))) {
-        stop++;
-      }
-      long spendableEpoch = Long.parseLong(history.substring(end, stop));
-      int amountKey = history.indexOf("\"amount\":", spendable);
-      int aq = history.indexOf('"', amountKey + 9);
-      int aq2 = history.indexOf('"', aq + 1);
-      long amount = Long.parseLong(history.substring(aq + 1, aq2));
-      if (spendableEpoch == epoch) {
-        sum += amount;
-        any = true;
-      }
-      from = aq2 + 1;
-    }
-    if (any) {
-      return sum;
-    }
-    String info =
-        post(base + "/account_info", "{\"_stake_addresses\":[\"" + stakeAddress + "\"]}");
+    String info = post(base + "/account_info", "{\"_stake_addresses\":[\"" + stakeAddress + "\"]}");
     return jsonLong(info, "rewards_available");
   }
 
   static String koiosDatumHash(String base, String txId, long ix) throws Exception {
     String body =
-        post(base + "/tx_info", "{\"_tx_hashes\":[\"" + txId + "\"],\"_inputs\":false,\"_assets\":false,\"_metadata\":false}");
+        post(
+            base + "/tx_info",
+            "{\"_tx_hashes\":[\""
+                + txId
+                + "\"],\"_inputs\":false,\"_assets\":false,\"_metadata\":false}");
     int at = 0;
     String keyName = "\"tx_index\"";
     while (at < body.length()) {
@@ -344,7 +319,8 @@ public final class DeployGateCheckMain {
         return null;
       }
       int i = hit + keyName.length();
-      while (i < body.length() && (body.charAt(i) == ':' || Character.isWhitespace(body.charAt(i)))) {
+      while (i < body.length()
+          && (body.charAt(i) == ':' || Character.isWhitespace(body.charAt(i)))) {
         i++;
       }
       int stop = i;
@@ -408,7 +384,8 @@ public final class DeployGateCheckMain {
         HttpClient.newHttpClient()
             .send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     if (response.statusCode() / 100 != 2) {
-      throw new IOException("Koios " + response.statusCode() + " from " + url + ": " + response.body());
+      throw new IOException(
+          "Koios " + response.statusCode() + " from " + url + ": " + response.body());
     }
     return response.body();
   }
