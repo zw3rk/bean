@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static com.zw3rk.bean.node.FullNodeMain.GENESIS_POINT;
 import static com.zw3rk.bean.node.FullNodeMain.MAX_LOVELACE_SUPPLY;
 import static com.zw3rk.bean.node.FullNodeMain.spoVotingPoolStakes;
 
@@ -1074,14 +1075,23 @@ final class GovernanceBoot {
           committee,
           seed.committeeMinSize());
     }
-    if (genesisPParams.get() == null || basePoint == null) {
-      // WS52 H1 / owner decision 2026-09-29: no recurring RATIFY monitor on a from-genesis boot
-      // (basePoint is null there). A warm restart rebuilds σ with the σ-only replay, which has no
-      // RATIFY inputs and starts governance empty, so a monitor armed from genesis would make σ
-      // depend on restart history. Re-enable once the σ-only rebuild replays the RATIFY decisions
-      // and governance inputs (cold-vs-warm equality test).
-      return null;
+    if (genesisPParams.get() == null) {
+      return null; // no conway-genesis voting thresholds ⇒ no seed
     }
+    // WS38 M2: upstream installs governance — the committee, both voting-threshold groups, an
+    // empty completed pulser — at the CONWAY TRANSLATION (cardano-ledger a8202cd7f3,
+    // Conway/Translation.hs:71-83), from exactly the Conway genesis fields this arm reads. There is
+    // no snapshot "boot instant" to date that from on a from-genesis boot, so basePoint is ALWAYS
+    // null here (SnapshotBundleLoader assigns it only inside its snapshot-present branch); a
+    // from-genesis fold has no earlier instant than the chain's own origin either, so origin
+    // (FullNodeMain.GENESIS_POINT, slot 0) dates it.
+    //
+    // WS56: WS52 H1 turned this arm off (owner decision 2026-09-29, "revert now, fix properly"):
+    // a warm restart used to rebuild σ alone and start governance, the committee and the monitor
+    // at genesis, so a monitor armed here made σ depend on restart history. The warm rebuild now
+    // folds governance, σ and this monitor together (LedgerStage.rebuildFromGenesis), and a warm
+    // restart equals the cold fold (Regression_ws56_warm_rebuild_equals_the_cold_fold).
+    LedgerPoint origin = basePoint != null ? basePoint : GENESIS_POINT;
     ConwayGenesis conway = conwayGenesis.orElseThrow(); // implied by a non-null genesisPParams
     LiveCommittee committee =
         new LiveCommittee(
@@ -1090,7 +1100,7 @@ final class GovernanceBoot {
             !conway.committeeMembers().isEmpty());
     return new RatifySeed(
         govEpochs,
-        govEpochs.epochOf(basePoint.slot()),
+        govEpochs.epochOf(origin.slot()),
         com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation.ROOT,
         genesisPParams::get,
         epoch ->
