@@ -50,8 +50,8 @@ final class FinishStage {
   private FinishStage() {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static void finish(
       BootConfigStage.BootConfig bootConfig,
@@ -147,7 +147,18 @@ final class FinishStage {
     replaySettledChainIntoCoreSink(
         snapshotStateBytes, settledReplayCoreSink, snapshotUtxo, chainDb, replaySink);
 
-    replayFromGenesisUtxoWindow(snapshotStateBytes, snapshotUtxo, foldedUtxoSink, chainDb);
+    // WS44: the re-applied window records its forfeited collateral too, so a block the previous
+    // run added to the chain store but never applied gets its record for the next boot's σ fold.
+    replayFromGenesisUtxoWindow(
+        snapshotStateBytes,
+        snapshotUtxo,
+        foldedUtxoSink == null || snapshotUtxo == null
+            ? foldedUtxoSink
+            : new com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder(
+                foldedUtxoSink,
+                com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder.of(snapshotUtxo),
+                bootStorage.collateralFees()),
+        chainDb);
 
     // #204: every replay path above has now finished, so this is the first instant at which the
     // chain store and the derived state can legitimately agree. Seed the forge's

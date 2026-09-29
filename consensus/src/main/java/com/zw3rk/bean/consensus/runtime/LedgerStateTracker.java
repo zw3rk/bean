@@ -169,6 +169,24 @@ public final class LedgerStateTracker
   private TxLevelProjection txLevels;
 
   /**
+   * WS44: where the fee a phase-2-invalid transaction forfeited is read — the per-block record the
+   * UTxO sink wrote ({@code CollateralFeeRecorder}). {@link CollateralFeeSource#NONE} until the
+   * composition root wires the node's store, so an unwired tracker quarantines rather than guess.
+   */
+  private CollateralFeeSource collateralFees = CollateralFeeSource.NONE;
+
+  /** The missing-record banner is printed once per tracker; the census carries the count. */
+  private boolean collateralFeeQuarantineLogged;
+
+  /**
+   * Read forfeited collateral fees from {@code source} (null restores {@link
+   * CollateralFeeSource#NONE}).
+   */
+  public synchronized void setCollateralFeeSource(CollateralFeeSource source) {
+    this.collateralFees = source == null ? CollateralFeeSource.NONE : source;
+  }
+
+  /**
    * Fold this tracker's transactions through {@code levels} instead of the process-wide armed
    * projection. {@code null} restores the armed one. Tests only; production arms once, at boot.
    */
@@ -579,7 +597,7 @@ public final class LedgerStateTracker
           // sink consumes the collateral inputs + produces the collateral-return output). The
           // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
           // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
-          applyInvalidCollateral(bt.bodyBytes(), authority);
+          applyInvalidCollateral(point, bt.bodyBytes(), authority);
         }
       }
       // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own
@@ -903,24 +921,79 @@ public final class LedgerStateTracker
    * carry collateral at all (keys 13/16/17 are refused at decode). Mirrors {@code
    * UtxoBlockDiff.applyLevels}'s invalid arm.
    */
-  private synchronized void applyInvalidCollateral(byte[] bodyBytes, FoldAuthority authority) {
+  private synchronized void applyInvalidCollateral(
+      LedgerPoint point, byte[] bodyBytes, FoldAuthority authority) {
     final int mark = ledgerState.undoMark();
     boolean mutated = false;
     try {
       Transaction tx;
+      byte[] txId;
       if (txLevels().isHierarchy(bodyBytes)) {
         List<TxLevelProjection.TxLevel> levels = txLevels().levelsOf(bodyBytes);
-        tx = levels.get(levels.size() - 1).tx(); // the parent is last in fold order
+        TxLevelProjection.TxLevel parent = levels.get(levels.size() - 1); // last in fold order
+        tx = parent.tx();
+        txId = parent.txId();
       } else {
         tx = ConwayTx.decodeBody(bodyBytes);
+        txId = ConwayTx.txId(bodyBytes);
       }
       mutated = true;
       ledgerState.applyInvalidTransactionCollateral(tx);
-      // A-MED-17b: the forfeited collateral is fee income and must reach the fees pot (see
-      // LedgerState#accrueCollateralFees), else the epoch reward pot under-pays every pool.
-      ledgerState.accrueCollateralFees(tx);
+      accrueForfeitedCollateral(point, tx, txId);
     } catch (RuntimeException e) {
       recordFoldFailure("invalid-tx collateral", mark, mutated, e, authority);
+    }
+  }
+
+  /**
+   * WS44: the forfeited collateral is fee income ({@code utxosFees <> collAdaBalance},
+   * cardano-ledger {@code a8202cd7f3} {@code Babbage/Rules/Utxo.hs:494,499}), and its amount is the
+   * collateral inputs' coin resolved in the UTxO minus the return ({@code
+   * Babbage/Collateral.hs:30-41}), which only the UTxO sink can compute. It records the amount per
+   * block ({@link CollateralFeeSource}); this reads it. {@code total_collateral} (key 17) is not
+   * used: when it is absent — the preprod case of WS35 — it said nothing, and the fee pot, the
+   * reward pot and every reward came up short.
+   *
+   * <p>A missing record is never guessed: σ quarantines instead ({@link #quarantineMissingFee}).
+   */
+  private void accrueForfeitedCollateral(LedgerPoint point, Transaction tx, byte[] txId) {
+    Transaction.Collateral col = tx.collateral();
+    if (col == null || col.inputs().isEmpty()) {
+      return; // no collateral input, nothing forfeited (upstream refuses it: NoCollateralInputs)
+    }
+    java.util.OptionalLong fee = collateralFees.collateralFee(point.hash(), txId);
+    if (fee.isPresent()) {
+      ledgerState.accrueFees(fee.getAsLong());
+      return;
+    }
+    quarantineMissingFee(point, txId);
+  }
+
+  /**
+   * No record for a forfeited collateral: σ's fee pot is short by an unknown amount, so every
+   * reward computed from it would be wrong. Count it in the σ census as a partial fold — which is
+   * what quarantines σ-dependent decisions ({@link #sigmaDependentStateReady()}: the forge veto
+   * {@code ProducerWiring.composeSigmaReadiness} and the mempool's admission gate) while the follow
+   * stays live — and say so loudly once. Never throws: the follow must not stop on it, whatever the
+   * σ-fold posture.
+   */
+  private void quarantineMissingFee(LedgerPoint point, byte[] txId) {
+    String reason =
+        "collateral fee of phase-2-invalid tx "
+            + HexFormat.of().formatHex(txId)
+            + " in block "
+            + point
+            + " was never recorded by a UTxO sink — fee pot short by an unknown amount";
+    ledgerState.sigmaFoldCensus().recordPartial(reason);
+    if (!collateralFeeQuarantineLogged) {
+      collateralFeeQuarantineLogged = true;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🚨 σ QUARANTINED: "
+              + reason
+              + ". Following continues; leadership and σ-dependent admission stay vetoed until a"
+              + " fold with the record (a restart after the UTxO sink has recorded it, or the"
+              + " from-genesis re-fold) publishes a clean tracker.");
     }
   }
 

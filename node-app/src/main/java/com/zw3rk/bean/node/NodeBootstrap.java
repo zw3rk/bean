@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
+import com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
@@ -206,6 +207,44 @@ final class NodeBootstrap {
       EbFoldingBlockSink.ClosureResolver ebClosure,
       java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
           parentAnnouncement) {
+    return composeFollowSink(
+        utxo,
+        utxoSink,
+        governance,
+        pvEnactor,
+        govEnactor,
+        ledgerState,
+        mempool,
+        ratifyMonitor,
+        ebClosure,
+        parentAnnouncement,
+        null);
+  }
+
+  /**
+   * As above, recording each block's forfeited collateral into {@code collateralFees} (WS44). The
+   * UTxO slot is wrapped in a {@link CollateralFeeRecorder}, which resolves every phase-2-invalid
+   * transaction's collateral balance against {@code utxo} (the query view the UTxO sink publishes,
+   * i.e. the block's parent) before the block applies, and records it after. The σ tracker further
+   * down the fan-out reads that record for the same block. {@code null} records nothing; a σ
+   * tracker that then meets a forfeited collateral quarantines instead of guessing.
+   *
+   * <p>This composite is also the boot replay's sink (serial and parallel, the TRUST replay) and
+   * the deep re-anchor's re-derive sink, so they all record through the same wrapper.
+   */
+  static BlockSink composeFollowSink(
+      LiveUtxo utxo,
+      BlockSink utxoSink,
+      BlockSink governance,
+      ProtocolVersionEnactor pvEnactor,
+      GovernanceEnactor govEnactor,
+      BlockSink ledgerState,
+      Mempool mempool,
+      RatifyMonitor ratifyMonitor,
+      EbFoldingBlockSink.ClosureResolver ebClosure,
+      java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+          parentAnnouncement,
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees) {
     if (utxo == null) {
       return null; // persist-only: no stateful sink
     }
@@ -213,11 +252,18 @@ final class NodeBootstrap {
     // ADR-0023 L2.3 A1: the UTxO sink slot now holds the MultiForkUtxoSink (which publishes the
     // selected fork to `utxo` via adoptHandle), not `utxo` itself — so the volatile UTxO window is
     // driven through the multi-fork ledger. Falls back to `utxo` for the non-SnapshotUtxoLsm paths.
-    sinks.add(utxoSink != null ? utxoSink : utxo);
+    BlockSink utxoSlot = utxoSink != null ? utxoSink : utxo;
+    if (collateralFees != null) {
+      utxoSlot =
+          new CollateralFeeRecorder(utxoSlot, CollateralFeeRecorder.of(utxo), collateralFees);
+    }
+    sinks.add(utxoSlot);
     if (governance != null) {
       // Freeze the pulser before this sink folds the block. The monitor itself stays last.
       sinks.add(
-          ratifyMonitor == null ? governance : new PreFoldGovernanceSink(ratifyMonitor, governance));
+          ratifyMonitor == null
+              ? governance
+              : new PreFoldGovernanceSink(ratifyMonitor, governance));
     }
     if (govEnactor != null) {
       sinks.add(govEnactor);

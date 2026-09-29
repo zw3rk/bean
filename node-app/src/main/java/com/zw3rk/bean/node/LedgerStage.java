@@ -306,6 +306,13 @@ final class LedgerStage {
             sigmaResume ? ledgerResume : Optional.empty(),
             genesisGovActionLifetime, // sigma-8b
             securityParamK); // K-KPARAM: the undo log covers exactly what the store admits
+    if (ledgerStateTracker != null) {
+      // WS44: σ reads each phase-2-invalid transaction's forfeited collateral from the record the
+      // UTxO sink wrote, before any fold below (the from-genesis rebuild, the boot replay).
+      ledgerStateTracker.setCollateralFeeSource(
+          com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(
+              bootStorage.collateralFees()));
+    }
     StatefulValidationWiring.armLedgerStateSources(
         producerMode,
         mempool,

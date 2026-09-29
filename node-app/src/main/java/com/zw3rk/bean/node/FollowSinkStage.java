@@ -56,8 +56,8 @@ final class FollowSinkStage {
       SinglePeerValidationWindow singlePeerValidationWindow) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static FollowSinks compose(
       BootConfigStage.BootConfig bootConfig,
@@ -110,7 +110,9 @@ final class FollowSinkStage {
             // EbFoldingBlockSink folds by — so a certified EB's txs are drained at the CertRB,
             // not just racily at the announcing RB. Reuses the parentAnnouncement resolver built
             // above; inert on a non-Leios chain (it short-circuits on a non-Dijkstra header).
-            parentAnnouncement);
+            parentAnnouncement,
+            // WS44: the UTxO slot records each block's forfeited collateral for σ.
+            bootStorage.collateralFees());
     // WS39: every live application and rollback of the σ+gov pair goes through this composite, so
     // the settled checkpointer's decision log wraps it here, before any replay or follow uses it.
     if (followSink != null) {

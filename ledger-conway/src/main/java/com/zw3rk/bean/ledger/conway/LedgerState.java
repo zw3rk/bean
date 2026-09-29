@@ -1648,6 +1648,12 @@ public final class LedgerState implements RewardAccountView {
    * than a guessed amount — an under-accrual, never an over-accrual. Callers holding a real UTxO
    * view (the accounting provider) should keep computing the balance themselves and call {@link
    * #accrueFees} directly.
+   *
+   * <p><b>Not used by the σ fold</b> (WS44). That under-accrual left the preprod fee pot short by
+   * 418802660 lovelace over epochs 312–313 (74 invalid transactions without key 17), so {@code
+   * LedgerStateTracker} accrues the balance the UTxO sink resolved and recorded instead ({@code
+   * CollateralFeeRecorder}). Only the offline {@code MultiEraStakingReplay}, which has no UTxO,
+   * still calls this.
    */
   public void accrueCollateralFees(Transaction tx) {
     Transaction.Collateral col = tx.collateral();

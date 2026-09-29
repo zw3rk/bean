@@ -90,7 +90,8 @@ final class StorageStage {
       byte[] snapshotStateBytes,
       LiveUtxo snapshotUtxo,
       SnapshotUtxoStores.Stores stores,
-      com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase) {}
+      com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase,
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees) {}
 
   /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
@@ -155,6 +156,12 @@ final class StorageStage {
         cfg.leiosWire() != NodeConfig.LeiosWire.NONE
             ? new EbTxStore(dbDir.resolve("eb-txs"))
             : null;
+    // WS44: the durable per-block collateral-fee record. The UTxO sink writes the fee each
+    // phase-2-invalid transaction forfeited (its collateral balance resolved in the UTxO); every σ
+    // fold reads it, including the σ-only ones that run without a UTxO. Tiny: only blocks with an
+    // invalid transaction have a record. Lives at db/<net>/collateral-fees.
+    final com.zw3rk.bean.storage.CollateralFeeStore collateralFees =
+        com.zw3rk.bean.storage.CollateralFeeStore.open(dbDir.resolve("collateral-fees"));
     // Relaxed mempool (witness-only), sized + configured for this net; see assembleMempool.
     Mempool mempool =
         assembleMempool(cfg, enforceBootstrapWitnesses, admissionMode, chainDb, leiosParams);
@@ -397,6 +404,7 @@ final class StorageStage {
         snapshotStateBytes,
         snapshotUtxo,
         stores,
-        fromGenesisMempoolBase);
+        fromGenesisMempoolBase,
+        collateralFees);
   }
 }
