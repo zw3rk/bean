@@ -29,6 +29,7 @@ import static com.zw3rk.bean.node.SnapshotBoot.snapshotVerificationPolicy;
 
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore;
@@ -92,8 +93,8 @@ final class StorageStage {
       com.zw3rk.bean.ledger.conway.ProtocolParams fromGenesisMempoolBase) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static BootStorage open(BootConfigStage.BootConfig bootConfig) throws Exception {
     final AdmissionMode admissionMode = bootConfig.admissionMode();
@@ -115,7 +116,8 @@ final class StorageStage {
     final Path snapshotState = bootConfig.snapshotState();
     final NetworkTarget target = bootConfig.target();
     MithrilSnapshotVerification.VerificationPolicy snapshotPolicy =
-        snapshotVerificationPolicy(producerMode, target, insecureSnapshot, enforcePinnedSnapshotRoots);
+        snapshotVerificationPolicy(
+            producerMode, target, insecureSnapshot, enforcePinnedSnapshotRoots);
     SnapshotBundleLoader.Bundle snap =
         loadVerifiedSnapshot(
             snapshotPolicy, target, enforcePinnedSnapshotRoots, snapshotState, ancillaryVkey);
@@ -201,7 +203,13 @@ final class StorageStage {
     final java.util.concurrent.atomic.AtomicReference<LeiosServable> leiosVoteLayerRef =
         new java.util.concurrent.atomic.AtomicReference<>();
     RelayClientWiring.startRelayClients(
-        cfg, target, chainDb, mempool, diffusion, announceBuffer, blockPushFeed,
+        cfg,
+        target,
+        chainDb,
+        mempool,
+        diffusion,
+        announceBuffer,
+        blockPushFeed,
         leiosVoteLayerRef::get);
     int networkId = target.magic() == 764824073L ? 1 : 0; // mainnet = 1, testnets = 0
     // Build (or reuse) the off-heap live UTxO once at boot — the sorted mmap base index (ADR-0010)
@@ -333,7 +341,8 @@ final class StorageStage {
             chainDb,
             snapshotPoint,
             dbDir,
-            ledgerResume.map(v -> v.checkpoint().settledPoint()).orElse(null));
+            ledgerResume.map(v -> v.checkpoint().settledPoint()).orElse(null),
+            EpochSchedule.forNetwork(network));
     snapshotPoint = overlayResume.snapshotPoint();
     final boolean sigmaResume = overlayResume.sigmaResume();
 

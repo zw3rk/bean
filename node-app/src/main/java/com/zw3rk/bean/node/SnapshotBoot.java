@@ -34,10 +34,8 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
-import com.zw3rk.bean.storage.ImmutableDb;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -62,8 +60,8 @@ final class SnapshotBoot {
   private SnapshotBoot() {}
 
   /**
-   * Boot stage: the fast-restart local settled replay on the snapshot path. Extracted verbatim
-   * from {@link FullNodeMain#run}.
+   * Boot stage: the fast-restart local settled replay on the snapshot path. Extracted verbatim from
+   * {@link FullNodeMain#run}.
    */
   static void replaySettledChainIntoCoreSink(
       byte[] snapshotStateBytes,
@@ -104,15 +102,11 @@ final class SnapshotBoot {
   }
 
   /**
-   * Boot stage: the from-genesis (snapshot-less) UTxO volatile-window resume. Extracted
-   * verbatim from {@link FullNodeMain#run}; see the comment inside for why it is confined to the
-   * LSM path.
+   * Boot stage: the from-genesis (snapshot-less) UTxO volatile-window resume. Extracted verbatim
+   * from {@link FullNodeMain#run}; see the comment inside for why it is confined to the LSM path.
    */
   static void replayFromGenesisUtxoWindow(
-      byte[] snapshotStateBytes,
-      LiveUtxo snapshotUtxo,
-      BlockSink foldedUtxoSink,
-      ChainDb chainDb) {
+      byte[] snapshotStateBytes, LiveUtxo snapshotUtxo, BlockSink foldedUtxoSink, ChainDb chainDb) {
     // From-genesis (snapshot-LESS) resume: re-apply the local UTxO volatile window (RCA:
     // lode/research/storage/utxo-resume-loses-volatile-window.md). The block above re-applies the
     // local chain into the whole core sink ONLY on the snapshot path; the from-genesis boot
@@ -157,15 +151,22 @@ final class SnapshotBoot {
       ChainDb chainDb,
       Point snapshotPoint,
       java.nio.file.Path dbDir,
-      Point checkpointPoint) {
+      Point checkpointPoint,
+      EpochSchedule epochs) {
     boolean sigmaResumeEngaged = false;
     if (snapshotUtxo != null && basePoint != null && snapshotUtxo.currentPoint() != null) {
       LedgerPoint resume = snapshotUtxo.currentPoint();
       // TRUST without the pulser sidecar ratifies the next boundary from this epoch's votes
       // (WS25 High 3). A sidecar whose point is not the checkpoint's is ignored. Fresh-fold
       // from the snapshot instead; the snapshot's forced DRComplete is the pulser.
+      //
+      // WS38 L2: the gate must apply the SAME epoch-match check installPulserSidecar applies
+      // (the 3-arg overload), or a sidecar that passes this gate can still fail the install —
+      // engaging TRUST with no freeze, which starts H1's missing-pulser cascade at the very next
+      // boundary.
       boolean trustLedger =
-          trustResume && RatifyMonitor.checkpointCarriesPulserFreeze(dbDir, checkpointPoint);
+          trustResume
+              && RatifyMonitor.checkpointCarriesPulserFreeze(dbDir, checkpointPoint, epochs);
       if (trustResume && !trustLedger) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -234,8 +235,7 @@ final class SnapshotBoot {
    * the same chain, resume on benign checkpoint-lag. Extracted verbatim from the boot sequence
    * (GOD-2); behaviour-identical. Verified by the double-boot from-genesis harness scenario.
    */
-  static void reconcileFromGenesisOverlay(
-      LiveUtxo snapshotUtxo, ChainDb chainDb, Path dbDir) {
+  static void reconcileFromGenesisOverlay(LiveUtxo snapshotUtxo, ChainDb chainDb, Path dbDir) {
     // A recovered closure asked for a re-fold. A diverged overlay looks IDENTICAL to a healthy
     // one by its points, so only this marker can turn the restart into a repair.
     boolean refoldRequired = com.zw3rk.bean.node.leios.LeiosRefoldMarker.present(dbDir);
@@ -584,8 +584,7 @@ final class SnapshotBoot {
 
   /**
    * Resolve the snapshot verification policy (GOD-2 extraction). Split from {@link
-   * #loadVerifiedSnapshot} so the boot can also name the policy on the posture banner
-   * (F-SNAPWARN).
+   * #loadVerifiedSnapshot} so the boot can also name the policy on the posture banner (F-SNAPWARN).
    */
   static MithrilSnapshotVerification.VerificationPolicy snapshotVerificationPolicy(
       boolean producerMode,

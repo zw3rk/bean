@@ -80,11 +80,18 @@ public final class SettledLedgerCheckpointer {
   private long lastWrittenSlot = Long.MIN_VALUE;
 
   /**
-   * Payload of the pulser sidecar for a settled point, or empty when the live monitor has no
-   * freeze for that epoch. Set after the monitor exists. Absent keeps the checkpoint without a
-   * sidecar, and the next boot fresh-folds.
+   * Payload of the pulser sidecar for a settled point, or empty when the live monitor has no freeze
+   * for that epoch. Set after the monitor exists. Absent keeps the checkpoint without a sidecar,
+   * and the next boot fresh-folds.
+   *
+   * <p>WS38 L2: {@code volatile} — {@link #setPulserSidecar} is called once from the boot thread
+   * ({@code ValidationStage}), after the periodic {@code overlay-checkpoint} task ({@code
+   * LocalServicesStage}) has already started reading this field from a different thread. There is
+   * no other synchronization between the two, so without a happens-before edge the checkpoint
+   * thread could keep observing the no-op default indefinitely.
    */
-  private java.util.function.Function<Point, Optional<byte[]>> pulserSidecar = point -> Optional.empty();
+  private volatile java.util.function.Function<Point, Optional<byte[]>> pulserSidecar =
+      point -> Optional.empty();
 
   public void setPulserSidecar(java.util.function.Function<Point, Optional<byte[]>> source) {
     this.pulserSidecar = source == null ? point -> Optional.empty() : source;

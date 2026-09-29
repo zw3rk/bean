@@ -165,6 +165,13 @@ public final class RatifyMonitor implements BlockSink {
    * Whether {@code dbDir} holds a pulser-freeze sidecar whose point is {@code settledPoint} and
    * whose payload decodes. The gov checkpoint codec does not store the freeze (WS29 owns that
    * bump). A checkpoint without a matching sidecar must not be TRUST-resumed.
+   *
+   * <p>WS38 L2: this decode-only check is weaker than {@link #installPulserSidecar}, which also
+   * requires the payload's own encoded epoch to match {@code epochOf(settledPoint)}. A caller that
+   * can supply an {@link EpochSchedule} must use the {@link #checkpointCarriesPulserFreeze(Path,
+   * Point, EpochSchedule)} overload instead — production TRUST-resume does — so the gate and the
+   * install never disagree (a gate that passes a sidecar the install then refuses engages TRUST
+   * with no freeze, and H1's missing-pulser cascade starts at the very next boundary).
    */
   public static boolean checkpointCarriesPulserFreeze(Path dbDir, Point settledPoint) {
     if (dbDir == null || settledPoint == null) {
@@ -173,6 +180,27 @@ public final class RatifyMonitor implements BlockSink {
     try {
       return PulserFreezeSidecarStore.load(dbDir, settledPoint)
           .filter(PulserFreezeSidecarCodec::decodable)
+          .isPresent();
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  /**
+   * As above, additionally requiring the payload's own encoded epoch to equal {@code
+   * epochs.epochOf(settledPoint)} — the same check {@link #installPulserSidecar} applies (WS38 L2).
+   * This is the check a TRUST-resume decision must use.
+   */
+  public static boolean checkpointCarriesPulserFreeze(
+      Path dbDir, Point settledPoint, EpochSchedule epochs) {
+    if (dbDir == null || settledPoint == null || epochs == null) {
+      return false;
+    }
+    try {
+      long epoch = epochs.epochOf(settledPoint.slotNo());
+      return PulserFreezeSidecarStore.load(dbDir, settledPoint)
+          .map(PulserFreezeSidecarCodec::decode)
+          .filter(decoded -> decoded != null && decoded.epoch() == epoch)
           .isPresent();
     } catch (RuntimeException ignored) {
       return false;
