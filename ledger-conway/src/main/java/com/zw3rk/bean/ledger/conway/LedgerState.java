@@ -236,9 +236,11 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * Re-registrations not yet activated: pool id (hex) → the parameters POOLREAP copies onto the
-   * live pool. Seeded from {@code PState.psFutureStakePoolParams}. Empty until that seed, and
-   * cleared at the first boundary. Not applied at seed time — SNAP must still freeze the
-   * pre-activation parameters.
+   * live pool (upstream {@code psFutureStakePoolParams}). Seeded from the snapshot's {@code
+   * PState}, and written by every followed re-registration of an already-registered pool, the
+   * newest row winning ({@code Pool.hs:303-304}). Emptied at each boundary by {@link
+   * #activateFutureStakePools}. Never applied earlier — SNAP must still freeze the pre-activation
+   * parameters on the Conway order.
    */
   private final Map<String, FutureStakePool> futureStakePools = new HashMap<>();
 
@@ -513,12 +515,21 @@ public final class LedgerState implements RewardAccountView {
         case StakeDelegationCerts.PoolDelegation d -> putDelegation(d.staker(), d.poolId());
         case StakeDelegationCerts.PoolRegistration p -> {
           String poolIdHex = HEX.formatHex(p.poolId());
+          boolean reRegistration = registeredPools.containsKey(poolIdHex);
           // C2: a new registration takes effect now, a re-registration at the next boundary.
-          stampPoolRegistration(
-              poolIdHex,
-              registeredPools.containsKey(poolIdHex) ? currentEpoch() + 1 : currentEpoch());
-          putPool(poolIdHex, p.vrfKeyHash());
-          putPoolParams(poolIdHex, p.params());
+          stampPoolRegistration(poolIdHex, reRegistration ? currentEpoch() + 1 : currentEpoch());
+          if (reRegistration) {
+            // WS40 (WS37 H2+H3): cardano-ledger a8202cd7f3 Shelley/Rules/Pool.hs:277-306, the POOL
+            // rule of every era. A re-registration writes only psFutureStakePoolParams (Map.insert:
+            // the newest wins, also over a snapshot-seeded row) and leaves psStakePools alone.
+            // POOLREAP activates it (activateFutureStakePools), after SNAP on the W35 arm and
+            // before it on the W36 arm, so the frozen parameters and the leader VRF follow the
+            // upstream timing of each EPOCH rule.
+            putFutureStakePool(poolIdHex, new FutureStakePool(p.vrfKeyHash(), p.params()));
+          } else {
+            putPool(poolIdHex, p.vrfKeyHash());
+            putPoolParams(poolIdHex, p.params());
+          }
           cancelRetirement(poolIdHex); // a (re-)registration cancels any pending retirement
         }
         case StakeDelegationCerts.PoolRetirement p ->
@@ -968,10 +979,10 @@ public final class LedgerState implements RewardAccountView {
         });
     poolParams.put(hex, params);
     rememberPoolDeposit(hex);
-    // A followed (re-)registration cert is the authoritative CURRENT declaration of the pool's
-    // params (owners/pledge/cost/margin/rewardAccount/relays/metadata) — the byte-exact source the
-    // N2C GetStakePoolParams query must serve, so keep currentPoolParams in lock-step with the
-    // cert.
+    // A new registration, or POOLREAP's activation of a re-registration, is the pool's CURRENT
+    // state (psStakePools: owners/pledge/cost/margin/rewardAccount/relays/metadata) — the
+    // byte-exact source the N2C GetStakePoolParams query must serve (Query.hs queryPoolParameters
+    // reads psStakePools), so keep currentPoolParams in lock-step.
     currentPoolParams.put(hex, params);
     // #38: a pool-registration certificate is the *authoritative* declaration of the pool's relays,
     // so a followed (re-)registration must overwrite whatever the bootstrap snapshot seeded — even
@@ -982,6 +993,24 @@ public final class LedgerState implements RewardAccountView {
     // discovery data. Best-effort discovery data: intentionally NOT rolled back on a reorg (a rare
     // orphaned re-registration leaves at worst a stale peer address, never a validity error).
     poolRelays.put(hex, params.relays());
+  }
+
+  /**
+   * Stage a re-registration: {@code psFutureStakePoolParams[hex] = future}, replacing any pending
+   * row (a chain re-registration or a snapshot seed). Journaled, so a rollback restores the prior
+   * row or its absence.
+   */
+  private void putFutureStakePool(String hex, FutureStakePool future) {
+    FutureStakePool prior = futureStakePools.get(hex);
+    recordUndo(
+        () -> {
+          if (prior == null) {
+            futureStakePools.remove(hex);
+          } else {
+            futureStakePools.put(hex, prior);
+          }
+        });
+    futureStakePools.put(hex, future);
   }
 
   /**
