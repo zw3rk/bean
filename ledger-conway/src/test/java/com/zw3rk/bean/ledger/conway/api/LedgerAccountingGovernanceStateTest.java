@@ -76,7 +76,8 @@ final class LedgerAccountingGovernanceStateTest {
   private static final Credential COLD_2 = Credential.keyHash(bytes(28, 0x75));
 
   /**
-   * The epoch {@link #proposalLivesOneBoundaryPastExpiryAndIsRemovedAtTheNext} tables its action in.
+   * The epoch {@link #proposalLivesOneBoundaryPastExpiryAndIsRemovedAtTheNext} tables its action
+   * in.
    */
   private static final long TABLED_IN = 5L;
 
@@ -564,8 +565,8 @@ final class LedgerAccountingGovernanceStateTest {
 
   /**
    * The tightness pin for the RATIFY expiry boundary. An action tabled in epoch P with {@code
-   * govActionLifetime = L} has {@code gasExpiresAfter = P + L} ({@code Conway/Rules/Gov.hs:417}) and
-   * is removed only once {@code gasExpiresAfter < reCurrentEpoch} ({@code
+   * govActionLifetime = L} has {@code gasExpiresAfter = P + L} ({@code Conway/Rules/Gov.hs:417})
+   * and is removed only once {@code gasExpiresAfter < reCurrentEpoch} ({@code
    * Conway/Rules/Ratify.hs:357}, cardano-ledger {@code 9edd1c66}). {@code reCurrentEpoch} is the
    * epoch that just <em>completed</em>, one behind the boundary being entered: {@code
    * setFreshDRepPulsingState eNo} builds the pulser at the boundary into {@code eNo} with {@code
@@ -574,12 +575,12 @@ final class LedgerAccountingGovernanceStateTest {
    * Governance/DRepPulser.hs:404}).
    *
    * <p>So the action is <b>still tabled</b> at the boundary entering {@code expiresAfter + 1} and
-   * <b>gone</b> entering {@code expiresAfter + 2} — both directions asserted below, because only the
-   * pair pins the boundary. Upstream pins the same pair end to end in {@code
+   * <b>gone</b> entering {@code expiresAfter + 2} — both directions asserted below, because only
+   * the pair pins the boundary. Upstream pins the same pair end to end in {@code
    * Test/Cardano/Ledger/Conway/Imp/EpochSpec.hs} ("Proposals survive multiple epochs without any
    * activity": with lifetime 4 the proposal survives {@code passNEpochs 5} and is gone after one
-   * more, over the comment {@code -- + 2 epochs to pass to get the desired effect}). bean previously
-   * removed it entering {@code expiresAfter + 1} — one boundary early.
+   * more, over the comment {@code -- + 2 epochs to pass to get the desired effect}). bean
+   * previously removed it entering {@code expiresAfter + 1} — one boundary early.
    */
   @Test
   void proposalLivesOneBoundaryPastExpiryAndIsRemovedAtTheNext() {
@@ -644,6 +645,160 @@ final class LedgerAccountingGovernanceStateTest {
 
     assertEquals(List.of(id), afterExpiry.expired(), "removed entering expiresAfter + 2");
     assertTrue(afterExpiry.state().govState().proposal(id).isEmpty());
+  }
+
+  /**
+   * WS50: {@code enact} used to drop only {@code enactedIds ∪ expiredIds} and return only the
+   * enacted deposits, leaving a descendant of an expired parent tabled with its deposit returning
+   * late, at its own (later) expiry (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Governance/Proposals.hs:465-504} {@code proposalsRemoveWithDescendants}; {@code
+   * Conway/Rules/Epoch.hs:318-333} returns all of {@code allRemovedGovActions} at once; WS45's
+   * preprod case: two live {@code ParameterChange} children of an expired parent). {@link
+   * GovState#idsRemovedByEnactment} computes the whole set; both the removal and the deposit return
+   * must use it.
+   */
+  @Test
+  void enactRemovesAndReturnsTheDepositsOfDescendantsOfAnExpiredParent() {
+    Credential parentReturn = Credential.keyHash(bytes(28, 0x90));
+    Credential child1Return = Credential.keyHash(bytes(28, 0x91));
+    Credential child2Return = Credential.keyHash(bytes(28, 0x92));
+    byte[] parentTx = bytes(32, 0x93);
+    GovActionId parentId = new GovActionId(parentTx, 0);
+    GovAction.ParameterChange parentAction =
+        new GovAction.ParameterChange(
+            Optional.empty(), new CborWriter().writeMapHeader(0).toByteArray(), Optional.empty());
+
+    LedgerAccountingGovernanceState initial =
+        LedgerAccountingGovernanceState.fromSnapshot(
+            new SnapshotGovState(
+                GovState.EMPTY,
+                Map.of(),
+                Ratio.ZERO,
+                Map.of(),
+                List.of(Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty()),
+                new DRepStakeDistribution(Map.of()),
+                Map.of(),
+                Map.of()),
+            VoteDelegationState.EMPTY,
+            Map.of(),
+            0L);
+    LedgerAccountingGovernanceState withParent =
+        initial.apply(
+            parentTx,
+            new Governance.TxGovernance(
+                List.of(new ProposalProcedure(11L, rewardAccount(parentReturn), parentAction)),
+                Map.of()),
+            DelegationCerts.TxDelegations.EMPTY,
+            emptyEvents(),
+            0L,
+            3L,
+            2L); // govActionLifetime 2, tabled epoch 0 -> expiresAfter 2
+
+    byte[] childrenTx = bytes(32, 0x94);
+    GovActionId child1Id = new GovActionId(childrenTx, 0);
+    GovActionId child2Id = new GovActionId(childrenTx, 1);
+    GovAction.ParameterChange child1Action =
+        new GovAction.ParameterChange(
+            Optional.of(parentId),
+            new CborWriter().writeMapHeader(0).toByteArray(),
+            Optional.empty());
+    GovAction.ParameterChange child2Action =
+        new GovAction.ParameterChange(
+            Optional.of(parentId),
+            new CborWriter().writeMapHeader(0).toByteArray(),
+            Optional.empty());
+    LedgerAccountingGovernanceState tabled =
+        withParent.apply(
+            childrenTx,
+            new Governance.TxGovernance(
+                List.of(
+                    new ProposalProcedure(12L, rewardAccount(child1Return), child1Action),
+                    new ProposalProcedure(13L, rewardAccount(child2Return), child2Action)),
+                Map.of()),
+            DelegationCerts.TxDelegations.EMPTY,
+            emptyEvents(),
+            1L,
+            3L,
+            2L); // govActionLifetime 2, tabled epoch 1 -> expiresAfter 3, still live
+
+    LedgerState ledger = ledgerAt(4L);
+    ledger.seedRegisteredStake(List.of(parentReturn, child1Return, child2Return));
+    ledger.seedProposalDeposits(
+        tabled.govState().tabledProposals(), Map.of(parentId, 2L, child1Id, 3L, child2Id, 3L));
+
+    // Entering epoch 4: reCurrentEpoch (ratify epoch) is 3. The parent (expiresAfter 2) is expired;
+    // both children (expiresAfter 3) are not, individually. Post-bootstrap protocol (major 10) with
+    // no committee: the committee gate for a ParameterChange is unhealthy -> NoVotingThreshold, so
+    // none of the three can ratify regardless of votes -- exactly what isolates the expiry path.
+    Boundary boundary = tabled.enact(ledger, protocolMajor10(), 4L, false);
+
+    assertEquals(List.of(parentId), boundary.expired(), "only the parent's own lifetime expired");
+    assertTrue(boundary.state().govState().proposal(parentId).isEmpty());
+    assertTrue(
+        boundary.state().govState().proposal(child1Id).isEmpty(),
+        "a descendant of an expired action is removed with it");
+    assertTrue(
+        boundary.state().govState().proposal(child2Id).isEmpty(),
+        "a descendant of an expired action is removed with it");
+    assertEquals(11L, ledger.rewardBalanceOf(parentReturn));
+    assertEquals(
+        12L,
+        ledger.rewardBalanceOf(child1Return),
+        "a descendant's deposit returns at the parent's expiry, not its own");
+    assertEquals(
+        13L,
+        ledger.rewardBalanceOf(child2Return),
+        "a descendant's deposit returns at the parent's expiry, not its own");
+  }
+
+  /**
+   * WS50: the same defect, the enactment half. Upstream removes a competing sibling of an enacted
+   * action (same chain purpose, same prev-action parent) together with the enacted one, and returns
+   * both deposits at that boundary ({@code Conway/Governance/Proposals.hs:492-501}).
+   */
+  @Test
+  void enactRemovesAndReturnsTheDepositOfACompetingSiblingOfAnEnactedAction() {
+    GovActionId enactedId = action(0x95, 0);
+    GovActionId siblingId = action(0x96, 0);
+    Credential siblingReturn = Credential.keyHash(bytes(28, 0x97));
+    GovAction.ParameterChange enactedAction =
+        new GovAction.ParameterChange(
+            Optional.empty(), new CborWriter().writeMapHeader(0).toByteArray(), Optional.empty());
+    GovAction.ParameterChange siblingAction =
+        new GovAction.ParameterChange(
+            Optional.empty(), new CborWriter().writeMapHeader(0).toByteArray(), Optional.empty());
+    GovState gov =
+        GovState.seeded(
+            Map.of(
+                enactedId, new ProposalProcedure(9L, rewardAccount(STAKER), enactedAction),
+                siblingId, new ProposalProcedure(6L, rewardAccount(siblingReturn), siblingAction)),
+            Map.of(enactedId, allYesVotes()));
+    DRep credentialed = new DRep.Credentialed(DREP);
+    LedgerAccountingGovernanceState before =
+        LedgerAccountingGovernanceState.fromSnapshot(
+            snapshot(
+                gov,
+                Map.of(enactedId, 10L, siblingId, 10L),
+                Map.of(COLD, 20L),
+                Ratio.of(1L, 2L),
+                new DRepStakeDistribution(Map.of(credentialed, 9L))),
+            VoteDelegationState.restore(Map.of(STAKER, credentialed), Set.of(DREP)),
+            Map.of(COLD, Optional.of(HOT)),
+            0L);
+    LedgerState ledger = ledgerAt(0L);
+    ledger.seedRegisteredStake(List.of(siblingReturn));
+    ledger.seedProposalDeposits(gov.tabledProposals(), Map.of(enactedId, 10L, siblingId, 10L));
+
+    Boundary boundary = before.enact(ledger, protocol(), 1L, false);
+
+    assertEquals(List.of(enactedId), boundary.enacted());
+    assertTrue(boundary.state().govState().proposal(enactedId).isEmpty());
+    assertTrue(
+        boundary.state().govState().proposal(siblingId).isEmpty(),
+        "a competing sibling is removed when its purpose enacts");
+    assertEquals(9L, ledger.rewardBalanceOf(STAKER));
+    assertEquals(
+        6L, ledger.rewardBalanceOf(siblingReturn), "the competing sibling's deposit returns too");
   }
 
   private static SnapshotGovState snapshot(
@@ -733,6 +888,33 @@ final class LedgerAccountingGovernanceStateTest {
     for (int index = 0; index < 31; index++) {
       if (index == 12) {
         writer.writeArrayHeader(2).writeUInt(9L).writeUInt(0L);
+      } else if (index == 22) {
+        writeRatios(writer, 5);
+      } else if (index == 23) {
+        writeRatios(writer, 10);
+      } else if (index == 24) {
+        writer.writeUInt(1L);
+      } else if (index == 25) {
+        writer.writeUInt(100L);
+      } else {
+        writer.writeUInt(0L);
+      }
+    }
+    return writer.toByteArray();
+  }
+
+  /**
+   * {@link #protocol} with protocol major 10 (post-bootstrap): the DRep-gate waiver and the
+   * committee min-size bypass no longer apply, so a {@code ParameterChange}/{@code
+   * NewConstitution}/{@code HardForkInitiation}/{@code TreasuryWithdrawals} with no healthy
+   * committee cannot ratify by any vote ({@code RatifyThresholds.committeeThreshold}'s {@code
+   * NoVotingThreshold} case).
+   */
+  private static byte[] protocolMajor10() {
+    CborWriter writer = new CborWriter().writeArrayHeader(31);
+    for (int index = 0; index < 31; index++) {
+      if (index == 12) {
+        writer.writeArrayHeader(2).writeUInt(10L).writeUInt(0L);
       } else if (index == 22) {
         writeRatios(writer, 5);
       } else if (index == 23) {

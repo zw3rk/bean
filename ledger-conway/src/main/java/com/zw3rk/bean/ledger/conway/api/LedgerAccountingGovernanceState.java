@@ -382,7 +382,18 @@ final class LedgerAccountingGovernanceState {
     RatifyLoop.Outcome outcome =
         GovernanceEnactment.enactForEpoch(govState, rawProtocol, relation, enteredEpoch, inputs);
 
-    ledger.returnEnactedProposalDeposits(outcome.enactedIds());
+    // L-GOVPRUNE: the whole removal set upstream returns deposits for and drops from the tabled
+    // set at this boundary — the enacted ids, the expired ids, and (for a chaining purpose) the
+    // siblings and descendants each of them takes down with it (cardano-ledger a8202cd7f3,
+    // Conway/Governance/Proposals.hs:465-504 proposalsRemoveWithDescendants /
+    // proposalsApplyEnactment; Conway/Rules/Epoch.hs:318-333 returns allRemovedGovActions in one
+    // pass). Computed once so removal and deposit return cannot disagree: this used to remove only
+    // enactedIds ∪ expiredIds and return only the enacted deposits, leaving a sibling of an
+    // enacted action or a descendant of an expired one tabled with its deposit returning late, at
+    // its own (later) expiry.
+    java.util.LinkedHashSet<GovActionId> removed =
+        govState.idsRemovedByEnactment(outcome.enactedIds(), outcome.expiredIds());
+    ledger.returnEnactedProposalDeposits(removed);
     // BEAN-AR-20260818-26: an enacted TreasuryWithdrawals actually moves ADA. Applied HERE, before
     // the proposals are removed below, because this is the last point at which the enacted ids can
     // still be resolved back to their actions.
@@ -393,8 +404,6 @@ final class LedgerAccountingGovernanceState {
         ledger.applyEnactedTreasuryWithdrawals(w.rewardAccounts(), w.coins());
       }
     }
-    List<GovActionId> removed = new ArrayList<>(outcome.enactedIds());
-    removed.addAll(outcome.expiredIds());
     GovState nextGov = govState.removeProposals(removed);
     Map<GovActionId, Long> nextProposalExpiry = new LinkedHashMap<>(proposalExpiry);
     removed.forEach(nextProposalExpiry::remove);
@@ -563,7 +572,8 @@ final class LedgerAccountingGovernanceState {
     // here. The stake snapshot is keyed by the entering epoch and stays as-is. The RATIFY rules
     // below — committee term and DRep expiry — are upstream `reCurrentEpoch` comparisons, and
     // `reCurrentEpoch` is the epoch that just COMPLETED (the pulser is created at the boundary into
-    // eNo and consumed one boundary later; Conway/Rules/Epoch.hs:372, DRepPulser.hs:404). Mixing the
+    // eNo and consumed one boundary later; Conway/Rules/Epoch.hs:372, DRepPulser.hs:404). Mixing
+    // the
     // two is what made bean expire governance state one boundary early.
     long ratifyEpoch = epoch - 1;
     var poolDistribution = ledger.poolDistributionForEpoch(epoch);
