@@ -73,6 +73,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
@@ -899,9 +900,23 @@ public final class MultiPeerFollower {
   // live BlockFetch reader on the channel, possibly one a budget expiry abandoned but could NOT
   // interrupt (MuxChannel.receive parks in awaitUninterruptibly). Single-flighted so a second
   // fetchRange never runs concurrently on the same session and poisons the channel (two readers
-  // stealing each other's messages). Keyed by session identity; the slot is released only when the
-  // fetch TRULY completes (budgetedSessionFetch's whenComplete), never on the mere budget timeout.
-  private final Set<PeerSession> fetchInFlight = ConcurrentHashMap.newKeySet();
+  // stealing each other's messages). Keyed by session identity; the value is a per-fetch TOKEN
+  // (never reused), so releasing the slot is a compare-and-remove (remove(session, token)) that can
+  // only free the attempt that installed it — never a newer attempt's slot. Released synchronously
+  // once that attempt's own read TRULY completes: on success, right after budgetedSessionFetch's
+  // `get` returns; on a budget timeout, only later, from whenComplete, when the abandoned reader
+  // eventually finishes.
+  private final ConcurrentHashMap<PeerSession, Object> fetchInFlight = new ConcurrentHashMap<>();
+
+  /**
+   * Where a completed fetch hands its single-flight removal. Production runs the removal
+   * immediately, which is today's {@code whenComplete} behaviour. A test may defer it and run the
+   * removal later, to prove that the SUCCESS path in {@link #budgetedSessionFetch} does not depend
+   * on this callback having run yet — it releases its own token synchronously once {@code get}
+   * returns.
+   */
+  private volatile Consumer<Runnable> fetchSlotRelease = Runnable::run;
+
   private final Object selectionMonitor = new Object();
   private long adopted; // guarded by selectionMonitor; for throttled progress logging
   // #183 (LF-2): the last wall-clock time a trusted-peer deep-fork RE-ANCHOR was attempted, per
@@ -5239,19 +5254,40 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * Package-visible seam for {@link #fetchSlotRelease}. The hook receives the removal and, in
+   * production, runs it immediately. A test may return without running it and invoke it later.
+   */
+  void setFetchSlotReleaseForTest(Consumer<Runnable> hook) {
+    fetchSlotRelease = hook == null ? Runnable::run : hook;
+  }
+
+  /**
    * FOLLOW-1 (2026-07-13 review §A): run a session body fetch under the reorg budget, releasing the
-   * session's single-flight slot ({@link #fetchInFlight}) only when the fetch TRULY completes —
-   * success, failure, OR the eventual return of a reader a budget timeout abandoned (a mux read
-   * parked in {@code awaitUninterruptibly} cannot be interrupted, so it stays live on the channel).
-   * On budget expiry we return empty but KEEP the slot held, so the next tick single-flights
-   * instead of issuing a second concurrent {@code fetchRange} on the same still-live channel. The
-   * caller must already hold the slot ({@code fetchInFlight.add(session)} returned true). Unlike
-   * {@link #withinBudget} this tracks true completion via a {@link
-   * java.util.concurrent.CompletableFuture} — a plain {@code Future.cancel(true)} cannot, which is
-   * exactly why the abandoned reader lingers.
+   * session's single-flight slot ({@link #fetchInFlight}) only when THIS attempt's fetch TRULY
+   * completes — success, failure, OR the eventual return of a reader a budget timeout abandoned (a
+   * mux read parked in {@code awaitUninterruptibly} cannot be interrupted, so it stays live on the
+   * channel). On budget expiry we return empty but KEEP the slot held, so the next tick
+   * single-flights instead of issuing a second concurrent {@code fetchRange} on the same still-live
+   * channel. The caller must already hold the slot ({@code fetchInFlight.putIfAbsent(session,
+   * token)} returned {@code null}) and passes that same {@code token} in. Unlike {@link
+   * #withinBudget} this tracks true completion via a {@link java.util.concurrent.CompletableFuture}
+   * — a plain {@code Future.cancel(true)} cannot, which is exactly why the abandoned reader
+   * lingers.
+   *
+   * <p>{@code CompletableFuture.get} is not ordered after a registered {@code whenComplete}
+   * dependent — the result is published first, so {@code get} can return before that dependent
+   * runs. Waiting for {@code whenComplete} to release the slot therefore lets a completed-but-not-
+   * yet-drained fetch make the very next sequential fetch on this session single-flight itself out
+   * ({@code CANNOT_FETCH}) even though nothing is actually in flight any more. So the success (and
+   * definite-completion) path releases the slot synchronously, right here, before returning — a
+   * compare-and-remove on {@code token} so it can only ever free THIS attempt's slot, never a fetch
+   * that has since started on the same session. {@code whenComplete} remains registered for the
+   * timeout path (and as a harmless, no-op-if-already-gone backstop otherwise).
    */
   private Optional<List<byte[]>> budgetedSessionFetch(
-      PeerSession session, java.util.concurrent.Callable<Optional<List<byte[]>>> fetch) {
+      PeerSession session,
+      Object token,
+      java.util.concurrent.Callable<Optional<List<byte[]>>> fetch) {
     java.util.concurrent.CompletableFuture<Optional<List<byte[]>>> cf =
         java.util.concurrent.CompletableFuture.supplyAsync(
             () -> {
@@ -5265,16 +5301,26 @@ public final class MultiPeerFollower {
     // Release the single-flight slot exactly when the underlying read finishes — NOT on timeout:
     // the
     // abandoned reader is what still holds the channel, so the slot must outlive the budget wait.
-    cf.whenComplete((r, e) -> fetchInFlight.remove(session));
+    // The hook is the removal itself. Production runs it now; a test may defer it (see the
+    // success-path synchronous release below, which does not depend on this having run).
+    Runnable removeThisSlot = () -> fetchInFlight.remove(session, token);
+    cf.whenComplete((r, e) -> fetchSlotRelease.accept(removeThisSlot));
     try {
-      return cf.get(REORG_FETCH_BUDGET_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+      Optional<List<byte[]>> result =
+          cf.get(REORG_FETCH_BUDGET_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
+      // Completed within budget: this attempt is DONE. Release now rather than trust whenComplete's
+      // ordering relative to the get() we just returned from.
+      removeThisSlot.run();
+      return result;
     } catch (java.util.concurrent.TimeoutException te) {
       return Optional.empty(); // abandoned to its vthread; the slot stays held until whenComplete
     } catch (InterruptedException ie) {
       Thread.currentThread().interrupt();
-      return Optional.empty();
+      return Optional.empty(); // OUR wait was interrupted, not the fetch — it may still be running
     } catch (java.util.concurrent.ExecutionException ee) {
-      return Optional.empty(); // the fetch threw — a failed fetch, retried next tick
+      // The fetch threw — but it definitely finished, unlike a timeout's still-live reader.
+      removeThisSlot.run();
+      return Optional.empty();
     }
   }
 
@@ -5298,9 +5344,11 @@ public final class MultiPeerFollower {
       // or the eager path which also routes through here) then runs two concurrent BlockFetch
       // readers that steal each other's messages — a poisoned channel until forceReconnectAll. So
       // while a fetch is in flight, skip this one and retry next tick; the slot is released only
-      // when
-      // the read TRULY completes (budgetedSessionFetch's whenComplete), never on the mere timeout.
-      if (!fetchInFlight.add(session)) {
+      // when THIS attempt's read TRULY completes — synchronously on success (budgetedSessionFetch),
+      // or via whenComplete on the mere timeout's eventual abandoned-reader return. A fresh, never-
+      // reused token makes the release a compare-and-remove, so it can only ever free THIS attempt.
+      Object token = new Object();
+      if (fetchInFlight.putIfAbsent(session, token) != null) {
         logFetchFailure(
             headers, "single-flight — a prior body fetch is still in flight on the session");
         return Optional.empty();
@@ -5312,6 +5360,7 @@ public final class MultiPeerFollower {
       Optional<List<byte[]>> fetched =
           budgetedSessionFetch(
               session,
+              token,
               () ->
                   Optional.ofNullable(
                       session.fetchRange(
