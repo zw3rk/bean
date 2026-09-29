@@ -1005,17 +1005,22 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
-   * Proposals {@code proposalsApplyEnactment} drops because one of {@code epoch}'s enacted actions
-   * took their place: the siblings of each enacted id and those siblings' descendants. Not the
-   * enacted ids (those are {@link #enactedIdsForEpoch}) and not the expiry set (the ledger returns
-   * those from each action's own lifetime).
+   * Every other proposal {@code proposalsApplyEnactment} drops at {@code epoch}'s boundary: the
+   * descendants of each expired action, and the siblings of each enacted action with their
+   * descendants. Not the enacted ids (those are {@link #enactedIdsForEpoch}) and not the expired
+   * ids themselves (the ledger returns those from each action's own lifetime, {@code
+   * LedgerState.refundExpiredProposalDeposits}).
    *
-   * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Proposals.hs:503-555}: expiry is
-   * removed first, then each enacted id contributes {@code removedDueToEnactment}. The set is
-   * {@link #idsRemovedByThisOutcome}, the same call {@link #freezePrunedProposals} uses, minus the
-   * enacted and expired ids. Called at the same instant as {@link #enactedIdsForEpoch}, before
-   * {@link #applyBlock} prunes. Best-effort empty on failure, so a throw cannot stall the boundary
-   * or drop the enacted return.
+   * <p>cardano-ledger {@code a8202cd7f3}, {@code Conway/Governance/Proposals.hs:503-555}: {@code
+   * proposalsRemoveWithDescendants expiredGais} runs first ({@code :465-481}), then each enacted id
+   * contributes {@code removedDueToEnactment}; {@code Conway/Rules/Epoch.hs:318-333} returns the
+   * deposits of all of them at once. A descendant of an expired action keeps its own, later
+   * lifetime, so without this answer its deposit would return epochs late (WS45: preprod {@code
+   * 9b3fc0fa…#0} and {@code 4f2b214e…#0}, children of {@code 78a9aafe…#0}, removed entering 313).
+   * The set is {@link #idsRemovedByThisOutcome}, the same call {@link #freezePrunedProposals} uses,
+   * minus the enacted and expired ids. Called at the same instant as {@link #enactedIdsForEpoch},
+   * before {@link #applyBlock} prunes. Best-effort empty on failure, so a throw cannot stall the
+   * boundary or drop the enacted return.
    */
   public synchronized List<GovActionId> removedDueToEnactmentForEpoch(long epoch) {
     RatifyLoop.Outcome outcome;

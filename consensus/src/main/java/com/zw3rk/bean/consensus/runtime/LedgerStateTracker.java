@@ -122,9 +122,12 @@ public final class LedgerStateTracker
   private LongFunction<Collection<Governance.GovActionId>> enactedIdsForEpoch = e -> List.of();
 
   /**
-   * Epoch → deposits to return because an enactment removed them, other than the enacted ids
-   * themselves. Empty unless the boot wires it. Evaluated at the same instant as {@link
-   * #enactedIdsForEpoch}, so both read the governance state from before that boundary's prune.
+   * Epoch → deposits to return because the boundary removed them, other than the enacted and the
+   * expired ids themselves: the siblings of an enacted action and the descendants of a removed or
+   * expired one. Empty unless the boot wires it; the ledger state alone knows no proposal lineage,
+   * so without it those deposits return only when each proposal's own lifetime ends. Evaluated at
+   * the same instant as {@link #enactedIdsForEpoch}, so both read the governance state from before
+   * that boundary's prune.
    */
   private LongFunction<Collection<Governance.GovActionId>> removedDueToEnactmentForEpoch =
       e -> List.of();
@@ -269,9 +272,9 @@ public final class LedgerStateTracker
   }
 
   /**
-   * Wire the ids whose deposits return at the same boundary as the enacted ones because a
-   * competitor's enactment removed them (siblings and their descendants). Empty keeps the enacted
-   * return unchanged.
+   * Wire the ids whose deposits return at the same boundary as the enacted ones because the
+   * boundary removed them: a competitor's enactment (siblings and their descendants), or an expired
+   * ancestor (its descendants). Empty keeps the enacted return unchanged.
    */
   public synchronized void setRemovedDueToEnactmentForEpoch(
       LongFunction<Collection<Governance.GovActionId>> source) {
