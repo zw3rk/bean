@@ -309,6 +309,11 @@ final class GovernanceBoot {
       // enacted ids (and therefore on the same side of SNAP). The tracked entry is consumed, so
       // the later expiry scan cannot pay them again.
       lst.setRemovedDueToEnactmentForEpoch(rm::removedDueToEnactmentForEpoch);
+      // WS58: the pparams the boundary puts in force, as far as σ keeps them itself — the
+      // govActionLifetime its deposit tracking uses. Like the deposit return, σ follows the
+      // monitor's enacted chain on every boot, whatever -Dcardano.bean.ratify.enact says: the
+      // flag gates only the consensus-visible pparams consumers of ratifyEnactSink above.
+      lst.setEnactedParameterUpdatesForEpoch(rm::enactedParameterUpdatesForEpoch);
       // Conway: after the deposit return (Epoch.hs:376 follows :331). W36: after SNAP.
       // Rewrites stake on the pre-block freeze. It does not change which gov snapshot is
       // stored, or which ids this boundary returns.

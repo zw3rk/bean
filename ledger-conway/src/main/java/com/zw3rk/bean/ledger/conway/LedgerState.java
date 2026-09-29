@@ -2405,6 +2405,54 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * WS58: apply the {@code protocol_param_update} maps of the ParameterChange actions enacted
+   * entering {@code epochInForce}, in enactment order, to the parameters σ keeps itself.
+   *
+   * <p>{@code govActionLifetime}: upstream's GOV rule sets {@code gasExpiresAfter = curEpoch +
+   * govActionLifetime} from the LEDGER environment's pparams (cardano-ledger {@code a8202cd7f3},
+   * {@code Conway/Rules/Gov.hs:409-417,562-563}; the environment is built from the ledger's own
+   * {@code pp}, {@code Conway/Rules/Ledger.hs:368,428}), and those are the pparams the epoch
+   * boundary just put in force ({@code Conway/Rules/Epoch.hs:327}). A proposal tabled in {@code
+   * epochInForce} or later therefore expires after the enacted lifetime, and {@link
+   * #applyTransaction} reads this field for exactly that. Before this call σ kept the lifetime it
+   * was seeded with for ever, so every deposit tabled after an enacted change was returned at the
+   * wrong boundary.
+   *
+   * <p>Journaled on the open block frame (the boundary tick's), so a rollback across the boundary
+   * restores the previous lifetime. An update this cannot decode is skipped and logged; σ keeps the
+   * values it has.
+   */
+  public void applyEnactedParameterUpdates(long epochInForce, List<byte[]> updates) {
+    if (updates == null) {
+      return;
+    }
+    for (byte[] update : updates) {
+      EnactedParamUpdate fields;
+      try {
+        fields = EnactedParamUpdate.decode(update);
+      } catch (RuntimeException unreadable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "WS58: an update enacted for epoch "
+                + epochInForce
+                + " does not decode; σ keeps its parameters: "
+                + unreadable);
+        continue;
+      }
+      fields.govActionLifetime().ifPresent(this::adoptGovActionLifetime);
+    }
+  }
+
+  private void adoptGovActionLifetime(long lifetime) {
+    if (lifetime == govActionLifetime) {
+      return;
+    }
+    long prior = govActionLifetime;
+    recordUndoOnNewestFrame(() -> govActionLifetime = prior);
+    govActionLifetime = lifetime;
+  }
+
+  /**
    * #158 — track a gov action tabled by the followed chain (the fold-path counterpart to {@link
    * #seedProposalDeposits}): its deposit is returned to {@code returnCredential}'s reward balance
    * when it is removed, at the boundary entering {@code expiresAfter + 2} (see {@link

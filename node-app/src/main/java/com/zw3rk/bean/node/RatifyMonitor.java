@@ -1101,21 +1101,50 @@ public final class RatifyMonitor implements BlockSink {
     // L-GOVPARAM: the same enacted set, as parameter updates. Isolated from the ids: a consumer
     // failure must not cost the deposit return its enacted set.
     try {
-      GovState gov = liveGovState.get();
-      List<byte[]> updates = new java.util.ArrayList<>();
-      for (GovActionId id : ids) {
-        if (gov.proposal(id).map(p -> p.action()).orElse(null)
-            instanceof Governance.GovAction.ParameterChange pc) {
-          updates.add(pc.protocolParamUpdate());
-        }
-      }
-      enactedParameterUpdates.accept(epoch, List.copyOf(updates));
+      enactedParameterUpdates.accept(epoch, parameterUpdatesOf(ids));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
           "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not delivered: " + e);
     }
     return ids;
+  }
+
+  /**
+   * WS58: the {@code protocol_param_update} maps of the ParameterChange actions the candidate
+   * enacts entering {@code epoch}, in enactment order — the list the L-GOVPARAM sink receives,
+   * answered to the σ tracker, which applies them to the parameters it keeps itself ({@code
+   * LedgerState.applyEnactedParameterUpdates}). Empty when the candidate cannot be computed, like
+   * {@link #enactedIdsForEpoch}, so a throw never stalls the boundary.
+   */
+  public synchronized List<byte[]> enactedParameterUpdatesForEpoch(long epoch) {
+    List<GovActionId> ids;
+    try {
+      ids = candidateForEpoch(epoch).enactedIds();
+    } catch (RuntimeException e) {
+      return List.of();
+    }
+    try {
+      return parameterUpdatesOf(ids);
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not read: " + e);
+      return List.of();
+    }
+  }
+
+  /** The update maps of the ParameterChange actions among {@code ids}, read from the live gov. */
+  private List<byte[]> parameterUpdatesOf(List<GovActionId> ids) {
+    GovState gov = liveGovState.get();
+    List<byte[]> updates = new ArrayList<>();
+    for (GovActionId id : ids) {
+      if (gov.proposal(id).map(p -> p.action()).orElse(null)
+          instanceof Governance.GovAction.ParameterChange pc) {
+        updates.add(pc.protocolParamUpdate());
+      }
+    }
+    return List.copyOf(updates);
   }
 
   /**

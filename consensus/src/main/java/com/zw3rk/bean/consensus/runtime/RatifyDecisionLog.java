@@ -46,7 +46,8 @@ import java.util.TreeMap;
  * ({@link #bracket} opens and closes each block) and to a phase: before or after that tracker's own
  * fold of the block, read from the tracker's position. The composite runs the one-shot enactor
  * between the governance fold and the σ fold, so the same call can be "after" for one tracker and
- * "before" for the other. σ's deposit-return answers are keyed by block and entered epoch.
+ * "before" for the other. σ's deposit-return answers, and the enacted parameter updates σ applies
+ * at a boundary (WS58), are keyed by block and entered epoch.
  *
  * <p><b>Fail closed.</b> {@link #foldSettled} folds a settled block only after the live composite
  * has finished it; before that it answers {@code false} and the checkpointer writes nothing past
@@ -92,6 +93,9 @@ public final class RatifyDecisionLog {
     final List<Effect> govAfter = new ArrayList<>();
     final Map<Long, List<GovActionId>> enacted = new HashMap<>();
     final Map<Long, List<GovActionId>> removed = new HashMap<>();
+
+    /** WS58: the parameter updates σ applied entering each epoch at this block. */
+    final Map<Long, List<byte[]>> parameterUpdates = new HashMap<>();
 
     Decisions(LedgerPoint block) {
       this.block = block;
@@ -175,6 +179,33 @@ public final class RatifyDecisionLog {
           }
           d.enacted.put(epoch, List.copyOf(enactedIds == null ? List.of() : enactedIds));
           d.removed.put(epoch, List.copyOf(removedIds == null ? List.of() : removedIds));
+        });
+  }
+
+  /**
+   * WS58: σ, folding {@code folding}, was answered these enacted parameter updates for entering
+   * {@code epoch}.
+   */
+  synchronized void sigmaParameterUpdates(LedgerPoint folding, long epoch, List<byte[]> updates) {
+    guarded(
+        () -> {
+          if (open == null || folding == null || !folding.equals(open)) {
+            taint(
+                "σ asked for enacted parameter updates at "
+                    + folding
+                    + " outside the block in flight "
+                    + open);
+            return;
+          }
+          Decisions d = current();
+          if (d == null) {
+            return;
+          }
+          List<byte[]> copy = new ArrayList<>();
+          for (byte[] u : updates == null ? List.<byte[]>of() : updates) {
+            copy.add(u.clone());
+          }
+          d.parameterUpdates.put(epoch, List.copyOf(copy));
         });
   }
 
@@ -387,12 +418,14 @@ public final class RatifyDecisionLog {
   // ------------------------------------------------------------------------------
 
   /**
-   * Serve the settled σ's deposit-return questions from the live answers. A question the live fold
-   * never answered at that block throws and taints; the log never invents an answer.
+   * Serve the settled σ's deposit-return questions, and (WS58) its enacted parameter updates, from
+   * the live answers. A question the live fold never answered at that block throws and taints; the
+   * log never invents an answer.
    */
   public void answerSettled(LedgerStateTracker settledSigma) {
     settledSigma.setEnactedIdsForEpoch(epoch -> answer(true, epoch));
     settledSigma.setRemovedDueToEnactmentForEpoch(epoch -> answer(false, epoch));
+    settledSigma.setEnactedParameterUpdatesForEpoch(this::answerParameterUpdates);
   }
 
   /**
@@ -432,6 +465,25 @@ public final class RatifyDecisionLog {
               + (d == null ? "" : " at " + d.block));
     }
     return ids;
+  }
+
+  /** WS58: the parameter updates the live σ applied entering {@code epoch} at the same block. */
+  private List<byte[]> answerParameterUpdates(long epoch) {
+    Decisions d = settledFolding;
+    List<byte[]> updates = d == null ? null : d.parameterUpdates.get(epoch);
+    if (updates == null) {
+      synchronized (this) {
+        taint(
+            "the settled fold asked for epoch "
+                + epoch
+                + " parameter updates the live fold never gave");
+      }
+      throw new IllegalStateException(
+          "WS58: no live parameter-update decision for epoch "
+              + epoch
+              + (d == null ? "" : " at " + d.block));
+    }
+    return updates;
   }
 
   /**

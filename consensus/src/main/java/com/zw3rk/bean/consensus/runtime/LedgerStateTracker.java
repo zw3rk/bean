@@ -133,6 +133,14 @@ public final class LedgerStateTracker
       e -> List.of();
 
   /**
+   * WS58: epoch → the {@code protocol_param_update} maps of the ParameterChange actions enacted
+   * entering it, in enactment order. σ applies them at that boundary ({@link
+   * LedgerState#applyEnactedParameterUpdates}). Empty unless the boot wires the RATIFY monitor's
+   * answer, and evaluated at the same instant as {@link #enactedIdsForEpoch}.
+   */
+  private LongFunction<List<byte[]>> enactedParameterUpdatesForEpoch = e -> List.of();
+
+  /**
    * WS39: where this LIVE tracker reports what it was told beyond each block, so the settled
    * checkpointer's own tracker can be told the same at the same point. Null on every other tracker.
    */
@@ -302,6 +310,28 @@ public final class LedgerStateTracker
   public synchronized void setRemovedDueToEnactmentForEpoch(
       LongFunction<Collection<Governance.GovActionId>> source) {
     this.removedDueToEnactmentForEpoch = source;
+  }
+
+  /**
+   * WS58: wire the enacted parameter updates σ applies at each boundary (see {@link
+   * #enactedParameterUpdatesForEpoch}). Empty keeps σ's parameters as seeded.
+   */
+  public synchronized void setEnactedParameterUpdatesForEpoch(LongFunction<List<byte[]>> source) {
+    this.enactedParameterUpdatesForEpoch = source == null ? e -> List.of() : source;
+  }
+
+  /**
+   * WS58: apply the parameter updates enacted entering {@code epoch} to σ, inside the boundary's
+   * undo frame. The answer is reported to the settled checkpointer's log like the deposit returns.
+   */
+  private void applyEnactedParameterUpdates(long epoch) {
+    List<byte[]> updates = enactedParameterUpdatesForEpoch.apply(epoch);
+    if (decisionLog != null) {
+      decisionLog.sigmaParameterUpdates(foldingPoint, epoch, updates);
+    }
+    if (updates != null && !updates.isEmpty()) {
+      ledgerState.applyEnactedParameterUpdates(epoch, updates);
+    }
   }
 
   /**
@@ -1075,6 +1105,8 @@ public final class LedgerStateTracker
         // Dropping the tracked entry is bean's deposit-obligation update, and it happens in
         // that return, so the obligation moves before the freeze too.
         ledgerState.tickEpoch(update, depositsReturnedAtBoundary(ledgerState.currentEpoch() + 1));
+        // WS58: the pparams the boundary put in force (Dijkstra Epoch.hs:187). No stake moves.
+        applyEnactedParameterUpdates(ledgerState.currentEpoch());
         // SNAP just froze the mark from the pre-body ledger. Stake in the pulser for this epoch
         // is that mark; the enacted ids above already came from the previous pulser.
         afterEpochTick.accept(ledgerState.currentEpoch());
@@ -1086,6 +1118,8 @@ public final class LedgerStateTracker
         // snapshot is unchanged.
         ledgerState.returnEnactedProposalDeposits(
             depositsReturnedAtBoundary(ledgerState.currentEpoch()));
+        // WS58: the pparams the boundary put in force (Conway Epoch.hs:327). No stake moves.
+        applyEnactedParameterUpdates(ledgerState.currentEpoch());
         afterEpochTick.accept(ledgerState.currentEpoch());
       }
       EpochBoundaryObserver observer = epochBoundaryObserver;
