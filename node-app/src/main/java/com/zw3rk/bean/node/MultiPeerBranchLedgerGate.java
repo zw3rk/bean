@@ -88,15 +88,17 @@ import java.util.function.Consumer;
  * ones. The samples never change a verdict.
  *
  * <p><b>MONITOR is asynchronous.</b> The executor does not call {@link #validate} for MONITOR. It
- * pins the parent state, adopts, then {@link #enqueueMonitor} hands the chunk to one daemon
- * worker. The queue holds at most {@link #MONITOR_QUEUE_BLOCK_BUDGET} blocks, a quarter of k, so a
- * pin cannot sit until the settled frontier has passed it. Past that budget the chunk is dropped
- * and counted under {@link #MONITOR_DROPPED}. The follow thread never waits. A pin whose settled
- * store was flushed after the hand-off is not judged: that is {@link #MONITOR_STALE}, not a
- * divergence. The same skip covers the live-copied DRep delegator index, which has no historical
- * snapshot. ENFORCE still calls {@link #validate} on the follow thread, and a direct {@link
- * #validate} stays synchronous in every mode so a caller that asks for a verdict still gets one on
- * this thread. OFF is not a gate: {@link #configure} returns null.
+ * pins the parent state, adopts, then {@link #enqueueMonitor} hands the chunk to one daemon worker.
+ * The queue holds at most a quarter of this network's k blocks ({@link #monitorQueueBlockBudget()};
+ * mainnet's via {@link #MONITOR_QUEUE_BLOCK_BUDGET} unless {@link #configure} is given the actual
+ * network k), so a pin cannot sit until the settled frontier has passed it. Past that budget the
+ * chunk is dropped and counted under {@link #MONITOR_DROPPED}. The follow thread never waits. A pin
+ * whose settled frontier has moved past its parent by the time the worker gets to it is not judged:
+ * that is {@link #MONITOR_STALE}, not a divergence — a flush that settles layers strictly below the
+ * pin does not, by itself, make it stale. The same skip covers the live-copied DRep delegator
+ * index, which has no historical snapshot. ENFORCE still calls {@link #validate} on the follow
+ * thread, and a direct {@link #validate} stays synchronous in every mode so a caller that asks for
+ * a verdict still gets one on this thread. OFF is not a gate: {@link #configure} returns null.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -137,21 +139,28 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   public static final String MONITOR_STALE = "multipeer_gate_monitor_stale";
 
   /**
-   * Blocks allowed to wait. Mainnet k is {@link ConsensusConstants#MAINNET_SECURITY_PARAM_K}. A
-   * quarter of that stays inside the volatile window: a fetch chunk is at most 512 blocks, and two
-   * of those already exceed this budget, so the old 32-chunk queue (up to ~16k blocks) cannot form.
+   * The default budget: mainnet k ({@link ConsensusConstants#MAINNET_SECURITY_PARAM_K}) over four.
+   * Used only by the overloads and constructors that are not told the network's actual k (tests,
+   * and a harness with no genesis). K-KPARAM (WS33 stale-pin review): production installs the queue
+   * through the 5-arg {@link #configure(BlockValidator, Mode, boolean, AnchoredBranchLedger, int)}
+   * overload with THIS network's resolved k instead — mainnet's k/4 (540) exceeds preview's whole k
+   * (432), so a mainnet-sized budget on preview could hold more than the entire volatile window.
    */
   static final int MONITOR_QUEUE_BLOCK_BUDGET = ConsensusConstants.MAINNET_SECURITY_PARAM_K / 4;
-
-  /** One waiting chunk takes one slot. The block budget above is what rejects a large chunk. */
-  static final int MONITOR_QUEUE_CAPACITY = MONITOR_QUEUE_BLOCK_BUDGET;
 
   private final BlockValidator validator;
   private final Mode mode;
   private final boolean strictWireEnforce;
   private final AnchoredBranchLedger ancestors;
+
   /** Null unless {@link MultiPeerGateTiming#PROPERTY} was true at {@link #configure}. */
   private final MultiPeerGateTiming timing;
+
+  /**
+   * Blocks allowed to wait: a quarter of the network k this gate was configured with (never less
+   * than 1). One waiting chunk still takes one queue slot; this is what rejects a large chunk.
+   */
+  private final int queueBlockBudget;
 
   private final AtomicLong validated = new AtomicLong();
   private final AtomicLong divergent = new AtomicLong();
@@ -160,19 +169,29 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong refused = new AtomicLong();
   private final AtomicLong dropped = new AtomicLong();
   private final AtomicLong stale = new AtomicLong();
+
+  /** Blocks the worker actually judged. Not incremented for a stale pin or a drop. */
+  private final AtomicLong judged = new AtomicLong();
+
   private final AtomicLong workerFaults = new AtomicLong();
-  /** Jobs accepted onto the queue. Paired with {@link #finished} so a test can wait for the drain. */
+
+  /**
+   * Jobs accepted onto the queue. Paired with {@link #finished} so a test can wait for the drain.
+   */
   private final AtomicLong accepted = new AtomicLong();
+
   private final AtomicLong finished = new AtomicLong();
 
-  private final ArrayBlockingQueue<MonitorJob> queue =
-      new ArrayBlockingQueue<>(MONITOR_QUEUE_CAPACITY);
+  private final ArrayBlockingQueue<MonitorJob> queue;
   private final Object budgetLock = new Object();
+
   /** Blocks currently in {@link #queue}. Guarded by {@link #budgetLock}. */
   private int queuedBlocks;
+
   private final AtomicBoolean workerStarted = new AtomicBoolean();
   private volatile Thread worker;
   private volatile boolean closed;
+
   /** Null in production. A harness may observe verdicts; the gate itself keeps none. */
   private volatile Consumer<Verdict> asyncVerdictSink;
 
@@ -205,11 +224,32 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       boolean strictWireEnforce,
       AnchoredBranchLedger ancestors,
       MultiPeerGateTiming timing) {
+    this(
+        validator,
+        mode,
+        strictWireEnforce,
+        ancestors,
+        timing,
+        ConsensusConstants.MAINNET_SECURITY_PARAM_K);
+  }
+
+  /**
+   * @param securityParamK this network's resolved k (K-KPARAM); bounds the MONITOR queue to k/4
+   */
+  private MultiPeerBranchLedgerGate(
+      BlockValidator validator,
+      Mode mode,
+      boolean strictWireEnforce,
+      AnchoredBranchLedger ancestors,
+      MultiPeerGateTiming timing,
+      int securityParamK) {
     this.validator = validator;
     this.mode = mode;
     this.strictWireEnforce = strictWireEnforce;
     this.ancestors = ancestors;
     this.timing = timing;
+    this.queueBlockBudget = Math.max(1, securityParamK / 4);
+    this.queue = new ArrayBlockingQueue<>(queueBlockBudget);
   }
 
   /** The configured mode, read once from {@link #MODE_PROPERTY}. */
@@ -259,18 +299,49 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return configure(validator, mode, strictWireEnforce, null);
   }
 
-  /** As {@link #configure(BlockValidator, Mode, boolean)}, with ancestor-state reconstruction. */
+  /**
+   * As {@link #configure(BlockValidator, Mode, boolean)}, with ancestor-state reconstruction.
+   * Bounds the MONITOR queue to mainnet k / 4 ({@link #MONITOR_QUEUE_BLOCK_BUDGET}) — a caller that
+   * does not know the network (every existing test, and a harness with no genesis) gets mainnet's,
+   * never a smaller network's, so it never under-bounds a network it cannot name. A production
+   * install should use the {@code securityParamK} overload below with the network's own resolved k
+   * instead.
+   */
   public static MultiPeerBranchLedgerGate configure(
       BlockValidator validator,
       Mode mode,
       boolean strictWireEnforce,
       AnchoredBranchLedger ancestors) {
+    return configure(
+        validator, mode, strictWireEnforce, ancestors, ConsensusConstants.MAINNET_SECURITY_PARAM_K);
+  }
+
+  /**
+   * As {@link #configure(BlockValidator, Mode, boolean, AnchoredBranchLedger)}, with the network's
+   * OWN resolved Ouroboros k (K-KPARAM; see {@link SecurityParam#resolve}) bounding the MONITOR
+   * queue to a quarter of it. WS33 stale-pin review: mainnet's k/4 (540) exceeds preview's whole k
+   * (432), so a fixed mainnet-sized budget would let the queue on preview hold more than the entire
+   * volatile window — install this overload, not the mainnet-defaulted one, wherever the network is
+   * known.
+   *
+   * @param securityParamK this network's k, resolved the same way {@code
+   *     MultiPeerConfig.Builder#securityParamK} is (e.g. read back off {@code
+   *     ChainDb#maxRollbackDepth()} rather than re-derived, so the gate's budget cannot drift from
+   *     the store's own bound)
+   */
+  public static MultiPeerBranchLedgerGate configure(
+      BlockValidator validator,
+      Mode mode,
+      boolean strictWireEnforce,
+      AnchoredBranchLedger ancestors,
+      int securityParamK) {
     requireValidatorUnderEnforce(mode, validator != null);
     if (validator == null || mode == Mode.OFF) {
       return null;
     }
     MultiPeerGateTiming samples = MultiPeerGateTiming.enabled() ? new MultiPeerGateTiming() : null;
-    return new MultiPeerBranchLedgerGate(validator, mode, strictWireEnforce, ancestors, samples);
+    return new MultiPeerBranchLedgerGate(
+        validator, mode, strictWireEnforce, ancestors, samples, securityParamK);
   }
 
   /**
@@ -338,7 +409,10 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return refused.get();
   }
 
-  /** Blocks dropped because the monitor queue was full. The counter name is {@link #MONITOR_DROPPED}. */
+  /**
+   * Blocks dropped because the monitor queue was full. The counter name is {@link
+   * #MONITOR_DROPPED}.
+   */
   public long monitorDropped() {
     return dropped.get();
   }
@@ -349,6 +423,16 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
    */
   public long monitorStale() {
     return stale.get();
+  }
+
+  /** Blocks the worker judged. A stale or dropped block is not included. */
+  public long monitorJudged() {
+    return judged.get();
+  }
+
+  /** This instance's queue budget in blocks: a quarter of the network k it was configured with. */
+  public int monitorQueueBlockBudget() {
+    return queueBlockBudget;
   }
 
   /** Throws on the worker. Counted and logged, never handed back to the follow thread. */
@@ -403,12 +487,11 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
   }
 
-  /** False when {@code job} would push the waiting blocks past {@link #MONITOR_QUEUE_BLOCK_BUDGET}. */
+  /** False when {@code job} would push the waiting blocks past {@link #queueBlockBudget}. */
   private boolean offerWithinBudget(MonitorJob job) {
     int blocks = job.branch().size();
     synchronized (budgetLock) {
-      if (blocks > MONITOR_QUEUE_BLOCK_BUDGET
-          || queuedBlocks + blocks > MONITOR_QUEUE_BLOCK_BUDGET) {
+      if (blocks > queueBlockBudget || queuedBlocks + blocks > queueBlockBudget) {
         return false;
       }
       if (!queue.offer(job)) {
@@ -449,8 +532,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   /**
-   * Stop the worker. The current chunk may finish; anything still queued is dropped and counted.
-   * A worker that does not stop within 200 ms is left as a daemon — shutdown abandons it.
+   * Stop the worker. The current chunk may finish; anything still queued is dropped and counted. A
+   * worker that does not stop within 200 ms is left as a daemon — shutdown abandons it.
    */
   public void close() {
     closed = true;
@@ -500,8 +583,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         workerFaults.incrementAndGet();
         LOG.log(
             System.Logger.Level.WARNING,
-            "multi-peer branch ledger gate async worker fault (counted, not propagated): "
-                + thrown,
+            "multi-peer branch ledger gate async worker fault (counted, not propagated): " + thrown,
             thrown);
       } finally {
         finished.incrementAndGet();
@@ -522,6 +604,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
               + " (settled frontier passed the pinned parent; not judged)");
       return;
     }
+    judged.addAndGet(job.branch().size());
     long started = System.nanoTime();
     try {
       Verdict verdict =
@@ -685,8 +768,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       detail.add("phase-2 " + d);
     }
     boolean refusable =
-        !judgement.phase1().isEmpty()
-            || (judged.phase2Enforce() && !judgement.phase2().isEmpty());
+        !judgement.phase1().isEmpty() || (judged.phase2Enforce() && !judgement.phase2().isEmpty());
     return invalidVerdict(String.join("; ", detail), refusable, async);
   }
 

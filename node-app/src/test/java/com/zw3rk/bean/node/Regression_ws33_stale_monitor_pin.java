@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -59,9 +60,12 @@ final class Regression_ws33_stale_monitor_pin {
     try (RawUtxoStore raw =
             RawUtxoStore.build(
                 dir.resolve("base"),
-                List.of(new RawUtxoStore.Entry(txid, 0, conwayTxOut(enterpriseAddress(0x60, 0x11), 5_000_000)))
+                List.of(
+                        new RawUtxoStore.Entry(
+                            txid, 0, conwayTxOut(enterpriseAddress(0x60, 0x11), 5_000_000)))
                     .iterator());
-        LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
       // Flush as soon as the window exceeds 2, so a handful of blocks moves the frontier.
       SnapshotUtxoLsm lsm = new SnapshotUtxoLsm(null, 0, raw, overlay, base, 2, 1, null);
       lsm.apply(point(101), new ConwayBlockBody(List.of()));
@@ -101,6 +105,69 @@ final class Regression_ws33_stale_monitor_pin {
     }
   }
 
+  /**
+   * WS33 stale-pin review, follow-at-tip finding: a 656-block follow-at-tip measurement (a bounded
+   * async backlog against the real ~500-block flush cadence) found the old {@code flushEpoch}
+   * clause alone marked 109/656 blocks (~17%) stale though the settled frontier never reached their
+   * pin — a flush of layers strictly BELOW the pin cannot change what the pinned view answers,
+   * since the pinned handle still holds those layers and the flushed content is the same bytes.
+   * This test drives exactly that: a flush settles points older than the pin while the frontier
+   * stays behind it, and proves both that {@code parentPinStale} says "not stale" and that the
+   * pinned view's answer for an untouched key is unchanged by the flush.
+   */
+  @Test
+  void aFlushBelowThePinDoesNotMarkItStaleAndAnswersStayCorrect(@TempDir java.nio.file.Path dir)
+      throws Exception {
+    byte[] txid = filled(32, 0x22);
+    Transaction.Input seedInput = new Transaction.Input(txid, 0);
+    LedgerPoint base = new LedgerPoint(200, hash(2));
+    try (RawUtxoStore raw =
+            RawUtxoStore.build(
+                dir.resolve("base"),
+                List.of(
+                        new RawUtxoStore.Entry(
+                            txid, 0, conwayTxOut(enterpriseAddress(0x60, 0x22), 7_000_000)))
+                    .iterator());
+        LsmUtxoStore overlay =
+            LsmUtxoStore.create(dir.resolve("overlay"), BloomFilter.DEFAULT_BITS_PER_KEY)) {
+      // maxHistory=4, flushEvery=2: small, exact numbers so the fold boundaries are predictable.
+      SnapshotUtxoLsm lsm = new SnapshotUtxoLsm(null, 0, raw, overlay, base, 4, 2, null);
+      for (int slot = 201; slot <= 205; slot++) {
+        lsm.apply(point(slot), new ConwayBlockBody(List.of()));
+      }
+      // 5 applies over maxHistory=4 settle once (folds the oldest, 201); the pin sits at the
+      // newest.
+      LedgerPoint parent = lsm.currentPoint();
+      assertEquals(205, parent.slot());
+      long frontierBeforeSecondFlush = lsm.settledFrontierSlot();
+      assertEquals(201, frontierBeforeSecondFlush);
+
+      java.util.function.BooleanSupplier pinStale = lsm.parentPinStale(parent);
+      Map<Transaction.Input, UtxoEntry> pinned = lsm.pinnedLiveView();
+      UtxoEntry before = pinned.get(seedInput);
+      assertNotNull(before, "the pin sees the seeded UTxO through the settled backing");
+
+      // Two more applies settle again (folds 202 and 203) — strictly BELOW the pin at 205 — without
+      // the frontier reaching, let alone passing, the pin.
+      lsm.apply(point(206), new ConwayBlockBody(List.of()));
+      lsm.apply(point(207), new ConwayBlockBody(List.of()));
+      long frontierAfterSecondFlush = lsm.settledFrontierSlot();
+      assertTrue(frontierAfterSecondFlush > frontierBeforeSecondFlush, "a real flush happened");
+      assertTrue(
+          frontierAfterSecondFlush < parent.slot(),
+          "but strictly below the pinned parent — this is the below-the-pin case");
+
+      assertFalse(
+          pinStale.getAsBoolean(),
+          "a flush of layers below the pin must not mark it stale (K-KPARAM / WS33 stale-pin"
+              + " review)");
+      assertEquals(
+          before,
+          pinned.get(seedInput),
+          "the pinned view's answer for an untouched key is unchanged by a flush below it");
+    }
+  }
+
   @Test
   void queueDropsOnceTheBlockBudgetIsReached() throws Exception {
     int budget = MultiPeerBranchLedgerGate.MONITOR_QUEUE_BLOCK_BUDGET;
@@ -124,11 +191,70 @@ final class Regression_ws33_stale_monitor_pin {
       while (judgeThread.get() == null && System.nanoTime() < deadline) {
         Thread.onSpinWait();
       }
-      assertNotNull(judgeThread.get(), "the worker must take the first chunk before the queue fills");
+      assertNotNull(
+          judgeThread.get(), "the worker must take the first chunk before the queue fills");
       gate.enqueueMonitor(gate.captureForMonitor(null, true, copies(4, chunk)));
-      assertEquals(0, gate.monitorDropped(), "the first 512-block chunk is inside the block budget");
+      assertEquals(
+          0, gate.monitorDropped(), "the first 512-block chunk is inside the block budget");
       gate.enqueueMonitor(gate.captureForMonitor(null, true, copies(5, chunk)));
-      assertEquals(chunk, gate.monitorDropped(), "the second 512-block chunk is dropped and counted");
+      assertEquals(
+          chunk, gate.monitorDropped(), "the second 512-block chunk is dropped and counted");
+    } finally {
+      release.countDown();
+      gate.close();
+    }
+  }
+
+  /**
+   * WS33 stale-pin review: mainnet k/4 (540, {@link
+   * MultiPeerBranchLedgerGate#MONITOR_QUEUE_BLOCK_BUDGET}) exceeds preview's WHOLE k (432), so a
+   * gate installed for preview must bound its queue to preview's k/4 (108), not mainnet's — else
+   * the queue could hold more than the entire volatile window on that network.
+   */
+  @Test
+  void queueBudgetUsesTheConfiguredNetworkKNotMainnets() throws Exception {
+    int previewBudget = SecurityParam.PREVIEW_SECURITY_PARAM_K / 4;
+    assertEquals(108, previewBudget);
+    assertTrue(
+        previewBudget < MultiPeerBranchLedgerGate.MONITOR_QUEUE_BLOCK_BUDGET,
+        "preview's budget must be tighter than the mainnet-defaulted constant");
+
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicReference<String> judgeThread = new AtomicReference<>();
+    BlockValidator validator = new BlockValidator(blocking(release, judgeThread), null, -1);
+    MultiPeerBranchLedgerGate gate =
+        MultiPeerBranchLedgerGate.configure(
+            validator,
+            MultiPeerBranchLedgerGate.Mode.MONITOR,
+            false,
+            null,
+            SecurityParam.PREVIEW_SECURITY_PARAM_K);
+    assertNotNull(gate);
+    assertEquals(
+        previewBudget,
+        gate.monitorQueueBlockBudget(),
+        "the installed gate's queue budget is THIS network's k/4");
+    byte[] raw = conwayBlockWith(3, txBody(SEED_TXID, 0, SCRIPT_ADDR, 9_000_000, 100_000));
+    try {
+      gate.enqueueMonitor(gate.captureForMonitor(null, true, List.of(fork(3, raw))));
+      long deadline = System.nanoTime() + 2_000_000_000L;
+      while (judgeThread.get() == null && System.nanoTime() < deadline) {
+        Thread.onSpinWait();
+      }
+      assertNotNull(
+          judgeThread.get(), "the worker must take the first block before the queue fills");
+      int chunk = 60;
+      assertTrue(chunk <= previewBudget, "one 60-block chunk still fits preview's budget");
+      assertTrue(
+          chunk * 2 > previewBudget,
+          "two 60-block chunks exceed preview's k/4 (108) though not mainnet's (540)");
+      gate.enqueueMonitor(gate.captureForMonitor(null, true, copies(4, chunk)));
+      assertEquals(0, gate.monitorDropped(), "the first 60-block chunk is inside preview's budget");
+      gate.enqueueMonitor(gate.captureForMonitor(null, true, copies(5, chunk)));
+      assertEquals(
+          chunk,
+          gate.monitorDropped(),
+          "the second chunk is dropped under preview's tighter budget, not mainnet's");
     } finally {
       release.countDown();
       gate.close();

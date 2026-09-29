@@ -27,7 +27,6 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
-import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
@@ -37,7 +36,6 @@ import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
-import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.localclient.ChainNodeQueryState;
@@ -589,7 +587,11 @@ final class MultiPeerFollowBoot {
             branchBlockValidator,
             gateMode,
             StrictWireValidation.enforcementConfigured(),
-            branchAncestorLedger);
+            branchAncestorLedger,
+            // K-KPARAM (WS33 stale-pin review): bound the MONITOR queue to a quarter of THIS
+            // network's k, read back off the store exactly as .securityParamK(...) above does, not
+            // mainnet's — mainnet k/4 (540) exceeds preview's whole k (432).
+            chainDb.maxRollbackDepth());
     if (gate != null) {
       follower.setBranchLedgerValidator(gate);
     }

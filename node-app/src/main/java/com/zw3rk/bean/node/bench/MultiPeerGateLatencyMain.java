@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.bench;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
@@ -27,8 +28,6 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
-import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
-import com.zw3rk.bean.storage.RawUtxoStore;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
@@ -48,8 +47,11 @@ import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
 import com.zw3rk.bean.node.ReorgCoordinator;
+import com.zw3rk.bean.node.SecurityParam;
+import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.RawUtxoStore;
 import java.io.IOException;
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
@@ -68,8 +70,8 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * Times the real {@link MultiPeerBranchLedgerGate} on settled blocks.
  *
  * <p>MONITOR adoption is the production hand-off: pin the parent, then enqueue. That is what is
- * compared with OFF. A synchronous {@code validate} still runs first, against the live tip, and
- * its verdict is compared with the worker's verdict after {@code adopt} has moved the tip. The
+ * compared with OFF. A synchronous {@code validate} still runs first, against the live tip, and its
+ * verdict is compared with the worker's verdict after {@code adopt} has moved the tip. The
  * synchronous judge is not part of the adoption time. OFF remains the executor's null check.
  *
  * <pre>
@@ -78,8 +80,13 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  *   --from-chunk N     first chunk whose blocks are timed (earlier chunks are folded, not timed)
  *   --to-chunk N       last chunk timed, inclusive
  *   --warmup N         timed blocks dropped from the percentiles (still folded)
- *   --max-blocks N     cap on blocks that enter the percentiles
+ *   --max-blocks N     cap on blocks that enter the percentiles (or, under --follow-at-tip, adopted)
  *   --scan             decode only: redeemer counts per chunk, no gate and no UTxO
+ *   --follow-at-tip    WS33 stale-pin review: adopt the window one block at a time WITHOUT waiting
+ *                      on the monitor worker between blocks (the real unthrottled hand-off, unlike
+ *                      the default mode's per-block await), draining only once at the end, then
+ *                      report monitorJudged/monitorStale/monitorDropped — the scenario a queue
+ *                      backlog and a mid-window settled-store flush can actually arise in
  * </pre>
  */
 public final class MultiPeerGateLatencyMain {
@@ -102,9 +109,11 @@ public final class MultiPeerGateLatencyMain {
     int warmup = 50;
     int maxBlocks = 0;
     boolean scan = false;
+    boolean followAtTip = false;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--scan" -> scan = true;
+        case "--follow-at-tip" -> followAtTip = true;
         case "--snapshot" -> snapshot = Path.of(args[++i]);
         case "--chunks" -> chunks = Path.of(args[++i]);
         case "--out" -> out = Path.of(args[++i]);
@@ -122,7 +131,7 @@ public final class MultiPeerGateLatencyMain {
           System.Logger.Level.WARNING,
           "usage: gateLatency --snapshot <dir> --chunks <dir> --network <net> --out <file>"
               + " --work <dir> [--from-chunk N --to-chunk N --warmup N --max-blocks N]"
-              + " | --scan");
+              + " | --scan | --follow-at-tip");
       System.exit(2);
       return;
     }
@@ -131,8 +140,13 @@ public final class MultiPeerGateLatencyMain {
       NativeCrypto.requireLibsodiumEd25519();
       NativeCrypto.installLibsodiumBlake2b();
     }
-    int code = scan ? scan(snapshot, chunks, network, out) : measure(
-        snapshot, chunks, network, out, work, fromChunk, toChunk, warmup, maxBlocks);
+    int code =
+        scan
+            ? scan(snapshot, chunks, network, out)
+            : followAtTip
+                ? followAtTip(snapshot, chunks, network, out, work, fromChunk, toChunk, maxBlocks)
+                : measure(
+                    snapshot, chunks, network, out, work, fromChunk, toChunk, warmup, maxBlocks);
     System.exit(code);
   }
 
@@ -213,6 +227,7 @@ public final class MultiPeerGateLatencyMain {
     }
     EpochSchedule epochs = EpochSchedule.forNetwork(network);
     int networkId = NetworkTarget.resolve(network).magic() == 764824073L ? 1 : 0;
+    int securityParamK = resolveSecurityParamK(network);
     ProtocolParams pparams = SnapshotLoader.loadProtocolParams(stateBytes);
     int major = enactedMajor(stateBytes);
     List<Path> files = chunkFiles(chunks);
@@ -226,6 +241,8 @@ public final class MultiPeerGateLatencyMain {
             + epochs.epochOf(point.slot())
             + " major "
             + major
+            + " k "
+            + securityParamK
             + " chunks "
             + files.size()
             + " load "
@@ -242,11 +259,12 @@ public final class MultiPeerGateLatencyMain {
     long unavailable = 0;
     long mismatches = 0;
     long monitorDropped = 0;
+    long monitorStale = 0;
+    long monitorJudged = 0;
     boolean started = false;
     boolean stop = false;
     try (MonitoredRuleSoakMain.TablesBase tablesBase =
-            MonitoredRuleSoakMain.openTablesBase(
-                work, tables, networkId, point, tablesFactory());
+            MonitoredRuleSoakMain.openTablesBase(work, tables, networkId, point, tablesFactory());
         ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
       var utxo = tablesBase.live();
       LedgerStateTracker ledger =
@@ -281,7 +299,7 @@ public final class MultiPeerGateLatencyMain {
       }
       MultiPeerBranchLedgerGate gate =
           MultiPeerBranchLedgerGate.configure(
-              validator, MultiPeerBranchLedgerGate.Mode.MONITOR, false);
+              validator, MultiPeerBranchLedgerGate.Mode.MONITOR, false, null, securityParamK);
       if (gate == null || gate.timing() == null) {
         throw new IllegalStateException("timing flag did not install a recorder");
       }
@@ -359,6 +377,8 @@ public final class MultiPeerGateLatencyMain {
         }
       }
       monitorDropped = gate.monitorDropped();
+      monitorStale = gate.monitorStale();
+      monitorJudged = gate.monitorJudged();
       gate.close();
     } finally {
       deleteRecursively(chainTmp);
@@ -367,6 +387,7 @@ public final class MultiPeerGateLatencyMain {
     double loadEnd = ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
     Map<String, Object> root = new LinkedHashMap<>();
     root.put("network", network);
+    root.put("securityParamK", securityParamK);
     root.put("snapshotSlot", point.slot());
     root.put("enactedProtocolMajor", major);
     root.put("fromChunk", fromChunk);
@@ -380,6 +401,8 @@ public final class MultiPeerGateLatencyMain {
     root.put("divergenceMismatches", mismatches);
     root.put("divergenceMismatchSamples", mismatchSamples);
     root.put("monitorDropped", monitorDropped);
+    root.put("monitorStale", monitorStale);
+    root.put("monitorJudged", monitorJudged);
     root.put("loadStart", loadStart);
     root.put("loadEnd", loadEnd);
     root.put("cpus", cpus);
@@ -401,6 +424,237 @@ public final class MultiPeerGateLatencyMain {
         System.Logger.Level.INFO,
         "wrote " + out + " measured " + rows.size() + " load " + loadStart + " -> " + loadEnd);
     return rows.isEmpty() ? 2 : 0;
+  }
+
+  /**
+   * The network's k for the harness's {@code --network preview|preprod|mainnet} (K-KPARAM; see
+   * {@link SecurityParam#published}), since the harness runs off chunk files, not a genesis. Falls
+   * back to mainnet's k for any other magic, so an unrecognised network is never under-bounded.
+   */
+  private static int resolveSecurityParamK(String network) {
+    return SecurityParam.published(NetworkTarget.resolve(network).magic())
+        .orElse(ConsensusConstants.MAINNET_SECURITY_PARAM_K);
+  }
+
+  /**
+   * WS33 stale-pin review: the default {@link #measure} times each block with {@link #timeOne},
+   * which calls {@link MultiPeerBranchLedgerGate#awaitMonitor} — draining the queue — before
+   * adopting the next block. That can never build a backlog, so it cannot exercise the scenario the
+   * review asked about: a follow thread that races ahead of the worker across a settled-store flush
+   * (see {@code SnapshotUtxoLsm.noteFlush}, called from every {@code flushEvery}-block settle fold
+   * — {@code SnapshotUtxoLsm.applyDiff}). This mode reproduces the real, unthrottled {@code
+   * ChainDbReorgExecutor} hand-off instead: capture the parent pin, adopt, enqueue — one block at a
+   * time, with NO wait in between — and drains only once, after the whole window has been adopted.
+   * {@code monitorJudged}/{@code monitorStale}/{@code monitorDropped} are read off the gate
+   * afterward, exactly as production would expose them.
+   */
+  private static int followAtTip(
+      Path snapshot,
+      Path chunks,
+      String network,
+      Path out,
+      Path work,
+      Integer fromChunk,
+      Integer toChunk,
+      int maxBlocks)
+      throws IOException {
+    Path ledgerDir = ledgerDir(snapshot);
+    byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
+    Path tables = ledgerDir.resolve("tables");
+    LedgerPoint point = SnapshotLoader.loadChainPoint(stateBytes);
+    if (point == null) {
+      throw new IllegalArgumentException("snapshot has no chain point: " + ledgerDir);
+    }
+    EpochSchedule epochs = EpochSchedule.forNetwork(network);
+    int networkId = NetworkTarget.resolve(network).magic() == 764824073L ? 1 : 0;
+    int securityParamK = resolveSecurityParamK(network);
+    ProtocolParams pparams = SnapshotLoader.loadProtocolParams(stateBytes);
+    int major = enactedMajor(stateBytes);
+    List<Path> files = chunkFiles(chunks);
+    double loadStart = ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
+    int cpus = Runtime.getRuntime().availableProcessors();
+    LOG.log(
+        System.Logger.Level.INFO,
+        "follow-at-tip snapshot slot "
+            + point.slot()
+            + " network "
+            + network
+            + " k "
+            + securityParamK
+            + " chunks "
+            + files.size()
+            + " load "
+            + loadStart
+            + " cpus "
+            + cpus);
+
+    Files.createDirectories(work);
+    Path chainTmp = Files.createTempDirectory(work, "chain-");
+    long foldedBefore = 0;
+    long measured = 0;
+    boolean started = false;
+    boolean stop = false;
+    boolean drained;
+    long queueBlockBudget;
+    long monitorJudged;
+    long monitorStale;
+    long monitorDropped;
+    long adoptWallNanos;
+    try (MonitoredRuleSoakMain.TablesBase tablesBase =
+            MonitoredRuleSoakMain.openTablesBase(work, tables, networkId, point, tablesFactory());
+        ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
+      var utxo = tablesBase.live();
+      LedgerStateTracker ledger =
+          SnapshotLedgerStateFactory.build(
+              stateBytes,
+              utxo,
+              network,
+              true,
+              Optional.<SnapshotLedgerStateFactory.GenesisBootstrap>empty(),
+              Optional.<LedgerCheckpointResume.Validated>empty(),
+              20L,
+              MAX_LOVELACE,
+              FORWARD_UNDO);
+      if (ledger == null) {
+        throw new IllegalStateException("snapshot did not produce a ledger-state tracker");
+      }
+      GovernanceTracker governance = governance(stateBytes, epochs);
+      BlockValidator validator = new BlockValidator(utxo.liveView(), pparams, networkId, false);
+      validator.setSlotTime(SlotTime.forNetwork(network));
+      validator.setEpochOfSlot(epochs::epochOf);
+      validator.setEnactedProtocolMajor(() -> major);
+      validator.setTreasury(ledger::treasuryInEpoch);
+      validator.setRewardAccounts(ledger);
+      validator.setRewardHistory(ledger::lookupAt);
+      validator.setDRepDelegations(
+          staker -> governance.delegationState().delegationOf(staker).isPresent());
+      validator.setDrepStateSource(governance::delegationState);
+      validator.setGovStateSource(governance::govState);
+      if (utxo instanceof SnapshotUtxoLsm lsm) {
+        validator.setParentUtxoPin(lsm::pinnedLiveView);
+        validator.setParentPinClock(lsm::parentPinStale);
+      }
+      MultiPeerBranchLedgerGate gate =
+          MultiPeerBranchLedgerGate.configure(
+              validator, MultiPeerBranchLedgerGate.Mode.MONITOR, false, null, securityParamK);
+      if (gate == null) {
+        throw new IllegalStateException("MONITOR gate did not install");
+      }
+      BlockSink sink = new CompositeBlockSink(List.of(utxo, ledger, governance));
+      byte[] pointHash = point.hash();
+
+      long start = System.nanoTime();
+      for (Path file : files) {
+        if (stop) {
+          break;
+        }
+        int number = chunkNumber(file);
+        boolean inWindow =
+            (fromChunk == null || number >= fromChunk) && (toChunk == null || number <= toChunk);
+        if (toChunk != null && number > toChunk && started) {
+          break;
+        }
+        byte[] bytes = Files.readAllBytes(file);
+        for (ImmutableChunk.Block block : ImmutableChunk.blocks(bytes)) {
+          BlockView view = BlockView.decode(block.raw());
+          if (!view.isConway() && !view.isDijkstra()) {
+            if (started) {
+              throw new IllegalStateException(
+                  "non-Conway block after the snapshot point in " + file.getFileName());
+            }
+            continue;
+          }
+          byte[] hash = view.headerHash();
+          if (!started) {
+            if (Arrays.equals(hash, pointHash)) {
+              continue;
+            }
+            if (!Arrays.equals(view.header().prevHash(), pointHash)) {
+              continue;
+            }
+            started = true;
+          }
+          if (!inWindow) {
+            adopt(chainDb, sink, view);
+            foldedBefore++;
+            if (foldedBefore % 2000 == 0) {
+              LOG.log(System.Logger.Level.INFO, "folded " + foldedBefore + " before the window");
+            }
+            continue;
+          }
+          if (maxBlocks > 0 && measured >= maxBlocks) {
+            stop = true;
+            break;
+          }
+          // The real production hand-off (ChainDbReorgExecutor): pin the parent, adopt, enqueue.
+          // No synchronous judge (MONITOR never calls one on this thread) and no wait — the follow
+          // thread must never block on the worker, so neither does this loop.
+          LedgerPoint parent = ledger.appliedPoint().orElse(point);
+          ReorgCoordinator.ForkBlock fork = fork(view, block.raw());
+          Object handoff = gate.captureForMonitor(parent, true, List.of(fork));
+          adopt(chainDb, sink, view);
+          gate.enqueueMonitor(handoff);
+          measured++;
+          if (measured % 100 == 0) {
+            LOG.log(System.Logger.Level.INFO, "follow-at-tip adopted " + measured);
+          }
+        }
+      }
+      adoptWallNanos = System.nanoTime() - start;
+      try {
+        drained = gate.awaitMonitor(Duration.ofMinutes(10));
+      } catch (InterruptedException interrupted) {
+        Thread.currentThread().interrupt();
+        drained = false;
+      }
+      queueBlockBudget = gate.monitorQueueBlockBudget();
+      monitorJudged = gate.monitorJudged();
+      monitorStale = gate.monitorStale();
+      monitorDropped = gate.monitorDropped();
+      gate.close();
+    } finally {
+      deleteRecursively(chainTmp);
+    }
+
+    double loadEnd = ManagementFactory.getOperatingSystemMXBean().getSystemLoadAverage();
+    Map<String, Object> root = new LinkedHashMap<>();
+    root.put("mode", "follow-at-tip");
+    root.put("network", network);
+    root.put("securityParamK", securityParamK);
+    root.put("queueBlockBudget", queueBlockBudget);
+    root.put("snapshotSlot", point.slot());
+    root.put("fromChunk", fromChunk);
+    root.put("toChunk", toChunk);
+    root.put("foldedBeforeWindow", foldedBefore);
+    root.put("measuredBlocks", measured);
+    root.put("drainedWithinTimeout", drained);
+    root.put("monitorJudged", monitorJudged);
+    root.put("monitorStale", monitorStale);
+    root.put("monitorDropped", monitorDropped);
+    root.put("adoptWallMs", Math.round(adoptWallNanos / 1_000.0) / 1_000.0);
+    root.put("loadStart", loadStart);
+    root.put("loadEnd", loadEnd);
+    root.put("cpus", cpus);
+    write(out, root);
+    LOG.log(
+        System.Logger.Level.INFO,
+        "wrote "
+            + out
+            + " follow-at-tip measured "
+            + measured
+            + " judged "
+            + monitorJudged
+            + " stale "
+            + monitorStale
+            + " dropped "
+            + monitorDropped
+            + " drained "
+            + drained
+            + " load "
+            + loadStart
+            + " -> "
+            + loadEnd);
+    return measured == 0 ? 2 : 0;
   }
 
   private static Row timeOne(
@@ -464,9 +718,8 @@ public final class MultiPeerGateLatencyMain {
   }
 
   /**
-   * The production OFF path: the executor reads a null gate and does not call {@code validate}.
-   * The holder cell stays null. The load is real, so the null check is not a compile-time
-   * constant.
+   * The production OFF path: the executor reads a null gate and does not call {@code validate}. The
+   * holder cell stays null. The load is real, so the null check is not a compile-time constant.
    */
   private static long timeOffBranch() {
     ChainDbReorgExecutor.BranchLedgerValidator ledgerGate = OFF_HOLDER[0];
@@ -672,13 +925,16 @@ public final class MultiPeerGateLatencyMain {
       return;
     }
     try (var paths = Files.walk(dir)) {
-      paths.sorted((a, b) -> b.getNameCount() - a.getNameCount()).forEach(path -> {
-        try {
-          Files.deleteIfExists(path);
-        } catch (IOException ignored) {
-          // best-effort temp cleanup
-        }
-      });
+      paths
+          .sorted((a, b) -> b.getNameCount() - a.getNameCount())
+          .forEach(
+              path -> {
+                try {
+                  Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                  // best-effort temp cleanup
+                }
+              });
     } catch (IOException ignored) {
       // best-effort temp cleanup
     }

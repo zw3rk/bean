@@ -53,8 +53,8 @@ import java.util.AbstractMap;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -114,11 +114,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   private static final String RESTORE_MARKER_SUFFIX = ".restore";
 
   /**
-   * The length above which cardano-ledger's {@code encodeMap} switches from a definite map header to
-   * the indefinite form ({@code Cardano.Ledger.Binary.Encoding.Encoder}) — confirmed byte-for-byte
-   * against a stock cardano-node 11.0.1's LSQ goldens (#98 I6) and already applied to the staking
-   * replies by {@code StakingQueryCodec.writeMapHeader}. Mirrored here so the {@code UTxO} map a
-   * {@code query utxo} reply carries is byte-exact at any size.
+   * The length above which cardano-ledger's {@code encodeMap} switches from a definite map header
+   * to the indefinite form ({@code Cardano.Ledger.Binary.Encoding.Encoder}) — confirmed
+   * byte-for-byte against a stock cardano-node 11.0.1's LSQ goldens (#98 I6) and already applied to
+   * the staking replies by {@code StakingQueryCodec.writeMapHeader}. Mirrored here so the {@code
+   * UTxO} map a {@code query utxo} reply carries is byte-exact at any size.
    */
   private static final int LENGTH_THRESHOLD = 23;
 
@@ -168,12 +168,6 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /** The highest block whose changes are durably flushed into the overlay's runs (resume point). */
   private volatile LedgerPoint settledPoint;
-
-  /**
-   * How many times the settled backing has been flushed. A pin records this. A later flush means
-   * lookups that miss the pinned volatile layers can now see spends that did not exist at the pin.
-   */
-  private volatile long flushEpoch;
 
   private int sinceFlush;
 
@@ -262,17 +256,17 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /**
    * Test-only observability (S-UTXO-STAGE): how many points are still in the volatile window. A
    * fold that throws must leave this untouched — the blocks are not settled, so they are still
-   * volatile. Package-visible so a regression test can pin it directly instead of reaching into
-   * the private field via reflection (cf. {@code GovernanceTracker#retainedDeltaEntryCount}).
+   * volatile. Package-visible so a regression test can pin it directly instead of reaching into the
+   * private field via reflection (cf. {@code GovernanceTracker#retainedDeltaEntryCount}).
    */
   synchronized int volatileWindowSizeForTest() {
     return volatilePoints.size();
   }
 
   /**
-   * Test-only observability (S-UTXO-STAGE): how many folds the undo log retains. A fold that
-   * throws must add nothing here — an entry for a block that was never folded is a phantom, and it
-   * evicts a real one at the {@link #undoBound}.
+   * Test-only observability (S-UTXO-STAGE): how many folds the undo log retains. A fold that throws
+   * must add nothing here — an entry for a block that was never folded is a phantom, and it evicts
+   * a real one at the {@link #undoBound}.
    */
   synchronized int undoLogSizeForTest() {
     return undoLog.size();
@@ -414,9 +408,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       if (settledFlushHookForTest != null) {
         settledFlushHookForTest.accept(slot);
       }
-      UtxoRun run = overlay.flush(slot);
-      noteFlush();
-      return run;
+      return overlay.flush(slot);
     }
 
     @Override
@@ -450,8 +442,8 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
    *
    * <p><b>Performance:</b> an O(n) scan of the snapshot base table plus the overlay's settled live
-   * entries plus the volatile layers — there is no by-address index yet (a future
-   * external-indexer projection, ADR-0011/0022 L3).
+   * entries plus the volatile layers — there is no by-address index yet (a future external-indexer
+   * projection, ADR-0011/0022 L3).
    */
   public byte[] byAddress(byte[] addressSetCbor) {
     // PERF-10: read the generation BEFORE scanning. A mutation that lands mid-scan bumps it, so the
@@ -967,7 +959,6 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       throw new UncheckedIOException("flushing/compacting the UTxO overlay failed", e);
     }
     this.settledPoint = settled;
-    noteFlush();
     checkpoint(settledPoint);
     invalidateQueryCaches();
   }
@@ -1102,19 +1093,25 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   }
 
   /**
-   * Staleness of a pin taken now at {@code parent}. True once a flush has happened since the call,
-   * or the settled frontier has moved past {@code parent}. The pinned handle keeps its volatile
-   * layers, but a miss falls through to this live settled store.
+   * Staleness of a pin taken now at {@code parent}: true once the settled frontier has moved past
+   * {@code parent}. The pinned handle keeps its volatile layers, but a miss falls through to this
+   * live settled store, so once the frontier passes {@code parent} that fallback can answer with a
+   * spend the pin's parent state never saw.
+   *
+   * <p>WS33 stale-pin review: this used to also go stale on ANY flush, including one that only
+   * folded layers strictly below {@code parent} — which cannot change what the pinned view answers,
+   * since the pinned handle still holds those layers and the newly-flushed content is the same
+   * bytes, now durable instead of in-memory (see {@code
+   * Regression_ws33_stale_monitor_pin#aFlushBelowThePinDoesNotMarkItStaleAndAnswersStayCorrect}).
+   * Measured on a 656-block follow-at-tip run (a bounded async backlog against the real ~500-block
+   * flush cadence): that clause alone marked 109/656 blocks (~17%) stale though the frontier had
+   * not reached their pin — exactly the "MONITOR silently loses its signal" failure the review
+   * asked to rule out. The frontier test above is the one condition that can actually invalidate a
+   * pinned lookup, and it alone decides staleness now.
    */
   public synchronized java.util.function.BooleanSupplier parentPinStale(LedgerPoint parent) {
-    long epoch = flushEpoch;
     long parentSlot = parent == null ? Long.MAX_VALUE : parent.slot();
-    return () -> flushEpoch > epoch || settledFrontierSlot() > parentSlot;
-  }
-
-  /** One settled-store flush. Called on the writer thread that owns {@link #flushEpoch}. */
-  private void noteFlush() {
-    flushEpoch++;
+    return () -> settledFrontierSlot() > parentSlot;
   }
 
   /** {@code pinned == null} reads {@link #head} on every lookup. A non-null handle stays put. */
@@ -1188,8 +1185,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       base.forEach(
           (txId, ix, value) -> {
             UtxoKey key = new UtxoKey(txId, ix);
-            if (!(overlay.lookup(txId, ix) instanceof UtxoLookup.Absent)
-                || net.containsKey(key)) {
+            if (!(overlay.lookup(txId, ix) instanceof UtxoLookup.Absent) || net.containsKey(key)) {
               return;
             }
             visitor.visit(
@@ -1518,10 +1514,10 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /**
    * Assemble a {@code UTxO} CBOR map {@code { [txid, ix] => txOut }} in the <b>stock node's</b>
-   * container form: a definite {@code map(n)} up to {@link #LENGTH_THRESHOLD} entries, an indefinite
-   * map closed by a break above it. A definite header for a larger map encodes the same value in
-   * different bytes, which breaks the byte-exactness a differential comparison of {@code query
-   * utxo} replies relies on — and 23 entries is a single wallet address away.
+   * container form: a definite {@code map(n)} up to {@link #LENGTH_THRESHOLD} entries, an
+   * indefinite map closed by a break above it. A definite header for a larger map encodes the same
+   * value in different bytes, which breaks the byte-exactness a differential comparison of {@code
+   * query utxo} replies relies on — and 23 entries is a single wallet address away.
    */
   private static byte[] encodeUtxoMap(Map<Transaction.Input, byte[]> utxo) {
     int size = utxo.size();
