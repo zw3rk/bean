@@ -1,0 +1,125 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node;
+
+import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.LiveUtxo;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.Pots;
+import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
+import com.zw3rk.bean.node.relay.ChainDbChainReader;
+import com.zw3rk.bean.storage.ChainDb;
+import java.util.Objects;
+import java.util.Optional;
+
+/**
+ * The governance half of a snapshot boot's follow sink, for a harness that replays settled blocks
+ * without a running node (the monitored soak). It makes the same calls {@link LedgerStage} makes
+ * ({@code buildGovernance}, {@code buildRatifyMonitor}) and composes the sink in the follower's
+ * order ({@link NodeBootstrap#composeFollowSink}): UTxO, pre-fold capture and governance, the
+ * one-shot and protocol-version enactors, the ledger-state tracker, and the RATIFY monitor last.
+ *
+ * <p>WS45: a ledger-state tracker without the monitor returns only the deposits of proposals whose
+ * own lifetime has ended. The follower also returns, at the same boundary, the enacted ids and
+ * every other id the boundary removes — the siblings of an enacted action and the descendants of an
+ * expired or removed one ({@link RatifyMonitor#removedDueToEnactmentForEpoch}). Without this sink
+ * the soak's proposal-deposit total is not the follower's.
+ *
+ * <p>No block validator or mempool is handed to the enactors, so the harness's own validator keeps
+ * its parameters. The monitor applies nothing consensus-visible unless {@code
+ * -Dcardano.bean.ratify.enact} is set, as on the node.
+ */
+public final class ReplayGovernance {
+
+  /** The governance tracker, the monitor, and the composed follow sink. */
+  public record Wiring(GovernanceTracker governance, RatifyMonitor monitor, BlockSink sink) {}
+
+  private ReplayGovernance() {}
+
+  /**
+   * Build the snapshot-boot governance over {@code ledger} and compose the follow sink.
+   *
+   * @param snapshotStateBytes the snapshot {@code state} the ledger tracker was seeded from
+   * @param utxo the live UTxO the sink applies first
+   * @param chainDb the replay's chain store (the served state's tip reader)
+   * @param network the network name ({@code preview}, {@code preprod}, {@code mainnet})
+   * @param basePoint the snapshot's chain point
+   * @param ledger the snapshot-seeded ledger-state tracker
+   * @throws IllegalStateException when the snapshot does not arm the governance tracker or the
+   *     monitor, so a soak never silently runs without the deposit returns
+   */
+  public static Wiring snapshotBoot(
+      byte[] snapshotStateBytes,
+      LiveUtxo utxo,
+      ChainDb chainDb,
+      String network,
+      LedgerPoint basePoint,
+      LedgerStateTracker ledger) {
+    Objects.requireNonNull(snapshotStateBytes, "snapshotStateBytes");
+    Objects.requireNonNull(utxo, "utxo");
+    Objects.requireNonNull(ledger, "ledger");
+    SnapshotNodeQueryState served =
+        new SnapshotNodeQueryState(snapshotStateBytes, utxo, new ChainDbChainReader(chainDb));
+    FullNodeMain.GovernanceWiring wiring =
+        FullNodeMain.buildGovernance(
+            snapshotStateBytes,
+            served,
+            network,
+            basePoint,
+            false,
+            utxo,
+            Optional.empty(),
+            null,
+            null,
+            () -> ledger.ledgerState().pots().map(Pots::treasury).orElse(0L),
+            Optional.empty(),
+            Optional.empty(),
+            ledger::stageEnactedRewardParams);
+    GovernanceTracker governance = wiring.governanceTracker();
+    if (governance == null) {
+      throw new IllegalStateException("snapshot did not arm the governance tracker");
+    }
+    // StatefulValidationWiring seeds the served major the same way: it is already in force.
+    try {
+      governance.seedProtocolMajor(
+          Math.toIntExact(GovernanceBoot.enactedProtocolMajor(served).getAsLong()));
+    } catch (RuntimeException unreadable) {
+      // keep the compiled-in default, as the node does
+    }
+    RatifyMonitor monitor =
+        FullNodeMain.buildRatifyMonitor(
+            wiring.ratifySeed(), governance, ledger, served, null, null);
+    if (monitor == null) {
+      throw new IllegalStateException("snapshot did not arm the RATIFY monitor");
+    }
+    BlockSink sink =
+        NodeBootstrap.composeFollowSink(
+            utxo,
+            null,
+            governance,
+            wiring.pvEnactor(),
+            wiring.govEnactor(),
+            ledger,
+            null,
+            monitor,
+            null,
+            null);
+    return new Wiring(governance, monitor, sink);
+  }
+}

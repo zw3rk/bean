@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
-import com.zw3rk.bean.consensus.runtime.CompositeBlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
@@ -28,20 +27,18 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.Enact;
-import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
-import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
-import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.BlockValidator;
 import com.zw3rk.bean.node.NativeCrypto;
 import com.zw3rk.bean.node.NetworkTarget;
 import com.zw3rk.bean.node.NodeFollower;
+import com.zw3rk.bean.node.ReplayGovernance;
 import com.zw3rk.bean.node.localclient.RawUtxoBootstrap;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
@@ -65,9 +62,10 @@ import java.util.Optional;
  * <p>Reuses the snapshot UTxO bootstrap from {@link ReplayBenchmarkMain} and the same {@link
  * NodeFollower#adoptDecodedBlock} the benchmark drives. Treasury and DRep delegation come from a
  * snapshot-seeded {@link LedgerStateTracker} and {@link GovernanceTracker}, folded as the sink
- * after each check, which is the order the follower uses. No {@code *.blockEnforce} flag is set.
- * This process turns script-plan <em>counting</em> on when the operator did not already; that flag
- * does not reject.
+ * after each check, which is the order the follower uses. The governance tracker and the RATIFY
+ * monitor are the snapshot boot's own ({@link ReplayGovernance}), so each boundary returns the
+ * deposits the follower returns (WS45). No {@code *.blockEnforce} flag is set. This process turns
+ * script-plan <em>counting</em> on when the operator did not already; that flag does not reject.
  *
  * <pre>
  *   --snapshot &lt;dir&gt;   ledger directory (state + tables), or an ancillary extract
@@ -182,7 +180,9 @@ public final class MonitoredRuleSoakMain {
         sigma = new SigmaOracleCapture.Recorder(ledger);
         ledger.setEpochBoundaryObserver(sigma);
       }
-      GovernanceTracker governance = governance(stateBytes, epochs);
+      ReplayGovernance.Wiring governed =
+          ReplayGovernance.snapshotBoot(stateBytes, utxo, chainDb, network, point, ledger);
+      GovernanceTracker governance = governed.governance();
       BlockValidator validator =
           new BlockValidator(utxo.liveView(), pparams, networkId, false);
       validator.setSlotTime(SlotTime.forNetwork(network));
@@ -194,7 +194,7 @@ public final class MonitoredRuleSoakMain {
           staker -> governance.delegationState().delegationOf(staker).isPresent());
       validator.setGovStateSource(governance::govState);
 
-      BlockSink sink = new CompositeBlockSink(List.of(utxo, ledger, governance));
+      BlockSink sink = governed.sink();
       ReplayCursor cursor = replay(chainDb, sink, validator, chunkFiles, point.hash());
       Map<String, Object> report =
           report(network, point, epochs, epochLength, major, cursor, validator);
@@ -274,18 +274,6 @@ public final class MonitoredRuleSoakMain {
     public void close() {
       stores.close();
     }
-  }
-
-  private static GovernanceTracker governance(byte[] stateBytes, EpochSchedule epochs) {
-    VoteDelegationState votes =
-        VoteDelegationState.restore(
-            SnapshotLoader.loadVoteDelegations(stateBytes),
-            SnapshotGovStateLoader.decodeRegisteredDReps(SnapshotLoader.rawVState(stateBytes)));
-    GovState gov =
-        SnapshotGovStateLoader.decode(SnapshotLoader.rawConwayGovState(stateBytes)).govState();
-    long lifetime =
-        SnapshotLoader.loadGovActionLifetime(SnapshotLoader.rawProtocolParams(stateBytes));
-    return new GovernanceTracker(gov, votes, epochs::epochOf, () -> lifetime);
   }
 
   private static int enactedMajor(byte[] stateBytes) {
