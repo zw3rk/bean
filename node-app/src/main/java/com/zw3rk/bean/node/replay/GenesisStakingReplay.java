@@ -25,10 +25,10 @@ import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
 import com.zw3rk.bean.ledger.conway.Governance.GovAction;
 import com.zw3rk.bean.ledger.conway.Governance.GovActionId;
+import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
-import com.zw3rk.bean.ledger.conway.GovernanceEnactment;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
@@ -69,9 +69,8 @@ import java.util.function.Supplier;
  *
  * <p>This is the multi-era, snapshot-free counterpart of the live-follow wiring in {@code
  * FullNodeMain}; the consensus-critical live path is left untouched. The {@link
- * com.zw3rk.bean.node.RatifyMonitor} is armed on top of the state this builds (the next
- * step), and the ImmutableDb iteration that feeds {@link #applyBlock} is the certification driver
- * (#47).
+ * com.zw3rk.bean.node.RatifyMonitor} is armed on top of the state this builds (the next step),
+ * and the ImmutableDb iteration that feeds {@link #applyBlock} is the certification driver (#47).
  *
  * <p><b>Scope (this increment):</b> the boundary rotation here is the <em>non-reward</em> {@code
  * tickEpoch()} — it rotates the stake snapshots correctly (era-agnostic, already tested) but does
@@ -84,10 +83,11 @@ import java.util.function.Supplier;
  * to the immutable default); not thread-safe — drive from a single replay thread.
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisStakingReplayMain} and {@link Phase2CostModelTracker} — {@code main()} drivers both. Its output is
- * a replayed ledger state for those drivers — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link
+ * GenesisStakingReplayMain} and {@link Phase2CostModelTracker} — {@code main()} drivers both. Its
+ * output is a replayed ledger state for those drivers — a <b>harness result, not consensus
+ * evidence</b>: the node never consults it to accept, reject, forge or serve anything, and a
+ * divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -145,11 +145,12 @@ public final class GenesisStakingReplay {
    * fork, or {@code Long.MAX_VALUE} until one is seen.
    *
    * <p>Deliberately separate from {@link #firstRatifyEpoch}. That field means "the epoch Conway
-   * enactment is ARMED from"; the production driver aligns it with the fork, but callers also use it
-   * purely as a seeding cursor, so gating the hard-fork rule on it discarded a legitimately in-force
-   * update. The era is on the block itself, which is the honest source.
+   * enactment is ARMED from"; the production driver aligns it with the fork, but callers also use
+   * it purely as a seeding cursor, so gating the hard-fork rule on it discarded a legitimately
+   * in-force update. The era is on the block itself, which is the honest source.
    */
   private long conwayFirstEpoch = Long.MAX_VALUE;
+
   private RatifyLoop.Outcome lastCandidate;
 
   // The constitutional committee for RATIFY, assembled from genesis (not from a snapshot's VState):
@@ -276,8 +277,10 @@ public final class GenesisStakingReplay {
 
   /**
    * A sink that folds the block's committee hot-key authorizations into {@link #committeeHotKeys}.
+   * Package-visible (not private) as a test seam: WS49's regression seeds a hot key directly,
+   * without decoding a real {@code auth_committee_hot} certificate from a block fixture.
    */
-  private MultiEraStakingReplay.CommitteeAuthSink committeeAuthSink() {
+  MultiEraStakingReplay.CommitteeAuthSink committeeAuthSink() {
     return new MultiEraStakingReplay.CommitteeAuthSink() {
       @Override
       public void authorize(Credential cold, Credential hot) {
@@ -306,7 +309,8 @@ public final class GenesisStakingReplay {
     // and consumed one boundary later (DRepPulser.hs:404). runEnactment is called with
     // ledgerState.currentEpoch() immediately after tickEpoch, so that value IS the entering epoch.
     //
-    // The sibling sites (SnapshotGovStateLoader.buildInputs, LedgerAccountingGovernanceState.inputs)
+    // The sibling sites (SnapshotGovStateLoader.buildInputs,
+    // LedgerAccountingGovernanceState.inputs)
     // were corrected with the rest of the family; this genesis-replay path was missed, and retired
     // the genesis committee one boundary early — after which no committee-gated action can ratify.
     long epoch = ledgerState.currentEpoch() - 1;
@@ -491,8 +495,8 @@ public final class GenesisStakingReplay {
   /**
    * Apply the pre-Conway pparam updates that take effect entering {@code epoch} — i.e. those the
    * chain adopted at the boundary just crossed: the genesis-quorum winner among the proposals that
-   * voted in {@code epoch - 1} (≥ {@link #updateQuorum} genesis keys submitting an identical
-   * {@code protocol_param_update}), folded as a scalar delta into {@link #preConwayScalarUpdates}
+   * voted in {@code epoch - 1} (≥ {@link #updateQuorum} genesis keys submitting an identical {@code
+   * protocol_param_update}), folded as a scalar delta into {@link #preConwayScalarUpdates}
    * (last-write-wins across epochs). The seed picks these up at the first recurring-enactment
    * boundary ({@link #runEnactment}).
    *
@@ -536,7 +540,8 @@ public final class GenesisStakingReplay {
     while (!due.isEmpty()) {
       Map.Entry<Long, Map<String, byte[]>> adopted = due.pollFirstEntry();
       // BEAN-AR-20260818-30: a pre-Conway proposal that would only take effect AT OR AFTER the hard
-      // fork never takes effect at all. Upstream's translateGovState builds the Conway gov-state from
+      // fork never takes effect at all. Upstream's translateGovState builds the Conway gov-state
+      // from
       // `emptyGovState`, carrying across only curPParams/prevPParams/futurePParams (cardano-ledger
       // 9edd1c66, Conway/Translation.hs:162-172) — the pending PROPOSAL MAPS are not translated, so
       // anything still in flight at the fork is dropped.
@@ -574,8 +579,10 @@ public final class GenesisStakingReplay {
       // Conway/Translation.hs:162-172), so a PPU voted in the LAST pre-Conway epoch never takes
       // effect. bean applies it, which is the divergence.
       //
-      // Gating this on `firstRatifyEpoch` looks right and is wrong: that field means "the epoch from
-      // which Conway enactment is ARMED", which the production driver happens to align with the hard
+      // Gating this on `firstRatifyEpoch` looks right and is wrong: that field means "the epoch
+      // from
+      // which Conway enactment is ARMED", which the production driver happens to align with the
+      // hard
       // fork but which callers also use purely as a seeding cursor —
       // Regression_amed09_preconway_ppu_adoption_boundary arms it at `epoch - 1` just to advance to
       // `epoch`, so the gate discarded a main-window update that is legitimately in force and broke
@@ -797,6 +804,15 @@ public final class GenesisStakingReplay {
    * cold credentials, add/refresh the {@code added} members (cold credential → term-end epoch), and
    * set the new quorum threshold. A no-op for any other action. The new members' hot-key
    * authorizations are folded separately from the replayed {@code auth_committee_hot} certs.
+   *
+   * <p>WS49 item 3: also prunes {@link #committeeHotKeys} to the resulting membership, matching the
+   * production rule ({@code GovernanceTracker.pruneCommitteeHotKeys}, WS48): upstream EPOCH
+   * intersects the committee state with the committee just put in force (cardano-ledger {@code
+   * a8202cd7f3} {@code Conway/Rules/Epoch.hs:325,345-347}), so a removed member's stale key does
+   * not survive to be re-counted if the member is later re-added without a fresh authorization.
+   * This harness has no {@code NoConfidence} handling of its own (class doc: quarantined, its own
+   * committee map, no production rule taken from it), so that boundary's full-clear is out of scope
+   * here.
    */
   void foldIfUpdateCommittee(GovAction action) {
     if (!(action instanceof GovAction.UpdateCommittee uc)) {
@@ -810,6 +826,7 @@ public final class GenesisStakingReplay {
       members.put(added.coldCredential(), added.epoch());
     }
     committeeMembers = Map.copyOf(members);
+    committeeHotKeys.keySet().retainAll(members.keySet());
     committeeThreshold =
         Ratio.of(
             uc.quorum().numerator().longValueExact(), uc.quorum().denominator().longValueExact());
