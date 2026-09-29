@@ -141,8 +141,9 @@ public final class LedgerValidator implements AdmissionRules {
    * L-SDH: whether a {@code script_data_hash} mismatch on the block path rejects the transaction.
    * Off by default ({@code -Dcardano.bean.scriptIntegrity.blockEnforce=true} opts in): the hash
    * binds every live cost-model parameter, so a stale bean cost model would turn this rule into a
-   * reject of every Plutus transaction in every block. Until a follow soak shows zero mismatches the
-   * block path counts ({@link #scriptIntegrityDivergenceCount()}) and logs; the mempool enforces.
+   * reject of every Plutus transaction in every block. Until a follow soak shows zero mismatches
+   * the block path counts ({@link #scriptIntegrityDivergenceCount()}) and logs; the mempool
+   * enforces.
    */
   private boolean scriptIntegrityEnforce = Boolean.getBoolean(SCRIPT_INTEGRITY_BLOCK_ENFORCE);
 
@@ -162,7 +163,9 @@ public final class LedgerValidator implements AdmissionRules {
 
   private final List<String> scriptPlanDetails = new ArrayList<>();
 
-  /** Enable or disable L-SDH enforcement on the block path (see {@link #scriptIntegrityEnforce}). */
+  /**
+   * Enable or disable L-SDH enforcement on the block path (see {@link #scriptIntegrityEnforce}).
+   */
   public void setScriptIntegrityEnforce(boolean enforce) {
     this.scriptIntegrityEnforce = enforce;
   }
@@ -183,9 +186,9 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * Block-path script-purpose plan. Enforcement rejects. Count mode
-   * ({@link ScriptPurposePlan#COUNT_PROPERTY}) records a failure and returns null, so acceptance
-   * stays the default-off path. Both off returns null without building the plan.
+   * Block-path script-purpose plan. Enforcement rejects. Count mode ({@link
+   * ScriptPurposePlan#COUNT_PROPERTY}) records a failure and returns null, so acceptance stays the
+   * default-off path. Both off returns null without building the plan.
    */
   ScriptPurposePlan.Plan followScriptPlan(Transaction tx, WitnessSet witnesses) {
     if (scriptPlanEnforce) {
@@ -328,8 +331,8 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * ISVALID-GAPS item 2: whether a stake credential's account is registered and delegates to a
-   * DRep (a registered DRep, or one of the two predefined ones).
+   * ISVALID-GAPS item 2: whether a stake credential's account is registered and delegates to a DRep
+   * (a registered DRep, or one of the two predefined ones).
    */
   @FunctionalInterface
   public interface DRepDelegationView {
@@ -351,9 +354,9 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * The credentialed-DRep → delegator set {@code clearDRepDelegations} reads. Null leaves an
-   * {@code unreg_drep} unable to name its delegators. An empty answer is not "nobody delegates":
-   * the boolean view above still decides a withdrawal.
+   * The credentialed-DRep → delegator set {@code clearDRepDelegations} reads. Null leaves an {@code
+   * unreg_drep} unable to name its delegators. An empty answer is not "nobody delegates": the
+   * boolean view above still decides a withdrawal.
    */
   public interface DRepDelegatorIndex {
     Set<Credential> delegatorsOf(Credential drep);
@@ -433,20 +436,22 @@ public final class LedgerValidator implements AdmissionRules {
   /** null => {@link #requirePoolVrfKeyNotDuplicated} is not judged (unknown is not a mismatch). */
   private PoolVrfKeyHashSource poolVrfKeyHashSource;
 
-  /** Wire the live VRF-ownership source (see {@link #poolVrfKeyHashSource}); null leaves it inert. */
+  /**
+   * Wire the live VRF-ownership source (see {@link #poolVrfKeyHashSource}); null leaves it inert.
+   */
   public void setPoolVrfKeyHashSource(PoolVrfKeyHashSource source) {
     this.poolVrfKeyHashSource = source;
   }
 
   /**
-   * Which amount test the withdrawal rule applies. See {@link
-   * #requireWithdrawals(Transaction, RewardAccountView.AccountFacts, WithdrawalRule)}.
+   * Which amount test the withdrawal rule applies. See {@link #requireWithdrawals(Transaction,
+   * RewardAccountView.AccountFacts, WithdrawalRule)}.
    */
   public enum WithdrawalRule {
     /**
      * {@code declared == balance} — Shelley's {@code withdrawalsThatDoNotDrainAccounts}, still the
-     * rule for Conway, for {@code prototype-2026w35}, and for a Dijkstra {@code
-     * prototype-2026w36} transaction in Plutus legacy mode.
+     * rule for Conway, for {@code prototype-2026w35}, and for a Dijkstra {@code prototype-2026w36}
+     * transaction in Plutus legacy mode.
      */
     EXACT_DRAIN,
     /**
@@ -462,12 +467,12 @@ public final class LedgerValidator implements AdmissionRules {
    * site that does not arm it stays byte-identical to before, and the Conway era can never acquire
    * the Dijkstra rule by accident.
    *
-   * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the authoritative
-   * source is the DECODED BODY's own generation ({@code DijkstraTransaction.prototype}) — per
-   * transaction, derived from the bytes, and therefore incapable of applying w36 semantics to a w35
-   * or Conway transaction. Only the composition roots that have no decoded Dijkstra body in hand
-   * (the mempool, the dry run, the phase-1 follow monitor) fall back to the armed value, exactly as
-   * the decoders do in {@code decode(byte[])}.
+   * <p>Captured here rather than read from {@link LeiosPrototype#active()} because the
+   * authoritative source is the DECODED BODY's own generation ({@code
+   * DijkstraTransaction.prototype}) — per transaction, derived from the bytes, and therefore
+   * incapable of applying w36 semantics to a w35 or Conway transaction. Only the composition roots
+   * that have no decoded Dijkstra body in hand (the mempool, the dry run, the phase-1 follow
+   * monitor) fall back to the armed value, exactly as the decoders do in {@code decode(byte[])}.
    */
   private LeiosPrototype withdrawalPrototype = LeiosPrototype.W35;
 
@@ -510,8 +515,8 @@ public final class LedgerValidator implements AdmissionRules {
    * WithdrawalRule#EXACT_DRAIN} otherwise.
    *
    * <p>Public because the mempool has to CACHE this verdict at admission: it is a function of the
-   * transaction's resolved reference scripts, and by the time a held transaction is re-checked those
-   * entries may be gone — recomputing then could silently drop to the permissive branch.
+   * transaction's resolved reference scripts, and by the time a held transaction is re-checked
+   * those entries may be gone — recomputing then could silently drop to the permissive branch.
    */
   public WithdrawalRule withdrawalRuleFor(Transaction tx, WitnessSet witnessSet) {
     return withdrawalRuleFor(tx, witnessSet, List.of());
@@ -938,9 +943,9 @@ public final class LedgerValidator implements AdmissionRules {
    * (upstream creates or removes the account); a vote delegation sets one.
    *
    * <p>WS11: {@code unreg_drep} clears every delegator of that DRep before a later transaction is
-   * judged. cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/GovCert.hs:244-254}
-   * {@code clearDRepDelegations} sets {@code dRepDelegationAccountStateL} to {@code Nothing} for
-   * each member of {@code drepDelegs}. The names come from {@link #drepDelegatorIndex} plus moves
+   * judged. cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/GovCert.hs:244-254} {@code
+   * clearDRepDelegations} sets {@code dRepDelegationAccountStateL} to {@code Nothing} for each
+   * member of {@code drepDelegs}. The names come from {@link #drepDelegatorIndex} plus moves
    * already recorded in this pass. An empty index clears nobody — empty is unknown, not "no
    * delegators".
    */
@@ -1268,9 +1273,9 @@ public final class LedgerValidator implements AdmissionRules {
    * phase-2-invalid branch too. Hence the unconditional call site, before the split.
    *
    * <p><b>The size half is version-gated, and that is not a detail.</b> The {@code text/bytes .size
-   * (0..64)} metadatum bound lives in the decoder, {@code Cardano/Ledger/Metadata.hs:154-184}, under
-   * {@code checkSizes = dv > natVersion @2}. At protocol major 2 — Shelley — an over-64-byte leaf is
-   * canonical on-chain data, so enforcing the bound unconditionally would false-reject real
+   * (0..64)} metadatum bound lives in the decoder, {@code Cardano/Ledger/Metadata.hs:154-184},
+   * under {@code checkSizes = dv > natVersion @2}. At protocol major 2 — Shelley — an over-64-byte
+   * leaf is canonical on-chain data, so enforcing the bound unconditionally would false-reject real
    * Shelley-era history on a from-genesis fold. Only the size half consults {@link #protocolMajor};
    * the hash binding carries no such gate and is checked at every version.
    *
@@ -1430,7 +1435,9 @@ public final class LedgerValidator implements AdmissionRules {
         + (m.computed() == null ? "none" : HEX.formatHex(m.computed()));
   }
 
-  /** Whether {@code cbor} begins with a CBOR map header — the shape of a {@code transaction_body}. */
+  /**
+   * Whether {@code cbor} begins with a CBOR map header — the shape of a {@code transaction_body}.
+   */
   private static boolean isKeyedMap(byte[] cbor) {
     return cbor.length > 0 && (cbor[0] & 0xE0) == 0xA0;
   }
@@ -1842,17 +1849,17 @@ public final class LedgerValidator implements AdmissionRules {
    * RUL-03: Conway's cap on the total reference-script size a single transaction may pull in.
    *
    * <p>Upstream this is {@code ppMaxRefScriptSizePerTxG}, which <em>looks</em> like a protocol
-   * parameter but is {@code L.to . const $ 200 * 1024} — a hardcoded 204 800 that governance
-   * cannot change (catalogue FEE-37). Modelling it as a real pparam would be wrong for Conway.
+   * parameter but is {@code L.to . const $ 200 * 1024} — a hardcoded 204 800 that governance cannot
+   * change (catalogue FEE-37). Modelling it as a real pparam would be wrong for Conway.
    */
   public static final long MAX_REF_SCRIPT_SIZE_PER_TX = 200L * 1024L; // 204_800
 
   /**
    * RUL-03 ({@code ConwayTxRefScriptsSizeTooBig}) — CONSENSUS-CRITICAL. A transaction whose
    * resolved reference scripts exceed {@link #MAX_REF_SCRIPT_SIZE_PER_TX} is rejected by the
-   * network; bean previously admitted, diffused and packed it, because
-   * {@link #totalReferenceScriptsSize} fed only the min-fee surcharge and nothing ever compared it
-   * to a bound ({@code grep -rn "204800\|204_800"} over every {@code src/main} returned nothing).
+   * network; bean previously admitted, diffused and packed it, because {@link
+   * #totalReferenceScriptsSize} fed only the min-fee surcharge and nothing ever compared it to a
+   * bound ({@code grep -rn "204800\|204_800"} over every {@code src/main} returned nothing).
    *
    * <p>The comparison is {@code <=}, so a transaction measuring <em>exactly</em> 204 800 is
    * accepted — the rule decides acceptance at one byte, which is why the boundary is pinned by a
@@ -1865,9 +1872,9 @@ public final class LedgerValidator implements AdmissionRules {
    *       {@link Transaction.Input}, not by script. The same 100 kB script sitting on two UTxO
    *       entries counts 200 kB. The natural Java {@code Set<ScriptHash>} under-counts and would
    *       admit a transaction the network rejects (FEE-38).
-   *   <li><b>{@code originalBytes}, not the re-serialised script.</b> {@link UtxoEntry#refScriptSize}
-   *       already carries the original size, which differs for a script decoded from a
-   *       non-canonical encoding.
+   *   <li><b>{@code originalBytes}, not the re-serialised script.</b> {@link
+   *       UtxoEntry#refScriptSize} already carries the original size, which differs for a script
+   *       decoded from a non-canonical encoding.
    * </ul>
    *
    * <p>{@link #totalReferenceScriptsSize} already had both properties right, so this is a missing
@@ -2024,9 +2031,9 @@ public final class LedgerValidator implements AdmissionRules {
    *
    * <p>The registration half ({@code StakePoolNotRegisteredOnKeyPOOL}) runs on the ADMISSION path
    * only, and only when a {@link CertState} is wired: admission judges against the parent state. On
-   * the block path this validator's cert state is optional and pass-local, and judging
-   * registration against an absent or partial one would reject canonical blocks — there only the
-   * proof is judged. Gate B, which requires live certificate state, runs both.
+   * the block path this validator's cert state is optional and pass-local, and judging registration
+   * against an absent or partial one would reject canonical blocks — there only the proof is
+   * judged. Gate B, which requires live certificate state, runs both.
    */
   private void requireLeiosKeyRegistrations(Transaction tx, boolean admission) {
     if (tx.certificates().certs().isEmpty()) {
@@ -2039,9 +2046,9 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * RUL-81: the per-transaction reference-script cap in force — the parameter set's governed
-   * {@code maxRefScriptSizePerTx} when its served array carries one (Dijkstra), else Conway's
-   * {@link #MAX_REF_SCRIPT_SIZE_PER_TX}. See {@link ProtocolParams#refScriptSizeCapPerTx()}.
+   * RUL-81: the per-transaction reference-script cap in force — the parameter set's governed {@code
+   * maxRefScriptSizePerTx} when its served array carries one (Dijkstra), else Conway's {@link
+   * #MAX_REF_SCRIPT_SIZE_PER_TX}. See {@link ProtocolParams#refScriptSizeCapPerTx()}.
    */
   private long refScriptSizeCap() {
     return pparams == null ? MAX_REF_SCRIPT_SIZE_PER_TX : pparams.refScriptSizeCapPerTx();
@@ -2687,11 +2694,11 @@ public final class LedgerValidator implements AdmissionRules {
   /**
    * The action a vote in {@code tx} targets, as upstream resolves it: against the parent (or
    * pass-local) governance state <em>plus the proposals {@code tx} itself tables</em>. L-GOV2:
-   * cardano-ledger folds a transaction's proposals before judging its votes ({@code
-   * curGovActionIds = proposalsActionsMap proposals}, {@code Conway/Rules/Gov.hs:569-592}), so a
-   * transaction may vote on the action it proposes. Resolving against the parent state alone
-   * false-rejected that chain-valid transaction with {@code GovActionsDoNotExist} once {@link
-   * #requireGovState} was armed. A proposal's id is {@code (txId, index)}.
+   * cardano-ledger folds a transaction's proposals before judging its votes ({@code curGovActionIds
+   * = proposalsActionsMap proposals}, {@code Conway/Rules/Gov.hs:569-592}), so a transaction may
+   * vote on the action it proposes. Resolving against the parent state alone false-rejected that
+   * chain-valid transaction with {@code GovActionsDoNotExist} once {@link #requireGovState} was
+   * armed. A proposal's id is {@code (txId, index)}.
    */
   private Optional<Governance.GovAction> votedAction(
       Transaction tx, Governance.GovActionId actionId) {
@@ -2932,9 +2939,9 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
-   * The withdrawal rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} /
-   * {@code validateWithdrawals}. Every withdrawal must name a <b>registered</b> reward account, and
-   * the amount it declares must satisfy the generation's amount test.
+   * The withdrawal rule (#204) — upstream {@code testIncompleteAndMissingWithdrawals} / {@code
+   * validateWithdrawals}. Every withdrawal must name a <b>registered</b> reward account, and the
+   * amount it declares must satisfy the generation's amount test.
    *
    * <p>Classification follows upstream exactly:
    *
@@ -2943,8 +2950,8 @@ public final class LedgerValidator implements AdmissionRules {
    *       well-formed reward account) → {@code WithdrawalsMissingAccounts};
    *   <li>{@link WithdrawalRule#EXACT_DRAIN}: the declared coin differs from the account's live
    *       balance → {@code IncompleteWithdrawals} carrying {@code Mismatch(supplied, expected)};
-   *   <li>{@link WithdrawalRule#UP_TO_BALANCE}: the declared coin EXCEEDS the live balance →
-   *       {@code ExceededBalancesInWithdrawals}, same {@code Mismatch} order;
+   *   <li>{@link WithdrawalRule#UP_TO_BALANCE}: the declared coin EXCEEDS the live balance → {@code
+   *       ExceededBalancesInWithdrawals}, same {@code Mismatch} order;
    *   <li>otherwise the withdrawal is accepted — including a 0-lovelace withdrawal from a
    *       registered account whose balance is 0, since <em>registration</em>, not a non-zero
    *       balance, is the membership test.
@@ -3244,12 +3251,12 @@ public final class LedgerValidator implements AdmissionRules {
    * wired {@link #epochOfSlot}, a positive {@code eMax}, and a known slot. Any of them missing
    * leaves the rule inert. This is the #156 discipline — a tightening whose context is not
    * established must accept, never reject. Within the bound there is no false-reject room: it is
-   * upstream's predicate verbatim, over the enacted {@code eMax} and the epoch of the very slot
-   * the transaction is judged at, so a certificate the network accepted satisfies it by
-   * construction. The residual is a <em>stale</em> {@code eMax} after a governance change — no
-   * public network has ever changed it (mainnet/preprod/preview all run 18) and bean refreshes
-   * pparams on enactment, but a decrease bean had not yet applied would reject a retirement
-   * scheduled beyond the new horizon.
+   * upstream's predicate verbatim, over the enacted {@code eMax} and the epoch of the very slot the
+   * transaction is judged at, so a certificate the network accepted satisfies it by construction.
+   * The residual is a <em>stale</em> {@code eMax} after a governance change — no public network has
+   * ever changed it (mainnet/preprod/preview all run 18) and bean refreshes pparams on enactment,
+   * but a decrease bean had not yet applied would reject a retirement scheduled beyond the new
+   * horizon.
    */
   private void requirePoolRetirementEpoch(Transaction tx, OptionalLong slot) {
     if (epochOfSlot == null
@@ -3300,16 +3307,37 @@ public final class LedgerValidator implements AdmissionRules {
    * POOL Sum 6 {@code VRFKeyHashAlreadyRegistered} (cardano-ledger {@code a8202cd7f3}, {@code
    * Shelley/Rules/Pool.hs:264-306}, shared unchanged by every later era's POOL rule): from protocol
    * major {@link #VRF_DUPLICATE_DISALLOWED_MAJOR} ({@code hardforkConwayDisallowDuplicatedVRFKeys},
-   * {@code Shelley/Era.hs:262}), a pool registration whose VRF key hash is already registered to a
-   * DIFFERENT pool — live or staged in a pending re-registration — is refused. A re-registration
-   * keeping its own current or already-staged VRF is always allowed ({@code Pool.hs:280-282}'s
-   * {@code sppVrf == stakePoolState.spsVrfL || notMember}), which is exactly what excluding {@code
-   * poolIdHex} from the ownership query gives: an owner match against the pool's own id is not a
-   * collision.
+   * {@code Shelley/Era.hs:262}), a pool registration whose VRF key hash is already registered —
+   * live or staged in a pending re-registration, by this pool or any other — is refused, UNLESS the
+   * VRF exactly equals the registering pool's own currently ACTIVE (live, not staged) vrf ({@code
+   * Pool.hs:280-282}'s {@code sppVrf == stakePoolState ^. spsVrfL || Map.notMember sppVrf
+   * psVRFKeyHashes}).
    *
-   * <p>Fail-open like every other gate in this class: inert below the threshold, and inert when no
-   * {@link #setPoolVrfKeyHashSource} is wired (a bare unit-test validator, or one built without a
-   * live ledger state) — never a false reject.
+   * <p><b>A pool's own already-STAGED vrf is NOT exempt (WS51 finding H1, corrects the WS47 javadoc
+   * this replaces).</b> The guard above compares only against the ACTIVE vrf. By the time a pool's
+   * second re-registration to the same not-yet-activated vrf is judged, the first has already
+   * inserted it into {@code psVRFKeyHashes} ({@code Pool.hs:283-293}'s {@code
+   * updateFutureVRFKeyHash}), so the second collides with its own staged entry and is refused —
+   * traced against the primary source, not assumed.
+   *
+   * <p>Certificates are judged in fold order, each against the effect of every earlier one:
+   *
+   * <ul>
+   *   <li><b>Earlier certs in this tx</b> — {@code activeVrf}/{@code futureVrf} below are local
+   *       working copies seeded from {@link #certState} and updated as this loop walks the tx's own
+   *       certificates, mirroring upstream's per-certificate POOL fold within one CERTS run.
+   *   <li><b>Earlier txs of the same pass</b> — {@link #certState} itself, advanced between
+   *       transactions by {@link #recordCertificateEffects}/{@link #replayCertificateEffects}
+   *       (WS53): the mempool's held-tx overlay ({@code Mempool#beginAccountsPass}) and the
+   *       forge-subset re-check ({@code ForgeRetention#retainForgeable}) both already thread {@link
+   *       #certState} through exactly this seam for other rules.
+   *   <li><b>Every other pool at the parent tip</b> — {@link #poolVrfKeyHashSource} (WS47),
+   *       unrelated to and independent of {@link #certState}'s pass-local, pool-id-scoped view.
+   * </ul>
+   *
+   * <p>Fail-open like every other gate in this class: inert below the threshold, with no
+   * certificates, and when {@link #setPoolVrfKeyHashSource} is not wired (a bare unit-test
+   * validator, or one built without a live ledger state) — never a false reject.
    */
   private void requirePoolVrfKeyNotDuplicated(Transaction tx) {
     if (poolVrfKeyHashSource == null
@@ -3317,26 +3345,73 @@ public final class LedgerValidator implements AdmissionRules {
         || tx.certificates().certs().isEmpty()) {
       return;
     }
+    Map<String, String> activeVrf =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolVrfKeyHashes());
+    Map<String, String> futureVrf =
+        certState == null ? new HashMap<>() : new HashMap<>(certState.poolFutureVrfKeyHashes());
     for (Cert c : tx.certificates().certs()) {
       if (!(c instanceof Cert.PoolRegister reg)) {
         continue;
       }
       String poolIdHex = HEX.formatHex(reg.poolId());
       String vrfHex = HEX.formatHex(reg.vrfKeyHash());
-      Optional<String> owner = poolVrfKeyHashSource.owner(vrfHex, poolIdHex);
-      if (owner.isPresent()) {
-        throw new ValidationException(
-            "pool "
-                + poolIdHex
-                + " VRF key hash "
-                + vrfHex
-                + " is already registered to pool "
-                + owner.get()
-                + " (VRFKeyHashAlreadyRegistered) in tx "
-                + id(tx),
-            new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(reg.poolId(), reg.vrfKeyHash()));
+      String myActiveVrf = activeVrf.get(poolIdHex);
+      boolean exempt = vrfHex.equals(myActiveVrf);
+      if (!exempt) {
+        boolean claimedInPass = activeVrf.containsValue(vrfHex) || futureVrf.containsValue(vrfHex);
+        Optional<String> otherAtTip = poolVrfKeyHashSource.owner(vrfHex, poolIdHex);
+        if (claimedInPass || otherAtTip.isPresent()) {
+          String owner =
+              otherAtTip.orElseGet(() -> otherVrfClaimant(activeVrf, futureVrf, vrfHex, poolIdHex));
+          throw new ValidationException(
+              "pool "
+                  + poolIdHex
+                  + " VRF key hash "
+                  + vrfHex
+                  + " is already registered to pool "
+                  + owner
+                  + " (VRFKeyHashAlreadyRegistered) in tx "
+                  + id(tx),
+              new ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered(
+                  reg.poolId(), reg.vrfKeyHash()));
+        }
+      }
+      // Apply, matching upstream's unconditional post-guard update (Pool.hs:266-268/283-293): a
+      // brand-new pool id claims vrfHex as its active vrf immediately; an already-known pool id
+      // (a re-registration) stages it as its future vrf, superseding whatever it had staged
+      // before in this same fold.
+      if (myActiveVrf == null) {
+        activeVrf.put(poolIdHex, vrfHex);
+      } else {
+        futureVrf.put(poolIdHex, vrfHex);
       }
     }
+  }
+
+  /**
+   * The pool id (other than {@code excludePoolIdHex}) that claims {@code vrfHex} in the pass-local
+   * working copies, for the rejection message only (the structured {@link
+   * ConwayApplyTxErr.StakePoolVrfKeyAlreadyRegistered} error does not carry an owner). Falls back
+   * to {@code excludePoolIdHex} itself for a self-collision against its own staged vrf (WS51 case
+   * 3): the caller already established {@code claimedInPass}, so one of the two maps always has a
+   * matching entry.
+   */
+  private static String otherVrfClaimant(
+      Map<String, String> activeVrf,
+      Map<String, String> futureVrf,
+      String vrfHex,
+      String excludePoolIdHex) {
+    for (Map.Entry<String, String> e : activeVrf.entrySet()) {
+      if (e.getValue().equals(vrfHex) && !e.getKey().equals(excludePoolIdHex)) {
+        return e.getKey();
+      }
+    }
+    for (Map.Entry<String, String> e : futureVrf.entrySet()) {
+      if (e.getValue().equals(vrfHex) && !e.getKey().equals(excludePoolIdHex)) {
+        return e.getKey();
+      }
+    }
+    return excludePoolIdHex;
   }
 
   private void requireCertificateDeposits(Transaction tx) {

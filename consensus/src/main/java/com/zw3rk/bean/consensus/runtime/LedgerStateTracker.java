@@ -1271,9 +1271,23 @@ public final class LedgerStateTracker
       }
     }
     java.util.Map<String, Long> pools = new java.util.LinkedHashMap<>();
+    // WS53 (WS51 finding H1): seed each requested pool's ACTIVE and STAGED (future,
+    // POOLREAP-pending) VRF key hash too, so a validation pass folding certificates on top of
+    // this snapshot (CertState#applyPoolRegisterCert) judges a re-registration against the state
+    // it will actually meet — not just membership. A pool not yet registered contributes neither
+    // (it is a brand-new registration to whichever validation pass sees it first).
+    java.util.Map<String, String> poolActiveVrf = new java.util.LinkedHashMap<>();
+    java.util.Map<String, String> poolFutureVrf = new java.util.LinkedHashMap<>();
+    java.util.HexFormat hex = java.util.HexFormat.of();
     for (String poolId : poolIds) {
       if (ledgerState.isPoolRegistered(poolId)) {
         pools.put(poolId, 0L);
+        ledgerState
+            .poolVrfKeyHash(poolId)
+            .ifPresent(vrf -> poolActiveVrf.put(poolId, hex.formatHex(vrf)));
+        ledgerState
+            .poolFutureVrfKeyHash(poolId)
+            .ifPresent(vrf -> poolFutureVrf.put(poolId, hex.formatHex(vrf)));
       }
     }
     // L-REFUND-DREPSEED: the deposit each requested DRep's registration recorded, so a
@@ -1286,7 +1300,13 @@ public final class LedgerStateTracker
       ledgerState.drepDepositOf(credential).ifPresent(d -> dreps.put(credential, d));
     }
     return new com.zw3rk.bean.ledger.conway.CertState(
-        registered, java.util.Map.of(), pools, dreps, java.util.Map.of());
+        registered,
+        java.util.Map.of(),
+        pools,
+        dreps,
+        java.util.Map.of(),
+        poolActiveVrf,
+        poolFutureVrf);
   }
 
   /** The account-state transition version, read under the tracker's monitor (#204). */

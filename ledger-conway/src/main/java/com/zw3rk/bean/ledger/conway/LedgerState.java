@@ -1855,6 +1855,19 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The VRF key hash pool {@code poolIdHex} has STAGED in a pending re-registration ({@link
+   * #futureStakePools}, upstream's {@code psFutureStakePoolParams}), if any — the WS53 twin of
+   * {@link #poolVrfKeyHash}, seeding {@code CertState#poolFutureVrfKeyHashes} for {@code
+   * LedgerValidator#requirePoolVrfKeyNotDuplicated} (WS51 finding H1). Returns a defensive copy.
+   */
+  public java.util.Optional<byte[]> poolFutureVrfKeyHash(String poolIdHex) {
+    FutureStakePool staged = futureStakePools.get(poolIdHex);
+    return staged == null
+        ? java.util.Optional.empty()
+        : java.util.Optional.of(staged.vrfKeyHash().clone());
+  }
+
+  /**
    * A snapshot of the pending pool retirements (pool id hex → the epoch the retirement takes
    * effect). Feeds the {@code GetPoolState} reply's retiring map. A defensive copy.
    */
@@ -1864,11 +1877,12 @@ public final class LedgerState implements RewardAccountView {
 
   /**
    * A snapshot of the pending re-registrations (pool id hex → the {@link FutureStakePool} POOLREAP
-   * will activate at the next boundary) — upstream's {@code psFutureStakePoolParams} (cardano-ledger
-   * {@code a8202cd7f3}, {@code CertState.hs:235-239}). Feeds the {@code GetPoolState} reply's future
-   * map (field 1 of {@code QueryPoolStateResult}), which used to be served empty regardless of
-   * whether one was staged (WS40 left this open: "bean tracks no future params" — bean has tracked
-   * them, in this very map, since WS40; only the query never read it). A defensive copy.
+   * will activate at the next boundary) — upstream's {@code psFutureStakePoolParams}
+   * (cardano-ledger {@code a8202cd7f3}, {@code CertState.hs:235-239}). Feeds the {@code
+   * GetPoolState} reply's future map (field 1 of {@code QueryPoolStateResult}), which used to be
+   * served empty regardless of whether one was staged (WS40 left this open: "bean tracks no future
+   * params" — bean has tracked them, in this very map, since WS40; only the query never read it). A
+   * defensive copy.
    */
   public java.util.Map<String, FutureStakePool> futureStakePools() {
     return new java.util.HashMap<>(futureStakePools);
@@ -1884,10 +1898,11 @@ public final class LedgerState implements RewardAccountView {
    * psVRFKeyHashes}-shaped map (and its own undo journal and checkpoint field), this derives the
    * answer from {@link #registeredPools} and {@link #futureStakePools} — upstream's {@code
    * psStakePools} and {@code psFutureStakePoolParams} respectively, which WS40 already keeps
-   * byte-faithful across registration, re-registration, activation ({@link #activateFutureStakePools}),
-   * retirement ({@link #reapRetiredPools}), rollback ({@code recordUndo}) and checkpoint restore. A
-   * derived query can never drift from those two maps, so the VRF-uniqueness answer is correct at
-   * every one of those points automatically, with no extra bookkeeping of its own.
+   * byte-faithful across registration, re-registration, activation ({@link
+   * #activateFutureStakePools}), retirement ({@link #reapRetiredPools}), rollback ({@code
+   * recordUndo}) and checkpoint restore. A derived query can never drift from those two maps, so
+   * the VRF-uniqueness answer is correct at every one of those points automatically, with no extra
+   * bookkeeping of its own.
    *
    * <p><b>Not modelled:</b> the one-time HARDFORK-crossing backfill that seeds {@code
    * psVRFKeyHashes} from PRE-EXISTING duplicate VRF keys that predate the rule ({@code

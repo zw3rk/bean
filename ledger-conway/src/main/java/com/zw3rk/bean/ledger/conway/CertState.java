@@ -56,11 +56,39 @@ public record CertState(
     Map<Credential, String> delegations,
     Map<String, Long> poolDeposits,
     Map<Credential, Long> drepDeposits,
-    Map<Credential, Cert.DRep> voteDelegations) {
+    Map<Credential, Cert.DRep> voteDelegations,
+    Map<String, String> poolVrfKeyHashes,
+    Map<String, String> poolFutureVrfKeyHashes) {
 
   /** The empty state (no registrations) — the bootstrap value before any cert is folded. */
   public static final CertState EMPTY =
-      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+      new CertState(Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), Map.of());
+
+  /**
+   * WS53 back-compat: every pre-WS53 caller built a {@link CertState} from the five original
+   * components. Kept so those call sites — production seams that do not (yet) seed VRF-key-hash
+   * membership ({@code certStateAt}'s point-in-time reconstruction, {@link #registeredPools}, and a
+   * fixed test/tool fixture) and the pre-existing regression fixtures that construct one directly —
+   * need no change: an instance built this way carries no VRF-key-hash tracking of its own, so
+   * {@link #poolVrfKeyHashes} / {@link #poolFutureVrfKeyHashes} are empty and {@link #applyCert}'s
+   * {@code PoolRegister} bookkeeping (WS53) starts fresh from it — inert, never a false reject,
+   * exactly like every other optional context in this projection.
+   */
+  public CertState(
+      Map<Credential, Long> stakeDeposits,
+      Map<Credential, String> delegations,
+      Map<String, Long> poolDeposits,
+      Map<Credential, Long> drepDeposits,
+      Map<Credential, Cert.DRep> voteDelegations) {
+    this(
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        voteDelegations,
+        Map.of(),
+        Map.of());
+  }
 
   /**
    * A stake/DRep deposit value meaning <b>registered, but this projection does not know what it
@@ -69,16 +97,15 @@ public record CertState(
    *
    * <p>It exists because membership and amount have different availability. A targeted validation
    * projection ({@code LedgerStateTracker.validationCertState}, {@link LedgerState#certStateAt})
-   * always knows whether a credential is registered, but not always what it deposited: a
-   * credential registered by the deprecated tag-0 cert records no coin, a bootstrap snapshot seeds
-   * stake deposits but not DRep ones, and the point-in-time reconstruction journals registration
-   * flags without amounts. Those projections used to store {@code 0L}, which reads as "deposited
-   * nothing" — and a refund check comparing against it would reject every honest deregistration.
+   * always knows whether a credential is registered, but not always what it deposited: a credential
+   * registered by the deprecated tag-0 cert records no coin, a bootstrap snapshot seeds stake
+   * deposits but not DRep ones, and the point-in-time reconstruction journals registration flags
+   * without amounts. Those projections used to store {@code 0L}, which reads as "deposited nothing"
+   * — and a refund check comparing against it would reject every honest deregistration.
    *
    * <p>Read amounts through {@link #stakeDeposit(Credential)} / {@link #drepDeposit(Credential)},
-   * which map this to an empty {@link OptionalLong}, so "unknown" can never be mistaken for
-   * "zero". Empty means <em>fall back to the parameter bound</em>, never <em>reject</em>.
-   * L-REFUND.
+   * which map this to an empty {@link OptionalLong}, so "unknown" can never be mistaken for "zero".
+   * Empty means <em>fall back to the parameter bound</em>, never <em>reject</em>. L-REFUND.
    */
   public static final long DEPOSIT_UNKNOWN = -1L;
 
@@ -89,6 +116,8 @@ public record CertState(
     poolDeposits = Map.copyOf(poolDeposits);
     drepDeposits = Map.copyOf(drepDeposits);
     voteDelegations = Map.copyOf(voteDelegations);
+    poolVrfKeyHashes = Map.copyOf(poolVrfKeyHashes);
+    poolFutureVrfKeyHashes = Map.copyOf(poolFutureVrfKeyHashes);
   }
 
   // ---- folds (each returns a new value) ------------------------------------------------------
@@ -100,7 +129,9 @@ public record CertState(
         delegations,
         poolDeposits,
         drepDeposits,
-        voteDelegations);
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
   /** Unregister a stake credential — removes its deposit, pool delegation, and vote delegation. */
@@ -110,7 +141,9 @@ public record CertState(
         remove(delegations, cred),
         poolDeposits,
         drepDeposits,
-        remove(voteDelegations, cred));
+        remove(voteDelegations, cred),
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
   /** Delegate a (registered) stake credential to a pool (hex id). */
@@ -120,7 +153,9 @@ public record CertState(
         put(delegations, cred, poolIdHex),
         poolDeposits,
         drepDeposits,
-        voteDelegations);
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
   /**
@@ -130,23 +165,43 @@ public record CertState(
    */
   public CertState delegateVote(Credential cred, Cert.DRep drep) {
     return new CertState(
-        stakeDeposits, delegations, poolDeposits, drepDeposits, put(voteDelegations, cred, drep));
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        drepDeposits,
+        put(voteDelegations, cred, drep),
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
-  /** Register (or re-register) a pool, recording the pool deposit it paid. */
+  /**
+   * Register (or re-register) a pool, recording the pool deposit it paid. Deposit-only: leaves
+   * VRF-key-hash tracking untouched. {@link #applyCert}'s {@code PoolRegister} case does not call
+   * this directly — it calls {@link #applyPoolRegisterCert}, which folds the deposit AND the WS53
+   * VRF bookkeeping together — so this stays the plain, VRF-agnostic fold the pre-WS53 callers
+   * (including tests exercising deposit/membership alone) already use.
+   */
   public CertState registerPool(String poolIdHex, long deposit) {
     return new CertState(
         stakeDeposits,
         delegations,
         put(poolDeposits, poolIdHex, deposit),
         drepDeposits,
-        voteDelegations);
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
   /** Retire a pool — removes it from the registered set (the deposit refund is the caller's). */
   public CertState retirePool(String poolIdHex) {
     return new CertState(
-        stakeDeposits, delegations, remove(poolDeposits, poolIdHex), drepDeposits, voteDelegations);
+        stakeDeposits,
+        delegations,
+        remove(poolDeposits, poolIdHex),
+        drepDeposits,
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
   /** Register a DRep, recording its deposit. */
@@ -156,13 +211,50 @@ public record CertState(
         delegations,
         poolDeposits,
         put(drepDeposits, cred, deposit),
-        voteDelegations);
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
   }
 
   /** Unregister a DRep. */
   public CertState unregisterDRep(Credential cred) {
     return new CertState(
-        stakeDeposits, delegations, poolDeposits, remove(drepDeposits, cred), voteDelegations);
+        stakeDeposits,
+        delegations,
+        poolDeposits,
+        remove(drepDeposits, cred),
+        voteDelegations,
+        poolVrfKeyHashes,
+        poolFutureVrfKeyHashes);
+  }
+
+  /**
+   * Fold a {@code PoolRegister} certificate's full effect: the deposit ({@link #registerPool}'s
+   * existing semantics) AND the POOL Sum 6 VRF-key-hash bookkeeping (cardano-ledger {@code
+   * a8202cd7f3}, {@code Shelley/Rules/Pool.hs:264-306}) that {@link LedgerValidator
+   * #requirePoolVrfKeyNotDuplicated} judges against (WS53; WS51 finding H1).
+   *
+   * <p>A brand-new pool id (absent from {@link #poolDeposits}, mirroring upstream's {@code
+   * Map.lookup sppId psStakePools == Nothing}) claims {@code vrfHex} as its ACTIVE vrf immediately
+   * ({@code psVRFKeyHashesL %~ Map.insert sppVrf 1}, Pool.hs:266-268). An already-known pool id — a
+   * re-registration — stages {@code vrfHex} as its FUTURE (POOLREAP-pending) vrf, which simply
+   * <em>replaces</em> whatever it had staged before: this map holds at most one current entry per
+   * pool id, so overwriting the old value is exactly upstream's {@code updateFutureVRFKeyHash}
+   * deleting the superseded future vrf from {@code psVRFKeyHashes} before inserting the new one
+   * (Pool.hs:283-293) — the old value is no longer present in {@link #poolFutureVrfKeyHashes} once
+   * put() has overwritten the entry, so it reads as "no longer claimed" with no separate removal
+   * step.
+   */
+  private CertState applyPoolRegisterCert(String poolIdHex, long deposit, String vrfHex) {
+    boolean isNewPool = !poolDeposits.containsKey(poolIdHex);
+    return new CertState(
+        stakeDeposits,
+        delegations,
+        put(poolDeposits, poolIdHex, deposit),
+        drepDeposits,
+        voteDelegations,
+        isNewPool ? put(poolVrfKeyHashes, poolIdHex, vrfHex) : poolVrfKeyHashes,
+        isNewPool ? poolFutureVrfKeyHashes : put(poolFutureVrfKeyHashes, poolIdHex, vrfHex));
   }
 
   // ---- fold the decoded certificates (B2.2) --------------------------------------------------
@@ -196,7 +288,10 @@ public record CertState(
       case Cert.RegDRep r -> registerDRep(r.drep(), r.deposit());
       case Cert.UnRegDRep u -> unregisterDRep(u.drep());
       case Cert.PoolRegister p ->
-          registerPool(java.util.HexFormat.of().formatHex(p.poolId()), poolDeposit);
+          applyPoolRegisterCert(
+              java.util.HexFormat.of().formatHex(p.poolId()),
+              poolDeposit,
+              java.util.HexFormat.of().formatHex(p.vrfKeyHash()));
       // Scheduled / governance VState — no immediate effect on these core maps (applied in B2.7):
       case Cert.UpdateDRep ignored -> this;
       case Cert.PoolRetire ignored -> this; // retirement is applied at the scheduled epoch boundary
@@ -462,7 +557,6 @@ public record CertState(
     byte[] hash = CborSegments.bytes(r.readByteString());
     return tag == 2 ? Credential.scriptHash(hash) : Credential.keyHash(hash);
   }
-
 
   // ---- helpers ------------------------------------------------------------------------------
 
