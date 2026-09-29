@@ -50,6 +50,7 @@ import java.util.NavigableMap;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.TreeMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
@@ -198,6 +199,12 @@ public final class BlockValidator {
    * only when that map does not move under the judge (unit tests).
    */
   private Supplier<Map<Transaction.Input, UtxoEntry>> parentUtxoPin;
+
+  /**
+   * Captured at the same moment as {@link #parentUtxoPin}. The supplier goes true once the settled
+   * store has flushed past that pin. Null in unit tests that pin a plain map.
+   */
+  private Function<LedgerPoint, BooleanSupplier> parentPinClock;
 
   /**
    * L-PRET: the network's absolute-slot → epoch map, for the POOL pool-retirement bound. Wired
@@ -688,6 +695,20 @@ public final class BlockValidator {
    */
   public void setParentUtxoPin(Supplier<Map<Transaction.Input, UtxoEntry>> parentUtxoPin) {
     this.parentUtxoPin = parentUtxoPin;
+  }
+
+  /**
+   * Clock for {@link #setParentUtxoPin}. Called once at hand-off; the returned supplier is read
+   * again before the async judge.
+   */
+  public void setParentPinClock(Function<LedgerPoint, BooleanSupplier> parentPinClock) {
+    this.parentPinClock = parentPinClock;
+  }
+
+  /** The pin's staleness, snapshotted now. Null when no clock is wired. */
+  BooleanSupplier parentPinStaleAt(LedgerPoint parent) {
+    Function<LedgerPoint, BooleanSupplier> clock = parentPinClock;
+    return clock == null ? null : clock.apply(parent);
   }
 
   /**

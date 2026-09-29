@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -29,6 +30,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -87,11 +89,14 @@ import java.util.function.Consumer;
  *
  * <p><b>MONITOR is asynchronous.</b> The executor does not call {@link #validate} for MONITOR. It
  * pins the parent state, adopts, then {@link #enqueueMonitor} hands the chunk to one daemon
- * worker. The queue holds {@link #MONITOR_QUEUE_CAPACITY} chunks. A full queue drops the chunk and
- * counts {@link #MONITOR_DROPPED}. The follow thread never waits. ENFORCE still calls {@link
- * #validate} on the follow thread, and a direct {@link #validate} stays synchronous in every mode
- * so a caller that asks for a verdict still gets one on this thread. OFF is not a gate: {@link
- * #configure} returns null.
+ * worker. The queue holds at most {@link #MONITOR_QUEUE_BLOCK_BUDGET} blocks, a quarter of k, so a
+ * pin cannot sit until the settled frontier has passed it. Past that budget the chunk is dropped
+ * and counted under {@link #MONITOR_DROPPED}. The follow thread never waits. A pin whose settled
+ * store was flushed after the hand-off is not judged: that is {@link #MONITOR_STALE}, not a
+ * divergence. The same skip covers the live-copied DRep delegator index, which has no historical
+ * snapshot. ENFORCE still calls {@link #validate} on the follow thread, and a direct {@link
+ * #validate} stays synchronous in every mode so a caller that asks for a verdict still gets one on
+ * this thread. OFF is not a gate: {@link #configure} returns null.
  */
 public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.BranchLedgerValidator {
 
@@ -125,8 +130,21 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /** Prometheus-free counter name. A full worker queue drops the chunk's blocks under this name. */
   public static final String MONITOR_DROPPED = "multipeer_gate_monitor_dropped";
 
-  /** One chunk per slot. The follow thread offers; it does not wait for a slot. */
-  static final int MONITOR_QUEUE_CAPACITY = 32;
+  /**
+   * Prometheus-free counter name. A pin whose settled frontier moved is not judged. Counted in
+   * blocks, same as {@link #MONITOR_DROPPED}.
+   */
+  public static final String MONITOR_STALE = "multipeer_gate_monitor_stale";
+
+  /**
+   * Blocks allowed to wait. Mainnet k is {@link ConsensusConstants#MAINNET_SECURITY_PARAM_K}. A
+   * quarter of that stays inside the volatile window: a fetch chunk is at most 512 blocks, and two
+   * of those already exceed this budget, so the old 32-chunk queue (up to ~16k blocks) cannot form.
+   */
+  static final int MONITOR_QUEUE_BLOCK_BUDGET = ConsensusConstants.MAINNET_SECURITY_PARAM_K / 4;
+
+  /** One waiting chunk takes one slot. The block budget above is what rejects a large chunk. */
+  static final int MONITOR_QUEUE_CAPACITY = MONITOR_QUEUE_BLOCK_BUDGET;
 
   private final BlockValidator validator;
   private final Mode mode;
@@ -141,6 +159,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   private final AtomicLong unavailable = new AtomicLong();
   private final AtomicLong refused = new AtomicLong();
   private final AtomicLong dropped = new AtomicLong();
+  private final AtomicLong stale = new AtomicLong();
   private final AtomicLong workerFaults = new AtomicLong();
   /** Jobs accepted onto the queue. Paired with {@link #finished} so a test can wait for the drain. */
   private final AtomicLong accepted = new AtomicLong();
@@ -148,6 +167,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
 
   private final ArrayBlockingQueue<MonitorJob> queue =
       new ArrayBlockingQueue<>(MONITOR_QUEUE_CAPACITY);
+  private final Object budgetLock = new Object();
+  /** Blocks currently in {@link #queue}. Guarded by {@link #budgetLock}. */
+  private int queuedBlocks;
   private final AtomicBoolean workerStarted = new AtomicBoolean();
   private volatile Thread worker;
   private volatile boolean closed;
@@ -158,7 +180,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       LedgerPoint ancestor,
       boolean forwardExtend,
       List<ReorgCoordinator.ForkBlock> branch,
-      BlockValidator pinned) {}
+      BlockValidator pinned,
+      BooleanSupplier stale) {}
 
   public MultiPeerBranchLedgerGate(BlockValidator validator, Mode mode, boolean strictWireEnforce) {
     this(validator, mode, strictWireEnforce, null);
@@ -320,6 +343,14 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     return dropped.get();
   }
 
+  /**
+   * Blocks not judged because the pin's settled store moved after the hand-off. The counter name is
+   * {@link #MONITOR_STALE}.
+   */
+  public long monitorStale() {
+    return stale.get();
+  }
+
   /** Throws on the worker. Counted and logged, never handed back to the follow thread. */
   public long monitorWorkerFaults() {
     return workerFaults.get();
@@ -336,10 +367,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     if (closed || mode != Mode.MONITOR || validator == null || branch == null || branch.isEmpty()) {
       return null;
     }
-    // Forward: pin the parent now, while it is still the tip. A rollback keeps the raw blocks;
-    // the worker reconstructs the anchored state and does not read the live tip.
+    // Forward: pin the parent now, while it is still the tip. The staleness supplier is snapshotted
+    // at the same moment. A rollback keeps the raw blocks; the worker reconstructs the anchored
+    // state and does not read the live tip.
+    BooleanSupplier pinStale = forwardExtend ? validator.parentPinStaleAt(ancestor) : null;
     BlockValidator pinned = forwardExtend ? validator.captureParentFork(ancestor) : null;
-    return new MonitorJob(ancestor, forwardExtend, List.copyOf(branch), pinned);
+    return new MonitorJob(ancestor, forwardExtend, List.copyOf(branch), pinned, pinStale);
   }
 
   @Override
@@ -350,7 +383,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     ensureWorker();
     // Count the job before the offer so a worker that finishes it cannot look "drained" early.
     accepted.incrementAndGet();
-    if (closed || !queue.offer(job)) {
+    if (closed || !offerWithinBudget(job)) {
       accepted.decrementAndGet();
       if (!closed) {
         dropped.addAndGet(job.branch().size());
@@ -364,8 +397,34 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       return;
     }
     if (closed && queue.remove(job)) {
+      releaseBudget(job);
       dropped.addAndGet(job.branch().size());
       finished.incrementAndGet();
+    }
+  }
+
+  /** False when {@code job} would push the waiting blocks past {@link #MONITOR_QUEUE_BLOCK_BUDGET}. */
+  private boolean offerWithinBudget(MonitorJob job) {
+    int blocks = job.branch().size();
+    synchronized (budgetLock) {
+      if (blocks > MONITOR_QUEUE_BLOCK_BUDGET
+          || queuedBlocks + blocks > MONITOR_QUEUE_BLOCK_BUDGET) {
+        return false;
+      }
+      if (!queue.offer(job)) {
+        return false;
+      }
+      queuedBlocks += blocks;
+      return true;
+    }
+  }
+
+  private void releaseBudget(MonitorJob job) {
+    synchronized (budgetLock) {
+      queuedBlocks -= job.branch().size();
+      if (queuedBlocks < 0) {
+        queuedBlocks = 0;
+      }
     }
   }
 
@@ -406,6 +465,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     MonitorJob job;
     while ((job = queue.poll()) != null) {
+      releaseBudget(job);
       dropped.addAndGet(job.branch().size());
       finished.incrementAndGet();
     }
@@ -433,6 +493,7 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
       if (job == null) {
         continue;
       }
+      releaseBudget(job);
       try {
         judgeJob(job);
       } catch (Throwable thrown) {
@@ -449,6 +510,18 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   private void judgeJob(MonitorJob job) {
+    BooleanSupplier pinStale = job.stale();
+    if (pinStale != null && pinStale.getAsBoolean()) {
+      long blocks = job.branch().size();
+      stale.addAndGet(blocks);
+      LOG.log(
+          System.Logger.Level.WARNING,
+          MONITOR_STALE
+              + " "
+              + blocks
+              + " (settled frontier passed the pinned parent; not judged)");
+      return;
+    }
     long started = System.nanoTime();
     try {
       Verdict verdict =

@@ -495,6 +495,7 @@ final class SnapshotBoot {
     if (snapshotUtxo instanceof SnapshotUtxoLsm lsm) {
       // MONITOR captures this at hand-off. The live view above still follows the tip.
       blockValidator.setParentUtxoPin(lsm::pinnedLiveView);
+      blockValidator.setParentPinClock(lsm::parentPinStale);
     }
     blockValidator.setBootstrapWitnessEnforce(enforceBootstrapWitnesses);
     // Phase-2: convert validity-interval slots → POSIX time in the ScriptContext (the ledger's

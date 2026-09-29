@@ -169,6 +169,12 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
   /** The highest block whose changes are durably flushed into the overlay's runs (resume point). */
   private volatile LedgerPoint settledPoint;
 
+  /**
+   * How many times the settled backing has been flushed. A pin records this. A later flush means
+   * lookups that miss the pinned volatile layers can now see spends that did not exist at the pin.
+   */
+  private volatile long flushEpoch;
+
   private int sinceFlush;
 
   /**
@@ -408,7 +414,9 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       if (settledFlushHookForTest != null) {
         settledFlushHookForTest.accept(slot);
       }
-      return overlay.flush(slot);
+      UtxoRun run = overlay.flush(slot);
+      noteFlush();
+      return run;
     }
 
     @Override
@@ -959,6 +967,7 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
       throw new UncheckedIOException("flushing/compacting the UTxO overlay failed", e);
     }
     this.settledPoint = settled;
+    noteFlush();
     checkpoint(settledPoint);
     invalidateQueryCaches();
   }
@@ -1084,6 +1093,28 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    */
   public Map<Transaction.Input, UtxoEntry> pinnedLiveView() {
     return utxoView(head);
+  }
+
+  /** Slot of the settled frontier, or {@link Long#MIN_VALUE} when nothing has settled. */
+  public long settledFrontierSlot() {
+    LedgerPoint point = settledPoint;
+    return point == null ? Long.MIN_VALUE : point.slot();
+  }
+
+  /**
+   * Staleness of a pin taken now at {@code parent}. True once a flush has happened since the call,
+   * or the settled frontier has moved past {@code parent}. The pinned handle keeps its volatile
+   * layers, but a miss falls through to this live settled store.
+   */
+  public synchronized java.util.function.BooleanSupplier parentPinStale(LedgerPoint parent) {
+    long epoch = flushEpoch;
+    long parentSlot = parent == null ? Long.MAX_VALUE : parent.slot();
+    return () -> flushEpoch > epoch || settledFrontierSlot() > parentSlot;
+  }
+
+  /** One settled-store flush. Called on the writer thread that owns {@link #flushEpoch}. */
+  private void noteFlush() {
+    flushEpoch++;
   }
 
   /** {@code pinned == null} reads {@link #head} on every lookup. A non-null handle stays put. */

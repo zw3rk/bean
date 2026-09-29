@@ -277,6 +277,7 @@ public final class MultiPeerGateLatencyMain {
       validator.setGovStateSource(governance::govState);
       if (utxo instanceof SnapshotUtxoLsm lsm) {
         validator.setParentUtxoPin(lsm::pinnedLiveView);
+        validator.setParentPinClock(lsm::parentPinStale);
       }
       MultiPeerBranchLedgerGate gate =
           MultiPeerBranchLedgerGate.configure(
