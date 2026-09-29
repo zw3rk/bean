@@ -628,10 +628,15 @@ public final class LedgerStateTracker
    * <b>map</b> is a bare body (always valid). {@code applyTransaction} keys on the body, so the
    * fold is identical once the body is recovered.
    *
-   * <p>The {@code is_valid = false} branch mirrors {@link #applyInvalidCollateral}/{@code applyTx}
-   * (#159): a phase-2-invalid transaction folds only its collateral into the incremental stake — no
-   * regular outputs, and its certificates are NOT applied — so σ's UTxO half stays in lockstep with
-   * the UTxO sink.
+   * <p><b>A standalone entry with {@code is_valid = false} is refused, not folded as collateral
+   * (WS44).</b> No Dijkstra rule admits it: {@code decodeDijkstraTopTx} fails with "Value `false`
+   * not allowed for `isPhase2Valid`" (cardano-ledger {@code a8202cd7f3} {@code
+   * Dijkstra/Tx.hs:154}); phase-2 invalidity is a block-level {@code invalid_transactions} set,
+   * which reaches σ through {@link #applyInvalidCollateral} instead. The UTxO fold refuses the same
+   * entry ({@code UtxoBlockDiff.applyEndorserTx}, P2b) and governance does not table it, so σ skips
+   * it and counts the skip, as it already did for a Dijkstra hierarchy with the same flag. Folding
+   * its collateral consumed stake the UTxO sink left unspent and accrued {@code total_collateral}
+   * the ledger never collected.
    *
    * <p><b>Atomic + counted, not silent.</b> A failure is caught and the transaction is skipped — it
    * must never propagate out and stall the follow loop (cf. {@link GovernanceTracker}; a synthetic
@@ -673,13 +678,11 @@ public final class LedgerStateTracker
       // count a drop for exactly the shape the UTxO sink now folds, and the two halves would
       // disagree. Mirrors UtxoBlockDiff.openEnvelope, as isCborArray already mirrors its twin.
       byte[] rawBody = StandaloneTxEnvelope.body(bodyBytes);
-      boolean valid;
       if (rawBody != null && txLevels().isHierarchy(rawBody)) {
-        valid = StandaloneTxEnvelope.isValid(bodyBytes);
         // Dijkstra top-level `is_valid=false` is a decode failure upstream
         // (decodeDijkstraTopTx: "Value `false` not allowed"), not a collateral fold. Failing here
         // keeps σ off the collateral branch below, matching the UTxO path.
-        if (!valid) {
+        if (!StandaloneTxEnvelope.isValid(bodyBytes)) {
           throw new IllegalStateException(
               "applyTxBody: Dijkstra hierarchy entry carries is_valid=false, which no Dijkstra"
                   + " transaction rule admits (phase-2 invalidity is a block-level"
@@ -689,14 +692,20 @@ public final class LedgerStateTracker
         // Standalone transaction wire form [body, witness_set, valid, aux] — recover the body bytes
         // and its is_valid flag (Dijkstra drops the flag ⇒ decodeTransaction defaults valid=true).
         ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(bodyBytes);
+        if (!decoded.valid()) {
+          // WS44: refused before any mutation (a clean drop), exactly as the UTxO fold refuses it.
+          throw new IllegalStateException(
+              "applyTxBody: Endorser-Block closure entry carries is_valid=false, which no Dijkstra"
+                  + " transaction rule admits (phase-2 invalidity is a block-level"
+                  + " invalid_transactions index set)");
+        }
         rawBody = decoded.rawBody();
-        valid = decoded.valid();
       } else {
         // Bare transaction body map (an RB tx / our own EB forge / #167 vectors) — always valid.
         rawBody = bodyBytes;
-        valid = true;
       }
-      if (valid && txLevels().isHierarchy(rawBody)) {
+      // Every branch above either proved the entry valid or threw.
+      if (txLevels().isHierarchy(rawBody)) {
         // A Dijkstra sub_transactions hierarchy — decode every level and every level's stake
         // certificates BEFORE touching the state (the same decode-then-mutate discipline the
         // single-level branch below uses), then fold them. See #applyHierarchy for the rules.
@@ -707,7 +716,7 @@ public final class LedgerStateTracker
         }
         mutated = true; // everything below mutates; a throw past here needs the undo unwind
         applyHierarchy(levels, certsPerLevel);
-      } else if (valid) {
+      } else {
         Transaction tx = ConwayTx.decodeBody(rawBody);
         StakeDelegationCerts.TxStakeCerts certs = StakeDelegationCerts.fromTxBody(rawBody);
         mutated = true; // everything below mutates; a throw past here needs the undo unwind
@@ -721,15 +730,6 @@ public final class LedgerStateTracker
         if (certs.hasLedgerEffect()) {
           ledgerState.applyStakeCerts(certs);
         }
-      } else {
-        // Phase-2-invalid: only its collateral moves (no certs, no regular outputs) — mirror the RB
-        // is_valid=false path so the incremental stake tracks the UTxO sink (#159).
-        Transaction tx = ConwayTx.decodeBody(rawBody);
-        mutated = true;
-        ledgerState.applyInvalidTransactionCollateral(tx);
-        // A-MED-17b: the forfeited collateral is FEE income (UTXOS `utxosFees <> collAdaBalance`),
-        // so it must fund the next epoch's reward pot exactly as tx.fee() does on the valid branch.
-        ledgerState.accrueCollateralFees(tx);
       }
     } catch (RuntimeException e) {
       recordFoldFailure(source, mark, mutated, e, authority);
