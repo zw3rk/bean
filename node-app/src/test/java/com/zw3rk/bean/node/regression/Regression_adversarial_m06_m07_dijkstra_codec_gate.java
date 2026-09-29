@@ -103,7 +103,8 @@ final class Regression_adversarial_m06_m07_dijkstra_codec_gate {
     }
 
     boolean hasConwayBlockDecode() {
-      return blockBody.contains("ConwayBlockBody.decodeNonSegregated(segments.get(0))");
+      return blockBody.contains(
+          "ConwayBlockBody.decodeNonSegregated(segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR)");
     }
 
     boolean hasOverwriteParser() {
