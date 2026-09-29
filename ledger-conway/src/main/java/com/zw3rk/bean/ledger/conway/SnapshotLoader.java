@@ -1452,6 +1452,103 @@ public final class SnapshotLoader {
         "psFutureStakePoolParams reward account has major type " + major);
   }
 
+  /**
+   * The deposit each pool locked, when this era's {@code StakePoolState} carries it. cardano-ledger
+   * {@code a8202cd7f3} refunds {@code spsDeposit} ({@code PoolReap.hs} {@code poolReapTransition}),
+   * not the {@code poolDeposit} protocol parameter in force at the boundary.
+   *
+   * <p>The mainnet epoch-652 snapshot encodes {@code StakePoolState} as ten fields with no BLS
+   * slot: index 1 is the pledge. {@code spsDeposit} is the uint at index 8, after the eight-field
+   * prefix. A shorter array does not carry a deposit (the reap then uses the protocol parameter).
+   * Index 1 is not read as a BLS key: on these bytes it is an unsigned integer, and treating it as
+   * a key would shift the pledge. A newer eleven-field encoding whose index 8 is metadata rather
+   * than a uint contributes no deposit here.
+   */
+  public static Map<String, Long> loadPoolDeposits(byte[] stateBytes) {
+    CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
+    walkToNewEpochState(r);
+    enterAndSkipTo(r, 3); // NewEpochState -> EpochState
+    enterAndSkipTo(r, 1); // EpochState    -> LedgerState
+    r.readArrayHeader(); // LedgerState = [CertState, UTxOState]
+    r.readArrayHeader(); // CertState   = [VState, PState, DState]
+    r.skipValue(); // VState
+    long arity = r.readArrayHeader(); // PState
+    if (arity >= 0 && arity < 2) {
+      return Map.of();
+    }
+    if (arity < 0) {
+      int seen = 0;
+      while (!r.atBreak()) {
+        if (seen == 1) {
+          return readPoolDepositMap(r);
+        }
+        r.skipValue();
+        seen++;
+      }
+      return Map.of();
+    }
+    r.skipValue(); // 0 psVRFKeyHashes
+    return readPoolDepositMap(r);
+  }
+
+  /** {@code psStakePools}, keeping only a pool whose state carries an {@code spsDeposit} uint. */
+  private static Map<String, Long> readPoolDepositMap(CborReader r) {
+    HexFormat hex = HexFormat.of();
+    Map<String, Long> deposits = new HashMap<>();
+    long n = r.readMapHeader();
+    boolean indefinite = n < 0;
+    for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
+      byte[] poolId = CborSegments.bytes(r.readByteString());
+      Long deposit = readStakePoolDeposit(r);
+      if (deposit != null) {
+        deposits.put(hex.formatHex(poolId), deposit);
+      }
+    }
+    return deposits;
+  }
+
+  /**
+   * The uint at index 8, or {@code null} when this array has no stored deposit. Present zero is
+   * stored: the pool locked nothing, and the reap must not substitute today's parameter.
+   */
+  private static Long readStakePoolDeposit(CborReader r) {
+    long len = r.readArrayHeader();
+    if (len >= 0 && len < 9) {
+      for (long i = 0; i < len; i++) {
+        r.skipValue();
+      }
+      return null;
+    }
+    if (len < 0) {
+      int skipped = 0;
+      while (skipped < 8 && !r.atBreak()) {
+        r.skipValue();
+        skipped++;
+      }
+      Long deposit = null;
+      if (!r.atBreak() && r.peekMajorType() == 0) {
+        deposit = r.readUInt();
+      }
+      while (!r.tryReadBreak()) {
+        r.skipValue();
+      }
+      return deposit;
+    }
+    for (int i = 0; i < 8; i++) {
+      r.skipValue();
+    }
+    Long deposit = null;
+    int seen = 8;
+    if (r.peekMajorType() == 0) {
+      deposit = r.readUInt();
+      seen = 9;
+    }
+    for (long i = seen; i < len; i++) {
+      r.skipValue();
+    }
+    return deposit;
+  }
+
   /** {@code psRetiring = {poolId => epoch}}. */
   private static Map<String, Long> readRetiringMap(CborReader r) {
     HexFormat hex = HexFormat.of();

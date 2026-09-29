@@ -286,29 +286,27 @@ public final class LedgerState implements RewardAccountView {
   private long pendingTreasuryDonation;
 
   /**
-   * The {@code poolDeposit} protocol parameter (deployed pparams idx 6) — the registration deposit
-   * a stake pool locks, returned to its reward account at POOLREAP when the pool retires. {@code
-   * -1} until {@link #seedPoolDeposit} from bootstrap; a retirement then refunds nothing (the σ
-   * reward half is left unchanged rather than credited a wrong amount). cardano-ledger tracks the
-   * actual per-pool paid deposit in {@code psDeposits}; on every Cardano network {@code
-   * poolDeposit} is a constant 500 ADA that has never changed, so the flat parameter is byte-exact
-   * with {@code psDeposits} here (a per-pool refinement would only matter on a chain that changed
-   * it).
+   * The {@code poolDeposit} protocol parameter (deployed pparams idx 6). A pool registered after
+   * bootstrap locks this amount. {@code -1} until {@link #seedPoolDeposit}; a retirement of a pool
+   * with no stored deposit then refunds nothing. The reap itself refunds {@link #poolDeposits}
+   * when the snapshot (or that registration) recorded one — upstream's {@code spsDeposit}
+   * (cardano-ledger {@code a8202cd7f3}, {@code PoolReap.hs}).
    *
    * <p><b>BEAN-AR-20260818-25 proposed reading {@link CertState#poolDeposits()} here instead. Do
    * not — it would refund ZERO.</b> That map exists, but nothing populates it with real deposits:
    * the projection at {@code #validationCertState} fills it with {@code 0L} markers (see the {@code
-   * poolDepositsAtPoint.put(poolId, 0L)} below), exactly as it does for stake deposits. Switching
-   * the refund to it would credit every retiring pool's reward account 0 instead of 500 ADA, which
-   * is a monotone reward divergence in the direction the finding is trying to prevent — and unlike
-   * the current approximation it would be wrong on EVERY network rather than only on a hypothetical
-   * one that changed the parameter.
-   *
-   * <p>The prerequisite is the same one BEAN-AR-20260818-04 names: the projection has to carry the
-   * real recorded deposits before any consumer can read them. Until then the flat parameter is not
-   * an oversight, it is the only correct source available.
+   * poolDepositsAtPoint.put(poolId, 0L)} below). The stored amount is {@code StakePoolState} field
+   * 8 on the mainnet snapshot, seeded by {@link #seedPoolDeposits}, not that projection.
    */
   private long poolDeposit = -1;
+
+  /**
+   * Per-pool registration deposit (pool id hex → lovelace). Seeded from {@code spsDeposit} when
+   * the snapshot's {@code StakePoolState} carries it, and recorded at the first registration of a
+   * pool that has none. Absent at reap time, the refund is {@link #poolDeposit}. A re-registration
+   * does not replace it: upstream's {@code mkStakePoolState} keeps the current deposit.
+   */
+  private final Map<String, Long> poolDeposits = new HashMap<>();
 
   /**
    * the reward formula params (ρ, τ, a0, nOpt, d) in force for every epoch before the first key of
@@ -960,6 +958,7 @@ public final class LedgerState implements RewardAccountView {
           }
         });
     poolParams.put(hex, params);
+    rememberPoolDeposit(hex);
     // A followed (re-)registration cert is the authoritative CURRENT declaration of the pool's
     // params (owners/pledge/cost/margin/rewardAccount/relays/metadata) — the byte-exact source the
     // N2C GetStakePoolParams query must serve, so keep currentPoolParams in lock-step with the
@@ -974,6 +973,20 @@ public final class LedgerState implements RewardAccountView {
     // discovery data. Best-effort discovery data: intentionally NOT rolled back on a reorg (a rare
     // orphaned re-registration leaves at worst a stale peer address, never a validity error).
     poolRelays.put(hex, params.relays());
+  }
+
+  /**
+   * Record {@link #poolDeposit} for a pool that has no stored deposit yet. A snapshot seed and a
+   * re-registration both leave an existing entry alone (upstream keeps {@code spsDeposit} across
+   * {@code mkStakePoolState}). Not recorded when the protocol deposit is still unknown or zero.
+   */
+  private void rememberPoolDeposit(String hex) {
+    if (poolDeposits.containsKey(hex) || poolDeposit <= 0) {
+      return;
+    }
+    long amount = poolDeposit;
+    recordUndo(() -> poolDeposits.remove(hex));
+    poolDeposits.put(hex, amount);
   }
 
   /**
@@ -1185,26 +1198,28 @@ public final class LedgerState implements RewardAccountView {
     }
     for (String hex : due) {
       recordPoolPrior(hex);
-      // POOLREAP deposit refund (cardano-ledger PoolReap.hs:145-178): the retiring pool's
-      // registration deposit returns to its reward-account credential if that account is still
-      // registered, else it is unclaimed and goes to the treasury. Read the reward account BEFORE
-      // the pool params are dropped below. WHICH mark the credit reaches depends on the network's
+      // POOLREAP deposit refund (cardano-ledger a8202cd7f3, PoolReap.hs poolReapTransition):
+      // refund spsDeposit — the amount this pool locked — not the poolDeposit parameter in force
+      // today. A pool with no stored deposit still uses that parameter. The credit goes to the
+      // reward account when it is registered, otherwise to the treasury. Read the account BEFORE
+      // the params are dropped below. WHICH mark the credit reaches depends on the network's
       // generation: under W35 this runs after freezeLiveSnapshot (Conway EPOCH, SNAP before
       // POOLREAP) so it lands in the NEXT mark; under W36 it runs before it (Dijkstra EPOCH,
       // POOLREAP before SNAP) so it lands in the mark frozen at this very boundary.
-      if (poolDeposit > 0) {
+      long refund = poolDeposits.getOrDefault(hex, poolDeposit);
+      if (refund > 0) {
         PoolParameters params =
             currentPoolParams.containsKey(hex) ? currentPoolParams.get(hex) : poolParams.get(hex);
         if (params != null) {
           Credential rewardCred = params.rewardAccount();
           if (registeredStake.contains(rewardCred)) {
-            mergeReward(rewardCred, poolDeposit); // refunded → the credential's σ reward half
+            mergeReward(rewardCred, refund); // refunded → the credential's σ reward half
           } else if (pots != null) {
-            setPots(
-                new Pots(pots.treasury() + poolDeposit, pots.reserves(), pots.fees())); // unclaimed
+            setPots(new Pots(pots.treasury() + refund, pots.reserves(), pots.fees())); // unclaimed
           }
         }
       }
+      Long priorDeposit = poolDeposits.remove(hex);
       byte[] priorVrf = registeredPools.remove(hex);
       PoolParameters priorParams = poolParams.remove(hex);
       PoolParameters priorCurrent = currentPoolParams.remove(hex);
@@ -1230,6 +1245,9 @@ public final class LedgerState implements RewardAccountView {
             }
             if (priorLeiosKey != null) {
               poolLeiosKeys.put(hex, priorLeiosKey);
+            }
+            if (priorDeposit != null) {
+              poolDeposits.put(hex, priorDeposit);
             }
           });
     }
@@ -2059,6 +2077,15 @@ public final class LedgerState implements RewardAccountView {
    */
   public void seedPoolDeposit(long deposit) {
     this.poolDeposit = deposit;
+  }
+
+  /**
+   * Seed per-pool {@code spsDeposit} values ({@link SnapshotLoader#loadPoolDeposits}). A pool
+   * absent from this map is refunded {@link #poolDeposit} at POOLREAP. Seeding is pre-block, like
+   * {@link #seedPoolDeposit}, so it is not journaled. Does not replace an entry already recorded.
+   */
+  public void seedPoolDeposits(Map<String, Long> deposits) {
+    deposits.forEach(poolDeposits::putIfAbsent);
   }
 
   /**
@@ -3429,7 +3456,11 @@ public final class LedgerState implements RewardAccountView {
       // (upstream psFutureStakePoolParams). Empty before v11, and whenever field 2 was empty.
       // Applied by activateFutureStakePools, not at restore: SNAP must freeze the pre-activation
       // parameters first.
-      Map<String, FutureStakePool> futureStakePools) {
+      Map<String, FutureStakePool> futureStakePools,
+      // POOLREAP (v12): pool id hex → the spsDeposit this pool locked. Empty before v12, and
+      // whenever the snapshot's StakePoolState did not carry a deposit uint. The reap then uses
+      // poolDeposit. Not CertState.poolDeposits, which the projection fills with zeros.
+      Map<String, Long> poolDeposits) {
 
     /**
      * Without the recorded DRep deposits — the v8 shape. Kept so every construction site written
@@ -3479,6 +3510,7 @@ public final class LedgerState implements RewardAccountView {
           pendingTreasuryDonation,
           rewardFeeSnapshot,
           stagedRewardParams,
+          Map.of(),
           Map.of(),
           Map.of(),
           Map.of(),
@@ -3708,6 +3740,7 @@ public final class LedgerState implements RewardAccountView {
       poolRegistrationEpochs = canonicalRegistrationEpochs(poolRegistrationEpochs);
       drepDelegators = canonicalDrepDelegators(drepDelegators);
       futureStakePools = futureStakePools == null ? Map.of() : Map.copyOf(futureStakePools);
+      poolDeposits = poolDeposits == null ? Map.of() : Map.copyOf(poolDeposits);
     }
   }
 
@@ -3750,7 +3783,8 @@ public final class LedgerState implements RewardAccountView {
         drepDeposits,
         registrationEpochsForSnapshot(),
         drepDelegatorsForSnapshot(),
-        futureStakePools);
+        futureStakePools,
+        poolDeposits);
   }
 
   /** Pool id hex → ascending registration epochs, for {@link Snapshot#poolRegistrationEpochs()}. */
@@ -3827,6 +3861,9 @@ public final class LedgerState implements RewardAccountView {
     // pre-bump behaviour (field 2 was never seeded).
     futureStakePools.clear();
     futureStakePools.putAll(snap.futureStakePools());
+    // v12. Empty from an older checkpoint: the reap uses poolDeposit, the pre-bump behaviour.
+    poolDeposits.clear();
+    poolDeposits.putAll(snap.poolDeposits());
     // Completeness-bug fields: non-UTxO-derivable accounting state (some feeds a later boundary's σ
     // / pots / treasury). Restored verbatim so restore() == snapshot() exactly.
     stakeDeposits.clear();

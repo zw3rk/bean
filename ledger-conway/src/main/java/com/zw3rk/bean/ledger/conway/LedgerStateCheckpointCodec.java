@@ -166,6 +166,12 @@ public final class LedgerStateCheckpointCodec {
    * the new map stays at one position. An empty future-pool map is written as v8, v9, or v10, the
    * bytes those writers already produced. A v2–v10 checkpoint decodes with an empty map.
    *
+   * <p>v12 appends the per-pool {@code spsDeposit} ({@link LedgerState.Snapshot#poolDeposits()}).
+   * POOLREAP refunds that amount, not the protocol {@code poolDeposit} in force at the boundary. A
+   * v12 stream carries the v11 future-pool map even when it is empty. An empty deposit map keeps
+   * the v8–v11 bytes. A v2–v11 checkpoint decodes with an empty map, and the reap then uses the
+   * protocol parameter, which is the pre-bump behaviour.
+   *
    * <p>Note this bump is deliberately NOT coupled to the deferred {@code Segment} per-record CRC
    * (AR4-06(a)), despite both being called "a format revision". They are different formats with
    * different mechanics: this codec already versions itself and reads every prior version, so
@@ -180,6 +186,9 @@ public final class LedgerStateCheckpointCodec {
    * that constant is the v10 field gate ({@code version >= FORMAT_VERSION}).
    */
   private static final int FORMAT_VERSION_V11 = 11;
+
+  /** Layout that carries {@link LedgerState.Snapshot#poolDeposits()}. */
+  private static final int FORMAT_VERSION_V12 = 12;
 
   /** The prior versions v10 still decodes (see the version history above). */
   private static final int FORMAT_VERSION_V9 = 9;
@@ -205,6 +214,9 @@ public final class LedgerStateCheckpointCodec {
    */
   private static final int TOP_ARITY_V8 = 21;
 
+  /** The v12 top-level arity: v11's plus the per-pool {@code spsDeposit} map. */
+  private static final int TOP_ARITY_V12 = 26;
+
   /** The v11 top-level arity: v10's plus {@code psFutureStakePoolParams}. */
   private static final int TOP_ARITY_V11 = 25;
 
@@ -228,6 +240,7 @@ public final class LedgerStateCheckpointCodec {
    */
   private static long expectedArity(int version) {
     return switch (version) {
+      case FORMAT_VERSION_V12 -> TOP_ARITY_V12;
       case FORMAT_VERSION_V11 -> TOP_ARITY_V11;
       case FORMAT_VERSION -> TOP_ARITY_V10;
       case FORMAT_VERSION_V9 -> TOP_ARITY_V9;
@@ -254,15 +267,21 @@ public final class LedgerStateCheckpointCodec {
   /** Serialize a checkpoint to a self-describing, deterministically-ordered CBOR byte string. */
   public static byte[] encode(LedgerState.Snapshot s) {
     CborWriter w = new CborWriter();
-    // v11 only when a future-pool re-registration has to travel. Otherwise v10 when a registration
-    // stamp or a DRep-delegator set has to travel, v9 when a DRep deposit is recorded, and v8 when
-    // none of those are (see FORMAT_VERSION). An empty future map does not change those bytes.
-    boolean v11 = !s.futureStakePools().isEmpty();
+    // v12 only when a stored pool deposit has to travel. v11 only when a future-pool
+    // re-registration has to travel. Otherwise v10, v9, or v8 as before. An empty new map does not
+    // change those bytes.
+    boolean v12 = !s.poolDeposits().isEmpty();
+    boolean v11 = v12 || !s.futureStakePools().isEmpty();
     boolean v10 = v11 || !s.poolRegistrationEpochs().isEmpty() || !s.drepDelegators().isEmpty();
     boolean v9 = v10 || !s.drepDeposits().isEmpty();
     int version =
-        v11 ? FORMAT_VERSION_V11 : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
-    int arity = v11 ? TOP_ARITY_V11 : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
+        v12
+            ? FORMAT_VERSION_V12
+            : v11
+                ? FORMAT_VERSION_V11
+                : v10 ? FORMAT_VERSION : v9 ? FORMAT_VERSION_V9 : FORMAT_VERSION_V8;
+    int arity =
+        v12 ? TOP_ARITY_V12 : v11 ? TOP_ARITY_V11 : v10 ? TOP_ARITY_V10 : v9 ? TOP_ARITY_V9 : TOP_ARITY_V8;
     w.writeArrayHeader(arity).writeText(MAGIC).writeUInt(version);
     writeSnapshots(w, s.snapshots());
     writeCredLongMap(w, s.rewardBalances());
@@ -299,6 +318,9 @@ public final class LedgerStateCheckpointCodec {
     }
     if (v11) {
       writeFutureStakePools(w, s.futureStakePools());
+    }
+    if (v12) {
+      writeStrLongMap(w, s.poolDeposits());
     }
     return w.toByteArray();
   }
@@ -570,7 +592,8 @@ public final class LedgerStateCheckpointCodec {
   public static LedgerState.Snapshot decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long topArity = r.readArrayHeader();
-    if (topArity != TOP_ARITY_V11
+    if (topArity != TOP_ARITY_V12
+        && topArity != TOP_ARITY_V11
         && topArity != TOP_ARITY_V10
         && topArity != TOP_ARITY_V9
         && topArity != TOP_ARITY_V8
@@ -578,8 +601,10 @@ public final class LedgerStateCheckpointCodec {
         && topArity != TOP_ARITY_LEGACY) {
       throw new IllegalStateException(
           "ledger checkpoint expected "
-              + TOP_ARITY_V11
+              + TOP_ARITY_V12
               + " (or the older "
+              + TOP_ARITY_V11
+              + " / "
               + TOP_ARITY_V10
               + " / "
               + TOP_ARITY_V9
@@ -597,7 +622,8 @@ public final class LedgerStateCheckpointCodec {
       throw new IllegalStateException("unsupported ledger checkpoint magic: " + magic);
     }
     int version = Math.toIntExact(r.readUInt());
-    if (version != FORMAT_VERSION_V11
+    if (version != FORMAT_VERSION_V12
+        && version != FORMAT_VERSION_V11
         && version != FORMAT_VERSION
         && version != FORMAT_VERSION_V9
         && version != FORMAT_VERSION_V8
@@ -653,6 +679,7 @@ public final class LedgerStateCheckpointCodec {
         version >= FORMAT_VERSION ? readDrepDelegators(r) : Map.of();
     Map<String, FutureStakePool> futureStakePools =
         version >= FORMAT_VERSION_V11 ? readFutureStakePools(r) : Map.of();
+    Map<String, Long> poolDeposits = version >= FORMAT_VERSION_V12 ? readStrLongMap(r) : Map.of();
     requireConsumed(r);
     return new LedgerState.Snapshot(
         snapshots,
@@ -679,7 +706,8 @@ public final class LedgerStateCheckpointCodec {
         drepDeposits,
         poolRegistrationEpochs,
         drepDelegators,
-        futureStakePools);
+        futureStakePools,
+        poolDeposits);
   }
 
   private static Map<String, FutureStakePool> readFutureStakePools(CborReader r) {

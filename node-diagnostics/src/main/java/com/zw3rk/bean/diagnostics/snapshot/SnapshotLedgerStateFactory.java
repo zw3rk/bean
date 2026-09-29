@@ -229,6 +229,8 @@ public final class SnapshotLedgerStateFactory {
       ls.seedLiveFeePot(SnapshotLoader.loadUtxosFees(snapshotStateBytes));
       ls.seedRewardParams(SnapshotLoader.loadRewardParams(snapshotStateBytes));
       ls.seedPoolDeposit(SnapshotLoader.loadProtocolParams(snapshotStateBytes).poolDeposit());
+      // spsDeposit, when this era's StakePoolState carries the uint. Absent → poolDeposit at reap.
+      ls.seedPoolDeposits(SnapshotLoader.loadPoolDeposits(snapshotStateBytes));
       // A retirement certified before the snapshot is not in the replayed blocks. POOLREAP refunds
       // only pools already in pendingRetirements (mainnet e652: pool f340eef5… → epoch 653).
       ls.seedPendingRetirements(SnapshotLoader.loadPendingRetirements(snapshotStateBytes));

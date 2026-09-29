@@ -106,6 +106,8 @@ final class LedgerAccountingSnapshotSeed {
         SnapshotGovStateLoader.decodeDRepDelegators(SnapshotLoader.rawVState(state)));
     byte[] rawProtocol = SnapshotLoader.rawProtocolParams(state);
     ledger.seedPoolDeposit(SnapshotLoader.protocolParamsFromArray(rawProtocol).poolDeposit());
+    // spsDeposit when the era carries it. A short StakePoolState contributes nothing.
+    ledger.seedPoolDeposits(SnapshotLoader.loadPoolDeposits(state));
     // Same hole as the live tracker: psRetiring is not replayed, and POOLREAP refunds only the
     // seeded map. A PState shorter than four fields contributes nothing.
     ledger.seedPendingRetirements(SnapshotLoader.loadPendingRetirements(state));
