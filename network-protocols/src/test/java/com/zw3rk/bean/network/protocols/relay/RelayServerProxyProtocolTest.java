@@ -153,8 +153,18 @@ final class RelayServerProxyProtocolTest {
     // must NOT be rejected (that would break the sibling mesh + zero the internal gauge) — the
     // absent header
     // falls back to the socket address, exactly as an un-proxied listener behaves.
+    // The listener peeks 12 bytes for a PROXY header before any mux byte. That read sits under
+    // handshakeTimeoutMillis (SO_TIMEOUT, default 10 s) and handshakeDeadlineMillis (default 30 s).
+    // Under suite load the test thread can be stalled longer than 10 s between connect() and the
+    // first mux write. The peek then times out, the server closes the socket, and handshake()
+    // throws MuxException (red: logs/ws36-proxy-red.log — a 1 ms budget closes the socket at the
+    // deadline, "mux egress scheduler closed"). This test's @Timeout(20) is the hang bound. A
+    // window longer than that keeps a scheduler stall from being a false reject. A real close
+    // still fails the Accepted assertion.
     AtomicReference<String> captured = new AtomicReference<>();
     try (RelayServer relay = proxiedRelay(captured)) {
+      relay.handshakeTimeoutMillis(60_000);
+      relay.handshakeDeadlineMillis(60_000);
       relay.start();
       try (Socket socket = new Socket()) {
         socket.connect(new InetSocketAddress("localhost", relay.port()), 5_000);
