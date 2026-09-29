@@ -248,8 +248,16 @@ final class GovernanceBoot {
             });
     if (seed.committee() != null) {
       // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
-      // freeze puts it back. Before any freeze is seeded below.
-      ratifyMonitor.trackCommittee(seed.committee()::membership, seed.committee()::restore);
+      // freeze puts it back. WS49: also the live hot keys (captured pre-block, so postEnact's
+      // fresh post-enactment membership is not crossed with a hot-key read that already includes
+      // the crossing block's own certificate) and committeeMinSize, so postEnact can rebuild the
+      // seats itself (committeeStateFrom) instead of re-reading bestEffortInputs live. Before any
+      // freeze is seeded below.
+      ratifyMonitor.trackCommittee(
+          seed.committee()::membership,
+          seed.committee()::restore,
+          governanceTracker::committeeHotAuthorizations,
+          seed.committeeMinSize());
     }
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
@@ -362,6 +370,9 @@ final class GovernanceBoot {
    * @param origin a short word for the boot banner, so a log says which seed armed the monitor
    * @param committee the committee {@code adoptOutcome} evolves, or {@code null} when the caller
    *     keeps none; the boundary prunes the committee hot keys to its members (WS48)
+   * @param committeeMinSize {@code committee_min_size}; meaningless without {@code committee}
+   *     (WS49: lets {@code RatifyMonitor.postEnact} rebuild the committee's seats from a fresh
+   *     membership and a separately-captured hot-keys map, matching {@link #committeeStateFrom})
    */
   record RatifySeed(
       EpochSchedule epochs,
@@ -374,7 +385,8 @@ final class GovernanceBoot {
       String origin,
       java.util.function.BiConsumer<GovState, com.zw3rk.bean.ledger.conway.RatifyLoop.Outcome>
           adoptOutcome,
-      LiveCommittee committee) {
+      LiveCommittee committee,
+      long committeeMinSize) {
 
     /** Without a committee: the boundary does not prune the committee hot keys. */
     RatifySeed(
@@ -399,7 +411,8 @@ final class GovernanceBoot {
           adoptCandidatePParams,
           origin,
           adoptOutcome,
-          null);
+          null,
+          0L);
     }
   }
 
@@ -1046,7 +1059,8 @@ final class GovernanceBoot {
           },
           "snapshot",
           committee::adopt,
-          committee);
+          committee,
+          seed.committeeMinSize());
     }
     if (genesisPParams.get() == null) {
       return null; // no conway-genesis voting thresholds ⇒ no seed
@@ -1090,7 +1104,8 @@ final class GovernanceBoot {
         genesisPParams::set,
         "conway-genesis",
         committee::adopt,
-        committee);
+        committee,
+        conway.committeeMinSize());
   }
 
   /** {@code dRepActivity} (pparams idx 29) of a served Conway array, or 0 if unreadable. */
@@ -1138,6 +1153,38 @@ final class GovernanceBoot {
    *       a later increase cannot widen the proof.
    * </ul>
    */
+  /**
+   * WS49: the committee's {@code CommitteeState} (seats + quorum + status) from its cold-credential
+   * membership and a separate cold → hot map, extracted out of {@link #recurringRatifyInputs} so
+   * {@code RatifyMonitor.postEnact} can combine a FRESH (post-enactment) {@code membership} with a
+   * PRE-BLOCK {@code hotKeys} capture, instead of one live call that reads both at the same instant
+   * (see {@code RatifyMonitor.postEnact}'s javadoc for why that single read is one boundary early).
+   */
+  static com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState committeeStateFrom(
+      CommitteeMembership membership,
+      Map<Credential, Optional<Credential>> hotKeys,
+      long committeeMinSize,
+      long enteringEpoch) {
+    long ratifyEpoch = enteringEpoch - 1;
+    Map<Credential, Long> members = membership.members();
+    List<com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember> seats =
+        new java.util.ArrayList<>(members.size());
+    long active = 0;
+    for (Map.Entry<Credential, Long> e : members.entrySet()) {
+      Optional<Credential> hotKey = hotKeys.getOrDefault(e.getKey(), Optional.empty());
+      boolean counts = ratifyEpoch <= e.getValue() && hotKey.isPresent();
+      if (counts) {
+        active++;
+      }
+      seats.add(
+          new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember(
+              hotKey, counts));
+    }
+    boolean elected = membership.present();
+    return new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState(
+        seats, membership.quorum(), elected, elected && active >= committeeMinSize);
+  }
+
   static com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs recurringRatifyInputs(
       LiveCommittee committee,
       GovernanceTracker governanceTracker,
@@ -1149,26 +1196,12 @@ final class GovernanceBoot {
       Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, Long> seedProposedIn,
       long dRepActivity) {
     long ratifyEpoch = enteringEpoch - 1;
-    java.util.Map<Credential, Optional<Credential>> hot =
-        governanceTracker.committeeHotAuthorizations();
-    Map<Credential, Long> members = committee.members();
-    List<com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember> seats =
-        new java.util.ArrayList<>(members.size());
-    long active = 0;
-    for (Map.Entry<Credential, Long> e : members.entrySet()) {
-      Optional<Credential> hotKey = hot.getOrDefault(e.getKey(), Optional.empty());
-      boolean counts = ratifyEpoch <= e.getValue() && hotKey.isPresent();
-      if (counts) {
-        active++;
-      }
-      seats.add(
-          new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeMember(
-              hotKey, counts));
-    }
-    boolean elected = committee.present();
     com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState committeeState =
-        new com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState(
-            seats, committee.quorum(), elected, elected && active >= committeeMinSize);
+        committeeStateFrom(
+            new CommitteeMembership(committee.members(), committee.quorum(), committee.present()),
+            governanceTracker.committeeHotAuthorizations(),
+            committeeMinSize,
+            enteringEpoch);
     GovState live = governanceTracker.govState();
     return new com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs(
         new com.zw3rk.bean.ledger.conway.DRepStakeDistribution(Map.of()),

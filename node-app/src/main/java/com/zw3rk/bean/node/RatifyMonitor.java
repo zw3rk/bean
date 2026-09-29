@@ -126,16 +126,36 @@ public final class RatifyMonitor implements BlockSink {
   private Consumer<CommitteeMembership> restoreCommittee = restored -> {};
 
   /**
+   * WS49: the committee hot keys as the live fold holds them right now. Read only at the pre-block
+   * capture ({@link #captureGovernanceBeforeCrossingBlock}), never at {@link #postEnact} time — see
+   * {@link #preBlockCommitteeHotKeys}.
+   */
+  private Supplier<Map<Credential, Optional<Credential>>> liveCommitteeHotKeys = Map::of;
+
+  /** WS49: {@code committee_min_size}, for {@link GovernanceBoot#committeeStateFrom}. */
+  private long committeeMinSize;
+
+  /**
    * WS48: record {@code current} in every freeze (taken, like the freeze's committee seats, when
    * the freeze is stored and again after the boundary's enactment) and hand a TRUST resume's
    * installed committee to {@code restore}. The committee is monitor-local ({@code
    * FullNodeMain.LiveCommittee}) and the gov checkpoint does not carry it, so without this a TRUST
    * resume tallied the first freeze it takes against the snapshot's committee.
+   *
+   * @param hotKeys WS49: the live committee cold → hot map, captured pre-block so {@link
+   *     #postEnact}'s fresh (post-enactment) membership is not crossed with a hot-key read that
+   *     already includes the crossing block's own certificate
+   * @param committeeMinSize WS49: {@code committee_min_size}, constant for the boot
    */
   synchronized void trackCommittee(
-      Supplier<CommitteeMembership> current, Consumer<CommitteeMembership> restore) {
+      Supplier<CommitteeMembership> current,
+      Consumer<CommitteeMembership> restore,
+      Supplier<Map<Credential, Optional<Credential>>> hotKeys,
+      long committeeMinSize) {
     this.committee = java.util.Objects.requireNonNull(current, "current");
     this.restoreCommittee = java.util.Objects.requireNonNull(restore, "restore");
+    this.liveCommitteeHotKeys = java.util.Objects.requireNonNull(hotKeys, "hotKeys");
+    this.committeeMinSize = committeeMinSize;
   }
 
   /** The tracked committee now, or {@code null} (untracked, or unreadable). */
@@ -145,6 +165,23 @@ public final class RatifyMonitor implements BlockSink {
     } catch (RuntimeException e) {
       LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor: committee not read: " + e);
       return null;
+    }
+  }
+
+  /**
+   * WS49: the committee hot keys as of {@code epoch}'s pre-block capture, or a live read when none
+   * was taken (a caller that skips {@link #captureGovernanceBeforeCrossingBlock}, e.g. a unit test)
+   * — the same fallback shape {@link #basisFor} uses for the rest of the frozen gov.
+   */
+  private Map<Credential, Optional<Credential>> preBlockCommitteeHotKeys(long epoch) {
+    if (pendingEpoch == epoch && pendingCommitteeHotKeys != null) {
+      return pendingCommitteeHotKeys;
+    }
+    try {
+      return liveCommitteeHotKeys.get();
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor: committee hot keys not read: " + e);
+      return Map.of();
     }
   }
 
@@ -359,6 +396,12 @@ public final class RatifyMonitor implements BlockSink {
   private GovState pendingGov;
   private VoteDelegationState pendingDelegation;
   private Inputs pendingBase;
+
+  /**
+   * WS49: the committee hot keys as of the pre-block capture; see {@link
+   * #preBlockCommitteeHotKeys}.
+   */
+  private Map<Credential, Optional<Credential>> pendingCommitteeHotKeys;
 
   /**
    * {@code committee}: WS48, the committee in force when the freeze was stored (after the
@@ -667,6 +710,20 @@ public final class RatifyMonitor implements BlockSink {
     pendingGov = gov;
     pendingDelegation = delegation;
     pendingBase = base;
+    // WS49: the committee hot keys, captured HERE — before this block's own auth_committee_hot /
+    // resign_committee_cold certificates fold (NodeBootstrap.composeFollowSink runs governance
+    // before this monitor) — like the rest of the frozen gov above.
+    try {
+      pendingCommitteeHotKeys = liveCommitteeHotKeys.get();
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: committee hot keys not captured pre-block for epoch "
+              + epoch
+              + ": "
+              + e);
+      pendingCommitteeHotKeys = null;
+    }
     capturedThroughEpoch = epoch;
   }
 
@@ -787,9 +844,12 @@ public final class RatifyMonitor implements BlockSink {
    * <p>{@code outcome.enacted()} is that relation. {@code outcome.pparams()} is the enacted
    * parameter array ({@code RatifyLoop.enactInto}). The treasury on the stored inputs is the
    * post-tick pot (donations and unclaimed deposits already moved by the ledger tick) and does not
-   * yet subtract enacted {@code TreasuryWithdrawals}. The committee supplier ({@code
-   * bestEffortInputs}) has been advanced by {@code onOutcome} ({@code LiveCommittee.adopt}) and is
-   * re-read here; the snapshot taken before the boundary still has the old seats.
+   * yet subtract enacted {@code TreasuryWithdrawals}. The committee membership ({@code
+   * FullNodeMain.LiveCommittee}, via {@link #currentCommittee}) has been advanced by {@code
+   * onOutcome} ({@code LiveCommittee.adopt}) and is re-read here; the snapshot taken before the
+   * boundary still has the old seats.
+   *
+   * <p>WS49: its HOT KEYS are not re-read here, though — see {@link #postEnact}.
    */
   private void freezePrunedProposals(long epoch, RatifyLoop.Outcome outcome) {
     PulserFreeze stored = rememberedFreeze(epoch);
@@ -802,6 +862,18 @@ public final class RatifyMonitor implements BlockSink {
     rememberFreeze(epoch, postEnact(epoch, stored, outcome, gov, pp));
   }
 
+  /**
+   * WS49: the committee's SEATS are read fresh (membership after this boundary's enactment, like
+   * before); its HOT KEYS come from the pre-block capture ({@link #preBlockCommitteeHotKeys}), not
+   * a live re-read here. Upstream's {@code setFreshDRepPulsingState} snapshots {@code epochState2}
+   * — after EPOCH's own committee prune/enactment, but before the crossing block's certificates are
+   * folded (cardano-ledger {@code a8202cd7f3} {@code Conway/Rules/Epoch.hs}). This monitor's {@code
+   * applyBlock} runs after the governance tracker has already folded that SAME block ({@code
+   * NodeBootstrap.composeFollowSink} folds governance before this monitor), so a live re-read here
+   * would count that block's own {@code auth_committee_hot} one boundary early — reaching the NEXT
+   * freeze instead of waiting for the one after it, as a hot-key authorization made any other time
+   * does.
+   */
   private PulserFreeze postEnact(
       long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome, GovState gov, byte[] pp) {
     Inputs in = stored.inputs();
@@ -820,16 +892,12 @@ public final class RatifyMonitor implements BlockSink {
     }
     CommitteeState committee = in.committee();
     CommitteeMembership membership = stored.committee();
-    try {
-      Inputs fresh = bestEffortInputs.apply(epoch + 1);
-      if (fresh != null && fresh.committee() != null) {
-        committee = fresh.committee();
-        membership = currentCommittee(); // WS48: the committee those seats are
-      }
-    } catch (RuntimeException e) {
-      LOG.log(
-          System.Logger.Level.WARNING,
-          "RATIFY-monitor: post-enact committee for epoch " + epoch + " not re-read: " + e);
+    CommitteeMembership fresh = currentCommittee(); // WS48: post this boundary's enactment
+    if (fresh != null) {
+      committee =
+          GovernanceBoot.committeeStateFrom(
+              fresh, preBlockCommitteeHotKeys(epoch), committeeMinSize, epoch + 1);
+      membership = fresh;
     }
     Inputs inputs =
         new Inputs(
@@ -1188,6 +1256,7 @@ public final class RatifyMonitor implements BlockSink {
         pendingGov = null;
         pendingDelegation = null;
         pendingBase = null;
+        pendingCommitteeHotKeys = null;
       }
     }
     // L-ENACT2: a pending candidate for an epoch the rollback re-opened is recomputed when the
