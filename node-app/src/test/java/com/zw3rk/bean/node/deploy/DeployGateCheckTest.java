@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.n2c.NodeToClientSession;
+import com.zw3rk.bean.node.bench.DeployGateHarnessMain;
 import com.zw3rk.bean.node.localclient.NodeToClientServer;
 import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Files;
@@ -122,7 +123,7 @@ class DeployGateCheckTest {
     try (RawUtxoStore utxo =
             RawUtxoStore.build(dir, List.of(new RawUtxoStore.Entry(txId, 0, txOut)).iterator());
         NodeToClientServer server =
-            DeployGateCheckMain.serveStore(
+            DeployGateHarnessMain.serveStore(
                 socket, 2, utxo, slot, Map.of(MEMBER_HASH, 5_108_859L))) {
       server.start();
       try (NodeToClientSession session = NodeToClientSession.connect(socket, 2, Duration.ofSeconds(5))) {

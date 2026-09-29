@@ -259,6 +259,19 @@ tasks.register<JavaExec>("deployGateCheck") {
     }
 }
 
+// Bench harness for the deploy-gate proof. Not the operator tool. serve refuses an existing
+// socket path. rebuild refuses a non-empty --out. The operator script does not call this.
+tasks.register<JavaExec>("deployGateHarness") {
+    group = "application"
+    description = "Bench only: serve, scan, or rebuild a local deploy-gate fixture. Not for operators."
+    mainClass.set("com.zw3rk.bean.node.bench.DeployGateHarnessMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("harnessArgs")) {
+        args((project.property("harnessArgs") as String).split(" ").filter { it.isNotBlank() })
+    }
+}
+
 // Full node: follow the network, diffuse the mempool over N2N, and serve N2C — so cardano-cli can
 // submit through us and the tx reaches the network.
 //   nix develop -c gradle :node-app:fullNode -PnodeArgs="--network preview --socket <path>"

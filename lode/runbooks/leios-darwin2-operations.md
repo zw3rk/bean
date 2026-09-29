@@ -491,6 +491,11 @@ scripts/deploy-gate-check.sh check \
   --tx-in <txid>#<ix>
 ```
 
+The operator command is `check` only. The script rejects `serve`, `scan`, and `rebuild`. Those modes
+bind a socket or write a store, so they are not this tool. They live in the bench harness
+`DeployGateHarnessMain`. That harness refuses a socket path that already exists, and it refuses an
+`--out` that exists and is non-empty. Do not point either one at a live socket or a live store.
+
 `--network` selects the magic and the Koios host (`preview`, `preprod`, `mainnet`). Pass `--era 7`
 on a Dijkstra tip. Conway is era 6. Exit 0 means both lines are NOT AFFECTED. Exit 1 means at least
 one is AFFECTED. Exit 2 is usage.
