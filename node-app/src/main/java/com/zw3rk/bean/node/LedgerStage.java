@@ -420,7 +420,18 @@ final class LedgerStage {
     // from-genesis path only — a snapshot-bootstrapped tracker is seeded near the tip already.
     if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
       rebuildFromGenesisCertState(
-          chainDb, ledgerStateTracker, ebTxStore, cfg.leiosWire(), target, configuredRoots);
+          chainDb,
+          ledgerStateTracker,
+          ebTxStore,
+          cfg.leiosWire(),
+          target,
+          configuredRoots,
+          // WS44: σ reads the collateral-fee record; a store the chain predates is backfilled
+          // once from the genesis UTxO base, in a scratch overlay next to the store.
+          bootStorage.collateralFees(),
+          bootStorage.rawUtxo(),
+          networkId,
+          dbDir.resolve("collateral-fee-backfill.tmp"));
     }
 
     FromGenesisEpochNonce fromGenesisEpochNonce =

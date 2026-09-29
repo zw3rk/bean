@@ -21,7 +21,6 @@ import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
-import java.util.List;
 import java.util.Optional;
 
 /**
@@ -70,11 +69,11 @@ import java.util.Optional;
  * leios forging capacity non-deterministically disabled between restarts. The fix persists those EB
  * tx bodies to a durable, keyed-by-slot sidecar ({@code com.zw3rk.bean.storage.EbTxStore})
  * alongside the ChainDb as the live fold adopts each RB, and the boot path passes {@code
- * ebTxStore::get} to the 3-arg {@code rebuild(ChainDb, LedgerStateTracker, ClosureResolver)} below —
- * so an EB-carried cert is rebuilt deterministically on every restart, exactly as the live follow's
- * 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it. Preview/Preprod
- * (Conway, non-Leios) are unaffected — no EBs, so the sidecar is off and the boot path stays
- * RB-only.
+ * ebTxStore::get} to the 3-arg {@code rebuild(ChainDb, LedgerStateTracker, ClosureResolver)} below
+ * — so an EB-carried cert is rebuilt deterministically on every restart, exactly as the live
+ * follow's 3-arg EB fold (#167, {@code EbFoldingBlockSink} over the tracker) applies it.
+ * Preview/Preprod (Conway, non-Leios) are unaffected — no EBs, so the sidecar is off and the boot
+ * path stays RB-only.
  */
 public final class FromGenesisCertStateReplay {
 
@@ -107,8 +106,8 @@ public final class FromGenesisCertStateReplay {
 
   /**
    * As {@link #rebuild(ChainDb, LedgerStateTracker)} but <b>EB-aware</b> (#137): for each replayed
-   * ranking block, {@code ebClosure} resolves the transaction bodies of the Endorser Block(s)
-   * that RB anchors, and they are folded through {@code tracker}'s 3-arg {@link
+   * ranking block, {@code ebClosure} resolves the transaction bodies of the Endorser Block(s) that
+   * RB anchors, and they are folded through {@code tracker}'s 3-arg {@link
    * BlockSink#applyBlock(LedgerPoint, byte[], java.util.List)} — the SAME EB-cert fold the live
    * follow performs via {@link EbFoldingBlockSink}.
    *
@@ -121,15 +120,14 @@ public final class FromGenesisCertStateReplay {
    *
    * <p><b>Boot wiring (#193).</b> This folds the EB txs the resolver supplies. {@code FullNodeMain}
    * backs {@code ebClosure} with {@code EbTxStore::get} — the durable, keyed-by-(announce slot, EB
-   * hash) sidecar the live fold writes each adopted RB's EB tx bodies into — so a warm from-genesis restart replays
-   * every EB-carried cert from disk (the #193 fix). A <em>cold</em> from-genesis sync (empty
-   * sidecar) folds EB certs live as it passes them (#173); a non-Leios net supplies no EB txs, so
-   * this reduces to the RB-only fold. This is the boot-path seam EB persistence plugs into.
+   * hash) sidecar the live fold writes each adopted RB's EB tx bodies into — so a warm from-genesis
+   * restart replays every EB-carried cert from disk (the #193 fix). A <em>cold</em> from-genesis
+   * sync (empty sidecar) folds EB certs live as it passes them (#173); a non-Leios net supplies no
+   * EB txs, so this reduces to the RB-only fold. This is the boot-path seam EB persistence plugs
+   * into.
    */
   public static long rebuild(
-      ChainDb chainDb,
-      LedgerStateTracker tracker,
-      EbFoldingBlockSink.ClosureResolver ebClosure) {
+      ChainDb chainDb, LedgerStateTracker tracker, EbFoldingBlockSink.ClosureResolver ebClosure) {
     return rebuild(chainDb, tracker, ebClosure, EbFoldingBlockSink.ClosureFetcher.NONE);
   }
 
@@ -141,6 +139,20 @@ public final class FromGenesisCertStateReplay {
   public static long rebuild(
       ChainDb chainDb,
       LedgerStateTracker tracker,
+      EbFoldingBlockSink.ClosureResolver ebClosure,
+      EbFoldingBlockSink.ClosureFetcher closureFetcher) {
+    return rebuildThrough(chainDb, tracker, ebClosure, closureFetcher);
+  }
+
+  /**
+   * As {@link #rebuild(ChainDb, LedgerStateTracker, EbFoldingBlockSink.ClosureResolver,
+   * EbFoldingBlockSink.ClosureFetcher)} into any sink — the same walk, the same certification-gated
+   * EB fold. WS44 uses it for the one-time collateral-fee backfill, whose sink folds a scratch UTxO
+   * (which records each block's forfeited collateral) and then σ.
+   */
+  static long rebuildThrough(
+      ChainDb chainDb,
+      BlockSink tracker,
       EbFoldingBlockSink.ClosureResolver ebClosure,
       EbFoldingBlockSink.ClosureFetcher closureFetcher) {
     long total = chainDb.size();

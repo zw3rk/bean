@@ -24,6 +24,7 @@ import com.zw3rk.bean.consensus.SlotClock;
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.consensus.utxo.CollateralFeeRecorder;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
@@ -35,7 +36,10 @@ import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.CollateralFeeStore;
 import com.zw3rk.bean.storage.EbTxStore;
+import com.zw3rk.bean.storage.LsmUtxoStore;
+import com.zw3rk.bean.storage.RawUtxoStore;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
@@ -359,6 +363,34 @@ final class SnapshotBoot {
       NodeConfig.LeiosWire wire,
       NetworkTarget target,
       List<String> peerRoots) {
+    rebuildFromGenesisCertState(
+        chainDb, ledgerStateTracker, ebTxStore, wire, target, peerRoots, null, null, 0, null);
+  }
+
+  /**
+   * As above, with the WS44 collateral-fee record. The rebuild folds σ alone, so it reads each
+   * phase-2-invalid transaction's forfeited collateral from {@code collateralFees} (the tracker is
+   * already wired to it). A store that is not {@linkplain CollateralFeeStore#completeFromGenesis
+   * complete from genesis} — the chain was followed before the record existed — is backfilled once,
+   * on this boot: the same walk folds a scratch UTxO built from {@code genesisUtxo} (the
+   * from-genesis base the live overlay was built from) through a {@link CollateralFeeRecorder}
+   * <em>before</em> σ, so every record is written just before σ reads it. The live overlay is not
+   * touched. The scratch overlay lives under {@code scratchDir} and is deleted afterwards. A
+   * scratch-UTxO failure never stops the boot: σ keeps folding and quarantines on the records it
+   * then lacks, and the store stays incomplete so the next boot tries again. A cold boot (an empty
+   * chain store) is complete by construction: the live UTxO sink records every block from genesis.
+   */
+  static void rebuildFromGenesisCertState(
+      ChainDb chainDb,
+      LedgerStateTracker ledgerStateTracker,
+      EbTxStore ebTxStore,
+      NodeConfig.LeiosWire wire,
+      NetworkTarget target,
+      List<String> peerRoots,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir) {
     // #193: fold EB-carried certs the RB-only replay would miss, resolved from the durable
     // sidecar (populated by the live persist-through below on prior runs). Empty on a cold boot
     // or a non-Leios net (ebTxStore == null) ⇒ behaviour-identical to the historical RB-only
@@ -446,12 +478,192 @@ final class SnapshotBoot {
                 return false;
               }
             };
-    FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+    boolean backfill = collateralFees != null && !collateralFees.completeFromGenesis();
+    if (backfill && chainDb.size() == 0) {
+      collateralFees.markCompleteFromGenesis(); // cold boot: the live sink records from genesis
+      backfill = false;
+    }
+    if (backfill && (genesisUtxo == null || scratchDir == null)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠️ collateral-fee record incomplete and no genesis UTxO base to backfill it from — σ"
+              + " quarantines at the first phase-2-invalid transaction it cannot read");
+      backfill = false;
+    }
+    if (backfill) {
+      backfillCollateralFees(
+          chainDb,
+          ledgerStateTracker,
+          bootEbTxs,
+          bootFetcher,
+          collateralFees,
+          genesisUtxo,
+          networkId,
+          scratchDir);
+    } else {
+      FromGenesisCertStateReplay.rebuild(chainDb, ledgerStateTracker, bootEbTxs, bootFetcher);
+    }
     if (ebTxStore != null) {
       // S-EBTX-GROW: the replay walked every block the local chain holds and marked the EB each
       // CertRB certifies, so the in-memory certified set is now complete for the chain on disk.
       // Only now may the sidecar collect uncertified EBs; the live fold marks the rest.
       ebTxStore.markCertifiedSetComplete();
+    }
+  }
+
+  /**
+   * WS44 one-time backfill: the from-genesis σ rebuild's walk, through a scratch UTxO (recording
+   * each block's forfeited collateral) and then σ. Marks the store complete only if the scratch
+   * UTxO folded every block.
+   */
+  private static void backfillCollateralFees(
+      ChainDb chainDb,
+      LedgerStateTracker tracker,
+      EbFoldingBlockSink.ClosureResolver bootEbTxs,
+      EbFoldingBlockSink.ClosureFetcher bootFetcher,
+      CollateralFeeStore collateralFees,
+      RawUtxoStore genesisUtxo,
+      int networkId,
+      Path scratchDir) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "↻ from-genesis: the collateral-fee record is not complete from genesis — backfilling"
+                + " it ONCE: re-folding a scratch UTxO beside σ over %d local block(s) (the live"
+                + " overlay is untouched)",
+            chainDb.size()));
+    long started = System.nanoTime();
+    deleteRecursively(scratchDir); // a crashed earlier backfill's leftovers
+    LsmUtxoStore scratchOverlay;
+    try {
+      scratchOverlay =
+          LsmUtxoStore.create(
+              scratchDir.resolve("overlay"),
+              com.zw3rk.bean.storage.BloomFilter.DEFAULT_BITS_PER_KEY);
+    } catch (java.io.IOException | RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠️ collateral-fee backfill could not open its scratch UTxO; σ-only rebuild instead"
+              + " (σ quarantines on the records it lacks): "
+              + e);
+      deleteRecursively(scratchDir);
+      FromGenesisCertStateReplay.rebuild(chainDb, tracker, bootEbTxs, bootFetcher);
+      return;
+    }
+    boolean intact;
+    long folded;
+    try {
+      SnapshotUtxoLsm scratch =
+          new SnapshotUtxoLsm(null, networkId, genesisUtxo, scratchOverlay, GENESIS_POINT, null);
+      CollateralBackfillSink sink =
+          new CollateralBackfillSink(
+              new CollateralFeeRecorder(scratch, CollateralFeeRecorder.of(scratch), collateralFees),
+              tracker);
+      folded = FromGenesisCertStateReplay.rebuildThrough(chainDb, sink, bootEbTxs, bootFetcher);
+      intact = sink.utxoIntact();
+    } finally {
+      try {
+        scratchOverlay.close();
+      } catch (RuntimeException ignored) {
+        // scratch only; the directory is deleted next
+      }
+      deleteRecursively(scratchDir);
+    }
+    if (intact) {
+      collateralFees.markCompleteFromGenesis();
+    }
+    LOG.log(
+        System.Logger.Level.WARNING,
+        String.format(
+            "✓ from-genesis: collateral-fee backfill %s — %d block(s), %d block(s) with a record,"
+                + " %.1f s",
+            intact ? "complete" : "INCOMPLETE (retried next boot)",
+            folded,
+            collateralFees.blockCount(),
+            (System.nanoTime() - started) / 1e9));
+  }
+
+  /**
+   * The backfill's sink: the recording scratch UTxO first, then σ, for every block. A scratch-UTxO
+   * failure is contained (logged once, the UTxO half stops) so the boot never fails on it; σ's own
+   * failures propagate exactly as the σ-only rebuild's do.
+   */
+  private static final class CollateralBackfillSink implements BlockSink {
+    private final BlockSink utxo;
+    private final BlockSink sigma;
+    private boolean utxoIntact = true;
+
+    CollateralBackfillSink(BlockSink utxo, BlockSink sigma) {
+      this.utxo = utxo;
+      this.sigma = sigma;
+    }
+
+    boolean utxoIntact() {
+      return utxoIntact;
+    }
+
+    private void utxo(Runnable apply) {
+      if (!utxoIntact) {
+        return;
+      }
+      try {
+        apply.run();
+      } catch (RuntimeException e) {
+        utxoIntact = false;
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠️ collateral-fee backfill: the scratch UTxO failed and stops here; σ continues and"
+                + " quarantines on the records it lacks: "
+                + e);
+      }
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      utxo(() -> utxo.applyBlock(point, rawBlock));
+      sigma.applyBlock(point, rawBlock);
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> ebTxBodies) {
+      utxo(() -> utxo.applyBlock(point, rawBlock, ebTxBodies));
+      sigma.applyBlock(point, rawBlock, ebTxBodies);
+    }
+
+    @Override
+    public void applyCertifiedBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> closure) {
+      utxo(() -> utxo.applyCertifiedBlock(point, rawBlock, closure));
+      sigma.applyCertifiedBlock(point, rawBlock, closure);
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      utxo(() -> utxo.rollbackTo(point));
+      sigma.rollbackTo(point);
+    }
+
+    @Override
+    public Optional<LedgerPoint> appliedPoint() {
+      return sigma.appliedPoint();
+    }
+  }
+
+  private static void deleteRecursively(Path dir) {
+    if (dir == null || !java.nio.file.Files.exists(dir)) {
+      return;
+    }
+    try (java.util.stream.Stream<Path> walk = java.nio.file.Files.walk(dir)) {
+      walk.sorted(java.util.Comparator.reverseOrder())
+          .forEach(
+              p -> {
+                try {
+                  java.nio.file.Files.deleteIfExists(p);
+                } catch (java.io.IOException ignored) {
+                  // a leftover scratch file is deleted at the next backfill's start
+                }
+              });
+    } catch (java.io.IOException ignored) {
+      // as above
     }
   }
 
