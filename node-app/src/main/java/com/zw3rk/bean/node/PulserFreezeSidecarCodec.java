@@ -52,7 +52,38 @@ final class PulserFreezeSidecarCodec {
 
   private static final int ARITY = 12;
 
-  record Decoded(long epoch, GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {}
+  /** WS48: the same fields, then the committee the freeze seats ({@link CommitteeMembership}). */
+  private static final int ARITY_WITH_COMMITTEE = 13;
+
+  /**
+   * {@code committee} is null when the payload does not name its committee (a freeze encoded
+   * without one).
+   */
+  record Decoded(
+      long epoch,
+      GovState gov,
+      Inputs inputs,
+      byte[] pparams,
+      GovRelation relation,
+      CommitteeMembership committee) {
+
+    /**
+     * WS48: the committee this freeze seats, when the payload determines it: the one it names, or,
+     * for a freeze with no seats, none. The seats are one per member ({@code
+     * GovernanceBoot.recurringRatifyInputs}), so no seat means no member. A freeze with seats that
+     * names no committee cannot be traced back to cold credentials and terms: empty.
+     */
+    Optional<CommitteeMembership> knownCommittee() {
+      if (committee != null) {
+        return Optional.of(committee);
+      }
+      CommitteeState seats = inputs.committee();
+      if (seats != null && seats.members().isEmpty()) {
+        return Optional.of(new CommitteeMembership(Map.of(), seats.quorum(), seats.elected()));
+      }
+      return Optional.empty();
+    }
+  }
 
   private PulserFreezeSidecarCodec() {}
 
@@ -60,9 +91,25 @@ final class PulserFreezeSidecarCodec {
     return decode(payload) != null;
   }
 
+  /** A payload that does not name its committee (see {@link Decoded#knownCommittee}). */
   static byte[] encode(
       long epoch, GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {
-    CborWriter w = new CborWriter().writeArrayHeader(ARITY);
+    return encode(epoch, gov, inputs, pparams, relation, null);
+  }
+
+  /**
+   * WS48: with the committee the freeze seats, so a TRUST resume can put it back. {@code null}
+   * writes the 12-element payload without it.
+   */
+  static byte[] encode(
+      long epoch,
+      GovState gov,
+      Inputs inputs,
+      byte[] pparams,
+      GovRelation relation,
+      CommitteeMembership committee) {
+    CborWriter w =
+        new CborWriter().writeArrayHeader(committee == null ? ARITY : ARITY_WITH_COMMITTEE);
     w.writeUInt(epoch);
     w.writeBytes(GovStateCheckpointCodec.encode(gov, VoteDelegationState.EMPTY));
     w.writeBytes(pparams == null ? new byte[0] : pparams);
@@ -75,6 +122,9 @@ final class PulserFreezeSidecarCodec {
     writeExpired(w, inputs.dRepDistribution(), inputs.dRepExpired());
     writeYes(w, gov, inputs);
     writeExpiry(w, gov, inputs);
+    if (committee != null) {
+      writeMembership(w, committee);
+    }
     return w.toByteArray();
   }
 
@@ -84,7 +134,8 @@ final class PulserFreezeSidecarCodec {
     }
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(payload));
-      if (r.readArrayHeader() != ARITY) {
+      long arity = r.readArrayHeader();
+      if (arity != ARITY && arity != ARITY_WITH_COMMITTEE) {
         return null;
       }
       long epoch = r.readUInt();
@@ -100,6 +151,7 @@ final class PulserFreezeSidecarCodec {
       Set<Credential> expired = readExpired(r);
       Map<GovActionId, Boolean> yes = readYes(r);
       Map<GovActionId, Long> expiry = readExpiry(r);
+      CommitteeMembership membership = arity == ARITY_WITH_COMMITTEE ? readMembership(r) : null;
       Inputs inputs =
           new Inputs(
               new DRepStakeDistribution(drep),
@@ -110,7 +162,7 @@ final class PulserFreezeSidecarCodec {
               id -> expiry.getOrDefault(id, Long.MAX_VALUE),
               treasury,
               (dRep, action) -> Boolean.TRUE.equals(yes.get(action)));
-      return new Decoded(epoch, gov, inputs, pparams, relation);
+      return new Decoded(epoch, gov, inputs, pparams, relation, membership);
     } catch (RuntimeException ignored) {
       return null;
     }
@@ -353,6 +405,45 @@ final class PulserFreezeSidecarCodec {
           r.readInt());
     }
     return out;
+  }
+
+  /** Script flag first, then unsigned-lexicographic hash: the gov checkpoint codec's order. */
+  private static final java.util.Comparator<Credential> CRED_ORDER =
+      java.util.Comparator.comparing(Credential::isScript)
+          .thenComparing(Credential::hash, java.util.Arrays::compareUnsigned);
+
+  /** {@code [[[isScript, hash, term], ...], quorumNum, quorumDen, present]}, members sorted. */
+  private static void writeMembership(CborWriter w, CommitteeMembership committee) {
+    List<Map.Entry<Credential, Long>> members = new ArrayList<>(committee.members().entrySet());
+    members.sort(Map.Entry.comparingByKey(CRED_ORDER));
+    w.writeArrayHeader(4);
+    w.writeArrayHeader(members.size());
+    for (Map.Entry<Credential, Long> m : members) {
+      w.writeArrayHeader(3);
+      writeCred(w, m.getKey());
+      w.writeUInt(m.getValue());
+    }
+    w.writeInteger(committee.quorum().numerator()).writeInteger(committee.quorum().denominator());
+    w.writeBool(committee.present());
+  }
+
+  private static CommitteeMembership readMembership(CborReader r) {
+    if (r.readArrayHeader() != 4) {
+      throw new IllegalStateException("committee membership");
+    }
+    long n = r.readArrayHeader();
+    Map<Credential, Long> members = new LinkedHashMap<>();
+    for (long i = 0; i < n; i++) {
+      if (r.readArrayHeader() != 3) {
+        throw new IllegalStateException("committee member");
+      }
+      Credential cold = readCred(r);
+      if (members.put(cold, r.readUInt()) != null) {
+        throw new IllegalStateException("duplicate committee member");
+      }
+    }
+    Ratio quorum = new Ratio(r.readBigInteger(), r.readBigInteger());
+    return new CommitteeMembership(members, quorum, r.readBool());
   }
 
   private static void writeCred(CborWriter w, Credential c) {

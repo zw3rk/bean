@@ -246,6 +246,11 @@ final class GovernanceBoot {
                 governanceTracker.pruneCommitteeHotKeys(point, seed.committee().members().keySet());
               }
             });
+    if (seed.committee() != null) {
+      // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
+      // freeze puts it back. Before any freeze is seeded below.
+      ratifyMonitor.trackCommittee(seed.committee()::membership, seed.committee()::restore);
+    }
     {
       // sigma-8a (#31): return the deposits of the actions enacted each boundary
       // UNCONDITIONALLY — credited to each return account's reward balance inside the

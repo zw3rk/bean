@@ -529,7 +529,10 @@ public final class FullNodeMain {
    * an enacted {@code UpdateCommittee} or {@code NoConfidence} replaces it (upstream {@code
    * Conway/Rules/Enact.hs:104-134}), and before this the recurring monitor kept tallying against
    * the boot committee for ever. Like the monitor's enacted {@code relation}, it is monitor-local:
-   * it is not rolled back by a reorg and restarts from the seed.
+   * it is not rolled back by a reorg (re-crossing a boundary re-applies the same outcome, which
+   * leaves it unchanged) and restarts from the seed. WS48: each pulser freeze carries it ({@link
+   * #membership}), and a TRUST resume puts back the one the checkpoint's freeze was taken with
+   * ({@link #restore}), not the snapshot's.
    */
   static final class LiveCommittee {
     private Map<Credential, Long> members;
@@ -571,6 +574,18 @@ public final class FullNodeMain {
 
     synchronized Map<Credential, Long> members() {
       return members;
+    }
+
+    /** WS48: this committee as a value, for a pulser freeze. */
+    synchronized CommitteeMembership membership() {
+      return new CommitteeMembership(members, quorum, present);
+    }
+
+    /** WS48: a TRUST resume puts back the committee the checkpoint's freeze was taken with. */
+    synchronized void restore(CommitteeMembership committee) {
+      members = Map.copyOf(committee.members());
+      quorum = committee.quorum();
+      present = committee.present();
     }
 
     synchronized com.zw3rk.bean.ledger.conway.Ratio quorum() {

@@ -119,6 +119,35 @@ public final class RatifyMonitor implements BlockSink {
     this.enactedParameterUpdates = java.util.Objects.requireNonNull(sink, "sink");
   }
 
+  /** WS48: the committee each freeze records; {@code null} when nothing tracks one. */
+  private Supplier<CommitteeMembership> committee = () -> null;
+
+  /** WS48: where an installed sidecar's committee goes. */
+  private Consumer<CommitteeMembership> restoreCommittee = restored -> {};
+
+  /**
+   * WS48: record {@code current} in every freeze (taken, like the freeze's committee seats, when
+   * the freeze is stored and again after the boundary's enactment) and hand a TRUST resume's
+   * installed committee to {@code restore}. The committee is monitor-local ({@code
+   * FullNodeMain.LiveCommittee}) and the gov checkpoint does not carry it, so without this a TRUST
+   * resume tallied the first freeze it takes against the snapshot's committee.
+   */
+  synchronized void trackCommittee(
+      Supplier<CommitteeMembership> current, Consumer<CommitteeMembership> restore) {
+    this.committee = java.util.Objects.requireNonNull(current, "current");
+    this.restoreCommittee = java.util.Objects.requireNonNull(restore, "restore");
+  }
+
+  /** The tracked committee now, or {@code null} (untracked, or unreadable). */
+  private CommitteeMembership currentCommittee() {
+    try {
+      return committee.get();
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor: committee not read: " + e);
+      return null;
+    }
+  }
+
   /**
    * The snapshot's forced answer for one entering epoch ({@code bootstrapEpoch + 1}). Returned as
    * is: no re-tally. Null on a from-genesis boot.
@@ -158,7 +187,11 @@ public final class RatifyMonitor implements BlockSink {
     rememberFreeze(
         entryEpoch,
         new PulserFreeze(
-            GovState.EMPTY, none, pp, java.util.Objects.requireNonNull(relation, "relation")));
+            GovState.EMPTY,
+            none,
+            pp,
+            java.util.Objects.requireNonNull(relation, "relation"),
+            currentCommittee()));
   }
 
   /**
@@ -208,6 +241,26 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * WS48: whether the freeze in {@code dbDir}'s sidecar at {@code settledPoint} determines the
+   * committee it seats ({@link PulserFreezeSidecarCodec.Decoded#knownCommittee}). A TRUST resume
+   * restores the monitor's committee from it; without it the resume would tally against the
+   * snapshot's committee.
+   */
+  public static boolean checkpointCarriesCommittee(Path dbDir, Point settledPoint) {
+    if (dbDir == null || settledPoint == null) {
+      return false;
+    }
+    try {
+      return PulserFreezeSidecarStore.load(dbDir, settledPoint)
+          .map(PulserFreezeSidecarCodec::decode)
+          .filter(decoded -> decoded != null && decoded.knownCommittee().isPresent())
+          .isPresent();
+    } catch (RuntimeException ignored) {
+      return false;
+    }
+  }
+
+  /**
    * Bytes to write beside the checkpoint for the freeze taken at the boundary into {@code point}'s
    * epoch. Empty when this monitor has no such freeze.
    */
@@ -223,7 +276,12 @@ public final class RatifyMonitor implements BlockSink {
       }
       return Optional.of(
           PulserFreezeSidecarCodec.encode(
-              epoch, stored.gov(), stored.inputs(), stored.pparams(), stored.relation()));
+              epoch,
+              stored.gov(),
+              stored.inputs(),
+              stored.pparams(),
+              stored.relation(),
+              stored.committee()));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -234,7 +292,9 @@ public final class RatifyMonitor implements BlockSink {
 
   /**
    * Install a sidecar payload whose epoch is {@code point}'s epoch. Later blocks in that epoch do
-   * not arm. The next boundary consumes this freeze, not the live gov.
+   * not arm. The next boundary consumes this freeze, not the live gov. WS48: the committee the
+   * freeze seats, when the payload determines it, replaces the tracked one ({@link
+   * #trackCommittee}).
    */
   public synchronized boolean installPulserSidecar(Point point, byte[] payload) {
     if (point == null || payload == null) {
@@ -250,7 +310,11 @@ public final class RatifyMonitor implements BlockSink {
     }
     byte[] pp = decoded.pparams() == null ? new byte[0] : decoded.pparams();
     GovRelation rel = decoded.relation() == null ? GovRelation.ROOT : decoded.relation();
-    rememberFreeze(epoch, new PulserFreeze(decoded.gov(), decoded.inputs(), pp, rel));
+    CommitteeMembership seated = decoded.knownCommittee().orElse(null);
+    rememberFreeze(epoch, new PulserFreeze(decoded.gov(), decoded.inputs(), pp, rel, seated));
+    if (seated != null) {
+      restoreCommittee.accept(seated);
+    }
     if (lastMonitoredEpoch < epoch) {
       lastMonitoredEpoch = epoch;
     }
@@ -296,7 +360,16 @@ public final class RatifyMonitor implements BlockSink {
   private VoteDelegationState pendingDelegation;
   private Inputs pendingBase;
 
-  private record PulserFreeze(GovState gov, Inputs inputs, byte[] pparams, GovRelation relation) {}
+  /**
+   * {@code committee}: WS48, the committee in force when the freeze was stored (after the
+   * boundary's enactment), or null when nothing tracks one.
+   */
+  private record PulserFreeze(
+      GovState gov,
+      Inputs inputs,
+      byte[] pparams,
+      GovRelation relation,
+      CommitteeMembership committee) {}
 
   /**
    * L-ENACT2: how many blocks a failed enact fan-out is re-delivered before it is abandoned — the
@@ -708,12 +781,11 @@ public final class RatifyMonitor implements BlockSink {
     java.util.Set<GovActionId> removed = idsRemovedByThisOutcome(epoch, outcome);
     GovState gov = removed.isEmpty() ? stored.gov() : stored.gov().removeProposals(removed);
     byte[] pp = outcome.pparams() != null ? outcome.pparams() : stored.pparams();
-    rememberFreeze(
-        epoch,
-        new PulserFreeze(gov, postEnactInputs(epoch, stored, outcome), pp, outcome.enacted()));
+    rememberFreeze(epoch, postEnact(epoch, stored, outcome, gov, pp));
   }
 
-  private Inputs postEnactInputs(long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome) {
+  private PulserFreeze postEnact(
+      long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome, GovState gov, byte[] pp) {
     Inputs in = stored.inputs();
     long treasury = in.treasury();
     if (treasury != GovernanceEnactment.UNBOUNDED_TREASURY) {
@@ -729,25 +801,29 @@ public final class RatifyMonitor implements BlockSink {
       }
     }
     CommitteeState committee = in.committee();
+    CommitteeMembership membership = stored.committee();
     try {
       Inputs fresh = bestEffortInputs.apply(epoch + 1);
       if (fresh != null && fresh.committee() != null) {
         committee = fresh.committee();
+        membership = currentCommittee(); // WS48: the committee those seats are
       }
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
           "RATIFY-monitor: post-enact committee for epoch " + epoch + " not re-read: " + e);
     }
-    return new Inputs(
-        in.dRepDistribution(),
-        in.dRepExpired(),
-        in.spoStakes(),
-        in.totalActiveStake(),
-        committee,
-        in.expiresAfter(),
-        treasury,
-        in.dRepYesProof());
+    Inputs inputs =
+        new Inputs(
+            in.dRepDistribution(),
+            in.dRepExpired(),
+            in.spoStakes(),
+            in.totalActiveStake(),
+            committee,
+            in.expiresAfter(),
+            treasury,
+            in.dRepYesProof());
+    return new PulserFreeze(gov, inputs, pp, outcome.enacted(), membership);
   }
 
   /**
@@ -772,7 +848,7 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   private static PulserFreeze retarget(PulserFreeze src, GovRelation relation) {
-    return new PulserFreeze(src.gov(), src.inputs(), src.pparams(), relation);
+    return new PulserFreeze(src.gov(), src.inputs(), src.pparams(), relation, src.committee());
   }
 
   /** Keep the pre-block committee and expiry; the treasury is the post-tick pot. */
@@ -791,6 +867,9 @@ public final class RatifyMonitor implements BlockSink {
   private PulserFreeze assemble(
       GovState gov, VoteDelegationState delegation, long enteringEpoch, Inputs frozenBase) {
     Inputs fresh = bestEffortInputs.apply(enteringEpoch + 1);
+    // WS48: the committee is only changed by onOutcome, which runs after every assemble of this
+    // epoch, so reading it now gives the one the pre-block capture's seats were read from.
+    CommitteeMembership membership = currentCommittee();
     Inputs base = frozenBase == null ? fresh : withTreasury(frozenBase, fresh.treasury());
     Inputs live =
         LiveRatifyInputs.assemble(
@@ -815,7 +894,7 @@ public final class RatifyMonitor implements BlockSink {
             live.treasury(),
             base.dRepYesProof());
     byte[] pp = currentPParams.get();
-    return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation);
+    return new PulserFreeze(gov, live, pp == null ? null : pp.clone(), relation, membership);
   }
 
   /**

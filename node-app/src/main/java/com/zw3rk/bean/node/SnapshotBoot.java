@@ -139,7 +139,9 @@ final class SnapshotBoot {
    * Whether a TRUST resume may keep the checkpoint. Beside the validated checkpoint it needs the
    * sidecar at the same point with a usable pulser freeze (WS25 High 3, WS38 L2) and, WS46 (b), the
    * committee hot keys at that point: the gov checkpoint does not carry them, and the snapshot's
-   * keys miss every authorization made since. Package-visible for the regression test.
+   * keys miss every authorization made since. WS48: and a freeze that names the committee it seats,
+   * which the resume restores (the snapshot's misses every committee enacted since).
+   * Package-visible for the regression test.
    */
   static boolean trustLedger(
       boolean trustResume, java.nio.file.Path dbDir, Point checkpointPoint, EpochSchedule epochs) {
@@ -160,6 +162,13 @@ final class SnapshotBoot {
           System.Logger.Level.WARNING,
           "↻ #157 TRUST resume refused: the checkpoint sidecar carries no committee hot keys —"
               + " fresh-folding from the snapshot (WS46)");
+      return false;
+    }
+    if (!RatifyMonitor.checkpointCarriesCommittee(dbDir, checkpointPoint)) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "↻ #157 TRUST resume refused: the checkpoint's freeze does not name its committee —"
+              + " fresh-folding from the snapshot (WS48)");
       return false;
     }
     return true;

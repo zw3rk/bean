@@ -56,8 +56,13 @@ public final class PulserFreezeSidecarStore {
    * from it. Binaries before WS39 wrote format 1 with a freeze folded at major 9 and without the
    * enacted-deposit returns and prunes, and nothing else in the file tells those apart from a
    * correct one.
+   *
+   * <p>WS48: 3. Format 2 is refused too. Its committee hot keys were never pruned at an epoch
+   * boundary (upstream {@code Conway/Rules/Epoch.hs:345-347}), so they can hold the key of a
+   * removed member, and its freeze does not name the committee it seats, which a TRUST resume now
+   * restores from it.
    */
-  static final int FORMAT_VERSION = 2;
+  static final int FORMAT_VERSION = 3;
 
   private static final int ARITY = 5;
 
