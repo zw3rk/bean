@@ -2418,14 +2418,24 @@ public final class LedgerState implements RewardAccountView {
    * was seeded with for ever, so every deposit tabled after an enacted change was returned at the
    * wrong boundary.
    *
+   * <p>The reward-formula parameters (rho, tau, a0, nOpt; update keys 8–11): each update, in order,
+   * overlays the values σ has in force for {@code epochInForce - 1}, and the result is staged for
+   * {@code epochInForce} ({@link #stageRewardParams}, L-RWPP). Only the keys an update sets change:
+   * σ's own values fill the rest, never another array's (the from-genesis RATIFY seed ratifies
+   * against a Conway array whose non-governance fields are defaults, not this network's genesis).
+   * Staging an unchanged set is a no-op, so this and the one-shot or {@code
+   * -Dcardano.bean.ratify.enact} sinks, which stage the same values from the served array, agree.
+   *
    * <p>Journaled on the open block frame (the boundary tick's), so a rollback across the boundary
-   * restores the previous lifetime. An update this cannot decode is skipped and logged; σ keeps the
-   * values it has.
+   * restores the previous lifetime and unstages the parameters. An update this cannot decode is
+   * skipped and logged; σ keeps the values it has.
    */
   public void applyEnactedParameterUpdates(long epochInForce, List<byte[]> updates) {
     if (updates == null) {
       return;
     }
+    RewardParams staged = rewardParams == null ? null : rewardParamsInForce(epochInForce - 1);
+    boolean rewardParamsChanged = false;
     for (byte[] update : updates) {
       EnactedParamUpdate fields;
       try {
@@ -2440,6 +2450,13 @@ public final class LedgerState implements RewardAccountView {
         continue;
       }
       fields.govActionLifetime().ifPresent(this::adoptGovActionLifetime);
+      if (staged != null && fields.touchesRewardParams()) {
+        staged = fields.overlay(staged);
+        rewardParamsChanged = true;
+      }
+    }
+    if (rewardParamsChanged) {
+      stageRewardParams(epochInForce, staged);
     }
   }
 
