@@ -216,7 +216,9 @@ final class Regression_l_ppfreeze_rewards_use_the_frozen_go_params {
     // is the live map — exactly the pre-L-PPFREEZE behaviour — so such a source must still produce
     // a reward update rather than throwing, and it tracks the live parameters as it always did.
     LedgerState s = seeded(null);
-    reRegister(s, REREG_ACCOUNT);
+    // The live map is psStakePools: a re-registration reaches it only at POOLREAP, so move the
+    // live parameters directly rather than through a certificate.
+    s.seedPoolParams(Map.of(POOL_HEX, REREG_ACCOUNT));
 
     assertTrue(
         rewardsOf(s).containsKey(NEW_ACCOUNT),

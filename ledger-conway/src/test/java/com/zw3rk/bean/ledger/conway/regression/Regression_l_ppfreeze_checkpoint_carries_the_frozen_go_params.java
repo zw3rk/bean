@@ -136,7 +136,8 @@ final class Regression_l_ppfreeze_checkpoint_carries_the_frozen_go_params {
         "the mark must capture the reward account registered at ITS freeze instant");
 
     reRegister(s, REREGISTERED);
-    s.tickEpoch(); // freeze mark #2; mark #1 rotates down to `set`
+    s.tickEpoch(); // freeze mark #2 (Conway SNAP before POOLREAP: still the original parameters)
+    s.tickEpoch(); // freeze mark #3, the first after POOLREAP; mark #2 rotates down to `set`
 
     assertEquals(
         NEW_ACCOUNT,
@@ -155,6 +156,7 @@ final class Regression_l_ppfreeze_checkpoint_carries_the_frozen_go_params {
     LedgerState s = live();
     s.tickEpoch();
     reRegister(s, REREGISTERED);
+    s.tickEpoch(); // POOLREAP activates the re-registration after this SNAP (Conway order)
     s.tickEpoch();
 
     byte[] cbor = LedgerStateCheckpointCodec.encode(s.snapshot());

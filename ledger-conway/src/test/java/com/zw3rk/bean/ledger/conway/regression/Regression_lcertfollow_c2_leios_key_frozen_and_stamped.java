@@ -114,14 +114,18 @@ final class Regression_lcertfollow_c2_leios_key_frozen_and_stamped {
 
     register(s, withKey(0x02)); // re-registration in 302: takes effect (stamped) 303
     assertArrayEquals(
-        leiosKey(0x02),
+        leiosKey(0x01),
         s.currentPoolParametersOf(POOL_HEX).orElseThrow().rawLeiosKey().orElseThrow(),
-        "the live registration already says K2 — the source the old join read");
+        "a re-registration is staged until POOLREAP: the live registration still says K1");
     assertArrayEquals(
         leiosKey(0x01), frozenKey(s).orElseThrow(), "but 302's committee is still keyed K1");
     assertEquals(Optional.of(300L), s.leiosKeyStampFor(POOL_HEX, 302), "and stamped 300");
 
     s.tickEpoch(); // → 303: set = mark(302), frozen before the re-registration
+    assertArrayEquals(
+        leiosKey(0x02),
+        s.currentPoolParametersOf(POOL_HEX).orElseThrow().rawLeiosKey().orElseThrow(),
+        "POOLREAP activated K2: the live registration says K2 — the source the old join read");
     assertArrayEquals(leiosKey(0x01), frozenKey(s).orElseThrow(), "303's committee: still K1");
     assertEquals(Optional.of(300L), s.leiosKeyStampFor(POOL_HEX, 303));
 

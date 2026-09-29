@@ -171,8 +171,9 @@ final class PoolRegistrationEpochCheckpointTest {
     live.seedDRepDelegators(Map.of(drep, Set.of(staker)));
 
     byte[] first = LedgerStateCheckpointCodec.encode(live.snapshot());
-    assertEquals(10, versionOf(first), "stamps and delegators force checkpoint v10");
-    assertEquals(24L, arityOf(first), "v10 is the v9 record plus stamps and delegators");
+    assertEquals(
+        11, versionOf(first), "the staged re-registration of poolA forces checkpoint v11");
+    assertEquals(25L, arityOf(first), "v11 is the v10 record plus psFutureStakePoolParams");
     LedgerState restored = restore(live);
     assertArrayEquals(
         first,
