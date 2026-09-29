@@ -98,7 +98,7 @@ final class Regression_adversarial_m06_m07_dijkstra_codec_gate {
       String mempool, String blockBody, String dijkstraTx, String dijkstraGuards) {
 
     boolean hasConwayAdmission() {
-      return mempool.contains("ConwayTx.decodeTransaction(txCbor)")
+      return mempool.contains("ConwayTx.decodeTransaction(txCbor, protocolMajor)")
           && mempool.contains("tx = tx.asDijkstraShape()");
     }
 
