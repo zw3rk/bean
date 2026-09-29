@@ -52,12 +52,11 @@ final class ServeStage {
   private ServeStage() {}
 
   /** The context this stage hands to the stages after it. */
-  record Serving(
-      java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
+  record Serving(java.util.concurrent.atomic.AtomicReference<Runnable> mithrilSignerStop) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static Serving start(
       BootConfigStage.BootConfig bootConfig,
@@ -73,6 +72,10 @@ final class ServeStage {
     final TxIngestActivity ingest = localServices.ingest();
     final java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer>
         ledgerCheckpointerRef = localServices.ledgerCheckpointerRef();
+    // WS57 L2d: empty until FollowStage (stage 12) builds the multi-peer gate; the /metrics
+    // supplier below reads it lazily per scrape, exactly like the mempool/peers suppliers.
+    final java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef =
+        localServices.ledgerGateRef();
     final Mempool mempool = bootStorage.mempool();
     final int metricsPort = bootConfig.metricsPort();
     final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
@@ -121,11 +124,12 @@ final class ServeStage {
                 liveMetrics::snapshot,
                 ingest,
                 () -> MetricsServer.MempoolGauges.of(mempool),
-                () ->
-                    PeersJson.render(consumers, sharedRtt, ingest, peerCandidates.get()),
+                () -> PeersJson.render(consumers, sharedRtt, ingest, peerCandidates.get()),
                 // O-PEERS: /peers does NOT inherit --metrics-bind. Off-box it is withheld
                 // unless the operator opted in separately with --peers-expose.
-                cfg.peersExpose())
+                cfg.peersExpose(),
+                // WS57 L2d: null (single-peer / OFF / not yet built) reads as GateGauges.EMPTY.
+                () -> MetricsServer.GateGauges.of(ledgerGateRef.get()))
             : null;
     if (liveMetrics != null) {
       liveMetrics.start();

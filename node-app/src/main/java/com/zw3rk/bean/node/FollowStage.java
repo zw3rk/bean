@@ -53,8 +53,8 @@ final class FollowStage {
   private FollowStage() {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static void follow(
       BootConfigStage.BootConfig bootConfig,
@@ -223,7 +223,9 @@ final class FollowStage {
           multiForkSink != null && blockValidator != null
               ? new AnchoredBranchLedger(
                   multiForkSink, blockValidator, ledgerStateTracker, governanceTracker)
-              : null);
+              : null,
+          // WS57 L2d: publish the gate for /metrics.
+          localServices.ledgerGateRef());
       MultiPeerFollower started = followerRef.get();
       if (started != null) {
         peerCandidates.set(started.registry());

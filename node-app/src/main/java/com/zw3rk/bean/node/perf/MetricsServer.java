@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.perf;
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
+import com.zw3rk.bean.node.MultiPeerBranchLedgerGate;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
 import com.zw3rk.bean.observability.Cdf;
 import java.io.IOException;
@@ -50,6 +51,9 @@ public final class MetricsServer implements AutoCloseable {
   private final TxIngestActivity ingest;
 
   private final Supplier<MempoolGauges> mempool;
+
+  /** WS57 L2d: the multi-peer branch ledger gate's counters, read per scrape. */
+  private final Supplier<GateGauges> gate;
 
   private final Supplier<String> peersJson;
 
@@ -86,6 +90,41 @@ public final class MetricsServer implements AutoCloseable {
     public static MempoolGauges ofView(Mempool.Served view) {
       // transactions().size() is O(1) on the published PrefixList; the elements are never touched.
       return view == null ? EMPTY : new MempoolGauges(view.transactions().size(), view.bytes());
+    }
+  }
+
+  /**
+   * WS57 L2d: the multi-peer branch ledger gate's counters (WS52 L2: {@code MONITOR_DROPPED} and
+   * {@code MONITOR_STALE} existed only in logs before this). {@code EMPTY} when no gate is
+   * installed (single-peer {@code --target}, {@code -Dcardano.bean.multipeer.ledgerGate=off}, or no
+   * {@code BlockValidator} wired) — every family is still emitted (BEAN-ADR-20260817-09 applies
+   * here too: a gate that dies must not make its own series disappear), just at zero.
+   */
+  public record GateGauges(
+      long validated,
+      long divergent,
+      long phase2Divergent,
+      long unavailable,
+      long refused,
+      long monitorDropped,
+      long monitorStale,
+      long monitorJudged,
+      long monitorWorkerFaults) {
+    public static final GateGauges EMPTY = new GateGauges(0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    public static GateGauges of(MultiPeerBranchLedgerGate gate) {
+      return gate == null
+          ? EMPTY
+          : new GateGauges(
+              gate.validatedBranches(),
+              gate.divergentBranches(),
+              gate.phase2DivergentBranches(),
+              gate.unavailableBranches(),
+              gate.refusedBranches(),
+              gate.monitorDropped(),
+              gate.monitorStale(),
+              gate.monitorJudged(),
+              gate.monitorWorkerFaults());
     }
   }
 
@@ -144,20 +183,8 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
-   * Canonical constructor: {@code /metrics} plus {@code /peers} JSON on the same loopback-default
-   * server. {@code mempool} must be lock-free (see {@link MempoolGauges#of(Mempool)}).
-   *
-   * <p><b>{@code /peers} does not inherit the metrics bind (O-PEERS).</b> It used to: the context
-   * was registered on this same server with no independent control, so an operator who set {@code
-   * --metrics-bind <private address>} — as the pool deployment does — thereby published every peer
-   * id, connection age, per-peer RTT and candidate tip of a block producer, unauthenticated, with
-   * no config change of their own. That is the topology disclosure a targeted eclipse needs, and
-   * the design is explicit that {@code /peers} takes the STRICTER bind of the two, never the
-   * looser (lode/plan/remote-node-observability.md). So off-box it answers {@code 403} and
-   * discloses nothing unless {@code peersExposeOffBox} — the separate {@code --peers-expose} opt-in
-   * — says the operator meant it.
-   *
-   * @param peersExposeOffBox publish {@code /peers} even when the bind is not loopback
+   * As the canonical constructor, with {@code /peers} left at its safe default — served on a
+   * loopback bind, withheld off-box.
    */
   public MetricsServer(
       int port,
@@ -168,17 +195,56 @@ public final class MetricsServer implements AutoCloseable {
       Supplier<String> peersJson,
       boolean peersExposeOffBox)
       throws IOException {
+    this(
+        port,
+        bindHost,
+        snapshot,
+        ingest,
+        mempool,
+        peersJson,
+        peersExposeOffBox,
+        () -> GateGauges.EMPTY);
+  }
+
+  /**
+   * Canonical constructor: {@code /metrics} plus {@code /peers} JSON on the same loopback-default
+   * server. {@code mempool} must be lock-free (see {@link MempoolGauges#of(Mempool)}).
+   *
+   * <p><b>{@code /peers} does not inherit the metrics bind (O-PEERS).</b> It used to: the context
+   * was registered on this same server with no independent control, so an operator who set {@code
+   * --metrics-bind <private address>} — as the pool deployment does — thereby published every peer
+   * id, connection age, per-peer RTT and candidate tip of a block producer, unauthenticated, with
+   * no config change of their own. That is the topology disclosure a targeted eclipse needs, and
+   * the design is explicit that {@code /peers} takes the STRICTER bind of the two, never the looser
+   * (lode/plan/remote-node-observability.md). So off-box it answers {@code 403} and discloses
+   * nothing unless {@code peersExposeOffBox} — the separate {@code --peers-expose} opt-in — says
+   * the operator meant it.
+   *
+   * @param peersExposeOffBox publish {@code /peers} even when the bind is not loopback
+   * @param gate WS57 L2d: the multi-peer branch ledger gate's counters, read per scrape. {@code
+   *     null} (or a supplier returning {@code null}) renders as {@link GateGauges#EMPTY}.
+   */
+  public MetricsServer(
+      int port,
+      String bindHost,
+      Supplier<Snapshot> snapshot,
+      TxIngestActivity ingest,
+      Supplier<MempoolGauges> mempool,
+      Supplier<String> peersJson,
+      boolean peersExposeOffBox,
+      Supplier<GateGauges> gate)
+      throws IOException {
     this.ingest = ingest;
     this.mempool = mempool == null ? () -> MempoolGauges.EMPTY : mempool;
     this.peersJson = peersJson == null ? () -> PeersJson.EMPTY : peersJson;
+    this.gate = gate == null ? () -> GateGauges.EMPTY : gate;
     server =
         HttpServer.create(
             bindHost == null || bindHost.isBlank()
                 ? new InetSocketAddress(InetAddress.getLoopbackAddress(), port)
                 : new InetSocketAddress(bindHost.trim(), port),
             0);
-    this.peersServed =
-        peersExposeOffBox || server.getAddress().getAddress().isLoopbackAddress();
+    this.peersServed = peersExposeOffBox || server.getAddress().getAddress().isLoopbackAddress();
     if (!this.peersServed) {
       LOG.log(
           System.Logger.Level.INFO,
@@ -195,7 +261,7 @@ public final class MetricsServer implements AutoCloseable {
           // its own timeout on every scrape.
           try {
             byte[] body =
-                renderPrometheus(snapshot.get(), ingest, this.mempool.get())
+                renderPrometheus(snapshot.get(), ingest, this.mempool.get(), this.gate.get())
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
             exchange.sendResponseHeaders(200, body.length);
@@ -319,6 +385,11 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   static String renderPrometheus(Snapshot s, TxIngestActivity ingest, MempoolGauges mempool) {
+    return renderPrometheus(s, ingest, mempool, GateGauges.EMPTY);
+  }
+
+  static String renderPrometheus(
+      Snapshot s, TxIngestActivity ingest, MempoolGauges mempool, GateGauges gate) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -338,7 +409,64 @@ public final class MetricsServer implements AutoCloseable {
         "Mempool occupied bytes (sum of served-view sizes, not byteSize())",
         g.bytes());
     txIngest(b, ingest);
+    branchLedgerGate(b, gate == null ? GateGauges.EMPTY : gate);
     return b.toString();
+  }
+
+  /**
+   * WS57 L2d: the multi-peer branch ledger gate's counters (WS52 L2 — {@code MONITOR_DROPPED} and
+   * {@code MONITOR_STALE} used to exist only in WARNING log lines). Emitted unconditionally, like
+   * {@link #txIngest}, so a gate that stops running (single-peer follow, or an operator flipping
+   * {@code -Dcardano.bean.multipeer.ledgerGate=off}) reads as zero rather than making the whole
+   * family disappear.
+   */
+  private static void branchLedgerGate(StringBuilder b, GateGauges g) {
+    counter(
+        b,
+        "bean_multipeer_gate_validated_total",
+        "Multi-peer candidate branches judged clean (cumulative)",
+        g.validated());
+    counter(
+        b,
+        "bean_multipeer_gate_divergent_total",
+        "Multi-peer candidate branches with at least one phase-1/2 divergence (cumulative)",
+        g.divergent());
+    counter(
+        b,
+        "bean_multipeer_gate_phase2_divergent_total",
+        "Multi-peer candidate branches with an is_valid (phase-2) divergence (cumulative)",
+        g.phase2Divergent());
+    counter(
+        b,
+        "bean_multipeer_gate_unavailable_total",
+        "Multi-peer candidate branches this gate could not judge (STATE_UNAVAILABLE, cumulative)",
+        g.unavailable());
+    counter(
+        b,
+        "bean_multipeer_gate_refused_total",
+        "Multi-peer candidate branches ENFORCE refused adoption of (cumulative)",
+        g.refused());
+    counter(
+        b,
+        "bean_multipeer_gate_" + MultiPeerBranchLedgerGate.MONITOR_DROPPED + "_total",
+        "Async MONITOR blocks dropped: the worker queue was full (cumulative, in blocks)",
+        g.monitorDropped());
+    counter(
+        b,
+        "bean_multipeer_gate_" + MultiPeerBranchLedgerGate.MONITOR_STALE + "_total",
+        "Async MONITOR blocks left unjudged: the pin went stale before/during judging (cumulative,"
+            + " in blocks)",
+        g.monitorStale());
+    counter(
+        b,
+        "bean_multipeer_gate_monitor_judged_total",
+        "Async MONITOR blocks actually judged (cumulative, in blocks; excludes dropped/stale)",
+        g.monitorJudged());
+    counter(
+        b,
+        "bean_multipeer_gate_monitor_worker_faults_total",
+        "Async MONITOR worker faults (caught, never propagated; cumulative)",
+        g.monitorWorkerFaults());
   }
 
   /**

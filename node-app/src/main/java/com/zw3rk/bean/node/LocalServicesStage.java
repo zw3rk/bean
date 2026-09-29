@@ -38,8 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Boot stage 3 of {@link FullNodeMain#run}: build the N2C query surface, start the relay health
- * gate, the memory report and overlay checkpoint loops, the history pruner and EB collector and
- * the consumer summary, and take the process-wide tx-ingest registry. Everything the node's two
+ * gate, the memory report and overlay checkpoint loops, the history pruner and EB collector and the
+ * consumer summary, and take the process-wide tx-ingest registry. Everything the node's two
  * listeners (N2C and inbound N2N) need exists once this stage returns.
  *
  * <p>ARCH-GOD: moved verbatim out of {@code FullNodeMain.run}. The logger keeps {@code
@@ -56,6 +56,10 @@ final class LocalServicesStage {
       ChainNodeQueryState chainQueryState,
       TxIngestActivity ingest,
       java.util.concurrent.atomic.AtomicReference<SettledLedgerCheckpointer> ledgerCheckpointerRef,
+      // WS57 L2d: the multi-peer branch ledger gate, set once FollowStage/MultiPeerFollowBoot
+      // builds one (stage 12), read lazily by ServeStage's /metrics supplier (stage 4, already
+      // running by then). Null before that, off single-peer (--target), and OFF/unwired.
+      java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef,
       java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
       LocalStateQueryDispatcher queries,
       AtomicBoolean relayHealthReady,
@@ -64,12 +68,11 @@ final class LocalServicesStage {
       SnapshotNodeQueryState snapshotQueryState) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static LocalServices start(
-      BootConfigStage.BootConfig bootConfig,
-      StorageStage.BootStorage bootStorage)
+      BootConfigStage.BootConfig bootConfig, StorageStage.BootStorage bootStorage)
       throws Exception {
     final NodeConfig cfg = bootConfig.cfg();
     final ChainDb chainDb = bootStorage.chainDb();
@@ -147,6 +150,11 @@ final class LocalServicesStage {
         ledgerCheckpointerRef = new java.util.concurrent.atomic.AtomicReference<>();
     startOverlayCheckpointLoop(
         snapshotUtxo, chainDb, multiForkSinkRef, ledgerCheckpointerRef, running);
+    // WS57 L2d: empty until FollowStage/MultiPeerFollowBoot (stage 12) builds the multi-peer
+    // branch ledger gate; ServeStage (stage 4, already running) reads it lazily per /metrics
+    // scrape.
+    final java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef =
+        new java.util.concurrent.atomic.AtomicReference<>();
 
     // Optional history truncation (ADR-0020): prune settled segments older than the retention
     // window
@@ -193,6 +201,7 @@ final class LocalServicesStage {
         chainQueryState,
         ingest,
         ledgerCheckpointerRef,
+        ledgerGateRef,
         multiForkSinkRef,
         queries,
         relayHealthReady,

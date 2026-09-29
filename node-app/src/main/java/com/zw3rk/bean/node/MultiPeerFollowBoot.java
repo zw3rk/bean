@@ -145,7 +145,12 @@ final class MultiPeerFollowBoot {
       BlockValidator branchBlockValidator,
       // L-A1: exact-ancestor reconstruction for branches that do not extend our tip (null ⇒ those
       // branches are STATE_UNAVAILABLE).
-      AnchoredBranchLedger branchAncestorLedger) {
+      AnchoredBranchLedger branchAncestorLedger,
+      // WS57 L2d: publish the gate this method builds so /metrics can read its counters (validated/
+      // divergent/unavailable/refused, and the async MONITOR_DROPPED/MONITOR_STALE/judged/worker-
+      // fault counts) — set once below, read lazily at scrape time. Null-safe: a caller with no
+      // metrics surface passes null and nothing here changes.
+      java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef) {
     // The per-peer validator seed — from the snapshot (the common case) or, on a snapshot-less net
     // (magic-164/leios), from the producer's own from-genesis nonce fold + live distribution.
     final PraosNonces seedNonces;
@@ -594,6 +599,11 @@ final class MultiPeerFollowBoot {
             chainDb.maxRollbackDepth());
     if (gate != null) {
       follower.setBranchLedgerValidator(gate);
+    }
+    // WS57 L2d: publish the gate (or its absence) for /metrics, regardless of mode — an OFF/
+    // unwired gate then simply reads as no series rather than stale ones from an earlier boot.
+    if (ledgerGateRef != null) {
+      ledgerGateRef.set(gate);
     }
     LOG.log(
         gate == null ? System.Logger.Level.WARNING : System.Logger.Level.INFO,
