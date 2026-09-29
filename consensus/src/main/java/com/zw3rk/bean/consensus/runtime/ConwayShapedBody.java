@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
+import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -32,10 +33,13 @@ import java.util.List;
  *   <li><b>Legacy segregated Leios ranking block</b> (arm 8, six segments) → the first four
  *       Conway-shaped segments; the trailing leios/peras cert segments carry no transactions.
  *   <li><b>CIP-176 non-segregated Dijkstra body</b> (arm 8, a single {@code block_body} element) →
- *       {@link ConwayBlockBody#decodeNonSegregated} — the shape the respun magic-164 net
- *       forges after the fork. Decoding it as segregated segments {@code subList(0, 4)} threw
- *       {@code IndexOutOfBounds} (one element), which — once the fork-boundary block finally
- *       verified — would have re-wedged catch-up in the (rethrowing) reorg sink.
+ *       {@link ConwayBlockBody#decodeNonSegregated} — the shape the respun magic-164 net forges
+ *       after the fork. Decoding it as segregated segments {@code subList(0, 4)} threw {@code
+ *       IndexOutOfBounds} (one element), which — once the fork-boundary block finally verified —
+ *       would have re-wedged catch-up in the (rethrowing) reorg sink. Decoded at {@link
+ *       LeiosSpecPin#ERA_PROTOCOL_MAJOR} (WS51 L1): a non-segregated body only exists on a Dijkstra
+ *       tip, which IS enacted major 12 by era, so the PV 12 list-redeemer refusal applies on this
+ *       follow path exactly as it does at admission.
  * </ul>
  *
  * <p>Caller contract: only invoke for a parsed (Conway or Dijkstra) block; a pre-Conway / unknown
@@ -61,7 +65,7 @@ public final class ConwayShapedBody {
   public static ConwayBlockBody of(BlockView view, boolean strictWireEnforce) {
     List<byte[]> segments = view.bodySegments();
     if (view.isNonSegregatedDijkstra()) {
-      return ConwayBlockBody.decodeNonSegregated(segments.get(0));
+      return ConwayBlockBody.decodeNonSegregated(segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR);
     }
     // Conway keeps exactly four segments; a legacy segregated ranking block has six — take the
     // Conway-shaped prefix in that case, and the whole list otherwise.

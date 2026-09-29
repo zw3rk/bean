@@ -210,20 +210,37 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * <p>It is containment, not tolerance. Nothing here decodes, folds or approves the refused shape:
    * {@link ConwayTx} still rejects it, the entry is marked {@code !decoded()} carrying the
    * decoder's own exception, and the σ fold records a σ divergence from that stored exception —
-   * which keeps leadership vetoed for as long as the node runs. It does NOT re-attempt the body:
-   * a witness-only refusal would decode successfully on a second try and silently mask the gap.
-   * A block-level shape error (a bad arity, an impossible transaction count, a malformed {@code
+   * which keeps leadership vetoed for as long as the node runs. It does NOT re-attempt the body: a
+   * witness-only refusal would decode successfully on a second try and silently mask the gap. A
+   * block-level shape error (a bad arity, an impossible transaction count, a malformed {@code
    * invalid_transactions} set) is <b>not</b> contained: that is not one poisoned transaction, it is
    * a block bean cannot read at all, and it still fails loudly.
    */
   private static BlockTransaction pair(
       byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, boolean preConway) {
+    // Below PV 9 an empty redeemer list is legal. Conway (PV 9–11) requires a present container
+    // to be non-empty and still accepts the list form. Only the segregated Conway/pre-Conway body
+    // reaches here with a boolean era flag; the Dijkstra non-segregated body has its own major-
+    // aware overload below (WS51 L1) since a fixed major, unlike this pre/post-Conway split, was
+    // wrong there — a non-segregated body only ever exists on a Dijkstra tip.
+    return pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, preConway ? 8 : 9);
+  }
+
+  /**
+   * As {@link #pair(byte[], byte[], byte[], boolean, boolean)}, but decoding the witness set at an
+   * explicit {@code protocolMajor} rather than deriving it from a pre/post-Conway split — for
+   * {@link #decodeNonSegregated(byte[], int)} (WS51 L1): a non-segregated {@code block_body} only
+   * exists on a Dijkstra tip, which is enacted major 12 by era regardless of what a caller might
+   * otherwise seed (upstream pins each era's range, {@code
+   * Cardano/Ledger/Internal/Definition/Era.hs}: {@code ProtVerLow DijkstraEra = 12 = ProtVerHigh}),
+   * so the PV 12 list-redeemer refusal must apply here too. {@link ConwayTx#decodeBody} is never
+   * pre-Conway on this path.
+   */
+  private static BlockTransaction pairAtMajor(
+      byte[] bodyBytes, byte[] witnessBytes, byte[] auxBytes, boolean valid, int protocolMajor) {
     try {
-      Transaction tx = ConwayTx.decodeBody(bodyBytes, preConway);
-      // Below PV 9 an empty redeemer list is legal. Conway (PV 9–11) requires a present container
-      // to be non-empty and still accepts the list form. A Dijkstra block's list refusal is the
-      // Dijkstra decoder, not a second walk of these bytes.
-      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, preConway ? 8 : 9);
+      Transaction tx = ConwayTx.decodeBody(bodyBytes, protocolMajor < 9);
+      WitnessSet witnessSet = ConwayTx.decodeWitnessSet(witnessBytes, protocolMajor);
       return new BlockTransaction(tx, bodyBytes, witnessSet, witnessBytes, auxBytes, valid);
     } catch (RuntimeException refused) {
       return undecodable(bodyBytes, witnessBytes, auxBytes, valid, refused);
@@ -247,8 +264,7 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    *
    * <p>The one field that <b>is</b> exact is the transaction id: it is Blake2b-256 of the verbatim
    * body bytes ({@link ConwayTx#txId}) and needs no decode, which is the same id Dijkstra computes.
-   * That keeps identity-only consumers — mempool pruning, log lines — correct rather than
-   * degraded.
+   * That keeps identity-only consumers — mempool pruning, log lines — correct rather than degraded.
    */
   static BlockTransaction undecodable(
       byte[] bodyBytes,
@@ -390,6 +406,18 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * bound by the header's {@code block_body_hash}, not by the ledger tx application).
    */
   public static ConwayBlockBody decodeNonSegregated(byte[] blockBody) {
+    // Preserves this overload's historical behaviour byte-for-byte for every existing caller and
+    // test. Production live-follow callers use the explicit-major overload below (WS51 L1).
+    return decodeNonSegregated(blockBody, 9);
+  }
+
+  /**
+   * As {@link #decodeNonSegregated(byte[])}, decoding each transaction's witness set at {@code
+   * protocolMajor} instead of a fixed major 9 (WS51 L1). A non-segregated body only exists on a
+   * Dijkstra tip — enacted major 12 by era — so the PV 12 list-redeemer refusal must apply on this
+   * follow path too; {@code consensus.runtime.ConwayShapedBody} wires the pin.
+   */
+  public static ConwayBlockBody decodeNonSegregated(byte[] blockBody, int protocolMajor) {
     CborReader r = new CborReader(MemorySegment.ofArray(blockBody));
     long fields = r.readArrayHeader();
     // An indefinite outer array carries no arity, and the two grammars differ ONLY in their arity:
@@ -494,7 +522,7 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
       // One refused transaction is contained here rather than tearing the block down — and it keeps
       // its POSITION, which w35 needs (its invalid_transactions indices are block-relative) and w36
       // callers that index transactions by block position need just as much. See #pair.
-      transactions.add(pair(bodyBytes, witnessBytes, auxBytes, valid, false));
+      transactions.add(pairAtMajor(bodyBytes, witnessBytes, auxBytes, valid, protocolMajor));
     }
     requireInvalidIndicesInRange(invalid, transactions.size());
     return new ConwayBlockBody(transactions);
@@ -523,11 +551,11 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * isValIdxs)} is the same rule ({@code
    * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/BlockBody/Internal.hs:239-244}).
    *
-   * <p><b>Width stays lenient, range does not.</b> Upstream reads each index as {@code decCBOR
-   * @Word16}, narrower than the {@code uint .size 4} {@link #decodeInvalidTransactionIndices}
-   * accepts; that leniency is L-W35's settled verdict and is left alone. The range check is
-   * strictly the weaker refusal — no block holds 65 536 transactions — so it can never turn away an
-   * index upstream would have admitted.
+   * <p><b>Width stays lenient, range does not.</b> Upstream reads each index as {@code
+   * decCBOR @Word16}, narrower than the {@code uint .size 4} {@link
+   * #decodeInvalidTransactionIndices} accepts; that leniency is L-W35's settled verdict and is left
+   * alone. The range check is strictly the weaker refusal — no block holds 65 536 transactions — so
+   * it can never turn away an index upstream would have admitted.
    */
   private static void requireInvalidIndicesInRange(Set<Long> invalid, int transactionCount) {
     for (long index : invalid) {
