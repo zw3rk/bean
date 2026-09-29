@@ -520,6 +520,13 @@ These are the ten the 09-23 checklist would have you skip entirely.
 - [x] **WS49 — TRUST pparams + freeze timing (WS48 follow-ups) — FIXED `b2c230c18` `20e35ecfb` `543d3d1c4`, fast-forwarded (suite 10,030/0)**: with ratify.enact a TRUST resume serves the freeze's latest enacted pparams (not the one-shot's E+1); committee hot keys captured pre-block like the rest of the frozen gov (upstream pre-body snapshot); the from-genesis replay harness prunes hot keys.
 - [x] **WS50 — governance cleanups — FIXED `b940fc826` + `1fd98213d` (rebased), fast-forwarded to `d7fee8133` (suite 10,034/0)**: `LedgerAccountingGovernanceState.enact` removes and refunds siblings/descendants in one step (`idsRemovedByEnactment`); `RealDbSoakRunner` trackers seeded with the DRep major.
 
+- [ ] **REVIEW-2026-09-29b (fresh-context review of `c2792e458..d7fee8133`, Claude WS51/WS52)** — no stricter-than-network rule on the default follow/boot path:
+  - WS51 H1: the duplicate-VRF check ignores earlier certs in the same tx, earlier held txs, and the pool's own staged re-registration ⇒ bean forges a block the network rejects (major ≥ 11, magic-164 today). Fix: WS53.
+  - WS51 M1: list-form redeemers held across the PV12 transition survive (no re-decode; upstream re-translates, `Dijkstra/Translation.hs:53-67`); M2: `-Dcardano.bean.mempool.reval.noop` skips the major-drift check; M3: tag-258 redeemer lists accepted at PV 9–11 (upstream refuses any tag); L1: Dijkstra RB follow decodes witnesses at 9; L5: setProtocolParams/setProtocolMajor two-step window. Fix: WS54.
+  - WS52 H1 (owner decision: revert now, fix properly): the from-genesis RATIFY monitor (WS42) runs on partial state after a WARM restart (σ-only replay, empty governance) ⇒ σ depends on restart history on magic-164. Reverted in `84048205a` (pending suite); proper fix WS56 after WS44 (durable per-block record carries the RATIFY decisions; cold-vs-warm equality test).
+  - WS52 L1: sidecar install does not restore the enacted relation; L2: async MONITOR evidence gaps (single staleness check, slot-based history clock vs reorgs, no-UTxO-pin fallback, counters only in logs). Fix: WS57. L3 (operational): the format-3 sidecar forces one refold on every TRUST node's first boot of this build — schedule away from node-1's elected slot.
+  - Low, deferred: WS51 L2 (pre-PV11 duplicate VRFs uncounted ⇒ strict at admission only), L3 (misleading Dijkstra comments), L4 (σ DRep-major undo attribution, no effect on current networks).
+
 ## Not findings — tracked so they are not rediscovered
 
 - [x] **P4 architectural debt — RESOLVED 2026-09-24: there are no 16 missing items.** The "18" is a
