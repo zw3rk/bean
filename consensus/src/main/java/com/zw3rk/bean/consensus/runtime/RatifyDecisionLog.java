@@ -124,21 +124,29 @@ public final class RatifyDecisionLog {
   private volatile Decisions settledFolding;
 
   // ---- live side: the trackers ------------------------------------------------------------------
+  // Every entry point runs guarded: what the log cannot record taints it (the settled checkpointer
+  // stops writing), and nothing is thrown into the live fold that called it.
 
   /** σ was told to stage enacted reward parameters while at {@code sigmaAt}. */
   synchronized void sigmaStageRewardParams(LedgerPoint sigmaAt, long epochInForce, byte[] pparams) {
-    List<Effect> into = placeFor(sigmaAt, true);
-    if (into != null) {
-      into.add(new StageRewardParams(epochInForce, pparams == null ? null : pparams.clone()));
-    }
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(sigmaAt, true);
+          if (into != null) {
+            into.add(new StageRewardParams(epochInForce, pparams == null ? null : pparams.clone()));
+          }
+        });
   }
 
   /** σ's DRep index was told the enacted major while at {@code sigmaAt}. */
   synchronized void sigmaDRepMajor(LedgerPoint sigmaAt, int major, Set<Credential> registered) {
-    List<Effect> into = placeFor(sigmaAt, true);
-    if (into != null) {
-      into.add(new DRepMajor(major, registered == null ? Set.of() : Set.copyOf(registered)));
-    }
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(sigmaAt, true);
+          if (into != null) {
+            into.add(new DRepMajor(major, registered == null ? Set.of() : Set.copyOf(registered)));
+          }
+        });
   }
 
   /** σ, folding {@code folding}, was answered these deposit returns for entering {@code epoch}. */
@@ -147,19 +155,23 @@ public final class RatifyDecisionLog {
       long epoch,
       Collection<GovActionId> enactedIds,
       Collection<GovActionId> removedIds) {
-    if (taint != null) {
-      return;
-    }
-    if (open == null || folding == null || !folding.equals(open)) {
-      taint("σ asked for deposit returns at " + folding + " outside the block in flight " + open);
-      return;
-    }
-    Decisions d = current();
-    if (d == null) {
-      return;
-    }
-    d.enacted.put(epoch, List.copyOf(enactedIds == null ? List.of() : enactedIds));
-    d.removed.put(epoch, List.copyOf(removedIds == null ? List.of() : removedIds));
+    guarded(
+        () -> {
+          if (open == null || folding == null || !folding.equals(open)) {
+            taint(
+                "σ asked for deposit returns at "
+                    + folding
+                    + " outside the block in flight "
+                    + open);
+            return;
+          }
+          Decisions d = current();
+          if (d == null) {
+            return;
+          }
+          d.enacted.put(epoch, List.copyOf(enactedIds == null ? List.of() : enactedIds));
+          d.removed.put(epoch, List.copyOf(removedIds == null ? List.of() : removedIds));
+        });
   }
 
   /** Governance, at {@code govAt}, was told to prune what the boundary at {@code point} removed. */
@@ -168,14 +180,17 @@ public final class RatifyDecisionLog {
       LedgerPoint point,
       Collection<GovActionId> enacted,
       Collection<GovActionId> expired) {
-    List<Effect> into = placeFor(govAt, false);
-    if (into != null) {
-      into.add(
-          new Prune(
-              point,
-              List.copyOf(enacted == null ? List.of() : enacted),
-              List.copyOf(expired == null ? List.of() : expired)));
-    }
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(govAt, false);
+          if (into != null) {
+            into.add(
+                new Prune(
+                    point,
+                    List.copyOf(enacted == null ? List.of() : enacted),
+                    List.copyOf(expired == null ? List.of() : expired)));
+          }
+        });
   }
 
   /**
@@ -183,28 +198,43 @@ public final class RatifyDecisionLog {
    * where it changes.
    */
   synchronized void govLifetime(LedgerPoint folding, long lifetime) {
-    if (taint != null) {
-      return;
-    }
-    if (open == null || !folding.equals(open)) {
-      taint("governance folded " + folding + " outside the block in flight " + open);
-      return;
-    }
-    if (folding.slot() <= consumedSlot) {
-      taint("governance folded " + folding + ", which the settled pair already consumed");
-      return;
-    }
-    Map.Entry<Long, Long> in = lifetimeBySlot.floorEntry(folding.slot());
-    if (in == null || in.getValue() != lifetime) {
-      lifetimeBySlot.put(folding.slot(), lifetime);
-    }
+    guarded(
+        () -> {
+          if (open == null || !folding.equals(open)) {
+            taint("governance folded " + folding + " outside the block in flight " + open);
+            return;
+          }
+          if (folding.slot() <= consumedSlot) {
+            taint("governance folded " + folding + ", which the settled pair already consumed");
+            return;
+          }
+          Map.Entry<Long, Long> in = lifetimeBySlot.floorEntry(folding.slot());
+          if (in == null || in.getValue() != lifetime) {
+            lifetimeBySlot.put(folding.slot(), lifetime);
+          }
+        });
   }
 
   /** Governance, at {@code govAt}, was told the enacted major. */
   synchronized void govMajor(LedgerPoint govAt, int major) {
-    List<Effect> into = placeFor(govAt, false);
-    if (into != null) {
-      into.add(new GovMajor(major));
+    guarded(
+        () -> {
+          List<Effect> into = placeFor(govAt, false);
+          if (into != null) {
+            into.add(new GovMajor(major));
+          }
+        });
+  }
+
+  /** Run one live-side step. A throw taints the log; it never reaches the live caller. */
+  private void guarded(Runnable step) {
+    if (taint != null) {
+      return;
+    }
+    try {
+      step.run();
+    } catch (RuntimeException e) {
+      taint("a live decision could not be recorded: " + e);
     }
   }
 
@@ -440,6 +470,15 @@ public final class RatifyDecisionLog {
     }
   }
 
+  /** The bracket's own bookkeeping, guarded like the tracker entry points. */
+  private synchronized void bookkeeping(Runnable step) {
+    try {
+      step.run();
+    } catch (RuntimeException e) {
+      taint("the live block bookkeeping failed: " + e);
+    }
+  }
+
   /** The decorator {@link #bracket} returns. */
   private final class Bracket implements BlockSink {
     private final BlockSink delegate;
@@ -449,14 +488,14 @@ public final class RatifyDecisionLog {
     }
 
     private void around(LedgerPoint point, Runnable apply) {
-      begin(point);
+      bookkeeping(() -> begin(point));
       try {
         apply.run();
       } catch (RuntimeException | Error e) {
-        abort(point);
+        bookkeeping(() -> abort(point));
         throw e;
       }
-      end(point);
+      bookkeeping(() -> end(point));
     }
 
     @Override
@@ -485,7 +524,7 @@ public final class RatifyDecisionLog {
       try {
         delegate.rollbackTo(point);
       } finally {
-        rolledBackTo(point);
+        bookkeeping(() -> rolledBackTo(point));
       }
     }
 
