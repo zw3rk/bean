@@ -2974,6 +2974,21 @@ public final class LedgerState implements RewardAccountView {
   public void tickEpoch(
       RewardsCalculator.Result rewardUpdate,
       java.util.Collection<Governance.GovActionId> enactedGovActionIds) {
+    tickEpoch(rewardUpdate, Map.of(), enactedGovActionIds);
+  }
+
+  /**
+   * As {@link #tickEpoch(RewardsCalculator.Result, java.util.Collection)}, with the treasury
+   * withdrawals enacted at this boundary ({@link #applyEnactedWithdrawals}). Only the {@link
+   * LeiosPrototype#W36} arm applies them here, between POOLREAP and the deposit returns, because
+   * its SNAP follows ({@code Dijkstra/Rules/Epoch.hs:166-177,231-236}); under {@link
+   * LeiosPrototype#W35} the caller applies them after this tick, where Conway's rule has them
+   * ({@code Conway/Rules/Epoch.hs:289-304}, after SNAP and POOLREAP).
+   */
+  public void tickEpoch(
+      RewardsCalculator.Result rewardUpdate,
+      Map<Credential, Long> enactedWithdrawals,
+      java.util.Collection<Governance.GovActionId> enactedGovActionIds) {
     if (snapshots == null) {
       throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
     }
@@ -3009,7 +3024,7 @@ public final class LedgerState implements RewardAccountView {
     // one that could need parameters staged at or before the epoch that just ended.
     promoteStagedRewardParams(snapshots.currentEpoch() + 1);
     if (leiosPrototype() == LeiosPrototype.W36) {
-      tickEpochW36(enactedGovActionIds);
+      tickEpochW36(enactedWithdrawals, enactedGovActionIds);
     } else {
       tickEpochW35(enactedGovActionIds);
     }
@@ -3066,9 +3081,8 @@ public final class LedgerState implements RewardAccountView {
    * <ol>
    *   <li>{@code :169} POOLREAP — {@link #reapRetiredPools}, <b>pre-rotate</b>, so the epoch being
    *       entered is {@code currentEpoch() + 1}.
-   *   <li>{@code :179} {@code applyEnactedWithdrawals} — bean has no live-path equivalent (the
-   *       withdrawal application exists only on the accounting projection), so nothing here. This
-   *       is a pre-existing gap, tracked separately; the reorder neither creates nor closes it.
+   *   <li>{@code :179} {@code applyEnactedWithdrawals} — {@link #applyEnactedWithdrawals} with the
+   *       withdrawals the caller supplies (WS58).
    *   <li>{@code :195} {@code returnProposalDeposits} over {@code allRemovedGovActions} — bean
    *       keeps the two halves apart: the enacted ids the caller supplies, then the expiry pass
    *       against the <b>completed</b> epoch, which pre-rotate is {@code currentEpoch()}. Enacted
@@ -3086,11 +3100,15 @@ public final class LedgerState implements RewardAccountView {
    * reverse recording order — so permuting the forward steps cannot corrupt a rollback across the
    * boundary.
    */
-  private void tickEpochW36(java.util.Collection<Governance.GovActionId> enactedGovActionIds) {
+  private void tickEpochW36(
+      Map<Credential, Long> enactedWithdrawals,
+      java.util.Collection<Governance.GovActionId> enactedGovActionIds) {
     // Epoch.hs:169 — POOLREAP. PRE-rotate: rotate() is what increments currentEpoch, so the epoch
     // being entered is currentEpoch() + 1 here, where the W35 arm (post-rotate) reads it straight
     // off currentEpoch(). Both arms reap at the same entered epoch; only the freeze moved.
     reapRetiredPools(snapshots.currentEpoch() + 1);
+    // Epoch.hs:176-177 — applyEnactedWithdrawals (WS58), before the returns and before SNAP.
+    applyEnactedWithdrawals(enactedWithdrawals);
     // Epoch.hs:195 — returnProposalDeposits, enacted half then expiry half.
     returnEnactedProposalDeposits(enactedGovActionIds);
     // PRE-rotate the COMPLETED epoch is currentEpoch() (post-rotate it is currentEpoch() - 1) —
@@ -3261,6 +3279,54 @@ public final class LedgerState implements RewardAccountView {
       }
       creditRewardOrTreasury(Addresses.rewardAccountCredential(rewardAccounts.get(i)), coin);
     }
+  }
+
+  /**
+   * WS58: EPOCH's {@code applyEnactedWithdrawals} (cardano-ledger {@code a8202cd7f3}, {@code
+   * Conway/Rules/Epoch.hs:213-246}; Dijkstra {@code Epoch.hs:176-177} runs the same function): each
+   * enacted withdrawal whose account is registered is added to that account's balance, and the
+   * treasury is debited by exactly what was added. A withdrawal to an unregistered account stays in
+   * the treasury ("{@code unclaimed} withdrawals remain in the treasury", {@code :234}).
+   *
+   * <p>{@code withdrawals} is upstream's {@code ensWithdrawals}: keyed by credential (the network
+   * id stripped, {@code Enact.hs:97-103}), each amount the sum over every TreasuryWithdrawals
+   * action enacted at this boundary. Before this, the live σ never applied an enacted withdrawal:
+   * the account's balance stayed short by it, so the account's later full withdrawal failed σ's
+   * drain rule ({@code IncompleteWithdrawals}), and the treasury stayed high.
+   *
+   * <p>Journaled on the open block frame. RATIFY only enacts withdrawals that fit the treasury it
+   * was handed, which is this treasury at the previous boundary, and the treasury does not shrink
+   * between boundaries otherwise, so the debit cannot exceed it; if σ's treasury has drifted below
+   * it anyway the treasury is floored at 0 and the drift is logged.
+   */
+  public void applyEnactedWithdrawals(Map<Credential, Long> withdrawals) {
+    if (withdrawals == null || withdrawals.isEmpty()) {
+      return;
+    }
+    long credited = 0;
+    for (Map.Entry<Credential, Long> e : withdrawals.entrySet()) {
+      long coin = e.getValue() == null ? 0L : e.getValue();
+      if (coin <= 0 || e.getKey() == null || !registeredStake.contains(e.getKey())) {
+        continue; // unclaimed: it never left the treasury
+      }
+      mergeReward(e.getKey(), coin);
+      credited = Math.addExact(credited, coin);
+    }
+    if (credited == 0 || pots == null) {
+      return;
+    }
+    long treasury = pots.treasury() - credited;
+    if (treasury < 0) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "WS58: enacted treasury withdrawals of "
+              + credited
+              + " exceed σ's treasury "
+              + pots.treasury()
+              + "; σ's treasury has drifted from the network's, floored at 0");
+      treasury = 0;
+    }
+    setPots(new Pots(treasury, pots.reserves(), pots.fees()));
   }
 
   /** Roll the per-pool block counts at the boundary: {@code nesBprev ← nesBcur; nesBcur ← {}}. */

@@ -97,6 +97,9 @@ public final class RatifyDecisionLog {
     /** WS58: the parameter updates σ applied entering each epoch at this block. */
     final Map<Long, List<byte[]>> parameterUpdates = new HashMap<>();
 
+    /** WS58: the treasury withdrawals σ applied entering each epoch at this block. */
+    final Map<Long, Map<Credential, Long>> withdrawals = new HashMap<>();
+
     Decisions(LedgerPoint block) {
       this.block = block;
     }
@@ -206,6 +209,33 @@ public final class RatifyDecisionLog {
             copy.add(u.clone());
           }
           d.parameterUpdates.put(epoch, List.copyOf(copy));
+        });
+  }
+
+  /**
+   * WS58: σ, folding {@code folding}, was answered these enacted treasury withdrawals for entering
+   * {@code epoch}.
+   */
+  synchronized void sigmaTreasuryWithdrawals(
+      LedgerPoint folding, long epoch, Map<Credential, Long> withdrawals) {
+    guarded(
+        () -> {
+          if (open == null || folding == null || !folding.equals(open)) {
+            taint(
+                "σ asked for enacted treasury withdrawals at "
+                    + folding
+                    + " outside the block in flight "
+                    + open);
+            return;
+          }
+          Decisions d = current();
+          if (d == null) {
+            return;
+          }
+          d.withdrawals.put(
+              epoch,
+              java.util.Collections.unmodifiableMap(
+                  new java.util.LinkedHashMap<>(withdrawals == null ? Map.of() : withdrawals)));
         });
   }
 
@@ -418,14 +448,15 @@ public final class RatifyDecisionLog {
   // ------------------------------------------------------------------------------
 
   /**
-   * Serve the settled σ's deposit-return questions, and (WS58) its enacted parameter updates, from
-   * the live answers. A question the live fold never answered at that block throws and taints; the
-   * log never invents an answer.
+   * Serve the settled σ's deposit-return questions, and (WS58) its enacted parameter updates and
+   * treasury withdrawals, from the live answers. A question the live fold never answered at that
+   * block throws and taints; the log never invents an answer.
    */
   public void answerSettled(LedgerStateTracker settledSigma) {
     settledSigma.setEnactedIdsForEpoch(epoch -> answer(true, epoch));
     settledSigma.setRemovedDueToEnactmentForEpoch(epoch -> answer(false, epoch));
     settledSigma.setEnactedParameterUpdatesForEpoch(this::answerParameterUpdates);
+    settledSigma.setEnactedTreasuryWithdrawalsForEpoch(this::answerWithdrawals);
   }
 
   /**
@@ -465,6 +496,25 @@ public final class RatifyDecisionLog {
               + (d == null ? "" : " at " + d.block));
     }
     return ids;
+  }
+
+  /** WS58: the treasury withdrawals the live σ applied entering {@code epoch} at the same block. */
+  private Map<Credential, Long> answerWithdrawals(long epoch) {
+    Decisions d = settledFolding;
+    Map<Credential, Long> w = d == null ? null : d.withdrawals.get(epoch);
+    if (w == null) {
+      synchronized (this) {
+        taint(
+            "the settled fold asked for epoch "
+                + epoch
+                + " treasury withdrawals the live fold never gave");
+      }
+      throw new IllegalStateException(
+          "WS58: no live treasury-withdrawal decision for epoch "
+              + epoch
+              + (d == null ? "" : " at " + d.block));
+    }
+    return w;
   }
 
   /** WS58: the parameter updates the live σ applied entering {@code epoch} at the same block. */

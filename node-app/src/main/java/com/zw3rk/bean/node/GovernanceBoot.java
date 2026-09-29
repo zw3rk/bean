@@ -318,6 +318,9 @@ final class GovernanceBoot {
       // monitor's enacted chain on every boot, whatever -Dcardano.bean.ratify.enact says: the
       // flag gates only the consensus-visible pparams consumers of ratifyEnactSink above.
       lst.setEnactedParameterUpdatesForEpoch(rm::enactedParameterUpdatesForEpoch);
+      // WS58: and the enacted treasury withdrawals (Epoch.hs:303-304 applyEnactedWithdrawals):
+      // registered accounts are credited, the treasury debited, in the same boundary frame.
+      lst.setEnactedTreasuryWithdrawalsForEpoch(rm::enactedTreasuryWithdrawalsForEpoch);
       // Conway: after the deposit return (Epoch.hs:376 follows :331). W36: after SNAP.
       // Rewrites stake on the pre-block freeze. It does not change which gov snapshot is
       // stored, or which ids this boundary returns.

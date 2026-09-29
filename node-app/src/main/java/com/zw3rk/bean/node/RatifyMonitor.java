@@ -526,7 +526,30 @@ public final class RatifyMonitor implements BlockSink {
       Inputs inputs,
       byte[] pparams,
       GovRelation relation,
-      CommitteeMembership committee) {}
+      CommitteeMembership committee,
+      boolean treasuryNetOfWithdrawals) {
+
+    /**
+     * {@code treasuryNetOfWithdrawals}: WS58, whether {@code inputs.treasury()} was read after σ
+     * applied this boundary's enacted treasury withdrawals ({@link #refreshFreezeStake}), so {@link
+     * #postEnact} must not subtract them a second time.
+     */
+    PulserFreeze(
+        GovState gov,
+        Inputs inputs,
+        byte[] pparams,
+        GovRelation relation,
+        CommitteeMembership committee) {
+      this(gov, inputs, pparams, relation, committee, false);
+    }
+  }
+
+  /**
+   * WS58: the epoch whose enacted treasury withdrawals this monitor last handed to the σ tracker
+   * ({@link #enactedTreasuryWithdrawalsForEpoch}). σ applies them before {@link
+   * #refreshFreezeStake} runs for that epoch, so a treasury read there is already net of them.
+   */
+  private long withdrawalsAnsweredEpoch = Long.MIN_VALUE;
 
   /**
    * L-ENACT2: how many blocks a failed enact fan-out is re-delivered before it is abandoned — the
@@ -864,7 +887,18 @@ public final class RatifyMonitor implements BlockSink {
         return;
       }
       PulserFreeze rebuilt = assemble(pendingGov, pendingDelegation, epoch, pendingBase);
-      rememberFreeze(epoch, retarget(rebuilt, stored.relation()));
+      // WS58: the treasury just read is σ's after this boundary's enacted withdrawals when σ took
+      // them from this monitor — upstream's pulser treasury (Governance.hs:507-509, taken after
+      // Epoch.hs:303-304). postEnact then leaves it as it is.
+      rememberFreeze(
+          epoch,
+          new PulserFreeze(
+              rebuilt.gov(),
+              rebuilt.inputs(),
+              rebuilt.pparams(),
+              stored.relation(),
+              rebuilt.committee(),
+              withdrawalsAnsweredEpoch == epoch));
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
@@ -965,11 +999,12 @@ public final class RatifyMonitor implements BlockSink {
    *
    * <p>{@code outcome.enacted()} is that relation. {@code outcome.pparams()} is the enacted
    * parameter array ({@code RatifyLoop.enactInto}). The treasury on the stored inputs is the
-   * post-tick pot (donations and unclaimed deposits already moved by the ledger tick) and does not
-   * yet subtract enacted {@code TreasuryWithdrawals}. The committee membership ({@code
-   * FullNodeMain.LiveCommittee}, via {@link #currentCommittee}) has been advanced by {@code
-   * onOutcome} ({@code LiveCommittee.adopt}) and is re-read here; the snapshot taken before the
-   * boundary still has the old seats.
+   * post-tick pot (donations and unclaimed deposits already moved by the ledger tick). WS58: when σ
+   * applied this boundary's enacted {@code TreasuryWithdrawals} before {@link #refreshFreezeStake}
+   * re-read it, it already excludes them; otherwise {@link #postEnact} subtracts them. The
+   * committee membership ({@code FullNodeMain.LiveCommittee}, via {@link #currentCommittee}) has
+   * been advanced by {@code onOutcome} ({@code LiveCommittee.adopt}) and is re-read here; the
+   * snapshot taken before the boundary still has the old seats.
    *
    * <p>WS49: its HOT KEYS are not re-read here, though — see {@link #postEnact}.
    */
@@ -1000,7 +1035,8 @@ public final class RatifyMonitor implements BlockSink {
       long epoch, PulserFreeze stored, RatifyLoop.Outcome outcome, GovState gov, byte[] pp) {
     Inputs in = stored.inputs();
     long treasury = in.treasury();
-    if (treasury != GovernanceEnactment.UNBOUNDED_TREASURY) {
+    // WS58: a treasury read after σ applied the enacted withdrawals already excludes them.
+    if (treasury != GovernanceEnactment.UNBOUNDED_TREASURY && !stored.treasuryNetOfWithdrawals()) {
       for (GovActionId id : outcome.enactedIds()) {
         var action = stored.gov().proposal(id).map(p -> p.action()).orElse(null);
         if (action instanceof Governance.GovAction.TreasuryWithdrawals tw) {
@@ -1056,7 +1092,13 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   private static PulserFreeze retarget(PulserFreeze src, GovRelation relation) {
-    return new PulserFreeze(src.gov(), src.inputs(), src.pparams(), relation, src.committee());
+    return new PulserFreeze(
+        src.gov(),
+        src.inputs(),
+        src.pparams(),
+        relation,
+        src.committee(),
+        src.treasuryNetOfWithdrawals());
   }
 
   /** Keep the pre-block committee and expiry; the treasury is the post-tick pot. */
@@ -1210,6 +1252,50 @@ public final class RatifyMonitor implements BlockSink {
           "RATIFY-monitor: enacted parameter updates for epoch " + epoch + " not read: " + e);
       return List.of();
     }
+  }
+
+  /**
+   * WS58: the treasury withdrawals the candidate enacts entering {@code epoch}, per credential —
+   * upstream's {@code ensWithdrawals} after ENACT ({@code Conway/Rules/Enact.hs:97-103},
+   * cardano-ledger {@code a8202cd7f3}: keyed by the account's credential with the network id
+   * stripped, amounts summed with {@code unionWith (<>)}). The σ tracker applies them at that
+   * boundary ({@code LedgerState.applyEnactedWithdrawals}). Empty when the candidate cannot be
+   * computed, like {@link #enactedIdsForEpoch}, so a throw never stalls the boundary; the freeze
+   * this boundary stores then keeps subtracting them itself ({@link #postEnact}).
+   */
+  public synchronized Map<Credential, Long> enactedTreasuryWithdrawalsForEpoch(long epoch) {
+    List<GovActionId> ids;
+    try {
+      ids = candidateForEpoch(epoch).enactedIds();
+    } catch (RuntimeException e) {
+      return Map.of();
+    }
+    Map<Credential, Long> withdrawals = new java.util.LinkedHashMap<>();
+    try {
+      GovState gov = liveGovState.get();
+      for (GovActionId id : ids) {
+        if (gov.proposal(id).map(p -> p.action()).orElse(null)
+            instanceof Governance.GovAction.TreasuryWithdrawals tw) {
+          int n = Math.min(tw.rewardAccounts().size(), tw.coins().size());
+          for (int i = 0; i < n; i++) {
+            Credential c =
+                com.zw3rk.bean.ledger.conway.Addresses.rewardAccountCredential(
+                    tw.rewardAccounts().get(i));
+            Long coin = tw.coins().get(i);
+            if (c != null && coin != null && coin > 0) {
+              withdrawals.merge(c, coin, Math::addExact);
+            }
+          }
+        }
+      }
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: enacted treasury withdrawals for epoch " + epoch + " not read: " + e);
+      return Map.of();
+    }
+    withdrawalsAnsweredEpoch = epoch;
+    return java.util.Collections.unmodifiableMap(withdrawals);
   }
 
   /** The update maps of the ParameterChange actions among {@code ids}, read from the live gov. */
@@ -1412,6 +1498,9 @@ public final class RatifyMonitor implements BlockSink {
     // parameter array from before it, as the rest of the state is put back by its own journal.
     if (point != null) {
       undoBoundariesAfter(point);
+    }
+    if (point != null && withdrawalsAnsweredEpoch > epochs.epochOf(point.slot())) {
+      withdrawalsAnsweredEpoch = Long.MIN_VALUE; // WS58: the re-crossed boundary answers again
     }
     // Re-arm so a re-crossed boundary is re-monitored.
     if (point != null && epochs.epochOf(point.slot()) < lastMonitoredEpoch) {

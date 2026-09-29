@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.function.LongFunction;
 
@@ -139,6 +140,15 @@ public final class LedgerStateTracker
    * answer, and evaluated at the same instant as {@link #enactedIdsForEpoch}.
    */
   private LongFunction<List<byte[]>> enactedParameterUpdatesForEpoch = e -> List.of();
+
+  /**
+   * WS58: epoch → the treasury withdrawals enacted entering it, per credential (upstream's {@code
+   * ensWithdrawals}). σ applies them at that boundary ({@link
+   * LedgerState#applyEnactedWithdrawals}). Empty unless the boot wires the RATIFY monitor's answer;
+   * evaluated at the same instant as {@link #enactedIdsForEpoch}.
+   */
+  private LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>>
+      enactedTreasuryWithdrawalsForEpoch = e -> Map.of();
 
   /**
    * WS39: where this LIVE tracker reports what it was told beyond each block, so the settled
@@ -318,6 +328,32 @@ public final class LedgerStateTracker
    */
   public synchronized void setEnactedParameterUpdatesForEpoch(LongFunction<List<byte[]>> source) {
     this.enactedParameterUpdatesForEpoch = source == null ? e -> List.of() : source;
+  }
+
+  /**
+   * WS58: wire the enacted treasury withdrawals σ applies at each boundary (see {@link
+   * #enactedTreasuryWithdrawalsForEpoch}). Empty applies none.
+   */
+  public synchronized void setEnactedTreasuryWithdrawalsForEpoch(
+      LongFunction<Map<com.zw3rk.bean.ledger.conway.Credential, Long>> source) {
+    this.enactedTreasuryWithdrawalsForEpoch = source == null ? e -> Map.of() : source;
+  }
+
+  /**
+   * WS58: the treasury withdrawals enacted entering {@code epoch}, reported to the settled
+   * checkpointer's log like the deposit returns.
+   */
+  private Map<com.zw3rk.bean.ledger.conway.Credential, Long> withdrawalsAtBoundary(
+      long epoch) {
+    Map<com.zw3rk.bean.ledger.conway.Credential, Long> withdrawals =
+        enactedTreasuryWithdrawalsForEpoch.apply(epoch);
+    if (withdrawals == null) {
+      withdrawals = Map.of();
+    }
+    if (decisionLog != null) {
+      decisionLog.sigmaTreasuryWithdrawals(foldingPoint, epoch, withdrawals);
+    }
+    return withdrawals;
   }
 
   /**
@@ -1104,7 +1140,11 @@ public final class LedgerStateTracker
         // Dijkstra Epoch.hs:191-214 — return enacted ∪ removedDueToEnactment before SNAP.
         // Dropping the tracked entry is bean's deposit-obligation update, and it happens in
         // that return, so the obligation moves before the freeze too.
-        ledgerState.tickEpoch(update, depositsReturnedAtBoundary(ledgerState.currentEpoch() + 1));
+        // WS58: Dijkstra Epoch.hs:176-177 applies the enacted treasury withdrawals between POOLREAP
+        // and the deposit returns, so the tick takes them too.
+        long entering = ledgerState.currentEpoch() + 1;
+        Collection<Governance.GovActionId> returned = depositsReturnedAtBoundary(entering);
+        ledgerState.tickEpoch(update, withdrawalsAtBoundary(entering), returned);
         // WS58: the pparams the boundary put in force (Dijkstra Epoch.hs:187). No stake moves.
         applyEnactedParameterUpdates(ledgerState.currentEpoch());
         // SNAP just froze the mark from the pre-body ledger. Stake in the pulser for this epoch
@@ -1112,6 +1152,9 @@ public final class LedgerStateTracker
         afterEpochTick.accept(ledgerState.currentEpoch());
       } else {
         ledgerState.tickEpoch(update);
+        // WS58: Conway Epoch.hs:303-304 — applyEnactedWithdrawals, after SNAP and POOLREAP and
+        // before returnProposalDeposits (:332-333), so the pulser below sees the credits.
+        ledgerState.applyEnactedWithdrawals(withdrawalsAtBoundary(ledgerState.currentEpoch()));
         // Conway Epoch.hs:289 then :331-357 — SNAP already ran inside the tick. The return,
         // and the obligation drop fused with it, follow the freeze. :376 snapshots the pulser
         // after that return, so re-read stake into the freeze already stored. The governance
