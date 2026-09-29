@@ -36,9 +36,10 @@ import java.util.TreeMap;
  * all it needs. RATIFY/ENACT reach the live pair from outside the fold: the deposit-return answers
  * σ asks for while it crosses a boundary, the proposal prune, the enacted major, the reward
  * parameters an enactment stages, and the major the governance tracker hands σ's DRep index. The
- * settled pair used to get none of them (WS37 H1, WS38 H2). Re-deciding them from the settled fold
- * would be a second RATIFY that must agree with the first; this log instead replays the live
- * decisions verbatim.
+ * governance fold also reads {@code govActionLifetime} from the served pparams, which an enactment
+ * can change before the settled pair folds the same block. The settled pair used to get none of
+ * them (WS37 H1, WS38 H2). Re-deciding them from the settled fold would be a second RATIFY that
+ * must agree with the first; this log instead replays the live decisions verbatim.
  *
  * <p><b>Keying.</b> Every effect belongs to the block whose composite application triggered it
  * ({@link #bracket} opens and closes each block) and to a phase: before or after that tracker's own
@@ -94,6 +95,12 @@ public final class RatifyDecisionLog {
   }
 
   private final TreeMap<Long, Decisions> bySlot = new TreeMap<>();
+
+  /**
+   * The {@code govActionLifetime} the live governance fold read, keyed by the slot of the block
+   * where it changed: a step function, so the value at a block is the floor entry.
+   */
+  private final TreeMap<Long, Long> lifetimeBySlot = new TreeMap<>();
 
   /** The block the live composite is applying, or null between blocks. */
   private LedgerPoint open;
@@ -168,6 +175,28 @@ public final class RatifyDecisionLog {
               point,
               List.copyOf(enacted == null ? List.of() : enacted),
               List.copyOf(expired == null ? List.of() : expired)));
+    }
+  }
+
+  /**
+   * Governance, folding {@code folding}, read {@code lifetime} from the served pparams. Kept only
+   * where it changes.
+   */
+  synchronized void govLifetime(LedgerPoint folding, long lifetime) {
+    if (taint != null) {
+      return;
+    }
+    if (open == null || !folding.equals(open)) {
+      taint("governance folded " + folding + " outside the block in flight " + open);
+      return;
+    }
+    if (folding.slot() <= consumedSlot) {
+      taint("governance folded " + folding + ", which the settled pair already consumed");
+      return;
+    }
+    Map.Entry<Long, Long> in = lifetimeBySlot.floorEntry(folding.slot());
+    if (in == null || in.getValue() != lifetime) {
+      lifetimeBySlot.put(folding.slot(), lifetime);
     }
   }
 
@@ -281,6 +310,7 @@ public final class RatifyDecisionLog {
       taint("the live pair rolled back to " + point + ", below the settled consumer");
     }
     bySlot.tailMap(point.slot(), false).clear();
+    lifetimeBySlot.tailMap(point.slot(), false).clear();
     if (finished != null && finished.slot() > point.slot()) {
       finished = point;
     }
@@ -290,6 +320,7 @@ public final class RatifyDecisionLog {
     if (taint == null) {
       taint = why;
       bySlot.clear();
+      lifetimeBySlot.clear();
       LOG.log(
           System.Logger.Level.WARNING,
           "[ledger-checkpoint] WS39 settled decisions unavailable for the rest of this run ("
@@ -313,6 +344,27 @@ public final class RatifyDecisionLog {
   public void answerSettled(LedgerStateTracker settledSigma) {
     settledSigma.setEnactedIdsForEpoch(epoch -> answer(true, epoch));
     settledSigma.setRemovedDueToEnactmentForEpoch(epoch -> answer(false, epoch));
+  }
+
+  /**
+   * Serve the settled governance's {@code govActionLifetime} from what the live fold read at the
+   * same block. A block the live fold never read it for throws and taints.
+   */
+  public void answerSettled(GovernanceTracker settledGov) {
+    settledGov.setGovActionLifetime(this::settledLifetime);
+  }
+
+  private long settledLifetime() {
+    Decisions d = settledFolding;
+    synchronized (this) {
+      Map.Entry<Long, Long> at = d == null ? null : lifetimeBySlot.floorEntry(d.block.slot());
+      if (at == null) {
+        taint("the settled governance fold read govActionLifetime where the live fold never did");
+        throw new IllegalStateException(
+            "WS39: no live govActionLifetime" + (d == null ? "" : " at " + d.block));
+      }
+      return at.getValue();
+    }
   }
 
   private List<GovActionId> answer(boolean enacted, long epoch) {
@@ -368,6 +420,10 @@ public final class RatifyDecisionLog {
     synchronized (this) {
       consumedSlot = Math.max(consumedSlot, point.slot());
       bySlot.headMap(point.slot(), true).clear();
+      Long lifetimeFrom = lifetimeBySlot.floorKey(point.slot());
+      if (lifetimeFrom != null) {
+        lifetimeBySlot.headMap(lifetimeFrom, false).clear(); // the floor still serves what follows
+      }
       return taint == null;
     }
   }

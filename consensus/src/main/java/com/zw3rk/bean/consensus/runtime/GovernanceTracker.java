@@ -181,6 +181,15 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
+   * WS39: read {@code govActionLifetime} from {@code source} from now on. The settled
+   * checkpointer's tracker reads the value the live tracker read at the same block, not the served
+   * value at the later instant it folds that block.
+   */
+  public synchronized void setGovActionLifetime(java.util.function.LongSupplier source) {
+    this.govActionLifetime = java.util.Objects.requireNonNull(source, "source");
+  }
+
+  /**
    * task #27 — every transaction whose governance/delegation certs {@link #applyBlock}/{@link
    * #applyTxBody} failed to decode and skipped. Each drop is a <b>permanent</b> hole: the block
    * still commits, {@code currentPoint} advances past it, and it is never revisited — so {@link
@@ -221,7 +230,7 @@ public final class GovernanceTracker implements BlockSink {
    * pparams source). A supplied value {@code < 0} disables meta capture (with {@link
    * #slotToEpoch}).
    */
-  private final java.util.function.LongSupplier govActionLifetime;
+  private java.util.function.LongSupplier govActionLifetime;
 
   private GovState govState;
   private VoteDelegationState delegationState;
@@ -414,6 +423,9 @@ public final class GovernanceTracker implements BlockSink {
     // expiry of a proposal this block tables (cardano-ledger Gov.addAction uses the current pp, not
     // a frozen snapshot value). -1 (no slotToEpoch / lifetime) ⇒ no meta capture (legacy fold).
     long lifetime = govActionLifetime.getAsLong();
+    if (decisionLog != null) {
+      decisionLog.govLifetime(point, lifetime);
+    }
     long epoch =
         (slotToEpoch != null && lifetime >= 0) ? slotToEpoch.applyAsLong(point.slot()) : -1;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {

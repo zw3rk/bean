@@ -176,6 +176,7 @@ public final class SettledLedgerCheckpointer {
     this.decisions = decisions;
     if (decisions != null) {
       decisions.answerSettled(settledTracker);
+      decisions.answerSettled(settledGov);
     }
     this.dbDir = dbDir;
     this.cursorHash = seedPoint == null ? new byte[0] : seedPoint.hash().clone();

@@ -33,6 +33,7 @@ import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
+import com.zw3rk.bean.ledger.conway.GovState;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -87,6 +88,32 @@ final class LedgerStage {
   record SettledArm(
       SettledLedgerCheckpointer checkpointer,
       java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink> bracket) {}
+
+  /**
+   * The settled checkpointer's governance tracker, from the seed the live one is built from ({@code
+   * GovernanceBoot.buildGovernance}): the TRUST checkpoint, else the snapshot's governance seed,
+   * else empty. Package-visible for the regression.
+   */
+  static GovernanceTracker settledGovernance(
+      Optional<LedgerCheckpointResume.Validated> resume,
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      VoteDelegationState seedVoteDelegation,
+      EpochSchedule govEpochs,
+      java.util.function.LongSupplier liveGovActionLifetime) {
+    if (resume.isPresent()) {
+      var gc = LedgerCheckpointResume.restoreGovernance(resume.get());
+      return new GovernanceTracker(
+          gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+    } else if (govSeed != null) {
+      return new GovernanceTracker(
+          govSeed.seed().govState(), seedVoteDelegation, govEpochs::epochOf, liveGovActionLifetime);
+    } else {
+      // As GovernanceBoot builds the live tracker without a seed: with the meta capture, so a
+      // proposal tabled after the snapshot carries the same gasProposedIn / gasExpiresAfter.
+      return new GovernanceTracker(
+          GovState.EMPTY, VoteDelegationState.EMPTY, govEpochs::epochOf, liveGovActionLifetime);
+    }
+  }
 
   /**
    * WS39: arm the settled checkpointer so its own pair reaches the state the live pair reaches at
@@ -282,22 +309,13 @@ final class LedgerStage {
                 sigmaResume ? ledgerResume : Optional.empty(),
                 genesisGovActionLifetime, // sigma-8b
                 securityParamK); // K-KPARAM
-        GovernanceTracker settledGov;
-        if (sigmaResume) {
-          var gc = LedgerCheckpointResume.restoreGovernance(ledgerResume.get());
-          settledGov =
-              new GovernanceTracker(
-                  gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
-        } else if (govSeed != null) {
-          settledGov =
-              new GovernanceTracker(
-                  govSeed.seed().govState(),
-                  seedVoteDelegation,
-                  govEpochs::epochOf,
-                  liveGovActionLifetime);
-        } else {
-          settledGov = new GovernanceTracker();
-        }
+        GovernanceTracker settledGov =
+            settledGovernance(
+                sigmaResume ? ledgerResume : Optional.empty(),
+                govSeed,
+                seedVoteDelegation,
+                govEpochs,
+                liveGovActionLifetime);
         LedgerPoint settledSeedPoint =
             sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
         if (settledSigma != null && settledSeedPoint != null) {
