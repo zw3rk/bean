@@ -3610,6 +3610,18 @@ public final class Mempool {
    * re-validation on the next block/tick vanished with no log line, so an operator saw "accepted
    * then gone" with nothing to explain it. Returns true if re-stored. Runs under the monitor with
    * {@link #rebuilding} set (so {@link #store} emits no per-tx INSERT line).
+   *
+   * <p>WS54/M1: before re-validating, re-decode the transaction's raw bytes (if any) at the CURRENT
+   * {@link #effectiveProtocolMajor()} — the era decoders enforce the redeemer-container rule at
+   * decode (WS28), and {@link #validate} only re-checks the already-decoded model, which was built
+   * under whatever major was in force when the tx was first admitted. Without this, a transaction
+   * admitted with list-form redeemers under Conway (PV 9-11) stayed held — and forgeable — across
+   * the Conway→Dijkstra fork, because the full rebuild never re-parsed its bytes at the new major.
+   * Upstream re-decodes every held mempool transaction the same way at the hard fork
+   * (cardano-ledger {@code a8202cd7f3}, {@code Dijkstra/Translation.hs:53-67}, {@code
+   * translateEraThroughCBOR "TxWits"}) and drops one that no longer decodes ({@code
+   * Alonzo/TxWits.hs:559-562}). A validation-only tx (no raw bytes) has nothing to re-decode and is
+   * unaffected.
    */
   private boolean readd(Tx tx, boolean localOrigin) {
     byte[] txId = tx.transaction().txId();
@@ -3622,6 +3634,36 @@ public final class Mempool {
         trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=mempool byte budget exceeded");
       }
       return false;
+    }
+    byte[] raw = tx.standalone();
+    if (raw != null) {
+      try {
+        ConwayTx.DecodedTransaction d = ConwayTx.decodeTransaction(raw, effectiveProtocolMajor());
+        tx =
+            new Tx(
+                d.body(),
+                d.witnessSet(),
+                d.rawBody(),
+                d.rawWitnessSet(),
+                d.rawAuxiliaryData(),
+                raw,
+                tx.valid(), // the DERIVED verdict (never the peer-controlled top-level flag)
+                raw.length,
+                tx.withdrawalRule());
+      } catch (RuntimeException refused) {
+        if (TRACE && (localOrigin || relayedDropTraces.due())) {
+          trace(
+              "DROP-ON-REVALIDATE txid="
+                  + shortId(idHex)
+                  + " origin="
+                  + (localOrigin ? "local" : "relayed")
+                  + " reason=no longer decodes at protocol major "
+                  + effectiveProtocolMajor()
+                  + ": "
+                  + refused.getMessage());
+        }
+        return false;
+      }
     }
     Optional<Reject> reject = validate(tx);
     if (reject.isPresent()) {
