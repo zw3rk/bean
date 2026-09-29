@@ -1750,6 +1750,22 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * Idle gap after a tick that did not skip. Production is {@link Thread#sleep}. A test installs a
+   * sleeper that still sleeps, so it can count a sleep that happens while backlog remains. Publish
+   * it before {@link #startSelectionTicker}: thread start happens-before the ticker reads it.
+   */
+  @FunctionalInterface
+  interface SelectionIdleSleep {
+    void await(long millis) throws InterruptedException;
+  }
+
+  private volatile SelectionIdleSleep selectionIdleSleep = Thread::sleep;
+
+  void useSelectionIdleSleep(SelectionIdleSleep sleep) {
+    this.selectionIdleSleep = sleep;
+  }
+
+  /**
    * #104: start the continuous selection ticker — a single background thread that re-runs the
    * cross-peer fork choice every {@link #SELECTION_TICK_MILLIS}, adopting the best validated chain
    * if it beats ours. The BlockFetch + reorg happen HERE (and on peer flushes), never on the forge
@@ -1797,7 +1813,7 @@ public final class MultiPeerFollower {
             }
             burst = 0;
             try {
-              Thread.sleep(SELECTION_TICK_MILLIS);
+              selectionIdleSleep.await(SELECTION_TICK_MILLIS);
             } catch (InterruptedException ie) {
               Thread.currentThread().interrupt();
               return;

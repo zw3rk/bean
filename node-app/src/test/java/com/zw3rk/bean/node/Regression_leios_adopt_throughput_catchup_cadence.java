@@ -40,6 +40,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -280,9 +281,10 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
 
   /**
    * POSITIVE: 3 chunks (48 headers ÷ ≈16/chunk) of already-validated backlog, adopted by the ticker
-   * ALONE. Pre-fix (the unconditional 200 ms sleep) this takes ≥ 2 full sleeps (≈400 ms — one gap
-   * between each of the 3 ticks). Post-fix the ticker re-ticks immediately while progress + backlog
-   * remain, so it completes in well under one sleep interval.
+   * ALONE. Pre-fix (the unconditional 200 ms sleep) the ticker sleeps while the tip is still behind
+   * block 48. Post-fix it re-ticks immediately while progress and backlog remain, so that sleeper
+   * is not called until the tip is 48. Wall-clock catch-up time is not the assertion: the chunk
+   * work itself can exceed one sleep interval on a loaded machine.
    */
   @Test
   @Timeout(30)
@@ -306,23 +308,31 @@ final class Regression_leios_adopt_throughput_catchup_cadence {
     // pending counter is drained, see ThrottledBacklogPeer's doc) drives adoption.
     peer.bodiesAvailable.set(true);
 
+    // Count an idle sleep whose tip is not yet the backlog tip. The sleeper still sleeps, so the
+    // at-tip cadence check below stays a real 200 ms gap. With the fast path off this count is 2
+    // (red: logs/ws36-cadence-red.log).
+    AtomicInteger sleepsWhileBacklog = new AtomicInteger();
+    follower.useSelectionIdleSleep(
+        millis -> {
+          long tipBlock = db.tip().map(t -> t.blockNo()).orElse(-1L);
+          if (tipBlock != 48L) {
+            sleepsWhileBacklog.incrementAndGet();
+          }
+          Thread.sleep(millis);
+        });
+
     AtomicBoolean tickerRunning = new AtomicBoolean(true);
-    long t0 = System.nanoTime();
     Thread ticker = follower.startSelectionTicker(tickerRunning::get);
     try {
       busyWaitUntil(() -> db.tip().map(t -> t.blockNo() == 48).orElse(false), 5_000);
-      long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
 
-      // THE KEY ASSERTION: 3 chunks needed 2 inter-chunk gaps; skipping them means the whole
-      // catch-up completes in a small fraction of one SELECTION_TICK_MILLIS interval. Pre-fix this
-      // would take >= 2 * SELECTION_TICK_MILLIS (400 ms) for the two skipped sleeps alone.
+      // THE KEY ASSERTION: 3 chunks need 2 inter-chunk gaps. Skipping them means the idle sleeper
+      // is not entered while the tip is still behind block 48. Pre-fix those two sleeps fire.
       assertTrue(
-          elapsedMs < SELECTION_TICK_MILLIS,
-          "the ticker caught up the 3-chunk backlog without paying inter-chunk idle sleeps ("
-              + elapsedMs
-              + "ms, expected well under "
-              + SELECTION_TICK_MILLIS
-              + "ms)");
+          sleepsWhileBacklog.get() == 0,
+          "the ticker slept while the 3-chunk backlog remained ("
+              + sleepsWhileBacklog.get()
+              + " idle sleeps before tip block 48)");
 
       // REVERT TO NORMAL CADENCE AT THE TIP: once caught up, further ticks make no progress (KEPT
       // — nothing more to adopt), so the ticker must fall back to the full idle sleep. Over one
