@@ -948,6 +948,9 @@ public final class Mempool {
     SPENT_NULL,
     NO_BASE_OR_RELAXED,
     PPARAMS_CHANGED,
+    // WS54/M2: the WS43 drift the no-op fast path must not certify a held set under — see
+    // pruneConfirmedFast's arm-and-decline block.
+    MAJOR_DRIFTED,
     NEGATIVE_SLOT,
     ACCOUNT_RELEVANT,
     TTL_MIN_TRIPPED,
@@ -4237,6 +4240,17 @@ public final class Mempool {
    */
   private boolean pruneConfirmedFast(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
+    // WS54/M2: majorDriftedSinceLastJudged() is otherwise consulted only inside revalidate() — and
+    // this fast path, when it fires, never calls revalidate() at all. Arm exactly as revalidate()
+    // does (same WS43 reasoning: before anything else, so a concurrent lock-free forge read cannot
+    // observe an open gate paired with a stale judgement), so a no-op verdict below can never
+    // certify a held set judged under a major the followed chain has already left behind.
+    boolean majorDrifted =
+        fullValidation && !pparamsChangedSinceRebuild && majorDriftedSinceLastJudged();
+    if (majorDrifted) {
+      this.pparamsChangedSinceRebuild = true;
+      armForgeRebuildPending();
+    }
     long decisionSlot = effectiveNow(confirmingSlot);
     // Plan item (b): the pre-gate declines are attributed individually. As one &&-chain they were
     // indistinguishable, so a detector frozen by (say) a null spent-set looked identical to one
@@ -4247,6 +4261,8 @@ public final class Mempool {
       declined(R1Decline.SPENT_NULL);
     } else if (!fullValidation || validationBase == null) {
       declined(R1Decline.NO_BASE_OR_RELAXED);
+    } else if (majorDrifted) {
+      declined(R1Decline.MAJOR_DRIFTED);
     } else if (pparamsChangedSinceRebuild) {
       declined(R1Decline.PPARAMS_CHANGED);
     }
