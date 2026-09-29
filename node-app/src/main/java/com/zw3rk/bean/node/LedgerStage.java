@@ -76,6 +76,40 @@ final class LedgerStage {
       ProtocolVersionEnactor pvEnactor) {}
 
   /**
+   * WS39: the settled checkpointer over its own σ+gov pair, and the decorator the live follow
+   * composite must be wrapped in.
+   */
+  record SettledArm(
+      SettledLedgerCheckpointer checkpointer,
+      java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink> bracket) {}
+
+  /**
+   * WS39: arm the settled checkpointer so its own pair reaches the state the live pair reaches at
+   * the same settled point. {@code drepMajor} is the major the live pair is seeded with on this
+   * boot ({@link StatefulValidationWiring#drepMajorAtBoot}). Package-visible for the regression.
+   */
+  static SettledArm armSettledPair(
+      LedgerStateTracker liveSigma,
+      GovernanceTracker liveGov,
+      LedgerStateTracker settledSigma,
+      GovernanceTracker settledGov,
+      java.util.OptionalInt drepMajor,
+      Path dbDir,
+      LedgerPoint seedPoint) {
+    // WS37 H1: the live pair gets this major from StatefulValidationWiring, and σ follows through
+    // the listener ValidationStage attaches. Give the settled pair the same two calls, before its
+    // first fold. Unseeded it folded vote delegations at major 9 on PV10 chains.
+    drepMajor.ifPresent(
+        major -> {
+          settledGov.seedProtocolMajor(major);
+          settledSigma.setDRepDelegationProtocolMajor(
+              major, settledGov.delegationState().registeredDReps());
+        });
+    return new SettledArm(
+        new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, seedPoint), live -> live);
+  }
+
+  /**
    * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
    * the threads they start and the lines they log are unchanged.
    */
@@ -249,8 +283,17 @@ final class LedgerStage {
         LedgerPoint settledSeedPoint =
             sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
         if (settledSigma != null && settledSeedPoint != null) {
-          ledgerCheckpointerRef.set(
-              new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, settledSeedPoint));
+          SettledArm settled =
+              armSettledPair(
+                  ledgerStateTracker,
+                  governanceTracker,
+                  settledSigma,
+                  settledGov,
+                  StatefulValidationWiring.drepMajorAtBoot(
+                      sigmaResume, settledGov, snapshotQueryState),
+                  dbDir,
+                  settledSeedPoint);
+          ledgerCheckpointerRef.set(settled.checkpointer());
           LOG.log(
               System.Logger.Level.INFO,
               String.format(
