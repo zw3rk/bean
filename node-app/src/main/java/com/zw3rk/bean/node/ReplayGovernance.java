@@ -71,6 +71,28 @@ public final class ReplayGovernance {
       String network,
       LedgerPoint basePoint,
       LedgerStateTracker ledger) {
+    return snapshotBoot(
+        snapshotStateBytes,
+        utxo,
+        chainDb,
+        network,
+        basePoint,
+        ledger,
+        com.zw3rk.bean.storage.CollateralFeeStore.inMemory());
+  }
+
+  /**
+   * As above, recording each block's forfeited collateral into {@code collateralFees} from the UTxO
+   * slot and pointing {@code ledger} at it, as the node does (WS44).
+   */
+  public static Wiring snapshotBoot(
+      byte[] snapshotStateBytes,
+      LiveUtxo utxo,
+      ChainDb chainDb,
+      String network,
+      LedgerPoint basePoint,
+      LedgerStateTracker ledger,
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees) {
     Objects.requireNonNull(snapshotStateBytes, "snapshotStateBytes");
     Objects.requireNonNull(utxo, "utxo");
     Objects.requireNonNull(ledger, "ledger");
@@ -108,6 +130,8 @@ public final class ReplayGovernance {
     if (monitor == null) {
       throw new IllegalStateException("snapshot did not arm the RATIFY monitor");
     }
+    ledger.setCollateralFeeSource(
+        com.zw3rk.bean.consensus.runtime.CollateralFeeSource.of(collateralFees));
     BlockSink sink =
         NodeBootstrap.composeFollowSink(
             utxo,
@@ -119,7 +143,8 @@ public final class ReplayGovernance {
             null,
             monitor,
             null,
-            null);
+            null,
+            collateralFees);
     return new Wiring(governance, monitor, sink);
   }
 }

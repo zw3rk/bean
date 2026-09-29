@@ -77,8 +77,7 @@ import java.util.Optional;
  */
 public final class MonitoredRuleSoakMain {
 
-  private static final System.Logger LOG =
-      System.getLogger(MonitoredRuleSoakMain.class.getName());
+  private static final System.Logger LOG = System.getLogger(MonitoredRuleSoakMain.class.getName());
   private static final long MAX_LOVELACE = 45_000_000_000_000_000L;
   private static final int FORWARD_UNDO = 8;
 
@@ -125,8 +124,7 @@ public final class MonitoredRuleSoakMain {
     return run(snapshot, chunks, network, out, work, null);
   }
 
-  static int run(
-      Path snapshot, Path chunks, String network, Path out, Path work, Path sigmaOut)
+  static int run(Path snapshot, Path chunks, String network, Path out, Path work, Path sigmaOut)
       throws IOException {
     Path ledgerDir = ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -158,7 +156,8 @@ public final class MonitoredRuleSoakMain {
             + chunkFiles.size());
 
     Path chainTmp = Files.createTempDirectory(workDir, "chain-");
-    try (TablesBase tablesBase = openTablesBase(workDir, tables, networkId, point, tablesFactory());
+    try (TablesBase tablesBase =
+            openTablesBase(workDir, tables, networkId, point, tablesFactory());
         ChainDb chainDb = new ChainDb(new ImmutableDb(chainTmp.resolve("immutable")), 2160)) {
       LiveUtxo utxo = tablesBase.live();
       LedgerStateTracker ledger =
@@ -180,11 +179,15 @@ public final class MonitoredRuleSoakMain {
         sigma = new SigmaOracleCapture.Recorder(ledger);
         ledger.setEpochBoundaryObserver(sigma);
       }
+      // WS44: the production shape — the UTxO slot records each phase-2-invalid transaction's
+      // forfeited collateral (resolved in the UTxO at the parent) and σ reads it for the block.
+      com.zw3rk.bean.storage.CollateralFeeStore collateralFees =
+          com.zw3rk.bean.storage.CollateralFeeStore.inMemory();
       ReplayGovernance.Wiring governed =
-          ReplayGovernance.snapshotBoot(stateBytes, utxo, chainDb, network, point, ledger);
+          ReplayGovernance.snapshotBoot(
+              stateBytes, utxo, chainDb, network, point, ledger, collateralFees);
       GovernanceTracker governance = governed.governance();
-      BlockValidator validator =
-          new BlockValidator(utxo.liveView(), pparams, networkId, false);
+      BlockValidator validator = new BlockValidator(utxo.liveView(), pparams, networkId, false);
       validator.setSlotTime(SlotTime.forNetwork(network));
       validator.setEpochOfSlot(epochs::epochOf);
       validator.setEnactedProtocolMajor(() -> major);
@@ -198,6 +201,11 @@ public final class MonitoredRuleSoakMain {
       ReplayCursor cursor = replay(chainDb, sink, validator, chunkFiles, point.hash());
       Map<String, Object> report =
           report(network, point, epochs, epochLength, major, cursor, validator);
+      // WS44: whether σ folded every transaction (a missing collateral-fee record counts here),
+      // and how many blocks carried a recorded forfeited collateral.
+      report.put("sigmaFoldCensusDropped", ledger.sigmaFoldCensus().dropped());
+      report.put("sigmaFoldCensusPartial", ledger.sigmaFoldCensus().partial());
+      report.put("collateralFeeBlocks", collateralFees.blockCount());
       if (out.getParent() != null) {
         Files.createDirectories(out.getParent());
       }
@@ -209,10 +217,11 @@ public final class MonitoredRuleSoakMain {
         }
         Files.writeString(sigmaOut, Json.write(sigma.document()) + "\n");
         LOG.log(
-            System.Logger.Level.INFO,
-            "wrote " + sigmaOut + " boundaries " + sigma.rows().size());
+            System.Logger.Level.INFO, "wrote " + sigmaOut + " boundaries " + sigma.rows().size());
       }
-      return cursor.started && cursor.slotSpan(point.slot()) >= epochLength && cursor.clean(validator)
+      return cursor.started
+              && cursor.slotSpan(point.slot()) >= epochLength
+              && cursor.clean(validator)
           ? 0
           : 1;
     } finally {
@@ -225,9 +234,9 @@ public final class MonitoredRuleSoakMain {
   }
 
   /**
-   * Open the snapshot UTxO through {@link SnapshotUtxoStores}, which is the production boot path.
-   * A legacy {@code utxo.idx} pair (the pre-{@code tables-v2} store the soak used to reopen) does
-   * not match {@code SOURCE_KIND_TABLES}, so it is rebuilt from {@code tables} and then deleted.
+   * Open the snapshot UTxO through {@link SnapshotUtxoStores}, which is the production boot path. A
+   * legacy {@code utxo.idx} pair (the pre-{@code tables-v2} store the soak used to reopen) does not
+   * match {@code SOURCE_KIND_TABLES}, so it is rebuilt from {@code tables} and then deleted.
    */
   static TablesBase openTablesBase(
       Path workDir,
@@ -418,8 +427,7 @@ public final class MonitoredRuleSoakMain {
         return children
             .filter(path -> Files.isRegularFile(path.resolve("state")))
             .findFirst()
-            .orElseThrow(
-                () -> new IllegalArgumentException("no ledger state under " + snapshot));
+            .orElseThrow(() -> new IllegalArgumentException("no ledger state under " + snapshot));
       }
     }
     throw new IllegalArgumentException("no state+tables under " + snapshot);
