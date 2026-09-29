@@ -61,9 +61,9 @@ import java.util.function.Supplier;
  * into the mempool concurrently), except that {@link #admit(byte[], boolean)} runs phase-2 script
  * evaluation between two monitor sections (M-GOD2; see {@link Phase2Job}), and the full rebuild
  * ({@link #revalidate(Map)}, {@link #revalidate()}'s rebuild branch, {@link #setFullValidation})
- * and {@link #reAdmitDrainedAbove} do the same for their held Plutus transactions
- * (M-GOD2-RESIDUE). The working-UTxO copy is a first-cut simplification — a layered
- * overlay over the tip avoids copying the whole set and is the intended optimization.
+ * and {@link #reAdmitDrainedAbove} do the same for their held Plutus transactions (M-GOD2-RESIDUE).
+ * The working-UTxO copy is a first-cut simplification — a layered overlay over the tip avoids
+ * copying the whole set and is the intended optimization.
  */
 public final class Mempool {
 
@@ -110,10 +110,10 @@ public final class Mempool {
    * not a hot read path" holds below the cap and inverts at it. At the tx-count cap every admit
    * forces an evict, so a sustained flood emits <em>two</em> lines per transaction (the EVICT and
    * the INSERT). Measured on the 2026-08-29 magic-164 producer at ~600 tx/s: 9,953 of the last
-   * 20,000 lines were the single {@code EVICT(at-cap-oldest)} line and {@code node.log} grew at
-   * 493 MB/h, which nearly filled the disk. Throttling is deliberately preferred to silencing the
-   * class ({@code -Dcardano.bean.mempool.trace=false}), which would take the diagnostically
-   * valuable INSERT/DROP lines with it.
+   * 20,000 lines were the single {@code EVICT(at-cap-oldest)} line and {@code node.log} grew at 493
+   * MB/h, which nearly filled the disk. Throttling is deliberately preferred to silencing the class
+   * ({@code -Dcardano.bean.mempool.trace=false}), which would take the diagnostically valuable
+   * INSERT/DROP lines with it.
    *
    * <p>Counts only occurrences at a site that would otherwise have traced — with tracing off
    * nothing is counted, since the operator has then opted out of the whole facility.
@@ -163,9 +163,7 @@ public final class Mempool {
   /** Total {@code [mempool]} lines actually emitted — see {@link #tracedLineCount()}. */
   private final AtomicLong tracedLines = new AtomicLong();
 
-  /**
-   * How many held entries the I6 shed-root walk has probed — see {@link #shedRootProbeCount()}.
-   */
+  /** How many held entries the I6 shed-root walk has probed — see {@link #shedRootProbeCount()}. */
   private final AtomicLong shedRootProbes = new AtomicLong();
 
   /**
@@ -689,9 +687,9 @@ public final class Mempool {
    * PRUNE-NESTED-REBUILD: a full rebuild is owed, so the lock-free forge view must not be packed.
    * Armed under the monitor wherever {@link #pparamsChangedSinceRebuild} is set. Released only
    * after {@link #refreshForgeSnapshot()} publishes the rebuilt held set. Readers never wait and
-   * never take this monitor — a forge that waited while holding the monitor the rebuild needs
-   * would deadlock — so a mid-rebuild read gets an empty snapshot instead of a tx still validated
-   * under the previous parameters.
+   * never take this monitor — a forge that waited while holding the monitor the rebuild needs would
+   * deadlock — so a mid-rebuild read gets an empty snapshot instead of a tx still validated under
+   * the previous parameters.
    *
    * <p>{@link #forgeViewEpoch} is even while the published view is current and odd while a rebuild
    * is owed. It bumps on each arm and each release, so a caller that already copied {@link
@@ -804,13 +802,13 @@ public final class Mempool {
 
   /**
    * Every input a held tx must still resolve ({@code spend ∪ collateral ∪ reference}, upstream
-   * {@code allInputs}; {@link Transaction#readInputs()} omits collateral), mapped
-   * to the tx-id hexes of its <b>readers</b> — a reference input may be shared by several held txs
-   * (a spend is unique by the progressive-overlay admission, but the index deliberately does not
-   * rely on that). A block spend hitting this map means some held tx's input-resolution verdict may
-   * flip (R1 consults only {@code containsKey}; the set size is the former refcount). The reader
-   * identities exist for I6 ({@link CapacityPolicy.AtCapIncrementalShed}): the dependent closure of
-   * an eviction victim is exactly the transitive readers of its produced outputs, found here in
+   * {@code allInputs}; {@link Transaction#readInputs()} omits collateral), mapped to the tx-id
+   * hexes of its <b>readers</b> — a reference input may be shared by several held txs (a spend is
+   * unique by the progressive-overlay admission, but the index deliberately does not rely on that).
+   * A block spend hitting this map means some held tx's input-resolution verdict may flip (R1
+   * consults only {@code containsKey}; the set size is the former refcount). The reader identities
+   * exist for I6 ({@link CapacityPolicy.AtCapIncrementalShed}): the dependent closure of an
+   * eviction victim is exactly the transitive readers of its produced outputs, found here in
    * O(closure) instead of an O(pool) scan.
    */
   private final Map<Transaction.Input, Set<String>> watchedInputRefs = new HashMap<>();
@@ -856,11 +854,11 @@ public final class Mempool {
    *
    * <p><b>KNOWN UNSOUND — DO NOT ARM (2026-09-01T23:47Z).</b> Armed on the leios producer with
    * {@code reval.shadow=20}, this path produced {@code shadowDiv=1}: the full pass disagreed with a
-   * bounded verdict on a shape the 40-round randomised matrix in
-   * {@code Regression_reconcile_by_the_confirmed_set_not_the_pool} never generated. The divergence
-   * is evidence, not damage (the shadow ends in the full pass's outcome), but the removal set was
-   * wrong at least once and the counterexample is NOT yet characterised. It was disarmed at
-   * 23:49Z. A green suite here does not mean correct.
+   * bounded verdict on a shape the 40-round randomised matrix in {@code
+   * Regression_reconcile_by_the_confirmed_set_not_the_pool} never generated. The divergence is
+   * evidence, not damage (the shadow ends in the full pass's outcome), but the removal set was
+   * wrong at least once and the counterexample is NOT yet characterised. It was disarmed at 23:49Z.
+   * A green suite here does not mean correct.
    *
    * <p><b>It also did not help.</b> At matched depth 10 000 it measured 1.06 windows/block and p50
    * 4729 ms against a pre-R7 1.07 and p50 4484 — no benefit, marginally worse. The apparent
@@ -874,8 +872,8 @@ public final class Mempool {
    * full passes: when this node is the network's transaction source, essentially every block
    * confirms held transactions, so the predicate is false by construction and the O(pool) rebuild
    * runs every block. At depth 10 000 that pass is 2.8–4.5 s — wider than the 4 s Leios vote window
-   * it has to fit inside, which is the measured cause of the signing ceiling (design:
-   * {@code lode/plan/mempool-reconcile-by-confirmed-set.md}).
+   * it has to fit inside, which is the measured cause of the signing ceiling (design: {@code
+   * lode/plan/mempool-reconcile-by-confirmed-set.md}).
    */
   private boolean reconcileConfirmedSet =
       Boolean.getBoolean("cardano.bean.mempool.reval.confirmedSet");
@@ -934,9 +932,12 @@ public final class Mempool {
     WATCHED_SPENT
   }
 
-  private final java.util.EnumMap<R1Decline, Long> r1Declines = new java.util.EnumMap<>(R1Decline.class);
+  private final java.util.EnumMap<R1Decline, Long> r1Declines =
+      new java.util.EnumMap<>(R1Decline.class);
 
-  /** Held txs the last reconciliation actually drained — the number that settles the contradiction. */
+  /**
+   * Held txs the last reconciliation actually drained — the number that settles the contradiction.
+   */
   private long lastConfirmedHeld;
 
   private void declined(R1Decline reason) {
@@ -1461,7 +1462,9 @@ public final class Mempool {
   }
 
   /** The published forge view is stale until the next full rebuild commits. Under the monitor. */
-  /** Bumped on every arm. A pass snapshotted at an older value must not publish or open the forge. */
+  /**
+   * Bumped on every arm. A pass snapshotted at an older value must not publish or open the forge.
+   */
   private int forgeRebuildOwed;
 
   /** Full-rebuild passes that have left the monitor and not yet finished their commit. */
@@ -1504,9 +1507,9 @@ public final class Mempool {
   }
 
   /**
-   * The rebuilt snapshot is already published. Release the forge. Under the monitor, and only
-   * after {@link #refreshForgeSnapshot()}: the {@code forgeRebuildPending = false} write follows
-   * that snapshot write, so a reader that observes a clear gate also observes the rebuilt view.
+   * The rebuilt snapshot is already published. Release the forge. Under the monitor, and only after
+   * {@link #refreshForgeSnapshot()}: the {@code forgeRebuildPending = false} write follows that
+   * snapshot write, so a reader that observes a clear gate also observes the rebuilt view.
    */
   private void releaseForgeRebuildPending() {
     if (!forgeRebuildPending && (forgeViewEpoch & 1L) == 0L) {
@@ -1540,8 +1543,8 @@ public final class Mempool {
   private long rebuildFailures;
 
   /**
-   * Test seam: the next rebuild throws {@code fault} after it has cleared the incremental-path
-   * flag and before it publishes. One shot. The forge stays withheld.
+   * Test seam: the next rebuild throws {@code fault} after it has cleared the incremental-path flag
+   * and before it publishes. One shot. The forge stays withheld.
    */
   void failNextRebuild(RuntimeException fault) {
     synchronized (this) {
@@ -1557,10 +1560,11 @@ public final class Mempool {
   }
 
   /**
-   * Test seam: the next full-rebuild pass counts down {@code arrived} and waits for {@code go}
-   * off the monitor, before phase-2. One shot. The caller must not hold this monitor.
+   * Test seam: the next full-rebuild pass counts down {@code arrived} and waits for {@code go} off
+   * the monitor, before phase-2. One shot. The caller must not hold this monitor.
    */
-  void pauseNextOffMonitorPass(java.util.concurrent.CountDownLatch arrived, java.util.concurrent.CountDownLatch go) {
+  void pauseNextOffMonitorPass(
+      java.util.concurrent.CountDownLatch arrived, java.util.concurrent.CountDownLatch go) {
     synchronized (this) {
       this.offMonitorArrived = Objects.requireNonNull(arrived, "arrived");
       this.offMonitorGo = Objects.requireNonNull(go, "go");
@@ -1569,8 +1573,8 @@ public final class Mempool {
 
   /**
    * Test seam: the next {@link #setProtocolParams} pauses after the withhold is armed and before
-   * the new parameters are written. One shot. The caller must not take this monitor while the
-   * pause is held; lock-free forge reads are the point.
+   * the new parameters are written. One shot. The caller must not take this monitor while the pause
+   * is held; lock-free forge reads are the point.
    */
   void pauseBeforeForgeSourcesPublish(
       java.util.concurrent.CountDownLatch arrived, java.util.concurrent.CountDownLatch go) {
@@ -1628,8 +1632,8 @@ public final class Mempool {
   /**
    * A rebuild threw before it published. The withhold stays (a stale tx must not be packed). The
    * full-rebuild flag stays set so the next adopt retries instead of taking the incremental path
-   * and leaving the gate armed forever. Logged on powers-of-two counts so a stuck producer is
-   * loud without a line per block.
+   * and leaving the gate armed forever. Logged on powers-of-two counts so a stuck producer is loud
+   * without a line per block.
    */
   private void noteRebuildFailure(RuntimeException failed) {
     rebuildFailures++;
@@ -2835,9 +2839,9 @@ public final class Mempool {
 
   /**
    * I8: how many newest-first entries {@link #selectShedLeafVictim} may probe before giving up to
-   * the bounded reject. In practice the first probe hits (the most recently admitted transaction
-   * is a leaf until something chains onto it); the budget only bounds the degenerate pool where
-   * every recent transaction already has a held reader or is pass-state/reserve-protected.
+   * the bounded reject. In practice the first probe hits (the most recently admitted transaction is
+   * a leaf until something chains onto it); the budget only bounds the degenerate pool where every
+   * recent transaction already has a held reader or is pass-state/reserve-protected.
    */
   private static final int LEAF_PROBE_BUDGET = 512;
 
@@ -3087,8 +3091,8 @@ public final class Mempool {
    *
    * <p>{@code EXACT_DRAIN} for a transaction that withdraws nothing (the overwhelmingly common
    * case, and the rule never runs for it), and for a relaxed-mode mempool with no UTxO overlay to
-   * resolve reference scripts against — failing to the strict side costs liveness, never
-   * consensus safety.
+   * resolve reference scripts against — failing to the strict side costs liveness, never consensus
+   * safety.
    */
   private LedgerValidator.WithdrawalRule withdrawalRuleFor(Tx tx) {
     if (tx.transaction().withdrawalEntries().isEmpty() || working == null) {
@@ -3146,8 +3150,8 @@ public final class Mempool {
   /**
    * M-HASTX: {@link #hasTx} <b>without taking the monitor</b> — the form the TxSubmission2 ingest
    * gate must use, because it asks once per announced txid from every inbound peer's loop while an
-   * {@code O(mempool)} revalidate can hold the monitor for seconds (RCA 2026-08-28; the same
-   * convoy {@link #sizeLockFree()} removed from the depth probe).
+   * {@code O(mempool)} revalidate can hold the monitor for seconds (RCA 2026-08-28; the same convoy
+   * {@link #sizeLockFree()} removed from the depth probe).
    *
    * <p>Reads the {@link #heldIds} mirror the funnels publish, so it is at most one in-flight
    * mutation behind {@link #hasTx} and never in the unsafe direction: it can say "no" for a
@@ -3263,10 +3267,9 @@ public final class Mempool {
   }
 
   /**
-   * How many at-cap shed evictions have happened ({@code EVICT(at-cap-oldest)} /
-   * {@code EVICT(at-cap-leaf)}). The trace line for these is throttled to the first occurrence and
-   * then one per power of two, so this accessor — not the log — is the rate. See {@link
-   * TraceThrottle}.
+   * How many at-cap shed evictions have happened ({@code EVICT(at-cap-oldest)} / {@code
+   * EVICT(at-cap-leaf)}). The trace line for these is throttled to the first occurrence and then
+   * one per power of two, so this accessor — not the log — is the rate. See {@link TraceThrottle}.
    */
   public long atCapEvictCount() {
     return atCapEvictTraces.count();
@@ -3347,12 +3350,35 @@ public final class Mempool {
    * submitted over N2C on a chain past the Conway→Dijkstra fork is stored (and thus diffused,
    * monitored and forged) in the shape the network accepts. Pass {@code null} to clear (back to the
    * constant-{@code false}, byte-preserving default).
+   *
+   * <p>WS23c: a Dijkstra tip forces {@link #effectiveProtocolMajor()} to 12, so installing a
+   * supplier whose current value differs from the previous one's is exactly as forge-visible as
+   * {@link #setProtocolMajor} — see its javadoc. Arm the withhold before the new supplier is
+   * installed when it actually flips the effective major under full validation; a call that leaves
+   * the effective major unchanged stays a no-op rebuild.
    */
-  public synchronized void setDijkstraTip(java.util.function.BooleanSupplier tipIsDijkstra) {
-    this.dijkstraTip = tipIsDijkstra == null ? () -> false : tipIsDijkstra;
-    // The validator may already exist. WdrlNotDelegatedToDRep reads its major, not phase-2's.
-    if (validator != null) {
-      validator.setProtocolMajor(effectiveProtocolMajor());
+  public void setDijkstraTip(java.util.function.BooleanSupplier tipIsDijkstra) {
+    java.util.function.BooleanSupplier resolved =
+        tipIsDijkstra == null ? () -> false : tipIsDijkstra;
+    boolean owed;
+    synchronized (this) {
+      int before = effectiveProtocolMajor();
+      int after = resolved.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : protocolMajor;
+      owed = fullValidation && after != before;
+      if (owed) {
+        // Arm before dijkstraTip is replaced — see setProtocolMajor's javadoc for why the write
+        // order matters to the lock-free forgeValidationState() reader.
+        this.pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
+      this.dijkstraTip = resolved;
+      // The validator may already exist. WdrlNotDelegatedToDRep reads its major, not phase-2's.
+      if (validator != null) {
+        validator.setProtocolMajor(effectiveProtocolMajor());
+      }
+    }
+    if (owed) {
+      revalidate(); // off the monitor, same shape as setProtocolParams
     }
   }
 
@@ -3786,8 +3812,7 @@ public final class Mempool {
             + " be enforced";
       }
       try {
-        LedgerValidator.requireWithdrawals(
-            tx.transaction(), accountsForPass, tx.withdrawalRule());
+        LedgerValidator.requireWithdrawals(tx.transaction(), accountsForPass, tx.withdrawalRule());
       } catch (ValidationException nolongerDrains) {
         return nolongerDrains.getMessage();
       }
@@ -4146,23 +4171,24 @@ public final class Mempool {
    * <ul>
    *   <li><b>A held reader of a confirmed transaction's output.</b> This is where confirmation
    *       differs from I6 eviction and why {@code collectDependentClosure} must NOT be reused here:
-   *       an evicted parent's dependents become unresolvable and are swept, but a <em>confirmed</em>
-   *       parent's output is on chain, so its dependents stay VALID and sweeping them would drop
-   *       good transactions. The overlay key is also contended — the child's spend tombstones the
-   *       very output the parent produced — so erasing the parent's contribution could resurrect a
-   *       spent output. Rather than carry two undo semantics in one journal, refuse and let the
-   *       full pass re-base the child.
-   *   <li><b>A block-spent input some held transaction reads.</b> That transaction is now
-   *       {@code BadInputsUTxO} and must be dropped with I6's <em>eviction</em> semantics, not
-   *       these. Mixing the two in one journal is the same hazard; refuse.
+   *       an evicted parent's dependents become unresolvable and are swept, but a
+   *       <em>confirmed</em> parent's output is on chain, so its dependents stay VALID and sweeping
+   *       them would drop good transactions. The overlay key is also contended — the child's spend
+   *       tombstones the very output the parent produced — so erasing the parent's contribution
+   *       could resurrect a spent output. Rather than carry two undo semantics in one journal,
+   *       refuse and let the full pass re-base the child.
+   *   <li><b>A block-spent input some held transaction reads.</b> That transaction is now {@code
+   *       BadInputsUTxO} and must be dropped with I6's <em>eviction</em> semantics, not these.
+   *       Mixing the two in one journal is the same hazard; refuse.
    *   <li><b>Pass state.</b> {@link #touchesPassState} — removing a withdrawal/certificate/gov
    *       transaction can flip verdicts for transactions outside the input graph, which no index
    *       here can see (#204).
    * </ul>
    *
-   * <p>The remaining validity-clock refusals (TTL, {@code invalid_before}/{@code invalid_hereafter},
-   * a negative or regressing slot) are the exact predicates {@link #reconciliationIsNoOp} applies,
-   * because a bounded removal still advances the clock for every surviving transaction.
+   * <p>The remaining validity-clock refusals (TTL, {@code invalid_before}/{@code
+   * invalid_hereafter}, a negative or regressing slot) are the exact predicates {@link
+   * #reconciliationIsNoOp} applies, because a bounded removal still advances the clock for every
+   * surviving transaction.
    */
   private boolean pruneConfirmedBounded(
       Collection<byte[]> ids, Collection<Transaction.Input> blockSpentInputs, long confirmingSlot) {
@@ -4885,11 +4911,40 @@ public final class Mempool {
    */
   private int protocolMajor = Phase2Validator.DEFAULT_PROTOCOL_MAJOR;
 
-  /** Supply the enacted protocol major (see {@link #protocolMajor}). */
-  public synchronized void setProtocolMajor(int enactedMajor) {
-    this.protocolMajor = enactedMajor;
-    if (validator != null) {
-      validator.setProtocolMajor(effectiveProtocolMajor()); // Dijkstra tip forces 12
+  /**
+   * Supply the enacted protocol major (see {@link #protocolMajor}).
+   *
+   * <p>WS23c: {@link #effectiveProtocolMajor()} is read by phase-2 costing, {@code
+   * WdrlNotDelegatedToDRep}, and the lock-free {@link #forgeValidationState()} — so a change here
+   * is exactly as forge-visible as a {@link #setProtocolParams} update. When it actually flips the
+   * EFFECTIVE major under full validation, arm the withhold <b>before</b> the new major is visible
+   * to that lock-free view (same shape as {@link #setProtocolParams}: arm, mark {@link
+   * #pparamsChangedSinceRebuild}, then {@link #revalidate()} off the monitor) so the held set is
+   * re-judged under the new major before the forge can pack it, instead of staying admitted under
+   * the stale major-9 verdict across a hard fork. A same-value call — including one that does not
+   * change the effective major because a Dijkstra tip already pins it — stays a no-op rebuild.
+   */
+  public void setProtocolMajor(int enactedMajor) {
+    boolean owed;
+    synchronized (this) {
+      int before = effectiveProtocolMajor();
+      int after = dijkstraTip.getAsBoolean() ? DIJKSTRA_PROTOCOL_MAJOR : enactedMajor;
+      owed = fullValidation && after != before;
+      if (owed) {
+        // Arm before the new major becomes visible to effectiveProtocolMajor() (WS23 addendum,
+        // "the protocol MAJOR is a parameter too"): forgeValidationState() recomputes it fresh on
+        // every lock-free call, so writing protocolMajor first would let a forge read pair the new
+        // major with the pre-rebuild held set.
+        this.pparamsChangedSinceRebuild = true;
+        armForgeRebuildPending();
+      }
+      this.protocolMajor = enactedMajor;
+      if (validator != null) {
+        validator.setProtocolMajor(effectiveProtocolMajor()); // Dijkstra tip forces 12
+      }
+    }
+    if (owed) {
+      revalidate(); // off the monitor, same shape as setProtocolParams
     }
   }
 
@@ -4957,7 +5012,9 @@ public final class Mempool {
    */
   private static final Reject PHASE2_DEFERRED = Reject.text("phase-2 deferred off the monitor");
 
-  /** Set only during {@link #admit}'s first monitor section: defer phase-2 instead of running it. */
+  /**
+   * Set only during {@link #admit}'s first monitor section: defer phase-2 instead of running it.
+   */
   private boolean phase2DeferArmed;
 
   /** The phase-2 work the first section deferred, or null. Guarded by the monitor. */
@@ -4981,10 +5038,10 @@ public final class Mempool {
   /**
    * M-GOD2-RESIDUE: capture, under the monitor, the phase-2 reads of every Plutus transaction in
    * {@code sequence} as a pass over {@code base} will see them: {@code replayed} applied first,
-   * then each earlier member of {@code sequence}, assuming all of them stay. When one does not,
-   * the pass sees a different presence for some captured key and {@link Phase2Capture#describes}
-   * sends that transaction back to evaluation under the monitor, so the assumption costs time,
-   * never correctness. Returns nothing when phase-2 would not run (enforcement off, no base, no
+   * then each earlier member of {@code sequence}, assuming all of them stay. When one does not, the
+   * pass sees a different presence for some captured key and {@link Phase2Capture#describes} sends
+   * that transaction back to evaluation under the monitor, so the assumption costs time, never
+   * correctness. Returns nothing when phase-2 would not run (enforcement off, no base, no
    * parameters) or no transaction in {@code sequence} carries a Plutus script.
    */
   private List<Phase2Job> capturePass(
@@ -5031,11 +5088,11 @@ public final class Mempool {
    * parameters and the UTxO entries of its inputs, reference inputs and collateral inputs.
    *
    * <p><b>Why presence is enough.</b> A UTxO key names one output of one transaction, so while it
-   * resolves at all it resolves to the same output; a block or a held transaction only removes
-   * keys and adds new ones. The PERF-8 incremental revalidation rests on the same fact. Hence a
-   * capture still describes the state when the parameters are the same and each captured key is
-   * present now exactly when it was present then. Comparing entries by value instead would never
-   * match in production: the live view decodes a fresh entry on every lookup.
+   * resolves at all it resolves to the same output; a block or a held transaction only removes keys
+   * and adds new ones. The PERF-8 incremental revalidation rests on the same fact. Hence a capture
+   * still describes the state when the parameters are the same and each captured key is present now
+   * exactly when it was present then. Comparing entries by value instead would never match in
+   * production: the live view decodes a fresh entry on every lookup.
    */
   private record Phase2Capture(
       ProtocolParams pparams,
@@ -5111,7 +5168,9 @@ public final class Mempool {
     }
   }
 
-  /** An off-monitor phase-2 verdict for {@code txId}, valid while its capture describes the state. */
+  /**
+   * An off-monitor phase-2 verdict for {@code txId}, valid while its capture describes the state.
+   */
   private record Phase2Verdict(byte[] txId, Phase2Capture capture, Optional<Reject> reject) {}
 
   /**
@@ -5268,7 +5327,8 @@ public final class Mempool {
       // ATTACKER-declared ExBudget(exUnitsSteps, exUnitsMem) — unclamped — so a non-terminating
       // script declaring exUnitsSteps=2^63 would otherwise spin in the CEK (formerly under this
       // `synchronized` monitor, wedging all mempool traffic; since M-GOD2 on the admitting thread,
-      // which this cap still bounds because it runs before admit defers phase-2). The block path already orders
+      // which this cap still bounds because it runs before admit defers phase-2). The block path
+      // already orders
       // requireExUnits before evaluatePhase2 (LedgerValidator#applyBlockTransaction); mirror it
       // here so a tx whose declared Σ exUnits exceed maxTxExUnits is rejected (ExUnitsTooBigUTxO,
       // what the node rejects) with no CEK run. Guarded on the validator being present: in
@@ -5405,8 +5465,8 @@ public final class Mempool {
   /**
    * L-SDH mempool enforcement. On by default; {@code -Dcardano.bean.scriptIntegrity.enforce=false}
    * (or {@link #setScriptIntegrityEnforce}) turns it off. Admission cannot fork the chain, so the
-   * mempool enforces from the start; the block path counts mismatches until a follow soak clears
-   * it (see {@code LedgerValidator#scriptIntegrityEnforce}).
+   * mempool enforces from the start; the block path counts mismatches until a follow soak clears it
+   * (see {@code LedgerValidator#scriptIntegrityEnforce}).
    */
   private boolean scriptIntegrityEnforce =
       !"false".equalsIgnoreCase(System.getProperty("cardano.bean.scriptIntegrity.enforce", "true"));
@@ -5429,8 +5489,7 @@ public final class Mempool {
     Set<WitnessSet.PlutusScript.Language> languages =
         tx.witnessSet().redeemers().isEmpty()
             ? Set.of()
-            : Phase2Validator.plutusLanguagesUsed(
-                tx.transaction(), tx.witnessSet(), working, null);
+            : Phase2Validator.plutusLanguagesUsed(tx.transaction(), tx.witnessSet(), working, null);
     return LedgerValidator.scriptIntegrityMismatch(
             tx.rawBody(),
             tx.rawWitnessSet(),
@@ -5664,8 +5723,8 @@ public final class Mempool {
   }
 
   /**
-   * R1: whether {@code incrementalDropReason} judges this tx against live state that is not an input
-   * and not a validity interval. That is the withdrawal drain, a declared {@code
+   * R1: whether {@code incrementalDropReason} judges this tx against live state that is not an
+   * input and not a validity interval. That is the withdrawal drain, a declared {@code
    * current_treasury_value} (absent is {@code -1}), the DRep-delegation check on a withdrawal, and
    * everything {@link LedgerValidator#requireParentStateRules} re-checks (pool registrations,
    * governance proposals, votes). {@code governance()} over-approximates votes, which only costs an
