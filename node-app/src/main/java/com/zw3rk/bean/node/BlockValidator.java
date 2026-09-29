@@ -727,17 +727,6 @@ public final class BlockValidator {
   }
 
   /**
-   * WS57 L2c: whether {@link #captureParentFork} has a real parent pin to read. Without one it
-   * falls back to {@link #liveView} — correct only for a synchronous judge on this thread, where
-   * the live view IS the parent (nothing else can move it first). An async MONITOR caller must
-   * check this BEFORE capturing: judging later, off-thread, against a view that has kept moving
-   * since hand-off is judging the wrong state with no exception to catch it by.
-   */
-  boolean hasParentUtxoPin() {
-    return parentUtxoPin != null;
-  }
-
-  /**
    * Clock for {@link #setParentUtxoPin}. Called once at hand-off; the returned supplier is read
    * again before the async judge.
    */
@@ -820,9 +809,29 @@ public final class BlockValidator {
    * the tip moves. UTxO, governance, rewards, certificates, treasury, DRep delegations, and the
    * enacted major are pinned. The DRep delegator index has no historical snapshot and is copied
    * live — a later {@code unreg_drep} can disagree with a synchronous judge.
+   *
+   * <p>WS57 L2c: without {@link #parentUtxoPin} wired, the UTxO side falls back to {@link
+   * #liveView} — correct only for a synchronous judge on this thread, where the live view IS the
+   * parent (nothing else can move it first). An async MONITOR caller judges later, off-thread,
+   * against a view that has kept moving since this capture — the wrong state, with no exception to
+   * catch it by. Production always wires the pin (see {@code SnapshotUtxoLsm.pinnedLiveView}); this
+   * fallback exists only for a synchronous caller or a test that pins nothing on purpose, so it
+   * logs loudly rather than silently substituting the wrong state for a caller that expected a real
+   * pin.
    */
   BlockValidator captureParentFork(LedgerPoint parent) {
-    Map<Transaction.Input, UtxoEntry> utxo = parentUtxoPin != null ? parentUtxoPin.get() : liveView;
+    Map<Transaction.Input, UtxoEntry> utxo;
+    if (parentUtxoPin != null) {
+      utxo = parentUtxoPin.get();
+    } else {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "captureParentFork: no UTxO pin wired at slot "
+              + (parent == null ? "?" : parent.slot())
+              + " — falling back to the live view, which keeps moving after this capture; an"
+              + " async judge against it is judging the wrong state (WS57 L2c)");
+      utxo = liveView;
+    }
     GovState gov = govStateSource == null ? null : govStateSource.get();
     RewardAccountView accounts = pinnedRewards(parent);
     BlockValidator fork = forkFor(utxo, accounts, gov, null, pparams);

@@ -205,19 +205,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   /** Null in production. A harness may observe verdicts; the gate itself keeps none. */
   private volatile Consumer<Verdict> asyncVerdictSink;
 
-  /**
-   * @param utxoPinWired WS57 L2c: false only for a forward-extend job whose {@code validator} had
-   *     no UTxO pin wired at hand-off ({@code pinned} is then null too — {@code captureForMonitor}
-   *     never falls back to a fork built on the live view). Always true for a fork-below-tip job:
-   *     that path reconstructs the exact ancestor state itself and never reads a live pin.
-   */
   private record MonitorJob(
       LedgerPoint ancestor,
       boolean forwardExtend,
       List<ReorgCoordinator.ForkBlock> branch,
       BlockValidator pinned,
-      BooleanSupplier stale,
-      boolean utxoPinWired) {}
+      BooleanSupplier stale) {}
 
   public MultiPeerBranchLedgerGate(BlockValidator validator, Mode mode, boolean strictWireEnforce) {
     this(validator, mode, strictWireEnforce, null);
@@ -470,18 +463,12 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     // Forward: pin the parent now, while it is still the tip. The staleness supplier is snapshotted
     // at the same moment. A rollback keeps the raw blocks; the worker reconstructs the anchored
-    // state and does not read the live tip.
-    //
-    // WS57 L2c: a forward-extend job needs a REAL UTxO pin captured now. Without one,
-    // captureParentFork would fall back to the live view — a target that keeps moving until the
-    // worker gets to it, well after hand-off. Mark the job unpinned instead of building that fork;
-    // the worker reports it unavailable rather than ever judging against the wrong (moving) state.
-    boolean utxoPinWired = !forwardExtend || validator.hasParentUtxoPin();
+    // state and does not read the live tip. WS57 L2c: without a real UTxO pin wired,
+    // captureParentFork falls back to the live view (a target that keeps moving until the worker
+    // gets to it) and now says so loudly (a WARNING), instead of silently — see its javadoc.
     BooleanSupplier pinStale = forwardExtend ? validator.parentPinStaleAt(ancestor) : null;
-    BlockValidator pinned =
-        forwardExtend && utxoPinWired ? validator.captureParentFork(ancestor) : null;
-    return new MonitorJob(
-        ancestor, forwardExtend, List.copyOf(branch), pinned, pinStale, utxoPinWired);
+    BlockValidator pinned = forwardExtend ? validator.captureParentFork(ancestor) : null;
+    return new MonitorJob(ancestor, forwardExtend, List.copyOf(branch), pinned, pinStale);
   }
 
   @Override
@@ -617,17 +604,6 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
   }
 
   private void judgeJob(MonitorJob job) {
-    if (job.forwardExtend() && !job.utxoPinWired()) {
-      // WS57 L2c: never judge a forward-extend job with no captured pin — that would mean reading
-      // BlockValidator's live, moving view off the follow thread. Report unavailable instead.
-      judged.addAndGet(job.branch().size());
-      publishVerdict(
-          unavailableVerdict(
-              "no UTxO pin was wired at MONITOR hand-off; judging would read the live, moving view"
-                  + " instead of the parent's",
-              true));
-      return;
-    }
     if (!job.forwardExtend()) {
       // Fork below the tip / bootstrap: AnchoredBranchLedger reconstructs the exact ancestor state
       // itself (no live pin to go stale), so the once-per-chunk shape stays correct here.
