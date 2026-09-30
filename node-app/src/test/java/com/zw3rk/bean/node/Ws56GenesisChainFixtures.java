@@ -195,9 +195,11 @@ final class Ws56GenesisChainFixtures {
       }
       GovernanceTracker gov = cold.wiring().governanceTracker();
       assertEquals(
-          5 * DEPOSIT,
+          5 * DEPOSIT + WITHDRAWAL,
           cold.sigma().ledgerState().rewardBalanceOf(RETURN_CRED),
-          "P5 (epoch 2), P1 + P3 + sibling P2 (epoch 3) and P4 (epoch 5) returned their deposits");
+          "P5 (epoch 2), P1 + P3 + sibling P2 (epoch 3) and P4 (epoch 5) returned their deposits,"
+              + " and the enacted treasury withdrawal to the same account was credited (upstream"
+              + " applyEnactedWithdrawals)");
       assertTrue(gov.govState().tabledProposals().isEmpty(), "every proposal was removed");
       assertEquals(
           new RatifyRules.GovRelation(
