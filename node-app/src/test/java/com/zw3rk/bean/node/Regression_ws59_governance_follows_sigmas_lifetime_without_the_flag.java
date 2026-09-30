@@ -102,19 +102,30 @@ final class Regression_ws59_governance_follows_sigmas_lifetime_without_the_flag 
           GovernanceBoot.buildRatifyMonitor(
               seed, governanceTracker, ledgerStateTracker, null, null, null);
 
-      // Entering E, the candidate enacts the lifetime change. σ's own tick (LedgerStateTracker's
-      // advanceEpochTo, wired via lst.setEnactedParameterUpdatesForEpoch) is what actually applies
-      // it to σ; simulate that one call directly, exactly as that tick does.
-      ledgerStateTracker
-          .ledgerState()
-          .applyEnactedParameterUpdates(E, monitor.enactedParameterUpdatesForEpoch(E));
+      // Entering E, the candidate enacts the lifetime change; RatifyMonitor.applyBlock adopts it
+      // (WS59 item 2) from that SAME candidate array. A single ask, like production's own first
+      // monitored boundary always is (a from-genesis boot's era-entry pulser, or a snapshot boot's
+      // decoded RatifyState, each answer their OWN first boundary from a fixed source rather than a
+      // live tally — see GovernanceBoot#buildRatifyMonitor's seedEmptyEraEntryPulser /
+      // seedSnapshotOutcome): candidateForEpoch's freeze-and-retarget bookkeeping is written on an
+      // epoch's FIRST ask and read by every later one, so a second, out-of-order ask for the SAME
+      // epoch in a fixture with no true prior-epoch freeze (as this minimal one has none) does not
+      // reproduce that first ask's answer. σ and governance agreeing on a LIVE tally across a real
+      // multi-boundary chain is Regression_ws58_sigma_follows_the_enacted_gov_action_lifetime's own
+      // job; this fixture isolates the WIRING this item fixes.
+      monitor.applyBlock(point(E), new byte[0]);
       assertEquals(
           NEW_LIFETIME,
-          ledgerStateTracker.ledgerState().govActionLifetime(),
-          "fixture: sigma follows the enacted lifetime (WS58)");
+          monitor.currentGovActionLifetime(),
+          "fixture: the monitor's own enacted-chain lifetime follows P1");
 
-      // A proposal tabled after the boundary must carry the SAME lifetime governance gives it.
-      governanceTracker.applyBlock(point(E), Ws58ChainFixtures.block(new byte[][] {pxBody()}));
+      // A proposal tabled after the boundary must carry the SAME lifetime governance gives it. A
+      // LATER point, still in epoch E: monitor.applyBlock's own onOutcome already pruned P1 out of
+      // governanceTracker at point(E) itself (pruneRatified commits a checkpoint there when
+      // governance has not folded that exact point yet, as this fixture — unlike the production
+      // composite, where governance always folds a block before the monitor sees it — has not).
+      LedgerPoint pxPoint = new LedgerPoint(point(E).slot() + 1, new byte[32]);
+      governanceTracker.applyBlock(pxPoint, Ws58ChainFixtures.block(new byte[][] {pxBody()}));
       GovState.ProposalMeta meta = governanceTracker.govState().proposalMeta(pxId()).orElseThrow();
       assertEquals(
           E + NEW_LIFETIME,

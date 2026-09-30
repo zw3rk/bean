@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.RatifyLoop;
 import com.zw3rk.bean.ledger.conway.RatifyRules.GovRelation;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.network.protocols.Point;
 import java.nio.file.Path;
@@ -171,7 +172,14 @@ public final class RatifyMonitor implements BlockSink {
    * state's previous-action ids), and a rollback restores the whole state from before the boundary.
    */
   private record BoundaryUndo(
-      long slot, GovRelation relation, CommitteeMembership committee, byte[] pparams) {}
+      long slot,
+      GovRelation relation,
+      CommitteeMembership committee,
+      byte[] pparams,
+      // WS59 item 2: currentGovActionLifetime as it was immediately before this boundary — always
+      // captured (unlike pparams/committee, which may be unreadable): rememberBoundary runs before
+      // applyBlock's own tally can change it, so there is nothing conditional to skip.
+      long priorGovActionLifetime) {}
 
   /**
    * WS58: the newest boundaries first-applied, oldest first. A rollback of at most k blocks crosses
@@ -194,6 +202,82 @@ public final class RatifyMonitor implements BlockSink {
     this.restorePParams = java.util.Objects.requireNonNull(restore, "restore");
   }
 
+  /**
+   * WS59 item 3: with {@code -Dcardano.bean.ratify.enact}, the served pparams (N2C {@code
+   * GetCurrentPParams}), the block validator and the mempool are consensus-visible consumers of
+   * {@code enact} (the forward sink {@link GovernanceBoot#buildRatifyMonitor} passes to {@link
+   * #pointAware}) — but {@link #rollbackTo} only ever put back {@link #currentPParams}'s OWN holder
+   * ({@link #trackParameters}), which on a snapshot boot is the from-genesis seed's holder, a no-op
+   * (the comment there already says the served pparams are not the monitor's to restore). So a
+   * rollback across a boundary those three consumers applied left them on the POST-boundary values:
+   * a fork to a different branch was then validated/served/admitted under parameters the network
+   * never put in force on it. Default no-op (e.g. a boot with no enact sink, or a unit test that
+   * does not wire one).
+   */
+  private BiConsumer<Long, byte[]> restoreConsensusParams = (epoch, pp) -> {};
+
+  /**
+   * WS59 item 3: hand this monitor the SAME sink {@code enact} feeds forward (served pparams +
+   * block validator + mempool, without the reward-parameter staging — see {@link
+   * GovernanceBoot#buildRatifyMonitor}'s {@code consensusParamsSink}), so a rollback across a
+   * boundary it applied re-delivers the PRE-boundary array to those consumers too.
+   */
+  synchronized void trackConsensusParams(BiConsumer<Long, byte[]> restore) {
+    this.restoreConsensusParams = java.util.Objects.requireNonNull(restore, "restore");
+  }
+
+  /**
+   * WS59 item 2: the govActionLifetime {@link GovernanceTracker} reads (via {@link
+   * #currentGovActionLifetime}) — the governance twin of {@code LedgerState.govActionLifetime},
+   * kept current by {@link #applyBlock} from the SAME candidate pparams array {@code enact} is
+   * handed, independent of {@code -Dcardano.bean.ratify.enact} (like the deposit return, this
+   * follows the monitor's enacted chain on every boot). {@code -1} until {@link
+   * #seedGovActionLifetime} is called.
+   */
+  private long currentGovActionLifetime = -1;
+
+  /**
+   * WS59 item 2: seed the govActionLifetime {@link GovernanceTracker} starts from — the same base
+   * value its own supplier would otherwise read (the served pparams, or the from-genesis holder;
+   * see {@code GovernanceBoot#buildRatifyMonitor}). Call before any block.
+   */
+  public synchronized void seedGovActionLifetime(long lifetime) {
+    this.currentGovActionLifetime = lifetime;
+  }
+
+  /**
+   * WS59 item 2: the govActionLifetime this monitor's OWN enacted chain currently has in force —
+   * read here, not from the served pparams, because those stay behind {@code
+   * -Dcardano.bean.ratify.enact} on a snapshot boot (only the flag-gated enact sink writes them).
+   */
+  public synchronized long currentGovActionLifetime() {
+    return currentGovActionLifetime;
+  }
+
+  /**
+   * WS59 item 2: adopt {@code pparams}' OWN govActionLifetime field (key 26) — the boundary's
+   * resulting array, already computed by {@link #candidateForEpoch} for this SAME {@link
+   * #applyBlock} call, so this reads it rather than asking again (a second, avoidable ask that
+   * {@link #candidateForEpoch}'s own retargeted freeze would answer differently — see the class
+   * that broke on WS59's first attempt). Unreadable pparams (e.g. the monitor-only floor, {@code
+   * new byte[0]}, before anything is enacted) leaves the tracker unchanged.
+   */
+  private void adoptGovActionLifetime(long epoch, byte[] pparams) {
+    try {
+      long lifetime = SnapshotLoader.loadGovActionLifetime(pparams);
+      if (lifetime >= 0) {
+        currentGovActionLifetime = lifetime;
+      }
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "RATIFY-monitor: candidate pparams for epoch "
+              + epoch
+              + " carry no readable govActionLifetime; governance keeps its lifetime: "
+              + e);
+    }
+  }
+
   /** WS58: remember the state a boundary block is about to change. */
   private void rememberBoundary(LedgerPoint point) {
     byte[] pp;
@@ -204,7 +288,11 @@ public final class RatifyMonitor implements BlockSink {
     }
     boundaryUndos.addLast(
         new BoundaryUndo(
-            point.slot(), relation, currentCommittee(), pp == null ? null : pp.clone()));
+            point.slot(),
+            relation,
+            currentCommittee(),
+            pp == null ? null : pp.clone(),
+            currentGovActionLifetime));
     while (boundaryUndos.size() > MAX_BOUNDARY_UNDOS) {
       evictedBoundarySlot = boundaryUndos.removeFirst().slot();
     }
@@ -220,7 +308,11 @@ public final class RatifyMonitor implements BlockSink {
       }
       if (u.pparams() != null) {
         restorePParams.accept(u.pparams().clone());
+        // WS59 item 3: re-deliver the pre-boundary array to the served/validator/mempool consumers
+        // too, keyed by the epoch THIS boundary entered — the same key the forward sink used.
+        restoreConsensusParams.accept(epochs.epochOf(u.slot()), u.pparams().clone());
       }
+      currentGovActionLifetime = u.priorGovActionLifetime();
     }
     if (point.slot() < evictedBoundarySlot) {
       LOG.log(
@@ -1424,6 +1516,7 @@ public final class RatifyMonitor implements BlockSink {
               pv.major(),
               pv.minor(),
               HexFormat.of().formatHex(outcome.pparams())));
+      adoptGovActionLifetime(epoch, outcome.pparams());
       computed = outcome;
     } catch (RuntimeException e) {
       // Monitor-only: never stall the follow loop. Log and move on.

@@ -178,18 +178,24 @@ final class GovernanceBoot {
       }
     }
     final SnapshotNodeQueryState sqs = snapshotQueryState;
-    // The enact sink writes the candidate pparams into the CONSENSUS-VISIBLE consumers, so it stays
-    // gated on both the flip flag AND a snapshot (there is nothing to write into without one).
-    java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
+    // WS59 item 3: split out from ratifyEnactSink below, MINUS the reward-parameter staging — σ's
+    // own rollback (LedgerState's undo-log, WS58) already reverts that correctly when the blocks of
+    // an undone boundary roll back through the normal BlockSink composite, so re-staging it here
+    // too would be a second, unjournaled writer of σ's internal state outside any block frame.
+    // These three consumers are NOT part of that composite (the served pparams, the block
+    // validator and the mempool sit outside it), so nothing else reverts them: WS58 made
+    // RatifyMonitor.rollbackTo put back its OWN relation/committee/parameter-holder, but the
+    // served/validator/mempool trio — the actual consensus-visible effect of the flag — was still
+    // left on the POST-boundary values after a rollback across the boundary that applied them.
+    // Reused for both directions (trackConsensusParams below) so they can never disagree about what
+    // "apply this array for this epoch" means.
+    java.util.function.BiConsumer<Long, byte[]> consensusParamsSink =
         ratifyEnact && sqs != null
             ? (effectiveEpoch, pp) -> {
               // L-ENACT2: decode first and commit the N2C-served blob LAST (below), exactly like
               // the one-shot sink, so a partial fan-out never serves pparams that validation and
               // admission do not use. RatifyMonitor re-delivers the same candidate on a throw.
               ProtocolParams en = SnapshotLoader.protocolParamsFromArray(pp);
-              // L-RWPP: and the reward calculation's rho/tau/a0/nOpt, for the reward of the epoch
-              // these pparams are in force for (upstream's prevPParams) — not the next update.
-              lst.stageEnactedRewardParams(effectiveEpoch, pp);
               if (blockValidatorForEnact != null) {
                 blockValidatorForEnact.refreshProtocolParams(
                     effectiveEpoch, en, enactedMajorOrNull(pp)); // phase-1 + fork history
@@ -219,6 +225,19 @@ final class GovernanceBoot {
                 }
               }
               sqs.enact(pp); // N2C-served pparams (GetCurrentPParams) — committed last
+            }
+            : (effectiveEpoch, pp) -> {
+              /* monitor-only (default): apply nothing consensus-visible */
+            };
+    // The enact sink writes the candidate pparams into the CONSENSUS-VISIBLE consumers, so it stays
+    // gated on both the flip flag AND a snapshot (there is nothing to write into without one).
+    java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
+        ratifyEnact && sqs != null
+            ? (effectiveEpoch, pp) -> {
+              // L-RWPP: the reward calculation's rho/tau/a0/nOpt, for the reward of the epoch
+              // these pparams are in force for (upstream's prevPParams) — not the next update.
+              lst.stageEnactedRewardParams(effectiveEpoch, pp);
+              consensusParamsSink.accept(effectiveEpoch, pp);
             }
             : (effectiveEpoch, pp) -> {
               /* monitor-only (default): apply nothing consensus-visible */
@@ -269,6 +288,9 @@ final class GovernanceBoot {
     // (the from-genesis holder; a no-op on a snapshot boot, whose served pparams are not the
     // monitor's).
     ratifyMonitor.trackParameters(seed.adoptCandidatePParams());
+    // WS59 item 3: and re-deliver it to the served/validator/mempool trio too, the same sink the
+    // forward enactment uses (a no-op without the flag, or without a snapshot).
+    ratifyMonitor.trackConsensusParams(consensusParamsSink);
     if (seed.committee() != null) {
       // WS48: every freeze records the committee its seats are, and a TRUST resume's installed
       // freeze puts it back. WS49: also the live hot keys (captured pre-block, so postEnact's
@@ -321,11 +343,25 @@ final class GovernanceBoot {
       // WS59 item 2: governance's OWN govActionLifetime supplier (constructed above from the
       // served pparams or the from-genesis holder — see liveGovActionLifetime) stays behind
       // -Dcardano.bean.ratify.enact on a snapshot boot, since only the flag-gated enact sink
-      // ever writes to snapshotQueryState. Point it at the same source σ just got above instead
-      // (LedgerState.govActionLifetime, kept current unconditionally), so the two agree on every
-      // boot regardless of the flag. A boot with no RATIFY seed at all keeps the constructor's
-      // supplier (there is nothing here to follow).
-      governanceTracker.setGovActionLifetime(() -> lst.ledgerState().govActionLifetime());
+      // ever writes to snapshotQueryState. Point it at the monitor's OWN tracked lifetime
+      // instead — seeded from the SAME base liveGovActionLifetime reads (seed.currentPParams,
+      // the served pparams or the from-genesis holder), then kept current by every boundary
+      // regardless of the flag (like the deposit return). NOT σ's own LedgerState field: many
+      // callers build a LedgerState without seeding it (seedGovActionLifetime is optional there,
+      // #158), so reading it here would silently disable governance's proposal-meta capture on
+      // any such boot instead of following this seed's own base value.
+      try {
+        rm.seedGovActionLifetime(
+            com.zw3rk.bean.ledger.conway.SnapshotLoader.loadGovActionLifetime(
+                seed.currentPParams().get()));
+      } catch (RuntimeException unreadable) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "governance: the seed's base pparams carry no readable govActionLifetime; governance"
+                + " starts unseeded (meta capture disabled until the first boundary enacts one): "
+                + unreadable);
+      }
+      governanceTracker.setGovActionLifetime(rm::currentGovActionLifetime);
       // WS58: and the enacted treasury withdrawals (Epoch.hs:303-304 applyEnactedWithdrawals):
       // registered accounts are credited, the treasury debited, in the same boundary frame.
       lst.setEnactedTreasuryWithdrawalsForEpoch(rm::enactedTreasuryWithdrawalsForEpoch);
