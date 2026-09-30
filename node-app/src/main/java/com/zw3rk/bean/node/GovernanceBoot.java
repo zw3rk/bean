@@ -318,6 +318,14 @@ final class GovernanceBoot {
       // monitor's enacted chain on every boot, whatever -Dcardano.bean.ratify.enact says: the
       // flag gates only the consensus-visible pparams consumers of ratifyEnactSink above.
       lst.setEnactedParameterUpdatesForEpoch(rm::enactedParameterUpdatesForEpoch);
+      // WS59 item 2: governance's OWN govActionLifetime supplier (constructed above from the
+      // served pparams or the from-genesis holder — see liveGovActionLifetime) stays behind
+      // -Dcardano.bean.ratify.enact on a snapshot boot, since only the flag-gated enact sink
+      // ever writes to snapshotQueryState. Point it at the same source σ just got above instead
+      // (LedgerState.govActionLifetime, kept current unconditionally), so the two agree on every
+      // boot regardless of the flag. A boot with no RATIFY seed at all keeps the constructor's
+      // supplier (there is nothing here to follow).
+      governanceTracker.setGovActionLifetime(() -> lst.ledgerState().govActionLifetime());
       // WS58: and the enacted treasury withdrawals (Epoch.hs:303-304 applyEnactedWithdrawals):
       // registered accounts are credited, the treasury debited, in the same boundary frame.
       lst.setEnactedTreasuryWithdrawalsForEpoch(rm::enactedTreasuryWithdrawalsForEpoch);
