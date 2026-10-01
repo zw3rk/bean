@@ -97,6 +97,9 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   private final LongFunction<Optional<EpochCommittee>> committeeForEpoch;
   private final Map<Long, EpochCommittee> cache = new LinkedHashMap<>();
 
+  /** WS72 diagnostic, default off: see {@link LeiosCertJournal}. */
+  private volatile LeiosCertJournal journal = LeiosCertJournal.fromProperty();
+
   /**
    * @param slotToEpoch the follow path's slot→epoch schedule
    * @param committeeForEpoch builds one epoch's committee, or empty when it cannot be built now
@@ -119,15 +122,47 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
     }
-    Optional<EpochCommittee> committee = committeeFor(slotToEpoch.applyAsLong(parentSlot));
+    long epoch = slotToEpoch.applyAsLong(parentSlot);
+    Optional<EpochCommittee> committee = committeeFor(epoch);
     if (committee.isEmpty()) {
-      return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
+      return journaled(
+          epoch,
+          parentSlot,
+          parentAnnounceHash,
+          certBytes,
+          null,
+          EbFoldingBlockSink.CertVerdict.UNVERIFIABLE);
     }
     EpochCommittee c = committee.get();
-    return LeiosCertVerifier.verify(
-            certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen())
-        ? EbFoldingBlockSink.CertVerdict.VALID
-        : EbFoldingBlockSink.CertVerdict.INVALID;
+    return journaled(
+        epoch,
+        parentSlot,
+        parentAnnounceHash,
+        certBytes,
+        c,
+        LeiosCertVerifier.verify(
+                certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen())
+            ? EbFoldingBlockSink.CertVerdict.VALID
+            : EbFoldingBlockSink.CertVerdict.INVALID);
+  }
+
+  /** Attach a journal ({@code null} turns it off). Observation only: verdicts do not change. */
+  public void setJournal(LeiosCertJournal journal) {
+    this.journal = journal;
+  }
+
+  private EbFoldingBlockSink.CertVerdict journaled(
+      long epoch,
+      long parentSlot,
+      byte[] parentHash,
+      byte[] certBytes,
+      EpochCommittee committee,
+      EbFoldingBlockSink.CertVerdict verdict) {
+    LeiosCertJournal j = journal;
+    if (j != null) {
+      j.certificate(epoch, parentSlot, parentHash, certBytes, committee, verdict);
+    }
+    return verdict;
   }
 
   /**
@@ -148,6 +183,10 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
     built.ifPresent(
         c -> {
           cache.put(epoch, c);
+          LeiosCertJournal j = journal;
+          if (j != null) {
+            j.committee(epoch, c);
+          }
           while (cache.size() > CACHE_EPOCHS) {
             cache.remove(cache.keySet().iterator().next());
           }
