@@ -64,7 +64,9 @@ public enum MonitoredRule {
   /**
    * {@code BodyRefScriptsSizeTooBig}: the Conway BBODY cap on the reference scripts a whole block
    * resolves, chain-invalid transactions included ({@code Conway/Rules/Bbody.hs:323}, {@code
-   * :339-379}).
+   * :339-379}). WS65 (2026-10-01, owner decision): enforced by default on the block path — see
+   * {@link #TREASURY_VALUE}'s javadoc for the follow-soak evidence this flip shares. {@code
+   * -Dcardano.bean.refScriptBlockCap.blockEnforce=false} is the kill-switch back to count-only.
    */
   REF_SCRIPT_BLOCK_CAP("cardano.bean.refScriptBlockCap.blockEnforce"),
 
@@ -104,7 +106,7 @@ public enum MonitoredRule {
    * required).
    */
   private static final Set<MonitoredRule> DEFAULT_ENFORCED =
-      EnumSet.of(TREASURY_VALUE, WITHDRAWALS_DELEGATED);
+      EnumSet.of(TREASURY_VALUE, WITHDRAWALS_DELEGATED, REF_SCRIPT_BLOCK_CAP);
 
   private final String property;
 
