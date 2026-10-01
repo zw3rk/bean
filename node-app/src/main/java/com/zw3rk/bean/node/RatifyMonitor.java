@@ -177,8 +177,9 @@ public final class RatifyMonitor implements BlockSink {
       CommitteeMembership committee,
       byte[] pparams,
       // WS59 item 2: currentGovActionLifetime as it was immediately before this boundary — always
-      // captured (unlike pparams/committee, which may be unreadable): rememberBoundary runs before
-      // applyBlock's own tally can change it, so there is nothing conditional to skip.
+      // captured (unlike pparams/committee, which may be unreadable). WS68: the pre-block capture
+      // may already have adopted the boundary's lifetime; rememberBoundary then takes the value it
+      // staged (stagedLifetime) instead of the current one.
       long priorGovActionLifetime) {}
 
   /**
@@ -255,12 +256,63 @@ public final class RatifyMonitor implements BlockSink {
   }
 
   /**
+   * WS68: the lifetime in force before the boundary into {@code epoch}, staged when {@link
+   * #adoptLifetimeBeforeFold} adopted that boundary's lifetime ahead of its block. {@link
+   * #rememberBoundary} records it in the boundary's undo (the current value is already the adopted
+   * one by then); {@link #rollbackTo} restores it when no {@link #applyBlock} consumed it.
+   */
+  private record StagedLifetime(long epoch, long prior) {}
+
+  private StagedLifetime stagedLifetime;
+
+  /**
+   * WS68: put the lifetime the boundary into {@code epoch} installs in force BEFORE governance
+   * folds that boundary's block. Upstream applies a block to the ticked state: TICK, whose EPOCH
+   * installs {@code nextEpochPParams}, runs before BBODY, and GOV reads {@code govActionLifetime}
+   * from the ticked pparams (cardano-ledger {@code a8202cd7f3} {@code Shelley/Rules/Chain.hs:343,
+   * 348,371-372}; {@code Conway/Rules/Epoch.hs:327}, {@code Dijkstra/Rules/Epoch.hs:187}; {@code
+   * Conway/Rules/Gov.hs:416-417,562-563}). The follow composite folds governance before σ and
+   * before this monitor's {@link #applyBlock}, so without this a proposal in the crossing block got
+   * the previous epoch's lifetime.
+   *
+   * <p>The array comes from {@link #decidedPParamsForEpoch}, which reads the snapshot outcome or
+   * tallies {@code freeze(epoch - 1)} and stores nothing — never from {@link #candidateForEpoch},
+   * whose first ask stores {@code freeze(epoch)} from inputs that are only right after σ's tick
+   * (WS59's reverted attempt). With {@code freeze(epoch - 1)} present, {@link #candidateForEpoch}
+   * tallies the same freeze with the same call, and nothing writes that freeze before σ's tick
+   * asks, so the value equals the one {@link #applyBlock} adopts later. Without a prediction (no
+   * prior freeze) nothing is adopted here and {@link #applyBlock} stays the only adopter.
+   *
+   * <p>Only for a block {@link #applyBlock} will treat as a boundary (its own test; nothing between
+   * the capture and it changes {@link #lastMonitoredEpoch}).
+   */
+  private void adoptLifetimeBeforeFold(long epoch) {
+    if (epoch < firstEpoch || epoch <= lastMonitoredEpoch) {
+      return;
+    }
+    stagedLifetime = new StagedLifetime(epoch, currentGovActionLifetime);
+    decidedPParamsForEpoch(epoch)
+        .ifPresent(pp -> lifetimeOf(pp).ifPresent(lifetime -> currentGovActionLifetime = lifetime));
+  }
+
+  /** The govActionLifetime of a full pparams array, or empty when it is unreadable. */
+  private static OptionalLong lifetimeOf(byte[] pparams) {
+    try {
+      long lifetime = SnapshotLoader.loadGovActionLifetime(pparams);
+      return lifetime >= 0 ? OptionalLong.of(lifetime) : OptionalLong.empty();
+    } catch (RuntimeException unreadable) {
+      return OptionalLong.empty();
+    }
+  }
+
+  /**
    * WS59 item 2: adopt {@code pparams}' OWN govActionLifetime field (key 26) — the boundary's
    * resulting array, already computed by {@link #candidateForEpoch} for this SAME {@link
    * #applyBlock} call, so this reads it rather than asking again (a second, avoidable ask that
    * {@link #candidateForEpoch}'s own retargeted freeze would answer differently — see the class
    * that broke on WS59's first attempt). Unreadable pparams (e.g. the monitor-only floor, {@code
-   * new byte[0]}, before anything is enacted) leaves the tracker unchanged.
+   * new byte[0]}, before anything is enacted) leaves the tracker unchanged. WS68: usually {@link
+   * #adoptLifetimeBeforeFold} has already adopted the same value before governance's fold.
    */
   private void adoptGovActionLifetime(long epoch, byte[] pparams) {
     try {
@@ -286,13 +338,20 @@ public final class RatifyMonitor implements BlockSink {
     } catch (RuntimeException e) {
       pp = null;
     }
+    // WS68: the pre-block capture may already have adopted this boundary's lifetime; record the
+    // one from before it.
+    long priorLifetime = currentGovActionLifetime;
+    if (stagedLifetime != null && stagedLifetime.epoch() == epochs.epochOf(point.slot())) {
+      priorLifetime = stagedLifetime.prior();
+    }
+    stagedLifetime = null;
     boundaryUndos.addLast(
         new BoundaryUndo(
             point.slot(),
             relation,
             currentCommittee(),
             pp == null ? null : pp.clone(),
-            currentGovActionLifetime));
+            priorLifetime));
     while (boundaryUndos.size() > MAX_BOUNDARY_UNDOS) {
       evictedBoundarySlot = boundaryUndos.removeFirst().slot();
     }
@@ -962,6 +1021,8 @@ public final class RatifyMonitor implements BlockSink {
       pendingCommitteeHotKeys = null;
     }
     capturedThroughEpoch = epoch;
+    // WS68: before governance folds this block (PreFoldGovernanceSink calls this first).
+    adoptLifetimeBeforeFold(epoch);
   }
 
   /**
@@ -1493,8 +1554,9 @@ public final class RatifyMonitor implements BlockSink {
       return;
     }
     RatifyLoop.Outcome computed;
+    RatifyLoop.Outcome outcome = null;
     try {
-      RatifyLoop.Outcome outcome = candidateForEpoch(epoch);
+      outcome = candidateForEpoch(epoch);
       relation = outcome.enacted(); // thread the monitor's own enacted chain forward
       // L-GOVPRUNE: and remove from the live proposal set exactly what this outcome removes — in
       // step with `relation`, so an action the chain now counts as enacted cannot be ratified
@@ -1522,6 +1584,11 @@ public final class RatifyMonitor implements BlockSink {
       // Monitor-only: never stall the follow loop. Log and move on.
       skippedEnactments++;
       LOG.log(System.Logger.Level.WARNING, "RATIFY-monitor skipped epoch " + epoch + ": " + e);
+      if (outcome == null) {
+        // WS68: the tally itself threw, as it did for σ's asks (which then applied nothing), so
+        // the lifetime the pre-block capture adopted goes back to the one before this boundary.
+        currentGovActionLifetime = boundaryUndos.peekLast().priorGovActionLifetime();
+      }
       // WS57 L1: same reasoning as the missing-pulser branch above — the tally threw, so there is
       // no outcome for pruneRatified, but the committee-hot-key prune is independent of it.
       runPruneCommitteeHotKeysOnSkip(point);
@@ -1590,6 +1657,12 @@ public final class RatifyMonitor implements BlockSink {
     // WS58: a rollback that crosses a boundary puts back the relation, the committee and the
     // parameter array from before it, as the rest of the state is put back by its own journal.
     if (point != null) {
+      // WS68: a capture whose block never reached applyBlock left its adoption unrecorded. It is
+      // newer than every remembered boundary, so it is undone first.
+      if (stagedLifetime != null && stagedLifetime.epoch() > epochs.epochOf(point.slot())) {
+        currentGovActionLifetime = stagedLifetime.prior();
+        stagedLifetime = null;
+      }
       undoBoundariesAfter(point);
     }
     if (point != null && withdrawalsAnsweredEpoch > epochs.epochOf(point.slot())) {
