@@ -138,6 +138,13 @@ public final class LedgerValidator implements AdmissionRules {
       "cardano.bean.scriptIntegrity.blockEnforce";
 
   /**
+   * WS64: the {@link #lastEnforcedCause} value a block-path L-SDH rejection is tagged with (L-SDH
+   * has its own enforce switch — {@link #SCRIPT_INTEGRITY_BLOCK_ENFORCE} — rather than a {@link
+   * MonitoredRule}, so it is not one of that enum's names).
+   */
+  public static final String SCRIPT_INTEGRITY_CAUSE = "SCRIPT_INTEGRITY";
+
+  /**
    * L-SDH: whether a {@code script_data_hash} mismatch on the block path rejects the transaction.
    * Off by default ({@code -Dcardano.bean.scriptIntegrity.blockEnforce=true} opts in): the hash
    * binds every live cost-model parameter, so a stale bean cost model would turn this rule into a
@@ -283,6 +290,34 @@ public final class LedgerValidator implements AdmissionRules {
   }
 
   /**
+   * WS64: which individually-enforced rule most recently rejected a transaction in the block pass
+   * now in progress — a {@link MonitoredRule#name()}, {@link #SCRIPT_INTEGRITY_CAUSE}, or {@code
+   * null} when none has (yet). Reset at {@link #beginBlock}.
+   *
+   * <p>This is a side channel, not part of the thrown {@link ValidationException}: the per-tx loop
+   * that calls {@link #applyBlockTransaction} ({@code BlockValidator.divergencesInAccountsPass})
+   * catches that exception and keeps going (collecting every transaction's divergence, not just the
+   * first), so the exception OBJECT that caused a later block-level reject is long gone by the time
+   * the caller decides whether to reject at all — that decision also depends on the GENERAL enforce
+   * posture ({@code BlockValidator.enforce}), which this method does not see. Setting this
+   * unconditionally on an enforced rule's violation (rather than only when the block is actually
+   * rejected) is deliberately conservative: {@code BlockValidator.check} reads it only on the path
+   * where it is ABOUT to throw, so a false-positive "cause" is impossible — it is simply unread
+   * when the general switch keeps the block in monitor mode.
+   *
+   * <p>Only the LAST rule to fire is kept: a block with more than one kind of enforced violation
+   * attributes the rejection to the last one, which is a forensics aid (point at ONE lead) rather
+   * than a complete account — the full per-tx detail (every rule's message) is still in {@code
+   * check()}'s own divergence list.
+   */
+  private String lastEnforcedCause;
+
+  /** WS64: see {@link #lastEnforcedCause}. */
+  public Optional<String> lastEnforcedBlockRejectionCause() {
+    return Optional.ofNullable(lastEnforcedCause);
+  }
+
+  /**
    * Run a block-path {@code check} for {@code rule}. A violation rejects only when the rule is
    * enforced; otherwise it is counted and logged, and the transaction applies as the chain says.
    */
@@ -291,6 +326,7 @@ public final class LedgerValidator implements AdmissionRules {
       check.run();
     } catch (ValidationException violation) {
       if (blockEnforced.contains(rule)) {
+        lastEnforcedCause = rule.name(); // WS64 forensics — see the field javadoc
         throw violation;
       }
       monitoredDivergences.merge(rule, 1L, Long::sum);
@@ -649,6 +685,9 @@ public final class LedgerValidator implements AdmissionRules {
    */
   public void beginBlock() {
     recorder = new BlockDiff();
+    // WS64: forget which individually-enforced rule last rejected a transaction in a PREVIOUS
+    // block's pass — see lastEnforcedCause.
+    lastEnforcedCause = null;
   }
 
   /**
@@ -1365,6 +1404,7 @@ public final class LedgerValidator implements AdmissionRules {
     }
     String message = scriptIntegrityMessage(mismatch.get()) + " in tx " + id(blockTx.tx());
     if (scriptIntegrityEnforce) {
+      lastEnforcedCause = SCRIPT_INTEGRITY_CAUSE; // WS64 forensics — see the field javadoc
       throw new ValidationException(message, mismatch.get());
     }
     scriptIntegrityDivergences++;
@@ -1964,11 +2004,19 @@ public final class LedgerValidator implements AdmissionRules {
     }
     noteJudged(MonitoredRule.WITHDRAWALS_DELEGATED);
     if (!notDelegated.isEmpty()) {
+      // WS64 item 1: name the offending credential(s) (the "declared" side) instead of only a
+      // count — a count alone cannot be cross-checked against the chain/Koios.
+      List<String> notDelegatedHex = new ArrayList<>(notDelegated.size());
+      for (byte[] hash : notDelegated) {
+        notDelegatedHex.add(HEX.formatHex(hash));
+      }
       throw new ValidationException(
           notDelegated.size()
               + " withdrawal account(s) with a key-hash credential not delegated to a DRep"
               + " (ConwayWdrlNotDelegatedToDRep) in tx "
-              + id(tx),
+              + id(tx)
+              + ": "
+              + notDelegatedHex,
           new ConwayApplyTxErr.WithdrawalsNotDelegatedToDRep(notDelegated));
     }
   }

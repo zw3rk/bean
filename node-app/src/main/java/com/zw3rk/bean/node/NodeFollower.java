@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
+import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.protocols.Point;
@@ -160,8 +161,8 @@ public final class NodeFollower {
    * tip-freeze window — that window detects a ChainSync freeze, whereas a heavy (Leios) batch on a
    * slow link legitimately transfers for far longer — and comfortably under the 135 s mux read
    * backstop, so a genuinely hung BlockFetch is still broken by us and not left to the socket. With
-   * the batch byte cap ({@link #MAX_FETCH_BATCH_BYTES}) this bounds one batch to ~8 MiB in 60 s, i.e.
-   * it only stops crediting a fetch that is moving under ~140 KB/s. Overridable via {@code
+   * the batch byte cap ({@link #MAX_FETCH_BATCH_BYTES}) this bounds one batch to ~8 MiB in 60 s,
+   * i.e. it only stops crediting a fetch that is moving under ~140 KB/s. Overridable via {@code
    * -Dcardano.bean.follow.fetch.stall.millis}.
    */
   private static final long DEFAULT_FOLLOW_FETCH_STALL_MILLIS = 60_000L;
@@ -179,8 +180,8 @@ public final class NodeFollower {
   static final long MAX_FETCH_BATCH_BYTES = 8L * 1024 * 1024;
 
   /**
-   * A-MED-07: the size charged for a header that declares no body size (Leios ranking blocks declare
-   * ≈0 while their fetched payload is large) — the multi-peer {@code
+   * A-MED-07: the size charged for a header that declares no body size (Leios ranking blocks
+   * declare ≈0 while their fetched payload is large) — the multi-peer {@code
    * ChainDbReorgExecutor.DEFAULT_UNKNOWN_BODY_NOMINAL_BYTES} value, so an under-declaring net is
    * bounded to a small fetchable COUNT (≈16 with these defaults) instead of leaving the cap inert.
    */
@@ -309,6 +310,10 @@ public final class NodeFollower {
     SinglePeerValidationWindow forkValidationWindow = p.forkValidationWindow().orElse(null);
     LeiosHeaderFormatDetector leiosHeaderDetector = p.leiosHeaderDetector().orElse(null);
     Path dumpDir = p.dumpDir(); // CLEAN-3: bad-block dump directory, honours --db-dir
+    // WS64 item 1: wedge forensics for an enforced block-path rejection (phase-1/phase-2/L-SDH/
+    // header) — one structured log line; later items add a bounded on-disk capture (reusing
+    // dumpDir, db/<net> by default), a per-block-hash rate limit and per-cause /metrics counters.
+    RejectedBlockForensics forensics = new RejectedBlockForensics();
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -590,8 +595,8 @@ public final class NodeFollower {
             LOG.log(
                 System.Logger.Level.WARNING,
                 String.format(
-                    "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d); re-following"
-                        + " from the overlay point to rebuild the UTxO view — no gap"
+                    "⚠ resume: UTxO overlay (slot %d) is behind the chain store (slot %d);"
+                        + " re-following from the overlay point to rebuild the UTxO view — no gap"
                         + " (see lode/postmortem/2026-06-12-node-restart-overlay-gap.md).",
                     overlayPoint.slotNo(), chainDbTip.slotNo()));
           }
@@ -639,8 +644,8 @@ public final class NodeFollower {
                 System.Logger.Level.WARNING,
                 String.format(
                     healed
-                        ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be re-applied"
-                            + " (gapped view healed in place; no wipe/re-sync needed)."
+                        ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be"
+                              + " re-applied (gapped view healed in place; no wipe/re-sync needed)."
                         : "  UTxO overlay already at/behind slot %d — nothing to realign.",
                     chainDbTip.slotNo(),
                     chainDbTip.slotNo(),
@@ -730,7 +735,8 @@ public final class NodeFollower {
                               forkReorg,
                               leiosHeaderDetector,
                               followLog,
-                              dumpDir));
+                              dumpDir,
+                              forensics));
               batch.clear();
               continue;
             }
@@ -770,7 +776,8 @@ public final class NodeFollower {
                                 forkReorg,
                                 leiosHeaderDetector,
                                 followLog,
-                                dumpDir));
+                                dumpDir,
+                                forensics));
                 batch.clear();
                 continue;
               }
@@ -809,7 +816,8 @@ public final class NodeFollower {
                                 forkReorg,
                                 leiosHeaderDetector,
                                 followLog,
-                                dumpDir));
+                                dumpDir,
+                                forensics));
                 batch.clear();
               }
             } else if (update instanceof ChainSyncMessage.RollBackward rollBackward) {
@@ -878,7 +886,8 @@ public final class NodeFollower {
                               forkReorg,
                               leiosHeaderDetector,
                               followLog,
-                              dumpDir));
+                              dumpDir,
+                              forensics));
               batch.clear();
               break; // server terminated ChainSync cleanly — leave the loop and reconnect
             }
@@ -946,16 +955,17 @@ public final class NodeFollower {
   }
 
   /**
-   * A-MED-07: as {@link #shouldFlushAfterRollForward(int, long, long)}, with the run also bounded by
-   * its <b>charged body bytes</b> — the cap that actually keeps one batch fetchable.
+   * A-MED-07: as {@link #shouldFlushAfterRollForward(int, long, long)}, with the run also bounded
+   * by its <b>charged body bytes</b> — the cap that actually keeps one batch fetchable.
    *
-   * <p>The count cap alone assumes small blocks. 32 heavy (Leios) blocks are tens of MB, so one batch
-   * fetch legitimately runs longer than the 12 s stall window and the peer-ahead-armed watchdog
-   * force-closed the mux mid-fetch on EVERY connection — the tip never advanced, so the follow made
-   * zero progress forever until the operator overrode {@code -Dcardano.bean.follow.stall.millis}. The
-   * multi-peer path has been byte-capped since #184b ({@code ChainDbReorgExecutor.maxAdoptBytes});
-   * this brings the single-peer {@code --target} path (the one a live producer follows on) to the same
-   * bound, with the same treatment of an under-declaring header (see {@link #chargedBodyBytes}).
+   * <p>The count cap alone assumes small blocks. 32 heavy (Leios) blocks are tens of MB, so one
+   * batch fetch legitimately runs longer than the 12 s stall window and the peer-ahead-armed
+   * watchdog force-closed the mux mid-fetch on EVERY connection — the tip never advanced, so the
+   * follow made zero progress forever until the operator overrode {@code
+   * -Dcardano.bean.follow.stall.millis}. The multi-peer path has been byte-capped since #184b
+   * ({@code ChainDbReorgExecutor.maxAdoptBytes}); this brings the single-peer {@code --target} path
+   * (the one a live producer follows on) to the same bound, with the same treatment of an
+   * under-declaring header (see {@link #chargedBodyBytes}).
    *
    * @param bufferedChargedBytes the buffered run's charged body bytes ({@link #chargedBatchBytes})
    */
@@ -968,10 +978,10 @@ public final class NodeFollower {
 
   /**
    * A-MED-07: the byte size charged to the batch budget for one buffered header — its declared body
-   * size, or {@link #UNKNOWN_BODY_NOMINAL_BYTES} when it declares none. A Leios ranking-block header
-   * declares {@code block_body_size ≈ 0} (its tx body is empty; the txs live in Endorser Blocks) while
-   * the fetched payload is large, so a purely declared-byte cap would be inert on exactly the network
-   * whose blocks are heavy — the #184b lesson, applied here.
+   * size, or {@link #UNKNOWN_BODY_NOMINAL_BYTES} when it declares none. A Leios ranking-block
+   * header declares {@code block_body_size ≈ 0} (its tx body is empty; the txs live in Endorser
+   * Blocks) while the fetched payload is large, so a purely declared-byte cap would be inert on
+   * exactly the network whose blocks are heavy — the #184b lesson, applied here.
    */
   static long chargedBodyBytes(BlockHeader header) {
     return header.bodySize() > 0 ? header.bodySize() : UNKNOWN_BODY_NOMINAL_BYTES;
@@ -988,8 +998,8 @@ public final class NodeFollower {
 
   /**
    * A-MED-07: run one batch flush with the fetch-activity clock stamped, so the stall watchdog can
-   * tell "a body fetch is transferring" from "ChainSync is frozen". Always cleared, so a failed fetch
-   * cannot leave the watchdog suppressed.
+   * tell "a body fetch is transferring" from "ChainSync is frozen". Always cleared, so a failed
+   * fetch cannot leave the watchdog suppressed.
    */
   private static int timedFlush(AtomicLong fetchActiveSince, java.util.function.IntSupplier flush) {
     fetchActiveSince.set(System.currentTimeMillis());
@@ -1001,11 +1011,12 @@ public final class NodeFollower {
   }
 
   /**
-   * A-MED-07: whether a batch body-fetch is in flight and still inside its own budget — in which case
-   * the tip-freeze watchdog must NOT fire, because the frozen tip is a fetch in progress rather than
-   * the keepalive-masked ChainSync freeze the watchdog exists to break. A fetch that exceeds the
-   * budget is no longer credited as progress, so a genuinely hung BlockFetch is still broken (well
-   * inside the 135 s mux backstop). {@code fetchActiveSinceMillis == 0} means no fetch in flight.
+   * A-MED-07: whether a batch body-fetch is in flight and still inside its own budget — in which
+   * case the tip-freeze watchdog must NOT fire, because the frozen tip is a fetch in progress
+   * rather than the keepalive-masked ChainSync freeze the watchdog exists to break. A fetch that
+   * exceeds the budget is no longer credited as progress, so a genuinely hung BlockFetch is still
+   * broken (well inside the 135 s mux backstop). {@code fetchActiveSinceMillis == 0} means no fetch
+   * in flight.
    */
   static boolean fetchProgressing(
       long fetchActiveSinceMillis, long nowMillis, long fetchStallMillis) {
@@ -1026,8 +1037,7 @@ public final class NodeFollower {
         () ->
             LOG.log(
                 System.Logger.Level.INFO,
-                String.format(
-                    "⛓  followed block %d at slot %d (%d bytes)", blockNo, slot, bytes)));
+                String.format("⛓  followed block %d at slot %d (%d bytes)", blockNo, slot, bytes)));
   }
 
   /** PERF-14: as {@link #emitFollowedBlockLog}, for the #170 single-peer reorg-adopt line. */
@@ -1079,7 +1089,9 @@ public final class NodeFollower {
       // thread (never a synchronous System.out.printf per block). DIRECT for un-wired/test callers.
       ForgeTelemetrySink followLog,
       // CLEAN-3: where a corrupt-block dump is written (honours --db-dir via FollowParams#dumpDir).
-      Path dumpDir) {
+      Path dumpDir,
+      // WS64: wedge forensics for an enforced block-path rejection — see recordBlockRejection.
+      RejectedBlockForensics forensics) {
     if (batch.isEmpty()) {
       return 0;
     }
@@ -1163,21 +1175,35 @@ public final class NodeFollower {
               || extendsCurrentTip(chainDb, hdr.prevHash())
               || chainDb.get(hdr.headerHash()).isPresent();
       if (routeNormal) {
-        validateContextBeforeHeaderState(
-            chainDb,
-            hdr,
-            headerMonitor == null
-                ? () -> {}
-                : () -> headerMonitor.check(hdr)); // CONS-1, after stateless context
-        adoptDecodedBlock(
-            networkMagic,
-            chainDb,
-            ledger,
-            mempool,
-            blockValidator,
-            storedHeaderBytes,
-            decoded.get(i),
-            StageTimer.NOOP);
+        // WS64: a header (CONS-1) or ledger (CONS-2 — phase-1/phase-2/L-SDH) rejection here used to
+        // propagate straight to the connection-level `catch (RuntimeException disconnect)` far
+        // below, which logs an opaque "connection ended ... reconnecting" line indistinguishable
+        // from an ordinary network blip — so a canonical block bean wrongly refuses (the #156 wedge
+        // class) retried silently and forever, with no operator-visible REJECT line, no saved
+        // evidence and no counter. Recognise the two rejection exception types HERE, where the
+        // block's header/raw bytes are still in scope, before they reach that generic catch; then
+        // rethrow UNCHANGED so the existing reconnect-and-retry behaviour (and every test of it) is
+        // untouched.
+        try {
+          validateContextBeforeHeaderState(
+              chainDb,
+              hdr,
+              headerMonitor == null
+                  ? () -> {}
+                  : () -> headerMonitor.check(hdr)); // CONS-1, after stateless context
+          adoptDecodedBlock(
+              networkMagic,
+              chainDb,
+              ledger,
+              mempool,
+              blockValidator,
+              storedHeaderBytes,
+              decoded.get(i),
+              StageTimer.NOOP);
+        } catch (ValidationException | HeaderValidationException rejected) {
+          recordBlockRejection(forensics, blockValidator, hdr, rejected);
+          throw rejected;
+        }
         // #168 (LX2): this block just became bean's canonical tip — record its Dijkstra Leios
         // header format so a producer in AUTO mode can auto-switch its forge once the network
         // moves.
@@ -1207,7 +1233,8 @@ public final class NodeFollower {
           // too.
           // A-MED-14: it also rolled OUR blocks (the private fork this reorg escapes) off the
           // canonical chain. The reorg's depth is not observable here — SinglePeerForkReorg resets
-          // its branch buffer inside the switch — so reset the detector's whole window: over-dropping
+          // its branch buffer inside the switch — so reset the detector's whole window:
+          // over-dropping
           // only shifts in the conservative 10-field form, and the producer must re-earn the v2
           // verdict from genuinely canonical adopts.
           rollbackAdoptedHeaderFormat(leiosHeaderDetector, UNKNOWN_REORG_DEPTH);
@@ -1270,10 +1297,11 @@ public final class NodeFollower {
    * A-MED-14: un-observe the canonical adopts a rollback/reorg dropped, so the network-format
    * detector cannot keep a 12-field (v2) verdict latched from headers that are no longer on bean's
    * chain — which would make the producer forge born-orphan v2 headers a still-10-field canonical
-   * chain rejects. Each {@code observe} records one adopted block on this path, so the dropped-block
-   * count is the exact number of invalidated observations; {@link #UNKNOWN_REORG_DEPTH} resets the
-   * whole window where the depth is not observable (over-dropping only shifts in the conservative
-   * 10-field form). A non-positive count is a no-op, as is an unwired detector.
+   * chain rejects. Each {@code observe} records one adopted block on this path, so the
+   * dropped-block count is the exact number of invalidated observations; {@link
+   * #UNKNOWN_REORG_DEPTH} resets the whole window where the depth is not observable (over-dropping
+   * only shifts in the conservative 10-field form). A non-positive count is a no-op, as is an
+   * unwired detector.
    */
   static void rollbackAdoptedHeaderFormat(LeiosHeaderFormatDetector detector, long droppedBlocks) {
     if (detector == null) {
@@ -1379,7 +1407,9 @@ public final class NodeFollower {
       timer.time(
           StageTimer.Stage.WITNESS_VERIFY,
           () -> {
-            blockValidator.check(slot, body);
+            // WS64 item 1: pass the header hash so an enforce-mode rejection's structured message
+            // can name the block (not only its slot).
+            blockValidator.check(slot, header.headerHash(), body);
           });
       emitValidated(networkMagic, header); // bean.block.Validated (CONS-2 ran)
     }
@@ -1612,8 +1642,8 @@ public final class NodeFollower {
   /**
    * The receive-side body-size ceiling this follow is validating against: the live {@code
    * maxBlockBodySize}, or 0 when no parameters are wired (⇒ the ceiling is not enforced, the same
-   * posture the unwired tool paths take). Re-read on every fetched block, so a governance
-   * enactment that changed it binds the next one.
+   * posture the unwired tool paths take). Re-read on every fetched block, so a governance enactment
+   * that changed it binds the next one.
    */
   static long receiveBodyCeiling(BlockValidator blockValidator) {
     return blockValidator == null ? 0L : blockValidator.maxBlockBodySize();
@@ -1674,6 +1704,53 @@ public final class NodeFollower {
   }
 
   /**
+   * WS64 item 1: build the one structured rejection record for {@code rejected} — a block-path
+   * {@link ValidationException} (phase-1, phase-2, or L-SDH script integrity; {@code
+   * blockValidator} names which) or a {@link HeaderValidationException} (CONS-1) — and hand it to
+   * {@code forensics} for logging.
+   *
+   * <p>Package-private and taking its inputs directly, rather than reaching back into {@code hdr}
+   * from inside {@code flushBatch}, so a test can call it without a live follow loop, a network
+   * peer, or a real {@link ChainDb} — see {@code NodeFollowerBlockRejectionTest}.
+   *
+   * @param blockValidator the validator the rejected block was judged against, or {@code null} off
+   *     a path with none wired (then every ledger rejection reports {@link
+   *     BlockValidator#PHASE1_BASELINE_CAUSE} — the conservative "cause unknown" default); unused
+   *     for a header rejection, which carries no ledger cause
+   */
+  static void recordBlockRejection(
+      RejectedBlockForensics forensics,
+      BlockValidator blockValidator,
+      BlockHeader hdr,
+      RuntimeException rejected) {
+    forensics.onRejected(rejectionFor(blockValidator, hdr, rejected));
+  }
+
+  /**
+   * Pure classifier behind {@link #recordBlockRejection} — the test seam ({@code
+   * NodeFollowerBlockRejectionTest} asserts on the returned record directly, with no logger/dir to
+   * intercept).
+   */
+  static RejectedBlockForensics.Rejection rejectionFor(
+      BlockValidator blockValidator, BlockHeader hdr, RuntimeException rejected) {
+    String cause;
+    Optional<String> killSwitch;
+    if (rejected instanceof HeaderValidationException) {
+      cause = RejectedBlockForensics.HEADER_CAUSE;
+      killSwitch = Optional.empty(); // CONS-1 has no per-rule switch — see HeaderMonitor#setEnforce
+    } else {
+      cause =
+          blockValidator == null
+              ? BlockValidator.PHASE1_BASELINE_CAUSE
+              : blockValidator.lastRejectionCause().orElse(BlockValidator.PHASE1_BASELINE_CAUSE);
+      killSwitch = BlockValidator.killSwitchPropertyFor(cause);
+    }
+    String era = hdr.era().map(Enum::name).orElse("UNKNOWN");
+    return new RejectedBlockForensics.Rejection(
+        cause, killSwitch, hdr.headerHash(), hdr.slot(), era, rejected.getMessage());
+  }
+
+  /**
    * Dump a block we could not decode to {@code <dir>/bad-block-<slot>.hex} for offline diagnosis.
    * {@code dir} honours {@code --db-dir} (CLEAN-3) rather than always being cwd-relative; it is
    * created if missing. Package-private for {@code NodeFollowerDumpBadBlockTest}.
@@ -1687,7 +1764,8 @@ public final class NodeFollower {
       Files.createDirectories(dir);
       Files.writeString(out, java.util.HexFormat.of().formatHex(raw));
       LOG.log(
-          System.Logger.Level.WARNING, "  wrote " + raw.length + " bytes to " + out + " for diagnosis");
+          System.Logger.Level.WARNING,
+          "  wrote " + raw.length + " bytes to " + out + " for diagnosis");
     } catch (IOException e) {
       // diagnostics only — never let a dump failure mask the original error, but don't swallow it
       // silently either (CLEAN-3): a missing cwd db/ used to make the dump vanish without a trace.
@@ -1910,11 +1988,11 @@ public final class NodeFollower {
    * follow's monitors are optional) or for a rollback to ORIGIN (declined by {@link #rollBackTo}
    * before this runs).
    *
-   * <p><b>Fail-closed.</b> When the monitor cannot rewind exactly — the point's state has fallen out
-   * of its bounded per-header history, which honest Praos never requires — this throws, exactly as a
-   * ChainDb-refused rollback does: continuing would fold the replacement branch onto nonces that
-   * still carry the rolled-off blocks and hand the producer a wrong η for the rest of the process.
-   * Package-private for the regression.
+   * <p><b>Fail-closed.</b> When the monitor cannot rewind exactly — the point's state has fallen
+   * out of its bounded per-header history, which honest Praos never requires — this throws, exactly
+   * as a ChainDb-refused rollback does: continuing would fold the replacement branch onto nonces
+   * that still carry the rolled-off blocks and hand the producer a wrong η for the rest of the
+   * process. Package-private for the regression.
    */
   static void rewindHeaderStateOnRollback(HeaderMonitor headerMonitor, Point point) {
     if (headerMonitor == null || point.isOrigin()) {

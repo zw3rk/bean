@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.crypto.Blake2b;
+import java.util.HexFormat;
+
 /**
  * A followed header failed bean's Praos header validation while the {@link HeaderMonitor} is in
  * <b>enforce</b> mode (CONS-1 / G3). Thrown so the single-peer follow loop
@@ -33,7 +36,25 @@ public final class HeaderValidationException extends RuntimeException {
   private final byte[] rawHeader;
 
   public HeaderValidationException(long slot, byte[] rawHeader, String reason) {
-    super("header rejected at slot " + slot + ": " + reason);
+    // WS64 item 1: name the cause, the kill-switch and the block (by its header hash — Blake2b-256
+    // of this same rawHeader, matching BlockHeader#headerHash) in the message itself, not only in
+    // the surrounding log. A header has no separate detailed WARNING line the way
+    // LedgerValidator/BlockValidator rules do, and this message is what the follow loop's wedge-
+    // forensics catch (NodeFollower#recordBlockRejection) and, failing that, its generic
+    // reconnect-and-retry catch both see — often the only place an operator sees it.
+    super(
+        "[rejection] cause="
+            + RejectedBlockForensics.HEADER_CAUSE
+            + " block="
+            + (rawHeader == null || rawHeader.length == 0
+                ? "unknown"
+                : HexFormat.of().formatHex(Blake2b.hash256(rawHeader)))
+            + " slot="
+            + slot
+            + " switch="
+            + BlockValidator.GENERAL_KILL_SWITCH
+            + ": "
+            + reason);
     this.slot = slot;
     this.rawHeader = rawHeader == null ? new byte[0] : rawHeader.clone();
   }

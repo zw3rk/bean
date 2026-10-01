@@ -776,7 +776,8 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
                 + " could not be decoded for validation: "
                 + undecodable);
       }
-      blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), body));
+      // WS64 item 1: carry the block hash through so a divergence/rejection line can name it.
+      blocks.add(new BlockValidator.BranchBlock(fb.point().slot(), fb.point().hash(), body));
     }
     return blocks;
   }

@@ -44,6 +44,7 @@ import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
+import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
@@ -292,6 +293,55 @@ public final class BlockValidator {
   private final Map<MonitoredRule, Long> monitoredDivergences = new EnumMap<>(MonitoredRule.class);
   private final Map<MonitoredRule, List<String>> monitoredDetails =
       new EnumMap<>(MonitoredRule.class);
+
+  // WS64: see absorbMonitored and lastRejectionCause.
+  private volatile String lastMonitoredEnforcedCause;
+
+  /**
+   * WS64: the {@link MonitoredRule#name()} (or {@link LedgerValidator#SCRIPT_INTEGRITY_CAUSE}) of
+   * the rule that caused the LAST {@link #check} call to reject, {@link #PHASE1_BASELINE_CAUSE}
+   * when a non-opt-in phase-1 rule did, {@link #PHASE2_CAUSE} for a phase-2 rejection, or empty
+   * when the last {@code check} did not reject. For wedge forensics (the follow loop's catch), read
+   * immediately after the {@link ValidationException} this validator throws — see the class javadoc
+   * on reentrancy.
+   */
+  private volatile String lastRejectionCause;
+
+  /** The general kill-switch, named identically wherever this validator reports it. */
+  public static final String GENERAL_KILL_SWITCH = "BEAN_ENFORCE_VALIDATION=0 or --monitor";
+
+  /** WS64: the cause bucket for a baseline (non-{@link MonitoredRule}) phase-1 rejection. */
+  public static final String PHASE1_BASELINE_CAUSE = "PHASE1_BASELINE";
+
+  /** WS64: the cause bucket for a phase-2 (is_valid disagreement) rejection. */
+  public static final String PHASE2_CAUSE = "PHASE2";
+
+  /** The {@code -D} property name for {@link #phase2Enforce}, as named in {@link #check}. */
+  public static final String PHASE2_ENFORCE_PROPERTY = "cardano.bean.phase2.enforce";
+
+  /** WS64: see {@link #lastRejectionCause}. */
+  public Optional<String> lastRejectionCause() {
+    return Optional.ofNullable(lastRejectionCause);
+  }
+
+  /**
+   * WS64: the {@code -D} kill-switch property that alone governs {@code cause}, or empty when only
+   * the {@link #GENERAL_KILL_SWITCH} does (a baseline phase-1 rule, or phase-2 — the general switch
+   * also gates phase-2 by default; see {@link EnforcementPosture#resolvePhase2Enforce}).
+   */
+  public static Optional<String> killSwitchPropertyFor(String cause) {
+    if (cause == null || PHASE1_BASELINE_CAUSE.equals(cause) || PHASE2_CAUSE.equals(cause)) {
+      return Optional.empty();
+    }
+    if (LedgerValidator.SCRIPT_INTEGRITY_CAUSE.equals(cause)) {
+      return Optional.of(LedgerValidator.SCRIPT_INTEGRITY_BLOCK_ENFORCE);
+    }
+    try {
+      return Optional.of(MonitoredRule.valueOf(cause).property());
+    } catch (IllegalArgumentException notARule) {
+      return Optional.empty();
+    }
+  }
 
   /**
    * Samples kept per detail list for the life of this validator. A rule that diverges on every
@@ -1046,8 +1096,18 @@ public final class BlockValidator {
     }
   }
 
-  /** One block of an ordered candidate branch: the slot it claims and its decoded body. */
-  public record BranchBlock(long slot, ConwayBlockBody body) {}
+  /**
+   * One block of an ordered candidate branch: the slot it claims and its decoded body.
+   *
+   * @param hash the block's header hash, for the WS64 rejection forensics line — {@code null} for
+   *     every pre-WS64 caller (the 2-argument constructor below), which has no hash in scope
+   */
+  public record BranchBlock(long slot, byte[] hash, ConwayBlockBody body) {
+    /** As the 3-argument constructor, with no hash (every pre-WS64 caller). */
+    public BranchBlock(long slot, ConwayBlockBody body) {
+      this(slot, null, body);
+    }
+  }
 
   /**
    * The phase-1 divergences across an ordered candidate {@code branch} (oldest first), judged
@@ -1071,7 +1131,7 @@ public final class BlockValidator {
     List<String> all = new ArrayList<>();
     for (BranchBlock b : branch) {
       for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-        all.add("slot " + b.slot() + ": " + d);
+        all.add(where(b) + ": " + d);
       }
     }
     return all;
@@ -1102,6 +1162,15 @@ public final class BlockValidator {
   }
 
   /**
+   * WS64 item 1: a branch divergence/rejection entry's location prefix — the slot, plus the block
+   * hash when {@link BranchBlock} carries one (every WS64-aware caller; {@code null} for the
+   * pre-WS64 2-argument {@link BranchBlock} constructor, preserving their exact prefix).
+   */
+  private static String where(BranchBlock b) {
+    return "slot " + b.slot() + (b.hash() == null ? "" : " block=" + HEX.formatHex(b.hash()));
+  }
+
+  /**
    * As {@link #branchDivergences}, and also recomputes phase-2 (F-P2MULTI). Phase-2 for block
    * {@code i} is judged against the threaded view <em>before</em> block {@code i} is applied, which
    * is the UTxO its scripts spend from. The same caveat applies: {@code ancestorView} must be the
@@ -1126,10 +1195,10 @@ public final class BlockValidator {
       List<String> phase2 = new ArrayList<>();
       for (BranchBlock b : branch) {
         for (String d : phase2DivergencesOver(threaded, b.body())) {
-          phase2.add("slot " + b.slot() + ": " + d);
+          phase2.add(where(b) + ": " + d);
         }
         for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-          phase1.add("slot " + b.slot() + ": " + d);
+          phase1.add(where(b) + ": " + d);
         }
       }
       return new BranchJudgement(phase1, phase2);
@@ -1141,12 +1210,12 @@ public final class BlockValidator {
       int redeemers = redeemerCount(b.body());
       long phase2Start = System.nanoTime();
       for (String d : phase2DivergencesOver(threaded, b.body())) {
-        phase2.add("slot " + b.slot() + ": " + d);
+        phase2.add(where(b) + ": " + d);
       }
       long phase2Nanos = System.nanoTime() - phase2Start;
       long phase1Start = System.nanoTime();
       for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-        phase1.add("slot " + b.slot() + ": " + d);
+        phase1.add(where(b) + ": " + d);
       }
       long phase1Nanos = System.nanoTime() - phase1Start;
       timing.recordBlock(b.slot(), redeemers, phase1Nanos, phase2Nanos);
@@ -1194,12 +1263,12 @@ public final class BlockValidator {
       int redeemers = timing != null ? redeemerCount(b.body()) : 0;
       long phase2Start = timing != null ? System.nanoTime() : 0L;
       for (String d : phase2DivergencesOver(threaded, b.body())) {
-        phase2.add("slot " + b.slot() + ": " + d);
+        phase2.add(where(b) + ": " + d);
       }
       long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
       long phase1Start = timing != null ? System.nanoTime() : 0L;
       for (String d : divergencesOver(threaded, b.slot(), b.body())) {
-        phase1.add("slot " + b.slot() + ": " + d);
+        phase1.add(where(b) + ": " + d);
       }
       if (timing != null) {
         long phase1Nanos = System.nanoTime() - phase1Start;
@@ -1414,13 +1483,43 @@ public final class BlockValidator {
   }
 
   /**
+   * As {@link #check(long, byte[], ConwayBlockBody)}, with no block hash — kept for every existing
+   * caller/test that judges a block out of chain context (no hash to report). WS64: the live follow
+   * path uses the 3-argument overload below so a rejection's forensics line can name the block.
+   */
+  public boolean check(long slot, ConwayBlockBody body) {
+    return check(slot, null, body);
+  }
+
+  /**
+   * WS64 item 1: the block identity + era every rejection message below carries, so a human (or an
+   * automated Koios cross-check) can find the exact block without re-deriving it from the slot
+   * alone. {@code blockHash} is {@code null} for every pre-WS64 caller — reported as {@code
+   * "unknown"} rather than silently omitted, so its absence is itself visible.
+   */
+  private String rejectionContext(long slot, byte[] blockHash) {
+    String era =
+        Era.forProtocolMajor(enactedProtocolMajorOrDefault()).map(Enum::name).orElse("UNKNOWN");
+    return "block="
+        + (blockHash == null ? "unknown" : HEX.formatHex(blockHash))
+        + " slot="
+        + slot
+        + " era="
+        + era;
+  }
+
+  /**
    * Check an adopted block: in monitor mode, log any divergences and return {@code true} (allow
    * adoption); in enforce mode, throw {@link ValidationException} on the first divergence so the
    * follower rejects the block. Returns {@code true} when bean's phase-1 agrees with the network.
    * Phase-2 divergences are always logged but never enforced (monitor-only — see {@link
    * #phase2Divergences}).
+   *
+   * @param blockHash the rejected/judged block's header hash, for the WS64 rejection forensics line
+   *     — {@code null} when the caller has no block identity in scope (every pre-WS64 call site)
    */
-  public boolean check(long slot, ConwayBlockBody body) {
+  public boolean check(long slot, byte[] blockHash, ConwayBlockBody body) {
+    String context = rejectionContext(slot, blockHash);
     blocksChecked++;
     int decoded = 0;
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
@@ -1447,10 +1546,17 @@ public final class BlockValidator {
     // flag rejects the block (stop trusting the flag). Default-off (gated on HE-C5); the mempool
     // enforces phase-2 independently.
     if (phase2Enforce && !phase2.isEmpty()) {
+      lastRejectionCause = PHASE2_CAUSE; // WS64 — read by the follow loop's catch
       throw new ValidationException(
-          "adopted block fails phase-2 at slot "
-              + slot
-              + " (is_valid disagrees with bean's recomputed verdict): "
+          "[rejection] cause="
+              + PHASE2_CAUSE
+              + " "
+              + context
+              + " switch=-D"
+              + PHASE2_ENFORCE_PROPERTY
+              + "=true (or the general "
+              + GENERAL_KILL_SWITCH
+              + ") (is_valid disagrees with bean's recomputed verdict): "
               + String.join("; ", phase2));
     }
     List<String> divergences = divergences(slot, body);
@@ -1525,7 +1631,28 @@ public final class BlockValidator {
             + "): "
             + String.join("; ", divergences));
     if (rejecting) {
-      throw new ValidationException("adopted block fails phase-1 at slot " + slot);
+      // WS64 item 1: this used to be a bare "adopted block fails phase-1 at slot N" — every tx id,
+      // declared/computed value and rule name computed just above (into `enforceable`, already in
+      // the WARNING log) was discarded before it reached the follow loop's catch, which is the only
+      // place a human (or Koios cross-check) ever sees the exception's own message. Carry it, plus
+      // the specific rule last known to have fired (lastMonitoredEnforcedCause — set a few lines up
+      // in divergences() -> absorbMonitored, from the per-block LedgerValidator this call used)
+      // when the divergence came from an opt-in MonitoredRule/L-SDH rather than an always-on
+      // baseline phase-1 rule.
+      String cause =
+          lastMonitoredEnforcedCause != null ? lastMonitoredEnforcedCause : PHASE1_BASELINE_CAUSE;
+      lastRejectionCause = cause; // WS64 — read by the follow loop's catch
+      Optional<String> property = killSwitchPropertyFor(cause);
+      throw new ValidationException(
+          "[rejection] cause="
+              + cause
+              + " "
+              + context
+              + " switch="
+              + (property.isPresent() ? "-D" + property.get() + "=true, or the general " : "")
+              + GENERAL_KILL_SWITCH
+              + ": "
+              + String.join("; ", enforceable));
     }
     return false;
   }
@@ -1594,6 +1721,12 @@ public final class BlockValidator {
   }
 
   private void absorbMonitored(LedgerValidator validator) {
+    // WS64: which individually-enforced MonitoredRule (or SCRIPT_INTEGRITY) last rejected a
+    // transaction in the block pass that just ran — read BEFORE the per-block LedgerValidator is
+    // discarded (see LedgerValidator#lastEnforcedCause). Overwritten on every divergencesOver call,
+    // i.e. once per check(); check() reads it only on the path where it is about to reject, so a
+    // rule enforced-but-not-ultimately-rejecting (general enforce off) is simply never read.
+    lastMonitoredEnforcedCause = validator.lastEnforcedBlockRejectionCause().orElse(null);
     for (MonitoredRule rule : MonitoredRule.values()) {
       recordMonitored(
           rule,
