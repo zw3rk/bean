@@ -385,22 +385,18 @@ final class TxEnvelopeArityAgreementTest {
   // ---- (e): the known documented divergences, pinned positively -----------------------------
 
   @Test
-  void overDeclaredArityFiveIsAcceptedByConwayAndRejectedByEveryStrictSite() {
-    // The lenient decoder consumes elements positionally and uses the header only for the
-    // is_valid decision — an over-declared 0x85 header over the four real parts is ACCEPTED, and
-    // decodes to the same transaction as the honest 4-element envelope. Every strict site rejects
-    // it. Tightening ConwayTx here (or loosening a strict site) is a deliberate grammar change and
-    // must update this pin.
+  void overDeclaredArityFiveIsRejectedByEveryReader() {
+    // Owner approval 2026-10-01 (C7, WS71): an over-declared 0x85 header over the four real parts
+    // fails matchSize 5 /= 4 upstream (cardano-ledger a8202cd7f3 Decoder.hs:1358-1365, via
+    // decodeRecordNamed :655-657). ConwayTx read the items positionally and accepted it (V8); it
+    // now rejects it like every other reader, while the honest 4-element envelope still decodes.
     Parts real = partSets().get(0);
     List<byte[]> fourParts = List.of(real.body(), real.wits(), TRUE_ITEM, NULL_ITEM);
     byte[] five = envelope(true, 5, fourParts, false);
     byte[] four = envelope(true, 4, fourParts, false);
 
-    ConwayTx.DecodedTransaction d5 = assertDoesNotThrow(() -> ConwayTx.decodeTransaction(five));
-    ConwayTx.DecodedTransaction d4 = ConwayTx.decodeTransaction(four);
-    assertArrayEquals(d4.rawBody(), d5.rawBody(), "over-declared decode is the same transaction");
-    assertArrayEquals(d4.rawWitnessSet(), d5.rawWitnessSet());
-    assertTrue(d5.valid());
+    assertThrows(CborException.class, () -> ConwayTx.decodeTransaction(five), "matchSize 5 /= 4");
+    assertDoesNotThrow(() -> ConwayTx.decodeTransaction(four), "the honest envelope still decodes");
 
     assertThrows(CborException.class, () -> StrictTxArityCheck.inspect(five), "band [3,4]");
     assertThrows(
