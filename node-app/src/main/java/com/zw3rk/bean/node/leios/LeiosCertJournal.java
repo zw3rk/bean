@@ -56,10 +56,82 @@ public final class LeiosCertJournal {
     this.file = file;
   }
 
+  private static final java.util.concurrent.ConcurrentHashMap<Path, LeiosCertJournal> SHARED =
+      new java.util.concurrent.ConcurrentHashMap<>();
+
   /** The journal named by {@link #PROPERTY}, or {@code null} when it is off. */
   public static LeiosCertJournal fromProperty() {
     String value = System.getProperty(PROPERTY);
-    return value == null || value.isBlank() ? null : new LeiosCertJournal(Path.of(value.trim()));
+    return value == null || value.isBlank() ? null : forPath(Path.of(value.trim()));
+  }
+
+  /** The one journal writing {@code file}, so components never interleave inside a line. */
+  public static LeiosCertJournal forPath(Path file) {
+    return SHARED.computeIfAbsent(file.toAbsolutePath().normalize(), LeiosCertJournal::new);
+  }
+
+  /** A pool as the candidate record lists it: id, stake, and its honoured vote key if any. */
+  public record Candidate(byte[] poolId, long stake, byte[] key) {}
+
+  /**
+   * The pools the committee for {@code epoch} was NOT built from: {@code unseated} are registered
+   * in the snapshot's frozen pool set but absent from the stake distribution (no delegated stake);
+   * {@code unregisteredWithStake} have delegated stake but are not in the frozen pool set. {@code
+   * frozenPoolSet} is the size of that set, or -1 when the snapshot carries none.
+   */
+  public void candidates(
+      long epoch,
+      int frozenPoolSet,
+      int distributionPools,
+      List<Candidate> unseated,
+      List<Candidate> unregisteredWithStake) {
+    StringBuilder b = new StringBuilder(256 + unseated.size() * 300);
+    b.append("{\"kind\":\"candidates\",\"epoch\":").append(epoch);
+    b.append(",\"frozenPoolSet\":").append(frozenPoolSet);
+    b.append(",\"distributionPools\":").append(distributionPools);
+    b.append(",\"unseated\":");
+    appendCandidates(b, unseated);
+    b.append(",\"unregisteredWithStake\":");
+    appendCandidates(b, unregisteredWithStake);
+    b.append('}');
+    write(b);
+  }
+
+  private static void appendCandidates(StringBuilder b, List<Candidate> cs) {
+    b.append('[');
+    for (int i = 0; i < cs.size(); i++) {
+      Candidate c = cs.get(i);
+      b.append(i == 0 ? "" : ",");
+      b.append("{\"pool\":\"").append(HEX.formatHex(c.poolId())).append('"');
+      b.append(",\"stake\":").append(c.stake());
+      b.append(",\"key\":").append(c.key() == null ? "null" : '"' + HEX.formatHex(c.key()) + '"');
+      b.append('}');
+    }
+    b.append(']');
+  }
+
+  /** A block whose header certifies: written just before its certificate's check. */
+  public void certBlock(byte[] blockHash, long slot, byte[] parentHash) {
+    write(
+        "{\"kind\":\"certrb\",\"block\":\""
+            + HEX.formatHex(blockHash)
+            + "\",\"slot\":"
+            + slot
+            + ",\"parent\":\""
+            + (parentHash == null ? "" : HEX.formatHex(parentHash))
+            + "\"}");
+  }
+
+  /** A block whose header and body disagree about Leios (observed, never acted on by default). */
+  public void malformed(byte[] blockHash, long slot, String what) {
+    write(
+        "{\"kind\":\"malformed\",\"block\":\""
+            + HEX.formatHex(blockHash)
+            + "\",\"slot\":"
+            + slot
+            + ",\"what\":\""
+            + what.replace("\\", "\\\\").replace("\"", "\\\"")
+            + "\"}");
   }
 
   /** One committee as {@link LeiosLedgerCertVerifier} built it for {@code epoch}. */

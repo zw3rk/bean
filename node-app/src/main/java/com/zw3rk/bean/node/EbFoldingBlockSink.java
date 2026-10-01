@@ -23,6 +23,7 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.node.leios.LeiosCertJournal;
 import com.zw3rk.bean.node.leios.LeiosCertObservation;
 import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
 import com.zw3rk.bean.node.leios.LeiosCertValidationException;
@@ -542,6 +543,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    */
   private volatile LeiosCertObservation certObservation = new LeiosCertObservation();
 
+  /** WS72 diagnostic, default off: see {@link LeiosCertJournal}. */
+  private final LeiosCertJournal certJournal = LeiosCertJournal.fromProperty();
+
   /** How often the #131 frontier skip is logged after the first (P3 — it used to be silent). */
   private static final long FRONTIER_SKIP_LOG_EVERY = 1_000;
 
@@ -897,7 +901,9 @@ public final class EbFoldingBlockSink implements BlockSink {
       malformed = "is a certifying block with no parent hash to verify the certificate against";
     }
     if (malformed != null) {
-      certObservation.malformed(blockHex, malformed);
+      if (certObservation.malformed(blockHex, malformed) && certJournal != null) {
+        certJournal.malformed(point.hash(), point.slot(), malformed);
+      }
       if (certStructuralEnforce) {
         throw new LeiosCertValidationException(
             "block " + shortHex(point.hash()) + " (slot " + point.slot() + ") " + malformed);
@@ -915,7 +921,13 @@ public final class EbFoldingBlockSink implements BlockSink {
     long parentSlot = parent == null ? -1 : parent.announceSlot();
     CertVerdict verdict =
         certObservation.observe(
-            blockHex, () -> certVerifier.verify(certBytes, parentHash, parentSlot));
+            blockHex,
+            () -> {
+              if (certJournal != null) {
+                certJournal.certBlock(point.hash(), point.slot(), parentHash);
+              }
+              return certVerifier.verify(certBytes, parentHash, parentSlot);
+            });
     if (certEnforce && verdict != CertVerdict.VALID) {
       throw new LeiosCertValidationException(
           "cert block "

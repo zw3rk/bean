@@ -570,6 +570,8 @@ final class LeiosBootWiring {
       return null;
     }
     long maxKeyAge = leiosMaxKeyAgeEpochs(shelleyGenesis);
+    final com.zw3rk.bean.node.leios.LeiosCertJournal journal =
+        com.zw3rk.bean.node.leios.LeiosCertJournal.fromProperty();
     LeiosLedgerCertVerifier verifier =
         new LeiosLedgerCertVerifier(
             epochs::epochOf,
@@ -581,11 +583,16 @@ final class LeiosBootWiring {
                   // state. L-CERT-SEATS: the committee candidate set, not nesPd — every registered
                   // pool, zero stake included (see LedgerState#leiosCommitteeDistributionForEpoch).
                   synchronized (tracker) {
-                    return tracker
-                        .leiosCommitteeDistributionForEpoch(epoch)
-                        .filter(pd -> !pd.pools().isEmpty())
-                        .flatMap(
-                            pd -> leiosCertCommitteeDistribution(tracker, pd, epoch, maxKeyAge));
+                    Optional<PoolDistribution> pd =
+                        tracker
+                            .leiosCommitteeDistributionForEpoch(epoch)
+                            .filter(d -> !d.pools().isEmpty());
+                    // WS72 diagnostic (default off): journal the candidate set.
+                    if (journal != null && pd.isPresent()) {
+                      journalCandidates(journal, tracker, pd.get(), epoch, maxKeyAge);
+                    }
+                    return pd.flatMap(
+                        d -> leiosCertCommitteeDistribution(tracker, d, epoch, maxKeyAge));
                   }
                 },
                 leiosParamsForEpoch,
@@ -602,6 +609,85 @@ final class LeiosBootWiring {
     // ON the fold, once per epoch, however fast the fold moves (LedgerStateTracker#advanceEpochTo).
     tracker.setEpochBoundaryObserver((enteredEpoch, slot, update) -> verifier.warm(enteredEpoch));
     return verifier;
+  }
+
+  /**
+   * WS72 diagnostic (default off): record the pools the certificate committee for {@code epoch} is
+   * NOT built from — registered in the {@code set} snapshot's frozen pool set but with no delegated
+   * stake, so absent from {@code pd} — each with the key {@link #leiosCertCommitteeDistribution}
+   * would give it ({@code leios_pubkey ‖ leios_possessionproof}). Upstream seats every pool of that
+   * set ({@code leiosCandidates (ssStakePoolsSnapShot msSnapShot)}, cardano-ledger {@code d93c6546}
+   * {@code SnapShots.hs}). Never throws: a failure only costs the record.
+   */
+  private static void journalCandidates(
+      com.zw3rk.bean.node.leios.LeiosCertJournal journal,
+      LedgerStateTracker tracker,
+      PoolDistribution pd,
+      long epoch,
+      long maxKeyAge) {
+    try {
+      LedgerState ledger = tracker.ledgerState();
+      var set = ledger.stakeSnapshots().map(s -> s.set()).orElse(null);
+      java.util.Map<String, byte[]> frozen = set == null ? null : set.poolVrfs();
+      java.util.Set<String> seated = new java.util.HashSet<>();
+      for (PoolDistribution.PoolStake p : pd.pools()) {
+        seated.add(java.util.HexFormat.of().formatHex(p.poolId()));
+      }
+      long den = Math.max(1, pd.totalActiveStake());
+      List<PoolDistribution.PoolStake> unseated = new java.util.ArrayList<>();
+      if (frozen != null) {
+        for (java.util.Map.Entry<String, byte[]> e : new java.util.TreeMap<>(frozen).entrySet()) {
+          if (!seated.contains(e.getKey())) {
+            unseated.add(
+                new PoolDistribution.PoolStake(
+                    java.util.HexFormat.of().parseHex(e.getKey()), e.getValue(), 0, den, 0));
+          }
+        }
+      }
+      List<com.zw3rk.bean.node.leios.LeiosCertJournal.Candidate> unseatedKeys =
+          new java.util.ArrayList<>();
+      for (var entry :
+          LeiosBlsStakeLoader.join(
+                  new PoolDistribution(unseated, pd.totalActiveStake()),
+                  LeiosLedgerCertVerifier.frozenKeyLookup(ledger, epoch, maxKeyAge),
+                  LeiosVotingKeys.NONE,
+                  -1)
+              .entries()) {
+        byte[] key = null;
+        if (entry.hasRegisteredKey()) {
+          key = new byte[entry.blsPublicKey().length + entry.blsPossessionProof().length];
+          System.arraycopy(entry.blsPublicKey(), 0, key, 0, entry.blsPublicKey().length);
+          System.arraycopy(
+              entry.blsPossessionProof(),
+              0,
+              key,
+              entry.blsPublicKey().length,
+              entry.blsPossessionProof().length);
+        }
+        unseatedKeys.add(
+            new com.zw3rk.bean.node.leios.LeiosCertJournal.Candidate(entry.poolId(), 0, key));
+      }
+      List<com.zw3rk.bean.node.leios.LeiosCertJournal.Candidate> unregistered =
+          new java.util.ArrayList<>();
+      if (set != null && frozen != null) {
+        for (java.util.Map.Entry<String, Long> e :
+            new java.util.TreeMap<>(set.stakeByPool()).entrySet()) {
+          if (!frozen.containsKey(e.getKey())) {
+            unregistered.add(
+                new com.zw3rk.bean.node.leios.LeiosCertJournal.Candidate(
+                    java.util.HexFormat.of().parseHex(e.getKey()), e.getValue(), null));
+          }
+        }
+      }
+      journal.candidates(
+          epoch,
+          frozen == null ? -1 : frozen.size(),
+          pd.pools().size(),
+          unseatedKeys,
+          unregistered);
+    } catch (RuntimeException e) {
+      LOG.log(System.Logger.Level.WARNING, "🌿 Leios cert journal: candidates not recorded: " + e);
+    }
   }
 
   /**

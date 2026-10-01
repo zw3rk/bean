@@ -118,11 +118,13 @@ public final class LeiosCertObservation {
   /**
    * A structurally inconsistent block: {@code leios_certified} disagrees with the body's
    * certificate segment, or a certifying block has no parent. Counted once per block.
+   *
+   * @return {@code true} the first time this block is reported, {@code false} for a repeat
    */
-  public void malformed(String certBlockHex, String what) {
+  public boolean malformed(String certBlockHex, String what) {
     synchronized (byBlock) {
       if (byBlock.putIfAbsent("malformed/" + certBlockHex, CertVerdict.INVALID) != null) {
-        return;
+        return false;
       }
     }
     long n = malformed.incrementAndGet();
@@ -133,6 +135,7 @@ public final class LeiosCertObservation {
               "🌿 Leios cert (observe-only): block %s %s — applied as before. %s",
               shortHex(certBlockHex), what, statusLine()));
     }
+    return true;
   }
 
   public long verifiedCount() {

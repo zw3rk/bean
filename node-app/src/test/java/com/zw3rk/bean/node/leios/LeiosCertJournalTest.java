@@ -114,6 +114,45 @@ final class LeiosCertJournalTest {
     assertFalse(lines.get(3).contains("committeeSize"), lines.get(3));
   }
 
+  /**
+   * (+) The candidate set (pools registered at the freeze but absent from the distribution), the
+   * certifying block and a malformed block are each one line, in the order written.
+   */
+  @Test
+  void journalRecordsCandidatesCertBlocksAndMalformedBlocks(@TempDir Path dir) throws Exception {
+    Path file = dir.resolve("certs.jsonl");
+    LeiosCertJournal j = new LeiosCertJournal(file);
+    j.candidates(
+        7,
+        3,
+        2,
+        List.of(new LeiosCertJournal.Candidate(pid(9), 0, new byte[] {1, 2})),
+        List.of(new LeiosCertJournal.Candidate(pid(8), 0, null)));
+    j.certBlock(new byte[] {(byte) 0xAB}, 42, new byte[] {(byte) 0xCD});
+    j.malformed(new byte[] {(byte) 0xEF}, 43, "carries both");
+
+    List<String> lines = Files.readAllLines(file);
+    assertEquals(3, lines.size(), String.join("\n", lines));
+    assertTrue(
+        lines.get(0).startsWith("{\"kind\":\"candidates\",\"epoch\":7,\"frozenPoolSet\":3,"),
+        lines.get(0));
+    assertTrue(lines.get(0).contains("\"key\":\"0102\""), lines.get(0));
+    assertTrue(lines.get(0).contains("\"unregisteredWithStake\":[{"), lines.get(0));
+    assertTrue(lines.get(0).contains("\"key\":null"), lines.get(0));
+    assertEquals(
+        "{\"kind\":\"certrb\",\"block\":\"ab\",\"slot\":42,\"parent\":\"cd\"}", lines.get(1));
+    assertEquals(
+        "{\"kind\":\"malformed\",\"block\":\"ef\",\"slot\":43,\"what\":\"carries both\"}",
+        lines.get(2));
+  }
+
+  /** (+) One journal per file: every component writes through the same instance. */
+  @Test
+  void theJournalOfAPathIsShared(@TempDir Path dir) {
+    Path file = dir.resolve("shared.jsonl");
+    assertTrue(LeiosCertJournal.forPath(file) == LeiosCertJournal.forPath(file));
+  }
+
   /** (−) Without a journal nothing is written and the verdicts are the same. */
   @Test
   void noJournalByDefault(@TempDir Path dir) throws Exception {
