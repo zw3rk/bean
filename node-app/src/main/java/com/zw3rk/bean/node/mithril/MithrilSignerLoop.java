@@ -663,14 +663,7 @@ public final class MithrilSignerLoop {
     try {
       merkleRoot = context.cardanoDatabaseMerkleRoot(beacon);
     } catch (RuntimeException digestUnavailable) {
-      LOG.log(
-          Level.DEBUG,
-          () ->
-              "mithril: CardanoDatabase digest unavailable for epoch "
-                  + epoch
-                  + " (snapshot-bootstrapped store cannot fold from genesis) — signing"
-                  + " MithrilStakeDistribution only: "
-                  + digestUnavailable.getMessage());
+      logCardanoDatabaseDigestUnavailable(epoch, digestUnavailable);
       return TickOutcome.CARDANO_DATABASE_UNAVAILABLE;
     }
 
@@ -702,6 +695,27 @@ public final class MithrilSignerLoop {
             + " immutable="
             + beacon.immutableFileNumber(),
         () -> lastSignedImmutableFile = beacon.immutableFileNumber());
+  }
+
+  /**
+   * WS79 (WS77-REVIEW F6): the CardanoDatabase digest-unavailable skip is loud — WARNING, naming
+   * the epoch, the remedy, and the decode failure's cause — not the DEBUG this used to be, which
+   * sits below a node's default log level and left the degrade to MithrilStakeDistribution-only
+   * signing invisible in practice. The common cause (a snapshot-bootstrapped store, which cannot
+   * fold a from-genesis digest) is expected and not itself an error; a store that refused a settled
+   * block elsewhere (WS77 F6) would also throw here, so the remedy covers both.
+   */
+  static void logCardanoDatabaseDigestUnavailable(long epoch, RuntimeException cause) {
+    LOG.log(
+        Level.WARNING,
+        () ->
+            "mithril: CardanoDatabase digest unavailable for epoch "
+                + epoch
+                + " — skipping CardanoDatabase signing this tick (MithrilStakeDistribution signing"
+                + " is unaffected). Expected on a snapshot-bootstrapped store, which cannot fold a"
+                + " digest from genesis; if this store should hold genesis data, re-sync it from"
+                + " the network or a trusted snapshot. Cause: "
+                + cause.getMessage());
   }
 
   /**
