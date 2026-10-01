@@ -76,6 +76,19 @@ final class Regression_rul03_isvalid_certs_rules_gated {
   private static final Transaction.Input COLLATERAL = input(0x02);
   private static final long FUNDED = 10_000_000L;
 
+  /**
+   * WS65 / owner approval 2026-10-01 (invalidTxRules selection): {@code
+   * requirePricedValueConservation} (ISVALID-GAPS item 3, now enforced by default) prices a {@code
+   * RegStaking} deposit from the live {@link ProtocolParams#keyDeposit()} ({@link #KEY_DEPOSIT}),
+   * never from the certificate's own (possibly wrong) declared coin — the fixture below declares 0
+   * precisely to exercise that gap. Before this flip the chain-invalid WRONG_DEPOSIT fixture's
+   * conservation was never actually judged (count-only), so its output could ignore the real
+   * deposit; it must now balance against the REAL deposit the ledger prices, not the wrong declared
+   * one, exactly as a stock node's own UTXO rule would. The chain-valid arm is unaffected (it
+   * rejects earlier, in CERTS, on the declared-vs-real deposit mismatch itself).
+   */
+  private static final long FUNDED_LESS_DEPOSIT = FUNDED - KEY_DEPOSIT;
+
   private static final Certificates WRONG_DEPOSIT =
       new Certificates(
           0,
@@ -93,14 +106,16 @@ final class Regression_rul03_isvalid_certs_rules_gated {
   @Test
   void aChainInvalidTxDeclaringAWrongDepositIsAccepted() {
     assertDoesNotThrow(
-        () -> validator().applyBlockTransaction(blockTx(WRONG_DEPOSIT, false), SLOT),
+        () ->
+            validator()
+                .applyBlockTransaction(blockTx(WRONG_DEPOSIT, false, FUNDED_LESS_DEPOSIT), SLOT),
         "DELEG runs under CERTS, which upstream runs only on the Phase2Valid arm");
   }
 
   @Test
   void aChainInvalidTxRetiringAPoolInThePastIsAccepted() {
     assertDoesNotThrow(
-        () -> validator().applyBlockTransaction(blockTx(RETIRE_IN_THE_PAST, false), SLOT),
+        () -> validator().applyBlockTransaction(blockTx(RETIRE_IN_THE_PAST, false, FUNDED), SLOT),
         "POOL runs under CERTS, which upstream runs only on the Phase2Valid arm");
   }
 
@@ -111,7 +126,10 @@ final class Regression_rul03_isvalid_certs_rules_gated {
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
-            () -> validator().applyBlockTransaction(blockTx(WRONG_DEPOSIT, true), SLOT));
+            () ->
+                validator()
+                    .applyBlockTransaction(
+                        blockTx(WRONG_DEPOSIT, true, FUNDED_LESS_DEPOSIT), SLOT));
     assertInstanceOf(
         ConwayApplyTxErr.DelegDepositMismatch.class,
         rejected.structuredError().orElse(null),
@@ -123,7 +141,8 @@ final class Regression_rul03_isvalid_certs_rules_gated {
     ValidationException rejected =
         assertThrows(
             ValidationException.class,
-            () -> validator().applyBlockTransaction(blockTx(RETIRE_IN_THE_PAST, true), SLOT));
+            () ->
+                validator().applyBlockTransaction(blockTx(RETIRE_IN_THE_PAST, true, FUNDED), SLOT));
     assertInstanceOf(
         ConwayApplyTxErr.StakePoolRetirementWrongEpoch.class,
         rejected.structuredError().orElse(null),
@@ -166,12 +185,13 @@ final class Regression_rul03_isvalid_certs_rules_gated {
     return v;
   }
 
-  private static ConwayBlockBody.BlockTransaction blockTx(Certificates certs, boolean valid) {
+  private static ConwayBlockBody.BlockTransaction blockTx(
+      Certificates certs, boolean valid, long outputCoin) {
     Transaction tx =
         new Transaction(
             filled(32, valid ? 0x5A : 0x5B),
             List.of(SPENT),
-            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(FUNDED))),
+            List.of(new Transaction.Output(filled(29, 0x00), Transaction.Value.ada(outputCoin))),
             0,
             0,
             0,
