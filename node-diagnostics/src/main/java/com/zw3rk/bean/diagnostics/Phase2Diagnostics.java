@@ -767,7 +767,7 @@ public final class Phase2Diagnostics {
         if (arm < 2) {
           continue;
         }
-        ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
+        ConwayBlockBody body = blockBody(slice.raw(), arm);
         for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
           budget.take("capture scan");
           String transactionId = hex.formatHex(transaction.tx().txId());
@@ -841,7 +841,7 @@ public final class Phase2Diagnostics {
         }
         byte[] raw = slice.raw().toArray(ValueLayout.JAVA_BYTE);
         SegwitBlock block = SegwitBlock.decode(raw);
-        ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
+        ConwayBlockBody body = blockBody(slice.raw(), arm);
         for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
           budget.take("target scan");
           if (java.util.Arrays.equals(transaction.tx().txId(), request.targetTransactionId())) {
@@ -896,7 +896,7 @@ public final class Phase2Diagnostics {
         if (arm < 2) {
           continue;
         }
-        ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < 7);
+        ConwayBlockBody body = blockBody(slice.raw(), arm);
         for (ConwayBlockBody.BlockTransaction transaction : body.transactions()) {
           budget.take("producer scan");
           String id = hex.formatHex(transaction.tx().txId());
@@ -1305,20 +1305,15 @@ public final class Phase2Diagnostics {
    */
   private static String transactionIdOfArtifact(byte[] transaction) {
     try {
-      CborReader reader = new CborReader(MemorySegment.ofArray(transaction));
-      long elements = reader.readArrayHeader();
-      if (elements != 3 && elements != 4) {
-        throw new IllegalArgumentException(
-            "transaction artifact must be a 3- or 4-element standalone transaction");
-      }
-      // The body ends where the node's decoder ends it (WS75); every Shelley-family era below
-      // Dijkstra frames the RecD records alike.
-      byte[] body = TxPartGrammar.readPart(reader, TxPartGrammar.Part.BODY, 9);
-      for (long index = 1; index < elements; index++) {
-        reader.skipValue();
-      }
-      if (reader.hasRemaining()) {
-        throw new IllegalArgumentException("transaction artifact has trailing bytes");
+      // The body ends where the node's decoder ends it (WS75). An artifact names no era, and the
+      // Conway (9) and Dijkstra (12) decoders frame a RecD record differently. A transaction one
+      // of them reads the other refuses, unless both end every part at the same byte, so the
+      // extents are those of the version that reads it (WS77).
+      byte[] body;
+      try {
+        body = bodyOfArtifact(transaction, 9);
+      } catch (TxPartGrammar.Refused notConwayFraming) {
+        body = bodyOfArtifact(transaction, TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION);
       }
       return HexFormat.of().formatHex(Blake2b.hash256(body));
     } catch (RuntimeException malformed) {
@@ -1327,6 +1322,30 @@ public final class Phase2Diagnostics {
       }
       throw new IllegalArgumentException("malformed standalone transaction artifact", malformed);
     }
+  }
+
+  /**
+   * The body of a standalone transaction {@code [body, witnesses, (is_valid,) auxiliary / null]},
+   * every part read at {@code decoderVersion}: a part holding a header-first record does not end at
+   * a CBOR item boundary.
+   */
+  private static byte[] bodyOfArtifact(byte[] transaction, int decoderVersion) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(transaction));
+    long elements = reader.readArrayHeader();
+    if (elements != 3 && elements != 4) {
+      throw new IllegalArgumentException(
+          "transaction artifact must be a 3- or 4-element standalone transaction");
+    }
+    byte[] body = TxPartGrammar.readPart(reader, TxPartGrammar.Part.BODY, decoderVersion);
+    TxPartGrammar.read(reader, TxPartGrammar.Part.WITNESS_SET, decoderVersion);
+    if (elements == 4) {
+      reader.skipValue(); // is_valid
+    }
+    TxPartGrammar.read(reader, TxPartGrammar.Part.AUXILIARY_DATA, decoderVersion); // null: an item
+    if (reader.hasRemaining()) {
+      throw new IllegalArgumentException("transaction artifact has trailing bytes");
+    }
+    return body;
   }
 
   private static <T> List<T> boundedCopy(List<T> values, String name) {
@@ -1400,6 +1419,15 @@ public final class Phase2Diagnostics {
     long used() {
       return used;
     }
+  }
+
+  /**
+   * The body of a segwit block of era arm {@code arm}, its parts read at that era's decoder version
+   * (Conway 9, Dijkstra 12), the version the node decodes the block at (WS77).
+   */
+  private static ConwayBlockBody blockBody(MemorySegment block, int arm) {
+    return ConwayBlockBody.decode(
+        bodySegments(block), arm < 7, TxPartGrammar.decoderVersionOfBlockArm(arm));
   }
 
   private static List<byte[]> bodySegments(MemorySegment block) {

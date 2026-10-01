@@ -747,7 +747,12 @@ public final class Phase2GenesisSoak {
       // segwit eras (Shelley→Babbage) — which the from-genesis stream traverses — need the segments
       // read directly from the cardanoBlock. ConwayBlockBody.decode is era-agnostic given those
       // segments (preConway selects the lenient value domain for Shelley→Babbage).
-      ConwayBlockBody body = ConwayBlockBody.decode(bodySegments(slice.raw()), arm < CONWAY_ARM);
+      // The parts are read at the decoder version of the block's era (Conway 9, Dijkstra 12; WS77).
+      ConwayBlockBody body =
+          ConwayBlockBody.decode(
+              bodySegments(slice.raw()),
+              arm < CONWAY_ARM,
+              TxPartGrammar.decoderVersionOfBlockArm(arm));
       if (arm == ALONZO_ARM || arm == BABBAGE_ARM || arm == CONWAY_ARM) {
         // A phase-2 era (ADR-0027 — Conway was Incr 1; the pre-Conway backfill is G3):
         //   • Alonzo (arm 5)  — PlutusV1 only.

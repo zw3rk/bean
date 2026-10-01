@@ -16,10 +16,12 @@
  */
 package com.zw3rk.bean.node.replay;
 
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.node.genesis.GenesisUtxo;
+import java.lang.foreign.MemorySegment;
 import java.util.List;
 import java.util.Map;
 
@@ -66,7 +68,12 @@ public final class UtxoReplay {
     if (block.segments().isEmpty()) {
       return;
     }
-    for (Transaction tx : ConwayTx.decodeBodies(block.segments().get(0))) {
+    // The bodies are read at the decoder version of the block's era (Conway 9, Dijkstra 12; WS77).
+    for (Transaction tx :
+        ConwayTx.decodeBodies(
+            MemorySegment.ofArray(block.segments().get(0)),
+            false,
+            TxPartGrammar.decoderVersionOfBlockArm(block.blockArm()))) {
       for (Transaction.Input spent : tx.inputs()) {
         utxo.remove(spent);
       }

@@ -219,6 +219,9 @@ public final class MultiEraReplay {
           : CborSegments.bytes(seg); // Byron — carried as-is (ByronTx needs byte[])
     }
     boolean preConway = arm < 7;
+    // The node decodes the block at its era's decoder version (Conway 9, Dijkstra 12), and every
+    // part of it — split and read — frames the RecD records that way (WS75, WS77).
+    int decoderVersion = TxPartGrammar.decoderVersionOfBlockArm(arm);
     long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
     // Capture only the three items the fold uses; skip header (0) and aux (3) without copying.
     MemorySegment bodies = null;
@@ -230,8 +233,7 @@ public final class MultiEraReplay {
       if (i == 0) {
         r.skipValue();
       } else {
-        TxPartGrammar.skipBodySegment(
-            r, (int) Math.min(i - 1, 3), TxPartGrammar.decoderVersionOfBlockArm(arm));
+        TxPartGrammar.skipBodySegment(r, (int) Math.min(i - 1, 3), decoderVersion);
       }
       MemorySegment item = seg.asSlice(start, r.position() - start);
       if (i == 1) {
@@ -246,10 +248,11 @@ public final class MultiEraReplay {
     // byte[] copy of the bodies/witness-sets/invalid segments. (Each body is still materialised
     // once
     // inside decodeBodies for its txid hash; that per-body copy is the remaining floor — #22 L3.)
-    List<Transaction> txs = ConwayTx.decodeBodies(bodies, preConway);
+    List<Transaction> txs = ConwayTx.decodeBodies(bodies, preConway, decoderVersion);
     // Below PV 9 an empty redeemer list is legal. Conway requires a present container to be
     // non-empty. The list form stays legal on this decoder (it is also used below PV 12).
-    List<WitnessSet> sets = ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : 9);
+    List<WitnessSet> sets =
+        ConwayTx.decodeWitnessSets(witnessSets, preConway ? 8 : 9, decoderVersion);
     Set<Integer> inv = invalid != null ? ConwayTx.decodeInvalidTransactions(invalid) : Set.of();
     return new Segwit(txs, sets, inv);
   }

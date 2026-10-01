@@ -313,17 +313,27 @@ public final class ConwayTx {
    * the txid hash input — see {@link #decodeBody}).
    */
   public static List<Transaction> decodeBodies(MemorySegment segment, boolean preConway) {
+    return decodeBodies(segment, preConway, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #decodeBodies(MemorySegment, boolean)}, for a block decoded at {@code
+   * decoderVersion}: {@link ConwayBlockBody#CONWAY_DECODER_VERSION} for Shelley to Conway, 12 for
+   * Dijkstra ({@code TxPartGrammar.decoderVersionOfBlockArm}). The two frame a {@code RecD} record
+   * differently, so a Dijkstra body read at the Conway version is refused (WS77).
+   */
+  public static List<Transaction> decodeBodies(
+      MemorySegment segment, boolean preConway, int decoderVersion) {
     CborReader r = new CborReader(segment);
     List<Transaction> txs = new ArrayList<>();
     // WS75: each body ends where the node's decoder ends it (TxPartGrammar), not at a structural
-    // item boundary. Shelley to Conway frame the RecD records alike (decoder version below 12).
+    // item boundary.
     forEachItem(
         r,
         () ->
             txs.add(
                 decodeBody(
-                    TxPartGrammar.readPart(
-                        r, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION),
+                    TxPartGrammar.readPart(r, TxPartGrammar.Part.BODY, decoderVersion),
                     preConway)));
     return txs;
   }
@@ -1382,6 +1392,26 @@ public final class ConwayTx {
    */
   public static List<WitnessSet> decodeWitnessSets(MemorySegment segment) {
     return decodeWitnessSets(segment, 9);
+  }
+
+  /**
+   * As {@link #decodeWitnessSets(MemorySegment, int)}, for a block decoded at {@code
+   * decoderVersion}: each witness set ends where the node's decoder at that version ends it ({@link
+   * TxPartGrammar}) and is read normalized, so a redeemer's {@code ex_units} framed header-first
+   * ({@code 9f ff mem steps}, valid below 12) is read, not misplaced (WS77).
+   */
+  public static List<WitnessSet> decodeWitnessSets(
+      MemorySegment segment, int protocolMajor, int decoderVersion) {
+    CborReader r = new CborReader(segment);
+    List<WitnessSet> sets = new ArrayList<>();
+    forEachItem(
+        r,
+        () ->
+            sets.add(
+                decodeWitnessSet(
+                    TxPartGrammar.readPart(r, TxPartGrammar.Part.WITNESS_SET, decoderVersion),
+                    protocolMajor)));
+    return sets;
   }
 
   /**
