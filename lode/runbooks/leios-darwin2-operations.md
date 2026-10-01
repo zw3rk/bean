@@ -552,6 +552,99 @@ node logs a withdrawal it would have rejected, and it does not halt the follow. 
 while you re-seed. It does not repair reward balances, and it does not repair datum hashes. Leave
 enforcement on once the check says NOT AFFECTED for both.
 
+## 10. Diagnosing a block-path rejection (WS64 wedge forensics)
+
+Before WS64, a block bean wrongly rejected (the #156 class: a tightened rule disagrees with the
+network on one real block) reached the follow loop's generic reconnect catch. The log said only
+"connection ended ... reconnecting", identical to an ordinary network blip, while the follower
+reconnected and re-fetched the SAME point forever — a silent, permanent wedge. Since WS64 a
+rejection on the single-peer (`--target`) follow path logs one line like this, once per block hash:
+
+```
+⛔ REJECT cause=TREASURY_VALUE block=5a5a...5a5a slot=123456789 era=CONWAY kill-switch=-Dcardano.bean.treasuryValue.blockEnforce=true, or the general BEAN_ENFORCE_VALIDATION=0 or --monitor detail="[rejection] cause=TREASURY_VALUE block=5a5a...5a5a slot=123456789 era=CONWAY switch=-Dcardano.bean.treasuryValue.blockEnforce=true, or the general BEAN_ENFORCE_VALIDATION=0 or --monitor: 5a5a...5a5a: current_treasury_value 1499999999999999 != the ledger treasury 1500000000000000 (ConwayTreasuryValueMismatch) in tx 5a5a...5a5a"
+```
+
+The `block`/`slot`/`era`/`kill-switch` fields appear twice — once in the outer forensics line, once
+inside the rejecting rule's own exception message (`detail`). That is deliberate, not a bug: the
+inner copy is what reaches an operator through the OLD generic "connection ended" fallback too, for
+any path WS64 did not wrap. Read it once; the duplication costs nothing.
+
+Read it left to right:
+
+- **`cause`** — which rule rejected the block: a `MonitoredRule` name (`TREASURY_VALUE`,
+  `WITHDRAWALS_DELEGATED`, `INVALID_TX_RULES`, `REF_SCRIPT_BLOCK_CAP`, `OUTPUT_ADDRESS`,
+  `POOL_VRF_DUPLICATE`), `SCRIPT_INTEGRITY` (L-SDH), `PHASE2` (an `is_valid` disagreement), `HEADER`
+  (CONS-1 Praos validation), or `PHASE1_BASELINE` (an always-on phase-1 rule — inputs exist,
+  witnesses, value conservation, fee, size — with no opt-in switch of its own).
+- **`block` / `slot` / `era`** — the rejected block's identity. This is what you hand to a Koios
+  cross-check (below) or to the owner.
+- **`kill-switch`** — the exact lever that would have let this block through. When `cause` names a
+  `MonitoredRule` or `SCRIPT_INTEGRITY`, that property is named explicitly (it defaults OFF; it was
+  only rejecting because an owner opted it in for a soak). The GENERAL switch
+  (`BEAN_ENFORCE_VALIDATION=0` / `--monitor`) is always named too — it overrides every individual
+  switch, including a `PHASE1_BASELINE` or `PHASE2` or `HEADER` rejection, which have no switch of
+  their own.
+- **`detail`** — the rule's own message: the offending tx id and the declared-vs-computed values
+  (e.g. the declared `current_treasury_value` vs bean's ledger treasury above). A
+  `REF_SCRIPT_BLOCK_CAP` rejection has no tx id — it is a whole-block measurement.
+
+A wedge retries the same block on every reconnect. Only the FIRST sighting of a given block hash
+logs the full line above; every later sighting logs a short repeat instead:
+
+```
+⛔ REJECT block=5a5a...5a5a slot=123456789 cause=TREASURY_VALUE repeated 41 time(s) — see the first REJECT line above for the full detail
+```
+
+Seeing the counter climb without the box recovering on its own is itself the signal to act — do
+not wait for it to stop.
+
+### Saved evidence
+
+The first sighting also saves the raw block bytes and a small JSON sidecar — `cause`, `slot`,
+`era`, `blockHash`, and (when the rule has one) the structured ledger error that fired, as PUBLIC
+chain-derived values only (a treasury amount, a pool id, a VRF key hash, stake-key hashes, a tx
+id — never a key) — under:
+
+```
+<db-dir>/rejected-blocks/<slot>-<blockHashHex>.block
+<db-dir>/rejected-blocks/<slot>-<blockHashHex>.json
+```
+
+`<db-dir>` is `db/<net>` by default, or whatever `--db-dir` named. The directory is bounded (50
+captures, 256 MiB total, oldest evicted first) and is already covered by the repo-root `/db/`
+gitignore — it is node state, never commit it. A repeated rejection of the same block is NOT
+re-saved (the bytes do not change on a retry); the `.block`/`.json` pair from the first sighting is
+what you want.
+
+### /metrics
+
+`bean_block_rejections_total{rule="<cause>"}` is a per-cause cumulative counter, next to the
+multi-peer gate counters (`bean_multipeer_gate_*`). Unlike the log line, it is NOT rate-limited —
+every sighting counts, so a wedge keeps this climbing for as long as it is stuck. As with every
+cumulative counter (section 6), read it as the MARGINAL rate between two scrapes, never as a raw
+value: a non-zero rate sustained for more than a few minutes is a wedge, not a one-off divergence.
+
+### Deciding whether to flip a kill-switch
+
+1. **Cross-check the block against Koios first** (preview/preprod/mainnet; magic-164 has no public
+   Koios — see section 9's caveat). `cardano-cli` cannot query a Dijkstra ledger (section 1); use
+   `scripts/deploy-gate-check.sh` (section 9) or a direct N2C `LocalStateQuery` for the account/
+   input the `detail` names, and confirm the chain's value against the `detail` line's "computed"
+   side.
+2. **If the network's value matches `detail`'s declared side** (bean is wrong, the network is
+   right): this is a real false-reject. Flip the NAMED kill-switch (the specific `-D` property when
+   one is named; `BEAN_ENFORCE_VALIDATION=0` / `--monitor` otherwise) to unwedge the node now, and
+   open an owner issue citing the saved `.block`/`.json` — do not leave enforcement flipped off
+   silently; this is a soak-gate regression, not routine operation (see
+   `lode/reports/2026-09-24-master-remediation-checklist.md`, ISVALID-GAPS).
+3. **If bean's computed side matches Koios** (the declared/network side is itself wrong, or the
+   block is actually malicious): do NOT flip the switch. The rejection is correct; investigate the
+   peer instead (a stale/malicious upstream), not bean's rule.
+4. Prefer the NAMED per-rule switch over the general one when one exists — it unwedges this one
+   rule while every other rule (including baseline phase-1 and phase-2) keeps enforcing.
+   `BEAN_ENFORCE_VALIDATION=0` / `--monitor` is the blunt instrument: it disables ALL block-path
+   enforcement, including the baseline rules that have protected every mainnet block so far.
+
 ## Ratify gap — a skipped boundary enacts nothing
 
 This sits with section 9 (deploying the σ fixes to a snapshot-booted node) once that section is on
