@@ -410,19 +410,29 @@ final class TxEnvelopeArityAgreementTest {
   }
 
   @Test
-  void indefiniteEnvelopeIsRejectedByTheMonitorBandAndByBothEraDecoders() {
-    // StrictTxArityCheck's documented over-strictness: it rejects ALL indefinite envelopes (the
-    // node tolerates an exact-count indefinite record). The pin includes bean's own decoders so
-    // the "no new divergence" claim stays true: the lenient decoder mishandles the is_valid slot
-    // of an indefinite envelope and rejects it too, and DijkstraTx requires a definite 3/4.
+  void indefiniteEnvelopeIsAcceptedByEveryReaderIdentically() {
+    // Owner approval 2026-10-01 (C7, WS71): match upstream. decodeRecordNamed accepts an
+    // indefinite record that ends on the break (cardano-ledger a8202cd7f3 Decoder.hs:690-698), in
+    // Conway (Alonzo/Tx.hs:537-553) and Dijkstra (Dijkstra/Tx.hs:144-161) alike. Every reader
+    // accepts it and reads the same parts as from the definite record.
     Parts real = partSets().get(0);
-    byte[] indefinite =
-        envelope(false, 4, List.of(real.body(), real.wits(), TRUE_ITEM, NULL_ITEM), false);
+    List<byte[]> items = List.of(real.body(), real.wits(), TRUE_ITEM, NULL_ITEM);
+    byte[] indefinite = envelope(false, 4, items, false);
+    byte[] definite = envelope(true, 4, items, false);
 
-    assertThrows(CborException.class, () -> StrictTxArityCheck.inspect(indefinite));
-    assertThrows(CborException.class, () -> ConwayTx.decodeTransaction(indefinite));
-    assertThrows(IllegalStateException.class, () -> DijkstraTx.decodeTransaction(indefinite));
-    assertThrows(CborException.class, () -> StrictWireValidation.inspectStandalone(indefinite));
+    assertDoesNotThrow(() -> StrictTxArityCheck.inspect(indefinite));
+    assertDoesNotThrow(() -> StrictWireValidation.inspectStandalone(indefinite));
+    ConwayTx.DecodedTransaction reference = ConwayTx.decodeTransaction(definite);
+    ConwayTx.DecodedTransaction c = ConwayTx.decodeTransaction(indefinite);
+    DijkstraTx.DecodedTransaction d = DijkstraTx.decodeTransaction(indefinite);
+    assertArrayEquals(reference.rawBody(), c.rawBody());
+    assertArrayEquals(reference.rawWitnessSet(), c.rawWitnessSet());
+    assertArrayEquals(reference.rawAuxiliaryData(), c.rawAuxiliaryData());
+    assertArrayEquals(reference.rawBody(), d.rawBody());
+    assertArrayEquals(reference.rawWitnessSet(), d.rawWitnessSet());
+    assertArrayEquals(reference.rawAuxiliaryData(), d.rawAuxiliaryData());
+    assertTrue(c.valid());
+    assertTrue(d.valid());
   }
 
   @Test
