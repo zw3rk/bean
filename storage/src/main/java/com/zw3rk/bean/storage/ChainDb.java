@@ -1757,19 +1757,23 @@ public final class ChainDb implements AutoCloseable {
         return;
       }
       boolean valid;
+      String reason = "its header, hash or parent does not match the record";
       try {
         valid = volatileRecoveryValidator.isValid(b, expectedParentHash.clone());
       } catch (RuntimeException invalid) {
         valid = false;
+        reason = ImmutableDb.reasonOf(invalid); // e.g. a block this build's decoder refuses
       }
       if (!valid) {
+        // WS77 (WS75-REVIEW F6): name the block and the reason; an earlier build may have stored a
+        // block this build refuses. The re-follow is the re-sync of the last-k window.
         LOG.log(
             System.Logger.Level.WARNING,
             String.format(
-                "↻ fast-restart: volatile-fragment block %d fails header/body/hash/parent"
-                    + " integrity — discarding the whole fragment; the last-k window will be"
-                    + " re-followed from the network",
-                b.blockNo()));
+                "↻ fast-restart: volatile-fragment block %d (hash %s) at slot %d fails"
+                    + " header/body/hash/parent integrity: %s — discarding the whole fragment;"
+                    + " the last-k window will be re-followed from the network",
+                b.blockNo(), java.util.HexFormat.of().formatHex(b.hash()), b.slotNo(), reason));
         return;
       }
       expectedParentHash = b.hash();

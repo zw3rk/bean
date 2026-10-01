@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.NavigableMap;
@@ -766,17 +767,43 @@ public final class ImmutableDb implements AutoCloseable {
     e.verified = true;
   }
 
+  /**
+   * The refusal names the block (number, hash, slot), why it was refused, and the remedy (WS77,
+   * WS75-REVIEW F6). Two causes look alike here: bytes that no longer match the identity they are
+   * indexed under (media decay, a torn write), and a block an earlier build stored that this
+   * build's decoder refuses; the reason tells them apart. Either way the store cannot serve the
+   * block, and the remedy is the same.
+   */
   private StorageException refusal(StoredBlock block, RuntimeException cause) {
     String message =
         "settled content verification failed for block "
             + block.blockNo()
-            + " at slot "
+            + " (hash "
+            + HexFormat.of().formatHex(block.hash())
+            + ") at slot "
             + block.slotNo()
             + " in "
             + dir
-            + " — the stored bytes do not match the identity they are indexed under; re-sync"
-            + " this segment";
+            + ": "
+            + (cause == null
+                ? "the stored bytes do not match the identity they are indexed under"
+                : reasonOf(cause))
+            + " — this build cannot serve the block; re-sync this store from the network or a"
+            + " trusted snapshot";
     return cause == null ? new StorageException(message) : new StorageException(message, cause);
+  }
+
+  /** {@code Type: message} of {@code failure} and of each cause below it, innermost last. */
+  static String reasonOf(Throwable failure) {
+    StringBuilder reason = new StringBuilder();
+    Throwable t = failure;
+    for (int depth = 0; t != null && depth < 8; depth++, t = t.getCause()) {
+      if (depth > 0) {
+        reason.append(" <- ");
+      }
+      reason.append(t.getClass().getSimpleName()).append(": ").append(t.getMessage());
+    }
+    return reason.toString();
   }
 
   /** Publish a located record into both indices and advance the tip. */

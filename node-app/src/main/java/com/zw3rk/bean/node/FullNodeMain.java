@@ -634,20 +634,17 @@ public final class FullNodeMain {
    */
   static boolean validateRecoveredVolatileBlock(
       ImmutableDb.StoredBlock block, byte[] expectedParentHash) {
-    try {
-      BlockHeader header = BlockHeader.decode(block.header());
-      if (!header.isParsed()
-          || header.blockNo() != block.blockNo()
-          || header.slot() != block.slotNo()
-          || !Arrays.equals(header.headerHash(), block.hash())
-          || !Arrays.equals(header.prevHash(), expectedParentHash)) {
-        return false;
-      }
-      FetchedBlockVerifier.verify(block.body(), header, Point.at(block.slotNo(), block.hash()));
-      return true;
-    } catch (RuntimeException invalid) {
+    // A decoder's refusal propagates: the reload logs its reason (WS77, as for the settled store).
+    BlockHeader header = BlockHeader.decode(block.header());
+    if (!header.isParsed()
+        || header.blockNo() != block.blockNo()
+        || header.slot() != block.slotNo()
+        || !Arrays.equals(header.headerHash(), block.hash())
+        || !Arrays.equals(header.prevHash(), expectedParentHash)) {
       return false;
     }
+    FetchedBlockVerifier.verify(block.body(), header, Point.at(block.slotNo(), block.hash()));
+    return true;
   }
 
   /**
@@ -672,21 +669,20 @@ public final class FullNodeMain {
    * check covers Conway and Dijkstra, i.e. everything the store has written since Shelley.
    */
   static boolean verifySettledBlockContent(ImmutableDb.StoredBlock block) {
-    try {
-      BlockHeader header = BlockHeader.decode(block.header());
-      if (!header.isParsed()) {
-        return true; // Byron and other non-Praos eras carry no recomputable identity here
-      }
-      if (header.blockNo() != block.blockNo()
-          || header.slot() != block.slotNo()
-          || !Arrays.equals(header.headerHash(), block.hash())) {
-        return false;
-      }
-      FetchedBlockVerifier.verify(block.body(), header, Point.at(block.slotNo(), block.hash()));
-      return true;
-    } catch (RuntimeException corrupt) {
+    // A refusal by a decoder propagates: the store wraps it, so the operator reads the decoder's
+    // reason, not only "refused" (WS77). An earlier build may have stored a block this build's
+    // decoder refuses (WS75-REVIEW F6).
+    BlockHeader header = BlockHeader.decode(block.header());
+    if (!header.isParsed()) {
+      return true; // Byron and other non-Praos eras carry no recomputable identity here
+    }
+    if (header.blockNo() != block.blockNo()
+        || header.slot() != block.slotNo()
+        || !Arrays.equals(header.headerHash(), block.hash())) {
       return false;
     }
+    FetchedBlockVerifier.verify(block.body(), header, Point.at(block.slotNo(), block.hash()));
+    return true;
   }
 
   /**

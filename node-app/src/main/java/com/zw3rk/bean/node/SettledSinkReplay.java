@@ -209,13 +209,14 @@ public final class SettledSinkReplay {
     try {
       return read.get();
     } catch (StorageException refused) {
+      // The refusal names the block's hash and slot and the reason (WS77): bytes that no longer
+      // match their identity (media decay, a torn write), or a block an earlier build stored that
+      // this build's decoder refuses (WS75-REVIEW F6).
       LOG.log(
           System.Logger.Level.ERROR,
           String.format(
-              "⚠ fast-restart: the local chain store REFUSED block %s — its stored bytes no longer"
-                  + " match the identity they are indexed under (media decay / torn write). The"
-                  + " replay stops here and the follow re-fetches from the network; re-sync this"
-                  + " store to clear it: %s",
+              "⚠ fast-restart: the local chain store REFUSED block %s. The replay stops here;"
+                  + " re-sync this store to clear it: %s",
               blockNo < 0 ? "<first>" : Long.toString(blockNo), refused.getMessage()));
       return Optional.empty();
     }
