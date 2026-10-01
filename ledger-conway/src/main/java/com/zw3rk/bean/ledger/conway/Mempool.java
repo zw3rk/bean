@@ -1247,8 +1247,22 @@ public final class Mempool {
   // is the explicit construction/test seam used before any future owner-authorised flip.
   private boolean strictWireEnforce = StrictWireValidation.enforcementConfigured();
 
-  // ADR-05/06/07 owner-gated posture, mirrored on every validator this mempool constructs.
-  private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
+  // ADR-05/06/07 posture, mirrored on every validator this mempool constructs (admission AND
+  // forge: the forge-subset re-check and phase-2 evaluation both thread this same field — see
+  // evaluatePhase2/Phase2Job below). L-DISJ-ENABLE (WS65, 2026-10-01, owner decision): default-on
+  // (a kill-switch, -Dcardano.bean.script-plan.enforce=false reverts to the pre-flip opt-in-off
+  // shape) now that a count-mode replay over real preview (5,668 txs) and preprod (94,040 txs)
+  // found zero divergences. The follow/block path is unaffected: LedgerValidator's OWN field
+  // (used by the BlockValidator-constructed follow validator) still reads
+  // ScriptPurposePlan.enforcementConfigured() directly, unchanged (still opt-in off) — see
+  // ScriptPurposePlan's class javadoc.
+  private boolean scriptPlanEnforce = defaultScriptPlanEnforceAtAdmission();
+
+  /** {@link #scriptPlanEnforce}'s default: true unless explicitly set to {@code false}. */
+  private static boolean defaultScriptPlanEnforceAtAdmission() {
+    String value = System.getProperty(ScriptPurposePlan.ENFORCE_PROPERTY);
+    return value == null || Boolean.parseBoolean(value);
+  }
 
   // ADR-04 owner-gated posture, mirrored on every validator this mempool constructs.
   private boolean bootstrapWitnessEnforce = false;

@@ -37,17 +37,24 @@ import java.util.Set;
  * validity-tag classification therefore consume one representation instead of independently
  * reconstructing overlapping subsets.
  *
- * <p>The enforcement property is intentionally owner-gated and default off. Building a plan is
- * side-effect free; only {@link #enforce} changes acceptance when explicitly enabled.
+ * <p>Building a plan is side-effect free; only {@link #enforce} changes acceptance. L-DISJ-ENABLE
+ * (WS65, 2026-10-01, owner decision): {@link #ENFORCE_PROPERTY} is a kill-switch for {@link
+ * Mempool}'s own admission/forge posture (default-on there — see that field); the follow/block path
+ * ({@link LedgerValidator#followScriptPlan}) stays COUNT-ONLY, governed independently by {@link
+ * #COUNT_PROPERTY} (also now default-on). {@link #enforcementConfigured()} below keeps its original
+ * pure opt-in shape for every OTHER caller (the block path's own {@code scriptPlanEnforce} field,
+ * {@code Phase2Validator}'s public overload, diagnostics/dry-run tools) — those must stay off until
+ * their own soak evidence is in.
  */
 public final class ScriptPurposePlan {
 
   public static final String ENFORCE_PROPERTY = "cardano.bean.script-plan.enforce";
 
   /**
-   * Count-only gate for the block path. Off by default, and it never changes acceptance: a
-   * failure is logged and counted, then the transaction applies as the chain says. Enforcement
-   * stays {@link #ENFORCE_PROPERTY}.
+   * Count-only gate for the block path. Never changes acceptance: a failure is logged and counted,
+   * then the transaction applies as the chain says. Enforcement stays {@link #ENFORCE_PROPERTY}.
+   * L-DISJ-ENABLE (WS65, 2026-10-01, owner decision): on by default — {@link #countConfigured()} is
+   * now a kill-switch ({@code =false} turns counting off too).
    */
   public static final String COUNT_PROPERTY = "cardano.bean.script-plan.count";
 
@@ -108,9 +115,14 @@ public final class ScriptPurposePlan {
     return Boolean.getBoolean(ENFORCE_PROPERTY);
   }
 
-  /** True only when the process asked to count plan failures without enforcing them. */
+  /**
+   * Whether the follow/block path counts (never rejects on) a script-purpose-plan failure.
+   * L-DISJ-ENABLE (WS65, 2026-10-01, owner decision): true unless the process explicitly set {@link
+   * #COUNT_PROPERTY} to {@code false}.
+   */
   public static boolean countConfigured() {
-    return Boolean.getBoolean(COUNT_PROPERTY);
+    String value = System.getProperty(COUNT_PROPERTY);
+    return value == null || Boolean.parseBoolean(value);
   }
 
   /**
