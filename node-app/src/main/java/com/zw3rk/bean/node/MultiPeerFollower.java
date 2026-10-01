@@ -431,7 +431,8 @@ public final class MultiPeerFollower {
    * abandoned read finishes (or hits the 60 s mux timeout) on its own unmounted vthread and is
    * discarded, while {@link #withinBudget} returns to release {@code selectionMonitor}. Safe to
    * share across co-resident networks: holds no per-network state; sizing is process-wide by
-   * design.
+   * design. A task here is per-connection work: it reads one peer's session and, since WS81, checks
+   * the bodies it read ({@link #checkOnFetchTask}).
    */
   private static final java.util.concurrent.ExecutorService REORG_FETCH_POOL =
       java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor();
@@ -4596,7 +4597,9 @@ public final class MultiPeerFollower {
    * half-switched, so an {@link Error} inside it halts the node (NodeFatal) instead of ending only
    * the thread it happened to run on. Every exception keeps its existing handling: the ticker
    * counts it ({@link #runSelectionTick}), a peer thread reconnects ({@link #runPeer}), and the
-   * reorg rolls the store and the sinks back first ({@link ReorgCoordinator}).
+   * reorg rolls the store and the sinks back first ({@link ReorgCoordinator}). A peer's fetched
+   * body is checked on the per-connection fetch task (WS81, {@link #checkOnFetchTask}), so a body
+   * that fails its check ends that peer's connection and never reaches this guard.
    */
   void selectAndMaybeSwitch() {
     try {
@@ -5331,17 +5334,15 @@ public final class MultiPeerFollower {
    * that has since started on the same session. {@code whenComplete} remains registered for the
    * timeout path (and as a harmless, no-op-if-already-gone backstop otherwise).
    */
-  private Optional<List<byte[]>> budgetedSessionFetch(
-      PeerSession session,
-      Object token,
-      java.util.concurrent.Callable<Optional<List<byte[]>>> fetch) {
-    java.util.concurrent.CompletableFuture<Optional<List<byte[]>>> cf =
+  private <T> Optional<T> budgetedSessionFetch(
+      PeerSession session, Object token, java.util.concurrent.Callable<Optional<T>> fetch) {
+    java.util.concurrent.CompletableFuture<Optional<T>> cf =
         java.util.concurrent.CompletableFuture.supplyAsync(
             () -> {
               try {
                 return fetch.call();
               } catch (Exception e) {
-                return Optional.<List<byte[]>>empty(); // a throwing fetch is a failed fetch
+                return Optional.<T>empty(); // a throwing fetch is a failed fetch
               }
             },
             REORG_FETCH_POOL);
@@ -5353,7 +5354,7 @@ public final class MultiPeerFollower {
     Runnable removeThisSlot = () -> fetchInFlight.remove(session, token);
     cf.whenComplete((r, e) -> fetchSlotRelease.accept(removeThisSlot));
     try {
-      Optional<List<byte[]>> result =
+      Optional<T> result =
           cf.get(REORG_FETCH_BUDGET_MILLIS, java.util.concurrent.TimeUnit.MILLISECONDS);
       // Completed within budget: this attempt is DONE. Release now rather than trust whenComplete's
       // ordering relative to the get() we just returned from.
@@ -5381,6 +5382,8 @@ public final class MultiPeerFollower {
    * Fetch the whole run's bodies from this peer in ONE batched BlockFetch (fetch-on-select), then
    * bundle them with their validated headers. Empty (→ retry on reconnect) if the fetch came up
    * short — e.g. the relay dropped mid-batch — or a body does not match the header that names it.
+   * WS81: the bodies are checked on the per-connection fetch task ({@link #checkOnFetchTask}), and
+   * a body that fails the check ends this peer's connection.
    */
   ChainDbReorgExecutor.BranchBuilder branchBuilderFor(PeerSession session) {
     return headers -> {
@@ -5410,12 +5413,14 @@ public final class MultiPeerFollower {
       // mux
       // timeout (which froze the adopted tip → forge-on-fork orphans + deep reorgs). On budget
       // expiry the read is abandoned to its own vthread and we fall through to CANNOT_FETCH below.
-      Optional<List<byte[]>> fetched =
+      Optional<CheckedFetch> fetched =
           budgetedSessionFetch(
               session,
               token,
               () ->
-                  Optional.ofNullable(
+                  checkOnFetchTask(
+                      session,
+                      headers,
                       session.fetchRange(
                           Point.at(first.slot(), first.headerHash()),
                           Point.at(last.slot(), last.headerHash()))));
@@ -5427,33 +5432,32 @@ public final class MultiPeerFollower {
             headers, String.format("TIMEOUT/abandoned (>%dms)", REORG_FETCH_BUDGET_MILLIS));
         return Optional.empty();
       }
-      List<byte[]> bodies = fetched.get();
-      if (bodies.size() != headers.size()) {
-        logFetchFailure(
-            headers,
-            String.format("SHORT fetch — got %d/%d bodies", bodies.size(), headers.size()));
-        return Optional.empty(); // short/failed/timed-out fetch — leave the chain, retry next tick
+      List<FetchedBlockVerifier.VerifiedBlock> checked;
+      switch (fetched.get()) {
+        case CheckedFetch.Short shortFetch -> {
+          logFetchFailure(
+              headers,
+              String.format("SHORT fetch — got %d/%d bodies", shortFetch.got(), headers.size()));
+          return Optional
+              .empty(); // short/failed/timed-out fetch — leave the chain, retry next tick
+        }
+        case CheckedFetch.Rejected rejected -> {
+          // The fetch task already ended this peer's connection (counted, logged).
+          BlockHeader h = rejected.at();
+          logFetchFailure(
+              headers,
+              String.format(
+                  "VERIFY-FAIL at block %d slot %d: %s — the peer's connection ended",
+                  h.blockNo(), h.slot(), rejected.cause()));
+          return Optional.empty();
+        }
+        case CheckedFetch.Verified verified -> checked = verified.blocks();
       }
       com.zw3rk.bean.node.leios.LeiosIngestProbe.fetched(headers); // off by default
       List<ReorgCoordinator.ForkBlock> out = new ArrayList<>(headers.size());
       for (int i = 0; i < headers.size(); i++) {
         BlockHeader h = headers.get(i);
-        byte[] fetchedBody = bodies.get(i);
-        FetchedBlockVerifier.VerifiedBlock verified;
-        try {
-          verified =
-              verifyFetchedForkBlock(
-                  fetchedBody,
-                  h,
-                  maxBlockBodySize.getAsLong(), // AR4-02: receive-side body-size ceiling
-                  blockBodySizeJudge,
-                  StrictWireValidation.enforcementConfigured());
-        } catch (RuntimeException corrupt) {
-          logFetchFailure(
-              headers,
-              String.format("VERIFY-FAIL at block %d slot %d: %s", h.blockNo(), h.slot(), corrupt));
-          return Optional.empty();
-        }
+        FetchedBlockVerifier.VerifiedBlock verified = checked.get(i);
         // Store the BARE cardanoBlock arm — the verifier accepts BlockFetch's #6.24(...) wrapper
         // and returns the storage form, after binding the body to the validated header.
         byte[] body = verified.bareBlock();
@@ -5480,10 +5484,78 @@ public final class MultiPeerFollower {
     };
   }
 
+  /** WS81: the per-connection role a fetched body that fails its check is counted under. */
+  static final String FETCHED_BODY_CHECK_ROLE = "fetched-body-check";
+
+  /** WS81: what one budgeted fetch brought back, checked on the per-connection fetch task. */
+  private sealed interface CheckedFetch {
+    /** The peer returned {@code got} bodies for a different number of headers. */
+    record Short(int got) implements CheckedFetch {}
+
+    /** The body for {@code at} failed its check; the peer's connection has been ended. */
+    record Rejected(BlockHeader at, Throwable cause) implements CheckedFetch {}
+
+    /** Every body matched the header that named it, in order. */
+    record Verified(List<FetchedBlockVerifier.VerifiedBlock> blocks) implements CheckedFetch {}
+  }
+
+  /**
+   * WS81 item 1 (owner decision 2026-10-01): check each fetched body against the header that named
+   * it ({@link #verifyFetchedForkBlock}) on the per-connection fetch task, right after the read.
+   *
+   * <p><b>Upstream.</b> The BlockFetch client checks a block against its header on the per-peer
+   * client thread and throws on a mismatch ({@code ouroboros-network-1.2.0.0} {@code
+   * ouroboros-network/lib/Ouroboros/Network/BlockFetch/Client.hs:257-258}: {@code unless
+   * (blockMatchesHeader header block) $ throwIO BlockFetchProtocolFailureInvalidBody}). A
+   * mini-protocol exception closes the bearer, and the rethrow policy ends only that peer ({@code
+   * framework/lib/Ouroboros/Network/RethrowPolicy.hs:14-18}; no policy names this exception, so it
+   * is {@code ShutdownPeer}, {@code :69-70}).
+   *
+   * <p><b>Before.</b> The check ran on the caller, inside fork selection — the {@code chain-select}
+   * ticker or a peer's flush — which WS78 made node-wide. An {@link Error} from one peer's body
+   * then halted the node, and an invalid body only skipped the candidate and kept the connection.
+   *
+   * <p><b>Now.</b> Any failure of the check — an exception (an invalid body) or an {@link Error} —
+   * ends THIS peer's connection, counted under {@link #FETCHED_BODY_CHECK_ROLE} and logged with the
+   * peer and the cause. It never reaches fork selection, so it never halts the node, and the tick
+   * goes on to the next candidate (DEF-01). Nothing shared is changed before the check passes: the
+   * bodies reach the chain store only through the {@link ReorgCoordinator} afterwards.
+   *
+   * @param bodies what {@link PeerSession#fetchRange} returned ({@code null} ⇒ a failed fetch)
+   */
+  private Optional<CheckedFetch> checkOnFetchTask(
+      PeerSession session, List<BlockHeader> headers, List<byte[]> bodies) {
+    if (bodies == null) {
+      return Optional.empty();
+    }
+    if (bodies.size() != headers.size()) {
+      return Optional.of(new CheckedFetch.Short(bodies.size()));
+    }
+    List<FetchedBlockVerifier.VerifiedBlock> verified = new ArrayList<>(headers.size());
+    for (int i = 0; i < headers.size(); i++) {
+      BlockHeader h = headers.get(i);
+      try {
+        verified.add(
+            verifyFetchedForkBlock(
+                bodies.get(i),
+                h,
+                maxBlockBodySize.getAsLong(), // AR4-02: receive-side body-size ceiling
+                blockBodySizeJudge,
+                StrictWireValidation.enforcementConfigured()));
+      } catch (Throwable failed) {
+        PeerThreadFailures.connectionFailed(
+            FETCHED_BODY_CHECK_ROLE, peerLabelOf(session), failed, session);
+        return Optional.of(new CheckedFetch.Rejected(h, failed));
+      }
+    }
+    return Optional.of(new CheckedFetch.Verified(verified));
+  }
+
   /**
    * The multi-peer fetch boundary for one fork block: the CONS-3 binding of body to header with the
    * AR4-02 ceiling, the D-BSIZE judge (count-only unless enforced), then the H-06 strict-wire gate.
-   * Package-visible so a test drives the sequence the fork fetch runs.
+   * Package-visible so a test drives the sequence the fork fetch runs. Runs on the per-connection
+   * fetch task ({@link #checkOnFetchTask}).
    */
   static FetchedBlockVerifier.VerifiedBlock verifyFetchedForkBlock(
       byte[] fetchedBody,
