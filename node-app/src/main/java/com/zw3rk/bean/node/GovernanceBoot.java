@@ -406,6 +406,12 @@ final class GovernanceBoot {
       // (the parameters stay on the floor, as the live tip's do).
       blockValidatorForEnact.followFrozenPulserMajor(ratifyMonitor);
     }
+    // WS80: GetProposals serves the pulser this monitor froze for the tip's epoch, as a stock node
+    // serves its DRep pulser's proposals (Api/State/Query.hs:417-432 at a8202cd7f3).
+    if (snapshotQueryState != null) {
+      snapshotQueryState.bindPulserProposals(
+          ratifyMonitor::pulserProposals, seed.epochs()::epochOf);
+    }
     return ratifyMonitor;
   }
 
@@ -1484,13 +1490,12 @@ final class GovernanceBoot {
       final GovernanceTracker gtForQueries = governanceTracker;
       snapshotQueryState.bindVoteDelegation(gtForQueries::delegationState);
       // Wire GetProposals (31), the 4th query `query stake-address-info` fires (gov-deposit
-      // column). Serve the snapshot's verbatim GovActionState CBOR (byte-exact, incl. the
-      // gasProposedIn/gasExpiresAfter fields), filtered to the proposals still live-tabled by the
-      // followed chain, THEN append proposals tabled by followed blocks AFTER the snapshot —
-      // re-serialised byte-exactly from the meta the live fold now records (gasProposedIn /
-      // gasExpiresAfter + the verbatim procedure; residual 2 closed). Best-effort: a decode
-      // hiccup
-      // leaves tag 31 answering the snapshot subset, never stalls the node.
+      // column). WS80: it serves the DRep pulser's proposals for the tip's epoch, as a stock node
+      // does — the snapshot's own pulser in the snapshot's epoch (bound here), the RATIFY monitor's
+      // freeze after a boundary (bound in buildRatifyMonitor). The snapshot's live GovActionStates
+      // give a snapshot-tabled proposal's procedure and epochs, and the live GovState is the
+      // fallback when no freeze exists. Best-effort: a decode hiccup leaves tag 31 answering
+      // empty, never stalls the node.
       if (snapshotStateBytes != null) {
         try {
           java.util.Map<com.zw3rk.bean.ledger.conway.Governance.GovActionId, byte[]>
@@ -1501,6 +1506,11 @@ final class GovernanceBoot {
               snapshotProposals,
               () -> gtForQueries.govState().tabledProposals().keySet(),
               gtForQueries::govState); // also serve post-snapshot proposals byte-exact (residual 2)
+          // WS80: in the snapshot's epoch GetProposals serves the snapshot's own DRep pulser.
+          snapshotQueryState.bindSnapshotPulser(
+              SnapshotLoader.loadEpoch(snapshotStateBytes),
+              SnapshotGovStateLoader.loadPulserGovActionStatesRaw(
+                  SnapshotLoader.rawConwayGovState(snapshotStateBytes)));
         } catch (RuntimeException e) {
           LOG.log(
               System.Logger.Level.WARNING,

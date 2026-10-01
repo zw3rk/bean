@@ -1324,6 +1324,20 @@ public final class RatifyMonitor implements BlockSink {
     return Set.copyOf(stored.gov().tabledProposals().keySet());
   }
 
+  /**
+   * WS80: the proposals, votes and meta of the pulser frozen at the boundary into {@code epoch},
+   * after that boundary's removals — what a stock node's {@code GetProposals} serves during {@code
+   * epoch} (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query.hs:417-432}: the DRep pulser's
+   * proposals, set by {@code setFreshDRepPulsingState}, {@code
+   * eras/conway/impl/src/Cardano/Ledger/Conway/Governance.hs:487}, {@code :510}). Empty when no
+   * freeze is stored for {@code epoch}.
+   */
+  public synchronized Optional<GovState> pulserProposals(long epoch) {
+    PulserFreeze stored = rememberedFreeze(epoch);
+    return stored == null ? Optional.empty() : Optional.ofNullable(stored.gov());
+  }
+
   private PulserFreeze rememberedFreeze(long epoch) {
     if (freezeEpochA == epoch) {
       return freezeA;

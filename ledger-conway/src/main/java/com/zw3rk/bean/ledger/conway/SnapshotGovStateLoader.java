@@ -295,6 +295,35 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * WS80: the {@code GovActionState} CBOR of each proposal in the snapshot's DRep pulser ({@code
+   * dRepPulsingState = [PulsingSnapshot, RatifyState]}, {@code PulsingSnapshot = [psProposals,
+   * …]}), keyed by gasId in pulser order — what a stock node's {@code GetProposals} serves at the
+   * snapshot point (cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query.hs:417-432}). They are the proposals
+   * and votes at the boundary into the snapshot's epoch; {@link #loadProposalGovActionStatesRaw}
+   * has the live ones.
+   */
+  public static Map<GovActionId, byte[]> loadPulserGovActionStatesRaw(byte[] rawConwayGovState) {
+    CborReader r = new CborReader(MemorySegment.ofArray(rawConwayGovState));
+    r.readArrayHeader(); // ConwayGovState = 7-element array
+    for (int i = 0; i <= 5; i++) {
+      r.skipValue(); // proposals, committee, constitution, cur/prev/future pparams
+    }
+    r.readArrayHeader(); // dRepPulsingState = [PulsingSnapshot, RatifyState]
+    r.readArrayHeader(); // PulsingSnapshot = [psProposals, psDRepDistr, psDRepState, psPoolDistr]
+    Map<GovActionId, byte[]> out = new LinkedHashMap<>();
+    forEachItem(
+        r,
+        () -> {
+          byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+          CborReader gr = new CborReader(MemorySegment.ofArray(raw));
+          gr.readArrayHeader(); // GovActionState 7-array
+          out.put(decodeGovActionId(gr), raw);
+        });
+    return out;
+  }
+
+  /**
    * {@code DRep} stake-distribution key: {@code [0,kh]} / {@code [1,sh]} (credentialed) / {@code
    * [2]} (always-abstain) / {@code [3]} (always-no-confidence) — upstream {@code EncCBOR DRep}
    * (cardano-ledger {@code DRep.hs}), the same wire as {@link DelegationCerts}'s certificate DReps.

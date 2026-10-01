@@ -99,14 +99,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // supplier returns the tracker's synchronized current state.
   private volatile Supplier<VoteDelegationState> voteDelegationSource;
 
-  // The snapshot's verbatim GovActionState CBOR keyed by gasId, in proposalsActions order — the
-  // byte-exact source for GetProposals (31). Set once at bootstrap (the snapshot proposals are
-  // static). Empty/absent ⇒ tag 31 answers the empty Seq.
+  // The snapshot's live GovActionState CBOR keyed by gasId, in proposalsActions order. WS80:
+  // GetProposals (31) reads a snapshot-tabled proposal's procedure and epochs from it (they do not
+  // change after tabling). Set once at bootstrap.
   private volatile Map<GovActionId, byte[]> snapshotProposalsRaw;
 
-  // A supplier of the gov-action ids still live-tabled (the GovernanceTracker's GovState), so a
-  // snapshot proposal the live fold has since enacted/expired is dropped from the reply. Null ⇒ no
-  // filtering (serve every snapshot proposal).
+  // A supplier of the gov-action ids still live-tabled. WS80: no longer read — the pulser decides
+  // which proposals GetProposals serves.
   private volatile Supplier<Set<GovActionId>> liveTabledIdsSource;
 
   // A supplier of the live GovState — the source of proposals tabled by a FOLLOWED block after the
@@ -115,6 +114,18 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   // closing residual 2. Null (or no meta-carrying proposals) ⇒ only the snapshot proposals are
   // served (the prior subset behaviour).
   private volatile Supplier<com.zw3rk.bean.ledger.conway.GovState> liveGovStateSource;
+
+  // WS80: GetProposals (31) serves what a stock node's queryProposals does — the DRep pulser's
+  // proposals for the tip's epoch, filtered by the requested ids (cardano-ledger a8202cd7f3
+  // libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query.hs:417-432). In the snapshot's epoch
+  // that is the snapshot's own pulser (stock-encoded, kept as held); after a boundary bean crossed,
+  // the RATIFY monitor's pulser freeze for the epoch. Null until bound.
+  private volatile Map<GovActionId, byte[]> snapshotPulserRaw;
+  private volatile long snapshotEpoch = Long.MIN_VALUE;
+  private volatile java.util.function.LongFunction<
+          java.util.Optional<com.zw3rk.bean.ledger.conway.GovState>>
+      pulserProposalsSource;
+  private volatile java.util.function.LongUnaryOperator slotToEpoch;
 
   // A read handle onto the real, live per-issuer op-cert counters (the multi-peer follow's
   // SettledNonceCheckpointer, seeded from the snapshot's own PraosState.ocertCounters and advanced
@@ -229,12 +240,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   }
 
   /**
-   * Bind the byte-exact source for {@code GetProposals} (31): the snapshot's verbatim {@code
-   * GovActionState} CBOR (keyed by gasId, in proposalsActions order — {@link
-   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}) and
-   * a supplier of the gov-action ids still live-tabled (so a snapshot proposal the followed chain
-   * has since enacted/expired is dropped). Called once from {@code FullNodeMain}; either argument
-   * {@code null} leaves the query answering the empty Seq.
+   * Bind the snapshot's live {@code GovActionState} CBOR (keyed by gasId — {@link
+   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadProposalGovActionStatesRaw}) and a
+   * supplier of the live-tabled ids (no longer read, WS80). See {@link #bindProposals(Map,
+   * Supplier, Supplier)}.
    */
   public void bindProposals(
       Map<GovActionId, byte[]> snapshotProposalsRaw, Supplier<Set<GovActionId>> liveTabledIds) {
@@ -242,14 +251,10 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   }
 
   /**
-   * As {@link #bindProposals(Map, Supplier)}, also binding the live {@link
-   * com.zw3rk.bean.ledger.conway.GovState} so {@code GetProposals} (31) additionally serves
-   * proposals tabled by a <b>followed block after the snapshot</b> — re-serialised byte-exactly
-   * from the meta the live fold now records ({@code gasProposedIn}/{@code gasExpiresAfter} + the
-   * verbatim procedure), appended after the snapshot proposals in {@code proposalsActions} order.
-   * This closes residual 2: with the live GovState bound, the reply is the <em>complete</em>,
-   * byte-exact set, not a snapshot-only subset. A {@code null} source keeps the prior snapshot-only
-   * behaviour.
+   * Bind the sources {@code GetProposals} (31) reads besides the pulser (WS80, {@link
+   * #proposalsCbor}): the snapshot's live {@code GovActionState}s, for a snapshot-tabled proposal's
+   * procedure and epochs, and the live {@link com.zw3rk.bean.ledger.conway.GovState}, served
+   * only when no pulser is known for the tip's epoch.
    */
   public void bindProposals(
       Map<GovActionId, byte[]> snapshotProposalsRaw,
@@ -258,6 +263,30 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     this.snapshotProposalsRaw = snapshotProposalsRaw;
     this.liveTabledIdsSource = liveTabledIds;
     this.liveGovStateSource = liveGovState;
+  }
+
+  /**
+   * WS80: bind the snapshot's own DRep pulser proposals ({@link
+   * com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader#loadPulserGovActionStatesRaw}) and the
+   * snapshot's epoch: {@code GetProposals} serves them, as held, while the tip is in that epoch.
+   */
+  public void bindSnapshotPulser(long snapshotEpoch, Map<GovActionId, byte[]> pulserRaw) {
+    this.snapshotPulserRaw = pulserRaw;
+    this.snapshotEpoch = snapshotEpoch;
+  }
+
+  /**
+   * WS80: bind the RATIFY monitor's pulser freeze per epoch ({@code RatifyMonitor.pulserProposals})
+   * and the slot→epoch map: after a boundary bean crossed, {@code GetProposals} serves the freeze
+   * for the tip's epoch.
+   */
+  public void bindPulserProposals(
+      java.util.function.LongFunction<
+              java.util.Optional<com.zw3rk.bean.ledger.conway.GovState>>
+          source,
+      java.util.function.LongUnaryOperator slotToEpoch) {
+    this.pulserProposalsSource = source;
+    this.slotToEpoch = slotToEpoch;
   }
 
   /**
@@ -556,49 +585,162 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   // ---- I5: GetProposals (31) ------------------------------------------------------------------
 
+  private static final System.Logger LOG = System.getLogger(SnapshotNodeQueryState.class.getName());
+
+  /** Proposals {@link #proposalsCbor} has warned it cannot serve (no procedure on record). */
+  private final Set<GovActionId> warnedNoProcedure =
+      java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+  /** The epoch {@link #proposalsCbor} last warned about serving a non-pulser view for. */
+  private volatile long warnedFallbackEpoch = Long.MIN_VALUE;
+
+  /**
+   * WS80: what a stock node's {@code queryProposals} answers (cardano-ledger {@code a8202cd7f3}
+   * {@code libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query.hs:417-432}): the DRep
+   * pulser's proposals — the proposals and votes at the boundary into the tip's epoch, after that
+   * boundary's removals ({@code eras/conway/impl/src/Cardano/Ledger/Conway/Governance.hs:487},
+   * {@code :510}) — in the pulser's order, filtered to the requested ids when the set is not empty.
+   *
+   * <ul>
+   *   <li>In the snapshot's epoch: the snapshot's own pulser ({@link #bindSnapshotPulser}), served
+   *       as held: a stock node wrote those bytes.
+   *   <li>After a boundary bean crossed: the RATIFY monitor's pulser freeze for the epoch ({@link
+   *       #bindPulserProposals}), each {@code GovActionState} built from the freeze's votes and the
+   *       proposal's procedure and epochs (its meta, or the snapshot's bytes for a proposal the
+   *       snapshot tabled), the procedure re-encoded as a stock node does.
+   *   <li>Neither (no RATIFY monitor, or no freeze for the epoch): the live proposals not tabled in
+   *       the tip's epoch, with live votes, and a warning once per epoch — the boundary's votes are
+   *       not known.
+   * </ul>
+   */
   @Override
   public byte[] proposalsCbor(byte[] govActionIdSetCbor) {
-    Map<GovActionId, byte[]> snap = snapshotProposalsRaw;
-    com.zw3rk.bean.ledger.conway.GovState liveGov =
-        liveGovStateSource == null ? null : liveGovStateSource.get();
-    boolean noSnapshot = snap == null || snap.isEmpty();
-    boolean noLive = liveGov == null || liveGov.postSnapshotProposalIds().isEmpty();
-    if (noSnapshot && noLive) {
-      return null; // nothing tabled → empty Seq (dispatcher emits [])
+    List<Map.Entry<GovActionId, byte[]>> pulser = pulserView();
+    if (pulser == null) {
+      return null; // nothing bound → the dispatcher emits the empty Seq
     }
-    // cardano-ledger's GetProposals returns proposalsActions = OMap.toStrictSeq (all tabled, in
-    // insertion order); the cli filters client-side, so the query argument is ignored. The reply is
-    // the snapshot proposals first (verbatim, byte-exact), then the proposals tabled by FOLLOWED
-    // blocks after the snapshot (re-serialised byte-exactly from the meta the live fold now
-    // records:
-    // gasProposedIn/gasExpiresAfter + the verbatim procedure) — residual 2 closed.
-    Supplier<Set<GovActionId>> liveSrc = liveTabledIdsSource;
-    Set<GovActionId> live = liveSrc == null ? null : liveSrc.get();
-    List<byte[]> ordered = new java.util.ArrayList<>();
-    if (!noSnapshot) {
-      // Snapshot proposals, dropping any the live fold has since enacted/expired (stale).
-      for (Map.Entry<GovActionId, byte[]> e : snap.entrySet()) {
-        if (live == null || live.contains(e.getKey())) {
-          ordered.add(e.getValue());
-        }
+    Set<GovActionId> wanted = decodeGovActionIdSet(govActionIdSetCbor);
+    List<byte[]> served = new java.util.ArrayList<>();
+    for (Map.Entry<GovActionId, byte[]> e : pulser) {
+      if (wanted.isEmpty() || wanted.contains(e.getKey())) {
+        served.add(e.getValue());
       }
     }
-    if (!noLive) {
-      // Post-snapshot proposals: build a byte-exact GovActionState from the captured meta + the
-      // live
-      // votes (split by voter role into the three GovActionState vote maps). Skip any that is also
-      // a
-      // snapshot proposal (a re-table cannot reuse a gasId, but guard defensively).
-      for (GovActionId id : liveGov.postSnapshotProposalIds()) {
-        if (snap != null && snap.containsKey(id)) {
-          continue;
-        }
-        liveGov
-            .proposalMeta(id)
-            .ifPresent(meta -> ordered.add(buildGovActionState(id, meta, liveGov)));
+    return StakingQueryCodec.encodeProposals(served);
+  }
+
+  /** The pulser's proposals for the tip's epoch, in order (see {@link #proposalsCbor}). */
+  private List<Map.Entry<GovActionId, byte[]>> pulserView() {
+    java.util.function.LongUnaryOperator toEpoch = slotToEpoch;
+    Long epoch = toEpoch == null ? null : toEpoch.applyAsLong(reader.tip().point().slotNo());
+    Map<GovActionId, byte[]> snapshotPulser = snapshotPulserRaw;
+    if (epoch != null && snapshotPulser != null && epoch == snapshotEpoch) {
+      return List.copyOf(snapshotPulser.entrySet());
+    }
+    var source = pulserProposalsSource;
+    if (epoch != null && source != null) {
+      Optional<com.zw3rk.bean.ledger.conway.GovState> frozen = source.apply(epoch);
+      if (frozen.isPresent()) {
+        return build(frozen.get(), id -> true);
       }
     }
-    return StakingQueryCodec.encodeProposals(ordered);
+    Supplier<com.zw3rk.bean.ledger.conway.GovState> liveSrc = liveGovStateSource;
+    com.zw3rk.bean.ledger.conway.GovState live = liveSrc == null ? null : liveSrc.get();
+    if (live == null) {
+      return null;
+    }
+    long fallbackEpoch = epoch == null ? Long.MAX_VALUE : epoch;
+    if (warnedFallbackEpoch != fallbackEpoch) {
+      warnedFallbackEpoch = fallbackEpoch;
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "GetProposals: no pulser freeze for epoch "
+              + (epoch == null ? "(unknown)" : epoch)
+              + " — serving the live proposals with live votes, not the boundary's a stock node"
+              + " serves (no RATIFY monitor, or it froze no pulser for this epoch)");
+    }
+    return build(
+        live,
+        id -> epoch == null || live.proposalMeta(id).map(m -> m.proposedIn() < epoch).orElse(true));
+  }
+
+  /** {@code GovActionState}s of {@code gov}'s tabled proposals that pass {@code keep}, in order. */
+  private List<Map.Entry<GovActionId, byte[]>> build(
+      com.zw3rk.bean.ledger.conway.GovState gov,
+      java.util.function.Predicate<GovActionId> keep) {
+    List<Map.Entry<GovActionId, byte[]>> out = new java.util.ArrayList<>();
+    for (GovActionId id : gov.tabledProposals().keySet()) {
+      if (!keep.test(id)) {
+        continue;
+      }
+      Optional<com.zw3rk.bean.ledger.conway.GovState.ProposalMeta> meta =
+          gov.proposalMeta(id).or(() -> snapshotMeta(id));
+      if (meta.isEmpty()) {
+        if (!warnedNoProcedure.add(id)) {
+          continue; // warned once for this proposal
+        }
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "GetProposals: proposal "
+                + HexFormat.of().formatHex(id.txId())
+                + "#"
+                + id.index()
+                + " has no procedure on record (no meta, not in the snapshot) and is not served");
+        continue;
+      }
+      out.add(Map.entry(id, buildGovActionState(id, meta.get(), gov)));
+    }
+    return out;
+  }
+
+  /**
+   * A snapshot-tabled proposal's procedure and epochs, read from the snapshot's {@code
+   * GovActionState} ({@code [id, cc, drep, spo, procedure, proposedIn, expiresAfter]}); they do not
+   * change after tabling.
+   */
+  private Optional<com.zw3rk.bean.ledger.conway.GovState.ProposalMeta> snapshotMeta(
+      GovActionId id) {
+    Map<GovActionId, byte[]> live = snapshotProposalsRaw;
+    Map<GovActionId, byte[]> pulser = snapshotPulserRaw;
+    byte[] raw = live == null ? null : live.get(id);
+    if (raw == null && pulser != null) {
+      raw = pulser.get(id);
+    }
+    if (raw == null) {
+      return Optional.empty();
+    }
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(raw));
+    r.readArrayHeader();
+    for (int i = 0; i < 4; i++) {
+      r.skipValue(); // id, committee, DRep and pool votes
+    }
+    byte[] procedure = r.readRawItem().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+    long proposedIn = r.readUInt();
+    long expiresAfter = r.readUInt();
+    return Optional.of(
+        new com.zw3rk.bean.ledger.conway.GovState.ProposalMeta(
+            proposedIn, expiresAfter, procedure));
+  }
+
+  /** The {@code Set GovActionId} query argument (tag 258 optional); empty for none / null. */
+  private static Set<GovActionId> decodeGovActionIdSet(byte[] cbor) {
+    Set<GovActionId> ids = new java.util.HashSet<>();
+    if (cbor == null || cbor.length == 0) {
+      return ids;
+    }
+    com.zw3rk.bean.cbor.CborReader r =
+        new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(cbor));
+    if (r.peekMajorType() == 6) {
+      r.readTag();
+    }
+    long n = r.readArrayHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      r.readArrayHeader();
+      byte[] txId = r.readByteString().toArray(java.lang.foreign.ValueLayout.JAVA_BYTE);
+      ids.add(new GovActionId(txId, (int) r.readUInt()));
+    }
+    return ids;
   }
 
   /**
