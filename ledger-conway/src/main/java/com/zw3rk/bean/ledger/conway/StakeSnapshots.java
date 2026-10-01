@@ -168,11 +168,12 @@ public final class StakeSnapshots {
    * just never visits the ones absent from {@link StakeSnapshot#stakeByPool()} (no delegated
    * credential at all). This method visits the pool set directly instead, defaulting a pool's
    * stake to zero when {@code stakeByPool} has no entry for it, so every registered pool becomes
-   * exactly one {@link PoolDistribution.PoolStake} candidate for {@link
-   * com.zw3rk.bean.consensus.leios.LeiosSeatCommittee} to seat — matching {@code
-   * leiosCandidates} precisely. The quorum denominator is the SAME {@code totalActiveStake} {@link
-   * #distributionOf} computes (the sum of delegated stake only): a zero-stake candidate
-   * contributes nothing to it, so adding one never changes the figure every peer agrees on.
+   * exactly one {@link PoolDistribution.PoolStake} candidate for the Leios seat selector to seat
+   * (ADR-0009: that selector is a consensus-module concern, out of this module's reach) —
+   * matching {@code leiosCandidates} precisely. The quorum denominator is the SAME {@code
+   * totalActiveStake} {@link #distributionOf} computes (the sum of delegated stake only): a
+   * zero-stake candidate contributes nothing to it, so adding one never changes the figure every
+   * peer agrees on.
    */
   public static PoolDistribution leiosCandidateDistributionOf(
       StakeSnapshot snapshot, Map<String, byte[]> vrfByPool) {
