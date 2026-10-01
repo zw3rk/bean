@@ -68,10 +68,6 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
   }
 
   /**
-   * Recompute {@code block_body_hash} = {@code Blake2b256( ‖ Blake2b256(segmentᵢ) )} over the body
-   * segments in order — the value the header commits to.
-   */
-  /**
    * The verbatim transaction bodies of segment 0, each ending where the node's decoder for this
    * block's era ends it (WS75, TxPartGrammar) — not at structural item boundaries.
    */
@@ -80,6 +76,10 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
         segments.get(0), TxPartGrammar.Part.BODY, TxPartGrammar.decoderVersionOfBlockArm(blockArm));
   }
 
+  /**
+   * Recompute {@code block_body_hash} = {@code Blake2b256( ‖ Blake2b256(segmentᵢ) )} over the body
+   * segments in order — the value the header commits to.
+   */
   public byte[] computedBodyHash() {
     byte[] concat = new byte[segments.size() * 32];
     int offset = 0;
