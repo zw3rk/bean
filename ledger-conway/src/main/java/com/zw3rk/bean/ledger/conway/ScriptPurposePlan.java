@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -171,9 +172,12 @@ public final class ScriptPurposePlan {
       int protocolMajor) {
     requireDisjointInputs(tx, protocolMajor);
 
-    LinkedHashMap<String, Provider> supplied = suppliedScripts(tx, witnesses, utxo);
-    Set<String> referenceHashes = referenceScriptHashes(tx, utxo);
-    List<Need> needs = scriptNeeds(tx, utxo);
+    // WS74-B: every pass below reads only the read set, so resolve it once (see readSet) instead
+    // of once per pass. `utxo` is not read again in this method.
+    Map<Transaction.Input, UtxoEntry> resolved = readSet(tx, utxo);
+    LinkedHashMap<String, Provider> supplied = suppliedScripts(tx, witnesses, resolved);
+    Set<String> referenceHashes = referenceScriptHashes(tx, resolved);
+    List<Need> needs = scriptNeeds(tx, resolved);
     Set<String> neededHashes = new LinkedHashSet<>();
     for (Need need : needs) {
       neededHashes.add(HEX.formatHex(need.hash()));
@@ -199,7 +203,7 @@ public final class ScriptPurposePlan {
     for (byte[] datum : witnesses.plutusDatums()) {
       datumHashes.add(HEX.formatHex(Blake2b.hash256(datum)));
     }
-    Set<String> allowedDatumHashes = allowedDatumHashes(tx, utxo);
+    Set<String> allowedDatumHashes = allowedDatumHashes(tx, resolved);
     List<Purpose> purposes = new ArrayList<>(needs.size());
     Set<Pointer> consumedRedeemers = new HashSet<>();
     Set<String> signers = Witnessing.presentKeyHashHexes(witnesses);
@@ -222,7 +226,8 @@ public final class ScriptPurposePlan {
         }
         consumedRedeemers.add(need.pointer());
         if (need.pointer().tag() == WitnessSet.Redeemer.Tag.SPEND) {
-          UtxoEntry spent = need.input() == null || utxo == null ? null : utxo.get(need.input());
+          UtxoEntry spent =
+              need.input() == null || resolved == null ? null : resolved.get(need.input());
           Transaction.Output.OutputDatum datum = spent == null ? null : spent.datum();
           if (datum == null || (datum.inline() == null && datum.hash() == null)) {
             // CIP-69: from PlutusV3 a spending datum is optional. Upstream flags a datum-less
@@ -292,6 +297,37 @@ public final class ScriptPurposePlan {
               allowedDatumHashes.stream().sorted().map(HEX::parseHex).toList()));
     }
     return new Plan(purposes);
+  }
+
+  /**
+   * WS74-B: the entries of the transaction's read set ({@link Transaction#readInputs()}, spending
+   * then reference inputs), each looked up in {@code utxo} exactly once; an absent entry is absent
+   * here too. Null when {@code utxo} is null (no UTxO: the passes skip it, as before).
+   *
+   * <p>The plan reads nothing else: script needs and spending datums come from the spending inputs,
+   * supplemental datums from the reference inputs, supplied reference scripts from both — and it
+   * read every one of these keys before, once per pass (up to five lookups of one input; at
+   * admission each one that is not a mempool-chained output falls through to the live tip UTxO).
+   * One lookup per key, from the same view with no mutation in between, gives every pass exactly
+   * the entry it read before, overlay semantics included: a mempool-chained output is visible and a
+   * base entry a held transaction spent is not. Measured with {@link AdmissionCostProbe} on the I6
+   * at-cap scenario ({@code Regression_ws74b_admission_cost_split}): the plan phase of a one-input
+   * candidate went from 3 base lookups to 1.
+   */
+  private static Map<Transaction.Input, UtxoEntry> readSet(
+      Transaction tx, Map<Transaction.Input, UtxoEntry> utxo) {
+    if (utxo == null) {
+      return null;
+    }
+    List<Transaction.Input> read = tx.readInputs();
+    Map<Transaction.Input, UtxoEntry> resolved = new HashMap<>(read.size() * 2);
+    for (Transaction.Input input : read) {
+      UtxoEntry entry = utxo.get(input);
+      if (entry != null) {
+        resolved.put(input, entry);
+      }
+    }
+    return resolved;
   }
 
   private record Pointer(WitnessSet.Redeemer.Tag tag, int index) {}
