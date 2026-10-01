@@ -130,6 +130,11 @@ final class GovernanceBoot {
     // pparam-enactment sub-plan. The live DRep-stake + SPO inputs come from the governance/ledger
     // trackers; the committee/expiry inputs are the seed's best-effort
     // (RatifySeed.bestEffortInputs).
+    //
+    // WS74: the served major reaches the block validator first, whether or not the monitor can be
+    // armed below. It used to be wired after the early return, so a snapshot boot without a RATIFY
+    // seed or trackers (fail-soft paths) judged every block under the compiled-in PV11.
+    wireServedProtocolMajor(blockValidatorForEnact, snapshotQueryState);
     if (ratifySeed == null || governanceTracker == null || ledgerStateTracker == null) {
       if (ledgerStateTracker != null) {
         LOG.log(
@@ -155,27 +160,6 @@ final class GovernanceBoot {
     // follow path (the served govActionDeposit now tracks the network — carve-out removed).
     if (blockValidatorForEnact != null) {
       blockValidatorForEnact.setRatifyEnact(ratifyEnact);
-      // BEAN-AR-20260818-41: cost phase-2 scripts under the ENACTED protocol version rather
-      // than
-      // the compiled-in PV11 constant. The served pparams array carries it at index 12 and
-      // Enact.applyHardFork maintains it through enactment, so this reads what the chain has
-      // actually enacted — not the block header's protocolMajor, which is the SIGNALLED version
-      // (bean's CONS-10 note records that trusting it already produced a false positive on
-      // Preview signalling PV12 over enacted PV11).
-      final SnapshotNodeQueryState pvSource = snapshotQueryState;
-      if (pvSource != null) {
-        blockValidatorForEnact.setEnactedProtocolMajor(
-            () -> {
-              try {
-                byte[] served = pvSource.protocolParametersCbor();
-                return served == null
-                    ? null
-                    : Math.toIntExact(Enact.protocolVersionOf(served).major());
-              } catch (RuntimeException unreadable) {
-                return null; // fall back to the compiled-in default rather than guess
-              }
-            });
-      }
     }
     final SnapshotNodeQueryState sqs = snapshotQueryState;
     // WS59 item 3: split out from ratifyEnactSink below, MINUS the reward-parameter staging — σ's
@@ -415,6 +399,32 @@ final class GovernanceBoot {
       blockValidatorForEnact.followFrozenPulser(ratifyMonitor);
     }
     return ratifyMonitor;
+  }
+
+  /**
+   * BEAN-AR-20260818-41: cost phase-2 scripts and gate the version-dependent block rules under the
+   * ENACTED protocol version rather than the compiled-in PV11 constant. The served pparams array
+   * carries it at index 12 and {@code Enact.applyHardFork} maintains it through enactment, so this
+   * reads what the chain has actually enacted — not the block header's protocolMajor, which is the
+   * SIGNALLED version (bean's CONS-10 note records that trusting it already produced a false
+   * positive on Preview signalling PV12 over enacted PV11). WS74: called unconditionally on a
+   * snapshot boot (see {@link #buildRatifyMonitor}); a no-op without a validator or served pparams.
+   */
+  static void wireServedProtocolMajor(
+      BlockValidator blockValidator, SnapshotNodeQueryState snapshotQueryState) {
+    if (blockValidator == null || snapshotQueryState == null) {
+      return;
+    }
+    final SnapshotNodeQueryState pvSource = snapshotQueryState;
+    blockValidator.setEnactedProtocolMajor(
+        () -> {
+          try {
+            byte[] served = pvSource.protocolParametersCbor();
+            return served == null ? null : Math.toIntExact(Enact.protocolVersionOf(served).major());
+          } catch (RuntimeException unreadable) {
+            return null; // fall back to the compiled-in default rather than guess
+          }
+        });
   }
 
   /**
