@@ -35,10 +35,9 @@ import java.util.function.Predicate;
  * This used to be one {@code List.of(...)} constant annotated "verified against the code, 2026-06".
  * By 2026-09 it was wrong in both directions: it still listed governance vote semantics and
  * pool-registration conservation, which the boot now <em>requires</em> ({@code
- * StatefulValidationWiring.wireLedgerStateIntoMempool}, {@code
- * blockValidator.requireGovState()}), and it omitted rules that really are open. A banner whose
- * whole job is honesty had become the least trustworthy line of the startup log, and nothing could
- * notice.
+ * StatefulValidationWiring.wireLedgerStateIntoMempool}, {@code blockValidator.requireGovState()}),
+ * and it omitted rules that really are open. A banner whose whole job is honesty had become the
+ * least trustworthy line of the startup log, and nothing could notice.
  *
  * <p>So every rule that has a runtime switch now carries a {@link Predicate} over the live {@link
  * Posture}, read off the node's own objects — arm the rule and the entry disappears by itself. The
@@ -93,20 +92,17 @@ public final class DeferredRules {
    * rule here is safe; the predicate decides whether an operator ever sees it.
    *
    * <p>Not listed, because they are CLOSED unconditionally: phase-2 {@code is_valid} on the block
-   * path (the HE-C6 flip, 2026-06-27 — default-on under the enforce posture, HE-C5 discharged) and
-   * the receive-side {@code block_body_size} CEILING, which now binds the declared field on both
-   * follow paths and the actual body as well (AR4-02 + F-TARGETSIZE).
+   * path (the HE-C6 flip, 2026-06-27 — default-on under the enforce posture, HE-C5 discharged), the
+   * receive-side {@code block_body_size} CEILING, which now binds the declared field on both follow
+   * paths and the actual body as well (AR4-02 + F-TARGETSIZE), and — as of WS65, 2026-10-01, owner
+   * decision — {@code script_data_hash} (L-SDH: {@code -Dcardano.bean.scriptIntegrity.blockEnforce}
+   * is now a kill-switch, default-on) and the four ISVALID-GAPS rules {@code treasuryValue}/{@code
+   * wdrlDelegated}/{@code invalidTxRules}/{@code refScriptBlockCap} (none of which were ever listed
+   * here separately: each binds at mempool admission unconditionally already, and only the
+   * block-path kill-switch flipped).
    */
   private static final List<Candidate> CATALOGUE =
       List.of(
-          new Candidate(
-              "script_data_hash",
-              "L-SDH: the mempool enforces the tx_body key-11 match (matched on 3,450 real"
-                  + " mainnet/preprod/preview txs); the block path counts and logs mismatches"
-                  + " (scriptIntegrityDivergenceCount) and rejects only with"
-                  + " -Dcardano.bean.scriptIntegrity.blockEnforce=true, pending a follow soak",
-              "HE-C3 (L-SDH): block path monitor-only until a follow soak shows zero mismatches",
-              posture -> true),
           new Candidate(
               "governance vote semantics",
               "DisallowedVoters / GovActionsDoNotExist / InvalidPrevGovActionId /"
@@ -139,9 +135,9 @@ public final class DeferredRules {
               posture -> !posture.strictWireEnforce()),
           new Candidate(
               "segregated body vector arity (block path)",
-              "the cross-segment invariants (StrictBlockVectorCheck) sit behind the same owner-gated"
-                  + " strict-wire boundary, so by default a short witness vector is padded rather"
-                  + " than refused",
+              "the cross-segment invariants (StrictBlockVectorCheck) sit behind the same"
+                  + " owner-gated strict-wire boundary, so by default a short witness vector is"
+                  + " padded rather than refused",
               "HE-B5 residue — the H-06 strict-wire enforce flip"
                   + " (-Dcardano.bean.strict-wire.enforce)",
               posture -> !posture.strictWireEnforce()),

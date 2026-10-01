@@ -47,4 +47,13 @@ final class DeferredRulesTest {
         DeferredRules.CURRENT.stream().anyMatch(d -> d.rule().contains("phase-2 is_valid")),
         "the phase-2 is_valid block-path gap is closed (HE-C6 flipped) — must not be deferred");
   }
+
+  @Test
+  void theScriptDataHashGapIsClosedNotDeferred() {
+    // WS65 (2026-10-01, owner decision): L-SDH's scriptIntegrity.blockEnforce is now default-on
+    // (a kill-switch, not an opt-in), so the honest self-report must NOT list it as deferred.
+    assertFalse(
+        DeferredRules.CURRENT.stream().anyMatch(d -> d.rule().contains("script_data_hash")),
+        "the script_data_hash block-path gap is closed (WS65 flip) — must not be deferred");
+  }
 }
