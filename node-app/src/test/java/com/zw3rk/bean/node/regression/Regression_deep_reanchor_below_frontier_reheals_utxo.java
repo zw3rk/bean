@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -245,7 +246,7 @@ final class Regression_deep_reanchor_below_frontier_reheals_utxo {
       assertFalse(view.containsKey(y), "the orphaned fork's output is gone after the re-anchor");
       assertTrue(view.containsKey(wc), "the canonical block's output is live");
       assertEquals(
-          HEX.formatHex(xOut),
+          HEX.formatHex(StockTxOut.encode(xOut)),
           view.containsKey(x) ? HEX.formatHex(view.get(x)) : "<ABSENT>",
           "X (funded at 101, spent only on the orphaned suffix) must be LIVE after the deep"
               + " re-anchor — the guard re-derived it from the canonical local chain");

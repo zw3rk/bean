@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.MultiForkUtxoSink;
@@ -220,7 +221,7 @@ final class Regression_utxo_reorg_below_fold_frontier_drops_utxo {
       // re-anchor
       // truncates it away and X — settled at the committed tip — survives.
       assertEquals(
-          HEX.formatHex(xOut),
+          HEX.formatHex(StockTxOut.encode(xOut)),
           view.containsKey(x) ? HEX.formatHex(view.get(x)) : "<ABSENT>",
           "X (funded at slot 101, spent only on the orphaned suffix) must be live after the deep"
               + " re-anchor to slot 101 — the orphan spend is above the durable tip so it is never"

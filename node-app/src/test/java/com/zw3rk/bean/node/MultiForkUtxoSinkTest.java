@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -169,6 +170,13 @@ final class MultiForkUtxoSinkTest {
     }
   }
 
+  /** The held outputs as a stock node serves them (WS80, StockTxOut). */
+  private static Map<Transaction.Input, byte[]> stock(Map<Transaction.Input, byte[]> held) {
+    Map<Transaction.Input, byte[]> out = new LinkedHashMap<>();
+    held.forEach((in, txOut) -> out.put(in, StockTxOut.encode(txOut)));
+    return out;
+  }
+
   /** Both the new (multi-fork-backed) view and the oracle must serve identical byTxIn/byAddress. */
   private static void assertViewsAgree(
       SnapshotUtxoLsm liveView,
@@ -178,7 +186,8 @@ final class MultiForkUtxoSinkTest {
     // 1) byTxIn over the whole reference live set — full TxIn->TxOut comparison, both vs ref.
     Map<Transaction.Input, byte[]> got = decodeUtxoMap(liveView.byTxIn(txInSetOf(ref.keySet())));
     Map<Transaction.Input, byte[]> orc = decodeUtxoMap(oracle.byTxIn(txInSetOf(ref.keySet())));
-    assertEquals(hexValues(ref), hexValues(orc), "oracle byTxIn diverged from reference " + when);
+    assertEquals(
+        hexValues(stock(ref)), hexValues(orc), "oracle byTxIn diverged from reference " + when);
     assertEquals(hexValues(orc), hexValues(got), "new path byTxIn diverged from oracle " + when);
 
     // 2) byAddress for a present address agrees between the two engines.
@@ -186,7 +195,8 @@ final class MultiForkUtxoSinkTest {
       byte[] addr = addressOf(ref.values().iterator().next());
       Map<Transaction.Input, byte[]> aNew = decodeUtxoMap(liveView.byAddress(addrSet(addr)));
       Map<Transaction.Input, byte[]> aOrc = decodeUtxoMap(oracle.byAddress(addrSet(addr)));
-      assertEquals(hexValues(aOrc), hexValues(aNew), "new path byAddress diverged from oracle " + when);
+      assertEquals(
+          hexValues(aOrc), hexValues(aNew), "new path byAddress diverged from oracle " + when);
     }
   }
 
@@ -214,7 +224,10 @@ final class MultiForkUtxoSinkTest {
       Transaction.Input created = new Transaction.Input(txId, 0);
       Map<Transaction.Input, byte[]> view =
           decodeUtxoMap(liveView.byTxIn(txInSetOf(List.of(created, spend))));
-      assertEquals(HEX.formatHex(out), HEX.formatHex(view.get(created)), "created output is live");
+      assertEquals(
+          HEX.formatHex(StockTxOut.encode(out)),
+          HEX.formatHex(view.get(created)),
+          "created output is live");
       assertFalse(view.containsKey(spend), "spent input is absent");
       assertEquals(101, sink.appliedPoint().orElseThrow().slot(), "applied point advanced");
 

@@ -26,6 +26,7 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -229,7 +230,7 @@ final class Regression_utxo_resume_loses_volatile_window {
         assertTrue(
             view.containsKey(t), "the follow block's output is live (forward apply composes)");
         assertEquals(
-            HEX.formatHex(xOut),
+            HEX.formatHex(StockTxOut.encode(xOut)),
             view.containsKey(x) ? HEX.formatHex(view.get(x)) : "<ABSENT>",
             "X (funded at slot 104, in the volatile window (102,105], never spent) must be LIVE"
                 + " after the from-db resume re-applies the window from the local chain — pre-fix"

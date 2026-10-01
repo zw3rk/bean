@@ -24,6 +24,7 @@ import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -133,7 +134,9 @@ final class Regression_single_peer_reorg_utxo_rollback {
           "X (funded at 101, spent only on the orphaned suffix) must be LIVE after the deep"
               + " re-anchor — the folded orphan spend must be rolled back");
       assertArrayEquals(
-          xOut, firstTxOut(impl.byTxIn(txInQuery(txidX, 0))), "the restored X TxOut is byte-exact");
+          StockTxOut.encode(xOut),
+          firstTxOut(impl.byTxIn(txInQuery(txidX, 0))),
+          "the restored X TxOut is byte-exact");
       assertEquals(
           1,
           mapSize(impl.byAddress(addrQuery(addrX))),

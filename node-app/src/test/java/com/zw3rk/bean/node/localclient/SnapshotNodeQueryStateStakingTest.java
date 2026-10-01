@@ -565,8 +565,13 @@ final class SnapshotNodeQueryStateStakingTest {
 
     SnapshotNodeQueryState s =
         new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
-    // Only idA is still live-tabled (idB was enacted/expired after the snapshot).
+    // WS80: the snapshot's DRep pulser holds idA only (idB was tabled after the boundary), and a
+    // stock node serves the pulser (Api/State/Query.hs:417-432 at a8202cd7f3).
+    java.util.LinkedHashMap<GovActionId, byte[]> pulser = new java.util.LinkedHashMap<>();
+    pulser.put(idA, gasA);
     s.bindProposals(snap, () -> java.util.Set.of(idA));
+    s.bindSnapshotPulser(0, pulser);
+    s.bindPulserProposals(epoch -> Optional.empty(), slot -> 0L);
 
     byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
     // Seq of one GovActionState (gasA verbatim): definite array header 0x81 then gasA bytes.
@@ -580,23 +585,29 @@ final class SnapshotNodeQueryStateStakingTest {
   void proposalsAppendsPostSnapshotProposalByteExact() {
     // Residual 2: a proposal tabled by a FOLLOWED block after the snapshot is served byte-exactly,
     // appended after the snapshot proposals, re-serialised from the live GovState meta.
-    byte[] snapGasBytes = new byte[] {(byte) 0x87, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07};
+    // WS80: a snapshot GovActionState in the stock form (no votes), so the pulser freeze rebuilds
+    // it byte-identically from its procedure and epochs.
     GovActionId snapId = new GovActionId(h28(0xaa), 0);
+    byte[] snapGasBytes =
+        new CborWriter()
+            .writeArrayHeader(7)
+            .writeArrayHeader(2)
+            .writeBytes(h28(0xaa))
+            .writeUInt(0)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeMapHeader(0)
+            .writeEncoded(stockProcedure(1_000_000L))
+            .writeUInt(290)
+            .writeUInt(320)
+            .toByteArray();
     java.util.LinkedHashMap<GovActionId, byte[]> snap = new java.util.LinkedHashMap<>();
     snap.put(snapId, snapGasBytes);
 
     // The followed-block proposal: id, verbatim procedure, epochs, plus one DRep-key Yes vote.
     byte[] txId = h28(0xbb);
     GovActionId liveId = new GovActionId(txId, 0);
-    byte[] procedure =
-        new CborWriter()
-            .writeArrayHeader(4)
-            .writeUInt(1_000_000L)
-            .writeBytes(new byte[29])
-            .writeArrayHeader(1)
-            .writeUInt(6) // InfoAction
-            .writeNull() // anchor
-            .toByteArray();
+    byte[] procedure = stockProcedure(1_000_000L);
     byte[] drepKey = h28(0xcc);
     var gov =
         new com.zw3rk.bean.ledger.conway.Governance.TxGovernance(
@@ -610,14 +621,24 @@ final class SnapshotNodeQueryStateStakingTest {
                     com.zw3rk.bean.ledger.conway.Governance.Role.DREP_KEY, drepKey),
                 Map.of(liveId, com.zw3rk.bean.ledger.conway.Governance.Vote.YES)));
     com.zw3rk.bean.ledger.conway.GovState live =
-        com.zw3rk.bean.ledger.conway.GovState.EMPTY.applyAll(
-            List.of(
-                new com.zw3rk.bean.ledger.conway.GovState.TxGov(
-                    txId, gov, List.of(procedure), 305, 30)));
+        com.zw3rk.bean.ledger.conway.GovState.seeded(
+                Map.of(
+                    snapId,
+                    new com.zw3rk.bean.ledger.conway.Governance.ProposalProcedure(
+                        1_000_000L,
+                        new byte[29],
+                        new com.zw3rk.bean.ledger.conway.Governance.GovAction.InfoAction())),
+                Map.of())
+            .applyAll(
+                List.of(
+                    new com.zw3rk.bean.ledger.conway.GovState.TxGov(
+                        txId, gov, List.of(procedure), 305, 30)));
 
     SnapshotNodeQueryState s =
         new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
     s.bindProposals(snap, () -> java.util.Set.of(snapId), () -> live);
+    // WS80: after the boundary into epoch 306 the RATIFY monitor's pulser freeze holds both.
+    s.bindPulserProposals(epoch -> Optional.of(live), slot -> 306L);
 
     byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
 
@@ -645,15 +666,7 @@ final class SnapshotNodeQueryStateStakingTest {
     // byte-exact.
     byte[] txId = h28(0xdd);
     GovActionId liveId = new GovActionId(txId, 0);
-    byte[] procedure =
-        new CborWriter()
-            .writeArrayHeader(4)
-            .writeUInt(2_000_000L)
-            .writeBytes(new byte[29])
-            .writeArrayHeader(1)
-            .writeUInt(6)
-            .writeNull()
-            .toByteArray();
+    byte[] procedure = stockProcedure(2_000_000L);
     var gov =
         new com.zw3rk.bean.ledger.conway.Governance.TxGovernance(
             List.of(
@@ -671,6 +684,8 @@ final class SnapshotNodeQueryStateStakingTest {
     SnapshotNodeQueryState s =
         new SnapshotNodeQueryState(pparamsWithKeyDeposit(), null, stubReader(), true);
     s.bindProposals(new java.util.LinkedHashMap<>(), () -> java.util.Set.of(), () -> live);
+    // WS80: after the boundary into epoch 301 the RATIFY monitor's pulser freeze holds it.
+    s.bindPulserProposals(epoch -> Optional.of(live), slot -> 301L);
 
     byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
     byte[] expectedGas =
@@ -690,6 +705,22 @@ final class SnapshotNodeQueryStateStakingTest {
   }
 
   // ---- helpers ------------------------------------------------------------------------------
+
+  /**
+   * An InfoAction proposal procedure in the stock form (WS80): deposit, account, action, anchor.
+   */
+  private static byte[] stockProcedure(long deposit) {
+    return new CborWriter()
+        .writeArrayHeader(4)
+        .writeUInt(deposit)
+        .writeBytes(new byte[29])
+        .writeArrayHeader(1)
+        .writeUInt(6) // InfoAction
+        .writeArrayHeader(2)
+        .writeText("https://")
+        .writeBytes(new byte[32]) // anchor
+        .toByteArray();
+  }
 
   /**
    * Encode a {@code Set<poolId>} query argument (a plain definite array of 28-byte byte strings).

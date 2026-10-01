@@ -26,6 +26,7 @@ import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.storage.BloomFilter;
@@ -189,9 +190,14 @@ final class SnapshotUtxoLsmDifferentialTest {
       sink.adoptHandle(forks.selected());
       Map<Transaction.Input, byte[]> viewA =
           decodeUtxoMap(sink.byTxIn(txInSetOf(List.of(three, baseAa))));
-      assertEquals(HEX.formatHex(out3), HEX.formatHex(viewA.get(three)), "A created (3,0)");
       assertEquals(
-          HEX.formatHex(tag0Conway), HEX.formatHex(viewA.get(baseAa)), "base (0xAA,0) live on A");
+          HEX.formatHex(StockTxOut.encode(out3)),
+          HEX.formatHex(viewA.get(three)),
+          "A created (3,0)");
+      assertEquals(
+          HEX.formatHex(StockTxOut.encode(tag0Conway)),
+          HEX.formatHex(viewA.get(baseAa)),
+          "base (0xAA,0) live on A");
 
       forks.adopt("B"); // O(1) switch
       sink.adoptHandle(forks.selected());
@@ -223,7 +229,7 @@ final class SnapshotUtxoLsmDifferentialTest {
       String when) {
     // 1) byTxIn over the WHOLE live set — a full TxIn->TxOut comparison.
     Map<Transaction.Input, byte[]> got = decodeUtxoMap(impl.byTxIn(txInSetOf(ref.keySet())));
-    assertEquals(hexValues(ref), hexValues(got), "byTxIn (full live set) diverged " + when);
+    assertEquals(hexValues(stock(ref)), hexValues(got), "byTxIn (full live set) diverged " + when);
 
     // 2) the just-spent input must read absent on both (a negative check).
     assertEquals(
@@ -239,7 +245,9 @@ final class SnapshotUtxoLsmDifferentialTest {
       // byTxIn returns the raw bytes; liveView returns the decoded entry — check both.
       Map<Transaction.Input, byte[]> one = decodeUtxoMap(impl.byTxIn(txInSetOf(List.of(key))));
       assertEquals(
-          HEX.formatHex(want), HEX.formatHex(one.get(key)), "byTxIn lookup diverged " + when);
+          HEX.formatHex(StockTxOut.encode(want)),
+          HEX.formatHex(one.get(key)),
+          "byTxIn lookup diverged " + when);
       assertEquals(true, impl.liveView().containsKey(key), "liveView.containsKey " + when);
       UtxoEntry liveEntry = impl.liveView().get(key);
       assertEquals(
@@ -267,8 +275,15 @@ final class SnapshotUtxoLsmDifferentialTest {
               refByAddr.put(in, txOut);
             }
           });
-      assertEquals(hexValues(refByAddr), hexValues(byAddr), "byAddress diverged " + when);
+      assertEquals(hexValues(stock(refByAddr)), hexValues(byAddr), "byAddress diverged " + when);
     }
+  }
+
+  /** The held outputs as a stock node serves them (WS80, StockTxOut). */
+  private static Map<Transaction.Input, byte[]> stock(Map<Transaction.Input, byte[]> held) {
+    Map<Transaction.Input, byte[]> out = new LinkedHashMap<>();
+    held.forEach((in, txOut) -> out.put(in, StockTxOut.encode(txOut)));
+    return out;
   }
 
   // ----------------------------------------------------------------- builders

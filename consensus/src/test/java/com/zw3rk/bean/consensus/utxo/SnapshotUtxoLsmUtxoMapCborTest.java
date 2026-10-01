@@ -24,6 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.storage.BloomFilter;
 import com.zw3rk.bean.storage.LsmUtxoStore;
@@ -108,7 +109,7 @@ class SnapshotUtxoLsmUtxoMapCborTest {
       byte[] txOut = conwayTxOut(addr, 1_000_000L + i);
       base.add(new RawUtxoStore.Entry(id, 0, txOut));
       inputs.add(new Transaction.Input(id, 0));
-      expected.put(new Transaction.Input(id, 0), HEX.formatHex(txOut));
+      expected.put(new Transaction.Input(id, 0), HEX.formatHex(StockTxOut.encode(txOut)));
     }
     try (RawUtxoStore raw = RawUtxoStore.build(dir.resolve("base"), base.iterator());
         LsmUtxoStore overlay = LsmUtxoStore.create(dir.resolve("overlay"), BPK)) {

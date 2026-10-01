@@ -741,7 +741,9 @@ final class StakingQueryCodecTest {
     // form): [gasId, ccVotes, drepVotes, poolVotes, procedure(verbatim), proposedIn, expiresAfter].
     byte[] txId = h28(0xaa);
     byte[] procedure =
-        hex("84 1a 00 0f 42 40 41 00 81 06 f6"); // a verbatim proposal_procedure stub
+        hex(
+            "84 1a 00 0f 42 40 41 00 81 06 82 68 68 74 74 70 73 3a 2f 2f 58 20"
+                + " 22".repeat(32)); // a proposal_procedure in the stock form (WS80)
     // One CC-hot key vote (Yes), no DRep votes, one pool vote (No).
     byte[] ccHotKey = h28(0xc1);
     byte[] poolKey = h28(0xd2);
@@ -789,7 +791,10 @@ final class StakingQueryCodecTest {
   void govActionStateSortsVoteMapKeysInOrd() {
     // Vote-map keys must be in cardano-ledger Map (Ord) order: pool key-hashes by unsigned bytes.
     byte[] txId = h28(0xee);
-    byte[] procedure = hex("80"); // procedure shape irrelevant to key ordering
+    byte[] procedure =
+        hex(
+            "84 1a 00 0f 42 40 41 00 81 06 82 68 68 74 74 70 73 3a 2f 2f 58 20"
+                + " 22".repeat(32)); // a stock-form procedure; its shape is irrelevant to ordering
     byte[] poolHi = h28(0xff);
     byte[] poolLo = h28(0x01);
     var poolVotes = new java.util.LinkedHashMap<byte[], Governance.Vote>();
