@@ -285,14 +285,14 @@ final class StakingQueryCodec {
    * {@link PoolParameters} (pledge/cost/margin/rewardAccount/owners/relays), and the network id (0
    * testnet / 1 mainnet) that fixes the reward-account address header.
    *
-   * <p><b>Byte-exact metadata + relays.</b> When the pool's {@link PoolParameters} carry the
-   * verbatim {@code relays}/{@code metadata} sub-CBOR captured at registration (the common case — a
-   * followed pool-registration cert, or a bootstrap {@code StakePoolState}), {@link
-   * #writeStakePool} re-emits those bytes <em>verbatim</em>, so fields 8 ({@code relays}) and 9
-   * ({@code metadata}) are byte-identical to the cardano-node reply. When the raw bytes are absent
-   * (a snapshot reward-state row, or a test fixture), it falls back to re-encoding {@link
-   * PoolParameters#relays} (lossy: a dual-stack relay was split / a nil-port relay dropped) and a
-   * {@code null} metadata — the prior best-effort behaviour. The other seven fields (id, vrf,
+   * <p><b>Held metadata + relays.</b> When the pool's {@link PoolParameters} carry the {@code
+   * relays}/{@code metadata} sub-CBOR captured at registration (the common case — a followed
+   * pool-registration cert, or a bootstrap {@code StakePoolState}), {@link #writeStakePool} writes
+   * those bytes as held, and the map writer re-encodes the whole value as a stock node does (WS80):
+   * a certificate's bytes need not be the stock form; a snapshot's already are. When the raw bytes
+   * are absent (a snapshot reward-state row, or a test fixture), it falls back to re-encoding
+   * {@link PoolParameters#relays} (lossy: a dual-stack relay was split / a nil-port relay dropped)
+   * and a {@code null} metadata — the prior best-effort behaviour. The other seven fields (id, vrf,
    * pledge, cost, margin, rewardAccount, owners) are always exact.
    */
   record StakePoolParam(byte[] poolId, byte[] vrfKeyHash, PoolParameters params, int networkId) {}
@@ -356,14 +356,23 @@ final class StakingQueryCodec {
     return w.toByteArray();
   }
 
-  /** Append a {@code map<poolId, StakePoolParams>}, keys in unsigned lexicographic order. */
+  /**
+   * Append a {@code map<poolId, StakePoolParams>}, keys in unsigned lexicographic order. Each value
+   * is the stock node's encoding of the pool's parameters (WS80): {@link #writeStakePool} writes
+   * the certificate's relays and metadata as held, which a stock node re-encodes ({@link
+   * com.zw3rk.bean.ledger.conway.StockShapes#STAKE_POOL_PARAMS}).
+   */
   private static void writePoolParamsMap(CborWriter w, List<StakePoolParam> pools) {
     List<StakePoolParam> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(StakePoolParam::poolId, UNSIGNED_BYTES));
     writeMapHeader(w, sorted.size());
     for (StakePoolParam p : sorted) {
       w.writeBytes(p.poolId());
-      writeStakePool(w, p);
+      CborWriter held = new CborWriter();
+      writeStakePool(held, p);
+      w.writeEncoded(
+          com.zw3rk.bean.ledger.conway.StockCbor.reencode(
+              com.zw3rk.bean.ledger.conway.StockShapes.STAKE_POOL_PARAMS, held.toByteArray()));
     }
     finishVarLen(w, sorted.size());
   }
