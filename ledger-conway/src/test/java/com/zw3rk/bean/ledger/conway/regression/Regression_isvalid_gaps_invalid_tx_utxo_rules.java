@@ -57,8 +57,8 @@ import org.junit.jupiter.api.Test;
  * chain-invalid transaction that declares a wrong deposit but balances at the real one is valid
  * upstream, and one that balances only at its declared coin is not.
  *
- * <p>The block path counts and logs these ({@link MonitoredRule#INVALID_TX_RULES}) and rejects
- * only when that rule is enforced.
+ * <p>The block path counts and logs these ({@link MonitoredRule#INVALID_TX_RULES}) and rejects only
+ * when that rule is enforced.
  */
 final class Regression_isvalid_gaps_invalid_tx_utxo_rules {
 
@@ -74,7 +74,10 @@ final class Regression_isvalid_gaps_invalid_tx_utxo_rules {
 
   @Test
   void aChainInvalidTxThatDoesNotBalanceIsCountedAndForfeitsItsCollateral() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): INVALID_TX_RULES now enforces by default;
+    // this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(UtxoEntry.ofCoin(FUNDED));
+    v.setBlockEnforce(MonitoredRule.INVALID_TX_RULES, false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(blockTx(FUNDED + 1, Certificates.NONE)));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.INVALID_TX_RULES));
     assertFalse(v.contains(COLLATERAL), "the collateral is consumed, as the chain says");
@@ -115,7 +118,10 @@ final class Regression_isvalid_gaps_invalid_tx_utxo_rules {
   @Test
   void aTxThatBalancesOnlyAtItsDeclaredDepositIsCounted() {
     // Declares 0 and pays 0: balanced by the declared coin, short by ppKeyDeposit upstream.
+    // Owner approval 2026-10-01 (WS65 pinned defaults): INVALID_TX_RULES now enforces by default;
+    // this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(UtxoEntry.ofCoin(FUNDED));
+    v.setBlockEnforce(MonitoredRule.INVALID_TX_RULES, false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(blockTx(FUNDED, registration(0))));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.INVALID_TX_RULES));
   }
@@ -124,8 +130,11 @@ final class Regression_isvalid_gaps_invalid_tx_utxo_rules {
 
   @Test
   void aChainInvalidTxMissingTheScriptOfItsRegularInputIsCounted() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): INVALID_TX_RULES now enforces by default;
+    // this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v =
         validator(new UtxoEntry(FUNDED, Credential.scriptHash(filled(28, 0x44)), MultiAsset.EMPTY));
+    v.setBlockEnforce(MonitoredRule.INVALID_TX_RULES, false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(blockTx(FUNDED, Certificates.NONE)));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.INVALID_TX_RULES));
   }
@@ -147,12 +156,7 @@ final class Regression_isvalid_gaps_invalid_tx_utxo_rules {
 
   private static Certificates registration(long declaredDeposit) {
     return new Certificates(
-        0,
-        0,
-        false,
-        0,
-        0,
-        List.of(new Cert.RegStaking(STAKER, OptionalLong.of(declaredDeposit))));
+        0, 0, false, 0, 0, List.of(new Cert.RegStaking(STAKER, OptionalLong.of(declaredDeposit))));
   }
 
   private static LedgerValidator validator(UtxoEntry spent) {
