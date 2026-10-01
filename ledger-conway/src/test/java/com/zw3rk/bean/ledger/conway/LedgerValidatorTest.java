@@ -1676,10 +1676,15 @@ final class LedgerValidatorTest {
 
     // AR4-03: the regular input must exist in the UTxO (bad-inputs is unconditional upstream),
     // else the tx is rejected for a missing input before the collateral-sufficiency check.
+    // Owner approval 2026-10-01 (WS65 pinned defaults): INVALID_TX_RULES now enforces value
+    // conservation on the chain-invalid branch by default, so `regular`'s coin must balance
+    // against the tx's declared fee (1_000_000) with no outputs — it used to be an arbitrary
+    // 10_000_000, irrelevant while that rule was count-only. The collateral-sufficiency intent
+    // this test exercises is unaffected: only `collateralIn`'s value (varied below) controls it.
     java.util.function.LongFunction<Map<Transaction.Input, UtxoEntry>> utxo =
         col -> {
           Map<Transaction.Input, UtxoEntry> u = new HashMap<>();
-          u.put(regular, UtxoEntry.ofCoin(10_000_000));
+          u.put(regular, UtxoEntry.ofCoin(1_000_000));
           u.put(collateralIn, UtxoEntry.ofCoin(col));
           return u;
         };
