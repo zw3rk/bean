@@ -442,24 +442,26 @@ public final class Phase2GenesisSoak {
     }
     for (Map.Entry<Integer, ScriptIntegrityTally> e : scriptIntegrity.entrySet()) {
       ScriptIntegrityTally t = e.getValue();
-      System.out.printf(
-          "[l-sdh] major=%d txs=%d notJudged=%d judged=%d declaredHash=%d"
-              + " declaredHashNoRedeemers=%d match=%d MISMATCH=%d | at-PV%d: judged=%d"
-              + " mismatch=%d%n",
-          e.getKey(),
-          t.transactions,
-          t.notJudged,
-          t.judged,
-          t.declaredHash,
-          t.declaredHashNoRedeemers,
-          t.matched,
-          t.mismatched,
-          Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
-          t.judgedAtDefault,
-          t.mismatchedAtDefault);
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "[l-sdh] major=%d txs=%d notJudged=%d judged=%d declaredHash=%d"
+                  + " declaredHashNoRedeemers=%d match=%d MISMATCH=%d | at-PV%d: judged=%d"
+                  + " mismatch=%d",
+              e.getKey(),
+              t.transactions,
+              t.notJudged,
+              t.judged,
+              t.declaredHash,
+              t.declaredHashNoRedeemers,
+              t.matched,
+              t.mismatched,
+              Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+              t.judgedAtDefault,
+              t.mismatchedAtDefault));
     }
     for (String d : scriptIntegrityDetails) {
-      System.out.println("[l-sdh] mismatch " + d);
+      LOG.log(System.Logger.Level.INFO, "[l-sdh] mismatch " + d);
     }
   }
 

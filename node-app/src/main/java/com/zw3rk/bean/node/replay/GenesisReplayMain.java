@@ -311,11 +311,13 @@ public final class GenesisReplayMain {
       }
       if (lsdh) {
         phase2Soak.enableScriptIntegrityReplay(lsdhOnly);
-        System.out.printf(
-            "[l-sdh] enabled — the block path's script_data_hash judgement per tx, at the block's"
-                + " protocol major and at PV%d%s%n",
-            com.zw3rk.bean.ledger.conway.Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
-            lsdhOnly ? " (no script evaluation)" : "");
+        LOG.log(
+            System.Logger.Level.INFO,
+            String.format(
+                "[l-sdh] enabled — the block path's script_data_hash judgement per tx, at the"
+                    + " block's protocol major and at PV%d%s",
+                com.zw3rk.bean.ledger.conway.Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+                lsdhOnly ? " (no script evaluation)" : ""));
       }
     }
 
