@@ -31,11 +31,14 @@ import com.zw3rk.bean.crypto.Ed25519;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerDiff;
 import com.zw3rk.bean.ledger.conway.LedgerValidator;
 import com.zw3rk.bean.ledger.conway.MultiAsset;
+import com.zw3rk.bean.ledger.conway.ScriptContextBuilder;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
+import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTx;
 import com.zw3rk.bean.ledger.dijkstra.DijkstraTxLevels;
 import com.zw3rk.bean.ledger.dijkstra.SubTransaction;
@@ -435,6 +438,25 @@ final class UtxoProjectionLedgerDifferentialTest {
       }
       for (Transaction.Input collateral : tx.collateral().inputs()) {
         seed.putIfAbsent(collateral, new UtxoEntry(10_000_000L, null, MultiAsset.EMPTY));
+      }
+      // WS74: an input a SPEND redeemer points at is locked by the script that redeemer runs. The
+      // chain's UTxO carries that payment credential, and UTXOW needs it: it is how the script is
+      // found as needed (ExtraneousScriptWitnesses) and which language view script_data_hash binds.
+      // Every fixture transaction with a redeemer supplies exactly one Plutus script.
+      List<WitnessSet.PlutusScript> scripts = new ArrayList<>();
+      scripts.addAll(blockTx.witnessSet().plutusV1Scripts());
+      scripts.addAll(blockTx.witnessSet().plutusV2Scripts());
+      scripts.addAll(blockTx.witnessSet().plutusV3Scripts());
+      if (scripts.size() == 1) {
+        Credential script = Credential.scriptHash(scripts.get(0).scriptHash());
+        List<Transaction.Input> sorted = ScriptContextBuilder.sortedInputs(tx.inputs());
+        for (WitnessSet.Redeemer redeemer : blockTx.witnessSet().redeemers()) {
+          if (redeemer.tag() == WitnessSet.Redeemer.Tag.SPEND && redeemer.index() < sorted.size()) {
+            Transaction.Input locked = sorted.get(redeemer.index());
+            UtxoEntry entry = seed.get(locked);
+            seed.put(locked, new UtxoEntry(entry.coin(), script, entry.assets()));
+          }
+        }
       }
     }
     return seed;
