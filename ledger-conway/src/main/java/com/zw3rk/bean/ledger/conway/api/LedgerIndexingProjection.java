@@ -320,7 +320,9 @@ public final class LedgerIndexingProjection {
 
   private static DeclaredBody declaredBody(
       Transaction transaction, byte[] rawBody, boolean hasExactRawBody) {
-    List<byte[]> rawOutputs = hasExactRawBody ? ConwayTx.rawOutputs(rawBody) : List.of();
+    // WS80: an output's exactCbor is its original bytes (ConwayTx.originalOutputs), never the
+    // normalized view the readers use.
+    List<byte[]> rawOutputs = hasExactRawBody ? ConwayTx.originalOutputs(rawBody) : List.of();
     List<Output> outputs = new ArrayList<>(transaction.outputs().size());
     for (int i = 0; i < transaction.outputs().size(); i++) {
       byte[] rawOutput = i < rawOutputs.size() ? rawOutputs.get(i) : null;
@@ -331,7 +333,8 @@ public final class LedgerIndexingProjection {
             .map(
                 output ->
                     projectOutput(
-                        output, hasExactRawBody ? ConwayTx.rawCollateralReturn(rawBody) : null));
+                        output,
+                        hasExactRawBody ? ConwayTx.originalCollateralReturn(rawBody) : null));
     List<LedgerTransactionProjection.Asset> mint =
         transaction.mint().quantities().entrySet().stream()
             .map(LedgerIndexingProjection::projectAsset)
@@ -463,7 +466,9 @@ public final class LedgerIndexingProjection {
   }
 
   private static Output projectOutput(Transaction.Output output, byte[] rawOutput) {
-    Script referenceScript = referenceScript(rawOutput);
+    // Read the output normalized (a header-first value record reads definite, WS75); keep
+    // rawOutput itself as the exactCbor.
+    Script referenceScript = referenceScript(TxPartGrammar.normalizeOutput(rawOutput));
     if (referenceScript == null && output.referenceScript() != null) {
       WitnessSet.PlutusScript decoded = output.referenceScript();
       ScriptLanguage language =

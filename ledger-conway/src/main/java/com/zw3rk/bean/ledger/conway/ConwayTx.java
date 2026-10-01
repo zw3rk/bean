@@ -1476,6 +1476,37 @@ public final class ConwayTx {
   }
 
   /**
+   * As {@link #rawOutputs}, but each output's <b>original</b> bytes: the slices the transaction
+   * carries, a value record framed header-first included (WS80). The items are found in the
+   * normalized view and cut from {@code bodyBytes}; the normalization keeps every output's length
+   * and offset ({@link TxPartGrammar#normalize}). For a reader of the bytes, normalize them first
+   * ({@link TxPartGrammar#normalizeOutput}).
+   */
+  public static List<byte[]> originalOutputs(byte[] bodyBytes) {
+    long[] at = rangeAtBodyKey(bodyBytes, 1);
+    if (at == null) {
+      return List.of();
+    }
+    byte[] view = TxPartGrammar.normalize(bodyBytes, TxPartGrammar.Part.BODY);
+    CborReader r = new CborReader(MemorySegment.ofArray(view), at[0], at[1]);
+    List<byte[]> items = new ArrayList<>();
+    forEachItem(
+        r,
+        () -> {
+          long start = r.position();
+          r.skipValue();
+          items.add(Arrays.copyOfRange(bodyBytes, (int) start, (int) r.position()));
+        });
+    return items;
+  }
+
+  /** As {@link #rawCollateralReturn}, the original bytes (see {@link #originalOutputs}). */
+  public static byte[] originalCollateralReturn(byte[] bodyBytes) {
+    long[] at = rangeAtBodyKey(bodyBytes, 16);
+    return at == null ? null : Arrays.copyOfRange(bodyBytes, (int) at[0], (int) at[1]);
+  }
+
+  /**
    * The distinct transaction inputs at body map {@code key} (0 = spent inputs, 13 = collateral
    * inputs), decoded <em>leniently</em> for era-agnostic UTxO replay: only the requested key is
    * read, so the body may carry any other (era-specific) keys this strict Conway decoder would
@@ -1512,6 +1543,22 @@ public final class ConwayTx {
           }
         });
     return inputs;
+  }
+
+  /** The {@code [start, end)} offsets of the body map value at {@code wantKey}, or {@code null}. */
+  private static long[] rangeAtBodyKey(byte[] bodyBytes, int wantKey) {
+    CborReader r = bodyReader(bodyBytes);
+    long n = r.readMapHeader();
+    boolean indef = n < 0;
+    for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+      long key = r.readUInt();
+      long start = r.position();
+      r.skipValue();
+      if (key == wantKey) {
+        return new long[] {start, r.position()};
+      }
+    }
+    return null;
   }
 
   /**
