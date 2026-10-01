@@ -49,7 +49,8 @@ import java.util.stream.Stream;
  *   <li>item 3 — a rate limit ({@link #onRejected(Rejection)}) so a wedge (the same block retried
  *       every reconnect) logs the full line ONCE and a short "repeated N time(s)" line afterwards,
  *       instead of spamming the identical detail on every reconnect forever;
- *   <li>item 4 — a per-cause counter read by {@code /metrics} (a later commit).
+ *   <li>item 4 — a per-cause counter ({@link #rejectionCountsByCause()}), read by {@code /metrics}
+ *       next to the existing multi-peer gate counters (see {@code MetricsServer.RejectionGauges}).
  * </ul>
  */
 final class RejectedBlockForensics {
@@ -81,6 +82,17 @@ final class RejectedBlockForensics {
    * every reconnect, for as long as the follower keeps retrying the same point).
    */
   private final java.util.Map<String, Long> rejectionCountByBlock = new ConcurrentHashMap<>();
+
+  /**
+   * WS64 item 4: total rejections per cause this process — every sighting counts (first AND
+   * repeat), unlike the on-disk capture, because an alert on "block-path rejections are happening"
+   * should keep climbing for as long as a wedge is stuck, not freeze at 1. Keyed by the same cause
+   * strings {@link Rejection#cause()} carries (a {@code MonitoredRule} name, {@link
+   * com.zw3rk.bean.ledger.conway.LedgerValidator#SCRIPT_INTEGRITY_CAUSE}, {@link
+   * BlockValidator#PHASE1_BASELINE_CAUSE}, {@link BlockValidator#PHASE2_CAUSE}, or {@link
+   * #HEADER_CAUSE}).
+   */
+  private final java.util.Map<String, Long> rejectionsByCause = new ConcurrentHashMap<>();
 
   /** No saving — item 1 behaviour, kept for the pure-logging tests. */
   RejectedBlockForensics() {
@@ -141,6 +153,7 @@ final class RejectedBlockForensics {
    * would be pure overhead for no new information).
    */
   private boolean logRateLimited(Rejection r) {
+    rejectionsByCause.merge(r.cause(), 1L, Long::sum); // item 4 — every sighting, first or repeat
     long seen = rejectionCountByBlock.merge(HEX.formatHex(r.blockHash()), 1L, Long::sum);
     if (seen == 1L) {
       LOG.log(System.Logger.Level.WARNING, formatRejectionLine(r));
@@ -153,6 +166,14 @@ final class RejectedBlockForensics {
   /** Times {@code blockHash} has been rejected this process (0 if never). Test seam for item 3. */
   long rejectionCount(byte[] blockHash) {
     return rejectionCountByBlock.getOrDefault(HEX.formatHex(blockHash), 0L);
+  }
+
+  /**
+   * WS64 item 4: a snapshot of total rejections per cause this process, for {@code
+   * MetricsServer.RejectionGauges}. Never {@code null}; empty before the first rejection.
+   */
+  java.util.Map<String, Long> rejectionCountsByCause() {
+    return java.util.Map.copyOf(rejectionsByCause);
   }
 
   /** Log the rate-limited rejection line for {@code r}. No save (the no-arg constructor). */

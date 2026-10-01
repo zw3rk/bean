@@ -292,6 +292,9 @@ final class FollowStage {
               // CLEAN-3: a corrupt-block dump must honour --db-dir, not always land in a
               // cwd-relative db/ that may not exist.
               .withDumpDir(dbDir)
+              // WS64 item 4: publish the follow's RejectedBlockForensics for ServeStage's /metrics
+              // supplier.
+              .withForensicsRef(localServices.forensicsRef())
               .build());
     }
   }

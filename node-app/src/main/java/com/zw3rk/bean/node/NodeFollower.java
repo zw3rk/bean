@@ -315,6 +315,9 @@ public final class NodeFollower {
     // db/<net> by default, --db-dir otherwise — the same root the corrupt-block dump already
     // uses), a per-block-hash rate limit and per-cause /metrics counters.
     RejectedBlockForensics forensics = new RejectedBlockForensics(dumpDir);
+    // WS64 item 4: publish it for ServeStage's /metrics supplier, when the caller wants that
+    // (FollowStage does; a test building FollowParams directly usually does not).
+    p.forensicsRef().ifPresent(ref -> ref.set(forensics));
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).

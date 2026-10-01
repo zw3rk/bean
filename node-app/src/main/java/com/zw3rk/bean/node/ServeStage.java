@@ -76,6 +76,11 @@ final class ServeStage {
     // supplier below reads it lazily per scrape, exactly like the mempool/peers suppliers.
     final java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef =
         localServices.ledgerGateRef();
+    // WS64 item 4: empty until FollowStage (stage 12, single-peer --target path) builds the
+    // follow's RejectedBlockForensics; the /metrics supplier below reads it lazily per scrape,
+    // exactly like the gate above.
+    final java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics> forensicsRef =
+        localServices.forensicsRef();
     final Mempool mempool = bootStorage.mempool();
     final int metricsPort = bootConfig.metricsPort();
     final java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef =
@@ -129,7 +134,13 @@ final class ServeStage {
                 // unless the operator opted in separately with --peers-expose.
                 cfg.peersExpose(),
                 // WS57 L2d: null (single-peer / OFF / not yet built) reads as GateGauges.EMPTY.
-                () -> MetricsServer.GateGauges.of(ledgerGateRef.get()))
+                () -> MetricsServer.GateGauges.of(ledgerGateRef.get()),
+                // WS64 item 4: null (multi-peer / not yet built) reads as RejectionGauges.EMPTY.
+                () -> {
+                  RejectedBlockForensics f = forensicsRef.get();
+                  return MetricsServer.RejectionGauges.of(
+                      f == null ? null : f.rejectionCountsByCause());
+                })
             : null;
     if (liveMetrics != null) {
       liveMetrics.start();

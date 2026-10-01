@@ -60,6 +60,13 @@ final class LocalServicesStage {
       // builds one (stage 12), read lazily by ServeStage's /metrics supplier (stage 4, already
       // running by then). Null before that, off single-peer (--target), and OFF/unwired.
       java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef,
+      // WS64 item 4: the single-peer follow's wedge-forensics forensics instance, set once
+      // NodeFollower#follow builds one (stage 12, single-peer --target path only), read lazily by
+      // ServeStage's /metrics supplier. Null before that, and off the multi-peer (--peers) path,
+      // which has no per-block RejectedBlockForensics today (WS64 scoped item 2's capture to the
+      // path that actually produced the #156 wedge; the multi-peer gate still gets item 1's
+      // structured exception message via BranchBlock's hash).
+      java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics> forensicsRef,
       java.util.concurrent.atomic.AtomicReference<MultiForkUtxoSink> multiForkSinkRef,
       LocalStateQueryDispatcher queries,
       AtomicBoolean relayHealthReady,
@@ -155,6 +162,10 @@ final class LocalServicesStage {
     // scrape.
     final java.util.concurrent.atomic.AtomicReference<MultiPeerBranchLedgerGate> ledgerGateRef =
         new java.util.concurrent.atomic.AtomicReference<>();
+    // WS64 item 4: empty until FollowStage (stage 12, single-peer --target path) builds the
+    // follow's RejectedBlockForensics; ServeStage reads it lazily per /metrics scrape.
+    final java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics> forensicsRef =
+        new java.util.concurrent.atomic.AtomicReference<>();
 
     // Optional history truncation (ADR-0020): prune settled segments older than the retention
     // window
@@ -202,6 +213,7 @@ final class LocalServicesStage {
         ingest,
         ledgerCheckpointerRef,
         ledgerGateRef,
+        forensicsRef,
         multiForkSinkRef,
         queries,
         relayHealthReady,

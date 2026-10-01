@@ -55,6 +55,9 @@ public final class MetricsServer implements AutoCloseable {
   /** WS57 L2d: the multi-peer branch ledger gate's counters, read per scrape. */
   private final Supplier<GateGauges> gate;
 
+  /** WS64 item 4: the single-peer follow's per-cause block-rejection counters, read per scrape. */
+  private final Supplier<RejectionGauges> rejections;
+
   private final Supplier<String> peersJson;
 
   /**
@@ -125,6 +128,29 @@ public final class MetricsServer implements AutoCloseable {
               gate.monitorStale(),
               gate.monitorJudged(),
               gate.monitorWorkerFaults());
+    }
+  }
+
+  /**
+   * WS64 item 4: per-cause block-path rejection counters (next to the gate counters above). {@code
+   * byCause}'s keys are a {@link com.zw3rk.bean.ledger.conway.MonitoredRule} name, {@code
+   * SCRIPT_INTEGRITY}, {@code PHASE1_BASELINE}, {@code PHASE2}, or {@code HEADER} — see {@code
+   * RejectedBlockForensics.Rejection#cause()} (that class stays package-private to {@code node};
+   * {@link #of} takes its counter snapshot rather than the instance, so this package never needs to
+   * see the type). {@code EMPTY} off the single-peer {@code --target} path (the multi-peer gate is
+   * monitor-only by default and has no bounded capture of its own — WS64 scoped items 2-4 to the
+   * path that produced the #156 wedge).
+   */
+  public record RejectionGauges(java.util.Map<String, Long> byCause) {
+    public static final RejectionGauges EMPTY = new RejectionGauges(java.util.Map.of());
+
+    public RejectionGauges {
+      byCause = java.util.Map.copyOf(byCause);
+    }
+
+    /** {@code byCause == null} (no follow has built a forensics instance yet) ⇒ EMPTY. */
+    public static RejectionGauges of(java.util.Map<String, Long> byCause) {
+      return byCause == null || byCause.isEmpty() ? EMPTY : new RejectionGauges(byCause);
     }
   }
 
@@ -207,6 +233,26 @@ public final class MetricsServer implements AutoCloseable {
   }
 
   /**
+   * As the canonical constructor, with no block-rejection counters (WS64 item 4) — every call site
+   * from before that item.
+   *
+   * @param gate WS57 L2d: the multi-peer branch ledger gate's counters, read per scrape. {@code
+   *     null} (or a supplier returning {@code null}) renders as {@link GateGauges#EMPTY}.
+   */
+  public MetricsServer(
+      int port,
+      String bindHost,
+      Supplier<Snapshot> snapshot,
+      TxIngestActivity ingest,
+      Supplier<MempoolGauges> mempool,
+      Supplier<String> peersJson,
+      boolean peersExposeOffBox,
+      Supplier<GateGauges> gate)
+      throws IOException {
+    this(port, bindHost, snapshot, ingest, mempool, peersJson, peersExposeOffBox, gate, null);
+  }
+
+  /**
    * Canonical constructor: {@code /metrics} plus {@code /peers} JSON on the same loopback-default
    * server. {@code mempool} must be lock-free (see {@link MempoolGauges#of(Mempool)}).
    *
@@ -223,6 +269,9 @@ public final class MetricsServer implements AutoCloseable {
    * @param peersExposeOffBox publish {@code /peers} even when the bind is not loopback
    * @param gate WS57 L2d: the multi-peer branch ledger gate's counters, read per scrape. {@code
    *     null} (or a supplier returning {@code null}) renders as {@link GateGauges#EMPTY}.
+   * @param rejections WS64 item 4: the single-peer follow's per-cause block-rejection counters,
+   *     read per scrape. {@code null} (or a supplier returning {@code null}) renders as {@link
+   *     RejectionGauges#EMPTY}.
    */
   public MetricsServer(
       int port,
@@ -232,12 +281,14 @@ public final class MetricsServer implements AutoCloseable {
       Supplier<MempoolGauges> mempool,
       Supplier<String> peersJson,
       boolean peersExposeOffBox,
-      Supplier<GateGauges> gate)
+      Supplier<GateGauges> gate,
+      Supplier<RejectionGauges> rejections)
       throws IOException {
     this.ingest = ingest;
     this.mempool = mempool == null ? () -> MempoolGauges.EMPTY : mempool;
     this.peersJson = peersJson == null ? () -> PeersJson.EMPTY : peersJson;
     this.gate = gate == null ? () -> GateGauges.EMPTY : gate;
+    this.rejections = rejections == null ? () -> RejectionGauges.EMPTY : rejections;
     server =
         HttpServer.create(
             bindHost == null || bindHost.isBlank()
@@ -261,7 +312,12 @@ public final class MetricsServer implements AutoCloseable {
           // its own timeout on every scrape.
           try {
             byte[] body =
-                renderPrometheus(snapshot.get(), ingest, this.mempool.get(), this.gate.get())
+                renderPrometheus(
+                        snapshot.get(),
+                        ingest,
+                        this.mempool.get(),
+                        this.gate.get(),
+                        this.rejections.get())
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
             exchange.sendResponseHeaders(200, body.length);
@@ -390,6 +446,19 @@ public final class MetricsServer implements AutoCloseable {
 
   static String renderPrometheus(
       Snapshot s, TxIngestActivity ingest, MempoolGauges mempool, GateGauges gate) {
+    return renderPrometheus(s, ingest, mempool, gate, RejectionGauges.EMPTY);
+  }
+
+  /**
+   * As above, also rendering WS64 item 4's per-cause block-rejection counters (see {@link
+   * #blockRejections}).
+   */
+  static String renderPrometheus(
+      Snapshot s,
+      TxIngestActivity ingest,
+      MempoolGauges mempool,
+      GateGauges gate,
+      RejectionGauges rejections) {
     StringBuilder b = new StringBuilder(1024);
     counter(b, "bean_blocks_noticed_total", "Block headers noticed (cumulative)", s.noticedCount());
     counter(b, "bean_blocks_adopted_total", "Blocks adopted (cumulative)", s.adoptedCount());
@@ -410,6 +479,7 @@ public final class MetricsServer implements AutoCloseable {
         g.bytes());
     txIngest(b, ingest);
     branchLedgerGate(b, gate == null ? GateGauges.EMPTY : gate);
+    blockRejections(b, rejections == null ? RejectionGauges.EMPTY : rejections);
     return b.toString();
   }
 
@@ -467,6 +537,34 @@ public final class MetricsServer implements AutoCloseable {
         "bean_multipeer_gate_monitor_worker_faults_total",
         "Async MONITOR worker faults (caught, never propagated; cumulative)",
         g.monitorWorkerFaults());
+  }
+
+  /**
+   * WS64 item 4: the single-peer follow's per-cause block-path rejection counters, labelled {@code
+   * rule} (a {@code MonitoredRule} name, {@code SCRIPT_INTEGRITY}, {@code PHASE1_BASELINE}, {@code
+   * PHASE2}, or {@code HEADER}). The HELP/TYPE header is written even with no series yet (matching
+   * {@link #txIngest}'s BEAN-ADR-20260817-09 stance), so the family reads as present-and-empty
+   * rather than unimplemented; a series appears only once that cause has rejected at least once
+   * (unlike the gate counters, a label set here is small and bounded by the fixed cause vocabulary,
+   * so this never grows unbounded).
+   */
+  private static void blockRejections(StringBuilder b, RejectionGauges g) {
+    String name = "bean_block_rejections_total";
+    b.append("# HELP ")
+        .append(name)
+        .append(
+            " Block-path rejections by cause (cumulative; an enforced MonitoredRule name,"
+                + " SCRIPT_INTEGRITY, PHASE1_BASELINE, PHASE2, or HEADER)")
+        .append('\n');
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : g.byCause().entrySet()) {
+      b.append(name)
+          .append("{rule=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
   }
 
   /**

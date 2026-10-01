@@ -66,13 +66,17 @@ import java.util.function.BooleanSupplier;
  * @param forgeAdoption #114 per-forge network-adoption observer ({@code empty} ⇒ none)
  * @param sharedForkReorg #171 reorg engine shared with the producer ({@code empty} ⇒ own private
  *     strict-Praos instance)
- * @param forkValidationWindow H-01 exact candidate validation state ({@code empty} ⇒ legacy
- *     callers without validation wiring)
+ * @param forkValidationWindow H-01 exact candidate validation state ({@code empty} ⇒ legacy callers
+ *     without validation wiring)
  * @param leiosHeaderDetector #168 (LX2) canonical-adopt header-format observer ({@code empty} ⇒
  *     none)
  * @param dumpDir directory a corrupt-block dump is written under (CLEAN-3); defaults to {@code
  *     Path.of("db")} — the historical cwd-relative behaviour — so an un-migrated caller is
  *     byte-identical
+ * @param forensicsRef WS64 item 4: published with the follow's {@link RejectedBlockForensics} once
+ *     {@link NodeFollower#follow} builds one, so {@code ServeStage}'s {@code /metrics} supplier can
+ *     read its per-cause rejection counters (empty ⇒ the caller does not want it published, e.g. a
+ *     test)
  */
 public record FollowParams(
     String host,
@@ -93,7 +97,8 @@ public record FollowParams(
     Optional<SinglePeerForkReorg> sharedForkReorg,
     Optional<SinglePeerValidationWindow> forkValidationWindow,
     Optional<LeiosHeaderFormatDetector> leiosHeaderDetector,
-    Path dumpDir) {
+    Path dumpDir,
+    Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>> forensicsRef) {
 
   /** The required references and every {@link Optional} container must be non-null. */
   public FollowParams {
@@ -113,6 +118,7 @@ public record FollowParams(
     Objects.requireNonNull(forkValidationWindow, "forkValidationWindow");
     Objects.requireNonNull(leiosHeaderDetector, "leiosHeaderDetector");
     Objects.requireNonNull(dumpDir, "dumpDir");
+    Objects.requireNonNull(forensicsRef, "forensicsRef");
   }
 
   /**
@@ -155,6 +161,8 @@ public record FollowParams(
     private Optional<SinglePeerValidationWindow> forkValidationWindow = Optional.empty();
     private Optional<LeiosHeaderFormatDetector> leiosHeaderDetector = Optional.empty();
     private Path dumpDir = Path.of("db");
+    private Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>>
+        forensicsRef = Optional.empty();
 
     private Builder(
         String host,
@@ -240,6 +248,18 @@ public record FollowParams(
       return this;
     }
 
+    /**
+     * WS64 item 4: publish the follow's {@link RejectedBlockForensics} here once built, so {@code
+     * ServeStage}'s {@code /metrics} supplier can read its per-cause rejection counters. {@code
+     * null} (never called) leaves it unpublished — a test or tool that does not run a live {@code
+     * /metrics} server.
+     */
+    public Builder withForensicsRef(
+        java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics> forensicsRef) {
+      this.forensicsRef = Optional.ofNullable(forensicsRef);
+      return this;
+    }
+
     public FollowParams build() {
       return new FollowParams(
           host,
@@ -260,7 +280,8 @@ public record FollowParams(
           sharedForkReorg,
           forkValidationWindow,
           leiosHeaderDetector,
-          dumpDir);
+          dumpDir,
+          forensicsRef);
     }
   }
 }
