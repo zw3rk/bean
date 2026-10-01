@@ -577,6 +577,64 @@ public final class BlockValidator {
   }
 
   /**
+   * WS74: the protocol parameters and the protocol major a block is judged under.
+   *
+   * @param params the parameters in force (may be {@code null}, as {@link #pparams} may)
+   * @param major the enacted protocol major in force
+   */
+  record Rules(ProtocolParams params, int major) {}
+
+  /**
+   * WS74: the rules pinned at MONITOR hand-off ({@link #captureParentFork}) for the parent's epoch
+   * and the next one, keyed by epoch. {@code null} on every other validator.
+   */
+  private Map<Long, Rules> capturedRules;
+
+  /** The live rules: the current parameters and the live (or default) enacted major. */
+  private Rules liveRules() {
+    return new Rules(pparams, enactedProtocolMajorOrDefault());
+  }
+
+  /**
+   * WS74: the parameters and major in force for {@code epoch} — the L-A4r resolution {@link
+   * #forkForEpoch} already uses: recorded history, the snapshot's schedule, and the frozen pulser
+   * for an epoch the tip has not entered. When no parameters are known for the epoch (the pulser
+   * has no result for it) the live rules apply, exactly as before this resolution existed: the live
+   * path never refuses a block for lack of a forecast.
+   */
+  Rules rulesForEpoch(long epoch) {
+    Optional<ProtocolParams> params = protocolParamsForEpoch(epoch);
+    if (params.isEmpty()) {
+      return liveRules();
+    }
+    return new Rules(params.orElseThrow(), enactedProtocolMajorForEpoch(epoch));
+  }
+
+  /**
+   * WS74: the rules a block at {@code slot} is judged under. Upstream ticks the ledger to the
+   * block's slot before BBODY, so the first block of an epoch is judged under the parameters and
+   * protocol major that epoch's boundary put in force (cardano-ledger {@code a8202cd7f3}, {@code
+   * Shelley/Rules/Tick.hs}: NEWEPOCH before the body). The live tip only learns them when that
+   * block is applied ({@code GovernanceEnactor} and {@code RatifyMonitor} enact on {@code
+   * applyBlock}), so reading the live values here judged every crossing block under the previous
+   * epoch's major. Without an epoch map (an unnamed network, or a {@link #forkForEpoch} validator,
+   * which is already per epoch) the live rules apply.
+   */
+  Rules rulesForSlot(long slot) {
+    java.util.function.LongUnaryOperator epochs = epochOfSlot;
+    if (epochs == null) {
+      return liveRules();
+    }
+    long epoch = epochs.applyAsLong(slot);
+    Map<Long, Rules> captured = capturedRules;
+    if (captured != null) {
+      Rules pinned = captured.get(epoch);
+      return pinned != null ? pinned : liveRules();
+    }
+    return rulesForEpoch(epoch);
+  }
+
+  /**
    * An isolated validator for a candidate block in {@code epoch}: the parameters and the protocol
    * major in force for that epoch, over the caller's candidate state. Empty when no parameters are
    * retained for the epoch, including when the epoch is ahead of the tip and the frozen pulser has
@@ -942,6 +1000,19 @@ public final class BlockValidator {
     fork.setDRepDelegatorIndex(drepDelegatorIndex);
     fork.setTreasury(frozenTreasury(parent));
     fork.setDRepDelegations(frozenDrep());
+    // WS74: the worker judges later, when the live tip (and with it the live major and the
+    // pulser's notion of the tip) may have moved on. Pin, now, the rules of the parent's epoch and
+    // of the next one: a handed-off chunk is at most a quarter of k blocks, far shorter than an
+    // epoch, so it spans at most one boundary.
+    if (parent != null && epochOfSlot != null) {
+      long parentEpoch = epochOfSlot.applyAsLong(parent.slot());
+      fork.capturedRules =
+          Map.of(
+              parentEpoch,
+              rulesForEpoch(parentEpoch),
+              parentEpoch + 1,
+              rulesForEpoch(parentEpoch + 1));
+    }
     return fork;
   }
 
@@ -1039,14 +1110,16 @@ public final class BlockValidator {
         gov == null
             ? id -> Optional.empty()
             : id -> gov.proposal(id).map(Governance.ProposalProcedure::action);
+    // WS74: the parameters and major of the block's own epoch (see rulesForSlot).
+    Rules rules = rulesForSlot(slot);
     LedgerValidator validator =
-        new LedgerValidator(view, pparams, networkId, govResolver, slotTime);
+        new LedgerValidator(view, rules.params(), networkId, govResolver, slotTime);
     validator.setBootstrapWitnessEnforce(bootstrapWitnessEnforce);
     // BEAN-AR-20260818-41: cost scripts under the ENACTED protocol version when a source for it is
     // wired, instead of the compiled-in constant. Unset leaves the constant, so this changes
     // nothing
     // on paths that have no served pparams to read.
-    validator.setProtocolMajor(enactedProtocolMajorOrDefault());
+    validator.setProtocolMajor(rules.major());
     // L-PRET: the POOL retirement-epoch bound resolves the current epoch from the block's own slot.
     validator.setEpochOfSlot(epochOfSlot);
     validator.setTreasury(treasury); // ISVALID-GAPS item 1 (monitor-only on this path)
@@ -1194,7 +1267,7 @@ public final class BlockValidator {
       List<String> phase1 = new ArrayList<>();
       List<String> phase2 = new ArrayList<>();
       for (BranchBlock b : branch) {
-        for (String d : phase2DivergencesOver(threaded, b.body())) {
+        for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
           phase2.add(where(b) + ": " + d);
         }
         for (String d : divergencesOver(threaded, b.slot(), b.body())) {
@@ -1209,7 +1282,7 @@ public final class BlockValidator {
     for (BranchBlock b : branch) {
       int redeemers = redeemerCount(b.body());
       long phase2Start = System.nanoTime();
-      for (String d : phase2DivergencesOver(threaded, b.body())) {
+      for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
         phase2.add(where(b) + ": " + d);
       }
       long phase2Nanos = System.nanoTime() - phase2Start;
@@ -1262,7 +1335,7 @@ public final class BlockValidator {
       }
       int redeemers = timing != null ? redeemerCount(b.body()) : 0;
       long phase2Start = timing != null ? System.nanoTime() : 0L;
-      for (String d : phase2DivergencesOver(threaded, b.body())) {
+      for (String d : phase2DivergencesOver(threaded, b.slot(), b.body())) {
         phase2.add(where(b) + ": " + d);
       }
       long phase2Nanos = timing != null ? System.nanoTime() - phase2Start : 0L;
@@ -1388,11 +1461,20 @@ public final class BlockValidator {
    * spends is a follow-up.
    */
   public List<String> phase2Divergences(ConwayBlockBody body) {
-    return phase2DivergencesOver(liveView, body);
+    return phase2DivergencesOver(liveView, liveRules(), body);
   }
 
-  /** As {@link #phase2Divergences}, resolving scripts against {@code view} (never mutated). */
-  List<String> phase2DivergencesOver(Map<Transaction.Input, UtxoEntry> view, ConwayBlockBody body) {
+  /**
+   * As {@link #phase2Divergences}, for the block at {@code slot}: under the rules of its epoch
+   * (WS74, see {@link #rulesForSlot}), resolving scripts against {@code view} (never mutated).
+   */
+  List<String> phase2DivergencesOver(
+      Map<Transaction.Input, UtxoEntry> view, long slot, ConwayBlockBody body) {
+    return phase2DivergencesOver(view, rulesForSlot(slot), body);
+  }
+
+  private List<String> phase2DivergencesOver(
+      Map<Transaction.Input, UtxoEntry> view, Rules rules, ConwayBlockBody body) {
     List<String> out = new ArrayList<>();
     // Evolve a working view across the block so an intra-block Plutus spend — a tx spending an
     // output created by an EARLIER tx in the same block — resolves its script. Against the static
@@ -1412,12 +1494,7 @@ public final class BlockValidator {
           // cost-model variant and reported divergences bean's own follow path would not produce.
           Phase2Validator.Result r =
               Phase2Validator.evaluateScripts(
-                  bt.tx(),
-                  bt.witnessSet(),
-                  pparams,
-                  working,
-                  slotTime,
-                  enactedProtocolMajorOrDefault());
+                  bt.tx(), bt.witnessSet(), rules.params(), working, slotTime, rules.major());
           if (r.valid() != bt.valid()) {
             out.add(
                 id
@@ -1498,8 +1575,7 @@ public final class BlockValidator {
    * "unknown"} rather than silently omitted, so its absence is itself visible.
    */
   private String rejectionContext(long slot, byte[] blockHash) {
-    String era =
-        Era.forProtocolMajor(enactedProtocolMajorOrDefault()).map(Enum::name).orElse("UNKNOWN");
+    String era = Era.forProtocolMajor(rulesForSlot(slot).major()).map(Enum::name).orElse("UNKNOWN");
     return "block="
         + (blockHash == null ? "unknown" : HEX.formatHex(blockHash))
         + " slot="
@@ -1528,7 +1604,7 @@ public final class BlockValidator {
       }
     }
     transactionsChecked += decoded;
-    List<String> phase2 = phase2Divergences(body);
+    List<String> phase2 = phase2DivergencesOver(liveView, slot, body);
     if (!phase2.isEmpty()) {
       LOG.log(
           System.Logger.Level.WARNING,
