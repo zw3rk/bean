@@ -445,6 +445,11 @@ public final class LedgerValidator implements AdmissionRules {
     this.protocolMajor = enactedMajor;
   }
 
+  /** The protocol major this validator judges under (see {@link #protocolMajor}). */
+  public int protocolMajor() {
+    return protocolMajor;
+  }
+
   /**
    * L-PRET — the network's absolute-slot → epoch map, or {@code null} when the composition root has
    * not wired one.

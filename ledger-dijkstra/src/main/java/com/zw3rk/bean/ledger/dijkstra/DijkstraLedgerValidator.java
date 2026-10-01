@@ -61,11 +61,12 @@ import java.util.Optional;
  *       min-UTxO, value-size, ex-units, network-id and stateless-governance checks Conway exposes.
  * </ul>
  *
- * <p>Those admission checks hold on <b>both</b> paths: the single-level path gets them from Conway's
- * {@link LedgerValidator#applyTransaction}, and the sub-transaction path runs them per level via
- * {@link #requireLevelAdmissionRules} (min-UTxO / value-size / network at every level; fee-and-size,
- * ex-units and the collateral cap at the top level, which is where the reference puts them). They
- * were previously absent from the sub-transaction path for every level, parent included (A-HIGH-11).
+ * <p>Those admission checks hold on <b>both</b> paths: the single-level path gets them from
+ * Conway's {@link LedgerValidator#applyTransaction}, and the sub-transaction path runs them per
+ * level via {@link #requireLevelAdmissionRules} (min-UTxO / value-size / network at every level;
+ * fee-and-size, ex-units and the collateral cap at the top level, which is where the reference puts
+ * them). They were previously absent from the sub-transaction path for every level, parent included
+ * (A-HIGH-11).
  *
  * <p><b>Side-effect free.</b> The Conway delegate mutates the map it is handed, but that map is a
  * private per-call copy of the resolved entries — the caller's {@link UtxoView} is never touched.
@@ -143,9 +144,9 @@ import java.util.Optional;
  * standalone-tx phase-1 vector at the pinned commit exercises non-default tiering, so this is not a
  * false-reject risk today — pinned by {@code DijkstraRefScriptFeeTierTest}: the default tier adds
  * no surcharge for a tx with no reference scripts, and a tx validated with protocol parameters is
- * accepted.) Key 35 alone is now modelled (RUL-81): {@link ProtocolParams#maxRefScriptSizePerTx}
- * is decoded from a Dijkstra-shaped served array and bounds the batch-scoped reference-script
- * size; 34, 36 and 37 remain at their defaults.
+ * accepted.) Key 35 alone is now modelled (RUL-81): {@link ProtocolParams#maxRefScriptSizePerTx} is
+ * decoded from a Dijkstra-shaped served array and bounds the batch-scoped reference-script size;
+ * 34, 36 and 37 remain at their defaults.
  *
  * <p>A Dijkstra witness-set novelty the reused Conway decoder cannot type — a {@code guarding}
  * redeemer (redeemer_tag 6) or, in a later CDDL, a Plutus V4 witness-set key — makes the typed
@@ -175,9 +176,10 @@ public final class DijkstraLedgerValidator {
   private final int networkId; // -1 => skip the network-id checks
 
   /**
-   * The lowest protocol major this era can run at. Only the version-gated metadatum size bound
-   * (D-AUX; {@code Cardano/Ledger/Metadata.hs:157} {@code checkSizes = dv > natVersion @2}) reads
-   * it, and every Dijkstra version clears that bar, so the exact number only has to stay above 2.
+   * The Dijkstra era's protocol major: upstream pins the era to exactly 12 (cardano-ledger {@code
+   * a8202cd7f3}, {@code Internal/Definition/Era.hs:136-140}). The metadatum size bound (D-AUX;
+   * {@code Cardano/Ledger/Metadata.hs:157}) reads it, and since WS76 every Conway delegate judges
+   * under it too ({@link #conwayValidator}).
    */
   private static final int DIJKSTRA_PROTOCOL_MAJOR = 12;
 
@@ -241,9 +243,9 @@ public final class DijkstraLedgerValidator {
    * instant per transaction and so cannot sequence.
    *
    * <p>An accepted transaction's effects are folded into the overlay <b>by this validator</b> —
-   * Conway's {@code applyTransaction} on the single-level path, {@link #recordAccountEffects} on the
-   * hierarchical one — so the pass driver only has to pin. It must not fold them itself, or every
-   * drain is counted twice (BEAN-AR-20260819-19).
+   * Conway's {@code applyTransaction} on the single-level path, {@link #recordAccountEffects} on
+   * the hierarchical one — so the pass driver only has to pin. It must not fold them itself, or
+   * every drain is counted twice (BEAN-AR-20260819-19).
    */
   public void pinAccounts(RewardAccountView.Overlay pinnedAccounts) {
     this.pinnedAccounts = pinnedAccounts;
@@ -346,7 +348,15 @@ public final class DijkstraLedgerValidator {
     validator.setCertState(certState);
     validator.setPoolVrfKeyHashSource(poolVrfKeyHashSource); // WS47
     validator.setWithdrawalPrototype(prototype);
+    // WS76 (F4): the Dijkstra era is exactly protocol 12 (Era.hs: ProtVerLow = ProtVerHigh = 12).
+    // Unset, the delegate judged under the compiled-in 11 — a Conway major for a Dijkstra closure.
+    validator.setProtocolMajor(DIJKSTRA_PROTOCOL_MAJOR);
     return validator;
+  }
+
+  /** The protocol major the Conway delegate of {@code prototype} judges under (WS76 F4). */
+  int delegateProtocolMajor(LeiosPrototype prototype) {
+    return conwayValidator(Map.of(), prototype).protocolMajor();
   }
 
   private void requireState(Transaction tx) {
@@ -389,25 +399,25 @@ public final class DijkstraLedgerValidator {
    * transaction with {@code body.txId()} — Blake2b-256 over that body's own original bytes —
    * because the vkey witnesses of a level sign that id. Applied to {@code sub.body()} it therefore
    * yields exactly the id cardano-ledger keys a sub level's outputs under ({@code
-   * Rules/SubUtxo.hs:268} → {@code Shelley/Rules/Utxo.hs:621} → {@code State/UTxO.hs:158} →
-   * {@code Core.hs:656}: {@code txouts} hashes the level's own annotated body, never the parent's).
+   * Rules/SubUtxo.hs:268} → {@code Shelley/Rules/Utxo.hs:621} → {@code State/UTxO.hs:158} → {@code
+   * Core.hs:656}: {@code txouts} hashes the level's own annotated body, never the parent's).
    * Sub-level {@code GovActionId}s key under the same id ({@code Rules/SubLedger.hs:270}), which
    * falls out for free because {@code LedgerState.applyTransaction} keys them off {@code
    * tx.txId()}.
    *
-   * <p><b>Only the parent is fee-bearing</b> ({@code Shelley/Rules/Utxo.hs:602},
-   * {@code updateUTxOStateNoFees}); a {@code sub_transaction_body} cannot carry key 2 at all, so
-   * this is stated rather than inferred from a zero.
+   * <p><b>Only the parent is fee-bearing</b> ({@code Shelley/Rules/Utxo.hs:602}, {@code
+   * updateUTxOStateNoFees}); a {@code sub_transaction_body} cannot carry key 2 at all, so this is
+   * stated rather than inferred from a zero.
    *
    * <p><b>A sub-level withdrawal is refused, not folded.</b> At the pin, {@code drainAccounts}
    * occurs exactly once in the whole Dijkstra era — at the parent ({@code Rules/Ledger.hs:417}) —
    * while a sub level's withdrawal still counts toward aggregate {@code consumed}. No compensating
    * debit was found, upstream or at HEAD. Folding one would credit an account upstream never
    * debits, so this projection refuses the hierarchy exactly as {@code
-   * requireNoUncheckedWithdrawals} refuses it on the decide side ({@code #204},
-   * {@code Regression_204_subtx_withdrawal_fails_closed}). The refusal reaches a fold site as the
-   * same counted, quarantining drop an undecodable body already takes — loud, never a silent
-   * partial apply.
+   * requireNoUncheckedWithdrawals} refuses it on the decide side ({@code #204}, {@code
+   * Regression_204_subtx_withdrawal_fails_closed}). The refusal reaches a fold site as the same
+   * counted, quarantining drop an undecodable body already takes — loud, never a silent partial
+   * apply.
    *
    * <p><b>Sub-level certificates (key 4) and governance (keys 19/20) are refused the same way</b>,
    * because the pin and upstream HEAD disagree about whether a valid parent keeps or discards them
@@ -485,8 +495,8 @@ public final class DijkstraLedgerValidator {
    * 1587f21a} runs {@code Allegra.validateOutsideValidityIntervalUTxO slot txBody} as the first
    * check of both {@code Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} (:374) and {@code
    * Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition} (:232), each reading the one slot
-   * of its environment ({@code UtxoEnv slot …} / {@code SubUtxoEnv slot …}); the same is true at the
-   * older {@code 9edd1c66} pin (SubUtxo.hs:238), so this is not generation-dependent and is not
+   * of its environment ({@code UtxoEnv slot …} / {@code SubUtxoEnv slot …}); the same is true at
+   * the older {@code 9edd1c66} pin (SubUtxo.hs:238), so this is not generation-dependent and is not
    * gated on {@link com.zw3rk.bean.ledger.conway.LeiosPrototype}. A negative {@code slot}
    * means "unknown" and makes the rule a no-op — see {@link
    * #validate(DijkstraTx.DecodedTransaction)}.
@@ -497,7 +507,8 @@ public final class DijkstraLedgerValidator {
     WitnessSet witnessSet = requireTypedWitnessSet(decoded);
     // D-AUX: UTXOW's auxiliary_data_hash binding. Dijkstra's own UTXOW reaches Shelley's rule
     // verbatim — `runTestOnSignal $ Shelley.validateMetadata pp stAnnTx`
-    // (cardano-ledger a8202cd7f3, eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:297)
+    // (cardano-ledger a8202cd7f3,
+    // eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Utxow.hs:297)
     // — so the binding is part of every Dijkstra transaction's phase-1, not only the mempool's.
     // The metadatum size bound (Metadata.hs `checkSizes = dv > natVersion @2`) is version-gated,
     // but Dijkstra's protocol major is far above 2, so it binds unconditionally in this era.
@@ -555,16 +566,17 @@ public final class DijkstraLedgerValidator {
    *
    * a <b>fixed 3-element</b> {@code [body, wits, aux/null]}, reconstructed byte-exactly from the
    * preserved component bytes. This is the <em>same</em> convention (and the same construction) as
-   * bean-Conway's {@code ConwayBlockBody.BlockTransaction#size()}, whose javadoc states it: the size
-   * base <b>excludes</b> the deprecated {@code is_valid} and <b>always</b> carries the auxiliary slot
-   * (CBOR {@code null} when there is none).
+   * bean-Conway's {@code ConwayBlockBody.BlockTransaction#size()}, whose javadoc states it: the
+   * size base <b>excludes</b> the deprecated {@code is_valid} and <b>always</b> carries the
+   * auxiliary slot (CBOR {@code null} when there is none).
    *
-   * <p>So a transaction submitted in the 4-element mempool form ({@code [body, wits, true, aux]}) is
-   * charged one byte <em>less</em> than its own wire length, and both arities of the same transaction
-   * are charged identically — which is the reference behaviour, not a discount: upstream computes the
-   * size from {@code toCBORForSizeComputation} precisely so the deprecated flag cannot move the fee.
-   * (A Dijkstra block-form transaction is the 3-element shape, so for it the base is the wire length.)
-   * Pinned by {@code DijkstraStrictDecodeTest#bothMempoolArityFormsAreChargedTheSameSizeBase}.
+   * <p>So a transaction submitted in the 4-element mempool form ({@code [body, wits, true, aux]})
+   * is charged one byte <em>less</em> than its own wire length, and both arities of the same
+   * transaction are charged identically — which is the reference behaviour, not a discount:
+   * upstream computes the size from {@code toCBORForSizeComputation} precisely so the deprecated
+   * flag cannot move the fee. (A Dijkstra block-form transaction is the 3-element shape, so for it
+   * the base is the wire length.) Pinned by {@code
+   * DijkstraStrictDecodeTest#bothMempoolArityFormsAreChargedTheSameSizeBase}.
    */
   private static long canonicalStandaloneSize(DijkstraTx.DecodedTransaction decoded) {
     CborWriter writer =
@@ -586,17 +598,18 @@ public final class DijkstraLedgerValidator {
    *
    * <p><b>BEAN-AR-20260818-28 — where to start when implementing this.</b> The semantics are NOT
    * unspecified upstream, which is worth recording because the refusal reads as if they were. At
-   * bean's pinned cardano-ledger rev {@code 9edd1c66} the Dijkstra era carries a full sub-transaction
-   * rule family — {@code Rules/SubLedger.hs}, {@code SubLedgers.hs}, {@code SubUtxo.hs}, {@code
-   * SubUtxow.hs}, {@code SubCerts.hs}, {@code SubDeleg.hs}, {@code SubGovCert.hs} — and {@code
-   * Rules/Ledger.hs} defines the drain failures directly ({@code DijkstraIncompleteWithdrawals},
-   * {@code DijkstraWithdrawalsMissingAccounts}) alongside {@code DijkstraSubLedgersFailure}. The
-   * parent/sub ordering this refusal is missing is exactly what {@code SUBLEDGERS} sequences.
+   * bean's pinned cardano-ledger rev {@code 9edd1c66} the Dijkstra era carries a full
+   * sub-transaction rule family — {@code Rules/SubLedger.hs}, {@code SubLedgers.hs}, {@code
+   * SubUtxo.hs}, {@code SubUtxow.hs}, {@code SubCerts.hs}, {@code SubDeleg.hs}, {@code
+   * SubGovCert.hs} — and {@code Rules/Ledger.hs} defines the drain failures directly ({@code
+   * DijkstraIncompleteWithdrawals}, {@code DijkstraWithdrawalsMissingAccounts}) alongside {@code
+   * DijkstraSubLedgersFailure}. The parent/sub ordering this refusal is missing is exactly what
+   * {@code SUBLEDGERS} sequences.
    *
    * <p>It stays a refusal because porting that family is a feature, not a patch, and the failure
-   * directions are asymmetric: refusing costs a network-valid EB a body-only fold (bounded liveness,
-   * MONITOR by default), while an ordering implemented from a guess would ADMIT withdrawals
-   * unchecked — precisely the defect class #204 exists to close. Narrowing it the way
+   * directions are asymmetric: refusing costs a network-valid EB a body-only fold (bounded
+   * liveness, MONITOR by default), while an ordering implemented from a guess would ADMIT
+   * withdrawals unchecked — precisely the defect class #204 exists to close. Narrowing it the way
    * BEAN-AR-20260818-29 narrowed the pool-registration carve-out is not available either: a
    * sub-transaction's certificates can deregister the very account a parent withdrawal drains, so
    * even the parent-only case is undecidable without the ordering.
@@ -646,15 +659,14 @@ public final class DijkstraLedgerValidator {
    * <ul>
    *   <li><b>The pin — discard.</b> cardano-ledger {@code
    *       9edd1c664054803348e5f9edfa13529e4e844284}, {@code
-   *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs}
-   *       {@code dijkstraLedgerTransition}: {@code :390} destructures the <em>original</em> state
-   *       ({@code let LedgerState _ certState = ledgerState}), {@code :414} seeds the parent's
-   *       CERTS from that original {@code certState}, and {@code :455} returns {@code
-   *       certStateAfterCERTS}. {@code certStateAfterSubLedgers} is read only by the {@code
-   *       IsValid False} arm at {@code :445}. SUBCERTS does thread the state ({@code
-   *       Rules/SubLedger.hs:259-267}), but on a <em>valid</em> parent the result is dropped. So at
-   *       the pin a sub level's certificates have no effect on the ledger the next transaction
-   *       meets.
+   *       eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Rules/Ledger.hs} {@code
+   *       dijkstraLedgerTransition}: {@code :390} destructures the <em>original</em> state ({@code
+   *       let LedgerState _ certState = ledgerState}), {@code :414} seeds the parent's CERTS from
+   *       that original {@code certState}, and {@code :455} returns {@code certStateAfterCERTS}.
+   *       {@code certStateAfterSubLedgers} is read only by the {@code IsValid False} arm at {@code
+   *       :445}. SUBCERTS does thread the state ({@code Rules/SubLedger.hs:259-267}), but on a
+   *       <em>valid</em> parent the result is dropped. So at the pin a sub level's certificates
+   *       have no effect on the ledger the next transaction meets.
    *   <li><b>Upstream HEAD — apply.</b> Commit {@code b5ebf702c} changed that seed to {@code
    *       certStateAfterSubLedgers}, so sub-level certificate effects survive into the parent's
    *       CERTS and into the returned state. {@code b5ebf702c} is <em>not</em> an ancestor of the
@@ -832,8 +844,7 @@ public final class DijkstraLedgerValidator {
     // drain whenever sub-transactions exist is not the answer either; that falsely rejects the
     // network-valid non-legacy hierarchy partial withdrawal. The provided set is therefore actually
     // computed over the hierarchy, against the parent's needed set.
-    LedgerValidator parentDrainValidator =
-        parentValidatorFor(parentConway, parent.prototype());
+    LedgerValidator parentDrainValidator = parentValidatorFor(parentConway, parent.prototype());
     parentDrainValidator.requireWithdrawals(
         parentConway,
         parentDrainValidator.withdrawalRuleFor(
@@ -854,11 +865,11 @@ public final class DijkstraLedgerValidator {
     // L-FEE-DJ: price the PARENT's own redeemers. Dijkstra getMinFeeTx = getConwayMinFeeTx over
     // totExUnits of the top transaction only (Tx.hs:217); a sub level carries no fee and SubUtxo.hs
     // runs no fee rule, so sub-transaction redeemers are not part of this minimum.
-    parentValidator.requireFeeAndSize(
-        parentConway, parentWits, canonicalStandaloneSize(decoded));
+    parentValidator.requireFeeAndSize(parentConway, parentWits, canonicalStandaloneSize(decoded));
     parentValidator.requireInputsAndWitnesses(parentConway, parentWits);
     // A-HIGH-11: requireInputsAndWitnesses is UTXO+UTXOW only — its own javadoc scopes itself away
-    // from "the size/min-UTxO/network admission rules", which live in applyTransaction and which this
+    // from "the size/min-UTxO/network admission rules", which live in applyTransaction and which
+    // this
     // path never reaches. Without the call below, attaching ANY sub-transaction turned the parent's
     // min-UTxO / maxValueSize / network-id rules off, so a parent that was rejected standalone was
     // accepted the moment it carried key 23. Run them here, for the parent AND for every sub level.
@@ -934,9 +945,10 @@ public final class DijkstraLedgerValidator {
    * sequence.
    *
    * <p>Called from the hierarchical path only. The single-level path reaches Conway's {@code
-   * applyTransaction}, which does exactly this itself ({@code LedgerValidator.recordAccountEffects})
-   * on the same pinned {@link RewardAccountView.Overlay} instance — this validator hands that
-   * instance to every Conway validator it builds — so folding here as well would double-count.
+   * applyTransaction}, which does exactly this itself ({@code
+   * LedgerValidator.recordAccountEffects}) on the same pinned {@link RewardAccountView.Overlay}
+   * instance — this validator hands that instance to every Conway validator it builds — so folding
+   * here as well would double-count.
    *
    * <p>Deliberately invoked by the validator rather than by the pass driver: a driver that forgets
    * costs a self-invalidated EB, which is the same "a construction site forgot to wire it" bypass
@@ -1020,8 +1032,8 @@ public final class DijkstraLedgerValidator {
    * registration retains Conway's carve-out for the ADA EQUALITY, because its pool deposit depends
    * on registered-pool state this validator does not track. It no longer skips the check entirely:
    * deposits only add to produced, so {@code consumed >= produced} holds for every legitimate
-   * hierarchy and fund creation is still refused (BEAN-AR-20260818-29). Native-asset conservation is
-   * unaffected either way.
+   * hierarchy and fund creation is still refused (BEAN-AR-20260818-29). Native-asset conservation
+   * is unaffected either way.
    */
   private void requireAggregateConservation(Transaction parent, List<Transaction> subs) {
     requireAggregateAssetConservation(parent, subs);
@@ -1156,14 +1168,15 @@ public final class DijkstraLedgerValidator {
    * <ul>
    *   <li><b>every level, but not here</b> — {@code Allegra.validateOutsideValidityIntervalUTxO}.
    *       It needs the environment slot, which this method is not given, so it is called directly
-   *       at each level's site in {@link #validateWithSubTransactions} (and on the single-level path
-   *       in {@link #validate(DijkstraTx.DecodedTransaction, long)}), first, where the reference
-   *       runs it. Listed here so this remains the complete per-level rule ledger;
+   *       at each level's site in {@link #validateWithSubTransactions} (and on the single-level
+   *       path in {@link #validate(DijkstraTx.DecodedTransaction, long)}), first, where the
+   *       reference runs it. Listed here so this remains the complete per-level rule ledger;
    *   <li><b>every level</b> — {@code Dijkstra/Rules/SubUtxo.hs} {@code dijkstraSubUtxoTransition}
    *       runs {@code Babbage.validateOutputTooSmallUTxO} (min-UTxO), {@code
-   *       Alonzo.validateOutputTooBigUTxO} ({@code maxValSize}), {@code Shelley.validateWrongNetwork}
-   *       (output addresses) and {@code Alonzo.validateWrongNetworkInTxBody} — the same output rules
-   *       the top-level {@code Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} runs;
+   *       Alonzo.validateOutputTooBigUTxO} ({@code maxValSize}), {@code
+   *       Shelley.validateWrongNetwork} (output addresses) and {@code
+   *       Alonzo.validateWrongNetworkInTxBody} — the same output rules the top-level {@code
+   *       Dijkstra/Rules/Utxo.hs} {@code dijkstraUtxoTransition} runs;
    *   <li><b>top level only</b> — {@code validateMaxTxSizeUTxO} + {@code validateFeeTooSmallUTxO}
    *       (already applied via {@link LedgerValidator#requireFeeAndSize} on the parent), {@code
    *       Alonzo.validateExUnitsTooBigUTxO} and {@code Alonzo.validateTooManyCollateralInputs}. A
@@ -1175,25 +1188,25 @@ public final class DijkstraLedgerValidator {
    * <p>{@code validateWrongNetworkWithdrawal} is part of Conway's {@code requireNetwork}, so it
    * arrives with {@link AdmissionRules#requireOutputRules} (DRY-6). It was once skipped as "covered
    * for free" because every withdrawal was refused outright by {@link
-   * #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code 43fa6139d}) admitted a
-   * <em>parent</em>-level withdrawal via the network-blind drain rule. Sub levels still refuse
-   * withdrawals outright (#204), so for them the withdrawal half is vacuous.
-   * {@code validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code
-   * validateBatchCollateral} / {@code validateNoPtrInCollateralReturn} are not implemented on
-   * <em>either</em> bean path (the single-level Conway path does not run them either), so they stay
-   * out of scope here rather than becoming a sub-tx-only divergence.
+   * #requireNoUncheckedWithdrawals} — stale since BEAN-AR-20260818-28 ({@code 43fa6139d}) admitted
+   * a <em>parent</em>-level withdrawal via the network-blind drain rule. Sub levels still refuse
+   * withdrawals outright (#204), so for them the withdrawal half is vacuous. {@code
+   * validateOutputBootAddrAttrsTooBig} and the Dijkstra-only {@code validateBatchCollateral} /
+   * {@code validateNoPtrInCollateralReturn} are not implemented on <em>either</em> bean path (the
+   * single-level Conway path does not run them either), so they stay out of scope here rather than
+   * becoming a sub-tx-only divergence.
    *
    * <p><strong>The duplication is gone (F7 / T12).</strong> Five of these rules — {@code
    * requireMinUtxo}, {@code requireValueSize}, {@code requireNetwork}, {@code requireBodyNetworkId}
    * and {@code requireCollateralInputs} — used to be <em>mirrored</em> here: copied bodies, kept in
    * step by the 494-line {@code Phase1RuleMirrorAgreementTest}, because the Conway originals were
    * private and this path must not call {@code applyTransaction} (that would impose per-level value
-   * conservation, which aggregate conservation replaces). The mirrors are now DELETED: ledger-conway
-   * exposes exactly that set as {@link AdmissionRules}, which {@link LedgerValidator} implements, so
-   * every level runs the Conway code itself and the two eras cannot drift. Merging also closed two
-   * gaps the mirror had opened — Conway's {@code requireNetwork} also checks the <em>collateral
-   * return</em> output's network, and its admission set also runs the structural output-address
-   * check (DEF-03 / W-2); neither reached a hierarchy level before.
+   * conservation, which aggregate conservation replaces). The mirrors are now DELETED:
+   * ledger-conway exposes exactly that set as {@link AdmissionRules}, which {@link LedgerValidator}
+   * implements, so every level runs the Conway code itself and the two eras cannot drift. Merging
+   * also closed two gaps the mirror had opened — Conway's {@code requireNetwork} also checks the
+   * <em>collateral return</em> output's network, and its admission set also runs the structural
+   * output-address check (DEF-03 / W-2); neither reached a hierarchy level before.
    *
    * <p>{@code Regression_dijkstra_subtx_path_runs_utxo_rules} pins the per-level behaviour and
    * {@code Regression_dry6_wrong_network_withdrawal} the withdrawal half, so the collapse is
@@ -1222,13 +1235,13 @@ public final class DijkstraLedgerValidator {
    * LedgerValidator#requireParentStateRules} seam, which exposes exactly those two rules.
    *
    * <p>That seam also re-runs <em>single-level</em> value conservation for a pool-registering
-   * transaction (its deposit depends on the registered-pool set). Per-level conservation is wrong on
-   * this path — Dijkstra conserves in the <b>aggregate</b>, so a level need not balance on its own —
-   * so a level carrying a pool registration is skipped here. That is the <em>same</em> carve-out
-   * {@link #requireAggregateConservation} already takes for a pool registration, for the same reason,
-   * and it is deliberately a skip and not a refusal: it can only ever under-check a level, never
-   * false-reject one. A pool registration combined with a governance action in one level of a
-   * hierarchy therefore keeps the GOV subset deferred, exactly as its ADA equality is.
+   * transaction (its deposit depends on the registered-pool set). Per-level conservation is wrong
+   * on this path — Dijkstra conserves in the <b>aggregate</b>, so a level need not balance on its
+   * own — so a level carrying a pool registration is skipped here. That is the <em>same</em>
+   * carve-out {@link #requireAggregateConservation} already takes for a pool registration, for the
+   * same reason, and it is deliberately a skip and not a refusal: it can only ever under-check a
+   * level, never false-reject one. A pool registration combined with a governance action in one
+   * level of a hierarchy therefore keeps the GOV subset deferred, exactly as its ADA equality is.
    */
   private static void requireStatelessGovernance(
       LedgerValidator levelValidator, Transaction level) {
