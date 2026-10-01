@@ -12,6 +12,7 @@ dependencies {
     // module the benchmarks import directly.
     implementation(project(":node-app")) // adoptDecodedBlock, BlockSink, BlockValidator
     implementation(project(":network-protocols")) // BlockView
+    implementation(project(":network-mux")) // Mux, StreamBearer, MiniProtocolId (WS85 loopback relay)
     implementation(project(":consensus")) // BlockPacker, BlockForge
     implementation(project(":ledger-conway")) // ConwayBlockBody, Mempool
     implementation(project(":storage")) // ChainDb, ImmutableDb
@@ -82,4 +83,15 @@ tasks.register<JavaExec>("mempoolContentionProfile") {
     project.findProperty("mempoolSize")?.toString()?.let { args("--size=$it") }
     project.findProperty("mempoolSpare")?.toString()?.let { args("--spare=$it") }
     project.findProperty("mempoolPhaseMillis")?.toString()?.let { args("--phase-millis=$it") }
+}
+
+tasks.register<JavaExec>("leiosClosurePrefetchProfile") {
+    group = "benchmark"
+    description = "WS85: serial vs bounded-parallel EB closure fetch on a local loopback relay (before/after)."
+    mainClass.set("com.zw3rk.bean.benchmark.LeiosClosurePrefetchMain")
+    classpath = sourceSets["main"].runtimeClasspath
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+    if (project.hasProperty("leiosPrefetchArgs")) {
+        args((project.property("leiosPrefetchArgs") as String).split(" "))
+    }
 }
