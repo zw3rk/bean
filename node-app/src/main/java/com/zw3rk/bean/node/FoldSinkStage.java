@@ -28,7 +28,6 @@ import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
-import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosCertObservation;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
@@ -42,7 +41,6 @@ import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
 import java.nio.file.Path;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -66,6 +64,7 @@ final class FoldSinkStage {
   record FoldSinks(
       LeiosClosureDivergence closureDivergence,
       com.zw3rk.bean.node.leios.LeiosClosureFetchJournal closureFetchJournal,
+      com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool,
       com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair,
       com.zw3rk.bean.network.protocols.leios.demo.LeiosClosureSources closureSources,
       LeiosEbValidatingGate concreteEbGate,
@@ -82,8 +81,8 @@ final class FoldSinkStage {
           parentAnnouncement) {}
 
   /**
-   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order,
-   * the threads they start and the lines they log are unchanged.
+   * Run this stage. Moved verbatim from {@link FullNodeMain#run}; the statements, their order, the
+   * threads they start and the lines they log are unchanged.
    */
   static FoldSinks build(
       BootConfigStage.BootConfig bootConfig,
@@ -218,8 +217,7 @@ final class FoldSinkStage {
                                               java.lang.foreign.MemorySegment.ofArray(ann));
                                       r.readArrayHeader();
                                       return new EbFoldingBlockSink.Announced(
-                                          b.slotNo(),
-                                          CborSegments.bytes(r.readByteString()));
+                                          b.slotNo(), CborSegments.bytes(r.readByteString()));
                                     });
                           } catch (RuntimeException undecodable) {
                             return java.util.Optional.empty();
@@ -302,6 +300,19 @@ final class FoldSinkStage {
                         + announceSlot
                         + ") became obtainable again after a body-only fold"));
     closureRepair.start(running::get);
+    // WS85: bounded parallel closure prefetch — spend the announce→certify gap on a background,
+    // bounded-concurrency fetch instead of leaving every closure's full dial time serialized onto
+    // the certifying RB (WS72 measured 2.5-13 s per closure, serially, on a from-genesis follow).
+    // targetDial (NOT the shared budget) is used on purpose, same reason as the repair queue above:
+    // a prefetch's dial must never spend a certified EB's shared-budget round. Primary peer key
+    // only (see LeiosClosurePrefetchPool's class doc) — exact for the common single-source case.
+    final String prefetchPrimaryPeerKey =
+        closureSources.all().isEmpty()
+            ? null
+            : closureSources.all().get(0).host() + ":" + closureSources.all().get(0).port();
+    final com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool =
+        new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
+            targetDial::fetch, ebClosure, prefetchPrimaryPeerKey);
     // How long a live fold holds rather than conceding a closure. Following latency is
     // recoverable in seconds; a body-only fold is not recoverable without a rebuild.
     final long liveClosureStallMillis =
@@ -372,9 +383,7 @@ final class FoldSinkStage {
                   ? "ENFORCE — parks a CertRB carrying an invalid EB tx (owner-gated, post-soak)"
                   : "monitor — records a divergent EB; the certified closure folds anyway"
                       + " (default; never wedges)",
-              cfg.leiosWire() == NodeConfig.LeiosWire.DEMO
-                  ? "synthetic-demo"
-                  : "ledger-bearing"));
+              cfg.leiosWire() == NodeConfig.LeiosWire.DEMO ? "synthetic-demo" : "ledger-bearing"));
       // P3: the #131 durable settled frontier decides whether Gate B runs at all for a given
       // CertRB. It was invisible during the park-cascade RCA; name it at wiring time (and on
       // the skip path itself, in EbFoldingBlockSink) so "did Gate B run here?" is answerable.
@@ -442,6 +451,7 @@ final class FoldSinkStage {
       utxoFoldSink.setClosureDivergence(closureDivergence);
       utxoFoldSink.setClosureStallMillis(liveClosureStallMillis);
       utxoFoldSink.setClosureRepairQueue(closureRepair);
+      utxoFoldSink.setClosurePrefetcher(closurePrefetchPool);
       // The concession banner reports the journaled campaign (per-source outcomes + elapsed)
       // instead of a bare attempt count — the 2026-08-30 forensic requirement.
       utxoFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
@@ -467,6 +477,7 @@ final class FoldSinkStage {
         // body-only, so σ then folded WITH it — the split LeiosSharedClosureBudget exists to
         // prevent. σ stays at 0: it reads the closure once the UTxO stall lands it.
         sigmaFoldSink.setClosureRepairQueue(closureRepair);
+        sigmaFoldSink.setClosurePrefetcher(closurePrefetchPool);
         // SAME journal: σ concedes the same shared campaign, so it reports the same forensics.
         sigmaFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
         foldedLedgerStateSink = sigmaFoldSink;
@@ -494,6 +505,7 @@ final class FoldSinkStage {
         governanceFoldSink.setCertVerifier(liveCertVerifier);
         governanceFoldSink.setCertObservation(certObservation);
         governanceFoldSink.setClosureRepairQueue(closureRepair);
+        governanceFoldSink.setClosurePrefetcher(closurePrefetchPool);
         governanceFoldSink.setClosureAttemptSummary(closureFetchJournal::summarize);
         foldedGovernanceSink = governanceFoldSink;
       }
@@ -501,6 +513,7 @@ final class FoldSinkStage {
     return new FoldSinks(
         closureDivergence,
         closureFetchJournal,
+        closurePrefetchPool,
         closureRepair,
         closureSources,
         concreteEbGate,
