@@ -95,7 +95,11 @@ final class Regression_isvalid_gaps_treasury_value {
 
   @Test
   void theBlockPathCountsAChainValidMismatchAndAppliesTheTx() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): TREASURY_VALUE now enforces by default
+    // (MonitoredRule.DEFAULT_ENFORCED); this test's own intent is the count-only path, so it
+    // selects that explicitly instead of relying on the old implicit default.
     LedgerValidator v = validator();
+    v.setBlockEnforce(MonitoredRule.TREASURY_VALUE, false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(blockTx(TREASURY - 1, true), SLOT));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.TREASURY_VALUE));
     assertEquals(false, v.contains(SPENT), "the chain-valid tx applied: its input is spent");
