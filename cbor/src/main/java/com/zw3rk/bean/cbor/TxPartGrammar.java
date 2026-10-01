@@ -396,9 +396,14 @@ public final class TxPartGrammar {
   }
 
   /**
-   * One walk over one part. The grammar is shallow (a body nests at most a proposal inside a set
-   * inside the body, a sub-transaction one level more), so the walk recurses; everything below the
-   * records it looks for is skipped iteratively by {@link CborReader#skipValue}.
+   * One walk over one part.
+   *
+   * <p>No input can overflow the stack (WS77). No method of the walk reaches itself: the one edge
+   * back up the grammar, a sub-transaction's body, goes to the sub-level {@link #body(boolean)},
+   * which never reads sub-transactions, because upstream reads them only in a top-level body. So
+   * the walk's stack depth is a constant of the grammar, the same for every input. Everything below
+   * the records the walk looks for is skipped by {@link CborReader#skipValue}, which is iterative
+   * and keeps its work stack on the heap (CBOR-DEPTH).
    */
   private static final class Walk {
     private final CborReader r;
@@ -413,7 +418,7 @@ public final class TxPartGrammar {
 
     void part(Part part) {
       switch (part) {
-        case BODY -> body();
+        case BODY -> body(true);
         case WITNESS_SET -> witnessSet();
         case AUXILIARY_DATA -> auxiliaryData();
       }
@@ -427,9 +432,18 @@ public final class TxPartGrammar {
 
     /**
      * The body map: outputs (1), certificates (4), update (6, before 12), collateral return (16),
-     * voting procedures (19), proposal procedures (20) and Dijkstra sub-transactions (23, from 12).
+     * voting procedures (19), proposal procedures (20) and Dijkstra sub-transactions (23, from 12,
+     * top level only).
+     *
+     * <p>{@code topLevel} is upstream's transaction level. Only a top-level body has
+     * sub-transactions: {@code 23 | STopTx <- sTxLevel} (cardano-ledger {@code d93c6546} {@code
+     * eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/TxBody.hs:438-440}; {@code a8202cd7f3} {@code
+     * :430-432}). In a {@code sub_transaction_body} key 23 falls to {@code _ -> Nothing} ({@code
+     * d93c6546} {@code :471}), which {@code decodeSparseKeyed} refuses: "Unknown field key" ({@code
+     * Decoding/Decoder.hs:1272-1273}). So sub-transactions never nest, and the walk never recurses
+     * (WS77, WS75-REVIEW F1).
      */
-    private void body() {
+    private void body(boolean topLevel) {
       if (r.peekMajorType() != 5) {
         r.skipValue();
         return;
@@ -450,7 +464,7 @@ public final class TxPartGrammar {
         } else if (key == 20) {
           sequence(this::proposalProcedure);
         } else if (key == 23 && (any() || version >= RECORD_FIELDS_INSIDE_VERSION)) {
-          sequence(this::subTransaction);
+          subTransactions(topLevel);
         } else {
           r.skipValue();
         }
@@ -676,6 +690,23 @@ public final class TxPartGrammar {
     }
 
     /**
+     * Body key 23. In a top-level body: the sub-transactions. In a sub-transaction's body upstream
+     * refuses the key, and so does {@link #read}; {@link #normalize} skips it as an item, since no
+     * decoder reads such a body.
+     */
+    private void subTransactions(boolean topLevel) {
+      if (topLevel) {
+        sequence(this::subTransaction);
+      } else if (any()) {
+        r.skipValue();
+      } else {
+        throw new Refused(
+            "Unknown field key 23: sub_transactions are a field of a top-level transaction_body"
+                + " only, never of a sub_transaction_body");
+      }
+    }
+
+    /**
      * A Dijkstra sub-transaction {@code [sub_transaction_body, transaction_witness_set,
      * auxiliary_data / null]} ({@code Dijkstra/Tx.hs:181-186} at {@code d93c6546}).
      */
@@ -688,7 +719,7 @@ public final class TxPartGrammar {
       int read = 0;
       for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
         switch (read++) {
-          case 0 -> body();
+          case 0 -> body(false);
           case 1 -> witnessSet();
           case 2 -> nullable(this::auxiliaryData);
           default -> r.skipValue();
