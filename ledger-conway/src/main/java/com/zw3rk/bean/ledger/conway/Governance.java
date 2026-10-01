@@ -349,21 +349,21 @@ public final class Governance {
   }
 
   /**
-   * The typed governance of a transaction body together with the <b>verbatim</b> CBOR of each
-   * {@code proposal_procedure} it tables (parallel to {@link TxGovernance#proposals()}, in wire
-   * order). The raw bytes are the byte-exact {@code gasProposalProcedure} field a {@code
-   * GovActionState} re-emits (cardano-ledger's {@code gasProposalProcedure} is exactly the tx
-   * body's {@code proposal_procedure}) — including the anchor the typed {@link ProposalProcedure}
-   * drops — so the N2C {@code GetProposals} reply can serialise a post-snapshot proposal
-   * byte-exactly.
+   * The typed governance of a transaction body together with the CBOR of each {@code
+   * proposal_procedure} it tables (parallel to {@link TxGovernance#proposals()}, in wire order; cut
+   * from the normalized body, so a record framed header-first reads {@code 98 0k}, WS75). The raw
+   * bytes keep what the typed {@link ProposalProcedure} drops (the anchor). They are not the bytes
+   * a stock node serves: its {@code gasProposalProcedure} is the decoded procedure, re-encoded by
+   * {@code EncCBOR} (cardano-ledger {@code a8202cd7f3} {@code Procedures.hs:574-581}), so the N2C
+   * {@code GetProposals} reply re-encodes them ({@link StockShapes#PROPOSAL_PROCEDURE}, WS80).
    */
   public record TxGovernanceWithRaw(TxGovernance gov, List<byte[]> rawProcedures) {}
 
   /**
-   * As {@link #fromTxBody}, additionally capturing the verbatim CBOR of each {@code
-   * proposal_procedure} (tx body key 20) in wire order — for the byte-exact {@code GetProposals}
-   * reply on a proposal tabled by a followed block. The raw list is empty when the tx tables no
-   * proposals.
+   * As {@link #fromTxBody}, additionally capturing the CBOR of each {@code proposal_procedure} (tx
+   * body key 20) in wire order — the source the {@code GetProposals} reply re-encodes for a
+   * proposal tabled by a followed block (see {@link TxGovernanceWithRaw}). The raw list is empty
+   * when the tx tables no proposals.
    */
   public static TxGovernanceWithRaw fromTxBodyWithRaw(byte[] rawTxBody) {
     CborReader r =

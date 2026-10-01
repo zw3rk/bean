@@ -660,9 +660,10 @@ final class StakingQueryCodec {
    * gasExpiresAfter]}). The vote maps use the {@code encodeMap} convention (definite ≤ 23 /
    * indefinite otherwise) with keys in {@code Map (Ord)} order: committee/DRep credentials in
    * credential {@code Ord} (script before key, then hash bytes) and pool votes by unsigned
-   * key-hash. The {@code gasProposalProcedure} is re-emitted verbatim, and the two epochs are plain
-   * uints. Used for proposals tabled AFTER the snapshot, which the snapshot-verbatim path ({@link
-   * #encodeProposals}) cannot serve.
+   * key-hash. The {@code gasProposalProcedure} is the stock encoding of the held procedure ({@link
+   * com.zw3rk.bean.ledger.conway.StockShapes#PROPOSAL_PROCEDURE}, WS80), and the two epochs
+   * are plain uints. Used for proposals tabled AFTER the snapshot, which the snapshot-verbatim path
+   * ({@link #encodeProposals}) cannot serve.
    */
   static byte[] encodeGovActionState(GovActionStateView gas) {
     CborWriter w = new CborWriter().writeArrayHeader(7);
@@ -673,8 +674,11 @@ final class StakingQueryCodec {
     writeVoteCredentialMap(w, gas.dRepVotes());
     // gasStakePoolVotes — Map (KeyHash StakePool) Vote, unsigned-key-hash keyed.
     writeVotePoolMap(w, gas.stakePoolVotes());
-    // gasProposalProcedure — verbatim.
-    w.writeEncoded(gas.rawProcedure());
+    // gasProposalProcedure — as a stock node encodes the decoded procedure (WS80): bean holds the
+    // transaction's bytes, a stock node re-encodes (Procedures.hs:574-581 at a8202cd7f3).
+    w.writeEncoded(
+        com.zw3rk.bean.ledger.conway.StockCbor.reencode(
+            com.zw3rk.bean.ledger.conway.StockShapes.PROPOSAL_PROCEDURE, gas.rawProcedure()));
     // gasProposedIn, gasExpiresAfter.
     w.writeUInt(gas.proposedIn()).writeUInt(gas.expiresAfter());
     return w.toByteArray();
