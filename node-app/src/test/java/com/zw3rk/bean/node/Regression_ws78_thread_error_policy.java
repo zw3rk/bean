@@ -188,6 +188,37 @@ final class Regression_ws78_thread_error_policy {
     assertEquals(List.of(), halts, "a normal return is a stop, not a failure");
   }
 
+  @Test
+  void mainExitsOnABootAbortAndHaltsOnAnError() throws Exception {
+    List<Integer> exits = new CopyOnWriteArrayList<>();
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            FullNodeMain.runMain(
+                () -> {
+                  throw new IllegalStateException("a boot abort after the metrics server started");
+                },
+                exits::add));
+    assertEquals(
+        List.of(1), exits, "a boot abort exits 1 — main ending alone may leave the JVM up");
+    assertEquals(List.of(), halts);
+    exits.clear();
+    assertThrows(
+        OutOfMemoryError.class,
+        () ->
+            FullNodeMain.runMain(
+                () -> {
+                  throw new OutOfMemoryError("injected during boot");
+                },
+                exits::add));
+    assertEquals(List.of(NodeFatal.EXIT_CODE), halts, "an Error on main halts the node");
+    assertEquals(List.of(), exits, "no exit with shutdown hooks after an Error");
+    halts.clear();
+    FullNodeMain.runMain(() -> {}, exits::add);
+    assertEquals(List.of(), exits);
+    assertEquals(List.of(), halts);
+  }
+
   // ---- node-wide: tip-event sinks ---------------------------------------------------------------
 
   @Test

@@ -354,7 +354,29 @@ public final class FullNodeMain {
     // FATAL line and halts the JVM with NodeFatal.EXIT_CODE, so the supervisor restarts the node.
     // Only main() arms it: run() is also driven in-process by the boot-harness tests.
     NodeFatal.arm(Runtime.getRuntime()::halt);
-    run(args, BootHooks.PRODUCTION);
+    runMain(() -> run(args, BootHooks.PRODUCTION), System::exit);
+  }
+
+  /**
+   * WS78: what ends {@code main}. An {@link Error} halts the node (NodeFatal). An exception is a
+   * boot abort: it is logged and the JVM exits with 1, as before — but explicitly. A started
+   * metrics server keeps a non-daemon thread (the JDK HttpServer dispatcher takes {@code main}'s
+   * non-daemon status: JDK 25 {@code Thread.java:702}, {@code ServerImpl.java:190}), so {@code
+   * main} ending alone left the JVM running with nothing to supervise
+   * (logs/ws78-main-zombie-probe.log). An exception that escapes the follow has already halted the
+   * node in {@link #followOnMain}.
+   */
+  static void runMain(FollowLoop node, java.util.function.IntConsumer exit) throws Exception {
+    try {
+      node.run();
+    } catch (Error fatal) {
+      NodeFatal.fail(Thread.currentThread().getName(), fatal);
+      throw fatal;
+    } catch (Exception aborted) {
+      LOG.log(System.Logger.Level.ERROR, "the node stopped on an exception: " + aborted, aborted);
+      exit.accept(1);
+      throw aborted; // reached only when exit returns (a test)
+    }
   }
 
   /**
@@ -471,7 +493,7 @@ public final class FullNodeMain {
     }
   }
 
-  /** The follow loop, run on {@code main} until the node stops. */
+  /** Work run on {@code main}: the whole node, or its follow loop until the node stops. */
   @FunctionalInterface
   interface FollowLoop {
     void run() throws Exception;
