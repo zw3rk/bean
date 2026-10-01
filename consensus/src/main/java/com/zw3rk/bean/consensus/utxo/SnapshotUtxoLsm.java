@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
@@ -57,6 +58,7 @@ import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -1518,6 +1520,11 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
    * indefinite map closed by a break above it. A definite header for a larger map encodes the same
    * value in different bytes, which breaks the byte-exactness a differential comparison of {@code
    * query utxo} replies relies on — and 23 entries is a single wallet address away.
+   *
+   * <p>Each output is written as the stock node encodes it ({@link StockTxOut#encode}, WS80): a
+   * stock node answers with {@code EncCBOR} of the decoded output, not the bytes held here (the
+   * block's bytes, or {@link MemPackTxOut#toConwayTxOut}'s map for a snapshot output). Nothing
+   * stored changes; an output that does not decode fails the query loudly.
    */
   private static byte[] encodeUtxoMap(Map<Transaction.Input, byte[]> utxo) {
     int size = utxo.size();
@@ -1542,12 +1549,28 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     for (Map.Entry<Transaction.Input, byte[]> e : ordered) {
       Transaction.Input in = e.getKey();
       w.writeArrayHeader(2).writeBytes(in.txId()).writeUInt(in.index()); // TxIn key
-      w.writeEncoded(e.getValue()); // TxOut value (verbatim)
+      w.writeEncoded(servedTxOut(in, e.getValue())); // TxOut value, as a stock node encodes it
     }
     if (indefinite) {
       w.writeBreak(); // … 0xff
     }
     return w.toByteArray();
+  }
+
+  /** The stock node's encoding of the output held at {@code in} (WS80). */
+  private static byte[] servedTxOut(Transaction.Input in, byte[] held) {
+    try {
+      return StockTxOut.encode(held);
+    } catch (CborException e) {
+      throw new IllegalStateException(
+          "the UTxO entry "
+              + HexFormat.of().formatHex(in.txId())
+              + "#"
+              + in.index()
+              + " does not decode as a transaction output, so it cannot be served: "
+              + e.getMessage(),
+          e);
+    }
   }
 
   /** A {@code Set TxIn} (optional set tag 258) of {@code [txid, ix]} pairs. */

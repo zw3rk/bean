@@ -31,10 +31,12 @@ import java.util.Map;
 
 /**
  * The pure block→forward-diff fold (ADR-0023 L2.3 A1): a Conway block becomes the {@code
- * Map<UtxoKey, UtxoLookup>} that {@link com.zw3rk.bean.storage.LedgerHandle#apply} consumes
- * as one immutable overlay layer. Every <b>created</b> output maps to a {@link UtxoLookup.Present}
- * of its raw Conway TxOut bytes (verbatim from the block — no re-encoding, so a served entry is
- * byte-identical to a stock node), every <b>spent</b> input to a {@link UtxoLookup.Tombstone}.
+ * Map<UtxoKey, UtxoLookup>} that {@link com.zw3rk.bean.storage.LedgerHandle#apply} consumes as
+ * one immutable overlay layer. Every <b>created</b> output maps to a {@link UtxoLookup.Present} of
+ * its raw Conway TxOut bytes (the block's bytes, not re-encoded), every <b>spent</b> input to a
+ * {@link UtxoLookup.Tombstone}. These are not the bytes a stock node serves: it answers {@code
+ * GetUTxO*} with {@code EncCBOR} of the decoded output, so the N2C serve path re-encodes each entry
+ * ({@link com.zw3rk.bean.ledger.conway.StockTxOut}, WS80).
  *
  * <p>The fold is in transaction order with <b>newest-wins</b> (a later put overwrites an earlier
  * one for the same key), so the returned map is the block's <i>net</i> effect: an output created
@@ -196,9 +198,8 @@ public final class UtxoBlockDiff {
     if (levels.isHierarchy(envelope.rawBody())) {
       if (!envelope.valid()) {
         throw new IllegalStateException(
-            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction"
-                + " rule admits (phase-2 invalidity is a block-level invalid_transactions index"
-                + " set)");
+            "Endorser-Block closure entry carries is_valid=false, which no Dijkstra transaction rule"
+                + " admits (phase-2 invalidity is a block-level invalid_transactions index set)");
       }
       applyLevels(levels.levelsOf(envelope.rawBody()), true, diff);
       return;
@@ -267,11 +268,12 @@ public final class UtxoBlockDiff {
    *
    * <p>{@code txId} is the canonical id over the original body bytes (Blake2b-256 of {@code
    * rawBody}); for a Dijkstra tx pass {@code DijkstraTransaction.txId()}. {@code rawOutputs} are
-   * the raw CBOR of body key 1 (e.g. {@link ConwayTx#rawOutputs(byte[])}), preserved verbatim so a
-   * served entry is byte-identical. The returned map is a deterministic-order {@link
-   * LinkedHashMap}: spends first, then creates. A create-then-spend within the <i>same</i> tx is
-   * not representable (an output is only created at its own txid), so no in-tx cancellation arises
-   * here — unlike the block fold, which nets across transactions.
+   * the raw CBOR of body key 1 (e.g. {@link ConwayTx#rawOutputs(byte[])}), held as given; the N2C
+   * serve path re-encodes them as a stock node does ({@link
+   * com.zw3rk.bean.ledger.conway.StockTxOut}). The returned map is a deterministic-order
+   * {@link LinkedHashMap}: spends first, then creates. A create-then-spend within the <i>same</i>
+   * tx is not representable (an output is only created at its own txid), so no in-tx cancellation
+   * arises here — unlike the block fold, which nets across transactions.
    *
    * <p>Pure: it reads only its arguments and returns a fresh map; the {@code Present} values
    * reference {@code rawOutputs} entries (not copied) — treat them as read-only.
