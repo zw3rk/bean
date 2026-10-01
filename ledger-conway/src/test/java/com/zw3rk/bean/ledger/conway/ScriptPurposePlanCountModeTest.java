@@ -29,9 +29,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * L-DISJ count mode. The plan family stays default-off. With
- * {@code -Dcardano.bean.script-plan.count=true} the block path builds the plan, records a
- * failure, and does not reject. Enforcement still rejects.
+ * L-DISJ count mode. L-DISJ-ENABLE (owner decision 2026-10-01, WS65): the block path now counts by
+ * default ({@link ScriptPurposePlan#countConfigured()} is a kill-switch — {@code
+ * -Dcardano.bean.script-plan.count=false} turns counting off). With count mode on, the block path
+ * builds the plan, records a failure, and does not reject. Enforcement still rejects.
  */
 final class ScriptPurposePlanCountModeTest {
 
@@ -42,7 +43,10 @@ final class ScriptPurposePlanCountModeTest {
 
   @Test
   void countModeOffDoesNotBuildThePlan() {
-    System.clearProperty(ScriptPurposePlan.COUNT_PROPERTY);
+    // Owner approval 2026-10-01 (WS65 pinned defaults): count mode now defaults ON, so this
+    // test's own intent (count mode OFF) must set the kill-switch explicitly rather than clear
+    // the property (clearing now means "on"). The @AfterEach above restores it after the test.
+    System.setProperty(ScriptPurposePlan.COUNT_PROPERTY, "false");
     LedgerValidator validator = validator();
     assertDoesNotThrow(() -> validator.followScriptPlan(overlapping(), noWitnesses()));
     assertEquals(0, validator.scriptPlanJudgedCount());
