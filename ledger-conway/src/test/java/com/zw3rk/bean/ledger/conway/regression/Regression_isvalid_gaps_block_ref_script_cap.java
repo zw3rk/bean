@@ -41,9 +41,9 @@ import org.junit.jupiter.api.Test;
  * cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Bbody.hs:323} runs {@code
  * validateBodyRefScriptsSizeTooBig pp blockBody (ls ^. utxoL)} before LEDGERS, against the parent
  * UTxO, with a 1 MiB constant cap ({@code Conway/PParams.hs:983}). {@code
- * totalRefScriptSizeInBlock} ({@code :366-379}) counts every transaction, chain-invalid ones too. Up to protocol version 10
- * each is measured against the parent UTxO; from 11 the UTxO grows with the outputs (valid) or the
- * collateral return (invalid) of the transactions before it.
+ * totalRefScriptSizeInBlock} ({@code :366-379}) counts every transaction, chain-invalid ones too.
+ * Up to protocol version 10 each is measured against the parent UTxO; from 11 the UTxO grows with
+ * the outputs (valid) or the collateral return (invalid) of the transactions before it.
  *
  * <p>The block path counts and logs a violation ({@link MonitoredRule#REF_SCRIPT_BLOCK_CAP}) and
  * rejects only when that rule is enforced.
@@ -58,7 +58,10 @@ final class Regression_isvalid_gaps_block_ref_script_cap {
 
   @Test
   void twoValidTxsOverTheCapAreCounted() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): REF_SCRIPT_BLOCK_CAP now enforces by
+    // default; this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(10);
+    v.setBlockEnforce(MonitoredRule.REF_SCRIPT_BLOCK_CAP, false);
     v.checkBlockRefScriptSize(List.of(refTx(0x51, HEAVY_A, true), refTx(0x52, HEAVY_B, true)));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.REF_SCRIPT_BLOCK_CAP));
   }
@@ -92,7 +95,10 @@ final class Regression_isvalid_gaps_block_ref_script_cap {
 
   @Test
   void fromVersion11AnOutputCreatedInTheBlockCounts() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): REF_SCRIPT_BLOCK_CAP now enforces by
+    // default; this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(11);
+    v.setBlockEnforce(MonitoredRule.REF_SCRIPT_BLOCK_CAP, false);
     v.checkBlockRefScriptSize(chainedBlock());
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.REF_SCRIPT_BLOCK_CAP));
   }
