@@ -23,8 +23,8 @@ import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
-import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
 import com.zw3rk.bean.node.leios.LeiosCertObservation;
+import com.zw3rk.bean.node.leios.LeiosCertRbParkedException;
 import com.zw3rk.bean.node.leios.LeiosCertValidationException;
 import com.zw3rk.bean.node.leios.LeiosClosureDivergence;
 import com.zw3rk.bean.node.leios.LeiosEbReuseSet;
@@ -164,6 +164,29 @@ public final class EbFoldingBlockSink implements BlockSink {
 
     /** Discard the report — the pre-2026-08-26 behaviour, where a concession was terminal. */
     ClosureRepairQueue NONE = (announceSlot, ebHash, certifyingPoint) -> {};
+  }
+
+  /**
+   * WS85 — <b>bounded parallel EB closure prefetch</b>. Told about an announced EB the instant its
+   * announcing RB is registered (well before any direct child certifies it), so a background,
+   * bounded-concurrency fetch can start during the announce→certify gap instead of waiting for the
+   * certifying RB to force a synchronous, serial dial (WS72 measured 2.5–13 s per closure on a
+   * from-genesis follow, collapsing throughput from ~100 blocks/s to 4–35 slots/s).
+   *
+   * <p>Purely additive: a prefetch only ever deposits bytes into the SAME store the ordinary {@link
+   * ClosureResolver}/{@link ClosureFetcher} already read from and dial, via the production fetch
+   * path — it never decides whether a closure is "held" and never participates in {@link
+   * #obtainClosure}'s retry/budget/park bookkeeping. If a prefetch has not finished by the time the
+   * certifying RB arrives, {@code obtainClosure} dials exactly as it always did: <b>ordering of
+   * application is unchanged</b>, and a prefetch failure can only mean "no head start", never a
+   * fold-path error. Must never throw — called from the hot announce path.
+   */
+  @FunctionalInterface
+  public interface ClosurePrefetcher {
+    void schedule(long announceSlot, byte[] ebHash);
+
+    /** Off by default — the pre-WS85 behaviour, where nothing fetches ahead of need. */
+    ClosurePrefetcher NONE = (announceSlot, ebHash) -> {};
   }
 
   /**
@@ -414,6 +437,9 @@ public final class EbFoldingBlockSink implements BlockSink {
   private volatile StallTimer stallTimer = StallTimer.SYSTEM;
   private volatile ClosureRepairQueue repairQueue = ClosureRepairQueue.NONE;
   private volatile ClosureAttemptSummary closureAttemptSummary = ClosureAttemptSummary.NONE;
+  // WS85: off by default (NONE) — every existing composition and test keeps dialling only at
+  // cert time, exactly as before, with no wiring.
+  private volatile ClosurePrefetcher closurePrefetcher = ClosurePrefetcher.NONE;
   private final ClosureFetcher closureFetcher;
   private final ClosureValidator closureValidator; // Gate B (M9.2 P2) — ACCEPT_ALL ⇒ pre-M9.2 fold
 
@@ -478,9 +504,9 @@ public final class EbFoldingBlockSink implements BlockSink {
    * Consensus certificate verifier (L-CERT).
    *
    * <p>The default is permissive, and that is a deliberate, guarded choice rather than the original
-   * oversight. Inverting it to {@link CertVerifier#NOT_WIRED} was tried first and is the wrong tool:
-   * this sink is composed by ~20 closure-mechanics tests (fetch, stall, repair queue, Gate B) that
-   * have nothing to say about certificates, and an unverifiable default silently turns their
+   * oversight. Inverting it to {@link CertVerifier#NOT_WIRED} was tried first and is the wrong
+   * tool: this sink is composed by ~20 closure-mechanics tests (fetch, stall, repair queue, Gate B)
+   * that have nothing to say about certificates, and an unverifiable default silently turns their
    * certified folds into body-only applies — 48 failures whose message points at the closure
    * machinery rather than at the missing wiring. It taxes the wrong population: the hazard is a
    * PRODUCTION sink nobody wired, not a unit test composing a decorator.
@@ -495,9 +521,8 @@ public final class EbFoldingBlockSink implements BlockSink {
 
   /**
    * Whether a certificate verdict other than VALID rejects the block (ENFORCE) or is only recorded
-   * (MONITOR, the default). Per-sink rather than a mutable static, so
-   * the posture is explicit at the wiring site and a test can pin both arms without leaking global
-   * state between tests.
+   * (MONITOR, the default). Per-sink rather than a mutable static, so the posture is explicit at
+   * the wiring site and a test can pin both arms without leaking global state between tests.
    */
   private volatile boolean certEnforce = CERT_ENFORCE_DEFAULT;
 
@@ -759,6 +784,16 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
+   * WS85: where a newly-registered announcement is reported so it can be fetched ahead of its
+   * certifying RB. {@code null} leaves prefetching off (the pre-WS85 behaviour).
+   */
+  public void setClosurePrefetcher(ClosurePrefetcher prefetcher) {
+    if (prefetcher != null) {
+      this.closurePrefetcher = prefetcher;
+    }
+  }
+
+  /**
    * Renders the recorded fetch attempts for one EB — source, outcome, elapsed per dial — so the
    * concession banner can say WHAT happened instead of a bare attempt count (the 2026-08-30
    * forensic gap). {@link #NONE} returns {@code ""}, which keeps the historical wording. Must not
@@ -790,10 +825,10 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID; {@code false}
-   * (the default, unless {@code -Dcardano.bean.leios.cert.enforce=true}) records the verdict and
-   * applies the block, certified closure included, exactly as without L-CERT. Header/body
-   * consistency has its own switch, {@link #setCertStructuralEnforce}.
+   * L-CERT posture: {@code true} rejects a block whose certificate is not VALID; {@code false} (the
+   * default, unless {@code -Dcardano.bean.leios.cert.enforce=true}) records the verdict and applies
+   * the block, certified closure included, exactly as without L-CERT. Header/body consistency has
+   * its own switch, {@link #setCertStructuralEnforce}.
    */
   public void setCertEnforce(boolean enforce) {
     this.certEnforce = enforce;
@@ -829,8 +864,8 @@ public final class EbFoldingBlockSink implements BlockSink {
   }
 
   /**
-   * L-CERT, observe-only (owner decision 2026-09-27): check the block's Leios certificate and record
-   * the verdict, and act on it only under ENFORCE.
+   * L-CERT, observe-only (owner decision 2026-09-27): check the block's Leios certificate and
+   * record the verdict, and act on it only under ENFORCE.
    *
    * <p>Under the default MONITOR nothing here changes what is applied: the certified closure folds
    * exactly as it did before L-CERT, whatever the verdict. bean's committee is not proven equal to
@@ -899,6 +934,17 @@ public final class EbFoldingBlockSink implements BlockSink {
       // are applied later, iff a direct child certifies them (the upstream rule).
       announcers.put(HexFormat.of().formatHex(point.hash()), facts.announced());
       pruneAnnouncers(point.slot());
+      // WS85: best-effort head start — give the announce→certify gap to a background, bounded
+      // fetch instead of leaving it idle. NONE by default (off-Leios / no-multi-fork / every
+      // existing test composition): never throws, never affects what obtainClosure does below.
+      try {
+        closurePrefetcher.schedule(facts.announced().announceSlot(), facts.announced().ebHash());
+      } catch (RuntimeException prefetchBug) {
+        LOG.log(
+            System.Logger.Level.WARNING,
+            "⚠️ Leios closure prefetch scheduling threw (ignored — cert time dials as usual): "
+                + prefetchBug);
+      }
     }
     if (facts != null) {
       observeCertificate(point, facts); // observe-only unless ENFORCE; see the method
@@ -1589,8 +1635,7 @@ public final class EbFoldingBlockSink implements BlockSink {
             new com.zw3rk.bean.cbor.CborReader(
                 MemorySegment.ofArray(header.leiosAnnouncement().get()));
         ann.readArrayHeader();
-        announced =
-            new Announced(header.slot(), CborSegments.bytes(ann.readByteString()));
+        announced = new Announced(header.slot(), CborSegments.bytes(ann.readByteString()));
       }
       // The certificate is observed, never load-bearing for the fold: a segment that fails to
       // extract must not cost the announcement/certified facts the fold runs on.
