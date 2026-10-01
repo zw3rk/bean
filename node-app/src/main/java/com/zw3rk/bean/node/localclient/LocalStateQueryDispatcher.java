@@ -398,10 +398,20 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     return new CborWriter().writeBytes(empty).toByteArray();
   }
 
-  /** The synced node's real protocol parameters, else the built-in deployed-Conway default. */
+  /**
+   * The synced node's real protocol parameters, else the built-in deployed-Conway default, as a
+   * stock node encodes them (WS80): {@code EncCBOR (PParams era)} of the decoded parameters ({@link
+   * com.zw3rk.bean.ledger.conway.StockShapes#protocolParameters}). Bean holds the snapshot's
+   * array with each enacted update spliced in as the transaction's bytes. A value that is not a
+   * Conway (31) or Dijkstra (46) parameter array has no stock form here and is served as held.
+   */
   private byte[] protocolParameters() {
     byte[] real = state.protocolParametersCbor();
-    return real != null ? real : ConwayProtocolParams.pparams();
+    byte[] held = real != null ? real : ConwayProtocolParams.pparams();
+    if (!com.zw3rk.bean.ledger.conway.StockShapes.isProtocolParameters(held)) {
+      return held;
+    }
+    return com.zw3rk.bean.ledger.conway.StockShapes.protocolParameters(held);
   }
 
   /** {@code EpochNo} (bare uint) — the epoch of the current tip, or {@code 0} at genesis. */

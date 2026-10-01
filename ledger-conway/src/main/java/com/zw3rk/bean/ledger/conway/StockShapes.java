@@ -238,6 +238,19 @@ public final class StockShapes {
     return all;
   }
 
+  /** Whether {@code held} is a Conway (31) or Dijkstra (46) parameter array, by its header. */
+  public static boolean isProtocolParameters(byte[] held) {
+    if (held == null || held.length == 0) {
+      return false;
+    }
+    CborReader r = new CborReader(MemorySegment.ofArray(held));
+    if (r.peekMajorType() != 4) {
+      return false;
+    }
+    long n = r.readArrayHeader();
+    return n == CONWAY_PPARAMS.length || n == DIJKSTRA_PPARAMS.length;
+  }
+
   /**
    * {@code EncCBOR (PParams era)}: a definite array of every parameter in field order ({@code
    * libs/cardano-ledger-core/src/Cardano/Ledger/Core/PParams.hs:203-209}). Conway has 31, Dijkstra
