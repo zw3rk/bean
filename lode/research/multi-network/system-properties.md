@@ -117,6 +117,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.invalidTxRules.blockEnforce` | `MonitoredRule.java` (`INVALID_TX_RULES`), as above | INSTANCE (mutable) | (ii) | ISVALID-GAPS item 3, the UTXO/UTXOW rules upstream also runs on an `is_valid = false` tx; off by default, counted and logged — enforcement rollout posture |
 | `cardano.bean.refScriptBlockCap.blockEnforce` | `MonitoredRule.java` (`REF_SCRIPT_BLOCK_CAP`), as above | INSTANCE (mutable) | (ii) | ISVALID-GAPS item 4, Conway BBODY `BodyRefScriptsSizeTooBig`; off by default, counted and logged — enforcement rollout posture |
 | `cardano.bean.outputAddress.blockEnforce` | `MonitoredRule.java` (`OUTPUT_ADDRESS`), as above | INSTANCE (mutable) | (ii) | L-NET-POINTER, the per-era `fromCborBothAddr` address decode where it is stricter than the old shape check (header bits, trailing bytes from PV7, 32/16/16-bit pointer from PV9); off by default, counted and logged; admission always enforces — enforcement rollout posture |
+| `cardano.bean.poolVrfDuplicate.blockEnforce` | `MonitoredRule.java` (`POOL_VRF_DUPLICATE`), as above | INSTANCE (mutable) | (ii) | WS47/WS53, upstream `VRFKeyHashAlreadyRegistered` (Shelley `Pool.hs`, protocol major ≥ 11) judged against the certificate fold; enforced at mempool admission and forge, off by default on the block path (counted and logged) — enforcement rollout posture |
 
 ## network-protocols
 

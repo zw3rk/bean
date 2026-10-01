@@ -16,4 +16,9 @@
 # entirely the CLI mains and the benchmark harness, where writing to stdout is the program's job.
 # The residue in library modules is the part worth driving to zero. See the script's own header for
 # why this is a ratchet and not a ban, and for the two spellings it deliberately does not count.
-94
+#
+# Raised 94 -> 103 on 2026-10-01: the read-only deploy-gate operator CLI (WS24/WS42,
+# node-app deploy/DeployGateCheckMain, 6) and its bench harness (node-app bench/DeployGateHarnessMain,
+# 7) print their verdicts (AFFECTED / NOT AFFECTED, READY socket=...) to stdout — that output IS the
+# program's result, as for the other CLI mains. Four sites elsewhere were removed meanwhile (net +9).
+103

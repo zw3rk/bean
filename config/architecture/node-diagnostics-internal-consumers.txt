@@ -40,6 +40,7 @@ com.zw3rk.bean.diagnostics.checkpoint.CheckpointVerifyingBlockSink
 com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpoint
 com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume
 com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointStore
+com.zw3rk.bean.diagnostics.checkpoint.PulserFreezeSidecarStore
 com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer
 com.zw3rk.bean.diagnostics.json.DiagnosticsJson
 com.zw3rk.bean.diagnostics.mithril.MithrilBlsVerifier
@@ -54,5 +55,6 @@ com.zw3rk.bean.diagnostics.phase2.AuthoritativeCostModels
 com.zw3rk.bean.diagnostics.phase2.EpochCostModelTable
 com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader
 com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory
+com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory.GovernanceSeed
 com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores
 com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores.RawBaseFactory
