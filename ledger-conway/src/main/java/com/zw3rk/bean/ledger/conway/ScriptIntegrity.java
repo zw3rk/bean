@@ -190,7 +190,13 @@ public final class ScriptIntegrity {
     byte[][] pieces = witnessPieces(rawWitnessSet);
     byte[] redeemers = pieces[0];
     byte[] datums = pieces[1];
-    if (redeemers == null && datums == null && languages.isEmpty()) {
+    // Upstream tests the DECODED redeemer map, not the key: `null (txRedeemers ^. unRedeemersL)`
+    // (Alonzo/Tx.hs:413-423 at a8202cd7f3). Before PV 9 the decoder accepts a present but empty
+    // list, which binds nothing (WS74: 11,530 such real preprod transactions declare no hash).
+    // From PV 9 the decoder refuses an empty container, so this only ever changes pre-Conway.
+    if ((redeemers == null || isEmptyContainer(redeemers))
+        && datums == null
+        && languages.isEmpty()) {
       return Optional.empty();
     }
     Map<Language, long[]> views = new java.util.EnumMap<>(Language.class);
@@ -319,6 +325,19 @@ public final class ScriptIntegrity {
       return Integer.compare(a.length, b.length);
     }
     return Arrays.compareUnsigned(a, b);
+  }
+
+  /**
+   * Whether {@code bytes} is an empty CBOR list or map, definite ({@code 0x80}, {@code 0xA0}) or
+   * indefinite ({@code 0x9F 0xFF}, {@code 0xBF 0xFF}) — a redeemer container with no entry.
+   */
+  private static boolean isEmptyContainer(byte[] bytes) {
+    if (bytes.length == 1) {
+      return bytes[0] == (byte) 0x80 || bytes[0] == (byte) 0xA0;
+    }
+    return bytes.length == 2
+        && (bytes[0] == (byte) 0x9F || bytes[0] == (byte) 0xBF)
+        && bytes[1] == (byte) 0xFF;
   }
 
   /** Whether {@code bytes} is the empty CBOR map {@code 0xA0} (the empty language-view set). */
