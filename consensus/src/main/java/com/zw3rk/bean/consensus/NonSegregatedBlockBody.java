@@ -164,8 +164,22 @@ public record NonSegregatedBlockBody(
       }
       long txCount = r.readArrayHeader();
       List<byte[]> txs = new ArrayList<>();
-      for (long i = 0; i < txCount; i++) {
-        txs.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      if (txCount < 0) {
+        // Indefinite-length transactions array (CBOR `9f … ff`, upstream's `decodeListLenOrIndef`
+        // returning Nothing): the network emits these (prototype-2026w36). Read elements until the
+        // break, exactly as upstream's `decodeListLikeWithCount` does (cardano-ledger
+        // d93c654699c8f10c883a625168f65dd387abc695,
+        // libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/Decoder.hs:985-1000:
+        // `Nothing -> loop (\_ -> decodeBreakOr) 0 mempty`). Looping `i < txCount` here with
+        // txCount == -1 never runs — every transaction was silently skipped and the next field read
+        // (leios_certificate) consumed transaction 0's bytes instead (WS72 §7 / WS84).
+        while (!r.tryReadBreak()) {
+          txs.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+        }
+      } else {
+        for (long i = 0; i < txCount; i++) {
+          txs.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+        }
       }
 
       Optional<byte[]> leiosCert = readStrictMaybe(r);
@@ -229,8 +243,7 @@ public record NonSegregatedBlockBody(
       List<byte[]> transactions,
       Optional<byte[]> leiosCertificate,
       Optional<byte[]> perasCertificate) {
-    return DijkstraNonSegregatedBody.serializeW36(
-        transactions, leiosCertificate, perasCertificate);
+    return DijkstraNonSegregatedBody.serializeW36(transactions, leiosCertificate, perasCertificate);
   }
 
   /**
