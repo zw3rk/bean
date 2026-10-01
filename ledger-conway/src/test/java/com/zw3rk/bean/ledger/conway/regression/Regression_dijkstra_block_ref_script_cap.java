@@ -67,7 +67,10 @@ final class Regression_dijkstra_block_ref_script_cap {
 
   @Test
   void overTheGovernedCapIsCounted() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): REF_SCRIPT_BLOCK_CAP now enforces by
+    // default; this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(1024 * 1024);
+    v.setBlockEnforce(MonitoredRule.REF_SCRIPT_BLOCK_CAP, false);
     v.checkBlockRefScriptSize(List.of(refTx(0x61, HEAVY_A, true), refTx(0x62, HEAVY_B, true)));
     assertEquals(
         1,
@@ -77,7 +80,10 @@ final class Regression_dijkstra_block_ref_script_cap {
 
   @Test
   void aLoweredGovernedCapJudgesASingleTransaction() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): REF_SCRIPT_BLOCK_CAP now enforces by
+    // default; this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(409_600);
+    v.setBlockEnforce(MonitoredRule.REF_SCRIPT_BLOCK_CAP, false);
     v.checkBlockRefScriptSize(List.of(refTx(0x63, HEAVY_A, true)));
     assertEquals(
         1,
@@ -112,7 +118,10 @@ final class Regression_dijkstra_block_ref_script_cap {
 
   @Test
   void anOutputCreatedEarlierInTheBlockCounts() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): REF_SCRIPT_BLOCK_CAP now enforces by
+    // default; this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(1024 * 1024);
+    v.setBlockEnforce(MonitoredRule.REF_SCRIPT_BLOCK_CAP, false);
     v.checkBlockRefScriptSize(chainedBlock());
     assertEquals(
         1,
