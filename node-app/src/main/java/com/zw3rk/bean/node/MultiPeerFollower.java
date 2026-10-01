@@ -302,53 +302,69 @@ public final class MultiPeerFollower {
       // label),
       // registered now the handshake is up and unregistered in close() below.
       String peerId = "outbound:" + address;
-      if (reader != null) {
-        if (consumers != null) {
-          consumers.register(peerId);
+      // WS81 item 4: everything from the consumer registration to the returned session is one unit.
+      // Only the returned session's close() unregisters the consumer and closes the mux, so a dial
+      // that fails in between (the peer drops before the KeepAlive probe answers — the common case
+      // — or an Error) unregisters and closes here; it left the connection registered as a chain
+      // consumer for good, with the duplex responders still serving on an unowned mux.
+      ChainSyncClient chainSync;
+      BlockFetchClient blockFetch;
+      KeepAliveClient keepAlive;
+      try {
+        if (reader != null) {
+          if (consumers != null) {
+            consumers.register(peerId);
+          }
+          ChainReader served =
+              new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
+          if (consumers != null) {
+            served = new ConsumerTrackingChainReader(served, peerId, consumers);
+          }
+          com.zw3rk.bean.node.relay.N2nDuplex.start(
+              mux,
+              served,
+              new com.zw3rk.bean.node.relay.N2nDuplex.TxSide(
+                  new com.zw3rk.bean.node.relay.MempoolTxProvider(mempool, shedding),
+                  new com.zw3rk.bean.node.relay.MempoolTxConsumer(mempool)),
+              diffuseEraIndex,
+              shedding);
         }
-        ChainReader served =
-            new com.zw3rk.bean.node.relay.LoggingChainReader(reader, peerId, diffusion);
-        if (consumers != null) {
-          served = new ConsumerTrackingChainReader(served, peerId, consumers);
+        chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
+        blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
+        // Keep the connection alive across a long catch-up: the relay resets a connection whose
+        // KeepAlive timer expires (~97 s) even while ChainSync/BlockFetch are busy — KeepAlive is a
+        // separate mini-protocol with its own timer. Probe initially + periodically on a virtual
+        // thread (mirrors NodeFollower); it ends when probe() throws on the connection's drop.
+        keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
+        KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, KEEP_ALIVE_COOKIE);
+        Thread.ofVirtual()
+            .name("keepalive-" + address)
+            // WS78: per-connection: an Error ends this connection.
+            .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("keepalive-client", mux))
+            .start(
+                () -> {
+                  int[] cookie = {KEEP_ALIVE_COOKIE};
+                  KeepAliveRunner.runPeriodic(
+                      KEEP_ALIVE_INTERVAL_MILLIS,
+                      () -> true,
+                      () -> {
+                        cookie[0] = (cookie[0] + 1) & 0xFFFF;
+                        // Probe + measure the RTT into the shared tracker; log it per peer (#49).
+                        KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie[0]);
+                        LOG.log(
+                            System.Logger.Level.INFO,
+                            KeepAliveRtt.logLine(
+                                KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
+                      },
+                      mux::close);
+                });
+      } catch (Throwable failed) {
+        if (reader != null && consumers != null) {
+          consumers.unregister(peerId);
         }
-        com.zw3rk.bean.node.relay.N2nDuplex.start(
-            mux,
-            served,
-            new com.zw3rk.bean.node.relay.N2nDuplex.TxSide(
-                new com.zw3rk.bean.node.relay.MempoolTxProvider(mempool, shedding),
-                new com.zw3rk.bean.node.relay.MempoolTxConsumer(mempool)),
-            diffuseEraIndex,
-            shedding);
+        mux.close();
+        throw failed;
       }
-      ChainSyncClient chainSync = new ChainSyncClient(mux.channel(MiniProtocolId.CHAIN_SYNC));
-      BlockFetchClient blockFetch = new BlockFetchClient(mux.channel(MiniProtocolId.BLOCK_FETCH));
-      // Keep the connection alive across a long catch-up: the relay resets a connection whose
-      // KeepAlive timer expires (~97 s) even while ChainSync/BlockFetch are busy — KeepAlive is a
-      // separate mini-protocol with its own timer. Probe initially + periodically on a virtual
-      // thread (mirrors NodeFollower); it ends when probe() throws on the connection's drop.
-      KeepAliveClient keepAlive = new KeepAliveClient(mux.channel(MiniProtocolId.KEEP_ALIVE));
-      KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, KEEP_ALIVE_COOKIE);
-      Thread.ofVirtual()
-          .name("keepalive-" + address)
-          // WS78: per-connection: an Error ends this connection.
-          .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("keepalive-client", mux))
-          .start(
-              () -> {
-                int[] cookie = {KEEP_ALIVE_COOKIE};
-                KeepAliveRunner.runPeriodic(
-                    KEEP_ALIVE_INTERVAL_MILLIS,
-                    () -> true,
-                    () -> {
-                      cookie[0] = (cookie[0] + 1) & 0xFFFF;
-                      // Probe + measure the RTT into the shared tracker; log it per peer (#49).
-                      KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, cookie[0]);
-                      LOG.log(
-                          System.Logger.Level.INFO,
-                          KeepAliveRtt.logLine(
-                              KeepAliveRtt.Direction.OUTBOUND, address, rttTracker));
-                    },
-                    mux::close);
-              });
       return new PeerSession() {
         @Override
         public ChainSyncMessage findIntersect(List<Point> points) {

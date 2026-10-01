@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 
 /**
@@ -176,7 +177,7 @@ public final class MempoolTxConsumer implements TxConsumer {
     // nothing on a reject and this consumer used to discard the result, so a node refusing
     // hundreds of relayed txs/s (at-cap count rejects, inputs already spent on-chain) was
     // indistinguishable in the log from a node whose peers offered nothing.
-    if (mempool.admit(tx) instanceof Mempool.Rejected rejected) {
+    if (admitNodeWide(mempool, tx, false) instanceof Mempool.Rejected rejected) {
       long n = rejectedByMempool.incrementAndGet();
       if ((n & (n - 1)) == 0) {
         LOG.log(
@@ -186,6 +187,33 @@ public final class MempoolTxConsumer implements TxConsumer {
                 + " relayed tx(s); latest: "
                 + rejected.reason());
       }
+    }
+  }
+
+  /**
+   * WS81 item 4 (owner decision 2026-10-01): admit a transaction that arrived on a per-connection
+   * thread (TxSubmission2 ingest here, N2C LocalTxSubmission in {@code NodeToClientServer}), with
+   * an {@link Error} inside the admission treated as NODE-WIDE.
+   *
+   * <p>Why. Admission mutates the node's mempool in steps — the working UTxO view, the held set and
+   * its indices, the TTL stamps, the local-origin set, the byte count — under the mempool monitor,
+   * with an undo for an exception but none for an {@link Error}; the monitor is released as the
+   * Error unwinds, and the forge snapshot is republished. Proven half-changed: an Error in {@code
+   * Mempool.store} leaves a held transaction whose bytes are not counted ({@code
+   * Regression_ws81_shared_state_on_peer_threads}). Under WS78 that Error ended only the peer's
+   * connection and the node forged and diffused from the broken mempool. Making admission atomic
+   * would need an undo for every structure it touches; upstream's mempool is a value that {@code
+   * withTMVarAnd} restores as a whole on any exception (ouroboros-consensus {@code
+   * release-ouroboros-consensus-4.2.0.0} {@code Util/STM.hs:236-262}, used by {@code
+   * Mempool/Update.hs:205}). So the node halts (NodeFatal) and the restart rebuilds the mempool, as
+   * upstream's is not persisted either. An exception keeps its handling (a rejected transaction).
+   */
+  public static Mempool.Result admitNodeWide(Mempool mempool, byte[] tx, boolean localOrigin) {
+    try {
+      return mempool.admit(tx, localOrigin);
+    } catch (Error halfApplied) {
+      NodeFatal.fail(Thread.currentThread().getName() + " (mempool admission)", halfApplied);
+      throw halfApplied;
     }
   }
 

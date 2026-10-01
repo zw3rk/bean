@@ -1559,22 +1559,28 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         Responders.endOnViolation(this.violations, peer, "handshake/serve", e);
       }
     } finally {
-      if (mux != null) {
-        activeMuxes.remove(mux);
-        mux.close();
-      }
-      closeQuietly(socket);
-      // #48: drop the consumer (only if it was registered, i.e. handshake succeeded), paired with
-      // the connect above so it fires exactly once. Best-effort, before the slot release.
-      if (connected) {
-        try {
-          b.onPeerDisconnected().accept(peer);
-        } catch (RuntimeException ignored) {
-          // observability callback misbehaved — ignore, never break teardown
+      try {
+        if (mux != null) {
+          activeMuxes.remove(mux);
+          mux.close();
         }
+        closeQuietly(socket);
+        // #48: drop the consumer (only if it was registered, i.e. handshake succeeded), paired with
+        // the connect above so it fires exactly once. Best-effort, before the slot release.
+        if (connected) {
+          try {
+            b.onPeerDisconnected().accept(peer);
+          } catch (RuntimeException ignored) {
+            // observability callback misbehaved — ignore, never break teardown
+          }
+        }
+      } finally {
+        // WS81 item 4: the slots are shared by every inbound connection. Release them even when
+        // the teardown above ends in an Error (it reaches this thread's handler after this), or the
+        // slot is lost for good and the listener ends up refusing every peer.
+        releaseIp(peerIp); // free the per-IP slot
+        connectionSlots.release(); // free the connection slot (MUX-7)
       }
-      releaseIp(peerIp); // free the per-IP slot
-      connectionSlots.release(); // free the connection slot (MUX-7)
     }
   }
 

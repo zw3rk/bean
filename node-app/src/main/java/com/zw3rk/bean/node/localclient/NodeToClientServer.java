@@ -352,7 +352,9 @@ public final class NodeToClientServer implements AutoCloseable {
     // diffuses over N2N even while the mempool is relaxed (witness-only) — the from-genesis leios
     // producer's steady state. Relayed (N2N-pulled) txs still require full validation to
     // re-diffuse.
-    Mempool.Result result = mempool.admit(standaloneTx, true);
+    // WS81 item 4: an Error inside the admission is node-wide (MempoolTxConsumer.admitNodeWide).
+    Mempool.Result result =
+        com.zw3rk.bean.node.relay.MempoolTxConsumer.admitNodeWide(mempool, standaloneTx, true);
     if (result instanceof Mempool.Accepted accepted) {
       // LF-7 (#186): log the mempool size AFTER admit + the GenTx era + the standalone arity, so a
       // single run shows the tx was actually inserted (size>0), what era arm the client sent, and
