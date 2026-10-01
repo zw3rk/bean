@@ -1291,14 +1291,15 @@ public final class SnapshotLoader {
   /**
    * Pools already scheduled to retire: {@code PState.psRetiring} (field 3), pool-id hex to the
    * epoch at which POOLREAP drops the pool and refunds its deposit. cardano-ledger {@code
-   * a8202cd7f3} encodes {@code PState} as four fields ({@code CertState.hs}: {@code psVRFKeyHashes},
-   * {@code psStakePools}, {@code psFutureStakePoolParams}, {@code psRetiring}). A shorter array —
-   * synthetic fixtures that predate the field — has nothing to seed and yields an empty map.
+   * a8202cd7f3} encodes {@code PState} as four fields ({@code CertState.hs}: {@code
+   * psVRFKeyHashes}, {@code psStakePools}, {@code psFutureStakePoolParams}, {@code psRetiring}). A
+   * shorter array — synthetic fixtures that predate the field — has nothing to seed and yields an
+   * empty map.
    *
-   * <p>A retirement certified before the snapshot is not in the blocks the node replays.
-   * {@code reapRetiredPools} refunds only pools already in {@code pendingRetirements}. Dropping this
-   * map leaves the reward account at its snapshot balance, so the exact-drain withdrawal of the
-   * refund fails {@code IncompleteWithdrawals}.
+   * <p>A retirement certified before the snapshot is not in the blocks the node replays. {@code
+   * reapRetiredPools} refunds only pools already in {@code pendingRetirements}. Dropping this map
+   * leaves the reward account at its snapshot balance, so the exact-drain withdrawal of the refund
+   * fails {@code IncompleteWithdrawals}.
    */
   public static Map<String, Long> loadPendingRetirements(byte[] stateBytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(stateBytes));
@@ -1332,10 +1333,10 @@ public final class SnapshotLoader {
   /**
    * Re-registrations waiting for the epoch boundary: {@code PState.psFutureStakePoolParams} (field
    * 2), pool-id hex to the {@link FutureStakePool} POOLREAP copies onto the live pool.
-   * cardano-ledger {@code a8202cd7f3} ({@code StakePool.hs} {@code EncCBOR StakePoolParams}) encodes
-   * each value as {@code [id, vrf, (leios key when the encoding version is at least 12), pledge,
-   * cost, margin, reward account, owners, relays, metadata]}. A {@code PState} shorter than three
-   * fields — synthetic fixtures that predate the field — has nothing to seed.
+   * cardano-ledger {@code a8202cd7f3} ({@code StakePool.hs} {@code EncCBOR StakePoolParams})
+   * encodes each value as {@code [id, vrf, (leios key when the encoding version is at least 12),
+   * pledge, cost, margin, reward account, owners, relays, metadata]}. A {@code PState} shorter than
+   * three fields — synthetic fixtures that predate the field — has nothing to seed.
    *
    * <p>The reward update pays the {@code go} snapshot. SNAP freezes the pre-activation parameters,
    * and Conway runs that SNAP before POOLREAP. Dropping field 2 leaves every later freeze, and
@@ -1385,15 +1386,16 @@ public final class SnapshotLoader {
   /**
    * One {@code StakePoolParams} value. The map key is the pool id; the embedded id (index 0) is the
    * same hash and is not a second identity. An optional Leios key sits between the VRF and the
-   * pledge only when the next token is an array or null ({@link PoolParameters#readOptionalLeiosKey}),
-   * which is encoding version ≥ 12. The mainnet epoch-652 snapshot has no such slot: pledge is an
-   * unsigned integer. The reward account is the 29-byte stake address; a credential pair is
-   * accepted so a fixture can use either form.
+   * pledge only when the next token is an array or null ({@link
+   * PoolParameters#readOptionalLeiosKey}), which is encoding version ≥ 12. The mainnet epoch-652
+   * snapshot has no such slot: pledge is an unsigned integer. The reward account is the 29-byte
+   * stake address; a credential pair is accepted so a fixture can use either form.
    */
   private static FutureStakePool readFutureStakePool(CborReader r) {
     long len = r.readArrayHeader();
     if (len >= 0 && len < 9) {
-      throw new IllegalStateException("StakePoolParams expected at least 9 fields but found " + len);
+      throw new IllegalStateException(
+          "StakePoolParams expected at least 9 fields but found " + len);
     }
     int seen = 0;
     r.skipValue(); // 0 pool id (the map key)
@@ -1624,10 +1626,13 @@ public final class SnapshotLoader {
   }
 
   /**
-   * Decode the snapshot's per-pool reward-state row (10 fields, verified against the Preview
-   * snapshot bytes): {@code [stake, relativeStake, owners, otherStake, vrf, pledge, cost, margin,
-   * _, rewardAccount]}. Only the reward-relevant fields are kept; the pre-computed stake and
-   * relative-stake are recomputed from the combined stake map, so they are skipped.
+   * Decode the snapshot's per-pool reward-state row. Two shapes exist, selected ONLY by the row's
+   * own declared arity (never guessed from a value's type) — see {@link #readSnapshotPoolRow}: the
+   * live-network (mainnet/preview/preprod) Conway shape, 10 fields, {@code [stake, relativeStake,
+   * owners, otherStake, vrf, pledge, cost, margin, _, rewardAccount]}; and the Leios prototype
+   * shape (cardano-ledger {@code d93c6546}, {@code w38a}), 11 fields, with {@code spssBlsKey}
+   * inserted before {@code pledge}. Only the reward-relevant fields are kept; the pre-computed
+   * stake and relative-stake are recomputed from the combined stake map, so they are skipped.
    */
   private static PoolParameters readPoolParams(CborReader r) {
     PoolParameters params = readSnapshotPoolRow(r).params();
@@ -1646,16 +1651,41 @@ public final class SnapshotLoader {
   private static final int POOL_ROW_REWARD_FIELDS = 10;
 
   /**
+   * The field count of cardano-ledger {@code d93c6546}'s {@code StakePoolSnapShot} — the Leios
+   * {@code prototype-2026w38a} ledger pin (WS69 / WS61 decision 2). {@code SnapShots.hs:260-291}
+   * (record) and {@code :280-291} ({@code instance EncCBOR}, {@code encodeListLen 11}) insert
+   * {@code spssBlsKey :: StrictMaybe BlsKeyState} between {@code spssVrf} (4) and {@code
+   * spssPledge}, shifting every field from {@code pledge} on by one and renaming the index-9/10
+   * tail from {@code [_, rewardAccount]} to {@code [numDelegators, accountId]}: {@code [stake,
+   * stakeRatio, selfDelegatedOwners, selfDelegatedOwnersStake, vrf, blsKey, pledge, cost, margin,
+   * numDelegators, accountId]}.
+   */
+  private static final int W38A_POOL_ROW_FIELDS = 11;
+
+  /**
    * Decode one snapshot reward-state row, keeping BOTH projections its callers need — the VRF key
    * hash (index 4, the frozen pool set) and the reward-relevant parameters. A single decoder, so
    * the two cannot drift apart; {@link #readPoolParams} documents the field layout.
    *
    * <p>A row declaring fewer than {@value #POOL_ROW_REWARD_FIELDS} fields yields its VRF key hash
-   * and {@code null} parameters. The real snapshot's row always carries all ten (this is the
+   * and {@code null} parameters. The real snapshot's row always carries at least ten (this is the
    * decoder {@link #loadPoolParameters} has always run over the stored bytes), but the reward tail
    * must not be able to cost the caller the pool SET that sits before it.
+   *
+   * <p>Past that short-row allowance, the row's arity — the array-header count, not a peek at any
+   * field's CBOR type — picks exactly one of the two known shapes {@link #readPoolParams}
+   * documents. {@value #W38A_POOL_ROW_FIELDS} fields decodes the Leios {@code w38a} shape and
+   * carries the frozen {@code spssBlsKey} into the returned {@link PoolParameters} via {@link
+   * PoolParameters#withLeiosKey} — the same field node-app's {@code
+   * LeiosLedgerCertVerifier.frozenKeyLookup} already reads off a frozen row to key the Leios
+   * committee (C2), so a w38a bootstrap snapshot now reaches that path instead of nulling the whole
+   * frozen pool map (WS61 finding 2). Any OTHER arity is a shape this loader does not know; it
+   * fails loudly, naming the offset and the arity found, rather than silently misreading a field
+   * under either known layout — the caller ({@link #readSnapshotPoolRows}) already logs that
+   * exception's message when it degrades to the live-registration fallback.
    */
   private static SnapshotPoolRow readSnapshotPoolRow(CborReader r) {
+    long rowOffset = r.position();
     long len = r.readArrayHeader();
     r.skipValue(); // 0 pool stake (recomputed from the combined stake map)
     r.skipValue(); // 1 relative stake (rational over active stake)
@@ -1668,16 +1698,83 @@ public final class SnapshotLoader {
       }
       return new SnapshotPoolRow(vrfKeyHash, null);
     }
+    if (len == W38A_POOL_ROW_FIELDS) {
+      Optional<byte[]> leiosKey = readSnapshotBlsKeySlot(r); // 5 spssBlsKey
+      long pledge = r.readUInt(); // 6
+      long cost = r.readUInt(); // 7
+      Ratio margin = readRational(r); // 8 margin (UnitInterval, tag 30)
+      r.skipValue(); // 9 numDelegators
+      Credential accountId = readCredential(r); // 10 accountId [tag, hash]
+      return new SnapshotPoolRow(
+          vrfKeyHash,
+          new PoolParameters(pledge, cost, margin, accountId, owners).withLeiosKey(leiosKey));
+    }
+    if (len != POOL_ROW_REWARD_FIELDS) {
+      throw new IllegalStateException(
+          "snapshot pool row has unrecognised arity "
+              + len
+              + " at offset "
+              + rowOffset
+              + " (known shapes: "
+              + POOL_ROW_REWARD_FIELDS
+              + "-field live-network, "
+              + W38A_POOL_ROW_FIELDS
+              + "-field Leios w38a)");
+    }
     long pledge = r.readUInt(); // 5
     long cost = r.readUInt(); // 6
     Ratio margin = readRational(r); // 7 margin (UnitInterval, tag 30)
     r.skipValue(); // 8
     Credential rewardAccount = readCredential(r); // 9 reward account [tag, hash]
-    for (long i = POOL_ROW_REWARD_FIELDS; i < len; i++) {
-      r.skipValue();
-    }
     return new SnapshotPoolRow(
         vrfKeyHash, new PoolParameters(pledge, cost, margin, rewardAccount, owners));
+  }
+
+  /**
+   * Decode the w38a {@code spssBlsKey} slot into the verbatim {@code [bstr96, bstr48]} bytes bean
+   * already models as {@link PoolParameters#rawLeiosKey()}.
+   *
+   * <p>Verified at cardano-ledger {@code d93c6546}. The generic {@code StrictMaybe} instance
+   * ({@code libs/cardano-ledger-binary/.../Encoding/Encoder.hs:331-334}, {@code encodeStrictMaybe})
+   * encodes {@code SNothing} as {@code encodeListLen 0} and {@code SJust x} as {@code encodeListLen
+   * 1 <> encCBOR x} — never the CBOR-null form a {@code Maybe} would use. {@code BlsKeyState}
+   * ({@code libs/cardano-ledger-core/.../State/StakePool.hs:532-556}) is the 2-field record {@code
+   * [bksKey :: BlsKey, bksRegisteredIn :: EpochNo]}; {@code BlsKey} ({@code :461-465}) is {@code
+   * encodeListLen 2 <> encodeFixedSized blsPubKey <> encodeFixedSized blsPossessionProof} —
+   * byte-identical to the {@code [bstr96, bstr48]} shape {@link
+   * PoolParameters#readOptionalLeiosKey} already captures off a registration cert, so the inner
+   * array is captured verbatim with {@link CborReader#readRawItem} and validated the same way
+   * ({@link PoolParameters#requireWellFormedLeiosKey}).
+   *
+   * <p>{@code bksRegisteredIn} is read and discarded: a bootstrap-loaded state has no live-folded
+   * registration history for the committee builder's key-age check to compare against, and that
+   * check already treats an unknown stamp as not-expired (node-app's {@code
+   * LeiosLedgerCertVerifier.frozenKeyLookup}) — the key only needs to be present for the frozen
+   * committee to see it.
+   */
+  private static Optional<byte[]> readSnapshotBlsKeySlot(CborReader r) {
+    long offset = r.position();
+    long n = r.readArrayHeader(); // StrictMaybe: 0 = SNothing, 1 = SJust
+    if (n == 0) {
+      return Optional.empty();
+    }
+    if (n != 1) {
+      throw new IllegalStateException(
+          "w38a spssBlsKey slot must be a 0- or 1-element array (StrictMaybe), got "
+              + n
+              + " at offset "
+              + offset);
+    }
+    long bksLen = r.readArrayHeader(); // BlsKeyState = [bksKey, bksRegisteredIn]
+    if (bksLen != 2) {
+      throw new IllegalStateException(
+          "w38a BlsKeyState must be a 2-element array, got " + bksLen + " at offset " + offset);
+    }
+    byte[] blsKey =
+        r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // bksKey = BlsKey = [bstr96, bstr48]
+    PoolParameters.requireWellFormedLeiosKey(blsKey);
+    r.skipValue(); // bksRegisteredIn (EpochNo)
+    return Optional.of(blsKey);
   }
 
   /** Owners: a set (tag 258 or a plain array) of 28-byte stake key hashes. */
