@@ -96,6 +96,18 @@ import java.util.function.IntFunction;
  * NetworkBinding#maxServing} sub-budgets what happens AFTER a magic is known. Collapsing to one
  * shared port is therefore an explicit operator decision with a real cost, never a default and
  * never something inferred from config.
+ *
+ * <p><b>HS-MAGIC-FALLBACK:</b> the dispatch above tolerates a peer whose proposal's HIGHEST
+ * version names a magic neither owned network recognises while a LOWER version names one we do —
+ * {@code dispatchMagic} finds it with a descending scan, and {@code serve()} passes {@code
+ * allowMagicFallback = true} to {@link
+ * com.zw3rk.bean.network.protocols.handshake.HandshakeServer#decide} only when {@code
+ * bindings} holds more than the primary (i.e. {@code addNetwork} was actually called), so the same
+ * scan can land the handshake there instead of refusing on the top version. Upstream
+ * ouroboros-network has no such tolerance (it decides only the single greatest common version and
+ * refuses outright on a magic mismatch); a plain node/producer/single-network relay — every
+ * listener in production today, since {@code addNetwork} is DARK — gets that exact upstream
+ * behaviour, never this fallback.
  */
 public final class RelayServer implements AutoCloseable, LoadSheddable {
 
@@ -1304,6 +1316,12 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
         // #131: advertise our PeerSharing willingness (1 when a peerSource is configured, else
         // 0) — captured once here so the advertise and the responder agree for this connection.
         final IntFunction<List<PeerAddress>> sharing = b.peerSource();
+        // HS-MAGIC-FALLBACK: the lower-matching-magic tolerance is scoped to a GENUINE
+        // multi-network listener (bindings holds more than just the primary, i.e. addNetwork was
+        // actually called). A plain node/producer/single-network relay — every listener today,
+        // since addNetwork is DARK — gets upstream-exact behaviour: Refused on a magic mismatch,
+        // no retry at a lower version. See HandshakeServer#decide's javadoc.
+        boolean multiNetwork = bindings.size() > 1;
         HandshakeResult handshake =
             HandshakeServer.decide(
                 handshakeChannel,
@@ -1311,7 +1329,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                 b.magic(),
                 Handshake.MIN_VERSION,
                 HandshakeClient.MAX_VERSION,
-                sharing != null ? 1 : 0);
+                sharing != null ? 1 : 0,
+                multiNetwork);
         if (handshake instanceof HandshakeResult.Accepted accepted) {
           // HS-2: bound how long a now-silent peer may hold this slot (was 0 = infinite). A
           // protocol-compliant peer sends periodic KeepAlives, so a healthy idle peer is not torn

@@ -25,6 +25,19 @@ import java.util.NavigableMap;
  * Drives the responder side of the handshake: decode the peer's proposed versions and accept the
  * highest one we both support whose network magic matches ours, otherwise refuse with a
  * VersionMismatch. The mirror of {@link HandshakeClient}.
+ *
+ * <p><b>HS-MAGIC-FALLBACK:</b> upstream picks the single greatest version both sides claim to
+ * support — a plain version-NUMBER intersection, ignoring magic (ouroboros-network-framework
+ * {@code Protocol/Handshake/Client.hs} {@code acceptOrRefuse}, {@code lookupGreatestCommonKey}) —
+ * and decides accept/refuse for THAT version alone; its magic check
+ * ({@code Ouroboros.Network.NodeToNode.Version}'s {@code acceptableVersion}) refuses the WHOLE
+ * handshake on a mismatch, it never retries a lower version. {@link #decide} is upstream-exact by
+ * default. The one exception is {@code
+ * com.zw3rk.bean.network.protocols.relay.RelayServer}'s multi-network dispatch, which must
+ * pass {@code allowMagicFallback = true} to its own {@link #decide} call so a peer whose proposal
+ * names an unrelated magic at a higher version than one this listener owns is still served —
+ * every other listener (plain node, producer, a single-network relay) gets the strict, Refused-
+ * on-mismatch behaviour.
  */
 public final class HandshakeServer {
 
@@ -128,24 +141,58 @@ public final class HandshakeServer {
 
   /**
    * Decide-only phase of the responder handshake: given an already-received {@code proposal},
-   * scan versions highest-to-lowest for one whose network magic matches {@code networkMagic},
-   * answer a query probe (N2N-11), accept, or refuse — verbatim the second half of the original
-   * combined {@code respond}, extracted so {@link #receiveProposal} can run first.
+   * find the single greatest version both sides claim to support, answer a query probe (N2N-11),
+   * accept, or refuse — verbatim the second half of the original combined {@code respond},
+   * extracted so {@link #receiveProposal} can run first. Upstream-exact (HS-MAGIC-FALLBACK):
+   * equivalent to {@code decide(.., allowMagicFallback = false)}; see that overload and the class
+   * javadoc.
    */
   public static HandshakeResult decide(
       MuxChannel handshakeChannel, NavigableMap<Integer, VersionData> proposal, long networkMagic,
       int minVersion, int maxVersion, int peerSharing) {
+    return decide(
+        handshakeChannel, proposal, networkMagic, minVersion, maxVersion, peerSharing, false);
+  }
+
+  /**
+   * As {@link #decide(MuxChannel, NavigableMap, long, int, int, int)}, with {@code
+   * allowMagicFallback} naming the HS-MAGIC-FALLBACK tolerance.
+   *
+   * <p>{@code false} (upstream-exact, the overload above): scan versions highest-to-lowest to find
+   * the single greatest version offered — ouroboros-network's {@code lookupGreatestCommonKey}, a
+   * version-NUMBER intersection that does not look at magic — and decide for THAT version alone:
+   * malformed data refuses with a decode error, a query flag answers the probe, a magic mismatch
+   * refuses the WHOLE handshake. No lower version is ever considered once the greatest common one
+   * is found. This is what every listener except the one below must use.
+   *
+   * <p>{@code true}: after a magic mismatch at the greatest common version, keep scanning
+   * downward for a LOWER common version whose magic does match, instead of refusing immediately.
+   * Upstream has no such step. It exists only for {@code
+   * com.zw3rk.bean.network.protocols.relay.RelayServer}'s multi-network dispatch: {@code
+   * dispatchMagic} performs this identical descending scan to CHOOSE which network's magic to
+   * decide against in the first place (so a peer whose proposal's top version names an unrelated/
+   * foreign magic, but a lower version names a network this listener owns, is dispatched to that
+   * owned network); this overload is what lets the ensuing {@code decide} call actually land the
+   * peer there instead of re-refusing on the top version it was already passed over for. Never
+   * pass {@code true} for a plain node, producer, or single-network relay listener.
+   */
+  public static HandshakeResult decide(
+      MuxChannel handshakeChannel, NavigableMap<Integer, VersionData> proposal, long networkMagic,
+      int minVersion, int maxVersion, int peerSharing, boolean allowMagicFallback) {
     // Prefer the highest mutually-supported version with a matching network magic.
     for (int version = maxVersion; version >= minVersion; version--) {
       VersionData offered = proposal.get(version);
-      if (offered != null && offered.malformed()) {
+      if (offered == null) {
+        continue; // not offered: takes no part in "the greatest common version"
+      }
+      if (offered.malformed()) {
         // N-HS-RESIDUE: acceptOrRefuse decodes the chosen version's data only, and answers a
         // failure with HandshakeDecodeError for that version instead of failing the proposal.
         handshakeChannel.send(Handshake.refuseDecodeError(version, offered.decodeError()));
         return new HandshakeResult.Refused(
             "handshake decode error for version " + version + ": " + offered.decodeError());
       }
-      if (offered != null && offered.networkMagic() == networkMagic) {
+      if (offered.networkMagic() == networkMagic) {
         // N2N-11: a proposal with the query flag set is a capability probe — reply with
         // MsgQueryReply (the version table) rather than completing a handshake, per the spec.
         if (offered.query()) {
@@ -156,6 +203,12 @@ public final class HandshakeServer {
         VersionData ours = new VersionData(networkMagic, false, peerSharing, false);
         handshakeChannel.send(Handshake.acceptVersion(version, ours));
         return new HandshakeResult.Accepted(version, ours);
+      }
+      // HS-MAGIC-FALLBACK: `version` IS the greatest common version (the first one offered,
+      // scanning from the top) and its magic does not match. Upstream refuses unconditionally
+      // here; only the relay's multi-network dispatch may keep looking for a lower one.
+      if (!allowMagicFallback) {
+        break;
       }
     }
     List<Integer> supported = new ArrayList<>();
