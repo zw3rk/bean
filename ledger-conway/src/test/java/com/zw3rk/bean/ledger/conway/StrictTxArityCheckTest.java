@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -109,17 +110,18 @@ final class StrictTxArityCheckTest {
   }
 
   @Test
-  void rejectsAnIndefiniteEnvelope() {
-    // 0x9f … 0xff — indefinite array. The node's decodeRecordNamedT tolerates an indefinite array
-    // with the exact term count, so this check is (documented) stricter than the node here; but
-    // bean's lenient decodeTransaction ALSO rejects an indefinite envelope (it mishandles the
-    // is_valid slot), so the check introduces no new divergence versus bean's current behaviour.
+  void acceptsAnIndefiniteEnvelopeAndStoresItCanonical() {
+    // 0x9f … 0xff — indefinite array. The node's decodeRecordNamedT accepts an indefinite record
+    // that ends on the break (cardano-ledger a8202cd7f3 Decoder.hs:690-698) and re-encodes it as
+    // the definite Rec (Alonzo/Tx.hs:496-503). Owner approval 2026-10-01 (C7, WS71): match
+    // upstream — the check and the decoder accept it, and its canonical form is the 0x84 record.
     byte[] env = hex("9f" + BODY + WITS + IS_VALID + NULL_AUX + "ff");
-    assertThrows(CborException.class, () -> StrictTxArityCheck.inspect(env));
-    assertThrows(
-        Exception.class,
-        () -> ConwayTx.decodeTransaction(env),
-        "bean's lenient path also rejects the indefinite envelope — no new divergence");
+    assertDoesNotThrow(() -> StrictTxArityCheck.inspect(env));
+    assertDoesNotThrow(() -> ConwayTx.decodeTransaction(env));
+    assertArrayEquals(
+        hex("84" + BODY + WITS + IS_VALID + NULL_AUX),
+        Mempool.Tx.decode(env).standaloneCborConway().orElseThrow(),
+        "the canonical Conway envelope of the indefinite submission is the definite record");
   }
 
   @Test
