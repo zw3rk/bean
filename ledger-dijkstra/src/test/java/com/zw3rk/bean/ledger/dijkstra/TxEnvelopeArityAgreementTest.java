@@ -39,27 +39,30 @@ import org.junit.jupiter.api.Test;
  * The <b>DRY-22 agreement lattice</b> over the standalone-transaction wire envelope.
  *
  * <p>Five sites encode the one wire-grammar fact — {@code transaction = [body, witness_set,
- * (is_valid,) auxiliary_data/nil]}, 4 elements in Conway, 3 in Dijkstra — at <em>deliberately</em>
- * different strictness levels:
+ * (is_valid,) auxiliary_data/nil]}, 4 elements in Conway, 3 in Dijkstra. Since WS71 (owner
+ * decision 2026-10-01) the first four read the envelope through one reader, {@code
+ * TxEnvelope.read} (upstream {@code decodeRecordNamed}: the flag by token, a definite header equal
+ * to the record size, an indefinite record ended by the break, no trailing bytes), and differ only
+ * in their era rules:
  *
  * <ol>
- *   <li>{@link ConwayTx#decodeTransaction} — lenient: reads the header {@code n} only to decide
- *       whether an {@code is_valid} bool is present ({@code n >= 4}); accepts an over-declared
- *       arity (5, 6, …); rejects trailing bytes;
- *   <li>{@link DijkstraTx#decodeTransaction} — strict: {@code n ∈ {3,4}}; {@code n == 4} requires
- *       {@code is_valid == true}; normalizes {@code valid = true}; rejects trailing bytes;
- *   <li>{@link StrictTxArityCheck#inspect} — monitor-strict: a <em>definite</em> array in the
- *       era band {@code [3,4]}, full input consumption; rejects indefinite envelopes;
- *   <li>{@link StrictWireValidation#inspectStandalone} — {@code StrictTxArityCheck} then the
- *       Conway-exact {@code arity == 4} (plus source-verified domain checks over the parts);
+ *   <li>{@link ConwayTx#decodeTransaction} — keeps {@code is_valid} as decoded ({@code false}
+ *       included);
+ *   <li>{@link DijkstraTx#decodeTransaction} — {@code is_valid == false} is rejected; normalizes
+ *       {@code valid = true};
+ *   <li>{@link StrictTxArityCheck#inspect} — the grammar alone (the monitor band);
+ *   <li>{@link StrictWireValidation#inspectStandalone} — the grammar, then the Conway-exact
+ *       four-field record ({@code is_valid} present), plus source-verified domain checks over the
+ *       parts;
  *   <li>{@link Mempool.Tx#standaloneCborDijkstra()} / {@link Mempool.Tx#asDijkstraShape()} — the
  *       encoder: re-wraps any accepted submission to the native 3-element Dijkstra shape,
  *       dropping {@code is_valid}.
  * </ol>
  *
- * <p><b>Merging them was deliberately rejected</b>: the strictness split <em>is</em> the
- * monitor-then-enforce architecture (the band may never false-reject what an era decoder accepts;
- * the exact checks stay owner-gated), and two prior production bugs live in exactly this family —
+ * <p>Before WS71 the sites kept deliberately different envelope strictness (the monitor-then-enforce
+ * split); ENV-SECURITY V8/V12 showed that two readers disagreeing on the same bytes is itself
+ * exploitable, so the envelope grammar is now one reader and only the era rules and the owner-gated
+ * domain checks differ. Two prior production bugs live in exactly this family —
  * the 3-element Dijkstra decode wedge ({@code "expected boolean but found 0xf6"}, fixed in {@code
  * ConwayTx}) and the 4-element re-encode that kept bean's txs off magic-164 ({@code
  * Regression_dijkstra_tx_diffusion_reencode_arity}, issue #120). What this test pins instead is the
@@ -219,8 +222,8 @@ final class TxEnvelopeArityAgreementTest {
    * The full corpus: 3 part sets × arity 0..6 × definite/indefinite × slot-3 axis × aux axis ×
    * ±trailing byte. An indefinite "arity n" pads to n actual items (there is no declared header);
    * a definite over-declared header (5, 6) keeps the four real parts. (A definite header 5 with a
-   * genuine 5th element is indistinguishable from over-declared+trailing through every site's
-   * lens — the lenient decoder is purely positional — so it is covered by the trailing axis.)
+   * genuine 5th element is rejected by the same size rule as an over-declared header, so it is
+   * covered by the over-declared and trailing axes.)
    */
   private static List<Envelope> corpus() {
     List<Envelope> out = new ArrayList<>();
@@ -285,11 +288,11 @@ final class TxEnvelopeArityAgreementTest {
       }
     }
     assertEquals(
-        6,
+        12,
         accepted,
-        "DijkstraTx accepts exactly the definite, non-trailing 3-element and 4-element(is_valid"
-            + " true) shapes — one of each per part set; a changed count means its envelope"
-            + " grammar moved");
+        "DijkstraTx accepts exactly the non-trailing 3-element and 4-element(is_valid true)"
+            + " shapes, definite and indefinite — four per part set (WS71: decodeRecordNamed"
+            + " accepts an indefinite record); a changed count means its envelope grammar moved");
   }
 
   @Test
@@ -317,9 +320,9 @@ final class TxEnvelopeArityAgreementTest {
 
   @Test
   void mempoolReWrapRoundTripsThroughTheDijkstraDecoderForEveryAcceptedSubmission() {
-    // (c) For every envelope the lenient decoder (= mempool admission) accepts, the re-wrapped
+    // (c) For every envelope the Conway decoder (= mempool admission) accepts, the re-wrapped
     // native Dijkstra shape decodes strictly with identical part slices and valid == true. This
-    // also pins that the re-wrap HEALS the lenient leniencies (over-declared headers, is_valid ==
+    // also pins that the re-wrap turns every accepted envelope (indefinite records, is_valid ==
     // false) into the one era-valid shape, and that asDijkstraShape() stores exactly that shape.
     int accepted = 0;
     for (Envelope e : corpus()) {
@@ -352,13 +355,13 @@ final class TxEnvelopeArityAgreementTest {
       assertTrue(d.valid(), "the re-wrap normalizes is_valid away (always true): " + e.label());
     }
     assertEquals(
-        24,
+        18,
         accepted,
-        "ConwayTx accepts, per part set: the definite non-trailing 3-element (1), 4-element ×"
-            + " is_valid true/false (2), over-declared 5 and 6 × is_valid (4), plus the"
-            + " declared-2-plus-extra-item quirk (1) — its positional reader consumes the extra"
-            + " item as the aux slot. 8 × 3 part sets = 24; a changed count means the lenient"
-            + " grammar moved (see the arity-5 pin before relaxing this)");
+        "ConwayTx accepts, per part set, the non-trailing 3-element (1) and 4-element × is_valid"
+            + " true/false (2) shapes, each definite and indefinite: 6 × 3 part sets = 18. Since"
+            + " WS71 a definite header must equal the record size, so the over-declared 5/6 and the"
+            + " declared-2-plus-extra-item shapes are rejected; a changed count means the grammar"
+            + " moved (see the arity-5 pin)");
   }
 
   @Test
@@ -380,7 +383,8 @@ final class TxEnvelopeArityAgreementTest {
           c.rawAuxiliaryData(), d.rawAuxiliaryData(), "rawAuxiliaryData slices disagree: " + e.label());
       assertEquals(c.valid(), d.valid(), "validity reading disagrees: " + e.label());
     }
-    assertEquals(6, both, "the both-accept intersection is exactly DijkstraTx's accept set here");
+    assertEquals(
+        12, both, "the both-accept intersection is exactly DijkstraTx's accept set here");
   }
 
   // ---- (e): the known documented divergences, pinned positively -----------------------------

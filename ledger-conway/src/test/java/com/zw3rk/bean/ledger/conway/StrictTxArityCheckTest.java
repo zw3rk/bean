@@ -28,18 +28,15 @@ import org.junit.jupiter.api.Test;
  * The behavioural spec (positive + negative) for the {@link StrictTxArityCheck} monitor — the
  * standalone-transaction envelope arity grammar (review workstream B5 / CBOR-05). The keystone
  * negative is the <b>declared-longer</b> envelope: an array header of {@code 0x85} ("array of 5")
- * carrying only the four real parts. bean's lenient {@link ConwayTx#decodeTransaction} reads the
- * elements positionally and <b>accepts</b> it (the declared count only gates {@code is_valid}); the
- * strict check <b>fires</b> — the "accept-what-the-node-rejects" divergence the reject-differential
- * harness measures against settled history. The positive vectors pin that the check accepts both
- * era envelope shapes (Conway 4-element, Dijkstra 3-element) so it can never false-reject a real
- * transaction.
+ * carrying only the four real parts. The node rejects it ({@code matchSize}); since WS71 (owner
+ * decision 2026-10-01) {@link ConwayTx#decodeTransaction} and the check share one reader and both
+ * reject it. The positive vectors pin that the check accepts both era envelope shapes (Conway
+ * 4-element, Dijkstra 3-element) so it can never false-reject a real transaction.
  *
  * <p>Node reference: the envelope is {@code toCBORForMempoolSubmission} (Alonzo {@code Tx.hs}), a
- * fixed {@code RecD AlonzoTx} record decoded by {@code decodeRecordNamed "RecD" (const 4)} → {@code
- * matchSize} (cardano-ledger-binary {@code Decoding/Coders.hs} + {@code Decoding/Decoder.hs}),
- * which rejects any definite arity ≠ the field count; {@code decodeFullAnnotator} additionally
- * rejects trailing bytes.
+ * {@code Rec AlonzoTx} record decoded by {@code decodeRecordNamed} → {@code matchSize}
+ * (cardano-ledger-binary {@code Decoding/Decoder.hs}), which rejects any definite arity ≠ the
+ * record size; {@code decodeFullAnnotator} additionally rejects trailing bytes.
  */
 final class StrictTxArityCheckTest {
 
@@ -80,20 +77,19 @@ final class StrictTxArityCheckTest {
     assertDoesNotThrow(() -> StrictTxArityCheck.inspect(env));
   }
 
-  // ────────────────────────── proof (a): fires where the lenient decoder accepts ─────────────────
+  // ────────────────────────── proof (a): fires on a declared-longer header ───────────────────────
 
   @Test
-  void firesOnADeclaredLongerArrayTheLenientDecoderAccepts() {
-    // 0x85 ("array of 5") wrapping only the four real parts. The node reads exactly five list items
-    // and errors (DecoderErrorSizeMismatch / EOF on the 5th); bean's lenient decodeTransaction is
-    // count-blind — it consumes the four parts positionally and, seeing no trailing bytes, ACCEPTS.
+  void firesOnADeclaredLongerArray() {
+    // 0x85 ("array of 5") wrapping only the four real parts. The node reads four fields and fails
+    // matchSize 5 /= 4 (cardano-ledger a8202cd7f3 Decoder.hs:1358-1365). Since WS71 the decoder and
+    // the check share one reader, so both reject it (it was V8: the decoder accepted it).
     byte[] env = hex("85" + BODY + WITS + IS_VALID + NULL_AUX);
 
-    assertDoesNotThrow(
+    assertThrows(
+        CborException.class,
         () -> ConwayTx.decodeTransaction(env),
-        "the lenient decoder accepts the over-declared envelope (the gap under monitor)");
-
-    // The strict monitor fires — a would-be reject, recorded (never enforced) by the harness.
+        "the decoder rejects the over-declared envelope");
     assertThrows(
         CborException.class,
         () -> StrictTxArityCheck.inspect(env),
