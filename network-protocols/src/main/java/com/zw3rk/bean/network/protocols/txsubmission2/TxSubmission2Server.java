@@ -18,7 +18,7 @@ package com.zw3rk.bean.network.protocols.txsubmission2;
 
 import static com.zw3rk.bean.network.protocols.OwnerCallbackFailure.owner;
 
-import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
@@ -26,8 +26,6 @@ import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
-import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -741,27 +739,27 @@ public final class TxSubmission2Server {
     }
   }
 
+  /**
+   * The txid of a returned standalone transaction: Blake2b-256 of its body, the first element in
+   * both the Conway 4-element and the Dijkstra 3-element form, so it is the same across the fork.
+   *
+   * <p>WS71: the envelope is read by {@link TxEnvelope#read}, the grammar the mempool's {@code
+   * ConwayTx} and Gate B's {@code DijkstraTx} share. This gate used to accept any definite arity 3
+   * or 4 without reading the rest, and to refuse every indefinite record. It therefore raised a
+   * protocol violation against a peer for a transaction admission accepts (an indefinite record
+   * upstream decodes), and passed bytes admission refuses ({@code 84 B W null null}). Now it
+   * accepts exactly what admission's envelope grammar accepts. A grammar refusal is still the
+   * peer's violation: a stock node re-encodes every relayed tx as a definite {@code Rec}
+   * (cardano-ledger {@code a8202cd7f3} {@code Alonzo/Tx.hs:489-513}), and bean relays only its
+   * canonical stored form.
+   */
   private static byte[] txIdOf(byte[] standaloneTx) {
     try {
-      CborReader reader = new CborReader(MemorySegment.ofArray(standaloneTx));
-      long arity = reader.readArrayHeader();
-      // A standalone transaction is either the Conway 4-element [body, witness_set, is_valid,
-      // auxiliary_data/null] or the Dijkstra 3-element [body, witness_set, auxiliary_data/null].
-      // Dijkstra (pv-12, e.g. the live Leios-testnet net) dropped the top-level is_valid bool to
-      // the block-level invalid_transactions. transaction_body is the FIRST element in BOTH, so the
-      // txid Blake2b256(body) is identical across the fork. Accept both arities so a live Dijkstra
-      // peer's arity-3 tx is handled per its era, not mis-treated as a (fatal) protocol violation.
-      // Any other arity is genuinely malformed.
-      if (arity != 3 && arity != 4) {
-        throw new ProtocolException(
-            "provider returned tx with arity " + arity + ", expected 3 (Dijkstra) or 4 (Conway)");
-      }
-      byte[] body = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      return Blake2b.hash256(body);
+      return Blake2b.hash256(TxEnvelope.read(standaloneTx).body());
+    } catch (TxEnvelope.Malformed malformed) {
+      throw new ProtocolException(
+          "provider returned a malformed tx envelope: " + malformed.getMessage(), malformed);
     } catch (RuntimeException malformed) {
-      if (malformed instanceof ProtocolException) {
-        throw malformed;
-      }
       throw new ProtocolException("provider returned an undecodable tx body", malformed);
     }
   }

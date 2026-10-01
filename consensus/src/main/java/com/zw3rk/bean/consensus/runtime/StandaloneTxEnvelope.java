@@ -16,10 +16,9 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
-import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 
 /**
  * Open an Endorser-Block-carried payload <b>structurally</b>, without decoding the transaction body
@@ -61,7 +60,7 @@ public final class StandaloneTxEnvelope {
 
   /**
    * The transaction body bytes of {@code payload}, read <b>without decoding the body</b>: the whole
-   * payload when it is a bare body map, element 0 when it is a standalone {@code [body,
+   * payload when it is a bare body map, element 0 when it is a well-formed standalone {@code [body,
    * witness_set, (is_valid,) aux]} array, and {@code null} when it is neither (or is malformed —
    * the refusal belongs to the decode the caller runs next, which reports it with its own message).
    */
@@ -70,9 +69,7 @@ public final class StandaloneTxEnvelope {
       return payload.length > 0 ? payload : null;
     }
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(payload));
-      r.readArrayHeader();
-      return r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      return TxEnvelope.read(payload).body();
     } catch (RuntimeException notAWellFormedEnvelope) {
       return null;
     }
@@ -89,53 +86,29 @@ public final class StandaloneTxEnvelope {
 
   /**
    * Open a standalone transaction the way cardano-ledger's {@code decodeRecordNamed} does
-   * (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/Tx.hs} and {@code Dijkstra/Tx.hs}).
+   * (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/Tx.hs:537-553} and {@code
+   * Dijkstra/Tx.hs:144-161}), through {@link TxEnvelope#read} — the one grammar {@code ConwayTx},
+   * {@code DijkstraTx}, the N2N ingest and the arity monitor share (WS71), so the governance fold
+   * can never fold an EB entry the UTxO and σ folds skip, or the reverse (ENV-SECURITY V12).
    *
    * <p>A bare body map is always valid. An array is {@code [body, witness_set, auxiliary_data]} or
    * {@code [body, witness_set, is_valid, auxiliary_data]}. The flag is present only when the token
    * after the witness set is a bool ({@code peekTokenType >>= \case TypeBool}). The expected length
    * is then 4, otherwise 3, and a definite header must equal that length ({@code matchSize}). An
-   * indefinite encoding must end with the break after the auxiliary item ("Excess terms in
-   * array"). A 4-element array whose third item is not a bool is length 4 against an expected 3 and
-   * is rejected — {@code n < 4 || readBool()} and {@code !atBool() || readBool()} both got this
-   * wrong, the second by treating the missing flag as "valid".
+   * indefinite encoding must end with the break after the auxiliary item ("Excess terms in array").
+   * The auxiliary slot is {@code null} or aux data, never a bool. A 4-element array whose third
+   * item is not a bool is length 4 against an expected 3 and is rejected — {@code n < 4 ||
+   * readBool()} and {@code !atBool() || readBool()} both got this wrong, the second by treating the
+   * missing flag as "valid".
+   *
+   * <p>C4: an EB closure entry is opened <b>verbatim</b>. Its reference hash binds these exact
+   * bytes ({@code hashLeiosTx}), so a fold must never need a re-encoded form.
    */
   public static Opened open(byte[] payload) {
     if (payload == null || payload.length == 0 || !isCborArray(payload)) {
       return new Opened(payload, true);
     }
-    CborReader r = new CborReader(MemorySegment.ofArray(payload));
-    long n = r.readArrayHeader();
-    if (n >= 0 && n != 3 && n != 4) {
-      throw new CborException(
-          "standalone tx envelope has " + n + " elements; expected 3 or 4");
-    }
-    byte[] rawBody = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-    r.readRawItem(); // witness_set
-    boolean flag = r.atBool();
-    boolean valid = true;
-    if (flag) {
-      valid = r.readBool();
-    } else if (n < 0 && r.atBreak()) {
-      throw new CborException("standalone tx envelope ended before auxiliary_data");
-    }
-    r.readRawItem(); // auxiliary_data / null
-    int expected = flag ? 4 : 3;
-    if (n >= 0) {
-      if (n != expected) {
-        throw new CborException(
-            "standalone tx envelope has "
-                + n
-                + " elements; expected "
-                + expected
-                + (flag ? " (is_valid present)" : " (is_valid absent)"));
-      }
-    } else if (!r.tryReadBreak()) {
-      throw new CborException("excess terms in an indefinite transaction envelope");
-    }
-    if (r.hasRemaining()) {
-      throw new CborException("trailing bytes after transaction envelope");
-    }
-    return new Opened(rawBody, valid);
+    TxEnvelope.Parts envelope = TxEnvelope.read(payload);
+    return new Opened(envelope.body(), envelope.valid());
   }
 }

@@ -25,6 +25,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
@@ -91,43 +92,27 @@ public final class ConwayTx {
    * container is refused ({@code List encoding of redeemers not supported starting with PV 12}).
    * Below PV 9 neither rule applies, so a historical decoder is not stricter than the network. One
    * parse of the witness bytes — not a second walk.
+   *
+   * <p>The envelope is read by {@link TxEnvelope#read}, the one grammar every bean envelope reader
+   * shares (WS71, D-ENV-CONWAYTX): cardano-ledger {@code a8202cd7f3} {@code Alonzo/Tx.hs:537-553}.
+   * The {@code is_valid} flag is present iff the token after the witness set is a bool, the record
+   * is 4 with it and 3 without (so both the Conway 4-element and the Dijkstra 3-element form
+   * decode, {@code valid = true} when the flag is absent), a definite header must equal that size,
+   * an indefinite record must end on the break, and nothing may follow (the node decodes a
+   * standalone tx / GenTx with {@code decodeFull}). This reader used the declared count only to
+   * decide {@code n >= 4}, so it accepted a definite {@code 85}/{@code 82} header the network
+   * refuses (V8) and refused the indefinite record the network accepts. {@code valid = false} is
+   * kept as decoded: Conway allows it ({@code :545-549}); the mempool refuses it.
    */
   static DecodedTransaction decodeTransaction(byte[] txCbor, int protocolMajor) {
-    CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
-    // Conway: [body, witness_set, bool valid, auxiliary_data/null] (4 elements). The Dijkstra era
-    // dropped the top-level is_valid bool, so a Dijkstra tx is [body, witness_set,
-    // auxiliary_data/null] (3 elements). Branch on the array length so both decode; a Dijkstra
-    // standalone tx carries no top-level validity flag, so default valid=true when it is absent.
-    long n = r.readArrayHeader();
-    byte[] rawBody = bytes(r.readRawItem());
-    byte[] rawWitnessSet = bytes(r.readRawItem());
-    boolean valid = true;
-    if (n >= 4) {
-      valid = r.readBool();
-    }
-    byte[] rawAuxiliaryData = null;
-    if (r.peekMajorType() == 7) {
-      r.readNull(); // no auxiliary data
-    } else {
-      rawAuxiliaryData = bytes(r.readRawItem());
-    }
-    // F2: reject trailing bytes after the transaction. The node decodes a standalone tx / GenTx
-    // with
-    // decodeFull, which fails on any leftover; bean must too, so it never admits or diffuses a tx
-    // the
-    // network drops at deserialization. This is the standalone path only — the in-block decoder
-    // reads
-    // each tx via decodeBody/decodeWitnessSet on already-sliced bytes, so it is unaffected.
-    if (r.hasRemaining()) {
-      throw new IllegalStateException("trailing bytes after transaction");
-    }
+    TxEnvelope.Parts envelope = TxEnvelope.read(txCbor);
     return new DecodedTransaction(
-        decodeBody(rawBody),
-        decodeWitnessSet(rawWitnessSet, protocolMajor),
-        rawBody,
-        rawWitnessSet,
-        rawAuxiliaryData,
-        valid);
+        decodeBody(envelope.body()),
+        decodeWitnessSet(envelope.witnessSet(), protocolMajor),
+        envelope.body(),
+        envelope.witnessSet(),
+        envelope.auxiliaryData(),
+        envelope.valid());
   }
 
   /**

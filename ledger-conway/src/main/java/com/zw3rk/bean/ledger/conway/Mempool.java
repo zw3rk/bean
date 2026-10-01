@@ -16,7 +16,7 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -168,11 +168,11 @@ public final class Mempool {
 
   /**
    * A mempool transaction: the decoded body + witnesses (for validation), the raw CBOR of each part
-   * (so the forge can splice it into a block body byte-for-byte) and the <em>original</em>
-   * standalone transaction CBOR exactly as submitted/decoded (so it can be re-served over
-   * TxSubmission2 byte-for-byte, for any era). {@code rawAuxiliaryData} is {@code null} when there
-   * is none; {@code standalone} is {@code null} for a validation-only tx; the {@code valid} flag is
-   * the transaction's phase-2 validity.
+   * (so the forge can splice it into a block body byte-for-byte) and the standalone transaction
+   * CBOR — as decoded, then, once admitted, the canonical envelope of the tip's era rebuilt from
+   * those parts (WS71, {@link #asCanonicalShape}). {@code rawAuxiliaryData} is {@code null} when
+   * there is none; {@code standalone} is {@code null} for a validation-only tx; the {@code valid}
+   * flag is the transaction's phase-2 validity.
    *
    * <p><b>Defensive copy:</b> the {@code byte[]} components are copied on construction (compact
    * constructor) and on access (the {@code rawBody()}/{@code rawWitnessSet()}/{@code
@@ -339,17 +339,19 @@ public final class Mempool {
     }
 
     /**
-     * The standalone transaction CBOR for serving over TxSubmission2 — the <em>exact original
-     * bytes</em> as submitted/decoded (defensively cloned), or empty for a validation-only tx (no
-     * raw bytes). Returning the original bytes verbatim (rather than re-assembling them) preserves
-     * the era-correct shape: Conway is the 4-element {@code [body, witness_set, is_valid,
-     * auxiliary_data/null]}, while Dijkstra dropped the top-level {@code is_valid} bool to a
-     * 3-element {@code [body, witness_set, auxiliary_data/null]} (it moved to the block-level
-     * {@code invalid_transactions}). Re-encoding a fixed 4-element array emitted an era-malformed
-     * body for a Dijkstra tx — the txid (over the unchanged body) still matched so the relay acked
-     * it, but producers rejected the wrong-shaped body at forge time and the tx never landed. Byte
-     * preservation also mirrors the project's principle of keeping original wire bytes for anything
-     * hashed or re-emitted.
+     * The standalone transaction CBOR this value carries, defensively cloned, or empty for a
+     * validation-only tx (no raw bytes). For {@link #decode} it is the decoded bytes verbatim. For
+     * a <b>held</b> transaction it is the canonical envelope admission stored (see {@link
+     * #asCanonicalShape}) — the bytes N2N TxSubmission2 serves, the N2C monitor reports and the
+     * size accounting counts.
+     *
+     * <p>The era decides the shape: Conway is the 4-element {@code [body, witness_set, is_valid,
+     * auxiliary_data/null]}, Dijkstra the 3-element {@code [body, witness_set,
+     * auxiliary_data/null]} (its top-level {@code is_valid} moved to the block-level {@code
+     * invalid_transactions}). A fixed 4-element re-encode for every era once emitted an
+     * era-malformed Dijkstra tx — the txid (over the unchanged body) still matched so the relay
+     * acked it, but producers rejected the shape at forge time (#120). Every part is kept
+     * byte-for-byte, so only the envelope is ever rebuilt.
      */
     public Optional<byte[]> standaloneCbor() {
       return Optional.ofNullable(standalone());
@@ -380,40 +382,71 @@ public final class Mempool {
       if (rawBody == null) {
         return Optional.empty(); // validation-only tx — nothing to serve
       }
-      CborWriter w =
-          new CborWriter().writeArrayHeader(3).writeEncoded(rawBody).writeEncoded(rawWitnessSet);
-      if (rawAuxiliaryData == null) {
-        w.writeNull();
-      } else {
-        w.writeEncoded(rawAuxiliaryData);
+      return Optional.of(TxEnvelope.dijkstra(rawBody, rawWitnessSet, rawAuxiliaryData));
+    }
+
+    /**
+     * The standalone tx in the canonical <b>Conway</b> shape upstream relays: the definite
+     * 4-element {@code [transaction_body, transaction_witness_set, is_valid, auxiliary_data/null]},
+     * rebuilt from the verbatim parts. cardano-ledger {@code a8202cd7f3} re-encodes every relayed
+     * Conway tx this way ({@code encCBOR = toCBORForMempoolSubmission}, a {@code Rec} over four
+     * fields, {@code Alonzo/Tx.hs:496-513}; {@code encodeListLen n}, {@code
+     * Encoding/Coders.hs:199}), whatever envelope it was submitted in. Empty for a validation-only
+     * tx (no raw bytes).
+     */
+    public Optional<byte[]> standaloneCborConway() {
+      if (rawBody == null) {
+        return Optional.empty(); // validation-only tx — nothing to serve
       }
-      return Optional.of(w.toByteArray());
+      return Optional.of(TxEnvelope.conway(rawBody, rawWitnessSet, valid, rawAuxiliaryData));
+    }
+
+    /**
+     * This tx with its stored standalone CBOR replaced by the canonical envelope of the tip's era —
+     * {@link #asDijkstraShape()} on a Dijkstra tip, {@link #asConwayShape()} otherwise. The mempool
+     * applies it at admission and again when a rebuild re-decodes a held tx, so bean stores, relays
+     * and reports exactly the bytes upstream would: never an indefinite, a non-minimal or another
+     * era's envelope (WS71 C3, reports/ENV-SECURITY.md V7/V14/V17). The body, the witness set and
+     * the auxiliary data are the verbatim parts, so the txid, every witness and the aux hash are
+     * unchanged; {@code size} becomes the canonical length, which is what upstream accounts ({@code
+     * wireSizeTxF} over {@code encCBOR}, {@code Core.hs:670-682}).
+     */
+    public Tx asCanonicalShape(boolean dijkstraTip) {
+      return dijkstraTip ? asDijkstraShape() : asConwayShape();
+    }
+
+    /**
+     * This tx with its stored standalone CBOR normalized to {@link #standaloneCborConway()}, the
+     * size updated to match. Returns {@code this} for a validation-only tx.
+     */
+    public Tx asConwayShape() {
+      return standaloneCborConway().map(this::withStandalone).orElse(this);
+    }
+
+    private Tx withStandalone(byte[] envelope) {
+      return new Tx(
+          transaction,
+          witnessSet,
+          rawBody,
+          rawWitnessSet,
+          rawAuxiliaryData,
+          envelope,
+          valid,
+          envelope.length,
+          withdrawalRule);
     }
 
     /**
      * This tx with its stored standalone CBOR normalized to the native Dijkstra 3-element shape
      * (see {@link #standaloneCborDijkstra()}) — the same transaction (body, witnesses, auxiliary
      * data, validity and txid unchanged), only the wire envelope re-wrapped. Returns {@code this}
-     * unchanged for a validation-only tx (no raw bytes to re-wrap). The mempool applies this at
-     * admission on a Dijkstra chain so the stored form is the era-valid one every downstream path
-     * serves. The {@code size} is updated to the re-wrapped length so the byte-budget accounting
-     * reflects what is actually stored.
+     * unchanged for a validation-only tx (no raw bytes to re-wrap). The mempool applies this (via
+     * {@link #asCanonicalShape}) at admission on a Dijkstra chain so the stored form is the
+     * era-valid one every downstream path serves. The {@code size} is updated to the re-wrapped
+     * length so the byte-budget accounting reflects what is actually stored.
      */
     public Tx asDijkstraShape() {
-      return standaloneCborDijkstra()
-          .map(
-              d ->
-                  new Tx(
-                      transaction,
-                      witnessSet,
-                      rawBody,
-                      rawWitnessSet,
-                      rawAuxiliaryData,
-                      d,
-                      valid,
-                      d.length,
-                      withdrawalRule))
-          .orElse(this);
+      return standaloneCborDijkstra().map(this::withStandalone).orElse(this);
     }
 
     /**
@@ -2396,20 +2429,19 @@ public final class Mempool {
     // Phase-2 admission below must agree before this value reaches the held set. Store only the
     // local verdict used by forge construction, never the peer-controlled top-level flag.
     tx = tx.withDerivedValidity(true);
-    // Issue #120: on a chain past the Conway→Dijkstra fork, normalize a submitted Conway
-    // 4-element tx ([body, wits, is_valid, aux] — what the vendored Conway `cardano-cli build-raw`
-    // emits) to the native Dijkstra 3-element shape ([body, wits, aux], the top-level is_valid
-    // dropped) at this single admission point, so the STORED form — and therefore every downstream
-    // path that serves it (N2N diffusion via MempoolTxProvider, the N2C tx-monitor, and the forge)
-    // — is the shape the network (and bean's own DijkstraTx.decodeTransaction, which rejects a
-    // 4-element array) accepts. The body is the first element and is left untouched, so the txid
-    // (Blake2b256(body)) and every witness (which signs the body) stay valid, and validation below
-    // — driven by the decoded body/witness/raw parts, never the standalone envelope — is unchanged.
-    // A tx already submitted in the 3-element form rebuilds byte-identically; a validation-only tx
-    // (no raw bytes) is untouched. Off (verbatim store) on a Conway/pre-fork chain — no regression.
-    if (dijkstra) {
-      tx = tx.asDijkstraShape();
-    }
+    // WS71 C3 (reports/ENV-SECURITY.md): store the canonical envelope of the tip's era, rebuilt
+    // from the verbatim parts — Conway [body, wits, is_valid, aux] (Alonzo/Tx.hs:496-513), Dijkstra
+    // [body, wits, aux] (Dijkstra/Tx.hs:391-398, the flag OmitC). Upstream never relays the
+    // submitted envelope: it re-encodes every tx it serves (GenTx toCBOR = wrapCBORinCBOR toCBOR,
+    // consensus Shelley/Ledger/Mempool.hs:259). So the STORED form — and every downstream path
+    // that serves it (N2N diffusion via MempoolTxProvider, the N2C tx-monitor, the forge) — is one
+    // definite, minimal envelope whatever the client sent: an indefinite record, a non-minimal
+    // header, or the other era's arity (#120: a Conway 4-element on a Dijkstra tip). Relaying the
+    // submitted bytes verbatim let one N2C submission make every bean peer whose ingest refuses
+    // that envelope raise a protocol violation against this node (V7). The body is the first part
+    // and is untouched, so the txid (Blake2b256(body)) and every witness stay valid; validation
+    // below is driven by the decoded parts, never the envelope. A validation-only tx is untouched.
+    tx = tx.asCanonicalShape(dijkstra);
     // Finding 2: pin the withdrawal amount test NOW, while the reference scripts this transaction
     // draws on are still resolvable. See Tx.withWithdrawalRule for why it cannot be recomputed at
     // re-check time.
@@ -3664,6 +3696,11 @@ public final class Mempool {
     if (accepted.containsKey(idHex)) {
       return false; // duplicate within the survivor set — not a loss, skip quietly
     }
+    // WS71 C3: re-store the canonical envelope of the CURRENT tip's era, built from the verbatim
+    // parts, before the size is charged. Upstream re-encodes held txs in the new era at the hard
+    // fork (Dijkstra/Translation.hs:53-67, translateEraThroughCBOR), so a Conway-shaped tx held
+    // across the fork must not keep reaching Dijkstra peers as four elements.
+    tx = tx.asCanonicalShape(dijkstraTip.getAsBoolean());
     if (bytes + tx.size() > maxBytes) {
       if (TRACE && (localOrigin || relayedDropTraces.due())) {
         trace("DROP-ON-REVALIDATE txid=" + shortId(idHex) + " reason=mempool byte budget exceeded");

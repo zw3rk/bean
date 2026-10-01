@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -132,8 +133,9 @@ public final class DijkstraTx {
    *
    * <p>{@code is_valid} is normalized away — the returned {@link DecodedTransaction#valid()} is
    * always {@code true}, so every downstream path treats the two arities as the same transaction
-   * (same body, same txid). Any other arity is rejected, as are trailing bytes after the
-   * transaction (the node's {@code decodeFull} does too).
+   * (same body, same txid). Either may be encoded as a definite or an indefinite array, as {@code
+   * decodeRecordNamed} allows; a definite header must equal the record size, an indefinite one must
+   * end on the break, and trailing bytes are rejected (the node's {@code decodeFull} does too).
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
     return decodeTransaction(txCbor, LeiosPrototype.active());
@@ -150,47 +152,52 @@ public final class DijkstraTx {
    * ConwayBlockBody.decodeNonSegregated}.
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor, LeiosPrototype prototype) {
-    CborReader r = new CborReader(MemorySegment.ofArray(txCbor));
-    long n = r.readArrayHeader();
-    if (n != 3 && n != 4) {
+    TxEnvelope.Parts envelope = envelope(txCbor);
+    if (!envelope.valid()) {
+      // transaction_mempool admits only the `true` shape: decodeDijkstraTopTx fails "Value `false`
+      // not allowed for `isPhase2Valid`" (cardano-ledger a8202cd7f3 Dijkstra/Tx.hs:154; d93c6546
+      // :156). An invalid tx is carried only at block level. Otherwise the flag is normalized to
+      // true (Dijkstra strips it at block inclusion).
       throw new IllegalStateException(
-          "Dijkstra transaction must be a 3-element [body, witness_set, auxiliary_data/nil] or the"
-              + " backwards-compatible 4-element mempool form [body, witness_set, true,"
-              + " auxiliary_data/nil], got "
-              + n
-              + " elements");
-    }
-    byte[] rawBody = CborSegments.bytes(r.readRawItem());
-    byte[] rawWitnessSet = CborSegments.bytes(r.readRawItem());
-    if (n == 4) {
-      // The 4-element mempool form carries the deprecated is_valid bool; transaction_mempool admits
-      // only the `true` shape. Reject is_valid == false — that shape is not an admissible incoming
-      // mempool tx (invalid txs live at block level). We consume-and-discard the flag otherwise: it
-      // is normalized to true (Dijkstra strips it at block inclusion).
-      boolean isValid = r.readBool();
-      if (!isValid) {
-        throw new IllegalStateException(
-            "Dijkstra 4-element mempool transaction requires is_valid == true; an is_valid == false"
-                + " transaction is not admissible (invalid transactions are carried only at block"
-                + " level, never in transaction_mempool)");
-      }
-    }
-    byte[] rawAuxiliaryData = null;
-    if (r.peekMajorType() == 7) {
-      r.readNull(); // auxiliary_data = nil
-    } else {
-      rawAuxiliaryData = CborSegments.bytes(r.readRawItem());
-    }
-    if (r.hasRemaining()) {
-      throw new IllegalStateException("trailing bytes after transaction");
+          "Dijkstra 4-element mempool transaction requires is_valid == true; an is_valid == false"
+              + " transaction is not admissible (invalid transactions are carried only at block"
+              + " level, never in transaction_mempool)");
     }
     return new DecodedTransaction(
-        decodeBody(rawBody, prototype),
-        typeWitnessSet(rawWitnessSet),
-        rawBody,
-        rawWitnessSet,
-        rawAuxiliaryData,
+        decodeBody(envelope.body(), prototype),
+        typeWitnessSet(envelope.witnessSet()),
+        envelope.body(),
+        envelope.witnessSet(),
+        envelope.auxiliaryData(),
         true); // is_valid normalized to true (Dijkstra strips it at block inclusion)
+  }
+
+  /**
+   * The envelope through {@link TxEnvelope#read}, the grammar every bean envelope reader shares
+   * (WS71): the same {@code decodeRecordNamed} shape as Conway ({@code decodeDijkstraTopTx},
+   * cardano-ledger {@code a8202cd7f3} {@code Dijkstra/Tx.hs:144-161}; {@code d93c6546} {@code
+   * :146-163}), so an indefinite record that ends on the break decodes here exactly as upstream
+   * voters decode an EB closure entry. A size mismatch and trailing bytes keep this decoder's
+   * {@link IllegalStateException} contract (Gate B and the mempool tests name it); every other
+   * grammar refusal is the reader's {@link com.zw3rk.bean.cbor.CborException}.
+   */
+  private static TxEnvelope.Parts envelope(byte[] txCbor) {
+    try {
+      return TxEnvelope.read(txCbor);
+    } catch (TxEnvelope.Malformed malformed) {
+      throw switch (malformed.defect()) {
+        case SIZE_MISMATCH ->
+            new IllegalStateException(
+                "Dijkstra transaction must be a 3-element [body, witness_set, auxiliary_data/nil]"
+                    + " or the backwards-compatible 4-element mempool form [body, witness_set,"
+                    + " true, auxiliary_data/nil]: "
+                    + malformed.getMessage(),
+                malformed);
+        case TRAILING_BYTES ->
+            new IllegalStateException("trailing bytes after transaction", malformed);
+        default -> malformed;
+      };
+    }
   }
 
   /**

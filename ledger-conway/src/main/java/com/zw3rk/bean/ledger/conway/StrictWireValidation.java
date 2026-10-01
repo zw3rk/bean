@@ -16,11 +16,8 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
-import static com.zw3rk.bean.cbor.CborSegments.bytes;
-
 import com.zw3rk.bean.cbor.CborException;
-import com.zw3rk.bean.cbor.CborReader;
-import java.lang.foreign.MemorySegment;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import java.util.List;
 import java.util.Map;
 
@@ -73,25 +70,19 @@ public final class StrictWireValidation {
     }
   }
 
-  /** Inspect one standalone Conway transaction without changing an accept decision. */
+  /**
+   * Inspect one standalone Conway transaction without changing an accept decision. The envelope is
+   * read by {@link TxEnvelope#read} — the grammar {@link StrictTxArityCheck} checks and every era
+   * decoder shares (WS71) — then narrowed to Conway's four-field record: the {@code is_valid} flag
+   * must be present. A definite or an indefinite record both qualify, as both decode upstream.
+   */
   public static void inspectStandalone(byte[] txCbor) {
-    StrictTxArityCheck.inspect(txCbor);
-    CborReader reader = new CborReader(MemorySegment.ofArray(txCbor));
-    long arity = reader.readArrayHeader();
-    if (arity != 4) {
+    TxEnvelope.Parts envelope = TxEnvelope.read(txCbor);
+    if (!envelope.flagPresent()) {
       throw new CborException(
-          "strict wire validation: Conway transaction envelope arity " + arity + " (expected 4)");
+          "strict wire validation: Conway transaction envelope arity 3 (expected 4)");
     }
-    byte[] body = bytes(reader.readRawItem());
-    byte[] witnesses = bytes(reader.readRawItem());
-    reader.readBool();
-    byte[] auxiliaryData = null;
-    if (reader.peekMajorType() == 7) {
-      reader.readNull();
-    } else {
-      auxiliaryData = bytes(reader.readRawItem());
-    }
-    inspectTransaction(body, witnesses, auxiliaryData);
+    inspectTransaction(envelope.body(), envelope.witnessSet(), envelope.auxiliaryData());
   }
 
   /** Inspect one four-segment Conway block body without changing an accept decision. */
