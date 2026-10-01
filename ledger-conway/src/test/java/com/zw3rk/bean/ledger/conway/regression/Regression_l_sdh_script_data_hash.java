@@ -396,7 +396,11 @@ final class Regression_l_sdh_script_data_hash {
 
   @Test
   void theBlockPathCountsAMismatchByDefault() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): scriptIntegrity.blockEnforce (L-SDH) now
+    // enforces by default; this test's own intent is the count-only path (the method name predates
+    // that flip), so it selects that explicitly instead of relying on the old implicit default.
     LedgerValidator v = validator();
+    v.setScriptIntegrityEnforce(false);
     assertDoesNotThrow(() -> v.applyBlockTransaction(blockTx(new byte[32])));
     assertEquals(1, v.scriptIntegrityDivergenceCount());
   }
