@@ -65,9 +65,12 @@ public interface NodeQueryState {
   /**
    * The <em>entire</em> UTxO ({@code GetUTxOWhole}) — bare {@code cardano-cli query utxo} with no
    * {@code --address}/{@code --tx-in} filter — or {@code null} for an empty map. Same map shape as
-   * {@link #utxoByAddressCbor}/{@link #utxoByTxInCbor}; {@code null} by default since dumping the
-   * whole UTxO needs a full-enumeration source most {@link NodeQueryState} implementations do not
-   * yet expose (upstream flags this query "only suitable for debug/testing" too).
+   * {@link #utxoByAddressCbor}/{@link #utxoByTxInCbor}, streamed in the stock encoding with memory
+   * bounded to the reply plus the overlay/volatile window, never a second full in-memory copy of
+   * the whole UTxO (WS82; {@code SnapshotUtxoLsm#utxoWholeCbor}). {@code null} by default since
+   * dumping the whole UTxO needs a full-enumeration source most {@link NodeQueryState}
+   * implementations do not yet expose (upstream flags this query "only suitable for debug/testing"
+   * too).
    */
   default byte[] utxoWholeCbor() {
     return null;
@@ -171,15 +174,16 @@ public interface NodeQueryState {
    *
    * <p>The default (a stub / unsynced node) answers the empty sequence. A chain-following node
    * ({@code SnapshotNodeQueryState}) overrides this to serve the <b>verbatim {@code GovActionState}
-   * CBOR captured from the bootstrap snapshot's proposals omap</b> (byte-exact — including the {@code
-   * gasProposedIn}/{@code gasExpiresAfter} fields), filtered to the proposals still live-tabled by the
-   * followed chain (so an enacted/expired one is dropped), <b>then</b> the proposals tabled by
-   * followed blocks after the snapshot — re-serialised byte-exactly from the meta the live fold now
-   * records ({@code gasProposedIn} = the tabling epoch; {@code gasExpiresAfter} = {@code gasProposedIn
-   * + govActionLifetime}; the verbatim {@code gasProposalProcedure}; the live votes split into the
-   * three GovActionState vote maps). The reply is therefore the <b>complete</b>, byte-exact set
-   * (cardano-ledger {@code proposalsActions = OMap.toStrictSeq}, in insertion order — snapshot
-   * proposals first, then post-snapshot ones), not a snapshot-only subset.
+   * CBOR captured from the bootstrap snapshot's proposals omap</b> (byte-exact — including the
+   * {@code gasProposedIn}/{@code gasExpiresAfter} fields), filtered to the proposals still
+   * live-tabled by the followed chain (so an enacted/expired one is dropped), <b>then</b> the
+   * proposals tabled by followed blocks after the snapshot — re-serialised byte-exactly from the
+   * meta the live fold now records ({@code gasProposedIn} = the tabling epoch; {@code
+   * gasExpiresAfter} = {@code gasProposedIn + govActionLifetime}; the verbatim {@code
+   * gasProposalProcedure}; the live votes split into the three GovActionState vote maps). The reply
+   * is therefore the <b>complete</b>, byte-exact set (cardano-ledger {@code proposalsActions =
+   * OMap.toStrictSeq}, in insertion order — snapshot proposals first, then post-snapshot ones), not
+   * a snapshot-only subset.
    */
   default byte[] proposalsCbor(byte[] govActionIdSetCbor) {
     return null;

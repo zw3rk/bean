@@ -16,7 +16,6 @@
  */
 package com.zw3rk.bean.node.localclient;
 
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -40,17 +39,16 @@ import java.util.function.Supplier;
  * follow loop writes to (no second instance) and {@code query utxo} stays current; pass {@code
  * null} (or use the 1-arg ctor) to serve the empty default, as a fresh unsynced node does.
  *
- * <p><b>Staking queries (P1-a).</b> The same live {@link
- * LedgerState} the {@code LedgerStateTracker} maintains on the from-genesis path holds the real
- * reward / delegation / pool state; bind it via {@link #bindLedgerState} and {@code query
- * stake-address-info} (tag 10 — {@code [delegations, rewardAccounts]}), {@code query stake-pools}
- * (tag 16), and {@code query pool-params} (tag 17) serve the true value via {@link
- * LedgerStakeQueries} — the byte-identical encoding the snapshot path uses. Until a ledger is bound
- * (early boot, or a node not tracking the ledger) they answer {@code null} → the dispatcher emits
- * the empty form, exactly as an unsynced node did (the UTxO / tip path is unaffected). The
- * deposit-sizing (tag 22), stake-distribution (tag 37) and pool-state (GetCBOR 19/20) queries stay
- * empty here — they additionally need served pparams / maxLovelaceSupply, not available snapshot-
- * less; the snapshot path serves those.
+ * <p><b>Staking queries (P1-a).</b> The same live {@link LedgerState} the {@code
+ * LedgerStateTracker} maintains on the from-genesis path holds the real reward / delegation / pool
+ * state; bind it via {@link #bindLedgerState} and {@code query stake-address-info} (tag 10 — {@code
+ * [delegations, rewardAccounts]}), {@code query stake-pools} (tag 16), and {@code query
+ * pool-params} (tag 17) serve the true value via {@link LedgerStakeQueries} — the byte-identical
+ * encoding the snapshot path uses. Until a ledger is bound (early boot, or a node not tracking the
+ * ledger) they answer {@code null} → the dispatcher emits the empty form, exactly as an unsynced
+ * node did (the UTxO / tip path is unaffected). The deposit-sizing (tag 22), stake-distribution
+ * (tag 37) and pool-state (GetCBOR 19/20) queries stay empty here — they additionally need served
+ * pparams / maxLovelaceSupply, not available snapshot- less; the snapshot path serves those.
  */
 public final class ChainNodeQueryState implements NodeQueryState {
 
@@ -61,7 +59,8 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // the source for tags 10/16/17. Late-bound + volatile because the tracker is built after this
   // query-state is constructed in FullNodeMain; null until bound (or on a node that does not track
   // the ledger), when the staking queries answer empty. Each query runs its whole projection inside
-  // one LedgerReadGate#read — one hold of the fold's monitor — because the LedgerState is mutated in
+  // one LedgerReadGate#read — one hold of the fold's monitor — because the LedgerState is mutated
+  // in
   // place and documents that locking is the caller's responsibility: reading it unlocked from a
   // per-connection virtual thread could report a registered credential as UNREGISTERED mid-resize
   // (A-MED-24).
@@ -79,8 +78,10 @@ public final class ChainNodeQueryState implements NodeQueryState {
   // from the followed network. Effectively final after construction-time setup. Volatile because
   // that setup runs on the boot thread while N2C query threads read it: a non-volatile write could
   // stay invisible to a query that has already seen the (volatile) ledger binding, and `query
-  // pool-params` would then emit a testnet-flagged reward address (0xE0 instead of 0xE1) on mainnet.
-  // The remaining boot window — a query landing between the bind and this set — is closed by setting
+  // pool-params` would then emit a testnet-flagged reward address (0xE0 instead of 0xE1) on
+  // mainnet.
+  // The remaining boot window — a query landing between the bind and this set — is closed by
+  // setting
   // the network id BEFORE binding the ledger.
   private volatile int networkId;
 
@@ -101,10 +102,10 @@ public final class ChainNodeQueryState implements NodeQueryState {
 
   /**
    * Bind the read handle onto the live staking ledger (the {@link
-   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the {@code
-   * LedgerState}-backed staking queries (tags 10/16/17) on the snapshot-less path. Called once from
-   * {@code FullNodeMain} after the tracker is built; a {@code null} source leaves them answering
-   * empty. Mirrors {@link SnapshotNodeQueryState#bindLedgerState(Supplier)}.
+   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the
+   * {@code LedgerState}-backed staking queries (tags 10/16/17) on the snapshot-less path. Called
+   * once from {@code FullNodeMain} after the tracker is built; a {@code null} source leaves them
+   * answering empty. Mirrors {@link SnapshotNodeQueryState#bindLedgerState(Supplier)}.
    *
    * <p><b>Confined form.</b> A bare {@link Supplier} carries no lock, so reads through it are not
    * serialized against the follow thread's fold (A-MED-24) — it is for single-threaded fixtures and
@@ -146,6 +147,11 @@ public final class ChainNodeQueryState implements NodeQueryState {
   @Override
   public byte[] utxoByAddressCbor(byte[] addressSetCbor) {
     return utxo != null ? utxo.byAddress(addressSetCbor) : null;
+  }
+
+  @Override
+  public byte[] utxoWholeCbor() {
+    return utxo != null ? utxo.wholeCbor() : null;
   }
 
   @Override

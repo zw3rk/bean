@@ -16,8 +16,6 @@
  */
 package com.zw3rk.bean.node.localclient;
 
-import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
-import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoLsm;
 import com.zw3rk.bean.consensus.utxo.SnapshotUtxoView;
 import com.zw3rk.bean.ledger.conway.Credential;
@@ -82,7 +80,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   // A SERIALIZED read handle onto the live staking ledger, supplying the source for the staking LSQ
   // queries (tags 10/16/17/19/20/22/37). Late-bound and volatile because the LedgerStateTracker is
-  // built after this query-state is constructed in FullNodeMain; null until bound, or on a node that
+  // built after this query-state is constructed in FullNodeMain; null until bound, or on a node
+  // that
   // does not track the ledger (then the staking queries answer empty). Every query runs its WHOLE
   // projection inside one LedgerReadGate#read, i.e. one hold of the fold's monitor — the live
   // LedgerState/StakeSnapshots are mutated in place and document that locking is the caller's
@@ -202,11 +201,16 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     return utxo != null ? utxo.byAddress(addressSetCbor) : null;
   }
 
+  @Override
+  public byte[] utxoWholeCbor() {
+    return utxo != null ? utxo.wholeCbor() : null;
+  }
+
   /**
    * Bind the read handle onto the live staking ledger (the {@link
-   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the staking LSQ
-   * queries. Called once from {@code FullNodeMain} after the tracker is built; idempotent for a
-   * {@code null} source (leaves the queries answering empty).
+   * com.zw3rk.bean.consensus.runtime.LedgerStateTracker}'s {@code ledgerState}), enabling the
+   * staking LSQ queries. Called once from {@code FullNodeMain} after the tracker is built;
+   * idempotent for a {@code null} source (leaves the queries answering empty).
    *
    * <p><b>Confined form.</b> A bare {@link Supplier} carries no lock, so reads through it are
    * <em>not</em> serialized against the follow thread's fold (A-MED-24). This overload is for
@@ -231,9 +235,9 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   /**
    * Bind the read handle onto the live vote-delegation state (the {@link
-   * com.zw3rk.bean.consensus.runtime.GovernanceTracker}'s {@code delegationState}), enabling {@code
-   * GetFilteredVoteDelegatees} (28). Called once from {@code FullNodeMain}; a {@code null} source
-   * leaves the query answering the empty map.
+   * com.zw3rk.bean.consensus.runtime.GovernanceTracker}'s {@code delegationState}), enabling
+   * {@code GetFilteredVoteDelegatees} (28). Called once from {@code FullNodeMain}; a {@code null}
+   * source leaves the query answering the empty map.
    */
   public void bindVoteDelegation(Supplier<VoteDelegationState> source) {
     this.voteDelegationSource = source;
@@ -407,8 +411,9 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   /**
    * The {@code GetPoolState} (19) reply body, read as one atomic projection: the registered-pool
-   * population, each pool's current registration params and the pending-retirement map must all come
-   * from one fold position, or a reply pairs a pool with another block's retirement (A-MED-24).
+   * population, each pool's current registration params and the pending-retirement map must all
+   * come from one fold position, or a reply pairs a pool with another block's retirement
+   * (A-MED-24).
    */
   private byte[] poolState(LedgerState ls, byte[] maybePoolIdSetCbor, int networkId) {
     if (ls == null) {
@@ -457,8 +462,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   }
 
   /**
-   * The {@code GetStakeSnapshots} (20) reply body. The mark / set / go triple MUST be read inside one
-   * hold of the fold's monitor: {@code StakeSnapshots} is mutated in place (documented "not
+   * The {@code GetStakeSnapshots} (20) reply body. The mark / set / go triple MUST be read inside
+   * one hold of the fold's monitor: {@code StakeSnapshots} is mutated in place (documented "not
    * thread-safe") and {@code rotate()} at an epoch boundary shifts mark→set→go, so three unlocked
    * reads could straddle the rotation and serve a torn triple as authoritative stake (A-MED-24).
    */
@@ -519,12 +524,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   /**
    * Aggregate the live total-stake-fraction distribution. Both reads happen in one hold of the
-   * fold's monitor: the {@code circulation} denominator and the per-pool numerators must be from the
-   * same fold position, and {@code totalStakeFractionDistribution()} walks the whole delegations map
-   * (~1.3M entries on mainnet), which {@code applyTransaction} mutates in place — unlocked that walk
-   * threw {@link java.util.ConcurrentModificationException} or silently mixed two ledger states
-   * (A-MED-24). Holding the monitor for the single pass is the cheapest correct option; copying the
-   * map first is the same O(n) walk under the same lock plus an n-sized allocation.
+   * fold's monitor: the {@code circulation} denominator and the per-pool numerators must be from
+   * the same fold position, and {@code totalStakeFractionDistribution()} walks the whole
+   * delegations map (~1.3M entries on mainnet), which {@code applyTransaction} mutates in place —
+   * unlocked that walk threw {@link java.util.ConcurrentModificationException} or silently mixed
+   * two ledger states (A-MED-24). Holding the monitor for the single pass is the cheapest correct
+   * option; copying the map first is the same O(n) walk under the same lock plus an n-sized
+   * allocation.
    */
   private static StakeDistribution stakeDistribution(LedgerState ls, long maxLovelaceSupply) {
     if (ls == null) {
@@ -746,8 +752,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
   /**
    * Re-serialise a post-snapshot proposal's byte-exact {@code GovActionState}: its captured
    * verbatim procedure + epoch fields ({@link
-   * com.zw3rk.bean.ledger.conway.GovState.ProposalMeta}) and its live votes, split from
-   * bean's {@code Voter} (role + hash) model back into the three GovActionState vote maps —
+   * com.zw3rk.bean.ledger.conway.GovState.ProposalMeta}) and its live votes, split from bean's
+   * {@code Voter} (role + hash) model back into the three GovActionState vote maps —
    * committee-hot/DRep credentials and bare pool key-hashes (the inverse of {@code
    * SnapshotGovStateLoader.decode{Credential,Pool}Votes}).
    */

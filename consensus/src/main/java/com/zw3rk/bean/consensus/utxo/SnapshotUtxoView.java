@@ -32,4 +32,14 @@ public interface SnapshotUtxoView {
    * {@code GetUTxOByAddress}: the outputs paying any of the queried addresses ({@code Set Addr}).
    */
   byte[] byAddress(byte[] addressSetCbor);
+
+  /**
+   * {@code GetUTxOWhole}: the entire live UTxO, or {@code null} for an empty map (WS82). A default
+   * so every existing implementer keeps compiling unchanged; {@link SnapshotUtxoLsm} is the only
+   * source that can answer this without loading the whole UTxO into memory (it streams the off-heap
+   * base against the small overlay/volatile layers), so it is the only override.
+   */
+  default byte[] wholeCbor() {
+    return null;
+  }
 }

@@ -27,6 +27,7 @@ import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MemPackTxOut;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.ledger.conway.StockCbor;
 import com.zw3rk.bean.ledger.conway.StockTxOut;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.UtxoEntry;
@@ -65,6 +66,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * The node's UTxO seen over N2C: the snapshot's UTxO kept current by the blocks the node follows.
@@ -523,6 +525,179 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
     byte[] encoded = encodeUtxoMap(result);
     byAddressCache = new ByAddressAnswer(generation, addressSetCbor.clone(), encoded);
     return encoded.clone(); // the cached array is shared; hand the caller its own
+  }
+
+  /**
+   * {@code GetUTxOWhole}: the <em>complete</em> live UTxO, in the stock node's container form
+   * (WS82) — streamed from the base store and the small overlay/volatile layers in one pass, so
+   * memory stays bounded to the one output buffer plus the overlay/volatile window, never a second
+   * full in-memory copy of the whole UTxO. Upstream itself flags this query "only suitable for
+   * debug/testing" (bean's own {@code NodeQueryState#utxoWholeCbor} javadoc), precisely because a
+   * materialise-then-sort-then-encode pass — the shape {@link #byAddress} and {@link #byTxIn} use
+   * for their (query-bounded) results — would scale with the <em>whole</em> chain's live UTxO, many
+   * millions of entries on mainnet.
+   *
+   * <p>{@link RawUtxoStore#build} sorts its index by the 40-byte {@code txId ‖ ix-BE} key at build
+   * time — exactly the {@code Ord TxIn} order {@code encodeMap} needs ({@link UtxoKey#compareTo}
+   * documents the same order backs the memtable/run merge, so no new sort invariant is introduced
+   * here). So {@link #base}'s {@link RawUtxoStore#forEach} is already a sorted stream; only the
+   * overlay's settled post-snapshot creates and the still-volatile window — bounded by chain
+   * activity since the snapshot plus the rollback window, never by the whole UTxO's size — are
+   * collected first (into one small sorted structure), then merged against that sorted base stream:
+   * a classic two-way merge, one pass over the base, O(1) extra work per base entry (an overlay
+   * lookup plus a volatile-net lookup — the same per-entry cost {@link #byAddress}'s own
+   * snapshot-less-base branch already pays).
+   *
+   * <p>{@code null} (served as the empty map by the dispatcher) when there is no base store to
+   * enumerate — a bare {@code tables}-only test fixture. Every production boot (snapshot or
+   * from-genesis, {@code SnapshotUtxoStores#build}) always builds a {@link RawUtxoStore} base,
+   * whose stored values are raw Conway {@code TxOut} CBOR regardless of source ({@code
+   * RawUtxoBootstrap#fromTables} converts each MemPack value with {@code
+   * MemPackTxOut.toConwayTxOut} during the build; the from-genesis path writes raw Conway bytes
+   * directly) — the same value shape {@link #byAddress}'s base-scan branch already assumes.
+   */
+  public byte[] wholeCbor() {
+    if (base == null) {
+      return null;
+    }
+    Map<UtxoKey, UtxoLookup> net = head.volatileNet(); // the volatile window's net effect
+
+    // The overlay's settled live entries, excluding any volatile-layer spend, plus the volatile
+    // layer's own creates — one small sorted structure, bounded by chain activity since the
+    // snapshot and the rollback window, never by the whole UTxO.
+    TreeMap<UtxoKey, byte[]> extra = new TreeMap<>();
+    overlay.scanLive(
+        (key, value) -> {
+          UtxoKey k = new UtxoKey(Arrays.copyOf(key, 32), ixOf(key, 32));
+          if (!(net.get(k) instanceof UtxoLookup.Tombstone)) {
+            extra.put(k, value);
+          }
+        });
+    net.forEach(
+        (k, v) -> {
+          if (v instanceof UtxoLookup.Present p) {
+            extra.put(k, p.value());
+          }
+        });
+
+    CborWriter out = new CborWriter();
+    StreamedMapWriter sink = new StreamedMapWriter(out);
+    ExtraCursor extraCursor = new ExtraCursor(extra.entrySet().iterator());
+    base.forEach(
+        (txId, ix, value) -> {
+          UtxoKey baseKey = new UtxoKey(txId, ix);
+          while (extraCursor.has() && extraCursor.key().compareTo(baseKey) < 0) {
+            emitUtxo(sink, extraCursor.key(), extraCursor.value());
+            extraCursor.advance();
+          }
+          if (extraCursor.has() && extraCursor.key().compareTo(baseKey) == 0) {
+            // The overlay/volatile layer's own (newer) value at this exact key. A base key that is
+            // merely spent never reaches `extra` (scanLive skips tombstones; only a resurrection
+            // would land here, impossible under the UTxO insert-once invariant) — kept as a
+            // defensive "newer layer wins" rule, not a case this can actually reach today.
+            emitUtxo(sink, extraCursor.key(), extraCursor.value());
+            extraCursor.advance();
+            return;
+          }
+          if (overlay.lookup(txId, ix) instanceof UtxoLookup.Tombstone
+              || net.get(baseKey) instanceof UtxoLookup.Tombstone) {
+            return; // spent since the snapshot
+          }
+          emitUtxo(sink, baseKey, value);
+        });
+    while (extraCursor.has()) {
+      emitUtxo(sink, extraCursor.key(), extraCursor.value());
+      extraCursor.advance();
+    }
+    sink.finish();
+    return out.toByteArray();
+  }
+
+  /** One {@code { [txid, ix] => txOut }} entry, in the stock node's encoding (WS80/WS82). */
+  private static void emitUtxo(StreamedMapWriter sink, UtxoKey key, byte[] value) {
+    CborWriter entry = new CborWriter();
+    entry.writeArrayHeader(2).writeBytes(key.txId()).writeUInt(key.ix()); // TxIn key
+    entry.writeEncoded(servedTxOut(new Transaction.Input(key.txId(), key.ix()), value));
+    sink.add(entry.toByteArray());
+  }
+
+  /**
+   * A sorted, mutable-position cursor over {@link #wholeCbor}'s small {@code extra} structure — a
+   * thin wrapper so the merge loop can {@link #advance()} it from inside {@link RawUtxoStore
+   * #forEach}'s per-entry callback without an unchecked array-of-generics workaround.
+   */
+  private static final class ExtraCursor {
+    private final Iterator<Map.Entry<UtxoKey, byte[]>> it;
+    private Map.Entry<UtxoKey, byte[]> current;
+
+    ExtraCursor(Iterator<Map.Entry<UtxoKey, byte[]>> it) {
+      this.it = it;
+      advance();
+    }
+
+    boolean has() {
+      return current != null;
+    }
+
+    UtxoKey key() {
+      return current.getKey();
+    }
+
+    byte[] value() {
+      return current.getValue();
+    }
+
+    void advance() {
+      current = it.hasNext() ? it.next() : null;
+    }
+  }
+
+  /**
+   * Streams an {@code encodeMap} container (WS82): definite up to {@link
+   * com.zw3rk.bean.ledger.conway.StockCbor#LENGTH_THRESHOLD} entries, indefinite above —
+   * without collecting every entry first. Buffers at most {@code LENGTH_THRESHOLD + 1} already-
+   * encoded entries (bounded, independent of the map's eventual size) to decide the header form
+   * before any byte reaches the output; every later entry is written straight through.
+   */
+  private static final class StreamedMapWriter {
+    private final CborWriter out;
+    private final List<byte[]> buffered = new ArrayList<>(StockCbor.LENGTH_THRESHOLD + 1);
+    private boolean indefinite;
+    private boolean headerWritten;
+
+    StreamedMapWriter(CborWriter out) {
+      this.out = out;
+    }
+
+    /** {@code entry} is one complete, pre-encoded {@code key ‖ value} CBOR pair. */
+    void add(byte[] entry) {
+      if (headerWritten) {
+        out.writeEncoded(entry);
+        return;
+      }
+      buffered.add(entry);
+      if (buffered.size() > StockCbor.LENGTH_THRESHOLD) {
+        out.beginIndefiniteMap();
+        headerWritten = true;
+        indefinite = true;
+        buffered.forEach(out::writeEncoded);
+        buffered.clear();
+      }
+    }
+
+    /**
+     * Close the container: a {@code break} for the indefinite form, nothing for the definite one.
+     */
+    void finish() {
+      if (headerWritten) {
+        if (indefinite) {
+          out.writeBreak();
+        }
+      } else {
+        out.writeMapHeader(buffered.size());
+        buffered.forEach(out::writeEncoded);
+      }
+    }
   }
 
   /**
