@@ -25,6 +25,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Stream;
 
 /**
@@ -45,8 +46,9 @@ import java.util.stream.Stream;
  *   <li>item 2 — a bounded on-disk capture of the raw block + a small public-data JSON under {@code
  *       <dbDir>/rejected-blocks/} (last {@link #DEFAULT_MAX_SAVED_BLOCKS}, capped at {@link
  *       #DEFAULT_MAX_TOTAL_BYTES} total — see {@link #save});
- *   <li>item 3 — a rate limit so a wedge (the same block retried every reconnect) logs the full
- *       line once and a short counter afterwards (a later commit);
+ *   <li>item 3 — a rate limit ({@link #onRejected(Rejection)}) so a wedge (the same block retried
+ *       every reconnect) logs the full line ONCE and a short "repeated N time(s)" line afterwards,
+ *       instead of spamming the identical detail on every reconnect forever;
  *   <li>item 4 — a per-cause counter read by {@code /metrics} (a later commit).
  * </ul>
  */
@@ -72,6 +74,13 @@ final class RejectedBlockForensics {
   private final Path dir;
   private final int maxSavedBlocks;
   private final long maxTotalBytes;
+
+  /**
+   * WS64 item 3: times each block hash has been rejected this process — keyed by the lower-case hex
+   * header hash, never reset (the whole point is to stop a permanent wedge from spamming the log on
+   * every reconnect, for as long as the follower keeps retrying the same point).
+   */
+  private final java.util.Map<String, Long> rejectionCountByBlock = new ConcurrentHashMap<>();
 
   /** No saving — item 1 behaviour, kept for the pure-logging tests. */
   RejectedBlockForensics() {
@@ -124,24 +133,47 @@ final class RejectedBlockForensics {
       String era,
       String detail) {}
 
-  /** Log the one structured rejection line for {@code r}. No save (the no-arg constructor). */
+  /**
+   * WS64 item 3: log {@code r} — the FULL structured line the first time this block hash is
+   * rejected, a short "repeated N time(s)" line every time after. Returns whether this was the
+   * first sighting (the save gate for the {@link #onRejected(Rejection, byte[], String)} overload:
+   * a wedge retries the SAME bytes on every reconnect, so re-saving/re-pruning on every repeat
+   * would be pure overhead for no new information).
+   */
+  private boolean logRateLimited(Rejection r) {
+    long seen = rejectionCountByBlock.merge(HEX.formatHex(r.blockHash()), 1L, Long::sum);
+    if (seen == 1L) {
+      LOG.log(System.Logger.Level.WARNING, formatRejectionLine(r));
+      return true;
+    }
+    LOG.log(System.Logger.Level.WARNING, formatRepeatLine(r, seen));
+    return false;
+  }
+
+  /** Times {@code blockHash} has been rejected this process (0 if never). Test seam for item 3. */
+  long rejectionCount(byte[] blockHash) {
+    return rejectionCountByBlock.getOrDefault(HEX.formatHex(blockHash), 0L);
+  }
+
+  /** Log the rate-limited rejection line for {@code r}. No save (the no-arg constructor). */
   void onRejected(Rejection r) {
-    LOG.log(System.Logger.Level.WARNING, formatRejectionLine(r));
+    logRateLimited(r);
   }
 
   /**
    * WS64 item 2: as {@link #onRejected(Rejection)}, also saving {@code rawBlock} and {@code
-   * stateJson} into the bounded capture directory (a no-op when this instance was built with the
-   * no-arg constructor, or when {@code rawBlock} is {@code null} — e.g. a header rejection, which
-   * has no decoded block to save).
+   * stateJson} into the bounded capture directory on the FIRST sighting of this block hash — a
+   * no-op when this instance was built with the no-arg constructor, when {@code rawBlock} is {@code
+   * null} (e.g. a header rejection, which has no decoded block to save), or (item 3) when this
+   * block hash was already captured by an earlier rejection.
    *
    * @param stateJson a small JSON object of the PUBLIC chain-derived values the rule read (see
    *     {@link #stateJsonFor}) — never a key, a wallet, or anything else {@code make policy-check}
    *     would flag; {@code null} to write only the raw block
    */
   void onRejected(Rejection r, byte[] rawBlock, String stateJson) {
-    onRejected(r);
-    if (dir != null && rawBlock != null) {
+    boolean firstSighting = logRateLimited(r);
+    if (firstSighting && dir != null && rawBlock != null) {
       save(r, rawBlock, stateJson);
     }
   }
@@ -323,5 +355,22 @@ final class RejectedBlockForensics {
         + " detail=\""
         + r.detail()
         + "\"";
+  }
+
+  /**
+   * WS64 item 3: the short line for the {@code seen}-th (seen &gt; 1) rejection of the same block
+   * hash — enough to confirm the wedge is still stuck and on which block, without repeating the
+   * full detail that already went to the log (and, when captured, to disk) on the first sighting.
+   */
+  static String formatRepeatLine(Rejection r, long seen) {
+    return "⛔ REJECT block="
+        + HEX.formatHex(r.blockHash())
+        + " slot="
+        + r.slot()
+        + " cause="
+        + r.cause()
+        + " repeated "
+        + seen
+        + " time(s) — see the first REJECT line above for the full detail";
   }
 }
