@@ -83,7 +83,10 @@ public final class ConwayTx {
    */
   public static DecodedTransaction decodeTransaction(byte[] txCbor) {
     // Conway era (PV 9–11): a present redeemer container must be non-empty; the list form stays.
-    return decodeTransaction(txCbor, 9);
+    // The aux slot is typed era-neutrally (decoder version 12, which accepts every aux item
+    // version 9 does): this entry serves era-unknown callers and the Leios EB folds, whose closure
+    // transactions upstream decodes at version 12 (WS73).
+    return decode(9, TxEnvelope.read(txCbor));
   }
 
   /**
@@ -103,9 +106,19 @@ public final class ConwayTx {
    * decide {@code n >= 4}, so it accepted a definite {@code 85}/{@code 82} header the network
    * refuses (V8) and refused the indefinite record the network accepts. {@code valid = false} is
    * kept as decoded: Conway allows it ({@code :545-549}); the mempool refuses it.
+   *
+   * <p>The auxiliary-data slot is typed as upstream types it for the era of {@code protocolMajor}
+   * (WS73, ENV-SECURITY V11): a Conway-era transaction decodes at version 9, a Dijkstra one at 12
+   * ({@code eraProtVerLow}, {@link TxEnvelope#decoderVersionFor}). Mempool admission and its
+   * re-decode call this with the tip's major, so bean never admits — and so never relays — an aux
+   * item the tip era's nodes cannot decode.
    */
   static DecodedTransaction decodeTransaction(byte[] txCbor, int protocolMajor) {
-    TxEnvelope.Parts envelope = TxEnvelope.read(txCbor);
+    return decode(
+        protocolMajor, TxEnvelope.read(txCbor, TxEnvelope.decoderVersionFor(protocolMajor)));
+  }
+
+  private static DecodedTransaction decode(int protocolMajor, TxEnvelope.Parts envelope) {
     return new DecodedTransaction(
         decodeBody(envelope.body()),
         decodeWitnessSet(envelope.witnessSet(), protocolMajor),

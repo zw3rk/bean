@@ -183,7 +183,9 @@ public final class DijkstraTx {
    */
   private static TxEnvelope.Parts envelope(byte[] txCbor) {
     try {
-      return TxEnvelope.read(txCbor);
+      // The aux slot at decoder version 12, the Dijkstra era's (WS73): Gate B must type an EB
+      // closure entry's auxiliary data exactly as the upstream voters' decodeDijkstraTopTx does.
+      return TxEnvelope.read(txCbor, TxEnvelope.DIJKSTRA_DECODER_VERSION);
     } catch (TxEnvelope.Malformed malformed) {
       throw switch (malformed.defect()) {
         case SIZE_MISMATCH ->

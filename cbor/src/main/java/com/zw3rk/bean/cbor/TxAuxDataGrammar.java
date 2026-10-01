@@ -1,0 +1,389 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.cbor;
+
+import java.lang.foreign.MemorySegment;
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.Set;
+
+/**
+ * The grammar of a transaction's {@code auxiliary_data} item, as cardano-ledger's decoder accepts
+ * it — the aux-slot rule of {@link TxEnvelope#read} (WS73, ENV-SECURITY V11).
+ *
+ * <p>Upstream (cardano-ledger {@code a8202cd7f3}; the aux decoder is byte-identical at the Leios
+ * pin {@code d93c6546}): {@code DecCBOR (Annotator (AlonzoTxAuxDataRaw era))}, {@code
+ * eras/alonzo/impl/src/Cardano/Ledger/Alonzo/TxAuxData.hs:210-300}, dispatched by {@code
+ * decodeTxAuxDataByTokenType} ({@code :302-313}):
+ *
+ * <ul>
+ *   <li>a <b>map</b> is Shelley metadata, {@code Map Word64 Metadatum};
+ *   <li>a <b>list</b> is the {@code [metadata, [native_script]]} record — version 12 {@code
+ *       decodeRecordNamed ... (const 2)} ({@code :253-257}); before 12 {@code RecD} ({@code
+ *       :245-252});
+ *   <li>a <b>tag</b> must be 259 over a sparse map: key 0 metadata, 1 native scripts, 2..5 Plutus
+ *       V1..V4 script lists, each language behind {@code guardPlutus} ({@code :258-300}); a
+ *       duplicate or unknown key fails ({@code Decoding/Coders.hs:565-572}, {@code
+ *       Decoding/Decoder.hs:1267-1273});
+ *   <li>anything else fails ({@code "Failed to decode AlonzoTxAuxData"}, {@code :313}).
+ * </ul>
+ *
+ * <p>Metadata ({@code libs/cardano-ledger-core/src/Cardano/Ledger/Metadata.hs:154-240}): a map
+ * (definite or indefinite) whose keys are unsigned integers ({@code decodeWord64}) without
+ * duplicates ({@code decodeMap} from version 9, {@code Decoder.hs:805-811}); a metadatum is an
+ * integer of major type 0 or 1 (no bignum tag), a byte string or a text string of at most 64 bytes
+ * (definite, or indefinite with definite chunks, each text chunk valid UTF-8), a list, or a map.
+ *
+ * <p>Native scripts: Conway's {@code Timelock} record-sum, tags 0..5 ({@code
+ * eras/allegra/impl/src/Cardano/Ledger/Allegra/Scripts.hs:235-245}); Dijkstra adds tag 6, a
+ * credential ({@code eras/dijkstra/impl/src/Cardano/Ledger/Dijkstra/Scripts.hs:291-315} at {@code
+ * d93c6546}). A key or script hash is exactly 28 bytes ({@code packByteString},
+ * cardano-crypto-class 2.5.1.0 {@code PackedBytes/Internal.hs:375-381}); an m-of-n count is an
+ * {@code Int}; a slot is a {@code Word64}.
+ *
+ * <p>The decoder version is the era's ({@code eraProtVerLow}, {@code Core/Era.hs:259-260}): 9 for a
+ * Conway transaction, 12 for Dijkstra. Version 12 additionally accepts indefinite byte strings for
+ * hashes and Plutus scripts ({@code decodeBytes}/{@code decodeByteArray}, {@code
+ * Decoder.hs:358-363, :1379-1385}), native-script tag 6, Plutus V4 (key 5, {@code
+ * Plutus/Language.hs:643-651}) and an indefinite {@code [metadata, scripts]} record. It accepts
+ * every aux item version 9 accepts, so it is also the era-neutral grammar.
+ *
+ * <p><b>One deliberate deviation.</b> Before version 12 the list branch is {@code RecD}, whose
+ * record header is matched before its fields are decoded ({@code Decoding/Coders.hs:482}). An
+ * indefinite header must therefore be followed by the break at once, and the two fields then sit
+ * <em>outside</em> the array: {@code 9f ff <metadata> <scripts>}. That is not one CBOR item, and
+ * version 12 refuses it. Bean refuses it at every version.
+ *
+ * <p>Nesting is walked with explicit stacks, so a deeply nested metadatum or native script (the
+ * transaction size is the only bound upstream) cannot exhaust the Java stack.
+ */
+final class TxAuxDataGrammar {
+
+  private TxAuxDataGrammar() {}
+
+  private static final int MAX_METADATUM_BYTES = 64;
+  private static final int HASH_BYTES = 28;
+  private static final int TAG_ALONZO_AUX_DATA = 259;
+  private static final BigInteger INT_MIN = BigInteger.valueOf(Long.MIN_VALUE);
+  private static final BigInteger INT_MAX = BigInteger.valueOf(Long.MAX_VALUE);
+
+  /**
+   * Read one auxiliary-data item at {@code r}'s cursor, as upstream's decoder at {@code version}
+   * reads it, leaving the cursor just past it. {@code src} is the array {@code r} reads, from
+   * offset 0. Throws {@link CborException} when upstream's decoder would fail.
+   */
+  static void read(CborReader r, byte[] src, int version) {
+    switch (r.peekMajorType()) {
+      case 5 -> metadata(r, src);
+      case 4 -> record(r, src, version);
+      case 6 -> alonzo(r, src, version);
+      default ->
+          throw new CborException(
+              "auxiliary_data is neither a map, a list nor a tag (Failed to decode"
+                  + " AlonzoTxAuxData)");
+    }
+  }
+
+  /** {@code [metadata, [native_script]]}: the Allegra/Mary form. */
+  private static void record(CborReader r, byte[] src, int version) {
+    long n = r.readArrayHeader();
+    if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && n < 0) {
+      throw new CborException(
+          "auxiliary_data record [metadata, scripts] must be a definite array before decoder"
+              + " version 12 (RecD)");
+    }
+    if (n >= 0 && n != 2) {
+      throw new CborException("auxiliary_data record has " + n + " fields; expected 2");
+    }
+    metadata(r, src);
+    nativeScripts(r, src, version);
+    if (n < 0 && !r.tryReadBreak()) {
+      throw new CborException("excess terms in the auxiliary_data record");
+    }
+  }
+
+  /** Tag 259 over the sparse map {@code {? 0: metadata, ? 1: scripts, ? 2..5: plutus}}. */
+  private static void alonzo(CborReader r, byte[] src, int version) {
+    long tag = r.readTag();
+    if (tag != TAG_ALONZO_AUX_DATA) {
+      throw new CborException(
+          "auxiliary_data tag must be 259, found " + Long.toUnsignedString(tag));
+    }
+    long n = r.readMapHeader();
+    boolean[] seen = new boolean[6];
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      long key = word(r, "auxiliary_data field key");
+      if (key < 0 || key > 5) {
+        throw new CborException("unknown auxiliary_data field key " + Long.toUnsignedString(key));
+      }
+      if (seen[(int) key]) {
+        throw new CborException("duplicate auxiliary_data field key " + key);
+      }
+      seen[(int) key] = true;
+      switch ((int) key) {
+        case 0 -> metadata(r, src);
+        case 1 -> nativeScripts(r, src, version);
+        case 5 -> {
+          if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION) {
+            throw new CborException(
+                "PlutusV4 is not supported until major protocol version 12 (guardPlutus)");
+          }
+          plutusScripts(r, src, version);
+        }
+        default -> plutusScripts(r, src, version); // V1 (>= 5), V2 (>= 7), V3 (>= 9)
+      }
+    }
+  }
+
+  /** {@code Map Word64 Metadatum}, no duplicate labels. */
+  private static void metadata(CborReader r, byte[] src) {
+    long n = r.readMapHeader();
+    Set<Long> labels = new HashSet<>();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      long label = word(r, "metadata label");
+      if (!labels.add(label)) {
+        throw new CborException("duplicate metadata label " + Long.toUnsignedString(label));
+      }
+      metadatum(r, src);
+    }
+  }
+
+  /**
+   * One metadatum, nested lists and maps walked with an explicit stack. A frame is {@code
+   * {remaining, isMap, itemsRead}}; {@code remaining < 0} is indefinite. In an indefinite map the
+   * break may only stand where a key would ({@code decodeMapIndefLen}).
+   */
+  private static void metadatum(CborReader r, byte[] src) {
+    Deque<long[]> frames = new ArrayDeque<>();
+    while (true) {
+      switch (r.peekMajorType()) {
+        case 0, 1 -> r.readBigInteger(); // any width; tags 2/3 (bignums) are major 6
+        case 2 -> {
+          long size = r.readByteString().byteSize();
+          if (size > MAX_METADATUM_BYTES) {
+            // The TX-21 wording (ConwayTx.requireValidMetadata), now raised at decode as upstream.
+            throw new CborException(
+                "metadatum byte string " + size + " > " + MAX_METADATUM_BYTES + " bytes");
+          }
+        }
+        case 3 -> text(r, src);
+        case 4 -> frames.push(new long[] {r.readArrayHeader(), 0, 0});
+        case 5 -> {
+          long pairs = r.readMapHeader();
+          if (pairs > Long.MAX_VALUE / 2) {
+            throw new CborException("metadatum map count exceeds the supported range");
+          }
+          frames.push(new long[] {pairs < 0 ? -1 : pairs * 2, 1, 0});
+        }
+        default -> throw new CborException("unsupported token in a metadatum");
+      }
+      // Close every finished container; stop where the next item is due.
+      while (true) {
+        long[] f = frames.peek();
+        if (f == null) {
+          return;
+        }
+        if (f[0] == 0) {
+          frames.pop();
+          continue;
+        }
+        if (f[0] < 0 && r.atBreak()) {
+          if (f[1] == 1 && (f[2] & 1) == 1) {
+            throw new CborException("indefinite metadatum map ends after a key");
+          }
+          r.tryReadBreak();
+          frames.pop();
+          continue;
+        }
+        if (f[0] > 0) {
+          f[0]--;
+        }
+        f[2]++;
+        break;
+      }
+    }
+  }
+
+  /**
+   * A metadatum text string: definite, or indefinite with definite chunks; each chunk must be valid
+   * UTF-8 on its own ({@code decodeStringIndefLen} decodes every chunk with {@code
+   * decodeStringDefinite}); the total is at most 64 bytes.
+   */
+  private static void text(CborReader r, byte[] src) {
+    long start = r.position();
+    long total;
+    if ((src[(int) start] & 0xFF) == 0x7F) {
+      // skipValue checks every chunk is a definite text string (RFC 8949 3.2.3); walk them again
+      // to check each one's UTF-8 on its own.
+      r.skipValue();
+      CborReader chunks = new CborReader(MemorySegment.ofArray(src), start + 1, r.position());
+      total = 0;
+      while (!chunks.tryReadBreak()) {
+        total += utf8Chunk(chunks, src);
+      }
+    } else {
+      total = utf8Chunk(r, src);
+    }
+    if (total > MAX_METADATUM_BYTES) {
+      throw new CborException(
+          "metadatum text string " + total + " > " + MAX_METADATUM_BYTES + " bytes");
+    }
+  }
+
+  /** Consume one definite text string, check it is valid UTF-8, return its length in bytes. */
+  private static long utf8Chunk(CborReader r, byte[] src) {
+    long start = r.position();
+    r.skipValue();
+    long end = r.position();
+    int headerBytes =
+        switch (src[(int) start] & 0x1F) {
+          case 24 -> 2;
+          case 25 -> 3;
+          case 26 -> 5;
+          case 27 -> 9;
+          default -> 1;
+        };
+    int from = (int) start + headerBytes;
+    int length = (int) end - from;
+    try {
+      StandardCharsets.UTF_8
+          .newDecoder()
+          .onMalformedInput(CodingErrorAction.REPORT)
+          .onUnmappableCharacter(CodingErrorAction.REPORT)
+          .decode(ByteBuffer.wrap(src, from, length));
+    } catch (CharacterCodingException e) {
+      throw new CborException("metadatum text is not valid UTF-8");
+    }
+    return length;
+  }
+
+  /** A list (definite or indefinite) of Plutus script byte strings. */
+  private static void plutusScripts(CborReader r, byte[] src, int version) {
+    long n = r.readArrayHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      bytes(r, src, version, "a Plutus script");
+    }
+  }
+
+  /**
+   * A list of native scripts, each the era's record-sum, walked with an explicit stack. A {@code
+   * LIST} frame counts the scripts left ({@code < 0}: indefinite); a {@code CLOSE} frame checks the
+   * record a nested script list belongs to once that list ends ({@code decodeRecordSum}: a definite
+   * header must equal the record size, an indefinite one must end on the break).
+   */
+  private static void nativeScripts(CborReader r, byte[] src, int version) {
+    final long list = 0;
+    final long close = 1;
+    Deque<long[]> frames = new ArrayDeque<>();
+    frames.push(new long[] {list, r.readArrayHeader()});
+    while (!frames.isEmpty()) {
+      long[] f = frames.peek();
+      if (f[0] == close) {
+        frames.pop();
+        closeRecord(r, f[1], f[2]);
+        continue;
+      }
+      if (f[1] == 0 || (f[1] < 0 && r.tryReadBreak())) {
+        frames.pop();
+        continue;
+      }
+      if (f[1] > 0) {
+        f[1]--;
+      }
+      long declared = r.readArrayHeader();
+      long tag = word(r, "native script tag");
+      if (tag == 0) { // RequireSignature keyhash
+        hash(r, src, version);
+        closeRecord(r, declared, 2);
+      } else if (tag == 1 || tag == 2) { // RequireAllOf / RequireAnyOf [scripts]
+        frames.push(new long[] {close, declared, 2});
+        frames.push(new long[] {list, r.readArrayHeader()});
+      } else if (tag == 3) { // RequireMOf int [scripts]
+        BigInteger m = r.peekMajorType() <= 1 ? r.readBigInteger() : null;
+        if (m == null || m.compareTo(INT_MIN) < 0 || m.compareTo(INT_MAX) > 0) {
+          throw new CborException("native script m-of-n count is not an Int");
+        }
+        frames.push(new long[] {close, declared, 3});
+        frames.push(new long[] {list, r.readArrayHeader()});
+      } else if (tag == 4 || tag == 5) { // TimeStart / TimeExpire slot
+        word(r, "native script slot");
+        closeRecord(r, declared, 2);
+      } else if (tag == 6 && version >= TxEnvelope.DIJKSTRA_DECODER_VERSION) {
+        credential(r, src, version); // Dijkstra RequireGuard
+        closeRecord(r, declared, 2);
+      } else {
+        throw new CborException("unknown native script tag " + Long.toUnsignedString(tag));
+      }
+    }
+  }
+
+  /** {@code [0, keyhash] / [1, scripthash]} ({@code Credential.hs:336-343}, version 12). */
+  private static void credential(CborReader r, byte[] src, int version) {
+    long declared = r.readArrayHeader();
+    long tag = word(r, "credential tag");
+    if (tag != 0 && tag != 1) {
+      throw new CborException("unknown credential tag " + Long.toUnsignedString(tag));
+    }
+    hash(r, src, version);
+    closeRecord(r, declared, 2);
+  }
+
+  private static void closeRecord(CborReader r, long declared, long size) {
+    if (declared >= 0 ? declared != size : !r.tryReadBreak()) {
+      throw new CborException(
+          "record-sum size mismatch: declared "
+              + (declared < 0 ? "indefinite" : Long.toString(declared))
+              + ", decoded "
+              + size);
+    }
+  }
+
+  /** A 28-byte hash. */
+  private static void hash(CborReader r, byte[] src, int version) {
+    if (bytes(r, src, version, "a hash") != HASH_BYTES) {
+      throw new CborException("a key or script hash must be 28 bytes");
+    }
+  }
+
+  /**
+   * A byte string: definite only before version 12 ({@code decodeBytesDefinite}); definite or
+   * indefinite from 12 ({@code decodeBytesDefOrIndef}). Returns its length.
+   */
+  private static long bytes(CborReader r, byte[] src, int version, String what) {
+    if (r.peekMajorType() != 2) {
+      throw new CborException(what + " must be a byte string");
+    }
+    if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && (src[(int) r.position()] & 0x1F) == 31) {
+      throw new CborException(what + " must be a definite byte string before decoder version 12");
+    }
+    return r.readByteString().byteSize();
+  }
+
+  /** An unsigned integer of any width ({@code decodeWord} / {@code decodeWord64}). */
+  private static long word(CborReader r, String what) {
+    if (r.peekMajorType() != 0) {
+      throw new CborException(what + " must be an unsigned integer");
+    }
+    return r.readUInt();
+  }
+}

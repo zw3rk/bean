@@ -103,6 +103,9 @@ public final class StandaloneTxEnvelope {
    *
    * <p>C4: an EB closure entry is opened <b>verbatim</b>. Its reference hash binds these exact
    * bytes ({@code hashLeiosTx}), so a fold must never need a re-encoded form.
+   *
+   * <p>The auxiliary-data slot is typed at decoder version 12, the version upstream voters decode a
+   * Dijkstra closure transaction at (WS73), so the governance fold agrees with Gate B.
    */
   public static Opened open(byte[] payload) {
     if (payload == null || payload.length == 0 || !isCborArray(payload)) {

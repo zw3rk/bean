@@ -752,6 +752,14 @@ public final class TxSubmission2Server {
    * peer's violation: a stock node re-encodes every relayed tx as a definite {@code Rec}
    * (cardano-ledger {@code a8202cd7f3} {@code Alonzo/Tx.hs:489-513}), and bean relays only its
    * canonical stored form.
+   *
+   * <p>WS73: the reader also types the auxiliary-data slot, at the era-neutral decoder version 12,
+   * which accepts every aux item either era's admission accepts — so this gate is never stricter
+   * than what a bean peer relays. A stock node is stricter: its codec decodes every tx of a {@code
+   * MsgReplyTxs}, and a failure ends the mini-protocol with {@code DecoderFailure}, which fails the
+   * whole mux and shuts the connection down (ouroboros-network {@code 1.2.0.0}: {@code
+   * TxSubmission2/Codec.hs:432-436}, {@code Driver/Limits.hs:139}, {@code Network/Mux.hs:458-463},
+   * {@code RethrowPolicy.hs:99-103}). Bean ends only this responder and keeps the bearer.
    */
   private static byte[] txIdOf(byte[] standaloneTx) {
     try {

@@ -17,6 +17,7 @@
 package com.zw3rk.bean.cbor;
 
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 
 /**
  * The one reader (and writer) of the <b>standalone transaction envelope</b> {@code [body,
@@ -44,9 +45,10 @@ import java.lang.foreign.MemorySegment;
  *   <li>read the body and the witness set;
  *   <li>the {@code is_valid} flag is present iff the next token is a bool ({@code peekTokenType >>=
  *       \case TypeBool}) — by token, never by the declared count;
- *   <li>the auxiliary slot is {@code decodeNullStrictMaybe}: {@code null}, or aux data, which is a
- *       map, a list or a tag ({@code Alonzo/TxAuxData.hs:302-313}). A bool, another simple value or
- *       a break is refused here;
+ *   <li>the auxiliary slot is {@code decodeNullStrictMaybe}: {@code null}, or auxiliary data
+ *       exactly as upstream's aux-data decoder accepts it at the era's decoder version — a metadata
+ *       map, a {@code [metadata, scripts]} record or a tag-259 map ({@code
+ *       Alonzo/TxAuxData.hs:210-313}; {@link TxAuxDataGrammar}). Anything else is refused here;
  *   <li>the record size is 4 with the flag and 3 without; a definite header must equal it ({@code
  *       matchSize}, {@code Decoder.hs:655-657}, {@code :1358-1365});
  *   <li>an indefinite record must end on the break ({@code "Excess terms in array"}, {@code
@@ -54,11 +56,9 @@ import java.lang.foreign.MemorySegment;
  *   <li>no bytes may follow ({@code decodeFull}).
  * </ol>
  *
- * <p>This reader types the aux slot only as far as step 4 needs to place the record boundary: it
- * refuses the simple values and the break. Upstream also refuses a uint or a string there; bean
- * does not type that yet, on any path (a separate, pre-existing gap, ENV-SECURITY V11). Era rules
- * on the flag value are the caller's: Conway keeps {@code is_valid = false}, Dijkstra refuses it
- * ({@code Dijkstra/Tx.hs:154}).
+ * <p>Era rules on the flag value are the caller's: Conway keeps {@code is_valid = false}, Dijkstra
+ * refuses it ({@code Dijkstra/Tx.hs:154}). The aux grammar is the only part that depends on the
+ * decoder version (WS73, ENV-SECURITY V11).
  *
  * <h2>The encoding</h2>
  *
@@ -80,7 +80,7 @@ public final class TxEnvelope {
     SIZE_MISMATCH,
     /** The break where the auxiliary slot should be. */
     ENDED_BEFORE_AUX,
-    /** A bool or another simple value in the auxiliary slot. */
+    /** An auxiliary slot that is neither {@code null} nor auxiliary data upstream decodes. */
     AUX_NOT_DATA,
     /** An indefinite record that does not end on the break after the auxiliary slot. */
     EXCESS_TERMS,
@@ -126,11 +126,41 @@ public final class TxEnvelope {
       long declared) {}
 
   /**
-   * Read a standalone transaction envelope with the upstream grammar (see the class doc). Throws
-   * {@link Malformed} for a grammar violation and {@link CborException} (or {@link
+   * The decoder version cardano-ledger uses for a Conway-era transaction: {@code eraDecoder =
+   * toPlainDecoder Nothing (eraProtVerLow @era)} ({@code Core/Era.hs:259-260}), which is 9 for
+   * Conway whatever the chain's current minor or major within the era.
+   */
+  public static final int CONWAY_DECODER_VERSION = 9;
+
+  /** The decoder version for a Dijkstra-era transaction ({@code eraProtVerLow} = 12). */
+  public static final int DIJKSTRA_DECODER_VERSION = 12;
+
+  /** The decoder version of the era a protocol major belongs to: Dijkstra from 12, else Conway. */
+  public static int decoderVersionFor(int protocolMajor) {
+    return protocolMajor >= DIJKSTRA_DECODER_VERSION
+        ? DIJKSTRA_DECODER_VERSION
+        : CONWAY_DECODER_VERSION;
+  }
+
+  /**
+   * Read a standalone transaction envelope with the upstream grammar (see the class doc), the
+   * auxiliary-data slot typed at decoder version 12 ({@link TxAuxDataGrammar}). Version 12 accepts
+   * every aux item version 9 accepts, so this is the era-neutral reader: the N2N ingest, the arity
+   * monitor and the Leios EB folds (whose closures are Dijkstra transactions) use it. Throws {@link
+   * Malformed} for a grammar violation and {@link CborException} (or {@link
    * CborUnderflowException}) for bytes that are not CBOR, not an array, or end early.
    */
   public static Parts read(byte[] tx) {
+    return read(tx, DIJKSTRA_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #read(byte[])}, with the auxiliary-data slot typed exactly as upstream's decoder at
+   * {@code decoderVersion} types it ({@link #CONWAY_DECODER_VERSION} or {@link
+   * #DIJKSTRA_DECODER_VERSION}; see {@link #decoderVersionFor}). The rest of the envelope grammar
+   * does not depend on the version.
+   */
+  public static Parts read(byte[] tx, int decoderVersion) {
     CborReader r = new CborReader(MemorySegment.ofArray(tx));
     long n = r.readArrayHeader();
     if (n >= 0 && n != 3 && n != 4) {
@@ -159,7 +189,18 @@ public final class TxEnvelope {
       }
       r.readNull();
     } else {
-      auxiliaryData = CborSegments.bytes(r.readRawItem());
+      // WS73 (ENV-SECURITY V11): the aux slot holds exactly what upstream's aux-data decoder
+      // accepts at this decoder version, not merely any non-simple item.
+      long start = r.position();
+      try {
+        TxAuxDataGrammar.read(r, tx, decoderVersion);
+      } catch (CborException notAuxData) {
+        throw new Malformed(
+            Defect.AUX_NOT_DATA,
+            n,
+            "standalone tx envelope auxiliary_data: " + notAuxData.getMessage());
+      }
+      auxiliaryData = Arrays.copyOfRange(tx, (int) start, (int) r.position());
     }
     int expected = flagPresent ? 4 : 3;
     if (n >= 0) {
