@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.util.Arrays;
 import java.util.HexFormat;
@@ -259,7 +260,9 @@ public final class UpdateProposals {
    * bytes, iterating the body map and reading only key 6. The body wire is not modified.
    */
   public static Optional<Update> fromTxBody(byte[] rawTxBody) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {

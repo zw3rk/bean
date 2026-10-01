@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus.runtime;
 
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
@@ -71,6 +72,12 @@ public final class ConwayShapedBody {
     // Conway-shaped prefix in that case, and the whole list otherwise.
     List<byte[]> conwaySegments = segments.size() > 4 ? segments.subList(0, 4) : segments;
     StrictWireValidation.enforceBlock(conwaySegments, strictWireEnforce && view.isConway());
-    return ConwayBlockBody.decode(conwaySegments);
+    // WS75: the parts are split at the block's era decoder version (Conway 9, Dijkstra 12).
+    return ConwayBlockBody.decode(
+        conwaySegments,
+        false,
+        view.isDijkstra()
+            ? TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION
+            : ConwayBlockBody.CONWAY_DECODER_VERSION);
   }
 }

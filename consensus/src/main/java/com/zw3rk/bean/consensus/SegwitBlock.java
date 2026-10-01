@@ -17,6 +17,7 @@
 package com.zw3rk.bean.consensus;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
@@ -70,6 +71,15 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
    * Recompute {@code block_body_hash} = {@code Blake2b256( ‖ Blake2b256(segmentᵢ) )} over the body
    * segments in order — the value the header commits to.
    */
+  /**
+   * The verbatim transaction bodies of segment 0, each ending where the node's decoder for this
+   * block's era ends it (WS75, TxPartGrammar) — not at structural item boundaries.
+   */
+  public List<byte[]> transactionBodies() {
+    return TxPartGrammar.items(
+        segments.get(0), TxPartGrammar.Part.BODY, TxPartGrammar.decoderVersionOfBlockArm(blockArm));
+  }
+
   public byte[] computedBodyHash() {
     byte[] concat = new byte[segments.size() * 32];
     int offset = 0;
@@ -99,8 +109,18 @@ public record SegwitBlock(int blockArm, byte[] header, List<byte[]> segments) {
       }
       byte[] header = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
       List<byte[]> segments = new ArrayList<>();
+      boolean segregated = elements != 2;
       for (long i = 1; i < elements; i++) {
-        segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+        // WS75: a segment ends where the node's decoder ends it (TxPartGrammar), which is not a
+        // structural item boundary once a transaction part holds a header-first record.
+        long start = r.position();
+        if (segregated) {
+          TxPartGrammar.skipBodySegment(
+              r, (int) Math.min(i - 1, 3), TxPartGrammar.decoderVersionOfBlockArm(blockArm));
+        } else {
+          r.skipValue();
+        }
+        segments.add(r.copyBytes(start, r.position()));
       }
       return new SegwitBlock(blockArm, header, segments);
     } catch (IllegalArgumentException e) {

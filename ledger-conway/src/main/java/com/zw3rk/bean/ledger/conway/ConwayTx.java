@@ -26,6 +26,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
 import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.nio.charset.StandardCharsets;
@@ -135,7 +136,7 @@ public final class ConwayTx {
    * no auxiliary data. A focused scan that reads only key 7 (skipping the rest).
    */
   public static byte[] auxDataHash(byte[] body) {
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    CborReader r = bodyReader(body);
     byte[][] hash = {null};
     forEachMapEntryNoDuplicateKeys( // MEDIUM-01: node SparseKeyed rejects a duplicate body key
         r,
@@ -159,7 +160,7 @@ public final class ConwayTx {
    * from the body CBOR on demand rather than widening every {@code Transaction} constructor.
    */
   public static byte[] scriptDataHash(byte[] body) {
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    CborReader r = bodyReader(body);
     byte[][] hash = {null};
     forEachMapEntryNoDuplicateKeys( // MEDIUM-01: node SparseKeyed rejects a duplicate body key
         r,
@@ -196,7 +197,10 @@ public final class ConwayTx {
     if (rawAux == null) {
       return;
     }
-    CborReader r = new CborReader(MemorySegment.ofArray(rawAux));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(
+                TxPartGrammar.normalize(rawAux, TxPartGrammar.Part.AUXILIARY_DATA)));
     switch (r.peekMajorType()) {
       case 6 -> { // Alonzo+ : #6.259({ 0 ==> metadata, 1 ==> native, 2.. ==> plutus })
         r.readTag();
@@ -311,7 +315,16 @@ public final class ConwayTx {
   public static List<Transaction> decodeBodies(MemorySegment segment, boolean preConway) {
     CborReader r = new CborReader(segment);
     List<Transaction> txs = new ArrayList<>();
-    forEachItem(r, () -> txs.add(decodeBody(bytes(r.readRawItem()), preConway)));
+    // WS75: each body ends where the node's decoder ends it (TxPartGrammar), not at a structural
+    // item boundary. Shelley to Conway frame the RecD records alike (decoder version below 12).
+    forEachItem(
+        r,
+        () ->
+            txs.add(
+                decodeBody(
+                    TxPartGrammar.readPart(
+                        r, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION),
+                    preConway)));
     return txs;
   }
 
@@ -400,7 +413,10 @@ public final class ConwayTx {
       Integer.getInteger("cardano.bean.ledger.bodyDumpMaxBytes", 512);
 
   private static Transaction decodeBody0(byte[] body, boolean preConway, BodyLevel level) {
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    // WS75: read the body through TxPartGrammar.normalize (a record framed header-first, valid
+    // below decoder version 12, becomes a definite one); the transaction id stays Blake2b-256 of
+    // the verbatim body below.
+    CborReader r = bodyReader(body);
     // D-BODYREQ: SparseKeyed checks its requiredFields list AFTER the map is consumed
     // (decodeSparse, libs/cardano-ledger-binary/.../Decoding/Coders.hs:552-559 →
     // unusedRequiredKeys; the PV-12 engine's decodeSparseKeyed says "Missing required field(s)").
@@ -1379,7 +1395,27 @@ public final class ConwayTx {
     return sets;
   }
 
-  /** Split an array block segment into the raw CBOR bytes of each element. */
+  /**
+   * The verbatim transaction bodies of a {@code transaction_bodies} block segment of a Shelley to
+   * Conway block, each ending where the node's decoder (version 9) ends it — not {@link #rawItems},
+   * which a header-first record ({@code 9f ff f1 … fk}) misplaces (WS75, TxPartGrammar).
+   */
+  public static List<byte[]> rawBodies(byte[] bodiesSegment) {
+    return TxPartGrammar.items(
+        bodiesSegment, TxPartGrammar.Part.BODY, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /** As {@link #rawBodies}, for a {@code transaction_witness_sets} segment. */
+  public static List<byte[]> rawWitnessSets(byte[] witnessSetsSegment) {
+    return TxPartGrammar.items(
+        witnessSetsSegment, TxPartGrammar.Part.WITNESS_SET, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * Split an array into the raw CBOR bytes of each element, at structural item boundaries. Not for
+   * a block's {@code transaction_bodies} or {@code transaction_witness_sets} segment: use {@link
+   * #rawBodies} / {@link #rawWitnessSets} (WS75).
+   */
   public static List<byte[]> rawItems(byte[] arraySegment) {
     CborReader r = new CborReader(MemorySegment.ofArray(arraySegment));
     List<byte[]> items = new ArrayList<>();
@@ -1398,6 +1434,8 @@ public final class ConwayTx {
    * era's TxOut form).
    */
   public static List<byte[]> rawOutputs(byte[] bodyBytes) {
+    // WS75: the outputs are cut from the normalized body, so a value record framed header-first
+    // comes back definite (same length) — the form every bean TxOut reader decodes.
     byte[] outputsArray = rawAtBodyKey(bodyBytes, 1);
     return outputsArray == null ? List.of() : rawItems(outputsArray);
   }
@@ -1450,7 +1488,7 @@ public final class ConwayTx {
    * The raw CBOR of the transaction-body map value at {@code wantKey}, or {@code null} if absent.
    */
   private static byte[] rawAtBodyKey(byte[] bodyBytes, int wantKey) {
-    CborReader r = new CborReader(MemorySegment.ofArray(bodyBytes));
+    CborReader r = bodyReader(bodyBytes);
     long n = r.readMapHeader();
     boolean indef = n < 0;
     for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
@@ -1474,7 +1512,22 @@ public final class ConwayTx {
    * decoder is unchanged. The list form stays legal on this Conway decoder below PV 12.
    */
   public static WitnessSet decodeWitnessSet(byte[] witnessBytes, int protocolMajor) {
-    return decodeWitnessSet(new CborReader(MemorySegment.ofArray(witnessBytes)), protocolMajor);
+    return decodeWitnessSet(
+        new CborReader(
+            MemorySegment.ofArray(
+                TxPartGrammar.normalize(witnessBytes, TxPartGrammar.Part.WITNESS_SET))),
+        protocolMajor);
+  }
+
+  /**
+   * A reader over {@code body} as bean's structural decoders need it: {@link
+   * TxPartGrammar#normalize}d, so a record framed header-first ({@code 9f ff f1 … fk}, valid below
+   * decoder version 12) reads as the definite record it is (WS75). Item lengths are unchanged;
+   * anything hashed (the transaction id) is hashed over the verbatim {@code body}.
+   */
+  static CborReader bodyReader(byte[] body) {
+    return new CborReader(
+        MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
   }
 
   /**
@@ -1483,10 +1536,10 @@ public final class ConwayTx {
    * absent).
    */
   public static Map<Integer, byte[]> decodeAuxiliaryDataSet(byte[] segment) {
-    CborReader r = new CborReader(MemorySegment.ofArray(segment));
-    Map<Integer, byte[]> auxByIndex = new HashMap<>();
-    forEachMapEntry(r, key -> auxByIndex.put(key, bytes(r.readRawItem())));
-    return auxByIndex;
+    // WS75: each value ends where the node's decoder (version 9) ends it — a list form framed
+    // header-first (`9f ff <metadata> <scripts>`) is valid there (TxPartGrammar).
+    return new HashMap<>(
+        TxPartGrammar.auxiliaryDataSet(segment, ConwayBlockBody.CONWAY_DECODER_VERSION));
   }
 
   /**

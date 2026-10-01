@@ -18,10 +18,10 @@ package com.zw3rk.bean.consensus.leios;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.NonSegregatedBlockBody;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -123,7 +123,11 @@ public record DijkstraBlock(
     }
 
     BlockHeader header = BlockHeader.decodeDijkstra(sb.header());
-    List<byte[]> txBodies = ConwayTx.rawItems(segs.get(0)); // raw — robust to Dijkstra tx novelties
+    // raw — robust to Dijkstra tx novelties; each body ends where the version-12 decoder ends it
+    // (WS75, TxPartGrammar)
+    List<byte[]> txBodies =
+        TxPartGrammar.items(
+            segs.get(0), TxPartGrammar.Part.BODY, TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION);
     Optional<byte[]> leiosCert = strictMaybe(segs.get(4));
     Optional<byte[]> perasCert = strictMaybe(segs.get(5));
     boolean valid = Arrays.equals(sb.computedBodyHash(), header.bodyHash());

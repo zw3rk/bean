@@ -18,6 +18,7 @@ package com.zw3rk.bean.diagnostics;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.PraosHeader;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
@@ -1310,7 +1311,9 @@ public final class Phase2Diagnostics {
         throw new IllegalArgumentException(
             "transaction artifact must be a 3- or 4-element standalone transaction");
       }
-      byte[] body = reader.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+      // The body ends where the node's decoder ends it (WS75); every Shelley-family era below
+      // Dijkstra frames the RecD records alike.
+      byte[] body = TxPartGrammar.readPart(reader, TxPartGrammar.Part.BODY, 9);
       for (long index = 1; index < elements; index++) {
         reader.skipValue();
       }
@@ -1404,17 +1407,19 @@ public final class Phase2Diagnostics {
     if (reader.readArrayHeader() != 2) {
       throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");
     }
-    reader.readUInt();
+    long arm = reader.readUInt();
     long elements = reader.readArrayHeader();
     if (elements < 1 || elements > 16) {
       throw new IllegalArgumentException("invalid era block segment count: " + elements);
     }
     List<byte[]> segments = new ArrayList<>();
-    for (long index = 0; index < elements; index++) {
-      MemorySegment item = reader.readRawItem();
-      if (index >= 1) {
-        segments.add(item.toArray(ValueLayout.JAVA_BYTE));
-      }
+    reader.skipValue(); // the header
+    for (long index = 1; index < elements; index++) {
+      // each segment ends where the node's decoder ends it (WS75, TxPartGrammar)
+      long start = reader.position();
+      TxPartGrammar.skipBodySegment(
+          reader, (int) Math.min(index - 1, 3), TxPartGrammar.decoderVersionOfBlockArm(arm));
+      segments.add(reader.copyBytes(start, reader.position()));
     }
     return segments;
   }

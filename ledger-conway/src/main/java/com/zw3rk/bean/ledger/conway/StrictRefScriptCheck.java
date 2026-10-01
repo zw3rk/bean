@@ -21,6 +21,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 
 /**
@@ -141,7 +142,9 @@ public final class StrictRefScriptCheck {
    *     ConwayBlockBody.BlockTransaction#bodyBytes()} preserves them)
    */
   public static void inspect(byte[] conwayTxBody) {
-    CborReader r = new CborReader(MemorySegment.ofArray(conwayTxBody));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(conwayTxBody, TxPartGrammar.Part.BODY)));
     forEachMapEntry(
         r,
         key -> {

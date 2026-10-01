@@ -22,6 +22,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -314,7 +315,9 @@ public final class Governance {
    * elsewhere; this only reads the two governance keys.
    */
   public static TxGovernance fromTxBody(byte[] rawTxBody) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
     var acc =
         new Object() {
           List<ProposalProcedure> proposals = List.of();
@@ -363,7 +366,9 @@ public final class Governance {
    * proposals.
    */
   public static TxGovernanceWithRaw fromTxBodyWithRaw(byte[] rawTxBody) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
     var acc =
         new Object() {
           List<ProposalProcedure> proposals = List.of();

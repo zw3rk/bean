@@ -17,9 +17,9 @@
 package com.zw3rk.bean.consensus.runtime;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -85,7 +85,11 @@ public final class ImmutableChunk {
     try {
       CborReader r = new CborReader(chunk);
       while (r.hasRemaining()) {
-        MemorySegment raw = r.readRawItem(); // zero-copy slice of one whole [blockArm, block] item
+        // zero-copy slice of one whole [blockArm, block] item, ending where the node's decoder
+        // ends the block (WS75: a header-first record in a transaction part is not one CBOR item)
+        long start = r.position();
+        TxPartGrammar.skipEraBlock(r);
+        MemorySegment raw = chunk.asSlice(start, r.position() - start);
         CborReader br = new CborReader(raw);
         if (br.readArrayHeader() != 2) {
           throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");
@@ -111,7 +115,9 @@ public final class ImmutableChunk {
     try {
       CborReader r = new CborReader(MemorySegment.ofArray(chunk));
       while (r.hasRemaining()) {
-        byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE); // one whole block item
+        long start = r.position();
+        TxPartGrammar.skipEraBlock(r); // one whole block, as the node frames it (WS75)
+        byte[] raw = r.copyBytes(start, r.position());
         CborReader br = new CborReader(MemorySegment.ofArray(raw));
         if (br.readArrayHeader() != 2) {
           throw new IllegalArgumentException("chunk block is not a [blockArm, block] pair");

@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.blockfetch;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -54,6 +55,9 @@ public record BlockView(
 
   /** Dijkstra's (Leios) arm in the cardanoBlock union; from the era registry. */
   public static final int DIJKSTRA_BLOCK = Era.DIJKSTRA.blockArm();
+
+  /** The decoder version a Conway block is decoded at ({@code eraProtVerLow @ConwayEra}). */
+  private static final int CONWAY_DECODER_VERSION = 9;
 
   public boolean isConway() {
     return eraIndex == CONWAY_BLOCK;
@@ -207,9 +211,24 @@ public record BlockView(
     }
     long elements = r.readArrayHeader(); // [header, ...body segments] (Conway 4, Dijkstra 6)
     byte[] headerCbor = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+    // WS75 (D-ENV-RECD-QUIRK): a segregated segment ends where the node's decoder ends it, which is
+    // not where a structural skip does once a transaction part holds a record framed header-first
+    // (`9f ff f1 … fk`, accepted below decoder version 12 — TxPartGrammar). The node decodes a
+    // block
+    // at its era's eraProtVerLow (Core/Era.hs:259-260): Conway 9, Dijkstra 12. A CIP-176
+    // non-segregated body (one element) is a single Dijkstra item, read whole.
+    int decoderVersion =
+        era == CONWAY_BLOCK ? CONWAY_DECODER_VERSION : TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION;
+    boolean segregated = elements != 2;
     List<byte[]> segments = new ArrayList<>();
     for (long i = 1; i < elements; i++) {
-      segments.add(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+      long start = r.position();
+      if (segregated) {
+        TxPartGrammar.skipBodySegment(r, (int) (i - 1), decoderVersion);
+      } else {
+        r.skipValue();
+      }
+      segments.add(r.copyBytes(start, r.position()));
     }
     // Conway and Dijkstra share the 10-field Praos header layout; only the era label differs. The
     // extra Dijkstra body segments (announced_eb, certificate) are kept verbatim so

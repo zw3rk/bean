@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
@@ -669,14 +670,16 @@ public final class Phase2GenesisSoak {
   private static List<byte[]> bodySegments(MemorySegment block) {
     CborReader r = new CborReader(block);
     r.readArrayHeader(); // [arm, block]
-    r.readUInt(); // arm (the caller dispatched on slice.eraTag())
+    long arm = r.readUInt(); // arm (the caller dispatched on slice.eraTag())
     long n = r.readArrayHeader(); // [header, bodies, witnessSets, aux, invalid?]
     List<byte[]> segments = new ArrayList<>();
-    for (long i = 0; i < n; i++) {
-      MemorySegment item = r.readRawItem(); // zero-copy slice
-      if (i >= 1) {
-        segments.add(item.toArray(ValueLayout.JAVA_BYTE)); // skip the header (item 0)
-      }
+    r.skipValue(); // the header (item 0)
+    for (long i = 1; i < n; i++) {
+      // each segment ends where the node's decoder ends it (WS75, TxPartGrammar)
+      long start = r.position();
+      TxPartGrammar.skipBodySegment(
+          r, (int) Math.min(i - 1, 3), TxPartGrammar.decoderVersionOfBlockArm(arm));
+      segments.add(r.copyBytes(start, r.position()));
     }
     return segments;
   }

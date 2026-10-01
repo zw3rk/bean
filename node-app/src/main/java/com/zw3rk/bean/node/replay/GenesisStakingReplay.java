@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.replay;
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DRepStakeDistribution;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
@@ -265,7 +264,7 @@ public final class GenesisStakingReplay {
     if (block.blockArm() >= 7) {
       return; // Conway+: the `update` mechanism is gone (replaced by governance actions)
     }
-    for (byte[] body : ConwayTx.rawItems(block.segments().get(0))) {
+    for (byte[] body : block.transactionBodies()) {
       PreConwayPParamUpdate.decode(body)
           .ifPresent(
               p ->

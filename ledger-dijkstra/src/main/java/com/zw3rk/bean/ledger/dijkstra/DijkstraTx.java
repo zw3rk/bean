@@ -21,12 +21,14 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.TxEnvelope;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Transaction;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import java.lang.foreign.MemorySegment;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Optional;
 import java.util.Set;
@@ -274,7 +276,9 @@ public final class DijkstraTx {
    */
   public static boolean hasSubTransactions(byte[] body) {
     try {
-      CborReader r = new CborReader(MemorySegment.ofArray(body));
+      CborReader r =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
       long n = r.readMapHeader();
       boolean indef = n < 0;
       long i = 0;
@@ -341,7 +345,13 @@ public final class DijkstraTx {
       byte[] body, boolean isSubTransactionBody, LeiosPrototype prototype) {
     byte[] txId = Blake2b.hash256(body); // over the ORIGINAL bytes — the canonical id
 
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    // WS75: read the normalized body (TxPartGrammar: an indefinite record — `9f f1 … fk ff`, which
+    // the version-12 decoder accepts — becomes a definite one of the same length). The
+    // sub-transactions are cut from the ORIGINAL bytes at the same offsets, since each one's id is
+    // the hash of its own verbatim body.
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
     long n = r.readMapHeader();
     boolean indef = n < 0;
 
@@ -406,7 +416,9 @@ public final class DijkstraTx {
             throw new IllegalStateException(
                 "sub_transaction_body must not carry nested sub_transactions (key 23)");
           }
-          subTransactions = Optional.of(CborSegments.bytes(r.readRawItem()));
+          long start = r.position();
+          r.skipValue();
+          subTransactions = Optional.of(Arrays.copyOfRange(body, (int) start, (int) r.position()));
         }
         case KEY_REQUIRED_TOP_LEVEL_GUARDS -> {
           // required_top_level_guards (key 24): a sub_transaction_body-only key under

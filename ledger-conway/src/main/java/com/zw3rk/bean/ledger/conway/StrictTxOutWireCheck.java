@@ -23,6 +23,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.util.zip.CRC32;
 
@@ -34,7 +35,9 @@ public final class StrictTxOutWireCheck {
   private StrictTxOutWireCheck() {}
 
   public static void inspect(byte[] body) {
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
     forEachMapEntry(
         r,
         key -> {

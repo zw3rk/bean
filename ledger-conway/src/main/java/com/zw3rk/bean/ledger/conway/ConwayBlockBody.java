@@ -19,6 +19,8 @@ package com.zw3rk.bean.ledger.conway;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
+import com.zw3rk.bean.cbor.TxPartGrammar.Part;
 import com.zw3rk.bean.ledger.conway.api.LedgerIndexingProjection;
 import com.zw3rk.bean.ledger.conway.api.LedgerTransactionProjection;
 import java.lang.foreign.MemorySegment;
@@ -300,6 +302,26 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
    * the node's replay shares — one decoder set.
    */
   public static ConwayBlockBody decode(List<byte[]> segments, boolean preConway) {
+    return decode(segments, preConway, CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * The decoder version a Conway block is decoded at ({@code eraProtVerLow @ConwayEra} = 9, {@code
+   * Internal/Definition/Era.hs:132}). Every era before Dijkstra frames the {@code RecD} records the
+   * same way ({@link TxPartGrammar}), so Shelley to Babbage bodies are split at this version too.
+   */
+  public static final int CONWAY_DECODER_VERSION = 9;
+
+  /**
+   * As {@link #decode(List, boolean)}, the transaction parts split where the node's decoder at
+   * {@code decoderVersion} ends them (WS75, D-ENV-RECD-QUIRK): {@link #CONWAY_DECODER_VERSION} for
+   * a Shelley-to-Conway block, 12 for a segregated Dijkstra ranking block. A structural split put a
+   * part holding a header-first record ({@code 9f ff f1 … fk}, valid below 12) in the wrong place.
+   * The parts stay verbatim (transaction id, sizes, hashes); each is decoded through {@link
+   * TxPartGrammar#normalize}.
+   */
+  public static ConwayBlockBody decode(
+      List<byte[]> segments, boolean preConway, int decoderVersion) {
     // D-BVEC: the three cross-segment invariants, unconditionally. This used to run only behind the
     // default-off `cardano.bean.strict-wire.enforce` gate, so bean padded a short witness vector
     // with an EMPTY witness set, truncated a long one, and never looked at an auxiliary-data or
@@ -316,12 +338,15 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     // the auxiliary-index range already (Shelley/BlockBody/Internal.hs:232-238, 259-271), so they
     // bind on every segwit era this decoder serves. StrictBlockVectorCheck IS that rule, quoted and
     // source-verified; it stays the single implementation and is simply no longer optional.
-    StrictBlockVectorCheck.inspect(segments);
+    StrictBlockVectorCheck.inspect(segments, decoderVersion);
 
-    List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
-    List<byte[]> witnessBytes = ConwayTx.rawItems(segments.get(1));
+    List<byte[]> bodies = TxPartGrammar.items(segments.get(0), Part.BODY, decoderVersion);
+    List<byte[]> witnessBytes =
+        TxPartGrammar.items(segments.get(1), Part.WITNESS_SET, decoderVersion);
     Map<Integer, byte[]> auxByIndex =
-        segments.size() > 2 ? ConwayTx.decodeAuxiliaryDataSet(segments.get(2)) : Map.of();
+        segments.size() > 2
+            ? TxPartGrammar.auxiliaryDataSet(segments.get(2), decoderVersion)
+            : Map.of();
     Set<Integer> invalid =
         segments.size() > 3 ? ConwayTx.decodeInvalidTransactions(segments.get(3)) : Set.of();
 
@@ -339,6 +364,9 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
     }
     return new ConwayBlockBody(transactions);
   }
+
+  /** The decoder version of a Dijkstra block ({@code eraProtVerLow @DijkstraEra} = 12). */
+  private static final int DIJKSTRA_DECODER_VERSION = TxPartGrammar.RECORD_FIELDS_INSIDE_VERSION;
 
   /** CBOR {@code null} ({@code 0xf6}) — a {@code StrictMaybe} that is absent. */
   private static final byte CBOR_NULL = (byte) 0xF6;
@@ -495,10 +523,17 @@ public record ConwayBlockBody(List<BlockTransaction> transactions) {
                 + "-element block_body's grammar), got "
                 + parts);
       }
-      byte[] bodyBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      byte[] witnessBytes = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      byte[] auxItem = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-      byte[] auxBytes = isNull(auxItem) ? null : auxItem;
+      // WS75: each part ends where the Dijkstra decoder (version 12) ends it, which refuses a
+      // record framed header-first (`9f ff f1 … fk`) — TxPartGrammar.
+      byte[] bodyBytes = TxPartGrammar.readPart(r, Part.BODY, DIJKSTRA_DECODER_VERSION);
+      byte[] witnessBytes = TxPartGrammar.readPart(r, Part.WITNESS_SET, DIJKSTRA_DECODER_VERSION);
+      byte[] auxBytes = null;
+      if (r.peekMajorType() == 7) {
+        byte[] auxItem = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+        auxBytes = isNull(auxItem) ? null : auxItem;
+      } else {
+        auxBytes = TxPartGrammar.readPart(r, Part.AUXILIARY_DATA, DIJKSTRA_DECODER_VERSION);
+      }
       boolean valid;
       if (w36) {
         // block_transaction's fourth element IS the validity. Never read it as an anonymous

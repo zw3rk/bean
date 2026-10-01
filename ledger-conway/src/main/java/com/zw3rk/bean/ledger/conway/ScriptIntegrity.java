@@ -17,11 +17,11 @@
 package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.WitnessSet.PlutusScript.Language;
 import java.io.ByteArrayOutputStream;
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -208,16 +208,25 @@ public final class ScriptIntegrity {
    * the set is empty, since an empty datum set contributes nothing to the preimage.
    */
   static byte[][] witnessPieces(byte[] rawWitnessSet) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawWitnessSet));
+    // WS75: walk the normalized witness set (a redeemer's ex_units framed header-first, valid below
+    // decoder version 12, reads as a definite record) but cut each piece from the VERBATIM bytes:
+    // the node hashes the original bytes (MemoBytes), and normalization keeps the offsets of the
+    // redeemers and datums items (TxPartGrammar).
+    byte[] walked = TxPartGrammar.normalize(rawWitnessSet, TxPartGrammar.Part.WITNESS_SET);
+    CborReader r = new CborReader(MemorySegment.ofArray(walked));
     byte[][] pieces = new byte[2][];
     ConwayCbor.forEachMapEntryNoDuplicateKeys(
         r,
         key -> {
-          if (key == 5) {
-            pieces[0] = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-          } else if (key == 4) {
-            byte[] raw = r.readRawItem().toArray(ValueLayout.JAVA_BYTE);
-            pieces[1] = isEmptySet(raw) ? null : raw;
+          if (key == 5 || key == 4) {
+            long start = r.position();
+            r.skipValue();
+            byte[] raw = Arrays.copyOfRange(rawWitnessSet, (int) start, (int) r.position());
+            if (key == 5) {
+              pieces[0] = raw;
+            } else {
+              pieces[1] = isEmptySet(raw) ? null : raw;
+            }
           } else {
             r.skipValue();
           }

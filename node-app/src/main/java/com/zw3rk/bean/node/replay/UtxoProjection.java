@@ -77,7 +77,7 @@ public final class UtxoProjection {
     if (segments.isEmpty()) {
       return; // header-only / non-segwit block: no UTxO change
     }
-    List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
+    List<byte[]> bodies = block.transactionBodies();
     Set<Integer> invalid =
         segments.size() > INVALID_TX_SEGMENT
             ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))

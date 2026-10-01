@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
@@ -75,7 +76,7 @@ public final class LedgerTransactionProjection {
     for (int i = 0; i < bodySegments.size(); i++) {
       byte[] segment =
           Objects.requireNonNull(bodySegments.get(i), "bodySegments[" + i + "]").clone();
-      requireSingleCborItem(segment, "bodySegments[" + i + "]");
+      requireSingleSegment(segment, i, "bodySegments[" + i + "]");
       snapshot.add(segment);
     }
     snapshot = List.copyOf(snapshot);
@@ -157,7 +158,7 @@ public final class LedgerTransactionProjection {
       byte[] bodyCbor, boolean phase2Valid, LedgerStateEventProjection.BodyFormat bodyFormat) {
     byte[] snapshot = Objects.requireNonNull(bodyCbor, "bodyCbor").clone();
     Objects.requireNonNull(bodyFormat, "bodyFormat");
-    requireSingleCborItem(snapshot, "bodyCbor");
+    requireSinglePart(snapshot, TxPartGrammar.Part.BODY, "bodyCbor");
     Transaction decoded =
         ConwayTx.decodeBody(
             snapshot, bodyFormat == LedgerStateEventProjection.BodyFormat.PRE_CONWAY);
@@ -247,9 +248,24 @@ public final class LedgerTransactionProjection {
     return writer.toByteArray();
   }
 
-  private static void requireSingleCborItem(byte[] bytes, String label) {
+  /**
+   * Segment {@code index} of a Conway block body is exactly one segment as the node's decoder
+   * (version 9) frames it — not one structural item once a transaction part holds a header-first
+   * record (WS75, TxPartGrammar).
+   */
+  private static void requireSingleSegment(byte[] bytes, int index, String label) {
     CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
-    reader.readRawItem();
+    TxPartGrammar.skipBodySegment(
+        reader, Math.min(index, 3), ConwayBlockBody.CONWAY_DECODER_VERSION);
+    if (reader.hasRemaining()) {
+      throw new IllegalArgumentException(label + " has trailing bytes");
+    }
+  }
+
+  /** As {@link #requireSingleSegment}, for one Shelley-to-Conway transaction part. */
+  private static void requireSinglePart(byte[] bytes, TxPartGrammar.Part part, String label) {
+    CborReader reader = new CborReader(MemorySegment.ofArray(bytes));
+    TxPartGrammar.read(reader, part, ConwayBlockBody.CONWAY_DECODER_VERSION);
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(label + " has trailing bytes");
     }

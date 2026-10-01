@@ -180,7 +180,7 @@ public final class MultiEraStakingReplay {
     // regular flow — not nothing (A-HIGH/A-MED-08 below). One decode per body, via the era's value
     // domain — no era-specific body decoder needed.
     List<byte[]> segments = block.segments();
-    List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
+    List<byte[]> bodies = block.transactionBodies();
     Set<Integer> invalid =
         segments.size() > INVALID_TX_SEGMENT
             ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))

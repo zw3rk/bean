@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.ledger.byron.ByronGenesisUtxo;
 import com.zw3rk.bean.ledger.byron.ByronTx;
@@ -224,7 +225,15 @@ public final class MultiEraReplay {
     MemorySegment witnessSets = null;
     MemorySegment invalid = null;
     for (long i = 0; i < n; i++) {
-      MemorySegment item = r.readRawItem(); // zero-copy slice
+      // zero-copy slice, ending where the node's decoder ends the segment (WS75, TxPartGrammar)
+      long start = r.position();
+      if (i == 0) {
+        r.skipValue();
+      } else {
+        TxPartGrammar.skipBodySegment(
+            r, (int) Math.min(i - 1, 3), TxPartGrammar.decoderVersionOfBlockArm(arm));
+      }
+      MemorySegment item = seg.asSlice(start, r.position() - start);
       if (i == 1) {
         bodies = item;
       } else if (i == 2) {

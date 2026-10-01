@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -95,7 +96,11 @@ public final class PreConwayPParamUpdate {
 
   /** Decode the {@code update} field (body key 6), or empty if the body has none. */
   public static Optional<Proposals> decode(byte[] txBodyBytes) {
-    CborReader r = new CborReader(MemorySegment.ofArray(txBodyBytes));
+    // WS75: the update [proposals, epoch] is a RecD record, so it may be framed header-first; read
+    // the normalized body (TxPartGrammar), where it is a definite record.
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(txBodyBytes, TxPartGrammar.Part.BODY)));
     long n = r.readMapHeader();
     for (long i = 0; i < n; i++) {
       long key = r.readUInt();

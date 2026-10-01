@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway;
 
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.util.List;
 
@@ -94,10 +95,20 @@ public final class StrictBlockVectorCheck {
    *     (no {@code invalid_transactions}) is tolerated by only checking the segments present
    */
   public static void inspect(List<byte[]> bodySegments) {
+    inspect(bodySegments, ConwayBlockBody.CONWAY_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #inspect(List)}, each transaction part read to where the node's decoder at {@code
+   * decoderVersion} ends it (WS75, TxPartGrammar): a structural skip misplaces a part holding a
+   * record framed header-first ({@code 9f ff f1 … fk}, valid below version 12).
+   */
+  public static void inspect(List<byte[]> bodySegments, int decoderVersion) {
     // b == length transaction_bodies, w == length transaction_witness_sets (TxSeq.hs: `let b =
     // length bodies ... w = length ws`). Both segments are their own self-delimited CBOR array.
-    long b = countArrayElements(bodySegments.get(0));
-    long w = countArrayElements(bodySegments.get(1));
+    long b = countArrayElements(bodySegments.get(0), TxPartGrammar.Part.BODY, decoderVersion);
+    long w =
+        countArrayElements(bodySegments.get(1), TxPartGrammar.Part.WITNESS_SET, decoderVersion);
 
     // `unless (b == w) $ fail "different number of transaction bodies ... and witness sets ..."`.
     // bean's lenient decoder instead pads the shorter witness vector with empty witness sets.
@@ -110,7 +121,7 @@ public final class StrictBlockVectorCheck {
     // ..."` — every auxiliary_data_set key must be in [0, b). The pre-Alonzo three-segment body
     // has no aux/invalid segments, so only check the segments that are present.
     if (bodySegments.size() > 2) {
-      checkMapKeysInRange(bodySegments.get(2), b, "Auxiliarydata");
+      checkMapKeysInRange(bodySegments.get(2), b, "Auxiliarydata", decoderVersion);
     }
 
     // `unless (all inRange isValIdxs) $ fail "Some IsValid index is not in the range ..."` — every
@@ -126,7 +137,8 @@ public final class StrictBlockVectorCheck {
    * property observed here is the cardinality, never the length encoding — so a definite header is
    * taken as the count directly and an indefinite array is walked to its break.
    */
-  private static long countArrayElements(byte[] arraySegment) {
+  private static long countArrayElements(
+      byte[] arraySegment, TxPartGrammar.Part part, int decoderVersion) {
     CborReader r = new CborReader(MemorySegment.ofArray(arraySegment));
     long n = r.readArrayHeader();
     if (n >= 0) {
@@ -134,7 +146,7 @@ public final class StrictBlockVectorCheck {
     }
     long count = 0; // indefinite-length: walk to the break, counting each element
     while (!r.tryReadBreak()) {
-      r.readRawItem();
+      TxPartGrammar.read(r, part, decoderVersion);
       count++;
     }
     return count;
@@ -146,13 +158,15 @@ public final class StrictBlockVectorCheck {
    * Map Int _} key type), so a large or negative index is caught rather than narrowed to an {@code
    * int} that could alias a small in-range value.
    */
-  private static void checkMapKeysInRange(byte[] mapSegment, long bodyCount, String what) {
+  private static void checkMapKeysInRange(
+      byte[] mapSegment, long bodyCount, String what, int decoderVersion) {
     CborReader r = new CborReader(MemorySegment.ofArray(mapSegment));
     long n = r.readMapHeader();
     boolean indefinite = n < 0;
     for (long i = 0; indefinite ? !r.tryReadBreak() : i < n; i++) {
       requireInRange(r.readInt(), bodyCount, what);
-      r.skipValue(); // the auxiliary_data value is navigated but not domain-checked here
+      // the auxiliary_data value is navigated (as the node frames it) but not domain-checked here
+      TxPartGrammar.read(r, TxPartGrammar.Part.AUXILIARY_DATA, decoderVersion);
     }
   }
 

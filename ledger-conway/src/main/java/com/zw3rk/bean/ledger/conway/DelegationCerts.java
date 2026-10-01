@@ -21,6 +21,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.readCredential;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 import java.util.ArrayList;
 import java.util.List;
@@ -215,7 +216,9 @@ public final class DelegationCerts {
    * ignoring all other keys. The wire is preserved for hashing elsewhere; this only reads key 4.
    */
   public static TxDelegations fromTxBody(byte[] rawTxBody) {
-    CborReader r = new CborReader(MemorySegment.ofArray(rawTxBody));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(rawTxBody, TxPartGrammar.Part.BODY)));
     TxDelegations[] out = {TxDelegations.EMPTY};
     forEachMapEntry(
         r,

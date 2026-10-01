@@ -22,7 +22,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.diagnostics.phase2.AlonzoGenesisCostModels;
 import com.zw3rk.bean.diagnostics.phase2.AuthoritativeCostModels;
 import com.zw3rk.bean.diagnostics.phase2.EpochCostModelTable;
-import com.zw3rk.bean.ledger.conway.ConwayTx;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.CostModels;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
@@ -30,7 +30,6 @@ import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
-import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.plutus.uplc.CostModelFromFlat;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -74,10 +73,10 @@ import java.util.TreeMap;
  *       {@code protocol_param_update} with a {@code cost_models} entry (txbody key 6 → update; key
  *       18 = cost_models), the genesis-quorum (UPEC) winner is applied at the boundary that ends
  *       the epoch the proposal votes in — so it is in force from {@code voteEpoch + 1} ({@link
- *       PreConwayPParamUpdate}). The mechanism is correct for any network; empirically
- *       preprod's pre-Conway cost-model changes are delivered by the hard fork (a node-config
- *       constant), not by on-chain updates, so this fold finds none there (the {@code update} field
- *       only carries the HF trigger (key 14) + the {@code d} parameter (key 12)) — see {@code
+ *       PreConwayPParamUpdate}). The mechanism is correct for any network; empirically preprod's
+ *       pre-Conway cost-model changes are delivered by the hard fork (a node-config constant), not
+ *       by on-chain updates, so this fold finds none there (the {@code update} field only carries
+ *       the HF trigger (key 14) + the {@code d} parameter (key 12)) — see {@code
  *       ChainDerivedCostModelsTest} and the soak report.
  * </ol>
  *
@@ -105,10 +104,10 @@ import java.util.TreeMap;
  * <p><b>Not thread-safe.</b> A replay is a sequential fold; feed blocks from the one replay thread.
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain} (a {@code main()} driver). Its output is
- * a derived cost-model table for that driver — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain}
+ * (a {@code main()} driver). Its output is a derived cost-model table for that driver — a
+ * <b>harness result, not consensus evidence</b>: the node never consults it to accept, reject,
+ * forge or serve anything, and a divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -291,7 +290,7 @@ public final class ChainDerivedCostModels implements Phase2GenesisSoak.PerEpochC
    * blocks of that epoch were phase-2-evaluated under a cost model the chain had not yet enacted.
    */
   private void foldPreConwayCostModelUpdate(SegwitBlock block) {
-    for (byte[] body : ConwayTx.rawItems(block.segments().get(0))) {
+    for (byte[] body : block.transactionBodies()) {
       PreConwayPParamUpdate.decode(body)
           .ifPresent(
               p -> {

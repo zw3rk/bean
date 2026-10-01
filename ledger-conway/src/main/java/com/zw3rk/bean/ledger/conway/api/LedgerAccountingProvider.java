@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.DelegationCerts;
@@ -1298,7 +1299,7 @@ public final class LedgerAccountingProvider {
   }
 
   private static OptionalLong explicitTotalCollateral(byte[] rawBody) {
-    CborReader reader = reader(rawBody);
+    CborReader reader = reader(TxPartGrammar.normalize(rawBody, TxPartGrammar.Part.BODY)); // WS75
     long count = reader.readMapHeader();
     boolean indefinite = count < 0;
     OptionalLong total = OptionalLong.empty();

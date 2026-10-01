@@ -1,0 +1,884 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.cbor;
+
+import java.lang.foreign.MemorySegment;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Where a transaction part ({@code transaction_body}, {@code transaction_witness_set}, {@code
+ * auxiliary_data}) ends, and which record headers in it are framed the way only upstream's {@code
+ * RecD} decoders accept (WS75, D-ENV-RECD-QUIRK).
+ *
+ * <h2>The quirk (cardano-ledger {@code a8202cd7f3})</h2>
+ *
+ * <p>A decoder built with {@code RecD} reads the record header — and, for an indefinite header, the
+ * break — <em>before</em> its fields: {@code decodeCount (RecD cn) n = decodeRecordNamed "RecD"
+ * (const n) (pure (n, cn))} ({@code libs/cardano-ledger-binary/src/Cardano/Ledger/Binary/Decoding/
+ * Coders.hs:482}); {@code decodeListLikeT} reads the header, runs the (field-less) inner decoder,
+ * then checks {@code matchSize} or the break ({@code Decoding/Decoder.hs:690-698}); the fields are
+ * decoded afterwards by {@code ApplyD}/{@code ApplyAnn} ({@code Coders.hs:495-502}). So a record of
+ * {@code k} fields is accepted as {@code 8k f1 … fk} or as {@code 9f ff f1 … fk} — the fields
+ * outside the array — and the ordinary {@code 9f f1 … fk ff} is refused ("Excess terms in array").
+ * From decoder version 12 each of these decoders is {@code decodeRecordNamed … (const k)} with the
+ * fields inside, so the ordinary indefinite form is accepted and the header-first one refused
+ * ({@code ifDecoderVersionAtLeast (natVersion @12)} at every site below). The Leios pin {@code
+ * d93c6546} has the same sites and the same gate.
+ *
+ * <p>The records a transaction can carry (the inventory, WS75 step 1):
+ *
+ * <ul>
+ *   <li>an output value {@code [coin, multiasset]} — {@code decodeValuePair}, {@code
+ *       eras/mary/impl/src/Cardano/Ledger/Mary/Value.hs:306-318}, reached for every output and the
+ *       collateral return through {@code decodeMaryValue} ({@code :295-304}, {@code CompactValue}
+ *       {@code :419-426});
+ *   <li>{@code ex_units} {@code [mem, steps]} — {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+ *       Plutus/ExUnits.hs:208-230}, in every redeemer ({@code Alonzo/TxWits.hs:574-600}) and in a
+ *       protocol-parameter update (keys 20, 21, {@code Alonzo/PParams.hs:674-690});
+ *   <li>{@code ex_unit_prices} — {@code ExUnits.hs:235-244}, parameter-update key 19 ({@code
+ *       Alonzo/PParams.hs:665-672});
+ *   <li>{@code anchor} {@code [url, hash]} — {@code libs/cardano-ledger-core/src/Cardano/Ledger/
+ *       BaseTypes.hs:1003-1011}, in certificates 15, 16 and 18 ({@code Conway/TxCert.hs:747-763}),
+ *       in a voting procedure, a proposal procedure and a constitution;
+ *   <li>{@code gov_action_id} {@code [tx_id, index]} — {@code Conway/Governance/Procedures.hs:
+ *       181-189}, the key of a voting-procedures entry and every previous-action reference;
+ *   <li>{@code voting_procedure} {@code [vote, anchor / null]} — {@code Procedures.hs:487-497};
+ *   <li>{@code proposal_procedure} {@code [deposit, reward_account, gov_action, anchor]} — {@code
+ *       Procedures.hs:559-571};
+ *   <li>{@code constitution} {@code [anchor, script_hash / null]} — {@code Procedures.hs:
+ *       1036-1046};
+ *   <li>{@code update} {@code [proposed_updates, epoch]} (Shelley to Babbage, body key 6) — {@code
+ *       eras/shelley/impl/src/Cardano/Ledger/Shelley/PParams.hs:263-267}, never version-gated
+ *       (Conway has no key 6);
+ *   <li>the list form of {@code auxiliary_data} {@code [metadata, scripts]} — {@code
+ *       Alonzo/TxAuxData.hs:245-252} ({@code decodeAllegra}; {@code decodeDijkstra} {@code
+ *       :253-257} from 12) and {@code Allegra/TxAuxData.hs:205-210}.
+ * </ul>
+ *
+ * <p>Every other record and record-sum on these paths ({@code decodeRecordNamed}, {@code
+ * decodeRecordSum}, {@code Summands}) reads its fields inside the array at every version, so for
+ * them the CBOR item and the decoder agree and this walker skips them as items.
+ *
+ * <h2>What this class does</h2>
+ *
+ * <p>{@link #read} walks one part at a decoder version exactly far enough to find those records: it
+ * refuses a header upstream's decoder at that version refuses (a definite header must equal {@code
+ * k}; before 12 an indefinite header must be followed by the break at once, from 12 it must not
+ * be), and it leaves the reader just past the part — the bytes upstream consumes, which a
+ * structural {@link CborReader#skipValue} gets wrong as soon as a header-first record is present.
+ * Block bodies are split and their {@code block_body_hash} and every transaction id computed over
+ * these extents ({@code withSlice}, {@code Alonzo/BlockBody/Internal.hs:220-257}).
+ *
+ * <p>{@link #normalize} gives bean's structural decoders bytes they can read: every indefinite
+ * record header in a part, either form, becomes the definite two-byte header {@code 98 0k}, the
+ * fields inside it. The rewrite keeps the length of every item, and the offset of every item that
+ * is not inside a rewritten record — so sizes measured on the normalized bytes (fee size, an
+ * output's {@code serializedSize}) are the verbatim ones, and a slice located in the normalized
+ * bytes can be cut from the verbatim bytes. Hashes (transaction id, {@code auxiliary_data_hash},
+ * {@code script_data_hash}, {@code block_body_hash}) stay over the verbatim bytes.
+ */
+public final class TxPartGrammar {
+
+  private TxPartGrammar() {}
+
+  /** The three parts of a transaction. */
+  public enum Part {
+    /** {@code transaction_body} (and a Dijkstra {@code sub_transaction_body}). */
+    BODY,
+    /** {@code transaction_witness_set}. */
+    WITNESS_SET,
+    /** {@code auxiliary_data}. */
+    AUXILIARY_DATA
+  }
+
+  /**
+   * The decoder version from which the records above read their fields inside the array: Dijkstra's
+   * {@code eraProtVerLow} ({@code Internal/Definition/Era.hs:140}).
+   */
+  public static final int RECORD_FIELDS_INSIDE_VERSION = 12;
+
+  /** Walk mode for {@link #normalize}: either indefinite form is accepted, nothing is refused. */
+  private static final int ANY_VERSION = -1;
+
+  /** A definite array header with a one-byte length argument: {@code 0x98 k}. */
+  private static final byte ARRAY_UINT8_LENGTH = (byte) 0x98;
+
+  private static final int SET_TAG = 258;
+
+  /** A record header upstream's decoder at the walked version refuses. */
+  public static final class Refused extends CborException {
+    private static final long serialVersionUID = 1L;
+
+    Refused(String message) {
+      super(message);
+    }
+  }
+
+  /**
+   * Read one {@code part} at {@code r}'s cursor as upstream's decoder at {@code decoderVersion}
+   * frames it, leaving the cursor just past the part. Throws {@link Refused} for a record header
+   * that decoder refuses, and {@link CborException} for bytes that are not CBOR or end early.
+   */
+  public static void read(CborReader r, Part part, int decoderVersion) {
+    if (decoderVersion < 0) {
+      throw new IllegalArgumentException("decoder version " + decoderVersion);
+    }
+    new Walk(r, decoderVersion, null).part(part);
+  }
+
+  /** {@link #read}, returning the verbatim bytes of the part. */
+  public static byte[] readPart(CborReader r, Part part, int decoderVersion) {
+    long start = r.position();
+    read(r, part, decoderVersion);
+    return r.copyBytes(start, r.position());
+  }
+
+  /** {@link #read} over all of {@code bytes}; refuses anything after the part. */
+  public static void check(byte[] bytes, Part part, int decoderVersion) {
+    CborReader r = reader(bytes);
+    read(r, part, decoderVersion);
+    if (r.hasRemaining()) {
+      throw new CborException("trailing bytes after the " + name(part));
+    }
+  }
+
+  /**
+   * The verbatim elements of an array of {@code part}s (a block's {@code transaction_bodies} or
+   * {@code transaction_witness_sets} segment), each one ending where upstream's decoder at {@code
+   * decoderVersion} ends it.
+   */
+  public static List<byte[]> items(byte[] arraySegment, Part part, int decoderVersion) {
+    CborReader r = reader(arraySegment);
+    long n = r.readArrayHeader();
+    List<byte[]> items = new ArrayList<>();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      long start = r.position();
+      read(r, part, decoderVersion);
+      items.add(Arrays.copyOfRange(arraySegment, (int) start, (int) r.position()));
+    }
+    return items;
+  }
+
+  /**
+   * The verbatim values of a block's {@code auxiliary_data_set} segment ({@code {index =>
+   * auxiliary_data}}), keyed by transaction index in segment order, each one ending where
+   * upstream's decoder at {@code decoderVersion} ends it. A key must be an unsigned integer that
+   * fits an {@code int}.
+   */
+  public static Map<Integer, byte[]> auxiliaryDataSet(byte[] segment, int decoderVersion) {
+    CborReader r = reader(segment);
+    long n = r.readMapHeader();
+    Map<Integer, byte[]> out = new LinkedHashMap<>();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      if (r.peekMajorType() != 0) {
+        throw new CborException("auxiliary_data_set key must be an unsigned integer");
+      }
+      long key = r.readUInt();
+      if (key < 0 || key > Integer.MAX_VALUE) {
+        throw new CborException("auxiliary_data_set key " + Long.toUnsignedString(key));
+      }
+      long start = r.position();
+      read(r, Part.AUXILIARY_DATA, decoderVersion);
+      out.put((int) key, Arrays.copyOfRange(segment, (int) start, (int) r.position()));
+    }
+    return out;
+  }
+
+  /**
+   * Skip one segregated block-body segment at {@code r}'s cursor: segment {@code index} 0 holds
+   * transaction bodies, 1 witness sets, 2 the auxiliary-data set; any other segment holds no
+   * transaction part and is skipped as one item. A segment of the wrong container type is skipped
+   * as one item too: splitting is not judging, and the segment's decoder refuses it.
+   */
+  public static void skipBodySegment(CborReader r, int index, int decoderVersion) {
+    int expected = index == 2 ? 5 : 4;
+    if (index > 2 || r.peekMajorType() != expected) {
+      r.skipValue();
+      return;
+    }
+    switch (index) {
+      case 0 -> skipArrayOf(r, Part.BODY, decoderVersion);
+      case 1 -> skipArrayOf(r, Part.WITNESS_SET, decoderVersion);
+      default -> {
+        long n = r.readMapHeader();
+        for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+          r.skipValue();
+          read(r, Part.AUXILIARY_DATA, decoderVersion);
+        }
+      }
+    }
+  }
+
+  /** The {@code cardanoBlock} union arm of the first Shelley-family era (0 EBB, 1 Byron). */
+  private static final long SHELLEY_BLOCK_ARM = 2;
+
+  /** The {@code cardanoBlock} union arm of Dijkstra (7 is Conway). */
+  private static final long DIJKSTRA_BLOCK_ARM = 8;
+
+  /**
+   * The decoder version a block of {@code cardanoBlock} arm {@code blockArm} is decoded at, as far
+   * as this grammar is concerned: Dijkstra (arm 8) and later at 12, every Shelley-family era before
+   * it below 12 (they frame the records alike; Conway's {@code eraProtVerLow} is 9).
+   */
+  public static int decoderVersionOfBlockArm(long blockArm) {
+    return blockArm >= DIJKSTRA_BLOCK_ARM ? RECORD_FIELDS_INSIDE_VERSION : 9;
+  }
+
+  /**
+   * Skip one era-tagged block {@code [blockArm, block]} at {@code r}'s cursor, ending where the
+   * node's decoder for that era ends it: a Shelley-family block's transaction parts may hold
+   * header-first records, so neither the block nor the next one in a chunk sits at a structural
+   * item boundary. A Byron block (arm 0 or 1) has none and is skipped as an item; so is a CIP-176
+   * non-segregated Dijkstra body (one element), a single Dijkstra item.
+   */
+  public static void skipEraBlock(CborReader r) {
+    long pair = r.readArrayHeader();
+    if (pair != 2 || r.peekMajorType() != 0) {
+      // Not a definite [blockArm, block] pair: skip it as items; the caller judges the shape.
+      for (long i = 0; pair < 0 ? !r.tryReadBreak() : i < pair; i++) {
+        r.skipValue();
+      }
+      return;
+    }
+    long arm = r.readUInt();
+    if (arm < SHELLEY_BLOCK_ARM || r.peekMajorType() != 4) {
+      r.skipValue();
+      return;
+    }
+    int version = decoderVersionOfBlockArm(arm);
+    long elements = r.readArrayHeader();
+    boolean segregated = elements != 2;
+    for (long i = 0; elements < 0 ? !r.tryReadBreak() : i < elements; i++) {
+      if (i == 0 || !segregated) {
+        r.skipValue(); // the header, or a non-segregated block_body
+      } else {
+        skipBodySegment(r, (int) Math.min(i - 1, 3), version);
+      }
+    }
+  }
+
+  private static void skipArrayOf(CborReader r, Part part, int decoderVersion) {
+    long n = r.readArrayHeader();
+    for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+      read(r, part, decoderVersion);
+    }
+  }
+
+  /**
+   * {@code part} with every indefinite record header — the header-first form {@code 9f ff f1 … fk}
+   * and the ordinary {@code 9f f1 … fk ff} — rewritten to {@code 98 0k f1 … fk}, so a structural
+   * decoder reads the record the way upstream's did. Returns {@code part} itself when there is
+   * nothing to rewrite, or when the bytes are not a well-framed part (the caller's decoder then
+   * judges them as before). Item lengths are kept (see the class doc). Version-neutral: callers
+   * normalize parts a {@link #read} at the right version has already admitted.
+   */
+  public static byte[] normalize(byte[] part, Part kind) {
+    if (part == null || indexOf(part, (byte) 0x9f) < 0) {
+      return part; // no indefinite array at all — the common case, no walk
+    }
+    Edits edits = new Edits();
+    try {
+      CborReader r = reader(part);
+      new Walk(r, ANY_VERSION, edits).part(kind);
+    } catch (RuntimeException notAPart) {
+      return part;
+    }
+    return edits.isEmpty() ? part : edits.apply(part);
+  }
+
+  /**
+   * {@link #normalize} for one transaction output ({@code transaction_output}, either form): the
+   * value record inside it.
+   */
+  public static byte[] normalizeOutput(byte[] output) {
+    if (output == null || indexOf(output, (byte) 0x9f) < 0) {
+      return output;
+    }
+    Edits edits = new Edits();
+    try {
+      new Walk(reader(output), ANY_VERSION, edits).txOut();
+    } catch (RuntimeException notAnOutput) {
+      return output;
+    }
+    return edits.isEmpty() ? output : edits.apply(output);
+  }
+
+  private static CborReader reader(byte[] bytes) {
+    return new CborReader(MemorySegment.ofArray(bytes));
+  }
+
+  private static int indexOf(byte[] bytes, byte b) {
+    for (int i = 0; i < bytes.length; i++) {
+      if (bytes[i] == b) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  private static String name(Part part) {
+    return switch (part) {
+      case BODY -> "transaction_body";
+      case WITNESS_SET -> "transaction_witness_set";
+      case AUXILIARY_DATA -> "auxiliary_data";
+    };
+  }
+
+  /** The record-header rewrites {@link #normalize} found, applied in one forward copy. */
+  private static final class Edits {
+    private static final int HEADER_FIRST = 0; // 9f ff  -> 98 k   (2 bytes for 2)
+    private static final int OPEN = 1; // 9f        -> 98 k   (2 bytes for 1)
+    private static final int CLOSE = 2; // ff       -> nothing (0 bytes for 1)
+
+    private long[] events = new long[8];
+    private int size;
+
+    boolean isEmpty() {
+      return size == 0;
+    }
+
+    void add(long position, int kind, int fields) {
+      if (size == events.length) {
+        events = Arrays.copyOf(events, size * 2);
+      }
+      // position in the high bits keeps a plain sort in byte order; fields < 256, kind < 4
+      events[size++] = (position << 10) | ((long) kind << 8) | fields;
+    }
+
+    byte[] apply(byte[] src) {
+      long[] sorted = Arrays.copyOf(events, size);
+      Arrays.sort(sorted);
+      byte[] out = new byte[src.length];
+      int in = 0;
+      int o = 0;
+      for (long e : sorted) {
+        int at = (int) (e >>> 10);
+        int kind = (int) ((e >>> 8) & 0x3);
+        int fields = (int) (e & 0xFF);
+        System.arraycopy(src, in, out, o, at - in);
+        o += at - in;
+        in = at;
+        switch (kind) {
+          case HEADER_FIRST -> {
+            out[o++] = ARRAY_UINT8_LENGTH;
+            out[o++] = (byte) fields;
+            in += 2;
+          }
+          case OPEN -> {
+            out[o++] = ARRAY_UINT8_LENGTH;
+            out[o++] = (byte) fields;
+            in += 1;
+          }
+          default -> in += 1; // CLOSE
+        }
+      }
+      System.arraycopy(src, in, out, o, src.length - in);
+      return out;
+    }
+  }
+
+  /**
+   * One walk over one part. The grammar is shallow (a body nests at most a proposal inside a set
+   * inside the body, a sub-transaction one level more), so the walk recurses; everything below the
+   * records it looks for is skipped iteratively by {@link CborReader#skipValue}.
+   */
+  private static final class Walk {
+    private final CborReader r;
+    private final int version;
+    private final Edits edits; // null: validate only
+
+    Walk(CborReader r, int version, Edits edits) {
+      this.r = r;
+      this.version = version;
+      this.edits = edits;
+    }
+
+    void part(Part part) {
+      switch (part) {
+        case BODY -> body();
+        case WITNESS_SET -> witnessSet();
+        case AUXILIARY_DATA -> auxiliaryData();
+      }
+    }
+
+    private boolean any() {
+      return version == ANY_VERSION;
+    }
+
+    // ---- transaction_body -----------------------------------------------------------------
+
+    /**
+     * The body map: outputs (1), certificates (4), update (6, before 12), collateral return (16),
+     * voting procedures (19), proposal procedures (20) and Dijkstra sub-transactions (23, from 12).
+     */
+    private void body() {
+      if (r.peekMajorType() != 5) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        long key = key();
+        if (key == 1) {
+          sequence(this::txOut);
+        } else if (key == 16) {
+          txOut();
+        } else if (key == 4) {
+          sequence(this::certificate);
+        } else if (key == 6 && (any() || version < RECORD_FIELDS_INSIDE_VERSION)) {
+          update();
+        } else if (key == 19) {
+          votingProcedures();
+        } else if (key == 20) {
+          sequence(this::proposalProcedure);
+        } else if (key == 23 && (any() || version >= RECORD_FIELDS_INSIDE_VERSION)) {
+          sequence(this::subTransaction);
+        } else {
+          r.skipValue();
+        }
+      }
+    }
+
+    /** A (possibly tag-258) list, definite or indefinite, each element read by {@code element}. */
+    private void sequence(Runnable element) {
+      if (r.peekMajorType() == 6) {
+        long tag = r.readTag();
+        if (tag != SET_TAG || r.peekMajorType() != 4) {
+          r.skipValue(); // the tagged item; the decoder refuses a foreign tag
+          return;
+        }
+      }
+      if (r.peekMajorType() != 4) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readArrayHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        element.run();
+      }
+    }
+
+    /** {@code transaction_output}: the legacy array or the post-Alonzo map, the value inside. */
+    void txOut() {
+      switch (r.peekMajorType()) {
+        case 4 -> {
+          long n = r.readArrayHeader();
+          for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+            if (i == 1) {
+              value();
+            } else {
+              r.skipValue();
+            }
+          }
+        }
+        case 5 -> {
+          long n = r.readMapHeader();
+          for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+            if (key() == 1) {
+              value();
+            } else {
+              r.skipValue();
+            }
+          }
+        }
+        default -> r.skipValue();
+      }
+    }
+
+    /** {@code value = coin / [coin, multiasset]}: the pair is a record (Mary/Value.hs:306-318). */
+    private void value() {
+      if (r.peekMajorType() == 4) {
+        record(2, this::skip, this::skip);
+      } else {
+        r.skipValue();
+      }
+    }
+
+    /**
+     * A certificate record-sum. Tags 15, 16 and 18 carry an {@code anchor / null}
+     * (Conway/TxCert.hs:747-763; Dijkstra reuses the decoder, Dijkstra/TxCert.hs:239-250 at {@code
+     * d93c6546}); every other certificate is skipped as an item.
+     */
+    private void certificate() {
+      if (r.peekMajorType() != 4) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readArrayHeader();
+      if (n == 0 || r.peekMajorType() != 0) {
+        rest(n, 0);
+        return;
+      }
+      long tag = r.readUInt();
+      int size;
+      if (tag == 15) { // [15, cold_credential, anchor / null]
+        skip();
+        nullable(this::anchor);
+        size = 3;
+      } else if (tag == 16) { // [16, drep_credential, coin, anchor / null]
+        skip();
+        skip();
+        nullable(this::anchor);
+        size = 4;
+      } else if (tag == 18) { // [18, drep_credential, anchor / null]
+        skip();
+        nullable(this::anchor);
+        size = 3;
+      } else {
+        rest(n, 1);
+        return;
+      }
+      closeSum(n, size, "certificate " + tag);
+    }
+
+    /** {@code update = [proposed_protocol_parameter_updates, epoch]} (Shelley/PParams.hs:267). */
+    private void update() {
+      record(2, this::proposedUpdates, this::skip);
+    }
+
+    private void proposedUpdates() {
+      if (r.peekMajorType() != 5) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        r.skipValue(); // genesis key hash
+        parameterUpdate();
+      }
+    }
+
+    /**
+     * A protocol-parameter update map: key 19 {@code ex_unit_prices}, keys 20 and 21 {@code
+     * ex_units} (Alonzo/PParams.hs:665-690; Babbage, Conway and Dijkstra reuse these definitions).
+     */
+    private void parameterUpdate() {
+      if (r.peekMajorType() != 5) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        long key = key();
+        if (key == 19 || key == 20 || key == 21) {
+          record(2, this::skip, this::skip);
+        } else {
+          r.skipValue();
+        }
+      }
+    }
+
+    /**
+     * {@code voting_procedures = {voter => {gov_action_id => voting_procedure}}} ({@code
+     * Procedures.hs:439-446}): the inner key and value are records.
+     */
+    private void votingProcedures() {
+      if (r.peekMajorType() != 5) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        r.skipValue(); // voter (a record-sum, fields inside)
+        if (r.peekMajorType() != 5) {
+          r.skipValue();
+          continue;
+        }
+        long m = r.readMapHeader();
+        for (long j = 0; m < 0 ? !r.tryReadBreak() : j < m; j++) {
+          govActionId();
+          record(2, this::skip, () -> nullable(this::anchor)); // [vote, anchor / null]
+        }
+      }
+    }
+
+    /** {@code [deposit, reward_account, gov_action, anchor]} (Procedures.hs:559-571). */
+    private void proposalProcedure() {
+      record(4, this::skip, this::skip, this::govAction, this::anchor);
+    }
+
+    /**
+     * A governance-action record-sum (Procedures.hs:927-976): the previous-action ids, a parameter
+     * update (tag 0) and a constitution (tag 5) hold records.
+     */
+    private void govAction() {
+      if (r.peekMajorType() != 4) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readArrayHeader();
+      if (n == 0 || r.peekMajorType() != 0) {
+        rest(n, 0);
+        return;
+      }
+      long tag = r.readUInt();
+      int size;
+      switch ((int) Math.min(tag, 7)) {
+        case 0 -> { // [0, gov_action_id / null, update, policy_hash / null]
+          nullable(this::govActionId);
+          parameterUpdate();
+          skip();
+          size = 4;
+        }
+        case 1 -> { // [1, gov_action_id / null, protocol_version]
+          nullable(this::govActionId);
+          skip();
+          size = 3;
+        }
+        case 3 -> { // [3, gov_action_id / null]
+          nullable(this::govActionId);
+          size = 2;
+        }
+        case 4 -> { // [4, gov_action_id / null, set, map, unit_interval]
+          nullable(this::govActionId);
+          skip();
+          skip();
+          skip();
+          size = 5;
+        }
+        case 5 -> { // [5, gov_action_id / null, constitution]
+          nullable(this::govActionId);
+          record(2, this::anchor, this::skip); // constitution = [anchor, script_hash / null]
+          size = 3;
+        }
+        default -> { // 2 treasury withdrawals, 6 info, unknown: no record inside
+          rest(n, 1);
+          return;
+        }
+      }
+      closeSum(n, size, "gov_action " + tag);
+    }
+
+    private void govActionId() {
+      record(2, this::skip, this::skip); // [transaction_id, gov_action_index]
+    }
+
+    private void anchor() {
+      record(2, this::skip, this::skip); // [url, anchor_data_hash]
+    }
+
+    /**
+     * A Dijkstra sub-transaction {@code [sub_transaction_body, transaction_witness_set,
+     * auxiliary_data / null]} ({@code Dijkstra/Tx.hs:181-186} at {@code d93c6546}).
+     */
+    private void subTransaction() {
+      if (r.peekMajorType() != 4) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readArrayHeader();
+      int read = 0;
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        switch (read++) {
+          case 0 -> body();
+          case 1 -> witnessSet();
+          case 2 -> nullable(this::auxiliaryData);
+          default -> r.skipValue();
+        }
+      }
+    }
+
+    // ---- transaction_witness_set ----------------------------------------------------------
+
+    /** The witness map: only the redeemers (key 5) hold records. */
+    private void witnessSet() {
+      if (r.peekMajorType() != 5) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readMapHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        if (key() == 5) {
+          redeemers();
+        } else {
+          r.skipValue();
+        }
+      }
+    }
+
+    /**
+     * Redeemers ({@code Alonzo/TxWits.hs:552-600}): the map form {@code {[tag, index] => [data,
+     * ex_units]}} or the list form {@code [* [tag, index, data, ex_units]]}; {@code ex_units} is a
+     * record either way.
+     */
+    private void redeemers() {
+      switch (r.peekMajorType()) {
+        case 5 -> {
+          long n = r.readMapHeader();
+          for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+            r.skipValue(); // [tag, index]
+            fieldsThenRest(1); // [data, ex_units]
+          }
+        }
+        case 4 -> {
+          long n = r.readArrayHeader();
+          for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+            fieldsThenRest(3); // [tag, index, data, ex_units]
+          }
+        }
+        default -> r.skipValue();
+      }
+    }
+
+    /**
+     * An array whose element {@code exUnitsAt} is {@code ex_units} and every other element an item:
+     * a redeemer (record of 4) or a redeemer-map value (tuple of 2). Their own framing is not a
+     * {@code RecD} one, so it is read as items.
+     */
+    private void fieldsThenRest(int exUnitsAt) {
+      if (r.peekMajorType() != 4) {
+        r.skipValue();
+        return;
+      }
+      long n = r.readArrayHeader();
+      for (long i = 0; n < 0 ? !r.tryReadBreak() : i < n; i++) {
+        if (i == exUnitsAt) {
+          record(2, this::skip, this::skip);
+        } else {
+          r.skipValue();
+        }
+      }
+    }
+
+    // ---- auxiliary_data -------------------------------------------------------------------
+
+    /** Only the list form {@code [metadata, scripts]} is a record (TxAuxData.hs:245-257). */
+    private void auxiliaryData() {
+      if (r.peekMajorType() == 4) {
+        record(2, this::skip, this::skip);
+      } else {
+        r.skipValue();
+      }
+    }
+
+    // ---- records --------------------------------------------------------------------------
+
+    private void skip() {
+      r.skipValue();
+    }
+
+    /**
+     * A map key: an unsigned integer is read and returned; any other key is skipped and {@code -1}
+     * returned, so its value is skipped as an item (the field decoders refuse such a key).
+     */
+    private long key() {
+      if (r.peekMajorType() == 0) {
+        long key = r.readUInt();
+        return key < 0 ? -1 : key;
+      }
+      r.skipValue();
+      return -1;
+    }
+
+    /**
+     * {@code x / null} ({@code decodeNullStrictMaybe}): a simple value (null, or one the field
+     * decoder refuses) holds no record and is skipped.
+     */
+    private void nullable(Runnable present) {
+      if (r.peekMajorType() == 7) {
+        r.skipValue();
+      } else {
+        present.run();
+      }
+    }
+
+    /**
+     * One of the records of the class doc, {@code fields.length} fields. A definite header must
+     * equal the field count ({@code matchSize}). An indefinite header is the header-first form when
+     * the break follows it at once (accepted before version 12), else the ordinary form (accepted
+     * from 12).
+     */
+    private void record(int k, Runnable... fields) {
+      if (r.peekMajorType() != 4) {
+        r.skipValue(); // not a record at all: the field decoder refuses it
+        return;
+      }
+      long start = r.position();
+      long n = r.readArrayHeader();
+      if (n >= 0) {
+        if (n != k) {
+          throw new Refused("record has " + n + " fields; expected " + k + " (matchSize)");
+        }
+        for (Runnable field : fields) {
+          field.run();
+        }
+        return;
+      }
+      if (r.atBreak()) {
+        if (!any() && version >= RECORD_FIELDS_INSIDE_VERSION) {
+          throw new Refused(
+              "an indefinite record must hold its "
+                  + k
+                  + " fields before the break from decoder version 12");
+        }
+        r.tryReadBreak();
+        if (edits != null) {
+          edits.add(start, Edits.HEADER_FIRST, k);
+        }
+        for (Runnable field : fields) {
+          field.run();
+        }
+        return;
+      }
+      if (!any() && version < RECORD_FIELDS_INSIDE_VERSION) {
+        throw new Refused(
+            "Excess terms in array: before decoder version 12 this record reads its header and"
+                + " break before its "
+                + k
+                + " fields (RecD)");
+      }
+      for (Runnable field : fields) {
+        field.run();
+      }
+      long breakAt = r.position();
+      if (!r.tryReadBreak()) {
+        throw new Refused("Excess terms in array: record of " + k + " fields");
+      }
+      if (edits != null) {
+        edits.add(start, Edits.OPEN, k);
+        edits.add(breakAt, Edits.CLOSE, 0);
+      }
+    }
+
+    /** Skip what is left of an array whose header declared {@code n} after {@code read} items. */
+    private void rest(long n, long read) {
+      if (n < 0) {
+        while (!r.tryReadBreak()) {
+          r.skipValue();
+        }
+        return;
+      }
+      for (long i = read; i < n; i++) {
+        r.skipValue();
+      }
+    }
+
+    /** Close a record-sum read field by field: {@code matchSize} or the break. */
+    private void closeSum(long n, int size, String what) {
+      if (n >= 0 ? n != size : !r.tryReadBreak()) {
+        throw new Refused(
+            n >= 0
+                ? what + " has " + n + " fields; expected " + size + " (matchSize)"
+                : "Excess terms in array: " + what);
+      }
+    }
+  }
+}

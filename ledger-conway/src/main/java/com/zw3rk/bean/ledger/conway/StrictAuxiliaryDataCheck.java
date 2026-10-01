@@ -22,6 +22,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachMapEntry;
 import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
@@ -59,7 +60,9 @@ public final class StrictAuxiliaryDataCheck {
   }
 
   private static byte[] declaredHash(byte[] body) {
-    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(TxPartGrammar.normalize(body, TxPartGrammar.Part.BODY)));
     byte[][] declared = {null};
     forEachMapEntry(
         r,
@@ -78,7 +81,10 @@ public final class StrictAuxiliaryDataCheck {
   }
 
   private static void inspectShape(byte[] auxiliaryData) {
-    StrictCborReader strict = new StrictCborReader(MemorySegment.ofArray(auxiliaryData));
+    StrictCborReader strict =
+        new StrictCborReader(
+            MemorySegment.ofArray(
+                TxPartGrammar.normalize(auxiliaryData, TxPartGrammar.Part.AUXILIARY_DATA)));
     switch (strict.peekMajorType()) {
       case 5 -> inspectMetadata(strict.reader());
       case 4 -> inspectLegacyArray(strict.reader());

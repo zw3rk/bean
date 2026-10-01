@@ -88,8 +88,8 @@ public final class StrictWireValidation {
   /** Inspect one four-segment Conway block body without changing an accept decision. */
   public static void inspectBlock(List<byte[]> segments) {
     StrictBlockVectorCheck.inspect(segments);
-    List<byte[]> bodies = ConwayTx.rawItems(segments.get(0));
-    List<byte[]> witnesses = ConwayTx.rawItems(segments.get(1));
+    List<byte[]> bodies = ConwayTx.rawBodies(segments.get(0));
+    List<byte[]> witnesses = ConwayTx.rawWitnessSets(segments.get(1));
     Map<Integer, byte[]> auxiliaryData = ConwayTx.decodeAuxiliaryDataSet(segments.get(2));
     for (int i = 0; i < bodies.size(); i++) {
       inspectTransaction(bodies.get(i), witnesses.get(i), auxiliaryData.get(i));

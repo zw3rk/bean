@@ -19,6 +19,7 @@ package com.zw3rk.bean.ledger.conway.api;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborSegments;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -128,10 +129,14 @@ public final class LedgerIndexingProjection {
    */
   public static IndexingView fromComponents(
       byte[] bodyCbor, byte[] witnessSetCbor, boolean phase2Valid, byte[] auxiliaryDataCbor) {
-    byte[] body = exactComponent(bodyCbor, "bodyCbor");
-    byte[] witnesses = exactComponent(witnessSetCbor, "witnessSetCbor");
+    byte[] body = exactComponent(bodyCbor, "bodyCbor", TxPartGrammar.Part.BODY);
+    byte[] witnesses =
+        exactComponent(witnessSetCbor, "witnessSetCbor", TxPartGrammar.Part.WITNESS_SET);
     byte[] auxiliary =
-        auxiliaryDataCbor == null ? null : exactComponent(auxiliaryDataCbor, "auxiliaryDataCbor");
+        auxiliaryDataCbor == null
+            ? null
+            : exactComponent(
+                auxiliaryDataCbor, "auxiliaryDataCbor", TxPartGrammar.Part.AUXILIARY_DATA);
     CborWriter writer =
         new CborWriter()
             .writeArrayHeader(4)
@@ -579,7 +584,11 @@ public final class LedgerIndexingProjection {
       return false;
     }
     try {
-      CborReader reader = new CborReader(MemorySegment.ofArray(rawBody));
+      // WS75: judged on the normalized body (TxPartGrammar), one item exactly when the verbatim
+      // body is one transaction body as the node frames it.
+      CborReader reader =
+          new CborReader(
+              MemorySegment.ofArray(TxPartGrammar.normalize(rawBody, TxPartGrammar.Part.BODY)));
       if (reader.peekMajorType() != 5) {
         return false;
       }
@@ -590,9 +599,11 @@ public final class LedgerIndexingProjection {
     }
   }
 
-  private static byte[] exactComponent(byte[] cbor, String name) {
+  private static byte[] exactComponent(byte[] cbor, String name, TxPartGrammar.Part part) {
     byte[] snapshot = Objects.requireNonNull(cbor, name).clone();
-    CborReader reader = new CborReader(MemorySegment.ofArray(snapshot));
+    // WS75: one transaction part as the node frames it — the normalized bytes are one item then.
+    CborReader reader =
+        new CborReader(MemorySegment.ofArray(TxPartGrammar.normalize(snapshot, part)));
     reader.readRawItem();
     if (reader.hasRemaining()) {
       throw new IllegalArgumentException(name + " has trailing bytes");

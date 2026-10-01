@@ -21,6 +21,7 @@ import static com.zw3rk.bean.ledger.conway.ConwayCbor.forEachSetItem;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.StrictCborReader;
+import com.zw3rk.bean.cbor.TxPartGrammar;
 import java.lang.foreign.MemorySegment;
 
 /**
@@ -116,7 +117,10 @@ public final class StrictRedeemerTagCheck {
    *     ConwayBlockBody.BlockTransaction#witnessBytes()} preserves them)
    */
   public static void inspect(byte[] witnessSetBytes) {
-    CborReader r = new CborReader(MemorySegment.ofArray(witnessSetBytes));
+    CborReader r =
+        new CborReader(
+            MemorySegment.ofArray(
+                TxPartGrammar.normalize(witnessSetBytes, TxPartGrammar.Part.WITNESS_SET)));
     StrictCborReader strict = new StrictCborReader(r); // shares r's cursor
     forEachMapEntry(
         r,
