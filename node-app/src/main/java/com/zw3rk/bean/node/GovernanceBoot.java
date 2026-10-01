@@ -29,6 +29,7 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.GovState;
+import com.zw3rk.bean.ledger.conway.Governance;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
@@ -210,9 +211,14 @@ final class GovernanceBoot {
               }
               sqs.enact(pp); // N2C-served pparams (GetCurrentPParams) — committed last
             }
-            : (effectiveEpoch, pp) -> {
-              /* monitor-only (default): apply nothing consensus-visible */
-            };
+            // WS76 F2 (owner decision 2026-10-01): without the flag every other candidate parameter
+            // stays deferred, but the protocol MAJOR the monitor enacts reaches the same consumers
+            // it already reaches in governance (adoptDelegatedProtocolMajor in the sink below).
+            : enactedMajorSink(
+                blockValidatorForEnact,
+                mempoolForEnact,
+                sqs == null ? null : sqs::protocolParametersCbor,
+                sqs == null ? null : sqs::enact);
     // The enact sink writes the candidate pparams into the CONSENSUS-VISIBLE consumers, so it stays
     // gated on both the flip flag AND a snapshot (there is nothing to write into without one).
     java.util.function.BiConsumer<Long, byte[]> ratifyEnactSink =
@@ -223,9 +229,7 @@ final class GovernanceBoot {
               lst.stageEnactedRewardParams(effectiveEpoch, pp);
               consensusParamsSink.accept(effectiveEpoch, pp);
             }
-            : (effectiveEpoch, pp) -> {
-              /* monitor-only (default): apply nothing consensus-visible */
-            };
+            : consensusParamsSink; // WS76 F2: the major only (see consensusParamsSink)
     // …but the seed always sees the candidate, so a from-genesis boot's own pparams chain advances
     // with its ratification chain (see RatifySeed.adoptCandidatePParams). A no-op on the snapshot
     // arm, so this composition leaves that path byte-identical.
@@ -397,6 +401,10 @@ final class GovernanceBoot {
     // both paths follow the monitor.
     if (blockValidatorForEnact != null && ratifyEnact) {
       blockValidatorForEnact.followFrozenPulser(ratifyMonitor);
+    } else if (blockValidatorForEnact != null) {
+      // WS76 F2: without the flag the crossing block still takes the major the monitor decided
+      // (the parameters stay on the floor, as the live tip's do).
+      blockValidatorForEnact.followFrozenPulserMajor(ratifyMonitor);
     }
     return ratifyMonitor;
   }
@@ -1041,6 +1049,101 @@ final class GovernanceBoot {
             "↻ TRUST resume at slot %d serves the installed freeze's latest enacted pparams"
                 + " (epoch %d); the one-shot boundary no longer overwrites them (WS49)",
             settledPoint.slot(), effectiveEpoch));
+  }
+
+  /**
+   * A TRUST resume installed the pulser freeze sidecar at {@code settledPoint}: hand the
+   * snapshot-restored consumers (served pparams, block validator, mempool) what that freeze says
+   * the chain has enacted. With {@code ratifyEnact} that is the whole array ({@link
+   * #resumeServedPParamsFromFreeze}, WS49).
+   */
+  static void resumeFromFreeze(
+      boolean ratifyEnact,
+      GovernanceEnactor enactor,
+      LedgerPoint settledPoint,
+      long freezeEpoch,
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedNow,
+      java.util.function.Consumer<byte[]> serve,
+      byte[] freezePParams) {
+    if (ratifyEnact) {
+      resumeServedPParamsFromFreeze(
+          enactor, settledPoint, freezeEpoch, blockValidator, mempool, serve, freezePParams);
+      return;
+    }
+    // WS76 F2: without the flag only the freeze's protocol version is the monitor's to hand over.
+    // The one-shot keeps delivering its deferred E+1 parameters, under that version, so its first
+    // replayed block cannot put the snapshot-era major back.
+    if (enactor == null || settledPoint == null || freezePParams == null) {
+      return;
+    }
+    Governance.ProtocolVersion version;
+    try {
+      version = Enact.protocolVersionOf(freezePParams);
+    } catch (RuntimeException unreadable) {
+      return; // keep the previous major rather than guess, as the forward sink does
+    }
+    final Governance.ProtocolVersion enacted = version;
+    java.util.function.BiConsumer<Long, byte[]> oneShot =
+        oneShotEnactSink(
+            blockValidator,
+            mempool,
+            (epoch, pp) -> {
+              /* σ's reward parameters are restored from the checkpoint */
+            },
+            serve,
+            null); // governance's major is restored from the checkpoint
+    boolean held =
+        enactor.resumeAt(
+            settledPoint, (epoch, pp) -> oneShot.accept(epoch, Enact.applyHardFork(pp, enacted)));
+    if (!held) {
+      return; // still ahead of the boundary: the one-shot's own fire must reach it, unchanged
+    }
+    enactedMajorSink(blockValidator, mempool, servedNow, serve).accept(freezeEpoch, freezePParams);
+    LOG.log(
+        System.Logger.Level.INFO,
+        String.format(
+            "↻ TRUST resume at slot %d keeps the protocol version the RATIFY monitor enacted"
+                + " (%d.%d, epoch %d); the other parameters stay deferred (WS76)",
+            settledPoint.slot(), enacted.major(), enacted.minor(), freezeEpoch));
+  }
+
+  /**
+   * WS76 F2 (owner decision 2026-10-01: "follow the RATIFY monitor"): hand ONLY the protocol
+   * version of an array the RATIFY monitor enacted (forward at a boundary, or re-delivered on a
+   * rollback across one) to the consumers the protocol major governs: the block validator's
+   * per-epoch history ({@link BlockValidator#refreshProtocolMajor}), the mempool, and the served
+   * pparams — whose major is also what the block validator reads live and what the forge stamps.
+   * Every other candidate parameter stays deferred behind {@code -Dcardano.bean.ratify.enact}. It
+   * is the same source governance already follows without the flag ({@code
+   * adoptDelegatedProtocolMajor}). An unreadable version changes nothing. The served pparams are
+   * written last, as the full sinks do (L-ENACT2). Any consumer may be {@code null}.
+   */
+  static java.util.function.BiConsumer<Long, byte[]> enactedMajorSink(
+      BlockValidator blockValidator,
+      Mempool mempool,
+      java.util.function.Supplier<byte[]> servedNow,
+      java.util.function.Consumer<byte[]> serve) {
+    return (effectiveEpoch, pp) -> {
+      Governance.ProtocolVersion version;
+      try {
+        version = Enact.protocolVersionOf(pp);
+      } catch (RuntimeException unreadable) {
+        return; // keep the previous major rather than guess
+      }
+      int major = Math.toIntExact(version.major());
+      if (blockValidator != null) {
+        blockValidator.refreshProtocolMajor(effectiveEpoch, major);
+      }
+      if (mempool != null) {
+        mempool.setProtocolMajor(major);
+      }
+      byte[] served = servedNow == null ? null : servedNow.get();
+      if (serve != null && served != null && !version.equals(Enact.protocolVersionOf(served))) {
+        serve.accept(Enact.applyHardFork(served, version));
+      }
+    };
   }
 
   static java.util.function.BiConsumer<Long, byte[]> oneShotEnactSink(

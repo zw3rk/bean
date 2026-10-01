@@ -547,6 +547,77 @@ public final class BlockValidator {
   }
 
   /**
+   * WS76 F2: record a protocol major the RATIFY monitor enacted on entry to {@code effectiveEpoch},
+   * without the parameters beside it (they stay deferred without {@code
+   * -Dcardano.bean.ratify.enact}). A rollback across that boundary re-delivers the previous major
+   * under the same key.
+   */
+  public synchronized void refreshProtocolMajor(long effectiveEpoch, int enactedMajor) {
+    enactedMajorByEpoch.put(effectiveEpoch, enactedMajor);
+    while (enactedMajorByEpoch.size() > MAX_PPARAM_HISTORY) {
+      enactedMajorByEpoch.pollFirstEntry();
+    }
+  }
+
+  /**
+   * WS76 F2: the RATIFY monitor's notion of the tip epoch and its decided array per epoch, read for
+   * the protocol major ONLY (see {@link #followFrozenPulserMajor}). Null when not wired, and never
+   * wired together with {@link #followFrozenPulser}, which already carries the major.
+   */
+  private volatile Supplier<OptionalLong> majorTipEpoch;
+
+  private volatile LongFunction<Optional<byte[]>> decidedMajorArray;
+
+  /**
+   * WS76 F2 (owner decision 2026-10-01): without {@code -Dcardano.bean.ratify.enact} a block in an
+   * epoch the tip has not entered is judged under the protocol major {@code monitor} decided for
+   * that epoch, as upstream ticks across the boundary first; its parameters stay where {@link
+   * #protocolParamsForEpoch} puts them (the floor). Null clears the wiring.
+   */
+  public void followFrozenPulserMajor(RatifyMonitor monitor) {
+    if (monitor == null) {
+      this.majorTipEpoch = null;
+      this.decidedMajorArray = null;
+      return;
+    }
+    this.majorTipEpoch = monitor::observedTipEpoch;
+    this.decidedMajorArray = monitor::decidedPParamsForEpoch;
+  }
+
+  /**
+   * The major {@link #followFrozenPulserMajor}'s monitor decided for {@code epoch}, or {@code null}
+   * when it is not wired, {@code epoch} is not ahead of its tip, the snapshot's own schedule covers
+   * {@code epoch} (upstream's answer for that boundary), or the decision is unavailable. A recorded
+   * entry for an epoch ahead of the tip can only be a rollback's restore of the previous major, so
+   * the decision wins over it. Does not hold this validator's monitor across the monitor call.
+   */
+  private Integer decidedMajor(long epoch) {
+    Supplier<OptionalLong> tipSource = this.majorTipEpoch;
+    LongFunction<Optional<byte[]>> source = this.decidedMajorArray;
+    if (tipSource == null || source == null) {
+      return null;
+    }
+    try {
+      OptionalLong tip = tipSource.get();
+      if (tip.isEmpty() || epoch <= tip.getAsLong()) {
+        return null;
+      }
+      synchronized (this) {
+        if (scheduledExact(epoch) != null) {
+          return null;
+        }
+      }
+      Optional<byte[]> raw = source.apply(epoch);
+      if (raw == null || raw.isEmpty()) {
+        return null;
+      }
+      return Math.toIntExact(Enact.protocolVersionOf(raw.orElseThrow()).major());
+    } catch (RuntimeException unavailable) {
+      return null;
+    }
+  }
+
+  /**
    * The protocol major in force for {@code epoch} (L-A4r). With no enactment recorded after {@code
    * epoch}, that is the live major; otherwise it is the major recorded at or before {@code epoch},
    * with the major in force when the source was wired as the base. A candidate epoch beyond the
@@ -555,6 +626,10 @@ public final class BlockValidator {
    * live source is read outside this object's monitor, as {@link #setEnactedProtocolMajor} does.
    */
   int enactedProtocolMajorForEpoch(long epoch) {
+    Integer decided = decidedMajor(epoch); // WS76 F2: null unless wired without the full pulser
+    if (decided != null) {
+      return decided;
+    }
     PulserQuery pulser = queryPulser(epoch);
     Integer historical = null;
     synchronized (this) {

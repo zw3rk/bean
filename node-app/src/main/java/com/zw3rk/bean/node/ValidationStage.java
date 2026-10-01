@@ -121,23 +121,25 @@ final class ValidationStage {
               "↻ #157 TRUST resume has no usable pulser sidecar at slot "
                   + settled.slotNo()
                   + " — the monitor will not ratify until a boundary-taken freeze exists");
-        } else if (Boolean.getBoolean("cardano.bean.ratify.enact")) {
-          // WS49 item 1: with the recurring monitor APPLYING each boundary, a never-restarted node
-          // serves the LATEST enacted pparams; the installed freeze already carries that array
-          // (RatifyMonitor.installedPParams). Hand it to the served pparams/validator/mempool and
-          // stop the bootstrap one-shot's stale E+1 from overwriting them at the first replayed
-          // block (GovernanceBoot.resumeServedPParamsFromFreeze).
+        } else if (snapshotQueryState != null) {
+          // WS49 item 1 / WS76 F2: a never-restarted node serves what the monitor enacted at every
+          // boundary since the snapshot; the installed freeze already carries it
+          // (RatifyMonitor.installedPParams). GovernanceBoot.resumeFromFreeze hands it to the
+          // served pparams/validator/mempool and stops the bootstrap one-shot's stale E+1 from
+          // overwriting it at the first replayed block.
           long freezeEpoch = govWiring.govEpochs().epochOf(settled.slotNo());
           ratifyMonitor
               .installedPParams(freezeEpoch)
               .ifPresent(
                   pp ->
-                      GovernanceBoot.resumeServedPParamsFromFreeze(
+                      GovernanceBoot.resumeFromFreeze(
+                          Boolean.getBoolean("cardano.bean.ratify.enact"),
                           govEnactor,
                           bootStorage.ledgerResume().get().settledPoint(),
                           freezeEpoch,
                           blockValidatorForEnact,
                           mempoolForEnact,
+                          snapshotQueryState::protocolParametersCbor,
                           snapshotQueryState::enact,
                           pp));
         }

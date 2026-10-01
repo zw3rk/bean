@@ -150,7 +150,7 @@ column records this audit's call, not an unappealable ruling.
 | `cardano.bean.bootstrap-witness.enforce` | `FullNodeMain.java:444` | LIVE (boot) | (ii) | " |
 | `cardano.bean.stake.check` | `FullNodeMain.java:1336` | LIVE (boot) | (iii) | #159 σ-exactness diagnostic, off by default |
 | `bean.dns.nonblocking`, `bean.dns.lookup.timeout.ms` | `FullNodeMain.java:1505,1507` | see network-protocols rows | | |
-| `cardano.bean.ratify.enact` | `FullNodeMain.java:1819` | LIVE (boot) | (ii) | HE-B1 rollout flip, gated on a soak per its own comment |
+| `cardano.bean.ratify.enact` | `FullNodeMain.java:1819` | LIVE (boot) | (ii) | HE-B1 rollout flip, gated on a soak per its own comment; since WS76 the protocol MAJOR the RATIFY monitor enacts reaches the served pparams, validator, mempool and forge without it (only the other parameters stay gated) |
 | `cardano.bean.leios.closure.stallMillis` | `FullNodeMain.java:2107` (`liveClosureStallMillis`) | LIVE (boot) | (ii) | Leios-only, current active work area (leios-closure-multisource-repair) |
 | `cardano.bean.leios.eb.enforce` | `FullNodeMain.java:2140` | LIVE (boot) | (ii) | Leios-only EB validation gate mode |
 | `cardano.bean.leios.cert.enforce` | `EbFoldingBlockSink.java` (`CERT_ENFORCE_DEFAULT`; per-sink `setCertEnforce`) | FROZEN | (ii) | L-CERT: act on the certificate verdict — reject a CertRB whose certificate is not VALID against bean's ledger committee (INVALID or UNVERIFIABLE). Default OFF: observe-only (owner decision 2026-09-27), verdicts counted on the `leios-cert` status line, certified closure always folds. Gate for turning on: C4 (real magic-164 CertRB fixture + verified-ratio soak) |
