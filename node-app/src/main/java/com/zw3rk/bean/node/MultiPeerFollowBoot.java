@@ -600,6 +600,11 @@ final class MultiPeerFollowBoot {
     if (gate != null) {
       follower.setBranchLedgerValidator(gate);
     }
+    // D-BSIZE: every verified fork block's declared block_body_size is judged by the same validator
+    // (count-only unless -Dcardano.bean.blockBodySize.blockEnforce=true). No validator ⇒ no judge.
+    if (branchBlockValidator != null) {
+      follower.setBlockBodySizeJudge(branchBlockValidator::judgeBlockBodySize);
+    }
     // WS57 L2d: publish the gate (or its absence) for /metrics, regardless of mode — an OFF/
     // unwired gate then simply reads as no series rather than stale ones from an earlier boot.
     if (ledgerGateRef != null) {

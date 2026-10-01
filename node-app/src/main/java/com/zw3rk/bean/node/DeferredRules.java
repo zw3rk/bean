@@ -149,9 +149,11 @@ public final class DeferredRules {
               "block_body_size declared-equals-actual",
               "the CEILING half is closed (the declared field and the actual body are both bounded"
                   + " by maxBlockBodySize on both follow paths); the EQUALITY half —"
-                  + " WrongBlockBodySizeBBODY, declared == actual — is not implemented, and real"
-                  + " fixtures falsify the naive form, so it stays open",
-              "HE-B5 residue — 2026-09-21 review D-BSIZE (ceiling half closed)",
+                  + " WrongBlockBodySizeBBODY, declared == the size of the body the header's hash"
+                  + " commits — is judged on every fetched block but only counted and logged"
+                  + " (MonitoredRule.BLOCK_BODY_SIZE); it rejects only with"
+                  + " -Dcardano.bean.blockBodySize.blockEnforce=true, pending a follow soak",
+              "HE-B5 residue — 2026-09-21 review D-BSIZE: ceiling closed, equality count-only",
               posture -> true),
           new Candidate(
               "validCommitteeTerm",

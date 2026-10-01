@@ -403,18 +403,44 @@ public final class DijkstraNonSegregatedBody {
    * untouched, and the header — the block's identity — is never modified.
    */
   public static byte[] bodyMatchingCommitment(byte[] wireBody, byte[] committedHash) {
+    byte[] committed = committedFraming(wireBody, committedHash);
+    if (committed != wireBody) {
+      // Telemetry only (w35-readiness action 3) — does not change which bytes are returned.
+      recordHeal("serve", committedHash);
+    }
+    return committed;
+  }
+
+  /**
+   * D-BSIZE: the length of {@link #bodyMatchingCommitment} — the size of the body bytes the header
+   * committed, which is what upstream's BBODY compares with the declared {@code block_body_size}.
+   * Upstream measures and hashes the same memoized bytes ({@code blockBodySize} and {@code
+   * hashBlockBody}, cardano-ledger {@code d93c6546} {@code
+   * Dijkstra/BlockBody/Internal.hs:118-119}), so for a body committed verbatim this is the received
+   * length; for a body only the definite rewrite reconciles (67555's class) it is the rewrite's
+   * length, which is what upstream measured while its {@code LeiosWibble} repair fed the ledger the
+   * rewritten bytes. Unlike {@link #bodyMatchingCommitment} it records no heal: measuring is not
+   * serving.
+   */
+  public static int committedBodyLength(byte[] wireBody, byte[] committedHash) {
+    return committedFraming(wireBody, committedHash).length;
+  }
+
+  /**
+   * The framing {@code committedHash} commits: {@code wireBody} itself when it matches verbatim
+   * (66035's class — never rewritten), the definite rewrite when only that matches (67555's class),
+   * else {@code wireBody} unchanged (fail closed: neither reconciles). Side-effect free.
+   */
+  private static byte[] committedFraming(byte[] wireBody, byte[] committedHash) {
     if (Arrays.equals(Blake2b.hash256(wireBody), committedHash)) {
-      return wireBody; // verbatim already matches — preserve it (round-trip fidelity, 66035's
-      // class)
+      return wireBody;
     }
     byte[] definite = canonicalize(Framing.DEFINITE, wireBody);
     if (!Arrays.equals(definite, wireBody)
         && Arrays.equals(Blake2b.hash256(definite), committedHash)) {
-      // Telemetry only (w35-readiness action 3) — does not change which bytes are returned below.
-      recordHeal("serve", committedHash);
-      return definite; // healed: the definite framing is what the header committed (67555's class)
+      return definite;
     }
-    return wireBody; // neither reconciles — leave untouched, fail closed
+    return wireBody;
   }
 
   /**

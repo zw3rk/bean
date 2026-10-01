@@ -132,18 +132,11 @@ public final class FetchedBlockVerifier {
    * therefore bypassable by under-declaring, which is the half of D-BSIZE this closes: the bound now
    * also binds the bytes actually delivered.
    *
-   * <p><b>Why this does not also assert {@code declared == actual}, which is what D-BSIZE's fix
-   * direction says to do.</b> Measured against the real on-chain fixtures in this module, that
-   * equality does not hold. `rb-67555-dijkstra-nonseg-330tx.cbor` — a genuine 330-transaction
-   * Dijkstra block — declares 66 007 while its body segment is 66 006 bytes: off by one, consistent
-   * with the indefinite-vs-definite framing difference the ACCEPT-EITHER note in {@link
-   * #verifyBodyHash} describes. The three fixtures where the equality does hold
-   * (`blk-17246-conway`, `rb-17247-dijkstra-nonseg`, `rb-81117-dijkstra`) are all EMPTY blocks whose
-   * segments are one byte each, so they demonstrate nothing about a body with content. Shipping the
-   * strict check would therefore reject a canonical block and wedge the magic-164 follower — the
-   * #156 failure class. The equality half stays open until the committed framing gives a comparand
-   * that is right for the non-segregated arm, validated against a segregated fixture with real
-   * content (none exists in-tree today).
+   * <p><b>Why this bounds the received bytes and not the declared-size equality.</b> The received
+   * length is not upstream's comparand: `rb-67555-dijkstra-nonseg-330tx.cbor` declares 66 007, the
+   * definite framing its header committed, and arrives indefinite in 66 006 bytes. The equality is
+   * {@link #verifyDeclaredBodySize}, over {@link BlockView#committedBodySize()}; the caller judges
+   * it count-only by default ({@code MonitoredRule.BLOCK_BODY_SIZE}).
    *
    * <p>Inert when {@code maxBlockBodySize <= 0} (unwired / tool path), matching the declared-side
    * ceiling. It can only reject a body that genuinely exceeds the protocol bound, so it cannot
@@ -168,6 +161,35 @@ public final class FetchedBlockVerifier {
               + view.header().bodySize()
               + ", BlockSizeTooLarge) at "
               + point);
+    }
+  }
+
+  /**
+   * D-BSIZE: upstream BBODY's {@code WrongBlockBodySizeBBODY} — the header's declared {@code
+   * block_body_size} must equal {@link BlockView#committedBodySize()}. Throws {@link
+   * ProtocolException} naming both values when they differ.
+   *
+   * <p>Deliberately <b>not</b> part of {@link #verify}: the caller decides whether a violation
+   * rejects or is only counted ({@code MonitoredRule.BLOCK_BODY_SIZE}, count-only by default), and
+   * it runs once per received block, not on every re-read of a stored one. Call it on a view that
+   * {@link #verify} accepted, so the body is known to hash to its header.
+   */
+  public static void verifyDeclaredBodySize(Point point, BlockView view) {
+    long declared = view.header().bodySize();
+    long actual = view.committedBodySize();
+    if (declared != actual) {
+      throw new ProtocolException(
+          "block_body_size mismatch at "
+              + point
+              + ": declared "
+              + declared
+              + ", actual "
+              + actual
+              + " ("
+              + (view.isNonSegregatedDijkstra()
+                  ? "non-segregated body, " + view.bodySegments().get(0).length + " bytes received"
+                  : view.bodySegments().size() + " segments")
+              + ", WrongBlockBodySizeBBODY)");
     }
   }
 

@@ -17,11 +17,11 @@
 package com.zw3rk.bean.ledger.conway;
 
 /**
- * ISVALID-GAPS: upstream rules that bean implements on the <b>block</b> path but does not yet
- * enforce there. Each one tightens what a followed block may contain. A tightening that is wrong
- * in one corner case rejects a block that every stock node adopts: the #156 wedge, which cost 9.5
- * days of mainnet downtime. Until real-data evidence shows zero divergences, the block path counts
- * a violation ({@link LedgerValidator#monitoredDivergenceCount}), logs it, and applies the
+ * ISVALID-GAPS (and D-BSIZE): upstream rules that bean implements on the <b>block</b> path but does
+ * not yet enforce there. Each one tightens what a followed block may contain. A tightening that is
+ * wrong in one corner case rejects a block that every stock node adopts: the #156 wedge, which cost
+ * 9.5 days of mainnet downtime. Until real-data evidence shows zero divergences, the block path
+ * counts a violation ({@link LedgerValidator#monitoredDivergenceCount}), logs it, and applies the
  * transaction as the chain says. The mempool enforces the rules that have an admission analogue.
  *
  * <p>Each rule has its own opt-in property, so each flip is a separate decision. The shape is the
@@ -72,7 +72,18 @@ public enum MonitoredRule {
    * pool ({@code Shelley/Rules/Pool.hs:264-306}). Enforced unconditionally at mempool admission and
    * forge; monitored here on the follow path, like every newly-added rule, pending soak evidence.
    */
-  POOL_VRF_DUPLICATE("cardano.bean.poolVrfDuplicate.blockEnforce");
+  POOL_VRF_DUPLICATE("cardano.bean.poolVrfDuplicate.blockEnforce"),
+
+  /**
+   * D-BSIZE, {@code WrongBlockBodySizeBBODY}: the header's declared {@code block_body_size} must
+   * equal the actual body size ({@code validateBlockBodySize}, cardano-ledger {@code a8202cd7f3}
+   * and the Leios pin {@code d93c6546}, {@code Shelley/Rules/Bbody.hs:251-273}). Upstream measures
+   * the very bytes its body hash is taken over: the four verbatim segments of a segregated body
+   * ({@code Alonzo/BlockBody/Internal.hs:102,180-185}), the memoized bytes of a non-segregated
+   * Dijkstra body ({@code Dijkstra/BlockBody/Internal.hs:118-119}). Judged at the fetch boundary,
+   * once per received block, by {@code BlockValidator.judgeBlockBodySize}; not by the ledger.
+   */
+  BLOCK_BODY_SIZE("cardano.bean.blockBodySize.blockEnforce");
 
   private final String property;
 

@@ -40,6 +40,10 @@ import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import com.zw3rk.bean.ledger.conway.WitnessSet;
 import com.zw3rk.bean.ledger.conway.Witnessing;
+import com.zw3rk.bean.network.protocols.Point;
+import com.zw3rk.bean.network.protocols.ProtocolException;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
+import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
@@ -343,6 +347,54 @@ public final class BlockValidator {
   public long maxBlockBodySize() {
     ProtocolParams p = pparams;
     return p == null ? 0 : p.maxBlockBodySize();
+  }
+
+  /** D-BSIZE: whether a {@link MonitoredRule#BLOCK_BODY_SIZE} violation rejects the block. */
+  private volatile boolean blockBodySizeEnforce =
+      MonitoredRule.BLOCK_BODY_SIZE.enforcementConfigured();
+
+  /** Enable or disable block-path enforcement of {@link MonitoredRule#BLOCK_BODY_SIZE}. */
+  public void setBlockBodySizeEnforce(boolean enforce) {
+    this.blockBodySizeEnforce = enforce;
+  }
+
+  /**
+   * D-BSIZE: judge one received block against upstream BBODY's {@code WrongBlockBodySizeBBODY}
+   * ({@link FetchedBlockVerifier#verifyDeclaredBodySize}). Call it once per fetched block, after
+   * {@link FetchedBlockVerifier#verify} accepted it, at the follow's fetch boundary.
+   *
+   * <p>COUNT-ONLY by default ({@link MonitoredRule#BLOCK_BODY_SIZE}): a violation is counted,
+   * logged with both sizes, and the block proceeds as the chain says. Under {@code
+   * -Dcardano.bean.blockBodySize.blockEnforce=true} it throws the {@link ProtocolException}
+   * instead, which the fetch path treats like any other verification failure.
+   */
+  public void judgeBlockBodySize(BlockView view, Point point) {
+    String violation = null;
+    try {
+      FetchedBlockVerifier.verifyDeclaredBodySize(point, view);
+    } catch (ProtocolException mismatch) {
+      if (blockBodySizeEnforce) {
+        recordMonitored(MonitoredRule.BLOCK_BODY_SIZE, 1, 0, List.of());
+        throw mismatch;
+      }
+      violation = mismatch.getMessage();
+    }
+    recordMonitored(
+        MonitoredRule.BLOCK_BODY_SIZE,
+        1,
+        violation == null ? 0 : 1,
+        violation == null ? List.of() : List.of(violation));
+    if (violation != null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "⚠ "
+              + MonitoredRule.BLOCK_BODY_SIZE
+              + " divergence: "
+              + violation
+              + " (monitor-only; -D"
+              + MonitoredRule.BLOCK_BODY_SIZE.property()
+              + "=true enforces)");
+    }
   }
 
   /**
@@ -1498,12 +1550,12 @@ public final class BlockValidator {
   /**
    * Times {@code rule} actually compared a value on the block path, across every {@link #check}.
    */
-  public long monitoredJudged(MonitoredRule rule) {
+  public synchronized long monitoredJudged(MonitoredRule rule) {
     return monitoredJudged.getOrDefault(rule, 0L);
   }
 
   /** Count-mode failures of {@code rule} across every {@link #check}. */
-  public long monitoredDivergenceCount(MonitoredRule rule) {
+  public synchronized long monitoredDivergenceCount(MonitoredRule rule) {
     return monitoredDivergences.getOrDefault(rule, 0L);
   }
 
@@ -1511,7 +1563,7 @@ public final class BlockValidator {
    * The first {@link #DIVERGENCE_DETAIL_CAP} count-mode failures of {@code rule}. The message
    * carries the tx id, or is block-scoped. Later failures are counted and not stored.
    */
-  public List<String> monitoredDivergenceDetails(MonitoredRule rule) {
+  public synchronized List<String> monitoredDivergenceDetails(MonitoredRule rule) {
     return List.copyOf(monitoredDetails.getOrDefault(rule, List.of()));
   }
 
@@ -1559,8 +1611,13 @@ public final class BlockValidator {
         validator.scriptPlanDivergenceDetails());
   }
 
-  /** Lifetime fold of one rule. Package-visible so a test can feed 10k samples without a block. */
-  void recordMonitored(MonitoredRule rule, long judged, long divergences, List<String> details) {
+  /**
+   * Lifetime fold of one rule. Package-visible so a test can feed 10k samples without a block.
+   * Synchronized, with the readers above: D-BSIZE folds from the fetch thread while the ledger
+   * gate's monitor worker folds the per-block rules.
+   */
+  synchronized void recordMonitored(
+      MonitoredRule rule, long judged, long divergences, List<String> details) {
     monitoredJudged.merge(rule, judged, Long::sum);
     monitoredDivergences.merge(rule, divergences, Long::sum);
     if (!details.isEmpty()) {

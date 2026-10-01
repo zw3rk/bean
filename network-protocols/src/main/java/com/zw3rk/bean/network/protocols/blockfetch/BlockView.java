@@ -298,6 +298,36 @@ public record BlockView(
   }
 
   /**
+   * D-BSIZE: the actual body size upstream's BBODY compares with the header's declared {@code
+   * block_body_size} ({@code WrongBlockBodySizeBBODY}): the length of the body bytes the header's
+   * {@code block_body_hash} commits to.
+   *
+   * <ul>
+   *   <li><b>Segregated</b> (Alonzo→Conway, legacy segregated Leios RB): the summed verbatim
+   *       segments — upstream's {@code encCBORGroup} concatenates exactly those slices
+   *       (cardano-ledger {@code a8202cd7f3}, {@code Alonzo/BlockBody/Internal.hs:102,180-185}).
+   *   <li><b>Non-segregated Dijkstra</b>: the framing the header committed ({@link
+   *       DijkstraNonSegregatedBody#committedBodyLength}). Upstream measures and hashes the same
+   *       memoized bytes, so a verbatim-committed body counts as received; block 67555 (declared 66
+   *       007, received indefinite in 66 006 bytes) counts in its committed definite framing.
+   * </ul>
+   *
+   * <p>The received length alone is wrong for 67555's class, the definite length alone for every
+   * body the Haskell forger commits indefinite (more than 23 transactions).
+   */
+  public long committedBodySize() {
+    requireParsed();
+    if (isNonSegregatedDijkstra()) {
+      return DijkstraNonSegregatedBody.committedBodyLength(bodySegments.get(0), header.bodyHash());
+    }
+    long size = 0;
+    for (byte[] segment : bodySegments) {
+      size += segment.length;
+    }
+    return size;
+  }
+
+  /**
    * A compact, human-readable structural dump of the body-hash computation — for diagnosing a live
    * {@code block-fetch body hash mismatch} (which body construction / which segment diverges from
    * the header's committed hash). Names the era arm, the body shape, each segment's size + major

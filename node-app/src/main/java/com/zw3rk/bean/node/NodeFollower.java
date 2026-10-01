@@ -1590,6 +1590,9 @@ public final class NodeFollower {
    * block_body_size}, so it can never reject a canonical block the network already accepted; what
    * it stops is an adversarial leader announcing an oversized body to make us fetch it.
    *
+   * <p>D-BSIZE: the same validator judges the declared {@code block_body_size} of every block this
+   * boundary accepts ({@link BlockValidator#judgeBlockBodySize}, count-only by default).
+   *
    * @param blockValidator the live validator whose parameters carry the ceiling, or null ⇒ unwired
    */
   static DecodedBlock validateFetchedBlock(
@@ -1598,8 +1601,12 @@ public final class NodeFollower {
       BlockHeader expectedHeader,
       Point point,
       BlockValidator blockValidator) {
-    return validateFetchedBlock(
-        networkMagic, raw, expectedHeader, point, receiveBodyCeiling(blockValidator));
+    FetchedBlockVerifier.VerifiedBlock verified =
+        FetchedBlockVerifier.verify(raw, expectedHeader, point, receiveBodyCeiling(blockValidator));
+    if (blockValidator != null) {
+      blockValidator.judgeBlockBodySize(verified.view(), point);
+    }
+    return decodedVerifiedFetchedBlock(networkMagic, verified.view(), raw.length);
   }
 
   /**

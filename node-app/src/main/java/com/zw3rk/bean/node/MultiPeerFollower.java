@@ -72,6 +72,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -1060,6 +1061,15 @@ public final class MultiPeerFollower {
   /** AR4-02: wire the live maxBlockBodySize source (0 ⇒ ceiling not enforced). */
   public void setMaxBlockBodySize(java.util.function.LongSupplier source) {
     this.maxBlockBodySize = source == null ? () -> 0 : source;
+  }
+
+  // D-BSIZE: the per-block body-size judge (BlockValidator::judgeBlockBodySize). No-op until wired,
+  // so tests and unwired paths are unchanged.
+  private volatile BiConsumer<BlockView, Point> blockBodySizeJudge = (view, point) -> {};
+
+  /** D-BSIZE: wire the judge every verified fork block passes through (null ⇒ none). */
+  public void setBlockBodySizeJudge(BiConsumer<BlockView, Point> judge) {
+    this.blockBodySizeJudge = judge == null ? (view, point) -> {} : judge;
   }
 
   /**
@@ -5389,16 +5399,12 @@ public final class MultiPeerFollower {
         FetchedBlockVerifier.VerifiedBlock verified;
         try {
           verified =
-              FetchedBlockVerifier.verify(
+              verifyFetchedForkBlock(
                   fetchedBody,
                   h,
-                  Point.at(h.slot(), h.headerHash()),
-                  maxBlockBodySize.getAsLong()); // AR4-02: receive-side body-size ceiling
-          // H-06: the multi-peer network fetch is the other live follow boundary. Inspect Conway
-          // bytes before they enter ChainDb; do not apply Conway reject rules to staged Dijkstra
-          // codecs. Generic local replay remains unaffected.
-          enforceStrictWireForFetchedBlock(
-              verified.view(), StrictWireValidation.enforcementConfigured());
+                  maxBlockBodySize.getAsLong(), // AR4-02: receive-side body-size ceiling
+                  blockBodySizeJudge,
+                  StrictWireValidation.enforcementConfigured());
         } catch (RuntimeException corrupt) {
           logFetchFailure(
               headers,
@@ -5429,6 +5435,28 @@ public final class MultiPeerFollower {
       }
       return Optional.of(out);
     };
+  }
+
+  /**
+   * The multi-peer fetch boundary for one fork block: the CONS-3 binding of body to header with the
+   * AR4-02 ceiling, the D-BSIZE judge (count-only unless enforced), then the H-06 strict-wire gate.
+   * Package-visible so a test drives the sequence the fork fetch runs.
+   */
+  static FetchedBlockVerifier.VerifiedBlock verifyFetchedForkBlock(
+      byte[] fetchedBody,
+      BlockHeader h,
+      long maxBlockBodySize,
+      BiConsumer<BlockView, Point> bodySizeJudge,
+      boolean strictWireEnforce) {
+    Point point = Point.at(h.slot(), h.headerHash());
+    FetchedBlockVerifier.VerifiedBlock verified =
+        FetchedBlockVerifier.verify(fetchedBody, h, point, maxBlockBodySize);
+    bodySizeJudge.accept(verified.view(), point);
+    // H-06: the multi-peer network fetch is the other live follow boundary. Inspect Conway bytes
+    // before they enter ChainDb; do not apply Conway reject rules to staged Dijkstra codecs.
+    // Generic local replay remains unaffected.
+    enforceStrictWireForFetchedBlock(verified.view(), strictWireEnforce);
+    return verified;
   }
 
   /** Package-visible construction-site seam for the multi-peer H-06 fetched-body boundary. */
