@@ -2378,6 +2378,7 @@ public final class Mempool {
   }
 
   private Result admitInternal(byte[] standaloneTxCbor, boolean localOrigin) {
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PREAMBLE); // WS74-B: default-off probe
     if (fullValidation && !sigmaDependentStateReady.getAsBoolean()) {
       return observed(
           standaloneTxCbor,
@@ -2502,6 +2503,7 @@ public final class Mempool {
       if (rejected.isPresent()) {
         return rejected.get();
       }
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.COMMIT);
       store(tx, txId, localOrigin);
       return observed(standaloneTxCbor, txId, new Accepted(txId), TxObserver.Verdict.ACCEPTED);
     }
@@ -2655,6 +2657,7 @@ public final class Mempool {
    * only from {@link #admit}).
    */
   private Result admitWithEviction(Tx tx, byte[] txId, boolean localOrigin, byte[] rawTx) {
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.LEGACY_SHED); // WS74-B: default-off probe
     // 1. Choose the survivor suffix: evict the oldest held txs (arrival order) until the rest plus
     //    the candidate fit the byte budget. Computed over locals — nothing is mutated yet.
     List<Tx> held = new ArrayList<>(accepted.values()); // oldest first
@@ -2897,6 +2900,7 @@ public final class Mempool {
     }
     // 1. Decide the removal set — read-only; null means no shed within bounds => the I5-style
     //    O(1) reject with the pool bit-for-bit unchanged.
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_SELECT); // WS74-B: default-off probe
     LinkedHashSet<String> removal = selectShedRoots(true);
     boolean leafFallback = false;
     if (removal == null && capacityPolicy.atCapShed().leafFallbackArmed()) {
@@ -2915,6 +2919,7 @@ public final class Mempool {
     //    prior visible value. O(closure inputs + outputs).
     List<OverlayRestore> journal = new ArrayList<>();
     Optional<Result> rejected;
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_UNDO);
     try {
       // 2a. The members' produced outputs vanish: revert each to base visibility.
       for (String idHex : removal) {
@@ -2953,6 +2958,7 @@ public final class Mempool {
       //    validation error as a Rejected; the catch below covers the undo itself.
       rejected = rejectionOf(tx, txId, rawTx);
     } catch (RuntimeException e) {
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_RESTORE);
       restoreOverlay(overlay, journal);
       return observed(
           rawTx,
@@ -2961,11 +2967,13 @@ public final class Mempool {
           TxObserver.Verdict.INVALID);
     }
     if (rejected.isPresent()) {
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SHED_RESTORE);
       restoreOverlay(overlay, journal); // nothing else was touched — bit-for-bit unchanged
       return rejected.get();
     }
     // 4. Commit: drop the removal set through the store funnels (which keep every index exact)
     //    and store the candidate. One summary trace line replaces the legacy per-victim spam.
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.COMMIT);
     for (String idHex : removal) {
       Tx evicted = removeAccepted(idHex);
       localOriginIds.remove(idHex);
@@ -5540,6 +5548,7 @@ public final class Mempool {
     if (accountsPass != null || !stateful) {
       return validateInAccountsPass(tx); // already inside a pass, or nothing to sequence
     }
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.ACCOUNTS_PASS); // WS74-B: default-off probe
     beginAccountsPass(List.copyOf(accepted.values()), List.of(tx));
     try {
       return validateInAccountsPass(tx);
@@ -5560,6 +5569,7 @@ public final class Mempool {
     // remain unsupported (refused) as before. This is the mempool half of the M5 flip; the
     // block-follow path stays monitor-only until the zero-divergence soak (BlockValidator).
     if (tx.witnessSet().hasPlutus()) {
+      AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE2); // WS74-B: default-off probe
       // LED-1 / C2 / POOL-02 (mempool DoS): enforce the cheap declared exec-units cap BEFORE
       // phase-2 CEK evaluation. Phase2Validator.evaluateScripts evaluates each redeemer within its
       // ATTACKER-declared ExBudget(exUnitsSteps, exUnitsMem) — unclamped — so a non-terminating
@@ -5589,10 +5599,12 @@ public final class Mempool {
     // redeemers and datums and the cost models of the languages the tx runs. Checked for every tx,
     // not only Plutus ones: supplemental datums alone require the hash, and a hash with nothing to
     // bind is itself a failure.
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_INTEGRITY); // WS74-B: default-off
     Optional<Reject> integrity = checkScriptIntegrityHash(tx);
     if (integrity.isPresent()) {
       return integrity;
     }
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PRECHECKS);
     // POOL-2: bound the per-tx Ed25519 verification work (each witness is verified under the lock).
     if (tx.witnessSet().vkeyWitnesses().size() > MAX_WITNESSES) {
       return Optional.of(Reject.text("too many vkey witnesses (> " + MAX_WITNESSES + ")"));

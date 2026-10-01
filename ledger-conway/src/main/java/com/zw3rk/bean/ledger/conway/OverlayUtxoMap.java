@@ -54,7 +54,11 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
       return null;
     }
     UtxoEntry inOverlay = overlay.get(key);
-    return inOverlay != null ? inOverlay : base.get(key); // values are never null
+    if (inOverlay != null) {
+      return inOverlay; // values are never null
+    }
+    AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
+    return base.get(key);
   }
 
   @Override
@@ -80,6 +84,7 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
       return null; // already absent — nothing to remove, size unchanged
     }
     overlay.remove(key);
+    AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
     if (base.containsKey(key)) {
       tombstones.add(
           (Transaction.Input) key); // hide the base entry (key is an Input — prior != null)
@@ -101,6 +106,7 @@ public final class OverlayUtxoMap extends AbstractMap<Transaction.Input, UtxoEnt
     boolean wasVisible = get(key) != null;
     overlay.remove(key);
     tombstones.remove(key);
+    AdmissionCostProbe.baseLookup(); // WS74-B: default-off measurement hook
     boolean nowVisible = base.get(key) != null;
     if (wasVisible != nowVisible) {
       delta += nowVisible ? 1 : -1;

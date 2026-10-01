@@ -2877,9 +2877,14 @@ public final class LedgerValidator implements AdmissionRules {
 
   /** Validate (inputs, witnesses, conservation, min-UTxO, network) and apply a bare transaction. */
   public void applyTransaction(Transaction tx, WitnessSet witnessSet) {
+    // WS74-B: the AdmissionCostProbe markers below are default-off measurement hooks (no-ops).
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.INPUTS);
     requireInputs(tx);
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.WITNESSES);
     witnesses.requireWitnesses(tx, witnessSet, tx.inputs());
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.SCRIPT_PLAN);
     ScriptPurposePlan.enforce(tx, witnessSet, utxo, scriptPlanEnforce, protocolMajor);
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.PHASE1_RULES);
     witnesses.requireScriptWitnessesPresent(tx, witnessSet, tx.inputs()); // TX-10 (missing)
     witnesses.requireNoExtraneousScriptWitnesses(tx, witnessSet, tx.inputs()); // TX-10 (extraneous)
     // #204: the drain rule binds at admission too — a withdrawal that does not empty its account is
@@ -2930,6 +2935,7 @@ public final class LedgerValidator implements AdmissionRules {
     requireBodyNetworkId(tx);
     requireGovernanceProposals(tx); // GOV: proposal deposit + reward-account network
     requireDisallowedVoters(tx); // GOV: voter role allowed for the voted action type
+    AdmissionCostProbe.enter(AdmissionCostProbe.Phase.APPLY);
     spendAndProduce(tx);
     // #204: the tx is now accepted, so a pass judging later transactions must see its drains and
     // registrations — otherwise two held txs both "drain" the same account and the block is
