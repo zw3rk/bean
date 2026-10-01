@@ -73,13 +73,14 @@ import org.junit.jupiter.api.Test;
  * 4-element definite envelope {@code ConwayTx} accepts passes {@code inspectStandalone}; (c) every
  * accepted submission's {@code standaloneCborDijkstra()} round-trips through {@code
  * DijkstraTx.decodeTransaction} with identical part slices and {@code valid == true}; (d) whenever
- * both era decoders accept one envelope their part slices agree byte-for-byte; (e) the known,
- * documented divergences are pinned <em>positively</em> — {@code ConwayTx} ACCEPTS an
- * over-declared arity-5 header, {@code StrictTxArityCheck} REJECTS indefinite envelopes (both
- * era decoders reject them too, so the over-strictness adds no divergence), a 4-element {@code
- * is_valid == false} splits the era decoders, the 3-element Dijkstra shape splits the band from
- * the Conway-exact check, and auxiliary data without a declared hash splits the lenient decode
- * from {@code inspectStandalone} — so any silent tightening or loosening trips this test.
+ * both era decoders accept one envelope their part slices agree byte-for-byte; (e) the grammar
+ * facts and the known, documented divergences are pinned <em>positively</em> — every reader
+ * REJECTS an over-declared arity-5 header and ACCEPTS an indefinite envelope identically (owner
+ * approval 2026-10-01, C7, WS71: the upstream {@code decodeRecordNamed} grammar, one reader), a
+ * 4-element {@code is_valid == false} splits the era decoders, the 3-element Dijkstra shape splits
+ * the band from the Conway-exact check, and auxiliary data without a declared hash splits the
+ * lenient decode from {@code inspectStandalone} — so any silent tightening or loosening trips this
+ * test.
  *
  * <p><b>Corpus pairing rule</b>: {@code inspectStandalone} composes domain checks beyond the
  * envelope grammar ({@code StrictAuxiliaryDataCheck} binds carried auxiliary data to the body's
