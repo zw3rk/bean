@@ -133,7 +133,11 @@ public final class LedgerValidator implements AdmissionRules {
   // explicit runtime/test seam. Default OFF until the settled-history differential is clear.
   private boolean scriptPlanEnforce = ScriptPurposePlan.enforcementConfigured();
 
-  /** The opt-in property for {@link #scriptIntegrityEnforce}. */
+  /**
+   * The property for {@link #scriptIntegrityEnforce}: a kill-switch since WS65 (2026-10-01, owner
+   * decision — {@code =false} reverts to count-only); before that it was a pure opt-in ({@code
+   * =true} required).
+   */
   public static final String SCRIPT_INTEGRITY_BLOCK_ENFORCE =
       "cardano.bean.scriptIntegrity.blockEnforce";
 
@@ -146,13 +150,21 @@ public final class LedgerValidator implements AdmissionRules {
 
   /**
    * L-SDH: whether a {@code script_data_hash} mismatch on the block path rejects the transaction.
-   * Off by default ({@code -Dcardano.bean.scriptIntegrity.blockEnforce=true} opts in): the hash
-   * binds every live cost-model parameter, so a stale bean cost model would turn this rule into a
-   * reject of every Plutus transaction in every block. Until a follow soak shows zero mismatches
-   * the block path counts ({@link #scriptIntegrityDivergenceCount()}) and logs; the mempool
-   * enforces.
+   * The hash binds every live cost-model parameter, so a stale bean cost model would have turned
+   * this rule into a reject of every Plutus transaction in every block — WS65 (2026-10-01, owner
+   * decision): enforced by default now that a follow soak (SYNTHETIC-SOAK, 3,450 real
+   * mainnet/preprod/preview transactions) showed zero mismatches. {@code
+   * -Dcardano.bean.scriptIntegrity.blockEnforce=false} is the kill-switch back to count-only
+   * ({@link #scriptIntegrityDivergenceCount()}); the mempool enforces unconditionally,
+   * independently of this flag.
    */
-  private boolean scriptIntegrityEnforce = Boolean.getBoolean(SCRIPT_INTEGRITY_BLOCK_ENFORCE);
+  private boolean scriptIntegrityEnforce = defaultScriptIntegrityEnforce();
+
+  /** {@link #scriptIntegrityEnforce}'s default: true unless explicitly set to {@code false}. */
+  private static boolean defaultScriptIntegrityEnforce() {
+    String value = System.getProperty(SCRIPT_INTEGRITY_BLOCK_ENFORCE);
+    return value == null || Boolean.parseBoolean(value);
+  }
 
   /** L-SDH monitor counter: block transactions whose declared {@code script_data_hash} differed. */
   private long scriptIntegrityDivergences = 0;
