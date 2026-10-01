@@ -916,6 +916,12 @@ public final class NodeFollower {
           if (!running.getAsBoolean()) {
             return; // graceful shutdown
           }
+          if (disconnect instanceof FetchedBodyRejected rejected) {
+            // WS81 item 1: a peer's body failed its check — a per-connection failure, counted and
+            // logged with the peer. The try-with-resources has already closed the connection.
+            PeerThreadFailures.connectionFailed(
+                FETCHED_BODY_CHECK_ROLE, peerId, rejected.getCause(), () -> {});
+          }
           // Per-connection summary + the drop cause. The block count + uptime show whether the
           // connection made forward progress before dropping (it should, post
           // resume-from-live-point
@@ -1144,13 +1150,19 @@ public final class NodeFollower {
         try {
           // F-TARGETSIZE: pass the live ceiling, as the multi-peer path already does.
           out.add(
-              validateFetchedBlock(
+              fetchedBodyCheck.check(
                   networkMagic, blocks.get(i), bh.header(), bh.point(), blockValidator));
         } catch (RuntimeException corrupt) {
           lastError = corrupt; // a corrupt block in the run — re-fetch the whole range
           badPoint = bh.point();
           badRaw = blocks.get(i);
           clean = false;
+        } catch (Error checkFailed) {
+          // WS81 item 1: the body check is per-connection work (upstream: the BlockFetch client,
+          // Client.hs:257-258). An Error in it ends this peer's connection at once — the follow
+          // loop counts it and reconnects — instead of escaping the follow, which halts the node.
+          throw new FetchedBodyRejected(
+              "block-fetch body check failed at " + bh.point() + ": " + checkFailed, checkFailed);
         }
       }
       if (clean) {
@@ -1169,7 +1181,7 @@ public final class NodeFollower {
             lastError);
         dumpBadBlock(dumpDir, badPoint, badRaw);
       }
-      throw new ProtocolException(
+      String failed =
           "batch BlockFetch ["
               + from
               + ".."
@@ -1177,7 +1189,12 @@ public final class NodeFollower {
               + "] failed after "
               + BLOCK_FETCH_ATTEMPTS
               + " attempts: "
-              + (lastError != null ? lastError.getMessage() : "unknown"));
+              + (lastError != null ? lastError.getMessage() : "unknown");
+      // WS81: a body that failed its check ends the connection counted (FetchedBodyRejected); a
+      // reply that only came up short stays a plain protocol failure.
+      throw badRaw != null
+          ? new FetchedBodyRejected(failed, lastError)
+          : new ProtocolException(failed);
     }
     for (int i = 0; i < batch.size(); i++) {
       BufferedHeader bh = batch.get(i);
@@ -1540,6 +1557,61 @@ public final class NodeFollower {
 
   /** Block-fetch retry budget for one block when the bearer returns corrupt/truncated bytes. */
   private static final int BLOCK_FETCH_ATTEMPTS = 3;
+
+  /** WS81: the per-connection role a fetched body that fails its check is counted under. */
+  static final String FETCHED_BODY_CHECK_ROLE = MultiPeerFollower.FETCHED_BODY_CHECK_ROLE;
+
+  /**
+   * WS81 item 1 (owner decision 2026-10-01): a peer's fetched body failed its check — by an {@link
+   * Error} raised in the check, or by an exception on every one of the {@link
+   * #BLOCK_FETCH_ATTEMPTS} fetches of the run. As upstream, where the BlockFetch client throws on a
+   * body that does not match its header and only that peer's connection ends ({@code
+   * ouroboros-network-1.2.0.0} {@code ouroboros-network/lib/Ouroboros/Network/BlockFetch/Client.hs:
+   * 257-258}), it ends this connection: the follow loop counts it under {@link
+   * #FETCHED_BODY_CHECK_ROLE}, logs it with the peer, and reconnects. It is a {@link
+   * ProtocolException}, so every existing handler of a failed fetch treats it as before; before
+   * WS81 an Error in the check escaped the follow on {@code main}, which halts the node (WS78).
+   */
+  static final class FetchedBodyRejected extends ProtocolException {
+    FetchedBodyRejected(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
+  /**
+   * The fetch boundary's check of one fetched body against the header that named it ({@link
+   * #validateFetchedBlock(long, byte[], BlockHeader, Point, BlockValidator)}: CONS-3, AR4-02,
+   * D-BSIZE, H-06).
+   */
+  @FunctionalInterface
+  interface FetchedBodyCheck {
+    DecodedBlock check(
+        long networkMagic,
+        byte[] raw,
+        BlockHeader expectedHeader,
+        Point point,
+        BlockValidator blockValidator);
+  }
+
+  private static final FetchedBodyCheck PRODUCTION_BODY_CHECK = NodeFollower::validateFetchedBlock;
+
+  /**
+   * WS81 test seam: the check {@link #flushBatch} runs on each fetched body. Always {@link
+   * #PRODUCTION_BODY_CHECK} outside a test; a test swaps it with {@link
+   * #useFetchedBodyCheckForTest} to raise a failure inside the check and restores it after.
+   */
+  private static volatile FetchedBodyCheck fetchedBodyCheck = PRODUCTION_BODY_CHECK;
+
+  /**
+   * Swap the fetched-body check (WS81 test seam). {@code null} restores the production check.
+   *
+   * @return the previous check, for the test to restore
+   */
+  static FetchedBodyCheck useFetchedBodyCheckForTest(FetchedBodyCheck check) {
+    FetchedBodyCheck previous = fetchedBodyCheck;
+    fetchedBodyCheck = check == null ? PRODUCTION_BODY_CHECK : check;
+    return previous;
+  }
 
   /**
    * How many rolled-forward headers to buffer before fetching their blocks in ONE BlockFetch range
