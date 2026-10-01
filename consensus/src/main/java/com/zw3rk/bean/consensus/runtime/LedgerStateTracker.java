@@ -1191,6 +1191,17 @@ public final class LedgerStateTracker
     return ledgerState.poolDistributionForEpoch(epoch);
   }
 
+  /**
+   * L-CERT-SEATS: the Leios committee's candidate distribution for {@code epoch} — every pool
+   * registered at the governing snapshot's freeze instant, zero stake included, unlike {@link
+   * #poolDistributionForEpoch} ({@code nesPd}). See {@link
+   * LedgerState#leiosCommitteeDistributionForEpoch}. The sole source for both the certificate
+   * verifier and the producer's vote committee.
+   */
+  public synchronized Optional<PoolDistribution> leiosCommitteeDistributionForEpoch(long epoch) {
+    return ledgerState.leiosCommitteeDistributionForEpoch(epoch);
+  }
+
   @Override
   public synchronized long currentEpoch() {
     return ledgerState.currentEpoch();

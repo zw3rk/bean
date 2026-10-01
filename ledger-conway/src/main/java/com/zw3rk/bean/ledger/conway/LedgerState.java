@@ -3523,6 +3523,35 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * The Leios committee's <b>candidate</b> distribution governing {@code epoch} (L-CERT-SEATS) —
+   * same two epochs as {@link #poolDistributionForEpoch} ({@code set} for {@code currentEpoch},
+   * {@code mark} for {@code currentEpoch + 1}), but EVERY pool registered at the governing
+   * snapshot's freeze instant, zero delegators and zero stake included — cardano-ledger {@code
+   * d93c6546}'s {@code leiosCandidates (ssStakePoolsSnapShot ...)}, which carries no {@code
+   * spssNumDelegators} filter unlike {@code calculatePoolDistr'} (the source of {@code
+   * poolDistributionForEpoch}/{@code nesPd}; {@code
+   * State/SnapShots.hs:506-516,600-605,619-631,654}). The one source both the certificate verifier
+   * and the producer's vote committee must build from ({@link
+   * com.zw3rk.bean.ledger.conway.StakeSnapshots#leiosCandidateDistributionOf}) — fixing it
+   * here fixes both call sites.
+   */
+  public Optional<PoolDistribution> leiosCommitteeDistributionForEpoch(long epoch) {
+    if (snapshots == null) {
+      return Optional.empty();
+    }
+    long current = snapshots.currentEpoch();
+    if (epoch == current) {
+      return Optional.of(
+          StakeSnapshots.leiosCandidateDistributionOf(snapshots.set(), registeredPools));
+    }
+    if (epoch == current + 1) {
+      return Optional.of(
+          StakeSnapshots.leiosCandidateDistributionOf(snapshots.mark(), registeredPools));
+    }
+    return Optional.empty();
+  }
+
+  /**
    * One registered pool's absolute <b>active stake</b> in the live total-stake-fraction
    * distribution ({@code GetStakeDistribution2}): its 28-byte id, the live sum of its delegators'
    * UTxO + reward stake, and its 32-byte VRF key hash. The relative stake the query reports is

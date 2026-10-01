@@ -146,4 +146,47 @@ public final class StakeSnapshots {
     }
     return new PoolDistribution(pools, totalActiveStake);
   }
+
+  /**
+   * Aggregate a stake snapshot into the Leios committee's <b>candidate</b> distribution
+   * (L-CERT-SEATS) — distinct from {@link #distributionOf}, which mirrors {@code nesPd} for VRF
+   * leader election.
+   *
+   * <p>Upstream builds the two from the same frozen {@code ssStakePoolsSnapShot} but with
+   * different filters (cardano-ledger {@code d93c6546}): {@code calculatePoolDistr'} keeps a pool
+   * only if {@code spssNumDelegators > 0} ({@code State/SnapShots.hs:654}), while {@code
+   * mkSetSnapShot} seats the Leios committee from {@code leiosCandidates (ssStakePoolsSnapShot
+   * msSnapShot)} with no such filter — {@code leiosCandidates}/{@code resetStakePoolsSnapShot}
+   * map over EVERY registered pool of {@code psStakePools}, zero delegators and zero stake
+   * included (alias {@code snapShotFromInstantStake}, {@code
+   * SnapShots.hs:506-516,600-605,619-631}). {@code seatedLeiosCandidates} then seats by {@code
+   * (Down stake, poolId)}, so an unstaked pool is seated last, never dropped ({@code
+   * LeiosCommittee.hs:89-101}).
+   *
+   * <p>bean's frozen pool set ({@link StakeSnapshot#poolVrfs()}, or the live registration map for
+   * a legacy source with none) already carries EVERY registered pool — {@link #distributionOf}
+   * just never visits the ones absent from {@link StakeSnapshot#stakeByPool()} (no delegated
+   * credential at all). This method visits the pool set directly instead, defaulting a pool's
+   * stake to zero when {@code stakeByPool} has no entry for it, so every registered pool becomes
+   * exactly one {@link PoolDistribution.PoolStake} candidate for {@link
+   * com.zw3rk.bean.consensus.leios.LeiosSeatCommittee} to seat — matching {@code
+   * leiosCandidates} precisely. The quorum denominator is the SAME {@code totalActiveStake} {@link
+   * #distributionOf} computes (the sum of delegated stake only): a zero-stake candidate
+   * contributes nothing to it, so adding one never changes the figure every peer agrees on.
+   */
+  public static PoolDistribution leiosCandidateDistributionOf(
+      StakeSnapshot snapshot, Map<String, byte[]> vrfByPool) {
+    Map<String, byte[]> poolSet = snapshot.poolVrfs() != null ? snapshot.poolVrfs() : vrfByPool;
+    Map<String, Long> byPool = snapshot.stakeByPool();
+    long totalActiveStake = byPool.values().stream().mapToLong(Long::longValue).sum();
+    List<PoolDistribution.PoolStake> pools = new ArrayList<>();
+    HexFormat hex = HexFormat.of();
+    for (Map.Entry<String, byte[]> e : poolSet.entrySet()) {
+      long stake = byPool.getOrDefault(e.getKey(), 0L);
+      pools.add(
+          new PoolDistribution.PoolStake(
+              hex.parseHex(e.getKey()), e.getValue(), stake, totalActiveStake, stake));
+    }
+    return new PoolDistribution(pools, totalActiveStake);
+  }
 }

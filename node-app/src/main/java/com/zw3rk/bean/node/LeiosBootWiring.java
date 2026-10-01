@@ -458,7 +458,9 @@ final class LeiosBootWiring {
     }
     try {
       long epoch = tracker.ledgerState().currentEpoch();
-      Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
+      // L-CERT-SEATS: the committee candidate set, not nesPd — every registered pool, zero
+      // stake included (see LedgerState#leiosCommitteeDistributionForEpoch).
+      Optional<PoolDistribution> pd = tracker.leiosCommitteeDistributionForEpoch(epoch);
       if (pd.isEmpty() || pd.get().pools().isEmpty()) {
         LOG.log(
             System.Logger.Level.WARNING,
@@ -576,9 +578,11 @@ final class LeiosBootWiring {
             epoch -> {
               // Under the tracker's fold monitor: the status loop warms the cache off the follow
               // thread, and the join reads several ledger maps that must describe one state.
+              // L-CERT-SEATS: the committee candidate set, not nesPd — every registered pool,
+              // zero stake included (see LedgerState#leiosCommitteeDistributionForEpoch).
               synchronized (tracker) {
                 return tracker
-                    .poolDistributionForEpoch(epoch)
+                    .leiosCommitteeDistributionForEpoch(epoch)
                     .filter(pd -> !pd.pools().isEmpty())
                     .flatMap(pd -> leiosCertCommitteeDistribution(tracker, pd, epoch, maxKeyAge));
               }
@@ -689,7 +693,11 @@ final class LeiosBootWiring {
                 try {
                   long epoch = tracker.ledgerState().currentEpoch();
                   if (refresher.pending(epoch)) {
-                    Optional<PoolDistribution> pd = tracker.poolDistributionForEpoch(epoch);
+                    // L-CERT-SEATS: the committee candidate set, not nesPd — every registered
+                    // pool, zero stake included (see
+                    // LedgerState#leiosCommitteeDistributionForEpoch).
+                    Optional<PoolDistribution> pd =
+                        tracker.leiosCommitteeDistributionForEpoch(epoch);
                     if (pd.isPresent() && !pd.get().pools().isEmpty()) {
                       PoolDistribution dist = pd.get();
                       refresher.onEpoch(

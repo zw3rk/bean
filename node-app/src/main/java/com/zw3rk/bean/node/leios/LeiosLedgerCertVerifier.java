@@ -53,7 +53,8 @@ import java.util.function.LongUnaryOperator;
  *
  * <ul>
  *   <li><b>Stake and pool set</b>: that snapshot — bean's {@code set} while the ledger is in {@code
- *       E} ({@code poolDistributionForEpoch(E)}).
+ *       E} ({@code leiosCommitteeDistributionForEpoch(E)}: every registered pool, zero stake
+ *       included, unlike {@code poolDistributionForEpoch}/{@code nesPd} — L-CERT-SEATS).
  *   <li><b>Keys (C2)</b>: the {@code leios_key} in the pool state frozen into that snapshot, not
  *       the live registration — {@link #frozenKeyLookup}. A key is honoured while {@code E <
  *       bksRegisteredIn + maxKeyAge}; {@code bksRegisteredIn} is the epoch the registration took
