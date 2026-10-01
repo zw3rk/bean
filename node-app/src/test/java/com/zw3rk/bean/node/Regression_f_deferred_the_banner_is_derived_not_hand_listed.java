@@ -35,16 +35,16 @@ import org.junit.jupiter.api.Test;
  *
  * <p>{@code DeferredRules.CURRENT} was one hand-written list annotated "verified against the code,
  * 2026-06". Three months later it was wrong in both directions: it still listed governance vote
- * semantics and pool-registration conservation, which the boot now <em>requires</em>, and it omitted
- * rules that really are open (the block-path {@code auxiliary_data_hash} binding, the segregated
- * body-vector invariants, the declared-equals-actual {@code block_body_size} half, {@code
- * validCommitteeTerm}). A banner whose whole job is honesty had become the least trustworthy line
- * of the startup log, and nothing could notice — which is exactly what a hand-list does.
+ * semantics and pool-registration conservation, which the boot now <em>requires</em>, and it
+ * omitted rules that really are open (the block-path {@code auxiliary_data_hash} binding, the
+ * segregated body-vector invariants, the declared-equals-actual {@code block_body_size} half,
+ * {@code validCommitteeTerm}). A banner whose whole job is honesty had become the least trustworthy
+ * line of the startup log, and nothing could notice — which is exactly what a hand-list does.
  *
- * <p>Two properties are pinned here. Rules with a runtime switch drop out of the list by
- * themselves once armed. Rules with no switch are constants in the catalogue, so this test
- * exercises one of them against the real code and goes red the day it starts being enforced,
- * forcing the catalogue to be updated with it.
+ * <p>Two properties are pinned here. Rules with a runtime switch drop out of the list by themselves
+ * once armed. Rules with no switch are constants in the catalogue, so this test exercises one of
+ * them against the real code and goes red the day it starts being enforced, forcing the catalogue
+ * to be updated with it.
  */
 final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
 
@@ -92,29 +92,32 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
     assertTrue(reported.contains("auxiliary_data_hash (block path)"), "D-AUX: " + reported);
     assertTrue(
         reported.contains("segregated body vector arity (block path)"), "D-BVEC: " + reported);
-    assertTrue(
-        reported.contains("block_body_size declared-equals-actual"), "D-BSIZE: " + reported);
+    assertTrue(reported.contains("block_body_size declared-equals-actual"), "D-BSIZE: " + reported);
     assertTrue(reported.contains("validCommitteeTerm"), "validCommitteeTerm: " + reported);
   }
 
-  /** (+) And the two strict-wire rules drop out together when that boundary is enforced. */
+  /**
+   * (+) And the two strict-wire rules drop out together when that boundary is enforced.
+   *
+   * <p>Owner approval 2026-10-01 (WS65 pinned defaults): "script_data_hash" is no longer in the
+   * expected list — L-SDH's {@code scriptIntegrity.blockEnforce} is now default-on (a kill-switch),
+   * so {@code DeferredRules.CATALOGUE} no longer carries it at all (CLOSED unconditionally, like
+   * the HE-C6 phase-2 precedent), independently of this posture's switches.
+   */
   @Test
   void theStrictWireRulesDropOutWhenThatBoundaryIsEnforced() {
     Posture enforcing = new Posture(true, true, true, true);
 
     assertEquals(
-        List.of(
-            "script_data_hash",
-            "block_body_size declared-equals-actual",
-            "validCommitteeTerm"),
+        List.of("block_body_size declared-equals-actual", "validCommitteeTerm"),
         names(enforcing),
         "with every switch armed, only the rules with no switch remain");
   }
 
   /**
    * (+) TEST PIN for a rule with no runtime switch. {@code block_body_size} declared-equals-actual
-   * is listed as open, so a block whose header declares a size its body does not have must still
-   * be accepted. When someone implements WrongBlockBodySizeBBODY this goes red, and the catalogue
+   * is listed as open, so a block whose header declares a size its body does not have must still be
+   * accepted. When someone implements WrongBlockBodySizeBBODY this goes red, and the catalogue
    * entry above has to go with it — which is the point: a constant entry cannot silently rot.
    */
   @Test
@@ -130,8 +133,7 @@ final class Regression_f_deferred_the_banner_is_derived_not_hand_listed {
   /** (+) Every catalogue entry, not just the unwired ones, still names a reason and a plan step. */
   @Test
   void everyEntryNamesItsReasonAndClosingStep() {
-    for (Posture posture :
-        List.of(Posture.UNWIRED, new Posture(true, true, true, true))) {
+    for (Posture posture : List.of(Posture.UNWIRED, new Posture(true, true, true, true))) {
       for (Deferred d : DeferredRules.deferred(posture)) {
         assertFalse(d.rule().isBlank(), "rule named");
         assertFalse(d.reason().isBlank(), "reason given: " + d.rule());
