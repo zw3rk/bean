@@ -148,13 +148,13 @@ public final class Handshake {
    * Decode {@code MsgProposeVersions}: the peer's offered {@code version => data} map, restricted
    * to the versions we know ({@code [MIN_VERSION, HandshakeClient.MAX_VERSION]}).
    *
-   * <p>N-HS-RESIDUE: this follows ouroboros-network's {@code decodeVersions}
-   * ({@code ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs} at
-   * {@code a3d8017e7}). The table is read with {@code decodeMapLen}, so it must be definite. Each key
-   * and value is read as a term; a key the version codec does not recognise is skipped with its
-   * value. The recognised keys must be strictly ascending, or the message fails ("unordered
-   * version"), which also refuses a repeated version. A version's data is decoded only when that
-   * version is chosen ({@code acceptOrRefuse}), so data that does not decode is kept as {@link
+   * <p>N-HS-RESIDUE: this follows ouroboros-network's {@code decodeVersions} ({@code
+   * ouroboros-network/framework/lib/Ouroboros/Network/Protocol/Handshake/Codec.hs} at {@code
+   * a3d8017e7}). The table is read with {@code decodeMapLen}, so it must be definite. Each key and
+   * value is read as a term; a key the version codec does not recognise is skipped with its value.
+   * The recognised keys must be strictly ascending, or the message fails ("unordered version"),
+   * which also refuses a repeated version. A version's data is decoded only when that version is
+   * chosen ({@code acceptOrRefuse}), so data that does not decode is kept as {@link
    * VersionData#malformed} and answered with {@code HandshakeDecodeError} if it is picked.
    *
    * <p>cardano-node and cardano-cli encode the table with {@code encodeVersions}, a definite map in
@@ -255,8 +255,25 @@ public final class Handshake {
   }
 
   /**
-   * Encode {@code MsgRefuse} with {@code HandshakeDecodeError}: {@code [2, [1, version, text]]}, the
-   * reply {@code acceptOrRefuse} gives when the chosen version's data does not decode.
+   * Encode {@code MsgRefuse} with {@code Refused}: {@code [2, [2, version, text]]} — the reply
+   * {@code acceptOrRefuse} gives when the chosen (greatest common) version's data decodes but
+   * {@code acceptableVersion} refuses it, e.g. a network-magic mismatch (HS-MAGIC-N2C; owner
+   * decision 2026-10-01). Verified against {@code cddl/specs/handshake-node-to-node.cddl}'s {@code
+   * refuseReasonRefused = [2, versionNumber, tstr]} and {@code
+   * Ouroboros.Network.Protocol.Handshake.Codec}'s {@code encodeRefuseReason} ({@code
+   * ouroboros-network-framework-0.19.2.0}), which encodes it with the same arity-3 shape as {@link
+   * #refuseDecodeError}, just tag 2 instead of 1.
+   */
+  public static byte[] refuseRefused(int version, String reason) {
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(2).writeUInt(TAG_REFUSE); // MsgRefuse
+    w.writeArrayHeader(3).writeUInt(2).writeUInt(version).writeText(reason);
+    return w.toByteArray();
+  }
+
+  /**
+   * Encode {@code MsgRefuse} with {@code HandshakeDecodeError}: {@code [2, [1, version, text]]},
+   * the reply {@code acceptOrRefuse} gives when the chosen version's data does not decode.
    */
   public static byte[] refuseDecodeError(int version, String reason) {
     CborWriter w = new CborWriter();

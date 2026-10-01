@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.handshake;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -106,5 +107,36 @@ final class Regression_hs_magic_n2c_strict {
             + NodeToClientHandshake.MIN_VERSION
             + " — got "
             + result);
+  }
+
+  /**
+   * (+) the wire code for this refusal must be upstream's {@code Refused} (2), not {@code
+   * VersionMismatch} (0) — {@link NodeToClientHandshake#decodeResponse} collapses both to "peer
+   * refused the handshake" (it never surfaces the distinction), so this reads the raw CBOR
+   * directly, as other handshake tests already do for similar wire-level checks.
+   */
+  @Test
+  @Timeout(15)
+  void refusalWireCodeIsRefusedNotVersionMismatch() throws IOException {
+    MuxChannel[] channels = handshakeChannels();
+    channels[0].send(mixedMagicProposal());
+    NodeToClientHandshake.respond(channels[1], OUR_MAGIC);
+    long refuseReasonCode =
+        channels[0].receive(
+            r -> {
+              r.readArrayHeader(); // [2, refuseReason]
+              long tag = r.readUInt();
+              if (tag != 2) {
+                throw new AssertionError("expected MsgRefuse (2), got " + tag);
+              }
+              r.readArrayHeader(); // refuseReason's own array
+              return r.readUInt(); // refuseReason code
+            },
+            5_000_000_000L);
+    assertEquals(
+        2L,
+        refuseReasonCode,
+        "upstream's Refused (code 2) for a magic mismatch at the greatest common version, not"
+            + " VersionMismatch (code 0)");
   }
 }

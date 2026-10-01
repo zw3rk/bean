@@ -23,21 +23,29 @@ import java.util.NavigableMap;
 
 /**
  * Drives the responder side of the handshake: decode the peer's proposed versions and accept the
- * highest one we both support whose network magic matches ours, otherwise refuse with a
- * VersionMismatch. The mirror of {@link HandshakeClient}.
+ * highest one we both support whose network magic matches ours; otherwise refuse with {@code
+ * Refused} when a common version number existed, or {@code VersionMismatch} when none did
+ * (HS-MAGIC-N2C). The mirror of {@link HandshakeClient}.
  *
  * <p><b>HS-MAGIC-FALLBACK:</b> upstream picks the single greatest version both sides claim to
- * support — a plain version-NUMBER intersection, ignoring magic (ouroboros-network-framework
- * {@code Protocol/Handshake/Client.hs} {@code acceptOrRefuse}, {@code lookupGreatestCommonKey}) —
- * and decides accept/refuse for THAT version alone; its magic check
- * ({@code Ouroboros.Network.NodeToNode.Version}'s {@code acceptableVersion}) refuses the WHOLE
- * handshake on a mismatch, it never retries a lower version. {@link #decide} is upstream-exact by
- * default. The one exception is {@code
- * com.zw3rk.bean.network.protocols.relay.RelayServer}'s multi-network dispatch, which must
- * pass {@code allowMagicFallback = true} to its own {@link #decide} call so a peer whose proposal
- * names an unrelated magic at a higher version than one this listener owns is still served —
- * every other listener (plain node, producer, a single-network relay) gets the strict, Refused-
- * on-mismatch behaviour.
+ * support — a plain version-NUMBER intersection, ignoring magic (ouroboros-network-framework {@code
+ * Protocol/Handshake/Client.hs} {@code acceptOrRefuse}, {@code lookupGreatestCommonKey}) — and
+ * decides accept/refuse for THAT version alone; its magic check ({@code
+ * Ouroboros.Network.NodeToNode.Version}'s {@code acceptableVersion}) refuses the WHOLE handshake on
+ * a mismatch, it never retries a lower version. {@link #decide} is upstream-exact by default. The
+ * one exception is {@code com.zw3rk.bean.network.protocols.relay.RelayServer}'s multi-network
+ * dispatch, which must pass {@code allowMagicFallback = true} to its own {@link #decide} call so a
+ * peer whose proposal names an unrelated magic at a higher version than one this listener owns is
+ * still served — every other listener (plain node, producer, a single-network relay) gets the
+ * strict, Refused-on-mismatch behaviour.
+ *
+ * <p><b>HS-MAGIC-N2C (owner decision 2026-10-01):</b> the magic-mismatch refusal above is wire code
+ * 2 ({@code Refused}), matching upstream's {@code acceptOrRefuse} {@code Refuse err -> Left
+ * (Refused vNumber err)} — never wire code 0 ({@code VersionMismatch}), which upstream reserves for
+ * its {@code Nothing} case (no version NUMBER in common at all). This applies whether the magic
+ * mismatch is decided immediately (the strict, non-fallback path) or only after the relay's
+ * magic-fallback scan above exhausts every lower candidate too — from the wire's perspective both
+ * are "the greatest common version's magic did not match".
  */
 public final class HandshakeServer {
 
@@ -47,9 +55,9 @@ public final class HandshakeServer {
    * BEAN-AR-20260818-03 — <b>total wall-clock budget for receiving a peer's proposal</b>, used by
    * every overload that does not name its own. A socket read timeout cannot bound this: {@code
    * SO_TIMEOUT} restarts on any read that returns ≥ 1 byte, so a peer dribbling one byte per window
-   * never trips it and holds its inbound connection slot until the reassembly cap tears the link
-   * (≈ 15.8 h on the 5 760-byte handshake cap) — instantly renewable, and only 8 source IPs are
-   * needed to park all 256 slots. The proposal is the peer's <em>first</em> message and it is sent
+   * never trips it and holds its inbound connection slot until the reassembly cap tears the link (≈
+   * 15.8 h on the 5 760-byte handshake cap) — instantly renewable, and only 8 source IPs are needed
+   * to park all 256 slots. The proposal is the peer's <em>first</em> message and it is sent
    * immediately on connect, so the honest cost is one network round trip: upstream
    * ouroboros-network allows 10 s for the whole handshake, and 60 s here is 6× that — no conforming
    * peer can need it, while the adversarial hold drops from hours to a minute.
@@ -66,7 +74,10 @@ public final class HandshakeServer {
   public static HandshakeResult respond(
       MuxChannel handshakeChannel, long networkMagic, int peerSharing) {
     return respond(
-        handshakeChannel, networkMagic, Handshake.MIN_VERSION, HandshakeClient.MAX_VERSION,
+        handshakeChannel,
+        networkMagic,
+        Handshake.MIN_VERSION,
+        HandshakeClient.MAX_VERSION,
         peerSharing);
   }
 
@@ -95,7 +106,10 @@ public final class HandshakeServer {
 
   /** As above, advertising our {@code peerSharing} willingness (0 disabled / 1 enabled). */
   public static HandshakeResult respond(
-      MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion,
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
       int peerSharing) {
     return respond(
         handshakeChannel,
@@ -117,8 +131,12 @@ public final class HandshakeServer {
    *     first
    */
   public static HandshakeResult respond(
-      MuxChannel handshakeChannel, long networkMagic, int minVersion, int maxVersion,
-      int peerSharing, long proposalTimeoutNanos) {
+      MuxChannel handshakeChannel,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      int peerSharing,
+      long proposalTimeoutNanos) {
     NavigableMap<Integer, VersionData> proposal =
         receiveProposal(handshakeChannel, proposalTimeoutNanos);
     return decide(handshakeChannel, proposal, networkMagic, minVersion, maxVersion, peerSharing);
@@ -130,9 +148,9 @@ public final class HandshakeServer {
    * {@link #decide} so a caller that owns more than one network magic can inspect the proposal
    * before choosing which network's rules — and which reply channel state — should answer it.
    *
-   * @throws com.zw3rk.bean.network.mux.MuxException if the proposal is not complete within
-   *     the budget (the caller's teardown then frees the connection slot), or if the channel
-   *     closes first
+   * @throws com.zw3rk.bean.network.mux.MuxException if the proposal is not complete within the
+   *     budget (the caller's teardown then frees the connection slot), or if the channel closes
+   *     first
    */
   public static NavigableMap<Integer, VersionData> receiveProposal(
       MuxChannel handshakeChannel, long proposalTimeoutNanos) {
@@ -140,16 +158,19 @@ public final class HandshakeServer {
   }
 
   /**
-   * Decide-only phase of the responder handshake: given an already-received {@code proposal},
-   * find the single greatest version both sides claim to support, answer a query probe (N2N-11),
-   * accept, or refuse — verbatim the second half of the original combined {@code respond},
-   * extracted so {@link #receiveProposal} can run first. Upstream-exact (HS-MAGIC-FALLBACK):
-   * equivalent to {@code decide(.., allowMagicFallback = false)}; see that overload and the class
-   * javadoc.
+   * Decide-only phase of the responder handshake: given an already-received {@code proposal}, find
+   * the single greatest version both sides claim to support, answer a query probe (N2N-11), accept,
+   * or refuse — verbatim the second half of the original combined {@code respond}, extracted so
+   * {@link #receiveProposal} can run first. Upstream-exact (HS-MAGIC-FALLBACK): equivalent to
+   * {@code decide(.., allowMagicFallback = false)}; see that overload and the class javadoc.
    */
   public static HandshakeResult decide(
-      MuxChannel handshakeChannel, NavigableMap<Integer, VersionData> proposal, long networkMagic,
-      int minVersion, int maxVersion, int peerSharing) {
+      MuxChannel handshakeChannel,
+      NavigableMap<Integer, VersionData> proposal,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      int peerSharing) {
     return decide(
         handshakeChannel, proposal, networkMagic, minVersion, maxVersion, peerSharing, false);
   }
@@ -165,21 +186,27 @@ public final class HandshakeServer {
    * refuses the WHOLE handshake. No lower version is ever considered once the greatest common one
    * is found. This is what every listener except the one below must use.
    *
-   * <p>{@code true}: after a magic mismatch at the greatest common version, keep scanning
-   * downward for a LOWER common version whose magic does match, instead of refusing immediately.
-   * Upstream has no such step. It exists only for {@code
+   * <p>{@code true}: after a magic mismatch at the greatest common version, keep scanning downward
+   * for a LOWER common version whose magic does match, instead of refusing immediately. Upstream
+   * has no such step. It exists only for {@code
    * com.zw3rk.bean.network.protocols.relay.RelayServer}'s multi-network dispatch: {@code
    * dispatchMagic} performs this identical descending scan to CHOOSE which network's magic to
    * decide against in the first place (so a peer whose proposal's top version names an unrelated/
    * foreign magic, but a lower version names a network this listener owns, is dispatched to that
    * owned network); this overload is what lets the ensuing {@code decide} call actually land the
-   * peer there instead of re-refusing on the top version it was already passed over for. Never
-   * pass {@code true} for a plain node, producer, or single-network relay listener.
+   * peer there instead of re-refusing on the top version it was already passed over for. Never pass
+   * {@code true} for a plain node, producer, or single-network relay listener.
    */
   public static HandshakeResult decide(
-      MuxChannel handshakeChannel, NavigableMap<Integer, VersionData> proposal, long networkMagic,
-      int minVersion, int maxVersion, int peerSharing, boolean allowMagicFallback) {
+      MuxChannel handshakeChannel,
+      NavigableMap<Integer, VersionData> proposal,
+      long networkMagic,
+      int minVersion,
+      int maxVersion,
+      int peerSharing,
+      boolean allowMagicFallback) {
     // Prefer the highest mutually-supported version with a matching network magic.
+    int greatestCommonVersion = -1;
     for (int version = maxVersion; version >= minVersion; version--) {
       VersionData offered = proposal.get(version);
       if (offered == null) {
@@ -191,6 +218,14 @@ public final class HandshakeServer {
         handshakeChannel.send(Handshake.refuseDecodeError(version, offered.decodeError()));
         return new HandshakeResult.Refused(
             "handshake decode error for version " + version + ": " + offered.decodeError());
+      }
+      if (greatestCommonVersion < 0) {
+        // HS-MAGIC-N2C (owner decision 2026-10-01): `version` is the single greatest version
+        // both sides claim to support (ouroboros-network's lookupGreatestCommonKey). A magic
+        // mismatch here is upstream's `Refused`, never `VersionMismatch` (reserved below for
+        // when no version number overlaps at all) — whether decided immediately (strict) or
+        // only once the relay's magic-fallback scan below also finds no lower candidate.
+        greatestCommonVersion = version;
       }
       if (offered.networkMagic() == networkMagic) {
         // N2N-11: a proposal with the query flag set is a capability probe — reply with
@@ -211,6 +246,23 @@ public final class HandshakeServer {
         break;
       }
     }
+    if (greatestCommonVersion >= 0) {
+      // HS-MAGIC-N2C: a common version number existed (greatestCommonVersion) but no magic ever
+      // matched — upstream's acceptableVersion (NodeToNode/Version.hs) refuses with `Refused
+      // vNumber reason`, never `VersionMismatch` (that reason lists OUR whole supported range,
+      // which is only right when no version number overlaps at all; see the branch below). Keyed
+      // to the greatest common version, exactly as upstream decides it — whether this is the
+      // immediate strict refusal or the relay's magic-fallback scan found nothing either.
+      String reason =
+          "network magic "
+              + networkMagic
+              + " refused at version "
+              + greatestCommonVersion
+              + "; peer offered "
+              + describe(proposal);
+      handshakeChannel.send(Handshake.refuseRefused(greatestCommonVersion, reason));
+      return new HandshakeResult.Refused(reason);
+    }
     List<Integer> supported = new ArrayList<>();
     for (int version = minVersion; version <= maxVersion; version++) {
       supported.add(version);
@@ -226,7 +278,9 @@ public final class HandshakeServer {
             + describe(proposal));
   }
 
-  /** Compact, log-friendly summary of a peer's proposal: its version range and distinct magic(s). */
+  /**
+   * Compact, log-friendly summary of a peer's proposal: its version range and distinct magic(s).
+   */
   private static String describe(NavigableMap<Integer, VersionData> proposal) {
     if (proposal.isEmpty()) {
       return "nothing (empty proposal)";

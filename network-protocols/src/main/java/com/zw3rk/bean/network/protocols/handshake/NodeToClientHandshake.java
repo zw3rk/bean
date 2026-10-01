@@ -41,8 +41,9 @@ import java.util.TreeMap;
  * version both sides claim to support — never a lower one, even when its magic would match
  * (HS-MAGIC-N2C: N2C has no multi-network dispatch, unlike {@code
  * com.zw3rk.bean.network.protocols.relay.RelayServer}'s N2N dispatch, so it is always
- * upstream-exact), else refuse with a {@code VersionMismatch}. The client-side methods exist for
- * loopback tests.
+ * upstream-exact). A magic match accepts; a mismatch at that version refuses with {@code Refused};
+ * no common version number at all refuses with {@code VersionMismatch} (owner decision 2026-10-01).
+ * The client-side methods exist for loopback tests.
  */
 public final class NodeToClientHandshake {
 
@@ -115,6 +116,20 @@ public final class NodeToClientHandshake {
     return w.toByteArray();
   }
 
+  /**
+   * {@code MsgRefuse} with {@code Refused}: {@code [2, [2, version, text]]} — the reply {@code
+   * acceptOrRefuse} gives when the chosen (greatest common) version's data decodes but {@code
+   * acceptableVersion} refuses it, e.g. a network-magic mismatch (HS-MAGIC-N2C; owner decision
+   * 2026-10-01). Same arity-3 refuseReason shape as {@link #refuseDecodeError}, tag 2 not 1; see
+   * {@link Handshake#refuseRefused} for the primary-source citation (the N2N and N2C handshakes
+   * share the same {@code RefuseReason} codec).
+   */
+  public static byte[] refuseRefused(int version, String reason) {
+    CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2); // MsgRefuse
+    w.writeArrayHeader(3).writeUInt(2).writeUInt(VERSION_FLAG | version).writeText(reason);
+    return w.toByteArray();
+  }
+
   /** {@code MsgRefuse} with a {@code VersionMismatch} listing the versions we support. */
   public static byte[] refuseVersionMismatch(List<Integer> supportedVersions) {
     CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(2); // MsgRefuse
@@ -141,6 +156,7 @@ public final class NodeToClientHandshake {
    */
   public static Result respond(MuxChannel handshake, long networkMagic) {
     NavigableMap<Integer, Offer> proposal = handshake.receive(NodeToClientHandshake::decodeOffers);
+    int greatestCommonVersion = -1;
     for (int v = MAX_VERSION; v >= MIN_VERSION; v--) {
       Offer offer = proposal.get(v);
       if (offer == null) {
@@ -166,7 +182,18 @@ public final class NodeToClientHandshake {
       // (unlike com.zw3rk.bean.network.protocols.relay.RelayServer's N2N dispatch, the one
       // place HS-MAGIC-FALLBACK is intentionally kept, scoped by WS66) so it must behave exactly
       // as upstream: refuse, never retry a lower version.
+      greatestCommonVersion = v;
       break;
+    }
+    if (greatestCommonVersion >= 0) {
+      // HS-MAGIC-N2C (owner decision 2026-10-01): a common version number existed but its magic
+      // did not match — upstream's acceptableVersion (NodeToClient/Version.hs) answers Refused
+      // (wire code 2), never VersionMismatch (code 0, reserved for when no version number
+      // overlaps at all; see below).
+      String reason =
+          "network magic " + networkMagic + " refused at N2C version " + greatestCommonVersion;
+      handshake.send(refuseRefused(greatestCommonVersion, reason));
+      return Result.refused(reason);
     }
     List<Integer> supported = new ArrayList<>();
     for (int v = MIN_VERSION; v <= MAX_VERSION; v++) {
