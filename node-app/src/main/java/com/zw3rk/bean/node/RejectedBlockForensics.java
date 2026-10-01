@@ -16,8 +16,16 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.ledger.conway.ValidationException;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 /**
  * WS64: wedge forensics for a block the follow path REJECTED (an enforced {@link
@@ -34,8 +42,9 @@ import java.util.Optional;
  * <ul>
  *   <li>item 1 — ONE structured WARNING log line naming the cause, its kill-switch, the block (hash
  *       + slot + era) and the rule's own declared-vs-computed detail;
- *   <li>item 2 — a bounded on-disk capture of the raw block + a small public-data JSON (a later
- *       commit);
+ *   <li>item 2 — a bounded on-disk capture of the raw block + a small public-data JSON under {@code
+ *       <dbDir>/rejected-blocks/} (last {@link #DEFAULT_MAX_SAVED_BLOCKS}, capped at {@link
+ *       #DEFAULT_MAX_TOTAL_BYTES} total — see {@link #save});
  *   <li>item 3 — a rate limit so a wedge (the same block retried every reconnect) logs the full
  *       line once and a short counter afterwards (a later commit);
  *   <li>item 4 — a per-cause counter read by {@code /metrics} (a later commit).
@@ -49,7 +58,45 @@ final class RejectedBlockForensics {
   /** WS64: the cause bucket for a header (CONS-1) rejection — never a {@code MonitoredRule}. */
   static final String HEADER_CAUSE = "HEADER";
 
-  RejectedBlockForensics() {}
+  /**
+   * WS64 item 2: keep at most this many saved rejections — oldest first, both the {@code .block}
+   * and its paired {@code .json} sidecar count as one unit. A wedge that keeps retrying the same
+   * block is not bounded by this alone — see the item-3 rate limit, which stops it from even
+   * reaching {@link #save} a second time.
+   */
+  static final int DEFAULT_MAX_SAVED_BLOCKS = 50;
+
+  /** WS64 item 2: also cap the directory's total bytes, independent of the count above. */
+  static final long DEFAULT_MAX_TOTAL_BYTES = 256L * 1024 * 1024; // 256 MiB
+
+  private final Path dir;
+  private final int maxSavedBlocks;
+  private final long maxTotalBytes;
+
+  /** No saving — item 1 behaviour, kept for the pure-logging tests. */
+  RejectedBlockForensics() {
+    this(null, 0, 0);
+  }
+
+  /**
+   * @param dbDir the node's per-network state root (honours {@code --db-dir}; {@code db/<net>} by
+   *     default — see {@code FollowParams#dumpDir}). The capture lives at {@code
+   *     <dbDir>/rejected-blocks/}, which {@code /db/} already gitignores at the repo root.
+   */
+  RejectedBlockForensics(Path dbDir) {
+    this(dbDir, DEFAULT_MAX_SAVED_BLOCKS, DEFAULT_MAX_TOTAL_BYTES);
+  }
+
+  RejectedBlockForensics(Path dbDir, int maxSavedBlocks, long maxTotalBytes) {
+    this.dir = dbDir == null ? null : dbDir.resolve("rejected-blocks");
+    this.maxSavedBlocks = maxSavedBlocks;
+    this.maxTotalBytes = maxTotalBytes;
+  }
+
+  /** The bounded capture directory, or empty when this instance never saves (the no-arg ctor). */
+  Optional<Path> directory() {
+    return Optional.ofNullable(dir);
+  }
 
   /**
    * One block-path rejection, already resolved to its cause and kill-switch by the caller (see
@@ -77,9 +124,181 @@ final class RejectedBlockForensics {
       String era,
       String detail) {}
 
-  /** Log the one structured rejection line for {@code r}. */
+  /** Log the one structured rejection line for {@code r}. No save (the no-arg constructor). */
   void onRejected(Rejection r) {
     LOG.log(System.Logger.Level.WARNING, formatRejectionLine(r));
+  }
+
+  /**
+   * WS64 item 2: as {@link #onRejected(Rejection)}, also saving {@code rawBlock} and {@code
+   * stateJson} into the bounded capture directory (a no-op when this instance was built with the
+   * no-arg constructor, or when {@code rawBlock} is {@code null} — e.g. a header rejection, which
+   * has no decoded block to save).
+   *
+   * @param stateJson a small JSON object of the PUBLIC chain-derived values the rule read (see
+   *     {@link #stateJsonFor}) — never a key, a wallet, or anything else {@code make policy-check}
+   *     would flag; {@code null} to write only the raw block
+   */
+  void onRejected(Rejection r, byte[] rawBlock, String stateJson) {
+    onRejected(r);
+    if (dir != null && rawBlock != null) {
+      save(r, rawBlock, stateJson);
+    }
+  }
+
+  /**
+   * WS64 item 2: the public-data JSON sidecar for a rejection — the rule's own structured error
+   * ({@link ValidationException#structuredError()}), when there is one, serialised generically by
+   * its record components (treasury/pool-id/VRF-key-hash/stake-key-hash/withdrawal-amount fields —
+   * every {@code ConwayApplyTxErr} this validator can throw on the block path is already exactly
+   * the "declared vs computed"/"resolved" PUBLIC ledger values the rule read; none of them is, or
+   * can resolve to, a secret — this validator never sees a private key). A rejection with no
+   * structured form (a baseline phase-1 rule, or a header rejection) yields an empty object rather
+   * than nothing, so the sidecar's absence is never ambiguous with "nothing to report".
+   */
+  static String stateJsonFor(RejectedBlockForensics.Rejection r, RuntimeException rejected) {
+    StringBuilder b = new StringBuilder();
+    b.append("{\"cause\":\"").append(escape(r.cause())).append('"');
+    b.append(",\"slot\":").append(r.slot());
+    b.append(",\"era\":\"").append(escape(r.era())).append('"');
+    b.append(",\"blockHash\":\"").append(HEX.formatHex(r.blockHash())).append('"');
+    b.append(",\"structuredError\":");
+    if (rejected instanceof ValidationException ve && ve.structuredError().isPresent()) {
+      writeJson(b, ve.structuredError().get());
+    } else {
+      b.append("null");
+    }
+    b.append('}');
+    return b.toString();
+  }
+
+  /** Generic, reflective record → JSON. See {@link #stateJsonFor} for why this is always public. */
+  private static void writeJson(StringBuilder b, Object value) {
+    switch (value) {
+      case null -> b.append("null");
+      case byte[] bytes -> b.append('"').append(HEX.formatHex(bytes)).append('"');
+      case String s -> b.append('"').append(escape(s)).append('"');
+      case Boolean bo -> b.append(bo);
+      case Long l -> b.append(l);
+      case Integer i -> b.append(i);
+      case Enum<?> e -> b.append('"').append(e.name()).append('"');
+      case List<?> list -> {
+        b.append('[');
+        for (int i = 0; i < list.size(); i++) {
+          if (i > 0) {
+            b.append(',');
+          }
+          writeJson(b, list.get(i));
+        }
+        b.append(']');
+      }
+      case Record record -> {
+        b.append("{\"type\":\"").append(record.getClass().getSimpleName()).append('"');
+        for (var component : record.getClass().getRecordComponents()) {
+          b.append(",\"").append(component.getName()).append("\":");
+          try {
+            writeJson(b, component.getAccessor().invoke(record));
+          } catch (ReflectiveOperationException unreadable) {
+            b.append("null");
+          }
+        }
+        b.append('}');
+      }
+      default -> b.append('"').append(escape(String.valueOf(value))).append('"');
+    }
+  }
+
+  private static String escape(String s) {
+    return s.replace("\\", "\\\\").replace("\"", "\\\"");
+  }
+
+  /**
+   * WS64 item 2: save {@code rawBlock} + {@code stateJson} under {@link #dir}, then enforce both
+   * bounds (count and total bytes) by deleting the oldest capture(s) first. Synchronized: the
+   * follow loop is single-threaded per connection, but a save racing a prune of its own making (two
+   * rejections back to back) must not interleave.
+   */
+  private synchronized void save(Rejection r, byte[] rawBlock, String stateJson) {
+    String base = r.slot() + "-" + HEX.formatHex(r.blockHash());
+    Path blockFile = dir.resolve(base + ".block");
+    Path jsonFile = dir.resolve(base + ".json");
+    try {
+      Files.createDirectories(dir);
+      Files.write(blockFile, rawBlock);
+      if (stateJson != null) {
+        Files.writeString(jsonFile, stateJson);
+      }
+      prune();
+    } catch (IOException failed) {
+      // Diagnostics only — never let a save failure mask the original rejection, but don't swallow
+      // it silently either (CLEAN-3 took the same stance for the corrupt-block dump).
+      LOG.log(System.Logger.Level.WARNING, "failed to save rejected block " + base, failed);
+    }
+  }
+
+  /**
+   * Enforce {@link #maxSavedBlocks} and {@link #maxTotalBytes} over {@link #dir}, oldest {@code
+   * .block} (by last-modified time) first. Its paired {@code .json} sidecar, if any, is deleted
+   * with it. Best-effort: a file another process already removed is skipped, not an error.
+   */
+  private void prune() throws IOException {
+    List<Path> blocks;
+    try (Stream<Path> listing = Files.list(dir)) {
+      blocks =
+          listing
+              .filter(p -> p.getFileName().toString().endsWith(".block"))
+              .sorted(Comparator.comparing(RejectedBlockForensics::lastModifiedOrEpoch))
+              .collect(java.util.stream.Collectors.toCollection(ArrayList::new));
+    }
+    long total = directoryBytes();
+    int count = blocks.size();
+    for (Path block : blocks) {
+      if (count <= maxSavedBlocks && total <= maxTotalBytes) {
+        break;
+      }
+      long freed = sizeOf(block);
+      Path json = sibling(block, ".json");
+      freed += sizeOf(json);
+      deleteQuietly(block);
+      deleteQuietly(json);
+      count--;
+      total -= freed;
+    }
+  }
+
+  private long directoryBytes() throws IOException {
+    try (Stream<Path> listing = Files.list(dir)) {
+      return listing.mapToLong(RejectedBlockForensics::sizeOf).sum();
+    }
+  }
+
+  private static Path sibling(Path block, String suffix) {
+    String name = block.getFileName().toString();
+    return block.resolveSibling(name.substring(0, name.length() - ".block".length()) + suffix);
+  }
+
+  private static long sizeOf(Path p) {
+    try {
+      return Files.size(p);
+    } catch (IOException notThere) {
+      return 0L;
+    }
+  }
+
+  private static java.nio.file.attribute.FileTime lastModifiedOrEpoch(Path p) {
+    try {
+      return Files.getLastModifiedTime(p);
+    } catch (IOException notThere) {
+      return java.nio.file.attribute.FileTime.fromMillis(0L);
+    }
+  }
+
+  private static void deleteQuietly(Path p) {
+    try {
+      Files.deleteIfExists(p);
+    } catch (IOException ignored) {
+      // best-effort pruning — a file already gone (or a transient FS error) is not fatal here
+    }
   }
 
   /**

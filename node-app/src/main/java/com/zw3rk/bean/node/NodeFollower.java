@@ -310,10 +310,11 @@ public final class NodeFollower {
     SinglePeerValidationWindow forkValidationWindow = p.forkValidationWindow().orElse(null);
     LeiosHeaderFormatDetector leiosHeaderDetector = p.leiosHeaderDetector().orElse(null);
     Path dumpDir = p.dumpDir(); // CLEAN-3: bad-block dump directory, honours --db-dir
-    // WS64 item 1: wedge forensics for an enforced block-path rejection (phase-1/phase-2/L-SDH/
-    // header) — one structured log line; later items add a bounded on-disk capture (reusing
-    // dumpDir, db/<net> by default), a per-block-hash rate limit and per-cause /metrics counters.
-    RejectedBlockForensics forensics = new RejectedBlockForensics();
+    // WS64: wedge forensics for an enforced block-path rejection (phase-1/phase-2/L-SDH/header) —
+    // one structured log line, a bounded on-disk capture under dumpDir/rejected-blocks (dumpDir is
+    // db/<net> by default, --db-dir otherwise — the same root the corrupt-block dump already
+    // uses), a per-block-hash rate limit and per-cause /metrics counters.
+    RejectedBlockForensics forensics = new RejectedBlockForensics(dumpDir);
     // Per-peer KeepAlive RTT, smoothed across reconnects (one upstream peer for this follower). The
     // upstream we dial is OUTBOUND from our point of view, though that dial may itself traverse the
     // operator's reverse SSH forward to reach a tunnelled relay (#49).
@@ -645,7 +646,7 @@ public final class NodeFollower {
                 String.format(
                     healed
                         ? "↻ UTxO overlay realigned to slot %d — the (%d, %d] window will be"
-                              + " re-applied (gapped view healed in place; no wipe/re-sync needed)."
+                            + " re-applied (gapped view healed in place; no wipe/re-sync needed)."
                         : "  UTxO overlay already at/behind slot %d — nothing to realign.",
                     chainDbTip.slotNo(),
                     chainDbTip.slotNo(),
@@ -1201,7 +1202,7 @@ public final class NodeFollower {
               decoded.get(i),
               StageTimer.NOOP);
         } catch (ValidationException | HeaderValidationException rejected) {
-          recordBlockRejection(forensics, blockValidator, hdr, rejected);
+          recordBlockRejection(forensics, blockValidator, hdr, decoded.get(i), rejected);
           throw rejected;
         }
         // #168 (LX2): this block just became bean's canonical tip — record its Dijkstra Leios
@@ -1704,26 +1705,31 @@ public final class NodeFollower {
   }
 
   /**
-   * WS64 item 1: build the one structured rejection record for {@code rejected} — a block-path
-   * {@link ValidationException} (phase-1, phase-2, or L-SDH script integrity; {@code
-   * blockValidator} names which) or a {@link HeaderValidationException} (CONS-1) — and hand it to
-   * {@code forensics} for logging.
+   * WS64: build the one structured rejection record for {@code rejected} — a block-path {@link
+   * ValidationException} (phase-1, phase-2, or L-SDH script integrity; {@code blockValidator} names
+   * which) or a {@link HeaderValidationException} (CONS-1) — and hand it, with the raw block and a
+   * public-data state JSON, to {@code forensics} for logging and bounded capture.
    *
-   * <p>Package-private and taking its inputs directly, rather than reaching back into {@code hdr}
-   * from inside {@code flushBatch}, so a test can call it without a live follow loop, a network
-   * peer, or a real {@link ChainDb} — see {@code NodeFollowerBlockRejectionTest}.
+   * <p>Package-private and taking its inputs directly, rather than reaching back into {@code hdr}/
+   * {@code decoded} from inside {@code flushBatch}, so a test can call it without a live follow
+   * loop, a network peer, or a real {@link ChainDb} — see {@code NodeFollowerBlockRejectionTest}.
    *
    * @param blockValidator the validator the rejected block was judged against, or {@code null} off
    *     a path with none wired (then every ledger rejection reports {@link
    *     BlockValidator#PHASE1_BASELINE_CAUSE} — the conservative "cause unknown" default); unused
    *     for a header rejection, which carries no ledger cause
+   * @param decoded the rejected block, for item 2's raw-bytes capture — {@code null} for a header
+   *     rejection (CONS-1 runs before a block is even fetched, so there is nothing decoded yet)
    */
   static void recordBlockRejection(
       RejectedBlockForensics forensics,
       BlockValidator blockValidator,
       BlockHeader hdr,
+      DecodedBlock decoded,
       RuntimeException rejected) {
-    forensics.onRejected(rejectionFor(blockValidator, hdr, rejected));
+    RejectedBlockForensics.Rejection r = rejectionFor(blockValidator, hdr, rejected);
+    byte[] rawBlock = decoded == null ? null : decoded.view().raw();
+    forensics.onRejected(r, rawBlock, RejectedBlockForensics.stateJsonFor(r, rejected));
   }
 
   /**
