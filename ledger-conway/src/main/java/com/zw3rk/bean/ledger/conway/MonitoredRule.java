@@ -48,7 +48,9 @@ public enum MonitoredRule {
   /**
    * {@code ConwayWdrlNotDelegatedToDRep}: {@code validateWithdrawalsDelegated} on the Phase2Valid
    * arm of Conway LEDGER from protocol version 10 ({@code Conway/Rules/Ledger.hs:397-398}). Removed
-   * in Dijkstra.
+   * in Dijkstra. WS65 (2026-10-01, owner decision): enforced by default on the block path — see
+   * {@link #TREASURY_VALUE}'s javadoc for the follow-soak evidence this flip shares. {@code
+   * -Dcardano.bean.wdrlDelegated.blockEnforce=false} is the kill-switch back to count-only.
    */
   WITHDRAWALS_DELEGATED("cardano.bean.wdrlDelegated.blockEnforce"),
 
@@ -101,7 +103,8 @@ public enum MonitoredRule {
    * own commit. A rule not in this set keeps the original opt-in default (explicit {@code =true}
    * required).
    */
-  private static final Set<MonitoredRule> DEFAULT_ENFORCED = EnumSet.of(TREASURY_VALUE);
+  private static final Set<MonitoredRule> DEFAULT_ENFORCED =
+      EnumSet.of(TREASURY_VALUE, WITHDRAWALS_DELEGATED);
 
   private final String property;
 
