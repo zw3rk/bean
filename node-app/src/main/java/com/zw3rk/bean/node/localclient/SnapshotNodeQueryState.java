@@ -359,6 +359,13 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
    * The {@code GetStakeDelegDeposits} (22) reply body, read as one atomic projection of the ledger:
    * {@code isRegistered} and {@code stakeDepositOf} must agree on one fold position, or a
    * mid-resize read reports a registered credential as unregistered (A-MED-24).
+   *
+   * <p>WS82: an EMPTY queried set answers every currently-registered credential, not the empty map
+   * — cardano-ledger {@code a8202cd7f3} {@code queryAccountsDeposits} ({@code
+   * libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query/Account.hs:20-34}): {@code selected
+   * | Set.null creds = accountsMap | otherwise = accountsMap `Map.restrictKeys` creds}. The sibling
+   * query backed by the same upstream pattern ({@link #voteDelegateesCbor}, {@code
+   * queryDRepDelegatees}, same file :36-48) already gets this right.
    */
   private byte[] deposits(LedgerState ls, Set<Credential> queried) {
     if (ls == null) {
@@ -376,8 +383,9 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     // (no deposit field) — absent from BOTH maps — falls back to the current keyDeposit pparam
     // (exact while unchanged since registration). An unregistered cred is omitted, matching
     // lookupDepositDState returning Nothing.
+    Set<Credential> selected = queried.isEmpty() ? ls.registeredStakeCredentials() : queried;
     Map<Credential, Long> deposits = new LinkedHashMap<>();
-    for (Credential c : queried) {
+    for (Credential c : selected) {
       if (ls.isRegistered(c)) {
         deposits.put(c, ls.stakeDepositOf(c).orElse(keyDeposit));
       }

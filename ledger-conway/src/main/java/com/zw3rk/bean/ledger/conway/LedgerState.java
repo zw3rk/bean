@@ -1805,6 +1805,18 @@ public final class LedgerState implements RewardAccountView {
   }
 
   /**
+   * A defensive copy of every currently-registered staking credential (WS82) — the "queried the
+   * empty set" source for {@code GetStakeDelegDeposits}: cardano-ledger {@code a8202cd7f3} {@code
+   * queryAccountsDeposits} ({@code
+   * libs/cardano-ledger-api/src/Cardano/Ledger/Api/State/Query/Account.hs:20-34}) answers every
+   * registered account's deposit when the queried credential set is empty ({@code Set.null creds =
+   * accountsMap}), not the empty map.
+   */
+  public Set<Credential> registeredStakeCredentials() {
+    return new HashSet<>(registeredStake);
+  }
+
+  /**
    * The <b>actual deposit</b> {@code staker} paid at registration (the explicit {@code coin} of its
    * Conway {@code reg_cert}/{@code reg_deleg_cert}), if bean folded that cert. Empty for a
    * credential registered via the deprecated tag-0 cert (no deposit field), or one seeded from the
