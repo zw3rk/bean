@@ -16,8 +16,8 @@
  */
 package com.zw3rk.bean.node.replay;
 
-import com.zw3rk.bean.diagnostics.phase2.EpochCostModelTable;
 import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.diagnostics.phase2.EpochCostModelTable;
 import com.zw3rk.bean.ledger.conway.ProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
@@ -53,6 +53,8 @@ import java.util.concurrent.Future;
  *   --key-deposit &lt;n&gt;        protocol stake-key deposit (default 2_000_000, mainnet)
  *   --progress &lt;N&gt;           print a progress line every N chunks (default 100)
  *   --phase2                 also cross-check Conway phase-2 (Plutus) validity vs is_valid
+ *   --lsdh                   also judge each tx's script_data_hash (WS74); implies --phase2
+ *   --lsdh-only              as --lsdh, without evaluating any script
  *   --conway-snapshot &lt;dir&gt;  a Conway snapshot dir (its state seeds the deployed V3 cost model)
  *   --network &lt;net&gt;          mainnet|preprod|preview — the SlotTime for the ScriptContext interval
  * </pre>
@@ -64,10 +66,10 @@ import java.util.concurrent.Future;
  * divergence (bean VALID where the chain rejected — the enforce-safety property).
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by its own {@code main()} only. Its output is
- * a replay report — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by its own {@code main()}
+ * only. Its output is a replay report — a <b>harness result, not consensus evidence</b>: the node
+ * never consults it to accept, reject, forge or serve anything, and a divergence here cannot by
+ * itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -89,6 +91,8 @@ public final class GenesisReplayMain {
     long keyDeposit = 2_000_000L;
     int progressEvery = 100;
     boolean phase2 = false;
+    boolean lsdh = false; // WS74: judge every phase-2-era tx's script_data_hash (L-SDH)
+    boolean lsdhOnly = false; // WS74: --lsdh without evaluating any script
     Path conwaySnapshot = null;
     String network = null;
     Path shelleyGenesis = null;
@@ -104,6 +108,15 @@ public final class GenesisReplayMain {
         case "--key-deposit" -> keyDeposit = Long.parseLong(args[++i]);
         case "--progress" -> progressEvery = Integer.parseInt(args[++i]);
         case "--phase2" -> phase2 = true;
+        case "--lsdh" -> {
+          phase2 = true;
+          lsdh = true;
+        }
+        case "--lsdh-only" -> {
+          phase2 = true;
+          lsdh = true;
+          lsdhOnly = true;
+        }
         case "--conway-snapshot" -> conwaySnapshot = Path.of(args[++i]);
         case "--network" -> network = args[++i];
         case "--shelley-genesis" -> shelleyGenesis = Path.of(args[++i]);
@@ -296,6 +309,14 @@ public final class GenesisReplayMain {
             "[phase2] enabled — STATIC V3 cost model from %s, SlotTime=%s%n",
             conwaySnapshot, network != null ? network : "raw-slot (no --network)");
       }
+      if (lsdh) {
+        phase2Soak.enableScriptIntegrityReplay(lsdhOnly);
+        System.out.printf(
+            "[l-sdh] enabled — the block path's script_data_hash judgement per tx, at the block's"
+                + " protocol major and at PV%d%s%n",
+            com.zw3rk.bean.ledger.conway.Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+            lsdhOnly ? " (no script evaluation)" : "");
+      }
     }
 
     long start = System.nanoTime();
@@ -425,14 +446,18 @@ public final class GenesisReplayMain {
       // BEFORE the summary reads the counters.
       phase2Soak.close();
       phase2Soak.printSummary();
-      dangerous = phase2Soak.dangerous();
+      phase2Soak.printScriptIntegritySummary();
+      dangerous = phase2Soak.dangerous() + phase2Soak.scriptIntegrityMismatches();
     }
     if (violations != 0 || dangerous != 0) {
       LOG.log(
-          System.Logger.Level.WARNING, "[genesis-replay] FAILED — chain did not validate from genesis");
+          System.Logger.Level.WARNING,
+          "[genesis-replay] FAILED — chain did not validate from genesis");
       System.exit(1);
     }
-    LOG.log(System.Logger.Level.INFO, "[genesis-replay] OK — validated from genesis with no violations");
+    LOG.log(
+        System.Logger.Level.INFO,
+        "[genesis-replay] OK — validated from genesis with no violations");
   }
 
   /**

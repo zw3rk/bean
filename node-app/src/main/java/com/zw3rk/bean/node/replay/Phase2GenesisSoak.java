@@ -162,10 +162,10 @@ import java.util.concurrent.atomic.LongAdder;
  * Arena.ofConfined()} over a read-only {@code Arena.global()} symbol lookup — no shared scratch.
  *
  * <p><b>QUARANTINE — off the production path (Bean Hardening Plan T11, finding F3).</b> Nothing
- * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain} (a {@code main()} driver). Its output is
- * a soak report — a <b>harness result, not consensus evidence</b>: the node never consults it to
- * accept, reject, forge or serve anything, and a divergence here cannot by itself corrupt node
- * state.
+ * reachable from {@code FullNodeMain} calls this class; it is driven by {@link GenesisReplayMain}
+ * (a {@code main()} driver). Its output is a soak report — a <b>harness result, not consensus
+ * evidence</b>: the node never consults it to accept, reject, forge or serve anything, and a
+ * divergence here cannot by itself corrupt node state.
  *
  * <p>Keep it that way. This package is a <em>second</em> implementation of ledger semantics that
  * has to track Conway/Dijkstra rule changes by hand, in the module with no ledger test depth, so
@@ -324,6 +324,144 @@ public final class Phase2GenesisSoak {
       new LongAdder(); // bean VALID, chain is_valid=false — MUST be 0
   private final LongAdder safeDirection = new LongAdder(); // bean INVALID, chain is_valid=true
   private final LongAdder threw = new LongAdder(); // phase-2 evaluation threw (a divergence)
+
+  /**
+   * WS74: the L-SDH replay. Off unless {@link #enableScriptIntegrityReplay} is called. Each decoded
+   * transaction of a phase-2-era block is judged by {@link LedgerValidator#judgeScriptIntegrity} —
+   * the block path's own L-SDH judgement — against the view entering the transaction, the block's
+   * per-epoch cost models and the block's protocol major ({@link #protocolMajorFor}); and again at
+   * {@link Phase2Validator#DEFAULT_PROTOCOL_MAJOR}, the value an unwired caller falls back to.
+   */
+  private boolean scriptIntegrityReplay;
+
+  /** WS74: with {@link #scriptIntegrityReplay}, skip the phase-2 evaluation itself. */
+  private boolean scriptIntegrityOnly;
+
+  /** WS74: L-SDH tallies keyed by the protocol major each transaction was judged under. */
+  private final Map<Integer, ScriptIntegrityTally> scriptIntegrity = new java.util.TreeMap<>();
+
+  /** WS74: the first {@link #SDH_DETAIL_CAP} mismatches, under either major. */
+  private final List<String> scriptIntegrityDetails = new ArrayList<>();
+
+  private static final int SDH_DETAIL_CAP = 50;
+
+  /** WS74: one protocol major's L-SDH counts. */
+  private static final class ScriptIntegrityTally {
+    long transactions;
+    long notJudged;
+    long judged;
+    long declaredHash;
+    long declaredHashNoRedeemers;
+    long matched;
+    long mismatched;
+    long judgedAtDefault;
+    long mismatchedAtDefault;
+  }
+
+  /**
+   * WS74: judge every decoded transaction's {@code script_data_hash} as the block path does (see
+   * {@link #scriptIntegrityReplay}); with {@code skipPhase2}, evaluate no scripts.
+   */
+  public void enableScriptIntegrityReplay(boolean skipPhase2) {
+    this.scriptIntegrityReplay = true;
+    this.scriptIntegrityOnly = skipPhase2;
+  }
+
+  private void judgeScriptIntegrity(
+      ConwayBlockBody.BlockTransaction bt,
+      Map<Transaction.Input, UtxoEntry> view,
+      ProtocolParams epochParams,
+      int protocolMajor,
+      int arm) {
+    ScriptIntegrityTally t =
+        scriptIntegrity.computeIfAbsent(protocolMajor, k -> new ScriptIntegrityTally());
+    t.transactions++;
+    LedgerValidator.ScriptIntegrityJudgement judged =
+        LedgerValidator.judgeScriptIntegrity(bt, view, epochParams, protocolMajor, null);
+    if (!judged.judged()) {
+      t.notJudged++;
+      return;
+    }
+    t.judged++;
+    if (com.zw3rk.bean.ledger.conway.ConwayTx.scriptDataHash(bt.bodyBytes()) != null) {
+      t.declaredHash++;
+      if (bt.witnessSet().redeemers().isEmpty()) {
+        t.declaredHashNoRedeemers++;
+      }
+    }
+    String id = HEX.formatHex(bt.tx().txId());
+    if (judged.mismatch().isEmpty()) {
+      t.matched++;
+    } else {
+      t.mismatched++;
+      sdhDetail(arm, protocolMajor, id, judged);
+    }
+    if (protocolMajor == Phase2Validator.DEFAULT_PROTOCOL_MAJOR) {
+      return;
+    }
+    LedgerValidator.ScriptIntegrityJudgement atDefault =
+        LedgerValidator.judgeScriptIntegrity(
+            bt, view, epochParams, Phase2Validator.DEFAULT_PROTOCOL_MAJOR, null);
+    if (atDefault.judged()) {
+      t.judgedAtDefault++;
+      if (atDefault.mismatch().isPresent()) {
+        t.mismatchedAtDefault++;
+        sdhDetail(arm, Phase2Validator.DEFAULT_PROTOCOL_MAJOR, id, atDefault);
+      }
+    }
+  }
+
+  private void sdhDetail(
+      int arm, int major, String id, LedgerValidator.ScriptIntegrityJudgement judged) {
+    if (scriptIntegrityDetails.size() < SDH_DETAIL_CAP) {
+      scriptIntegrityDetails.add(
+          "arm="
+              + arm
+              + " major="
+              + major
+              + " tx="
+              + id
+              + " "
+              + LedgerValidator.scriptIntegrityMessage(judged.mismatch().orElseThrow()));
+    }
+  }
+
+  /** WS74: total L-SDH mismatches under each block's own protocol major. */
+  public long scriptIntegrityMismatches() {
+    long n = 0;
+    for (ScriptIntegrityTally t : scriptIntegrity.values()) {
+      n += t.mismatched;
+    }
+    return n;
+  }
+
+  /** WS74: print the L-SDH tallies, one line per protocol major, and the first mismatches. */
+  public void printScriptIntegritySummary() {
+    if (!scriptIntegrityReplay) {
+      return;
+    }
+    for (Map.Entry<Integer, ScriptIntegrityTally> e : scriptIntegrity.entrySet()) {
+      ScriptIntegrityTally t = e.getValue();
+      System.out.printf(
+          "[l-sdh] major=%d txs=%d notJudged=%d judged=%d declaredHash=%d"
+              + " declaredHashNoRedeemers=%d match=%d MISMATCH=%d | at-PV%d: judged=%d"
+              + " mismatch=%d%n",
+          e.getKey(),
+          t.transactions,
+          t.notJudged,
+          t.judged,
+          t.declaredHash,
+          t.declaredHashNoRedeemers,
+          t.matched,
+          t.mismatched,
+          Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
+          t.judgedAtDefault,
+          t.mismatchedAtDefault);
+    }
+    for (String d : scriptIntegrityDetails) {
+      System.out.println("[l-sdh] mismatch " + d);
+    }
+  }
 
   /**
    * The static-cost-model constructor (the Incr 1/G2 fallback + the unit fixture).
@@ -662,10 +800,10 @@ public final class Phase2GenesisSoak {
   /**
    * The all-era segwit body segments {@code [bodies, witnessSets, aux, invalid?]} — the {@code
    * cardanoBlock} block-array items after the header. {@link
-   * com.zw3rk.bean.network.protocols.blockfetch.BlockView#bodySegments()} only populates
-   * these for Conway (it is the current-era block-fetch view); reading them directly here works for
-   * every segwit era (Shelley→Conway). Mirrors {@link MultiEraReplay}'s decode. {@code block} must
-   * be a segwit block (arm ≥ 2).
+   * com.zw3rk.bean.network.protocols.blockfetch.BlockView#bodySegments()} only populates these
+   * for Conway (it is the current-era block-fetch view); reading them directly here works for every
+   * segwit era (Shelley→Conway). Mirrors {@link MultiEraReplay}'s decode. {@code block} must be a
+   * segwit block (arm ≥ 2).
    */
   private static List<byte[]> bodySegments(MemorySegment block) {
     CborReader r = new CborReader(block);
@@ -754,7 +892,11 @@ public final class Phase2GenesisSoak {
       if (!bt.decoded()) {
         continue; // nothing decoded to evaluate (ConwayBlockBody#pair)
       }
-      if (bt.witnessSet().hasPlutus()) {
+      if (scriptIntegrityReplay) {
+        // WS74: before this transaction's outputs reach `working`, as on the block path.
+        judgeScriptIntegrity(bt, working, epochParams, protocolMajor, arm);
+      }
+      if (!scriptIntegrityOnly && bt.witnessSet().hasPlutus()) {
         phase2ScriptTxs.increment();
         redeemersEvaluated.add(bt.witnessSet().redeemers().size());
         if (pool == null) {

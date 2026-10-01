@@ -1391,6 +1391,53 @@ public final class LedgerValidator implements AdmissionRules {
    */
   private void requireScriptIntegrity(
       ConwayBlockBody.BlockTransaction blockTx, ScriptPurposePlan.Plan plan) {
+    ScriptIntegrityJudgement judgement =
+        judgeScriptIntegrity(blockTx, utxo, pparams, protocolMajor, plan);
+    if (!judgement.judged()) {
+      return;
+    }
+    scriptIntegrityJudged++;
+    Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> mismatch = judgement.mismatch();
+    if (mismatch.isEmpty()) {
+      return;
+    }
+    String message = scriptIntegrityMessage(mismatch.get()) + " in tx " + id(blockTx.tx());
+    if (scriptIntegrityEnforce) {
+      lastEnforcedCause = SCRIPT_INTEGRITY_CAUSE; // WS64 forensics — see the field javadoc
+      throw new ValidationException(message, mismatch.get());
+    }
+    scriptIntegrityDivergences++;
+    scriptIntegrityDetails.add(message);
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[ledger] ⚠ script_data_hash divergence: " + message + " (monitor-only, L-SDH)");
+  }
+
+  /**
+   * One block transaction's L-SDH outcome: {@code judged} is false when the rule cannot compare
+   * (see {@link #judgeScriptIntegrity}); otherwise {@code mismatch} is empty for a match.
+   */
+  public record ScriptIntegrityJudgement(
+      boolean judged, Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> mismatch) {
+    static final ScriptIntegrityJudgement NOT_JUDGED =
+        new ScriptIntegrityJudgement(false, Optional.empty());
+  }
+
+  /**
+   * The block path's L-SDH judgement of {@code blockTx} against {@code utxo} (the view entering the
+   * transaction), {@code pparams}' cost models and {@code protocolMajor}, which selects the
+   * empty-redeemer default. {@link #requireScriptIntegrity} counts and enforces this result; it is
+   * public so an offline replay can measure exactly what the block path computes.
+   *
+   * <p>Not judged: no readable body or witness set, or a transaction that runs Plutus while no cost
+   * models are known ("bean does not know the deployed cost models" is not "the network has none").
+   */
+  public static ScriptIntegrityJudgement judgeScriptIntegrity(
+      ConwayBlockBody.BlockTransaction blockTx,
+      Map<Transaction.Input, UtxoEntry> utxo,
+      ProtocolParams pparams,
+      int protocolMajor,
+      ScriptPurposePlan.Plan plan) {
     WitnessSet ws = blockTx.witnessSet();
     Set<WitnessSet.PlutusScript.Language> languages =
         ws.redeemers().isEmpty()
@@ -1406,24 +1453,11 @@ public final class LedgerValidator implements AdmissionRules {
         || !isKeyedMap(bodyBytes)
         || !isKeyedMap(witnessBytes)
         || (!languages.isEmpty() && (costModels == null || costModels.isEmpty()))) {
-      return;
+      return ScriptIntegrityJudgement.NOT_JUDGED;
     }
-    scriptIntegrityJudged++;
-    Optional<ConwayApplyTxErr.ScriptIntegrityHashMismatch> mismatch =
-        scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, protocolMajor);
-    if (mismatch.isEmpty()) {
-      return;
-    }
-    String message = scriptIntegrityMessage(mismatch.get()) + " in tx " + id(blockTx.tx());
-    if (scriptIntegrityEnforce) {
-      lastEnforcedCause = SCRIPT_INTEGRITY_CAUSE; // WS64 forensics — see the field javadoc
-      throw new ValidationException(message, mismatch.get());
-    }
-    scriptIntegrityDivergences++;
-    scriptIntegrityDetails.add(message);
-    LOG.log(
-        System.Logger.Level.WARNING,
-        "[ledger] ⚠ script_data_hash divergence: " + message + " (monitor-only, L-SDH)");
+    return new ScriptIntegrityJudgement(
+        true,
+        scriptIntegrityMismatch(bodyBytes, witnessBytes, languages, costModels, protocolMajor));
   }
 
   /**
