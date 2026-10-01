@@ -66,6 +66,22 @@ public final class StrictTxArityCheck {
    *     and as {@link ConwayTx#decodeTransaction} decodes it
    */
   public static void inspect(byte[] txEnvelope) {
-    TxEnvelope.read(txEnvelope);
+    inspect(txEnvelope, TxEnvelope.DIJKSTRA_DECODER_VERSION);
+  }
+
+  /**
+   * As {@link #inspect(byte[])}, at an explicit {@code decoderVersion} — for a caller that already
+   * knows the transaction's era (WS82), rather than the monitor band's era-neutral default. The
+   * 3-vs-4 arity rule itself does not depend on the version; the body/witness-set {@code RecD}
+   * record framing (WS75, D-ENV-RECD-QUIRK) and the auxiliary-data grammar (WS73) both do, so a
+   * version-9 (Conway) caller must not be checked at version 12 (Dijkstra) — that refuses a valid
+   * Conway body framed header-first.
+   *
+   * @param txEnvelope the verbatim standalone-transaction CBOR
+   * @param decoderVersion the era's decoder version ({@link TxEnvelope#CONWAY_DECODER_VERSION} or
+   *     {@link TxEnvelope#DIJKSTRA_DECODER_VERSION})
+   */
+  public static void inspect(byte[] txEnvelope, int decoderVersion) {
+    TxEnvelope.read(txEnvelope, decoderVersion);
   }
 }

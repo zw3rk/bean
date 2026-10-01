@@ -76,7 +76,7 @@ public final class LedgerIndexingProjection {
    */
   public static List<IndexingView> fromBlockSegments(List<byte[]> bodySegments) {
     return LedgerTransactionProjection.fromBlockSegments(bodySegments).stream()
-        .map(LedgerIndexingProjection::projectTrusted)
+        .map(LedgerIndexingProjection::projectTrustedConway)
         .toList();
   }
 
@@ -105,7 +105,7 @@ public final class LedgerIndexingProjection {
    * the exact component bytes before this facade derives indexing effects.
    */
   public static IndexingView fromStandalone(byte[] standaloneCbor) {
-    return projectTrusted(LedgerTransactionProjection.fromStandalone(standaloneCbor));
+    return projectTrustedConway(LedgerTransactionProjection.fromStandalone(standaloneCbor));
   }
 
   /**
@@ -256,9 +256,37 @@ public final class LedgerIndexingProjection {
     return fromStandalone(transaction.standaloneCbor());
   }
 
+  /**
+   * Re-decode an already strictly-checked standalone envelope for the richer {@link Transaction}/
+   * {@link WitnessSet} domain objects this facade needs (certs, withdrawals, mint, datums, scripts,
+   * redeemers) that {@link LedgerTransactionProjection.TransactionView} does not carry. Used only
+   * by {@link #fromEraNeutralStandalone(byte[])}, whose source may genuinely be Conway or Dijkstra,
+   * so the era-neutral (version-12) decoder is correct here — see {@link #projectTrustedConway} for
+   * the strict Conway-only entries.
+   */
   private static IndexingView projectTrusted(
       LedgerTransactionProjection.TransactionView transaction) {
     ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(transaction.standaloneCbor());
+    return projectDecoded(
+        transaction,
+        decoded.body(),
+        decoded.witnessSet(),
+        decoded.rawBody(),
+        decoded.valid(),
+        true);
+  }
+
+  /**
+   * As {@link #projectTrusted}, but for a transaction known to be Conway (WS82): {@code
+   * fromBlockSegments} and {@code fromStandalone} both admit only the strict four-segment/
+   * four-element Conway form before reaching here, so re-decoding at the era-neutral (Dijkstra)
+   * version — as {@link #projectTrusted} does — would wrongly refuse a body or witness set framed
+   * header-first (legal before Dijkstra, WS75/D-ENV-RECD-QUIRK).
+   */
+  private static IndexingView projectTrustedConway(
+      LedgerTransactionProjection.TransactionView transaction) {
+    ConwayTx.DecodedTransaction decoded =
+        ConwayTx.decodeConwayTransaction(transaction.standaloneCbor());
     return projectDecoded(
         transaction,
         decoded.body(),

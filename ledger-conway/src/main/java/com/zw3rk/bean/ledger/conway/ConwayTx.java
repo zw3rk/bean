@@ -91,6 +91,23 @@ public final class ConwayTx {
   }
 
   /**
+   * As {@link #decodeTransaction(byte[])}, but at {@link TxEnvelope#CONWAY_DECODER_VERSION} (9)
+   * rather than that entry's era-neutral (Dijkstra, 12) version — for a caller that already knows
+   * the transaction is Conway, not merely "Conway or newer" (WS82). Below version 12 a body or
+   * witness-set {@code RecD} record may be framed header-first ({@code 9f ff f1 … fk}); from 12
+   * that framing is refused (WS75, D-ENV-RECD-QUIRK). {@link #decodeTransaction(byte[])} always
+   * reads at 12, so it wrongly refuses a header-first Conway transaction; this entry reads it as
+   * the node's own Conway decoder does. Used by {@code LedgerIndexingProjection}'s strict Conway
+   * entries ({@code fromBlockSegments}, {@code fromStandalone}), whose source is Conway by
+   * construction (a four-segment block body / four-element standalone envelope), never Dijkstra.
+   */
+  public static DecodedTransaction decodeConwayTransaction(byte[] txCbor) {
+    return decode(
+        TxEnvelope.CONWAY_DECODER_VERSION,
+        TxEnvelope.read(txCbor, TxEnvelope.CONWAY_DECODER_VERSION));
+  }
+
+  /**
    * As {@link #decodeTransaction(byte[])}, with the redeemer-container rule for {@code
    * protocolMajor}. From PV 9 a present container must be non-empty, both forms. At PV 12 a non-map
    * container is refused ({@code List encoding of redeemers not supported starting with PV 12}).

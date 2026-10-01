@@ -18,6 +18,7 @@ package com.zw3rk.bean.ledger.conway.api;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
+import com.zw3rk.bean.cbor.TxEnvelope;
 import com.zw3rk.bean.cbor.TxPartGrammar;
 import com.zw3rk.bean.ledger.conway.AssetId;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
@@ -102,13 +103,17 @@ public final class LedgerTransactionProjection {
    */
   public static TransactionView fromStandalone(byte[] standaloneCbor) {
     byte[] snapshot = Objects.requireNonNull(standaloneCbor, "standaloneCbor").clone();
-    StrictTxArityCheck.inspect(snapshot);
+    // WS82: this entry is strictly Conway (the arity check below admits only the four-element
+    // form), so the envelope is read at the Conway decoder version (9) throughout — not the
+    // era-neutral version (12) ConwayTx#decodeTransaction(byte[]) and StrictTxArityCheck's default
+    // use, which wrongly refuses a Conway body or witness set framed header-first (WS75).
+    StrictTxArityCheck.inspect(snapshot, TxEnvelope.CONWAY_DECODER_VERSION);
     long arity = new CborReader(MemorySegment.ofArray(snapshot)).readArrayHeader();
     if (arity != 4) {
       throw new IllegalArgumentException(
           "a Conway standalone transaction requires exactly four elements, got " + arity);
     }
-    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeTransaction(snapshot);
+    ConwayTx.DecodedTransaction decoded = ConwayTx.decodeConwayTransaction(snapshot);
     return project(
         decoded.body(),
         decoded.rawBody(),
