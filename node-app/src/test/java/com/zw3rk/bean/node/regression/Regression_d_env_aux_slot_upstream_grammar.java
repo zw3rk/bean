@@ -215,12 +215,7 @@ final class Regression_d_env_aux_slot_upstream_grammar {
         aux("native script [4] without a slot", "82a0818104"),
         aux("native script m-of-n with a byte string", "82a08183034100" + "80"),
         aux("native script negative slot", "82a081820420"),
-        aux("indefinite [metadata, scripts] with an excess term", "9fa08080ff"),
-        // The one version-9 shape bean refuses although upstream accepts it: RecD matches an
-        // indefinite header before its fields (Coders.hs:482), so 9f ff <metadata> <scripts>
-        // decodes there with the fields OUTSIDE the array. It is not one CBOR item and version 12
-        // refuses it; bean refuses it on every path (reported deviation, WS73).
-        aux("version-9 RecD quirk: 9f ff then the fields", "9fffa080"));
+        aux("indefinite [metadata, scripts] with an excess term", "9fa08080ff"));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -305,6 +300,35 @@ final class Regression_d_env_aux_slot_upstream_grammar {
             + refusedAt12
             + ") and the Conway reader must refuse (accepted by "
             + acceptedAt9
+            + ")");
+  }
+
+  // ---- version 9 only: the Conway reader accepts, Dijkstra and the version-12 readers refuse --
+
+  /**
+   * Before version 12 the list form is {@code RecD}, which matches an indefinite header and its
+   * break before the fields ({@code Decoding/Coders.hs:482}), so {@code 9f ff <metadata> <scripts>}
+   * decodes there with the fields outside the array; version 12 refuses it. Owner decision
+   * 2026-10-01 (WS75): replicate upstream exactly, per version.
+   */
+  static Stream<Named<String>> version9Only() {
+    return Stream.of(aux("version-9 RecD record: 9f ff then the fields", "9fffa080"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("version9Only")
+  void conwayAcceptsAndVersion12Refuses(String aux) {
+    byte[] tx = tx(aux);
+    List<String> acceptedAt12 = accepting(version12Readers(), tx);
+    List<String> refusedAt9 = refusing(conwayReaders(), tx);
+    assertTrue(
+        acceptedAt12.isEmpty() && refusedAt9.isEmpty(),
+        "aux "
+            + aux
+            + ": the Conway reader must accept (refused by "
+            + refusedAt9
+            + ") and the version-12 readers must refuse (accepted by "
+            + acceptedAt12
             + ")");
   }
 
