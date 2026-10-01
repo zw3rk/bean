@@ -71,7 +71,12 @@ final class Regression_ws64_last_enforced_block_rejection_cause {
 
   @Test
   void stillEmptyWhenTheRuleIsOnlyMonitored() {
-    LedgerValidator v = validator(); // TREASURY_VALUE not enforced — monitor-only
+    // Owner approval 2026-10-01 (WS65 pinned defaults): TREASURY_VALUE now enforces by default
+    // (MonitoredRule.DEFAULT_ENFORCED); this test's own intent is the monitor-only path, so it
+    // selects that explicitly instead of relying on the old implicit default.
+    LedgerValidator v = validator();
+    v.setBlockEnforce(
+        MonitoredRule.TREASURY_VALUE, false); // TREASURY_VALUE not enforced — monitor-only
     v.applyBlockTransaction(blockTx(TREASURY - 1), 0L); // does not throw (monitor-only)
     assertTrue(
         v.lastEnforcedBlockRejectionCause().isEmpty(),
