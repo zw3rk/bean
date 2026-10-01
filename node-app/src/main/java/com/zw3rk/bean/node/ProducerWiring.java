@@ -804,6 +804,42 @@ final class ProducerWiring {
   }
 
   /**
+   * WS76 F5: the members of {@code candidates} the ticked re-judge kept, as it re-judged them
+   * (re-decoded and re-shaped for the new epoch), in {@code candidates} order. A dropped
+   * transaction stays in the mempool; the next adopted block rebuilds it under the new rules.
+   */
+  static List<Mempool.Tx> retainRejudged(
+      List<Mempool.Tx> candidates,
+      List<Mempool.Tx> rejudged,
+      long slot,
+      int major,
+      ForgeTelemetrySink sink) {
+    java.util.Map<String, Mempool.Tx> kept = new java.util.HashMap<>();
+    for (Mempool.Tx tx : rejudged) {
+      kept.put(java.util.HexFormat.of().formatHex(tx.transaction().txId()), tx);
+    }
+    List<Mempool.Tx> out = new java.util.ArrayList<>(candidates.size());
+    for (Mempool.Tx tx : candidates) {
+      Mempool.Tx again = kept.get(java.util.HexFormat.of().formatHex(tx.transaction().txId()));
+      if (again != null) {
+        out.add(again);
+      }
+    }
+    int dropped = candidates.size() - out.size();
+    if (dropped > 0) {
+      sink.submit(
+          () ->
+              LOG.log(
+                  System.Logger.Level.INFO,
+                  String.format(
+                      "⚒️  slot %d opens an epoch under protocol %d: %d held tx(s) the new rules"
+                          + " reject are not packed (WS76)",
+                      slot, major, dropped)));
+    }
+    return out;
+  }
+
+  /**
    * Opt in to excluding {@link ForgePoisonBench}-benched transactions from forged bodies (and from
    * the EB overflow share, which is carved from the same snapshot).
    * {@code -Dcardano.bean.forge.poisonBench=true}.
@@ -863,6 +899,38 @@ final class ProducerWiring {
       java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
       ForgePoisonBench poisonBench,
       java.util.function.LongUnaryOperator ebRefScriptCap) {
+    return productionForgeBodySupplier(
+        mempool,
+        warnedRelaxed,
+        liveLimits,
+        protocolMajor,
+        leiosCertSource,
+        reservedTx,
+        capturedEbOverflow,
+        telemetry,
+        poisonBench,
+        ebRefScriptCap,
+        null);
+  }
+
+  /**
+   * WS76 F5: as above, with the rules (parameters and protocol major) in force for the epoch of a
+   * forging slot ({@link BlockValidator#rulesForSlot}). When they differ from the held set's, the
+   * held set is re-judged under them before packing ({@link Mempool#forgeSnapshotUnder}); {@code
+   * null} keeps the held set's own rules.
+   */
+  static java.util.function.LongFunction<List<RawTx>> productionForgeBodySupplier(
+      Mempool mempool,
+      java.util.concurrent.atomic.AtomicBoolean warnedRelaxed,
+      java.util.function.Supplier<BlockPacker.Limits> liveLimits,
+      java.util.function.IntSupplier protocolMajor,
+      java.util.function.LongFunction<java.util.Optional<byte[]>> leiosCertSource,
+      ReservedTxPredicate reservedTx,
+      java.util.concurrent.atomic.AtomicReference<List<Mempool.Tx>> capturedEbOverflow,
+      java.util.concurrent.atomic.AtomicReference<ForgeTelemetrySink> telemetry,
+      ForgePoisonBench poisonBench,
+      java.util.function.LongUnaryOperator ebRefScriptCap,
+      java.util.function.LongFunction<BlockValidator.Rules> rulesForSlot) {
     return slot -> {
       boolean armed = mempool != null && mempool.isFullValidationEnabled();
       // Copied with the epoch. A later bump means a pparams rebuild armed or committed, and this
@@ -948,6 +1016,28 @@ final class ProducerWiring {
         capturedEbOverflow.set(List.of());
         submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
         return List.of();
+      }
+      // WS76 F5: the first block of an epoch whose rules differ from the ones the held set was
+      // judged under (its tip's) carries only what the new rules accept. Upstream ticks the ledger
+      // to the forging slot and re-applies the mempool against it before packing
+      // (ouroboros-consensus release-ouroboros-consensus-4.2.0.0, NodeKernel.hs:675-707,
+      // getSnapshotFor); the held set itself only moves when the crossing block is applied.
+      BlockValidator.Rules ticked = rulesForSlot == null ? null : rulesForSlot.apply(slot);
+      if (ticked != null
+          && ticked.params() != null
+          && parentState != null
+          && (ticked.major() != parentState.protocolMajor()
+              || !java.util.Objects.equals(ticked.params(), parentState.pparams()))) {
+        List<Mempool.Tx> rejudged =
+            mempool.forgeSnapshotUnder(slot, ticked.params(), ticked.major());
+        if (rejudged == null) {
+          capturedEbOverflow.set(List.of());
+          submitForgeBodyTelemetry(sink, slot, true, held, 0, 0, 0, false);
+          return List.of(); // no ticked view to judge against: sign no transaction
+        }
+        forgeSnapshot = retainRejudged(forgeSnapshot, rejudged, slot, ticked.major(), sink);
+        parentState = parentState.under(ticked.params(), ticked.major());
+        major = ticked.major();
       }
       List<Mempool.Tx> bodyCandidates =
           retainWithinRefScriptBudget(forgeSnapshot, major, parentState, slot, sink);
@@ -1560,7 +1650,9 @@ final class ProducerWiring {
       // ⇒ no push wired (behaviour byte-for-byte unchanged); the SW-2 flag also gates the client
       // end.
       com.zw3rk.bean.consensus.ForgeLoop.BlockPushSink blockPushSink,
-      java.util.function.BooleanSupplier running
+      java.util.function.BooleanSupplier running,
+      // WS76 F5: the rules of a forging slot's epoch (BlockValidator::rulesForSlot), or null.
+      java.util.function.LongFunction<BlockValidator.Rules> forgeRulesForSlot
       ) {}
 
   /**
@@ -2328,7 +2420,8 @@ final class ProducerWiring {
                 capturedEbOverflow,
                 monitorForgeVetoTelemetry,
                 poisonBenchFilter,
-                leios == null ? null : leios::ebRefScriptCapAt);
+                leios == null ? null : leios::ebRefScriptCapAt,
+                spec.forgeRulesForSlot());
         java.util.function.Consumer<com.zw3rk.bean.consensus.ForgeLoop.Forged> onForged =
             forged -> {
               // Diffusion timing: start tracking this block's fan-out the instant it's forged, so

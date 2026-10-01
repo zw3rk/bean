@@ -615,6 +615,25 @@ public final class Mempool {
           Phase2Validator.DEFAULT_PROTOCOL_MAJOR,
           null);
     }
+
+    /**
+     * WS76 F5: this parent state with the parameters and protocol major of the forging slot's epoch
+     * (the ledger ticked to that slot), everything else unchanged.
+     */
+    public ForgeValidationState under(ProtocolParams pparams, int protocolMajor) {
+      return new ForgeValidationState(
+          base,
+          pparams,
+          certState,
+          certStateRequired,
+          govState,
+          govStateRequired,
+          networkId,
+          treasury,
+          drepDelegations,
+          protocolMajor,
+          poolVrfKeyHashSource);
+    }
   }
 
   // Phase-2: the network's slot→POSIX SlotTime so validRange is built in POSIX (not raw slots),
@@ -1376,7 +1395,32 @@ public final class Mempool {
    * under; see {@link #majorDriftedSinceLastJudged()} and the field doc on {@link
    * ForgeValidationSources}.
    */
+  /**
+   * WS76 F5: the admission posture a forge-time re-judge ({@link #forgeSnapshotUnder}) copies onto
+   * its scratch mempool. These fields are guarded by this monitor; the forge must not take it
+   * (T22), so they are published here, under it, with the forge sources and by each setter.
+   */
+  private record ForgePosture(
+      SlotTime slotTime,
+      boolean phase2Enforce,
+      boolean scriptPlanEnforce,
+      boolean scriptIntegrityEnforce,
+      boolean bootstrapWitnessEnforce) {}
+
+  private volatile ForgePosture forgePosture;
+
+  private void publishForgePosture() {
+    this.forgePosture =
+        new ForgePosture(
+            slotTime,
+            phase2Enforce,
+            scriptPlanEnforce,
+            scriptIntegrityEnforce,
+            bootstrapWitnessEnforce);
+  }
+
   private void updateForgeValidationSources() {
+    publishForgePosture();
     this.forgeValidationSources =
         new ForgeValidationSources(
             validationBase,
@@ -1786,6 +1830,7 @@ public final class Mempool {
     if (validator != null) {
       validator.setScriptPlanEnforce(enforce);
     }
+    publishForgePosture(); // WS76 F5
   }
 
   /** Enable or disable authoritative Byron/bootstrap witness checks (default: disabled). */
@@ -1794,6 +1839,7 @@ public final class Mempool {
     if (validator != null) {
       validator.setBootstrapWitnessEnforce(enforce);
     }
+    publishForgePosture(); // WS76 F5
   }
 
   /**
@@ -1875,6 +1921,78 @@ public final class Mempool {
     if (owed) {
       revalidate(); // off the monitor, same shape as setProtocolParams
     }
+  }
+
+  /**
+   * WS76 F5 — bean's {@code getSnapshotFor}: the held transactions, in held order, that this
+   * mempool's own admission rules accept at {@code slot} under {@code params} and protocol {@code
+   * major} — the ledger ticked to the forging slot — against the forge view's base. Upstream the
+   * forge ticks the ledger to its slot ({@code applyChainTick}) and re-applies every held
+   * transaction against it before packing, without changing the mempool (ouroboros-consensus {@code
+   * release-ouroboros-consensus-4.2.0.0}, {@code Ouroboros/Consensus/NodeKernel.hs:675-707}, {@code
+   * Mempool/API.hs:184-198}, {@code Mempool/Query.hs:29-50}, {@code
+   * Mempool/Impl/Common.hs:470-478}). Here the same rebuild pass the mempool runs on a parameter
+   * change ({@link #readd}) runs on a scratch mempool built from the published forge sources and
+   * posture, so neither this mempool's state nor its monitor is touched (T22). Every transaction is
+   * re-decoded at {@code major} and re-judged in full, phase-2 included.
+   *
+   * @return the re-judged transactions, or {@code null} when no full-validation forge view is
+   *     published (a relaxed mempool, or a rebuild owed) — the caller must not sign a body then
+   */
+  public List<Tx> forgeSnapshotUnder(long slot, ProtocolParams params, int major) {
+    if (!forgeSafe || forgeRebuildPending) {
+      return null;
+    }
+    ForgeValidationSources sources = forgeValidationSources;
+    ForgePosture posture = forgePosture;
+    List<Tx> held = forgeSnapshot();
+    if (sources == null || posture == null || sources.base() == null || params == null) {
+      return null;
+    }
+    Mempool scratch = new Mempool(sources.base(), params, sources.networkId(), Long.MAX_VALUE);
+    return scratch.rejudgeAt(this, sources, posture, slot, major, held);
+  }
+
+  /** {@link #forgeSnapshotUnder}'s pass, on the scratch mempool (its own, uncontended monitor). */
+  private synchronized List<Tx> rejudgeAt(
+      Mempool live,
+      ForgeValidationSources sources,
+      ForgePosture posture,
+      long slot,
+      int major,
+      List<Tx> held) {
+    slotTime = posture.slotTime();
+    phase2Enforce = posture.phase2Enforce();
+    scriptPlanEnforce = posture.scriptPlanEnforce();
+    scriptIntegrityEnforce = posture.scriptIntegrityEnforce();
+    bootstrapWitnessEnforce = posture.bootstrapWitnessEnforce();
+    rewardAccounts = live.rewardAccounts;
+    drepDelegations = live.drepDelegations;
+    drepDelegatorIndex = live.drepDelegatorIndex;
+    treasury = live.treasury;
+    poolVrfKeyHashSource = live.poolVrfKeyHashSource;
+    epochOfSlot = live.epochOfSlot;
+    certStateSource = sources.certState();
+    certStateRequired = sources.certStateRequired();
+    govStateSource = sources.govState();
+    govStateRequired = sources.govStateRequired();
+    protocolMajor = major;
+    // The Dijkstra era is exactly protocol 12, and a Dijkstra block carries Dijkstra-shaped txs.
+    dijkstraTip = major >= DIJKSTRA_PROTOCOL_MAJOR ? () -> true : () -> false;
+    currentSlot = slot;
+    wallClockSlot = null; // judged at the forging slot, not the wall clock
+    setTip(sources.base()); // rebuild the validator under the copied posture
+    beginAccountsPass(List.of(), held);
+    rebuilding = true;
+    try {
+      for (Tx tx : held) {
+        readd(tx, false);
+      }
+    } finally {
+      rebuilding = false;
+      endAccountsPass();
+    }
+    return List.copyOf(accepted.values());
   }
 
   /**
@@ -5138,6 +5256,7 @@ public final class Mempool {
   /** Toggle M5 phase-2 mempool enforcement (the reversible flip; for ops / tests). */
   public synchronized void setPhase2Enforce(boolean enforce) {
     this.phase2Enforce = enforce;
+    publishForgePosture(); // WS76 F5
   }
 
   /**
@@ -5724,6 +5843,7 @@ public final class Mempool {
   /** Toggle L-SDH mempool enforcement (the reversible switch; for ops / tests). */
   public synchronized void setScriptIntegrityEnforce(boolean enforce) {
     this.scriptIntegrityEnforce = enforce;
+    publishForgePosture(); // WS76 F5
   }
 
   /**

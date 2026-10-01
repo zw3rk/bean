@@ -418,7 +418,11 @@ final class ProductionStage {
           // block
           // to, so the authenticated relay-push client diffuses it at forge-time (flag-gated).
           blockPushFeed,
-          running::get));
+          running::get,
+          // WS76 F5: the forging slot's epoch rules; null without a block validator (from genesis).
+          bootStorage.blockValidator() == null
+              ? null
+              : bootStorage.blockValidator()::rulesForSlot));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
   }
