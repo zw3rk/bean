@@ -58,6 +58,11 @@ public enum MonitoredRule {
    * The UTXO and UTXOW rules upstream runs on an {@code is_valid = false} transaction too, because
    * they sit above the is_valid split: value conservation ({@code Babbage/Rules/Utxo.hs:393}) and
    * the full witness set ({@code Babbage/Rules/Utxow.hs}). bean checked only the collateral half.
+   * WS65 (2026-10-01, owner decision): enforced by default on the block path — see {@link
+   * #TREASURY_VALUE}'s javadoc for the follow-soak evidence this flip shares. The owner's selection
+   * of this rule also approved fixing {@code Regression_rul03_isvalid_certs_rules_gated}'s
+   * unbalanced fixture (a separate commit). {@code
+   * -Dcardano.bean.invalidTxRules.blockEnforce=false} is the kill-switch back to count-only.
    */
   INVALID_TX_RULES("cardano.bean.invalidTxRules.blockEnforce"),
 
@@ -106,7 +111,7 @@ public enum MonitoredRule {
    * required).
    */
   private static final Set<MonitoredRule> DEFAULT_ENFORCED =
-      EnumSet.of(TREASURY_VALUE, WITHDRAWALS_DELEGATED, REF_SCRIPT_BLOCK_CAP);
+      EnumSet.of(TREASURY_VALUE, WITHDRAWALS_DELEGATED, REF_SCRIPT_BLOCK_CAP, INVALID_TX_RULES);
 
   private final String property;
 
