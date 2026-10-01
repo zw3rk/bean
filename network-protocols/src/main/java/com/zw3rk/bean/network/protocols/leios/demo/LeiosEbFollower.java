@@ -23,6 +23,7 @@ import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
+import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveRunner;
@@ -674,7 +675,8 @@ public final class LeiosEbFollower {
           // without ever delivering a notification.
         } catch (RuntimeException disconnected) {
           // connection ended (MuxException is a RuntimeException) — fall through to
-          // backoff+reconnect.
+          // backoff+reconnect. WS81: a peer's body that failed its check is counted.
+          countRejected(dial.host() + ":" + dial.port(), disconnected);
         }
         if (shouldRotate(tuning.rotateStanding(), activity.halfQuiet.get(), activity.seen.get())
             && ring.size() > 1) {
@@ -1069,7 +1071,7 @@ public final class LeiosEbFollower {
         // wire from an unresponsive peer, so the outcome says both.
         return ClosureFetchOutcome.NO_EB_REPLY;
       }
-      byte[] served = eb.computeEbHash();
+      byte[] served = ebHashOf(point, eb);
       if (!Arrays.equals(served, point.ebHash()) && eb.references().isEmpty()) {
         // The prototype answers "I don't hold this EB" with an EMPTY body rather than with silence
         // (see ClosureFetchOutcome.EB_ABSENT). An EB that really were empty would hash to what we
@@ -1109,6 +1111,7 @@ public final class LeiosEbFollower {
           ? ClosureFetchOutcome.SERVED
           : ClosureFetchOutcome.CLOSURE_INCOMPLETE;
     } catch (RuntimeException failed) {
+      countRejected(host + ":" + port, failed); // WS81: a body that failed its check, counted
       return ClosureFetchOutcome.FETCH_FAILED; // protocol failure mid-fetch — never wedge
     }
   }
@@ -1160,22 +1163,95 @@ public final class LeiosEbFollower {
   /** No total budget: {@link #pullClosure} is bounded only by its per-reply deadline. */
   private static final long NO_PULL_BUDGET_NANOS = Long.MAX_VALUE;
 
+  /** WS81: the per-connection role a peer's EB-layer body that fails its check is counted under. */
+  static final String EB_BODY_CHECK_ROLE = "leios-eb-body-check";
+
+  /**
+   * WS81 item 1 (owner decision 2026-10-01): a peer's EB-layer body — an EB body or a closure's txs
+   * — failed its check: its decode or its hash threw, an exception (a malformed body) or an {@link
+   * Error}. It ends THIS connection: the standing loop ({@link #follow}) and the ladder's throwaway
+   * fetch ({@link #fetchClosureOutcome}) count it under {@link #EB_BODY_CHECK_ROLE}, log it with
+   * the peer, and go on; it never reaches the node-wide thread they run on, so it never halts the
+   * node.
+   *
+   * <p><b>Upstream.</b> The Leios prototype checks an EB body and a closure's txs on the per-peer
+   * LeiosFetch client thread ({@code ouroboros-consensus-leios} {@code 6dc84b8} {@code
+   * LeiosDemoLogic.hs:563-568}, {@code :584-590}) and raises an {@code error} on a mismatch ({@code
+   * :676-681}, {@code :846-855}), which ends that connection. A hash that does not match stays the
+   * routine negative it is here (the prototype answers "not held" with an empty body, see {@link
+   * ClosureFetchOutcome#EB_ABSENT}); only a check that throws ends the connection.
+   */
+  static final class EbBodyRejected extends ProtocolException {
+    EbBodyRejected(String message, Throwable cause) {
+      super(message, cause);
+    }
+  }
+
+  /**
+   * Run one check of a peer's EB-layer body (decode or hash) as per-connection work: anything it
+   * throws becomes an {@link EbBodyRejected}.
+   */
+  private static <T> T checkBody(DemoPoint point, java.util.function.Supplier<T> check) {
+    try {
+      return check.get();
+    } catch (Throwable failed) {
+      throw new EbBodyRejected(
+          "Leios EB-layer body check failed at " + point + ": " + failed, failed);
+    }
+  }
+
+  /** The EB body's hash, computed as a per-connection body check ({@link #checkBody}). */
+  private static byte[] ebHashOf(DemoPoint point, DemoLeiosFetch.Block eb) {
+    return checkBody(point, eb::computeEbHash);
+  }
+
+  /** Count and log a per-connection body-check failure; the connection is already closed. */
+  private static void countRejected(String peer, RuntimeException failed) {
+    if (failed instanceof EbBodyRejected rejected) {
+      PeerThreadFailures.connectionFailed(EB_BODY_CHECK_ROLE, peer, rejected.getCause(), () -> {});
+    }
+  }
+
+  /**
+   * WS81 test seam: decodes one LeiosFetch reply — an EB body or a closure's txs. Always {@link
+   * DemoLeiosFetch#decode} outside a test; a test swaps it with {@link
+   * #useFetchReplyDecoderForTest} to raise a failure inside the body check and restores it after.
+   */
+  private static volatile java.util.function.Function<byte[], DemoLeiosFetch> fetchReplyDecoder =
+      DemoLeiosFetch::decode;
+
+  /**
+   * Swap the fetch-reply decoder (WS81 test seam). {@code null} restores the production decoder.
+   *
+   * @return the previous decoder, for the test to restore
+   */
+  static java.util.function.Function<byte[], DemoLeiosFetch> useFetchReplyDecoderForTest(
+      java.util.function.Function<byte[], DemoLeiosFetch> decoder) {
+    java.util.function.Function<byte[], DemoLeiosFetch> previous = fetchReplyDecoder;
+    fetchReplyDecoder = decoder == null ? DemoLeiosFetch::decode : decoder;
+    return previous;
+  }
+
   /**
    * A block fetch that returns {@code null} instead of throwing OR hanging: the demo-fetch
    * responder legitimately sends NO reply for an EB body it does not hold (#126), so the reply wait
-   * is bounded (WP15 — the standing follow loop is bounded too).
+   * is bounded (WP15 — the standing follow loop is bounded too). WS81: a reply that arrived but
+   * fails to decode is not "no reply" — it is the peer's body failing its check, and it throws
+   * {@link EbBodyRejected}, which ends the connection.
    */
   private static DemoLeiosFetch.Block fetchBlockOrNull(
       MuxChannel fetch, DemoPoint point, long replyTimeoutNanos) {
+    byte[] reply;
     try {
       fetch.send(new DemoLeiosFetch.BlockRequest(point).encode());
-      return DemoLeiosFetch.decode(fetch.receiveItem(replyTimeoutNanos))
-              instanceof DemoLeiosFetch.Block block
-          ? block
-          : null;
+      reply = fetch.receiveItem(replyTimeoutNanos);
     } catch (RuntimeException e) {
       return null;
     }
+    return checkBody(point, () -> fetchReplyDecoder.apply(reply))
+            instanceof DemoLeiosFetch.Block block
+        ? block
+        : null;
   }
 
   /**
@@ -1383,7 +1459,7 @@ public final class LeiosEbFollower {
               // peer holds the body yet.
               puller.ebOffered(offer.point());
             }
-          } else if (Arrays.equals(eb.computeEbHash(), offer.point().ebHash())) {
+          } else if (Arrays.equals(ebHashOf(offer.point(), eb), offer.point().ebHash())) {
             store.putEb(offer.point(), eb);
             ebs++;
             if (puller != null) {
@@ -1430,10 +1506,10 @@ public final class LeiosEbFollower {
           // guard the BlockOffer branch applies). Not counted in `ebsStored` — that tallies
           // BlockOffer-discovered EBs; this is a store-consistency repair.
           if (store.block(txOffer.point()).isEmpty()
-              && Arrays.equals(eb.computeEbHash(), txOffer.point().ebHash())) {
+              && Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
             store.putEb(txOffer.point(), eb);
           }
-          if (Arrays.equals(eb.computeEbHash(), txOffer.point().ebHash())) {
+          if (Arrays.equals(ebHashOf(txOffer.point(), eb), txOffer.point().ebHash())) {
             if (puller != null) {
               // The offer is the peer's completeness signal — a deferred ladder stands down and
               // the pull happens HERE on the standing link (it cannot hit the error-kill).
@@ -1623,13 +1699,16 @@ public final class LeiosEbFollower {
           logPullProfile(point, n, requested, verified, rounds, pullStartNanos, true);
           return verified; // incomplete — nothing deposited; the loop moves on (never a wedge)
         }
-        if (!(DemoLeiosFetch.decode(replyItem) instanceof DemoLeiosFetch.BlockTxs reply)) {
+        // WS81: decoding and hashing the reply is the check of the peer's bodies (checkBody).
+        if (!(checkBody(point, () -> fetchReplyDecoder.apply(replyItem))
+            instanceof DemoLeiosFetch.BlockTxs reply)) {
           return verified; // the peer broke the protocol shape — bail out, never wedge
         }
         // Pair the returned bodies with the indices the reply's bitmaps select, ascending — the
         // upstream server streams them in that order (popLeftmostOffset ascending). Verify each
         // by hash; anything mispaired/corrupt fails the check and stays missing for the retry.
-        java.util.List<Integer> replyIndices = DemoLeiosFetch.selectedIndices(reply.bitmaps());
+        java.util.List<Integer> replyIndices =
+            checkBody(point, () -> DemoLeiosFetch.selectedIndices(reply.bitmaps()));
         int pairs = Math.min(replyIndices.size(), reply.txs().size());
         for (int k = 0; k < pairs; k++) {
           int idx = replyIndices.get(k);
@@ -1637,7 +1716,8 @@ public final class LeiosEbFollower {
           if (idx >= 0
               && idx < n
               && bodies[idx] == null
-              && Arrays.equals(Blake2b.hash256(tx), eb.references().get(idx).txHash())) {
+              && Arrays.equals(
+                  checkBody(point, () -> Blake2b.hash256(tx)), eb.references().get(idx).txHash())) {
             bodies[idx] = tx;
             verified++;
             missing--;
