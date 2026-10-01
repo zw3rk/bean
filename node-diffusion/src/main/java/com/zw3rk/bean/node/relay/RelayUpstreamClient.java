@@ -467,11 +467,22 @@ public final class RelayUpstreamClient {
     return lastBeatNanos;
   }
 
-  /** The block number of the tip we are currently serving the relay ({@code -1} on any failure). */
-  private static long servedTipBlockNo(ChainReader chainToServe) {
+  /**
+   * The block number of the tip we are currently serving the relay ({@code -1} on any failure).
+   *
+   * <p>WS79 (WS77-REVIEW F6): a failure is loud — WARNING, naming the cause — not the silent
+   * {@code -1} this used to return with no trace. This is heartbeat telemetry only: the relay serve
+   * path itself already fails loudly elsewhere (egress status DOWN / reconnect), so the behaviour
+   * here (return {@code -1}) is unchanged and no remedy beyond that is needed — the served-tip gauge
+   * recovers on its own once the reader does.
+   */
+  static long servedTipBlockNo(ChainReader chainToServe) {
     try {
       return chainToServe.tip().blockNo();
     } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "relay-egress: served-tip read failed (" + e.getMessage() + ") — heartbeat reports -1");
       return -1;
     }
   }
