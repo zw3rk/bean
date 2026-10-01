@@ -25,27 +25,33 @@ import java.util.NavigableMap;
 import java.util.TreeMap;
 
 /**
- * The Node-to-Client handshake (mini-protocol 0) — the first thing a local client such as
- * {@code cardano-cli} runs over the node's local socket. Structurally identical to the N2N handshake
- * (messages {@code propose=[0,table]}, {@code accept=[1,vnum,data]}, {@code refuse=[2,reason]}), but
- * two things differ (verified against {@code handshake-node-to-client.cddl}):
+ * The Node-to-Client handshake (mini-protocol 0) — the first thing a local client such as {@code
+ * cardano-cli} runs over the node's local socket. Structurally identical to the N2N handshake
+ * (messages {@code propose=[0,table]}, {@code accept=[1,vnum,data]}, {@code refuse=[2,reason]}),
+ * but two things differ (verified against {@code handshake-node-to-client.cddl}):
  *
  * <ul>
- *   <li>the on-the-wire version number carries bit&nbsp;15: {@code versionNumber = 0x8000 | version},
- *       so {@code NodeToClientV16..V23} are {@code 32784..32791};
- *   <li>the version data is {@code [networkMagic, query]} ({@code query} a bool), not the N2N tuple.
+ *   <li>the on-the-wire version number carries bit&nbsp;15: {@code versionNumber = 0x8000 |
+ *       version}, so {@code NodeToClientV16..V23} are {@code 32784..32791};
+ *   <li>the version data is {@code [networkMagic, query]} ({@code query} a bool), not the N2N
+ *       tuple.
  * </ul>
  *
- * <p>We are the responder (the node); a client proposes, we accept the highest mutually-supported
- * version whose network magic matches, else refuse with a {@code VersionMismatch}. The client-side
- * methods exist for loopback tests.
+ * <p>We are the responder (the node); a client proposes, and we decide for the single greatest
+ * version both sides claim to support — never a lower one, even when its magic would match
+ * (HS-MAGIC-N2C: N2C has no multi-network dispatch, unlike {@code
+ * com.zw3rk.bean.network.protocols.relay.RelayServer}'s N2N dispatch, so it is always
+ * upstream-exact), else refuse with a {@code VersionMismatch}. The client-side methods exist for
+ * loopback tests.
  */
 public final class NodeToClientHandshake {
 
   /** Bit 15: every N2C version number is {@code 0x8000 | version}. */
   private static final int VERSION_FLAG = 0x8000;
 
-  /** Lowest N2C version we negotiate (NodeToClientV16 — the first Conway-capable line we accept). */
+  /**
+   * Lowest N2C version we negotiate (NodeToClientV16 — the first Conway-capable line we accept).
+   */
   public static final int MIN_VERSION = 16;
 
   /** Highest N2C version we negotiate (per the CDDL's listed 32784..32791 range). */
@@ -79,14 +85,15 @@ public final class NodeToClientHandshake {
 
   /** {@code MsgAcceptVersion} for the negotiated version. */
   public static byte[] acceptVersion(int version, long networkMagic) {
-    CborWriter w = new CborWriter().writeArrayHeader(3).writeUInt(1).writeUInt(VERSION_FLAG | version);
+    CborWriter w =
+        new CborWriter().writeArrayHeader(3).writeUInt(1).writeUInt(VERSION_FLAG | version);
     writeVersionData(w, networkMagic);
     return w.toByteArray();
   }
 
   /**
-   * {@code MsgQueryReply = [3, versionTable]}: every version we support with our version data,
-   * the answer to a client that proposed with {@code query = true} (N-HS).
+   * {@code MsgQueryReply = [3, versionTable]}: every version we support with our version data, the
+   * answer to a client that proposed with {@code query = true} (N-HS).
    */
   public static byte[] queryReply(long networkMagic) {
     CborWriter w = new CborWriter().writeArrayHeader(2).writeUInt(3);
@@ -136,14 +143,17 @@ public final class NodeToClientHandshake {
     NavigableMap<Integer, Offer> proposal = handshake.receive(NodeToClientHandshake::decodeOffers);
     for (int v = MAX_VERSION; v >= MIN_VERSION; v--) {
       Offer offer = proposal.get(v);
-      if (offer != null && offer.malformed()) {
+      if (offer == null) {
+        continue; // not offered: takes no part in "the greatest common version"
+      }
+      if (offer.malformed()) {
         // N-HS-RESIDUE: only the chosen version's data is decoded; a failure is answered with
         // HandshakeDecodeError for that version, as acceptOrRefuse does.
         handshake.send(refuseDecodeError(v, offer.decodeError()));
-        return Result.refused("handshake decode error for N2C version " + v + ": "
-            + offer.decodeError());
+        return Result.refused(
+            "handshake decode error for N2C version " + v + ": " + offer.decodeError());
       }
-      if (offer != null && offer.networkMagic() == networkMagic) {
+      if (offer.networkMagic() == networkMagic) {
         if (offer.query()) {
           handshake.send(queryReply(networkMagic));
           return Result.refused("query reply sent (client probed versions, did not connect)");
@@ -151,6 +161,12 @@ public final class NodeToClientHandshake {
         handshake.send(acceptVersion(v, networkMagic));
         return Result.accepted(v, networkMagic);
       }
+      // HS-MAGIC-N2C: `v` IS the greatest common version (the first one offered, scanning from
+      // the top) and its magic does not match. N2C has no multi-network dispatch concept at all
+      // (unlike com.zw3rk.bean.network.protocols.relay.RelayServer's N2N dispatch, the one
+      // place HS-MAGIC-FALLBACK is intentionally kept, scoped by WS66) so it must behave exactly
+      // as upstream: refuse, never retry a lower version.
+      break;
     }
     List<Integer> supported = new ArrayList<>();
     for (int v = MIN_VERSION; v <= MAX_VERSION; v++) {
@@ -190,18 +206,18 @@ public final class NodeToClientHandshake {
   }
 
   /**
-   * Decode {@code MsgProposeVersions}: {@code version (flag stripped) => Offer}, as ouroboros-network's
-   * {@code decodeVersions} ({@code Handshake/Codec.hs} at {@code a3d8017e7}): a definite map; an
-   * unrecognised key is skipped with its value; the recognised keys must be strictly ascending
-   * ("unordered version", which also refuses a repeat); a version's data is only decoded when it
-   * is chosen, so a failure is kept in its {@link Offer} rather than failing the proposal.
-   * cardano-cli and cardano-node write the table with {@code encodeVersions}, a definite map in
-   * ascending order.
+   * Decode {@code MsgProposeVersions}: {@code version (flag stripped) => Offer}, as
+   * ouroboros-network's {@code decodeVersions} ({@code Handshake/Codec.hs} at {@code a3d8017e7}): a
+   * definite map; an unrecognised key is skipped with its value; the recognised keys must be
+   * strictly ascending ("unordered version", which also refuses a repeat); a version's data is only
+   * decoded when it is chosen, so a failure is kept in its {@link Offer} rather than failing the
+   * proposal. cardano-cli and cardano-node write the table with {@code encodeVersions}, a definite
+   * map in ascending order.
    */
   public static NavigableMap<Integer, Offer> decodeOffers(CborReader r) {
     long outerArity = r.readArrayHeader(); // [0, versionTable]
-    if (outerArity != 2) throw new HandshakeException(
-        "MsgProposeVersions: expected outer arity 2, got " + outerArity);
+    if (outerArity != 2)
+      throw new HandshakeException("MsgProposeVersions: expected outer arity 2, got " + outerArity);
     long tag = r.readUInt();
     if (tag != 0) {
       throw new HandshakeException("expected N2C MsgProposeVersions (0), got " + tag);
@@ -246,10 +262,10 @@ public final class NodeToClientHandshake {
   }
 
   /**
-   * Read one version-table key and return the N2C version it names, or -1 if it names none we
-   * know. As in {@code nodeToClientVersionCodec}, a key counts only if it is an unsigned integer
-   * with bit 15 set; the whole value is checked, so no key narrows onto a known version. Unknown
-   * keys are skipped by {@code decodeVersions}, not rejected.
+   * Read one version-table key and return the N2C version it names, or -1 if it names none we know.
+   * As in {@code nodeToClientVersionCodec}, a key counts only if it is an unsigned integer with bit
+   * 15 set; the whole value is checked, so no key narrows onto a known version. Unknown keys are
+   * skipped by {@code decodeVersions}, not rejected.
    */
   private static int knownVersion(CborReader r) {
     if (r.peekMajorType() != 0) {
@@ -270,24 +286,23 @@ public final class NodeToClientHandshake {
     long tag = r.readUInt();
     return switch ((int) tag) {
       case 1 -> {
-        if (arity != 3) throw new HandshakeException(
-            "MsgAcceptVersion: expected arity 3, got " + arity);
+        if (arity != 3)
+          throw new HandshakeException("MsgAcceptVersion: expected arity 3, got " + arity);
         int version = (int) r.readUInt() & ~VERSION_FLAG;
         long innerArity = r.readArrayHeader(); // [networkMagic, query]
-        if (innerArity != 2) throw new HandshakeException(
-            "versionData: expected arity 2, got " + innerArity);
+        if (innerArity != 2)
+          throw new HandshakeException("versionData: expected arity 2, got " + innerArity);
         long magic = r.readUInt();
         r.readBool();
         yield Result.accepted(version, magic);
       }
       case 2 -> {
-        if (arity != 2) throw new HandshakeException(
-            "MsgRefuse: expected arity 2, got " + arity);
+        if (arity != 2) throw new HandshakeException("MsgRefuse: expected arity 2, got " + arity);
         yield Result.refused("peer refused the handshake");
       }
       case 3 -> {
-        if (arity != 2) throw new HandshakeException(
-            "MsgQueryReply: expected arity 2, got " + arity);
+        if (arity != 2)
+          throw new HandshakeException("MsgQueryReply: expected arity 2, got " + arity);
         yield Result.refused("peer replied to a version query (msg 3)");
       }
       default -> throw new HandshakeException("unknown N2C handshake message tag " + tag);
