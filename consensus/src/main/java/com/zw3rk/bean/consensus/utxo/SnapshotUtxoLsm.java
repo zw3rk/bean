@@ -1151,11 +1151,22 @@ public final class SnapshotUtxoLsm implements LiveUtxo {
 
   /**
    * The raw Conway TxOut bytes for one input over {@code handle} (layers over settled), or empty.
+   *
+   * <p>WS81 item 3: a storage failure here is node-wide (upstream {@code consensusRethrowPolicy},
+   * {@code release-ouroboros-consensus-4.2.0.0} {@code Node/RethrowPolicy.hs:55-90}). It is routed
+   * to {@code NodeFatal} at this lookup because the callers of {@link #liveView} include the
+   * mempool, which turns every validation exception into a rejected transaction — so a corrupt
+   * store admitting from a peer's thread read as one bad transaction and the node ran on.
    */
   private static Optional<byte[]> rawConwayTxOut(LedgerHandle handle, Transaction.Input in) {
-    return handle.lookup(in.txId(), in.index()) instanceof UtxoLookup.Present p
-        ? Optional.of(p.value())
-        : Optional.empty();
+    try {
+      return handle.lookup(in.txId(), in.index()) instanceof UtxoLookup.Present p
+          ? Optional.of(p.value())
+          : Optional.empty();
+    } catch (RuntimeException lookupFailed) {
+      com.zw3rk.bean.network.mux.NodeFatal.failIfNodeWide("UTxO lookup", lookupFailed);
+      throw lookupFailed;
+    }
   }
 
   /**

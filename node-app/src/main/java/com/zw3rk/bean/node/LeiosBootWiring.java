@@ -147,6 +147,11 @@ final class LeiosBootWiring {
                   ebTxStore.put(slot, ebHash, txs);
                 }
               } catch (RuntimeException persistFailed) {
+                // WS81 item 3: a storage failure is node-wide wherever it occurs (upstream
+                // Node/RethrowPolicy.hs:55-90) — also on a peer's leios-fetch-client thread. Any
+                // other failure keeps the #193 rule: it never wedges the fetch loop.
+                com.zw3rk.bean.network.mux.NodeFatal.failIfNodeWide(
+                    "Leios EB tx-body persist", persistFailed);
                 LOG.log(
                     System.Logger.Level.WARNING,
                     "⚠️ #193 EB tx-body persist failed at slot " + slot + ": " + persistFailed);

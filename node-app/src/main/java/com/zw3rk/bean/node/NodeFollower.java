@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -916,6 +917,9 @@ public final class NodeFollower {
           if (!running.getAsBoolean()) {
             return; // graceful shutdown
           }
+          // WS81 item 3: a storage failure (adopting into the chain store or the ledger) is
+          // node-wide, not a reason to reconnect (upstream Node/RethrowPolicy.hs:55-90).
+          NodeFatal.failIfNodeWide("single-peer follow of " + peerId, disconnect);
           if (disconnect instanceof FetchedBodyRejected rejected) {
             // WS81 item 1: a peer's body failed its check — a per-connection failure, counted and
             // logged with the peer. The try-with-resources has already closed the connection.

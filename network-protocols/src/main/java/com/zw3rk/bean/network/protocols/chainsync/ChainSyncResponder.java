@@ -20,6 +20,7 @@ import static com.zw3rk.bean.network.protocols.OwnerCallbackFailure.owner;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.OwnerCallbackFailure;
 import com.zw3rk.bean.network.protocols.Point;
@@ -149,6 +150,9 @@ public final class ChainSyncResponder {
       // this used to be a catch with a comment and nothing else, so a storage/disk failure surfaced
       // to the peer as a bare EOF and the operator got no alert).
       Throwable cause = ownerFailure.getCause();
+      // WS81 item 3: a storage failure is node-wide even on a peer's thread (upstream
+      // consensusRethrowPolicy, Node/RethrowPolicy.hs:55-90): it halts the node.
+      NodeFatal.failIfNodeWide("chain-sync server for " + peer, cause);
       LOG.log(
           System.Logger.Level.WARNING,
           "chain-sync: the chain store rejected a callback while serving "

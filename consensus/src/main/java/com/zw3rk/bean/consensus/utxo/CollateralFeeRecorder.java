@@ -65,7 +65,8 @@ import java.util.Set;
  * {@code is_valid = false} is refused by every fold ({@code UtxoBlockDiff.applyEndorserTx}). They
  * apply before the block's EB transactions, so no collateral input can come from those.
  *
- * <p>Recording never throws into the UTxO path: a failure is logged and leaves the record absent. A
+ * <p>Recording never throws into the UTxO path: a failure is logged and leaves the record absent;
+ * WS81: a storage failure also halts the node (NodeFatal), as upstream does for one anywhere. A
  * block the wrapped sink already holds (its per-point idempotency skip) is not recomputed.
  */
 public final class CollateralFeeRecorder implements BlockSink {
@@ -182,6 +183,7 @@ public final class CollateralFeeRecorder implements BlockSink {
       }
       return Optional.of(balances(b, TxLevelProjection.active(), parentUtxo));
     } catch (RuntimeException e) {
+      com.zw3rk.bean.network.mux.NodeFatal.failIfNodeWide("collateral-fee balance", e);
       LOG.log(
           System.Logger.Level.WARNING,
           "collateral-fee: could not compute the forfeited collateral of block "
@@ -212,6 +214,10 @@ public final class CollateralFeeRecorder implements BlockSink {
     try {
       store.record(point.slot(), point.hash(), b.fees());
     } catch (RuntimeException e) {
+      // WS81 item 3: a storage failure is node-wide wherever it occurs (upstream
+      // Node/RethrowPolicy.hs:55-90); the sink apply also runs on a peer's thread for a fork
+      // switch.
+      com.zw3rk.bean.network.mux.NodeFatal.failIfNodeWide("collateral-fee record", e);
       LOG.log(
           System.Logger.Level.WARNING,
           "⚠️ collateral-fee: recording block "

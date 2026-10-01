@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.localstatequery;
 
 import com.zw3rk.bean.network.mux.MuxChannel;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 
 /**
@@ -112,7 +113,9 @@ public final class LocalStateQueryServer {
               // A query bean cannot decode or does not serve (e.g. a query tag bean doesn't
               // implement yet — ADR-0007's "deliberately partial surface"): fatal, per the class
               // javadoc. There is no legal MsgResult to send, and MsgFailure is not a legal reply
-              // to MsgQuery, so the connection ends rather than lying on the wire.
+              // to MsgQuery, so the connection ends rather than lying on the wire. WS81 item 3: a
+              // storage failure answering it is node-wide (upstream RethrowPolicy.hs:55-90).
+              NodeFatal.failIfNodeWide("local-state-query server", unsupported);
               LOG.log(
                   System.Logger.Level.WARNING,
                   "n2c lsq: unsupported/failed query, closing the connection: " + unsupported);

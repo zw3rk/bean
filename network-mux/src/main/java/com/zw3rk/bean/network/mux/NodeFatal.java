@@ -78,6 +78,17 @@ public final class NodeFatal {
   /** The uncaught-exception handler of every node-wide thread. */
   public static final Thread.UncaughtExceptionHandler HANDLER = (t, e) -> fail(t.getName(), e);
 
+  /** Classifies nothing as node-wide: the default until {@code FullNodeMain.main} registers. */
+  private static final java.util.function.Predicate<Throwable> NONE = failure -> false;
+
+  /**
+   * WS81 item 3: the failures that are node-wide WHEREVER they occur — on a per-connection thread
+   * too. {@code FullNodeMain.main} registers the storage classifier ({@code
+   * StorageFailures::isStorageFailure}); this module cannot see the storage module, so it holds
+   * only the predicate. Unregistered (a test JVM, a tool) nothing is classified.
+   */
+  private static volatile java.util.function.Predicate<Throwable> nodeWide = NONE;
+
   private NodeFatal() {}
 
   /**
@@ -91,6 +102,49 @@ public final class NodeFatal {
     Halter previous = halter;
     halter = next;
     return previous;
+  }
+
+  /**
+   * Register what is node-wide wherever it occurs (WS81 item 3). {@code FullNodeMain.main} passes
+   * the storage classifier; a test passes one and restores the returned previous one.
+   *
+   * @param next the classifier, or {@code null} to classify nothing
+   * @return the previous classifier
+   */
+  public static synchronized java.util.function.Predicate<Throwable> classifyNodeWide(
+      java.util.function.Predicate<Throwable> next) {
+    java.util.function.Predicate<Throwable> previous = nodeWide;
+    nodeWide = next == null ? NONE : next;
+    return previous;
+  }
+
+  /** Whether {@code failure} is node-wide wherever it occurs (the registered classifier). */
+  public static boolean isNodeWide(Throwable failure) {
+    if (failure == null) {
+      return false;
+    }
+    try {
+      return nodeWide.test(failure);
+    } catch (Throwable classifierFailed) {
+      return false; // a classifier that fails classifies nothing; the caller's handling stands
+    }
+  }
+
+  /**
+   * WS81 item 3: a failure caught where it would otherwise end only a peer's connection (or be
+   * logged and swallowed) goes to {@link #fail} when it is node-wide wherever it occurs — a storage
+   * failure, as upstream's {@code consensusRethrowPolicy} shuts the node down for one even on a
+   * peer's thread. Returns whether it was; the caller then goes on with its own handling, which is
+   * reached only when unarmed, during JVM shutdown, or when a test halter returns.
+   *
+   * @param where the thread or work, for the FATAL line
+   */
+  public static boolean failIfNodeWide(String where, Throwable failure) {
+    if (!isNodeWide(failure)) {
+      return false;
+    }
+    fail(where, failure);
+    return true;
   }
 
   /**
@@ -167,6 +221,11 @@ public final class NodeFatal {
     if (cause instanceof VirtualMachineError) {
       return "the JVM is in an undefined state; restart (the restart recovers from disk) and report"
           + " this line if it recurs";
+    }
+    if (isNodeWide(cause)) {
+      return "a storage failure (disk I/O, corruption, or a closed store): check the disk (space,"
+          + " I/O errors in the kernel log) and the database directory, then restart; the restart"
+          + " runs the store's recovery";
     }
     return "a bug: this thread does not handle this failure; report this line with the node log"
         + " (the restart recovers from disk)";

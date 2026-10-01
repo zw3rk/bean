@@ -115,6 +115,9 @@ public final class PeerThreadFailures {
    */
   void recordConnectionFailure(
       String role, String peer, Throwable cause, AutoCloseable connection) {
+    // WS81 item 3: a storage failure is node-wide even here (NodeFatal.failIfNodeWide); the rest of
+    // this method runs only when the halt is not armed.
+    NodeFatal.failIfNodeWide(role + " on " + peer, cause);
     count(role);
     String closeOutcome;
     try {
@@ -145,6 +148,7 @@ public final class PeerThreadFailures {
 
   /** A non-essential responder ended on a {@link RuntimeException}: count and log, bearer kept. */
   void recordProtocolEnded(String role, String peer, Throwable cause) {
+    NodeFatal.failIfNodeWide(role + " on " + peer, cause); // WS81 item 3, as above
     count(role);
     try {
       LOG.log(

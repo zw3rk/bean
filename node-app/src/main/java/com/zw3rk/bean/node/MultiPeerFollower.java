@@ -3933,6 +3933,10 @@ public final class MultiPeerFollower {
         if (!running.getAsBoolean()) {
           return;
         }
+        // WS81 item 3: a storage failure (reading the chain store for this peer, or adopting its
+        // chain) is node-wide, not a reason to reconnect: upstream consensusRethrowPolicy
+        // (Node/RethrowPolicy.hs:55-90) shuts the node down for it even on a peer's thread.
+        NodeFatal.failIfNodeWide("peer-follow on " + peer, disconnect);
         // A bare relay drop is routine (logged elsewhere as "mux ingress loop terminated"), but a
         // sink-apply failure rethrown by ReorgCoordinator (which now rolls chain+sinks back to stay
         // consistent, σ-drift #35) reaches here too — surface it so the trigger is never silent.
@@ -4607,6 +4611,10 @@ public final class MultiPeerFollower {
     } catch (Error fatal) {
       NodeFatal.fail(Thread.currentThread().getName() + " (fork selection)", fatal);
       throw fatal;
+    } catch (RuntimeException failed) {
+      // WS81 item 3: a storage failure is node-wide on whichever thread fork selection runs.
+      NodeFatal.failIfNodeWide(Thread.currentThread().getName() + " (fork selection)", failed);
+      throw failed;
     }
   }
 

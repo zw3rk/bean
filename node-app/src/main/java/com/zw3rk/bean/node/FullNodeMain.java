@@ -353,8 +353,20 @@ public final class FullNodeMain {
     // WS78: arm the process halt. From here an unhandled failure on a node-wide thread logs one
     // FATAL line and halts the JVM with NodeFatal.EXIT_CODE, so the supervisor restarts the node.
     // Only main() arms it: run() is also driven in-process by the boot-harness tests.
-    NodeFatal.arm(Runtime.getRuntime()::halt);
+    armNodeFatal(Runtime.getRuntime()::halt);
     runMain(() -> run(args, BootHooks.PRODUCTION), System::exit);
+  }
+
+  /**
+   * Arm the node-wide halt ({@link NodeFatal}) and register what is node-wide wherever it occurs: a
+   * storage failure (WS81 item 3, {@link com.zw3rk.bean.storage.StorageFailures}), as
+   * upstream's {@code consensusRethrowPolicy} shuts the node down for one even on a peer's thread
+   * ({@code release-ouroboros-consensus-4.2.0.0} {@code Node/RethrowPolicy.hs:55-90}).
+   * Package-visible so a test arms a recording halter through the same call {@code main} makes.
+   */
+  static void armNodeFatal(NodeFatal.Halter halter) {
+    NodeFatal.classifyNodeWide(com.zw3rk.bean.storage.StorageFailures::isStorageFailure);
+    NodeFatal.arm(halter);
   }
 
   /**
