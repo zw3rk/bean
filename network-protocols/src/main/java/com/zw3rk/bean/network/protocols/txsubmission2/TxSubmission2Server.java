@@ -692,8 +692,9 @@ public final class TxSubmission2Server {
     boolean enforceBinding = owner(consumer::enforceReturnedTxBinding);
     if (enforceBinding) {
       int cursor = 0;
-      for (byte[] tx : txs.txs()) {
-        byte[] returnedId = txIdOf(tx);
+      for (int t = 0; t < txs.txs().size(); t++) {
+        byte[] tx = txs.txs().get(t);
+        byte[] returnedId = txIdOf(tx, txs.eraOf(t));
         int found = -1;
         for (int i = cursor; i < toRequest.size(); i++) {
           if (Arrays.equals(toRequest.get(i).txId(), returnedId)) {
@@ -706,7 +707,7 @@ public final class TxSubmission2Server {
               "provider returned a tx body we did not request, already sent, or sent out of"
                   + " order");
         }
-        verifyReturnedTx(toRequest.get(found), tx);
+        verifyReturnedTx(toRequest.get(found), tx, txs.eraOf(t));
         cursor = found + 1; // forward-only: ids at or before this are spent
       }
     }
@@ -724,8 +725,9 @@ public final class TxSubmission2Server {
    */
   private static final long ERA_ARM_OVERHEAD = 2L;
 
-  private static void verifyReturnedTx(TxSubmission2Message.TxIdAndSize requested, byte[] tx) {
-    if (!Arrays.equals(txIdOf(tx), requested.txId())) {
+  private static void verifyReturnedTx(
+      TxSubmission2Message.TxIdAndSize requested, byte[] tx, int era) {
+    if (!Arrays.equals(txIdOf(tx, era), requested.txId())) {
       throw new ProtocolException("provider returned a tx body with the wrong txid");
     }
     long size = TxSubmission2.txWireSize(tx.length);
@@ -760,16 +762,41 @@ public final class TxSubmission2Server {
    * whole mux and shuts the connection down (ouroboros-network {@code 1.2.0.0}: {@code
    * TxSubmission2/Codec.hs:432-436}, {@code Driver/Limits.hs:139}, {@code Network/Mux.hs:458-463},
    * {@code RethrowPolicy.hs:99-103}). Bean ends only this responder and keeps the bearer.
+   *
+   * <p>WS75: the node decodes each tx with the decoder of the era its HardFork arm names, at that
+   * era's version (Conway 9, Dijkstra 12), and the two versions frame a {@code RecD} record
+   * differently (TxPartGrammar). So the version is the arm's. A stock Conway node relays a body
+   * holding a header-first record ({@code 9f ff f1 … fk}) verbatim — its body is memoized — and
+   * refusing it here cut tx ingest from every stock peer that relayed one. {@code era} is {@code
+   * -1} for a reply that did not come off the wire; that tx is read at version 12.
    */
-  private static byte[] txIdOf(byte[] standaloneTx) {
+  private static byte[] txIdOf(byte[] standaloneTx, int era) {
     try {
-      return Blake2b.hash256(TxEnvelope.read(standaloneTx).body());
+      return Blake2b.hash256(envelopeAtArm(standaloneTx, era).body());
     } catch (TxEnvelope.Malformed malformed) {
       throw new ProtocolException(
           "provider returned a malformed tx envelope: " + malformed.getMessage(), malformed);
     } catch (RuntimeException malformed) {
       throw new ProtocolException("provider returned an undecodable tx body", malformed);
     }
+  }
+
+  /** {@link #txIdOf(byte[], int)} for a tx whose era arm is not known: read at version 12. */
+  private static byte[] txIdOf(byte[] standaloneTx) {
+    return txIdOf(standaloneTx, -1);
+  }
+
+  /**
+   * The envelope read at the decoder version of the era {@code era} names (see txIdOf): Conway's
+   * arm at 9, Dijkstra's — and an unknown arm, which only a reply bean built itself carries — at
+   * 12.
+   */
+  private static TxEnvelope.Parts envelopeAtArm(byte[] standaloneTx, int era) {
+    return TxEnvelope.read(
+        standaloneTx,
+        era == TxSubmission2.CONWAY_ERA
+            ? TxEnvelope.CONWAY_DECODER_VERSION
+            : TxEnvelope.DIJKSTRA_DECODER_VERSION);
   }
 
   /**

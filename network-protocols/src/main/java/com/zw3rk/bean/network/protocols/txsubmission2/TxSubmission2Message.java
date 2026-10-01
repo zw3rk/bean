@@ -39,7 +39,9 @@ public sealed interface TxSubmission2Message
         TxSubmission2Message.ReplyTxs,
         TxSubmission2Message.Done {
 
-  /** {@code [6]} — the provider sends this first (StInit → StIdle), handing agency to the consumer. */
+  /**
+   * {@code [6]} — the provider sends this first (StInit → StIdle), handing agency to the consumer.
+   */
   record Init() implements TxSubmission2Message {}
 
   /**
@@ -55,13 +57,34 @@ public sealed interface TxSubmission2Message
    */
   record ReplyTxIds(List<TxIdAndSize> txIds) implements TxSubmission2Message {}
 
-  /** {@code [2, *txid]} — the consumer requests the full txs for these outstanding txids (indefinite list). */
+  /**
+   * {@code [2, *txid]} — the consumer requests the full txs for these outstanding txids (indefinite
+   * list).
+   */
   record RequestTxs(List<byte[]> txIds) implements TxSubmission2Message {}
 
-  /** {@code [3, *tx]} — the provider supplies the requested transactions (indefinite list). */
-  record ReplyTxs(List<byte[]> txs) implements TxSubmission2Message {}
+  /**
+   * {@code [3, *tx]} — the provider supplies the requested transactions (indefinite list). {@code
+   * eras} holds the HardFork era arm each transaction arrived in, index for index, when the message
+   * was decoded off the wire (the node decodes each transaction with that era's decoder, WS75); it
+   * is empty for a message bean builds to send.
+   */
+  record ReplyTxs(List<byte[]> txs, List<Integer> eras) implements TxSubmission2Message {
 
-  /** {@code [4]} — the provider terminates from the blocking-txids state (StTxIdsBlocking → StDone). */
+    /** A reply to send: the era arm is applied by the encoder. */
+    public ReplyTxs(List<byte[]> txs) {
+      this(txs, List.of());
+    }
+
+    /** The era arm of transaction {@code index}, or {@code -1} when it is not known. */
+    public int eraOf(int index) {
+      return index < eras.size() ? eras.get(index) : -1;
+    }
+  }
+
+  /**
+   * {@code [4]} — the provider terminates from the blocking-txids state (StTxIdsBlocking → StDone).
+   */
   record Done() implements TxSubmission2Message {}
 
   /** A 32-byte txid (Blake2b-256 of the tx body) paired with the transaction's wire size. */

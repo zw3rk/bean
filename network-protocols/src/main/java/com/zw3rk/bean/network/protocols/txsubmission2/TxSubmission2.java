@@ -192,8 +192,21 @@ public final class TxSubmission2 {
       }
       case 3 -> {
         if (arity != 2) throw new ProtocolException("ReplyTxs: expected arity 2, got " + arity);
-        yield new TxSubmission2Message.ReplyTxs(
-            readList(r, MAX_TX_LIST_ITEMS, TxSubmission2::readTx));
+        // WS75: keep each tx's era arm — the node decodes a tx with the decoder of the era its arm
+        // names, and the two eras frame a transaction's RecD records differently.
+        List<Integer> eras = new ArrayList<>();
+        List<byte[]> txs =
+            readList(
+                r,
+                MAX_TX_LIST_ITEMS,
+                rr -> {
+                  rr.readArrayHeader();
+                  long era = rr.readUInt();
+                  requireDecodableEra(era, "tx");
+                  eras.add((int) era);
+                  return rr.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
+                });
+        yield new TxSubmission2Message.ReplyTxs(txs, List.copyOf(eras));
       }
       default -> throw new ProtocolException("unexpected TxSubmission2 message tag " + tag);
     };
@@ -218,13 +231,6 @@ public final class TxSubmission2 {
       throw new ProtocolException("TxSubmission2 Word16 field out of range: " + v);
     }
     return (int) v;
-  }
-
-  /** Read the inner tx CBOR out of its {@code [eraIndex, #6.24(tx)]} era arm. */
-  private static byte[] readTx(CborReader r) {
-    r.readArrayHeader();
-    requireDecodableEra(r.readUInt(), "tx");
-    return r.readCborInCbor().toArray(ValueLayout.JAVA_BYTE);
   }
 
   /**

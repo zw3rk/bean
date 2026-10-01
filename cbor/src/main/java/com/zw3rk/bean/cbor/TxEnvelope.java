@@ -42,7 +42,9 @@ import java.util.Arrays;
  * <ol>
  *   <li>read the list header: a definite length or indefinite ({@code decodeListLenOrIndef}, {@code
  *       libs/cardano-ledger-binary/.../Decoding/Decoder.hs:690-691});
- *   <li>read the body and the witness set;
+ *   <li>read the body and the witness set, each to where the node's decoder at the era's version
+ *       ends it ({@link TxPartGrammar}: before version 12 a {@code RecD} record may be framed
+ *       header-first, {@code 9f ff f1 … fk});
  *   <li>the {@code is_valid} flag is present iff the next token is a bool ({@code peekTokenType >>=
  *       \case TypeBool}) — by token, never by the declared count;
  *   <li>the auxiliary slot is {@code decodeNullStrictMaybe}: {@code null}, or auxiliary data
@@ -57,8 +59,9 @@ import java.util.Arrays;
  * </ol>
  *
  * <p>Era rules on the flag value are the caller's: Conway keeps {@code is_valid = false}, Dijkstra
- * refuses it ({@code Dijkstra/Tx.hs:154}). The aux grammar is the only part that depends on the
- * decoder version (WS73, ENV-SECURITY V11).
+ * refuses it ({@code Dijkstra/Tx.hs:154}). The part framing and the aux grammar depend on the
+ * decoder version (WS73, ENV-SECURITY V11; WS75): no single version reads every era's transactions,
+ * so each caller passes the version of the era the transaction belongs to.
  *
  * <h2>The encoding</h2>
  *
@@ -143,22 +146,23 @@ public final class TxEnvelope {
   }
 
   /**
-   * Read a standalone transaction envelope with the upstream grammar (see the class doc), the
-   * auxiliary-data slot typed at decoder version 12 ({@link TxAuxDataGrammar}). Version 12 accepts
-   * every aux item version 9 accepts, so this is the era-neutral reader: the N2N ingest, the arity
-   * monitor and the Leios EB folds (whose closures are Dijkstra transactions) use it. Throws {@link
-   * Malformed} for a grammar violation and {@link CborException} (or {@link
-   * CborUnderflowException}) for bytes that are not CBOR, not an array, or end early.
+   * Read a standalone transaction envelope with the upstream grammar (see the class doc) at decoder
+   * version 12 — a Dijkstra transaction, as in a Leios EB closure. A Conway transaction is read
+   * with {@link #read(byte[], int)} at {@link #CONWAY_DECODER_VERSION}: the two versions frame the
+   * {@code RecD} records differently, so neither accepts everything the other does (WS75). Throws
+   * {@link Malformed} for a grammar violation, {@link TxPartGrammar.Refused} for a record framing
+   * the node at that version refuses, and {@link CborException} (or {@link CborUnderflowException})
+   * for bytes that are not CBOR, not an array, or end early.
    */
   public static Parts read(byte[] tx) {
     return read(tx, DIJKSTRA_DECODER_VERSION);
   }
 
   /**
-   * As {@link #read(byte[])}, with the auxiliary-data slot typed exactly as upstream's decoder at
-   * {@code decoderVersion} types it ({@link #CONWAY_DECODER_VERSION} or {@link
-   * #DIJKSTRA_DECODER_VERSION}; see {@link #decoderVersionFor}). The rest of the envelope grammar
-   * does not depend on the version.
+   * As {@link #read(byte[])}, with the parts framed and the auxiliary-data slot typed exactly as
+   * upstream's decoder at {@code decoderVersion} does it ({@link #CONWAY_DECODER_VERSION} or {@link
+   * #DIJKSTRA_DECODER_VERSION}; see {@link #decoderVersionFor}). The envelope record itself does
+   * not depend on the version.
    */
   public static Parts read(byte[] tx, int decoderVersion) {
     CborReader r = new CborReader(MemorySegment.ofArray(tx));
@@ -171,8 +175,11 @@ public final class TxEnvelope {
           n,
           "standalone tx envelope has " + n + " elements; expected 3 or 4");
     }
-    byte[] body = CborSegments.bytes(r.readRawItem());
-    byte[] witnessSet = CborSegments.bytes(r.readRawItem());
+    // WS75 (D-ENV-RECD-QUIRK): the body and the witness set end where the node's decoder at this
+    // version ends them. Below 12 a record framed header-first (`9f ff f1 … fk`) is valid and a
+    // structural skip misplaces it; from 12 that framing is refused (TxPartGrammar).
+    byte[] body = TxPartGrammar.readPart(r, TxPartGrammar.Part.BODY, decoderVersion);
+    byte[] witnessSet = TxPartGrammar.readPart(r, TxPartGrammar.Part.WITNESS_SET, decoderVersion);
     boolean flagPresent = r.atBool();
     boolean valid = !flagPresent || r.readBool();
     if (r.atBreak()) {

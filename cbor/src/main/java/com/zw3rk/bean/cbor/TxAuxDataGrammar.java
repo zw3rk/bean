@@ -40,7 +40,9 @@ import java.util.Set;
  *   <li>a <b>map</b> is Shelley metadata, {@code Map Word64 Metadatum};
  *   <li>a <b>list</b> is the {@code [metadata, [native_script]]} record — version 12 {@code
  *       decodeRecordNamed ... (const 2)} ({@code :253-257}); before 12 {@code RecD} ({@code
- *       :245-252});
+ *       :245-252}), whose header and break are read before the fields ({@code
+ *       Decoding/Coders.hs:482}), so there an indefinite record is {@code 9f ff <metadata>
+ *       <scripts>} and {@code 9f <metadata> <scripts> ff} is refused (WS75);
  *   <li>a <b>tag</b> must be 259 over a sparse map: key 0 metadata, 1 native scripts, 2..5 Plutus
  *       V1..V4 script lists, each language behind {@code guardPlutus} ({@code :258-300}); a
  *       duplicate or unknown key fails ({@code Decoding/Coders.hs:565-572}, {@code
@@ -65,14 +67,11 @@ import java.util.Set;
  * Conway transaction, 12 for Dijkstra. Version 12 additionally accepts indefinite byte strings for
  * hashes and Plutus scripts ({@code decodeBytes}/{@code decodeByteArray}, {@code
  * Decoder.hs:358-363, :1379-1385}), native-script tag 6, Plutus V4 (key 5, {@code
- * Plutus/Language.hs:643-651}) and an indefinite {@code [metadata, scripts]} record. It accepts
- * every aux item version 9 accepts, so it is also the era-neutral grammar.
- *
- * <p><b>One deliberate deviation.</b> Before version 12 the list branch is {@code RecD}, whose
- * record header is matched before its fields are decoded ({@code Decoding/Coders.hs:482}). An
- * indefinite header must therefore be followed by the break at once, and the two fields then sit
- * <em>outside</em> the array: {@code 9f ff <metadata> <scripts>}. That is not one CBOR item, and
- * version 12 refuses it. Bean refuses it at every version.
+ * Plutus/Language.hs:643-651}). The indefinite {@code [metadata, scripts]} record is framed
+ * differently by the two versions: version 9 accepts {@code 9f ff <metadata> <scripts>} and refuses
+ * {@code 9f <metadata> <scripts> ff}, version 12 the reverse. So neither version accepts every aux
+ * item the other does. Owner decision 2026-10-01 (WS75): replicate both exactly, per version (this
+ * replaces WS73's refusal of the version-9 form at every version).
  *
  * <p>Nesting is walked with explicit stacks, so a deeply nested metadatum or native script (the
  * transaction size is the only bound upstream) cannot exhaust the Java stack.
@@ -104,20 +103,26 @@ final class TxAuxDataGrammar {
     }
   }
 
-  /** {@code [metadata, [native_script]]}: the Allegra/Mary form. */
+  /**
+   * {@code [metadata, [native_script]]}: the Allegra/Mary form. Before version 12 a {@code RecD}
+   * record: an indefinite header must be followed by the break at once and the two fields come
+   * after it ({@code 9f ff <metadata> <scripts>}); from 12 the fields sit inside and the break
+   * follows them.
+   */
   private static void record(CborReader r, byte[] src, int version) {
     long n = r.readArrayHeader();
-    if (version < TxEnvelope.DIJKSTRA_DECODER_VERSION && n < 0) {
-      throw new CborException(
-          "auxiliary_data record [metadata, scripts] must be a definite array before decoder"
-              + " version 12 (RecD)");
-    }
     if (n >= 0 && n != 2) {
       throw new CborException("auxiliary_data record has " + n + " fields; expected 2");
     }
+    boolean headerFirst = version < TxEnvelope.DIJKSTRA_DECODER_VERSION;
+    if (n < 0 && headerFirst && !r.tryReadBreak()) {
+      throw new CborException(
+          "Excess terms in array: before decoder version 12 the auxiliary_data record [metadata,"
+              + " scripts] reads its break before its fields (RecD)");
+    }
     metadata(r, src);
     nativeScripts(r, src, version);
-    if (n < 0 && !r.tryReadBreak()) {
+    if (n < 0 && !headerFirst && !r.tryReadBreak()) {
       throw new CborException("excess terms in the auxiliary_data record");
     }
   }

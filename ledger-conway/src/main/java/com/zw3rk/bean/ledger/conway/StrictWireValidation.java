@@ -77,7 +77,8 @@ public final class StrictWireValidation {
    * must be present. A definite or an indefinite record both qualify, as both decode upstream.
    */
   public static void inspectStandalone(byte[] txCbor) {
-    TxEnvelope.Parts envelope = TxEnvelope.read(txCbor);
+    // A Conway transaction: its parts framed at Conway's decoder version (WS75).
+    TxEnvelope.Parts envelope = TxEnvelope.read(txCbor, TxEnvelope.CONWAY_DECODER_VERSION);
     if (!envelope.flagPresent()) {
       throw new CborException(
           "strict wire validation: Conway transaction envelope arity 3 (expected 4)");
