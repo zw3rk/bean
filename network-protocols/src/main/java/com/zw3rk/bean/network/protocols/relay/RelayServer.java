@@ -1123,11 +1123,19 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * ({@code MuxChannel.MAX_MESSAGE_BYTES}), whose overrun is a framing-integrity violation that
    * tears the connection down (MUX-5) — the same treatment any channel flood gets. The property this
    * buys is the one that matters: a single malformed message no longer kills diffusion.
+   *
+   * <p><b>A deliberate difference from upstream</b>, which closes the whole bearer on any
+   * mini-protocol exception ({@code ouroboros-network-1.2.0.0} {@code
+   * framework/lib/Ouroboros/Network/RethrowPolicy.hs:14-18}): BEAN-ADR-20260817-01 ({@code
+   * lode/reports/2026-08-17-adversarial-review-post-e39230ff2.md}, "a tx-ingest verdict collapses
+   * the whole bearer, including the producer's block-egress path"). Kept by the owner on 2026-10-01
+   * (WS81 item 2).
    */
   private static Thread startNonFatalResponder(Mux mux, String role, Runnable body) {
     return Thread.ofVirtual()
-        // WS78: a RuntimeException ends only this mini-protocol (the documented exception above);
-        // an Error ends the connection, as upstream does for any mini-protocol exception.
+        // WS78: a RuntimeException ends only this mini-protocol (the documented exception above,
+        // BEAN-ADR-20260817-01); an Error ends the connection, as upstream does for any
+        // mini-protocol exception.
         .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError(role, mux))
         .start(
             () -> {

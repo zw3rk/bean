@@ -81,6 +81,12 @@ public final class PeerThreadFailures {
    * RuntimeException} — a bad message from the peer — ends only this mini-protocol and the bearer
    * keeps serving, the documented MUX-W2 exception ({@code RelayServer.startNonFatalResponder}). It
    * is still counted and logged.
+   *
+   * <p>The {@link RuntimeException} half is a deliberate difference from upstream, which closes the
+   * bearer on any mini-protocol exception ({@code RethrowPolicy.hs:14-18}): BEAN-ADR-20260817-01
+   * ({@code lode/reports/2026-08-17-adversarial-review-post-e39230ff2.md}) — an ingest verdict must
+   * not collapse the bearer that carries the producer's block egress. Kept by the owner on
+   * 2026-10-01 (WS81 item 2).
    */
   public static Thread.UncaughtExceptionHandler endsConnectionOnError(String role, Mux mux) {
     return (t, e) -> {
