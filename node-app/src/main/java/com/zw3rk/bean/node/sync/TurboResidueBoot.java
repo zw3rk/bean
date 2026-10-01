@@ -144,9 +144,7 @@ public final class TurboResidueBoot {
               snapshotPoint.slotNo(), targetHost, targetPort, securityParam));
       new TurboResidueCatchUp(cfg).run(store, snapshotPoint);
     } catch (RuntimeException e) {
-      LOG.log(
-          System.Logger.Level.INFO,
-          "[turbo-residue] catch-up aborted (" + e.getMessage() + ") — the follower takes over");
+      logAbort("", e);
     }
   }
 
@@ -235,12 +233,28 @@ public final class TurboResidueBoot {
       writeMultiPeerNonceCheckpoint(
           chainDb, dbDir, network, praos, snapshotStateBytes, snapshotPoint.hash());
     } catch (RuntimeException e) {
-      LOG.log(
-          System.Logger.Level.INFO,
-          "[turbo-residue] multi-peer catch-up aborted ("
-              + e.getMessage()
-              + ") — the follower takes over");
+      logAbort("multi-peer ", e);
     }
+  }
+
+  /**
+   * WS79 (WS77-REVIEW F6): a turbo-residue catch-up abort is loud — WARNING, naming which path
+   * aborted, the cause, and the remedy — not the INFO this used to be, which sits below a node's
+   * default console routing (INFO goes to stdout; only WARNING/ERROR reach stderr). The abort
+   * itself stays benign by design: turbo is an optimisation, never a boot dependency, so the
+   * follower always takes over and replays this residue normally.
+   *
+   * @param phase {@code ""} for the single-peer path, {@code "multi-peer "} for the other
+   * @param cause the exception the catch-up run threw
+   */
+  static void logAbort(String phase, RuntimeException cause) {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "[turbo-residue] "
+            + phase
+            + "catch-up aborted ("
+            + cause.getMessage()
+            + ") — no action needed: the follower takes over and replays this residue normally");
   }
 
   /**
