@@ -16,22 +16,32 @@
  */
 package com.zw3rk.bean.ledger.conway;
 
+import java.util.EnumSet;
+import java.util.Set;
+
 /**
- * ISVALID-GAPS (and D-BSIZE): upstream rules that bean implements on the <b>block</b> path but does
- * not yet enforce there. Each one tightens what a followed block may contain. A tightening that is
- * wrong in one corner case rejects a block that every stock node adopts: the #156 wedge, which cost
- * 9.5 days of mainnet downtime. Until real-data evidence shows zero divergences, the block path
- * counts a violation ({@link LedgerValidator#monitoredDivergenceCount}), logs it, and applies the
- * transaction as the chain says. The mempool enforces the rules that have an admission analogue.
+ * ISVALID-GAPS (and D-BSIZE): upstream rules that bean implements on the <b>block</b> path. Each
+ * one tightens what a followed block may contain. A tightening that is wrong in one corner case
+ * rejects a block that every stock node adopts: the #156 wedge, which cost 9.5 days of mainnet
+ * downtime — so a rule stays COUNT-ONLY ({@link LedgerValidator#monitoredDivergenceCount}: logged
+ * and applied as the chain says) until real-data evidence shows zero divergences. The mempool
+ * enforces the rules that have an admission analogue, independently of this enum.
  *
- * <p>Each rule has its own opt-in property, so each flip is a separate decision. The shape is the
- * one L-SDH uses for {@code -Dcardano.bean.scriptIntegrity.blockEnforce}.
+ * <p>Each rule has its own property, so each flip is a separate, reversible decision — the shape
+ * L-SDH uses for {@code -Dcardano.bean.scriptIntegrity.blockEnforce}. {@link #DEFAULT_ENFORCED}
+ * names the rules an owner decision has already flipped to enforcing by default (WS65, 2026-10-01:
+ * the follow soaks cited in each flipped rule's own javadoc found zero real-data divergences); for
+ * those, the property is a kill-switch (explicit {@code =false} reverts to count-only) rather than
+ * an opt-in. A rule absent from {@link #DEFAULT_ENFORCED} keeps the original opt-in shape (explicit
+ * {@code =true} is required to enforce).
  */
 public enum MonitoredRule {
   /**
    * {@code ConwayTreasuryValueMismatch}: {@code validateTreasuryValue} on the Phase2Valid arm of
    * LEDGER (cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Ledger.hs:379}, Dijkstra {@code
-   * :421}).
+   * :421}). WS65 (2026-10-01, owner decision): enforced by default on the block path — real-data
+   * follow soaks (SYNTHETIC-SOAK, preview/preprod replay) found zero divergences. {@code
+   * -Dcardano.bean.treasuryValue.blockEnforce=false} is the kill-switch back to count-only.
    */
   TREASURY_VALUE("cardano.bean.treasuryValue.blockEnforce"),
 
@@ -85,19 +95,35 @@ public enum MonitoredRule {
    */
   BLOCK_BODY_SIZE("cardano.bean.blockBodySize.blockEnforce");
 
+  /**
+   * WS65 (2026-10-01, owner decision): the rules flipped to enforcing-by-default on the block path.
+   * Growing this set is the flip for a rule already implemented COUNT-ONLY; each addition is its
+   * own commit. A rule not in this set keeps the original opt-in default (explicit {@code =true}
+   * required).
+   */
+  private static final Set<MonitoredRule> DEFAULT_ENFORCED = EnumSet.of(TREASURY_VALUE);
+
   private final String property;
 
   MonitoredRule(String property) {
     this.property = property;
   }
 
-  /** The system property that turns block-path enforcement on ({@code =true}). */
+  /**
+   * The system property for this rule's block-path enforcement — a kill-switch ({@code =false}
+   * reverts to count-only) for a rule in {@link #DEFAULT_ENFORCED}, otherwise an opt-in ({@code
+   * =true} required).
+   */
   public String property() {
     return property;
   }
 
-  /** Whether the process was started with this rule's block-path enforcement on. */
+  /**
+   * Whether this rule's block-path enforcement is on: the explicit property value if the process
+   * set one, else this rule's default ({@link #DEFAULT_ENFORCED} membership).
+   */
   public boolean enforcementConfigured() {
-    return Boolean.getBoolean(property);
+    String value = System.getProperty(property);
+    return value == null ? DEFAULT_ENFORCED.contains(this) : Boolean.parseBoolean(value);
   }
 }
