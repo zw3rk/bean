@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -309,6 +310,8 @@ public final class DiffusionTracker implements DiffusionObserver {
     if (autoFlush) {
       Thread.ofVirtual()
           .name("diffusion-flush-" + slot)
+          // WS78: node-wide telemetry: an unhandled failure halts.
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () -> {
                 try {

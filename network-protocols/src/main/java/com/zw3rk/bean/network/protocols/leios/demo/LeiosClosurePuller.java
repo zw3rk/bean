@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios.demo;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
@@ -388,6 +389,8 @@ public final class LeiosClosurePuller implements AutoCloseable {
     }
     Thread.ofVirtual()
         .name("leios-closure-offered-" + point.slot())
+        // WS78: the puller is node-wide work (it fills the shared closure store): an Error halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               try {
@@ -464,6 +467,7 @@ public final class LeiosClosurePuller implements AutoCloseable {
     e.thread =
         Thread.ofVirtual()
             .name("leios-closure-pull-" + point.slot())
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
             .start(
                 () -> {
                   try {

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.peerselection;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.peerselection.LedgerPeers.LedgerPeersKind;
 import com.zw3rk.bean.network.protocols.peerselection.LedgerPeers.PoolRelays;
 import com.zw3rk.bean.network.protocols.peersharing.PeerAddress;
@@ -75,6 +76,9 @@ public final class LedgerPeerDiscovery {
         public Thread newThread(Runnable r) {
           Thread t = new Thread(r, "dns-resolver-" + seq.incrementAndGet());
           t.setDaemon(true);
+          // WS78: a lookup's failure comes back through its Future; only a failure of the pool
+          // machinery itself reaches this node-wide handler.
+          t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
           return t;
         }
       };
@@ -202,6 +206,9 @@ public final class LedgerPeerDiscovery {
         resolved.addAll(future.get(waitMs, TimeUnit.MILLISECONDS));
       } catch (TimeoutException | ExecutionException slowOrFailed) {
         future.cancel(true); // abandon it — it finishes on its own and is discarded
+        if (slowOrFailed.getCause() instanceof Error fatal) {
+          throw fatal; // WS78: an Error is not a failed lookup; the caller's thread halts the node
+        }
       } catch (InterruptedException interrupted) {
         future.cancel(true);
         Thread.currentThread().interrupt();

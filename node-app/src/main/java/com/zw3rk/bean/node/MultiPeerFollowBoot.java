@@ -34,6 +34,7 @@ import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
@@ -363,6 +364,8 @@ final class MultiPeerFollowBoot {
     if (nonceCheckpointer != null) {
       Thread.ofVirtual()
           .name("nonce-checkpoint")
+          // WS78: node-wide (a checkpointer): an unhandled failure halts.
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () -> {
                 while (running.getAsBoolean()) {

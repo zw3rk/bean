@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.relay;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -340,6 +341,9 @@ public final class RelayUpstreamClient {
             final Mux pushMux = mux;
             Thread.ofVirtual()
                 .name("producer-block-push")
+                // WS78: per-connection — an Error ends this connection; the loop below re-dials.
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection("producer-block-push", pushMux))
                 .start(
                     () ->
                         new RelayBlockPushClient(
@@ -524,6 +528,9 @@ public final class RelayUpstreamClient {
             Duration.ofMillis(BACKHAUL_KEEPALIVE_DEADLINE_MILLIS));
     Thread.ofVirtual()
         .name("producer-upstream-keepalive")
+        // WS78: the finally closes the mux on any exit; an Error is also counted and logged.
+        .uncaughtExceptionHandler(
+            PeerThreadFailures.endsConnection("producer-upstream-keepalive", mux))
         .start(
             () -> {
               try {

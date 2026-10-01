@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import java.util.List;
 
@@ -143,6 +144,8 @@ final class PeerDiscoveryWiring {
       // probe more often early to bootstrap the pool). Each round asks one followed peer.
       Thread.ofVirtual()
           .name("peer-sharing-discovery")
+          // WS78: node-wide: an unhandled failure halts.
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () -> {
                 try {

@@ -422,6 +422,9 @@ public final class Mux implements AutoCloseable {
             r -> {
               Thread t = new Thread(r, "mux-write-watchdog");
               t.setDaemon(true);
+              // WS78: the shared timer is node-wide. A watchdog task's own failure stays in its
+              // ScheduledFuture (JDK FutureTask.run); only the pool machinery can reach this.
+              t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
               return t;
             });
     exec.setRemoveOnCancelPolicy(true);
@@ -617,7 +620,12 @@ public final class Mux implements AutoCloseable {
     }
     running = true;
     // Fire-and-forget: the loop self-terminates when close() closes the bearer (the read throws).
-    Thread.ofVirtual().name("mux-ingress").start(this::ingressLoop);
+    // WS78: the loop handles a RuntimeException itself; anything else (an Error) still closes the
+    // bearer in its finally and is then counted and logged as a per-connection failure.
+    Thread.ofVirtual()
+        .name("mux-ingress")
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("mux-ingress", this))
+        .start(this::ingressLoop);
   }
 
   private void ingressLoop() {

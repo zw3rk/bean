@@ -25,6 +25,7 @@ import com.zw3rk.bean.diagnostics.snapshot.SnapshotBundleLoader;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.MithrilSnapshotVerification.VerificationPolicy;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.localclient.SnapshotNodeQueryState;
@@ -144,6 +145,8 @@ final class NodeBootstrap {
   static void startSummaryLoop(LiveMetrics metrics, java.util.function.BooleanSupplier running) {
     Thread.ofVirtual()
         .name("perf-summary")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               while (running.getAsBoolean()) {

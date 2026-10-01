@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.PendingHeaderBuffer;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosServable;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -132,6 +133,8 @@ final class RelayClientWiring {
         RelayEgressStatus egressStatus = new RelayEgressStatus(dialHost, port, System.nanoTime());
         Thread.ofVirtual()
             .name("relay-client-" + relay)
+            // WS78: node-wide: the egress loop redials on a RuntimeException; anything else halts.
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
             .start(
                 () ->
                     RelayUpstreamClient.serve(
@@ -197,6 +200,8 @@ final class RelayClientWiring {
     Duration probeTimeout = Duration.ofSeconds(Math.min(8L, timeoutSeconds));
     Thread.ofVirtual()
         .name("relay-producer-health-gate")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               LOG.log(

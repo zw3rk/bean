@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -74,6 +75,8 @@ public final class ConsumerSummaryLogger {
     ConsumerSummaryLogger logger = new ConsumerSummaryLogger(registry);
     Thread.ofVirtual()
         .name("consumer-summary")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               while (running.getAsBoolean()) {

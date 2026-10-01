@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.ConsensusConstants;
 import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -572,6 +573,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
     }
     Thread thread = new Thread(this::runWorker, "multipeer-gate-monitor");
     thread.setDaemon(true);
+    // WS78: the async MONITOR worker is node-wide. A RuntimeException in a job is counted and the
+    // worker goes on (below); an Error is counted and then halts the node.
+    thread.setUncaughtExceptionHandler(NodeFatal.HANDLER);
     worker = thread;
     thread.start();
   }
@@ -593,6 +597,9 @@ public final class MultiPeerBranchLedgerGate implements ChainDbReorgExecutor.Bra
         judgeJob(job);
       } catch (Throwable thrown) {
         workerFaults.incrementAndGet();
+        if (thrown instanceof Error fatal) {
+          throw fatal; // WS78: counted, then the thread's NodeFatal handler halts the node
+        }
         LOG.log(
             System.Logger.Level.WARNING,
             "multi-peer branch ledger gate async worker fault (counted, not propagated): " + thrown,

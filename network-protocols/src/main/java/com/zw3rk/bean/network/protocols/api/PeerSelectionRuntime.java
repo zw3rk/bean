@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.network.protocols.api;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.peerselection.ConnectionManager;
 import com.zw3rk.bean.network.protocols.peerselection.PeerConnection;
 import com.zw3rk.bean.network.protocols.peerselection.PeerSelectionLoop;
@@ -115,7 +117,16 @@ public final class PeerSelectionRuntime implements AutoCloseable {
   /** Create a runtime whose jobs use owned virtual threads. Call {@link #start()} to run it. */
   public static PeerSelectionRuntime open(
       Settings settings, Transport transport, PeerDeliveryObserver observer) {
-    ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+    // WS78: each job acts on one peer (connect, activate, deactivate, close): per-connection. Its
+    // body contains a RuntimeException itself; an Error is counted and logged by the handler.
+    ExecutorService executor =
+        Executors.newThreadPerTaskExecutor(
+            Thread.ofVirtual()
+                .name("peer-selection-job")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection(
+                        "peer-selection-job", "peer-selection", () -> {}))
+                .factory());
     return new PeerSelectionRuntime(settings, transport, observer, executor, executor);
   }
 
@@ -136,7 +147,12 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       if (converging) {
         throw new IllegalStateException("synchronous convergence is in progress");
       }
-      Thread task = Thread.ofVirtual().name("peer-selection-api").unstarted(this::runLoop);
+      // WS78: node-wide (the owner's single control task): an unhandled failure halts.
+      Thread task =
+          Thread.ofVirtual()
+              .name("peer-selection-api")
+              .uncaughtExceptionHandler(NodeFatal.HANDLER)
+              .unstarted(this::runLoop);
       runner = task;
       lifecycle = Lifecycle.RUNNING;
       published =
@@ -291,6 +307,7 @@ public final class PeerSelectionRuntime implements AutoCloseable {
       Thread coordinator =
           Thread.ofVirtual()
               .name("peer-selection-close")
+              .uncaughtExceptionHandler(NodeFatal.HANDLER)
               .unstarted(() -> finishClose(task, connections));
       closeCoordinator = coordinator;
       coordinator.start();

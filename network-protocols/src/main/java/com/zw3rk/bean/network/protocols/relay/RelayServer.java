@@ -19,6 +19,8 @@ package com.zw3rk.bean.network.protocols.relay;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolation;
@@ -134,6 +136,8 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
             r -> {
               Thread t = new Thread(r, "relay-proxy-header-watchdog");
               t.setDaemon(true);
+              // WS78: as Mux's shared watchdog — node-wide; a task's failure stays in its future.
+              t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
               return t;
             });
     exec.setRemoveOnCancelPolicy(true);
@@ -972,6 +976,9 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
       Thread task =
           Thread.ofVirtual()
               .name("relay-accept")
+              // WS78: node-wide. The loop keeps listening through an IOException or a
+              // RuntimeException (A3, #101); anything else halts the node (NodeFatal).
+              .uncaughtExceptionHandler(NodeFatal.HANDLER)
               .unstarted(
                   () -> {
                     try {
@@ -1046,6 +1053,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
     Thread task =
         Thread.ofVirtual()
             .name("relay-connection")
+            // WS78: per-connection. serve() handles IOException/RuntimeException and its finally
+            // closes the mux and the socket; an Error is counted and logged with the peer.
+            .uncaughtExceptionHandler(
+                PeerThreadFailures.endsConnection(
+                    "relay-connection", "inbound:" + socket.getRemoteSocketAddress(), socket))
             .unstarted(
                 () -> {
                   try {
@@ -1074,8 +1086,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * the first protocol to end (peer disconnect, a violation that ends its loop, or the egress write
    * watchdog) collapses the whole connection — no half-alive connection, no unbounded join().
    */
-  private static Thread startResponder(Mux mux, Runnable body) {
+  private static Thread startResponder(Mux mux, String role, Runnable body) {
     return Thread.ofVirtual()
+        // WS78: the finally below already collapses the bearer; the handler also counts and logs a
+        // Throwable the responder did not handle (bean_peer_thread_failures_total).
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnection(role, mux))
         .start(
             () -> {
               RESPONDER_TASK.set(true);
@@ -1109,8 +1124,11 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
    * tears the connection down (MUX-5) — the same treatment any channel flood gets. The property this
    * buys is the one that matters: a single malformed message no longer kills diffusion.
    */
-  private static Thread startNonFatalResponder(Mux mux, Runnable body) {
+  private static Thread startNonFatalResponder(Mux mux, String role, Runnable body) {
     return Thread.ofVirtual()
+        // WS78: a RuntimeException ends only this mini-protocol (the documented exception above);
+        // an Error ends the connection, as upstream does for any mini-protocol exception.
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError(role, mux))
         .start(
             () -> {
               RESPONDER_TASK.set(true);
@@ -1366,12 +1384,14 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           Thread chainSync =
               startResponder(
                   liveMux,
+                  "chainsync-server",
                   new ChainSyncServer(
                           liveMux.responderChannel(MiniProtocolId.CHAIN_SYNC), peerReader, peer, vlog)
                       ::run);
           Thread blockFetch =
               startResponder(
                   liveMux,
+                  "blockfetch-server",
                   new BlockFetchServer(
                           liveMux.responderChannel(MiniProtocolId.BLOCK_FETCH),
                           peerReader,
@@ -1382,6 +1402,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           Thread keepAlive =
               startResponder(
                   liveMux,
+                  "keepalive-server",
                   new KeepAliveServer(liveMux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, vlog)
                       ::run);
           // When a tx sink is configured, also run the TxSubmission2 consumer (responder): pull the
@@ -1395,6 +1416,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   ? null
                   : startNonFatalResponder(
                       liveMux,
+                      "txsub2-server",
                       new TxSubmission2Server(
                               liveMux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
                               b.txConsumer(),
@@ -1418,6 +1440,7 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
                   ? null
                   : startResponder(
                       liveMux,
+                      "peersharing-server",
                       new PeerSharingServer(
                               liveMux.responderChannel(MiniProtocolId.PEER_SHARING),
                               sharing,
@@ -1456,11 +1479,13 @@ public final class RelayServer implements AutoCloseable, LoadSheddable {
           Thread leiosFetch =
               leiosFetchSrv == null
                   ? null
-                  : startNonFatalResponder(liveMux, () -> leiosFetchSrv.serve(() -> true));
+                  : startNonFatalResponder(
+                      liveMux, "leios-fetch-server", () -> leiosFetchSrv.serve(() -> true));
           Thread leiosNotify =
               leiosNotifySrv == null
                   ? null
-                  : startNonFatalResponder(liveMux, () -> leiosNotifySrv.serve(() -> true));
+                  : startNonFatalResponder(
+                      liveMux, "leios-notify-server", () -> leiosNotifySrv.serve(() -> true));
           chainSync.join(); // all return once any responder closes the mux (MUX-W2)
           blockFetch.join();
           keepAlive.join();

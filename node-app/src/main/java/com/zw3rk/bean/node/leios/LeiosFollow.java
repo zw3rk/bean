@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy;
 import com.zw3rk.bean.network.protocols.leios.FreshestFirstFetchPolicy.Offer;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounceClient;
@@ -69,6 +70,8 @@ public final class LeiosFollow {
 
     Thread.ofVirtual()
         .name("leios-announce")
+        .uncaughtExceptionHandler(
+            PeerThreadFailures.endsConnectionOnError("leios-announce-client", mux))
         .start(
             () ->
                 new LeiosAnnounceClient(mux.channel(MiniProtocolId.LEIOS_ANNOUNCE), credit)
@@ -80,6 +83,8 @@ public final class LeiosFollow {
 
     Thread.ofVirtual()
         .name("leios-notify")
+        .uncaughtExceptionHandler(
+            PeerThreadFailures.endsConnectionOnError("leios-notify-client", mux))
         .start(
             () ->
                 new LeiosBlockNotifyClient(mux.channel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), credit)
@@ -101,13 +106,19 @@ public final class LeiosFollow {
 
     Thread.ofVirtual()
         .name("leios-votes")
+        .uncaughtExceptionHandler(
+            PeerThreadFailures.endsConnectionOnError("leios-votes-client", mux))
         .start(
             () ->
                 new LeiosVotesClient(mux.channel(MiniProtocolId.LEIOS_VOTES), credit)
                     .run(sink::voteReceived));
 
     LeiosFetchClient fetch = new LeiosFetchClient(mux.channel(MiniProtocolId.LEIOS_FETCH));
-    Thread.ofVirtual().name("leios-fetch").start(() -> fetchLoop(offers, fetch, sink, running));
+    Thread.ofVirtual()
+        .name("leios-fetch")
+        .uncaughtExceptionHandler(
+            PeerThreadFailures.endsConnectionOnError("leios-fetch-client", mux))
+        .start(() -> fetchLoop(offers, fetch, sink, running));
   }
 
   /** Pull the freshest outstanding EB, deliver it to the sink, repeat until shutdown. */

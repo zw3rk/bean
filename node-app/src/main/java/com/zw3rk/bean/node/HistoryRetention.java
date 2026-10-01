@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.EbTxStore;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
@@ -132,7 +133,7 @@ public final class HistoryRetention {
                     + (ebTxStore == null ? 0L : ebTxStore.pruneBelow(horizon)),
             safeCheckpointSlot,
             PRUNE_INTERVAL);
-    return pruner.start(running);
+    return pruner.start(running, NodeFatal.HANDLER); // WS78: node-wide
   }
 
   /**
@@ -163,6 +164,9 @@ public final class HistoryRetention {
     Thread t =
         Thread.ofVirtual()
             .name("eb-tx-collector")
+            // WS78: node-wide: a RuntimeException in a tick is logged and the loop continues;
+            // anything else halts.
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
             .unstarted(
                 () -> {
                   while (running.getAsBoolean()) {

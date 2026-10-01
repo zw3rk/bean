@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.util.Arrays;
@@ -359,6 +360,8 @@ public final class MithrilSignerLoop {
     thread =
         Thread.ofVirtual()
             .name("mithril-signer")
+            // WS78: node-wide: tick() contains its own failures; anything else halts.
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
             .start(
                 () -> {
                   while (!Thread.currentThread().isInterrupted()) {

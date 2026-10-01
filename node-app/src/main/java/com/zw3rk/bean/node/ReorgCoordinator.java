@@ -18,6 +18,7 @@ package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.storage.ChainDb;
 import java.util.List;
 
@@ -131,7 +132,34 @@ public final class ReorgCoordinator {
         () -> {});
   }
 
+  /**
+   * WS78: an {@link Error} during a switch skips every rollback below (they catch only {@link
+   * RuntimeException}), so the chain store may lead the sinks — the σ-drift #35 state. The switch
+   * must not continue from there: the node halts (NodeFatal) and restarts from its on-disk state.
+   * Single-peer and multi-peer adoption both come through here.
+   */
   private boolean reorg(
+      byte[] commonAncestorHash,
+      LedgerPoint commonAncestorPoint,
+      List<ForkBlock> newBranch,
+      boolean allowDeepRollback,
+      Runnable beforeReadinessPublish,
+      Runnable restoreConsensusState) {
+    try {
+      return reorgUnguarded(
+          commonAncestorHash,
+          commonAncestorPoint,
+          newBranch,
+          allowDeepRollback,
+          beforeReadinessPublish,
+          restoreConsensusState);
+    } catch (Error fatal) {
+      NodeFatal.fail(Thread.currentThread().getName() + " (reorg sink apply)", fatal);
+      throw fatal;
+    }
+  }
+
+  private boolean reorgUnguarded(
       byte[] commonAncestorHash,
       LedgerPoint commonAncestorPoint,
       List<ForkBlock> newBranch,

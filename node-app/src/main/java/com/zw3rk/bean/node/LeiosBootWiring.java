@@ -33,6 +33,7 @@ import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.leios.LeiosProducerStore;
 import com.zw3rk.bean.network.protocols.leios.demo.LeiosRelayStore;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
@@ -279,6 +280,9 @@ final class LeiosBootWiring {
       // The shared loop reconnects with backoff and stops with the node (running::get).
       Thread.ofVirtual()
           .name("leios-eb-fetch")
+          // WS78: node-wide: the follow reconnects on a RuntimeException; anything else halts
+          // (NodeFatal).
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () ->
                   com.zw3rk.bean.network.protocols.leios.demo.LeiosEbFollower.follow(
@@ -329,6 +333,8 @@ final class LeiosBootWiring {
               source;
           Thread.ofVirtual()
               .name("leios-offer-intake-" + intakeSource.host() + ":" + intakeSource.port())
+              // WS78: node-wide: the intake redials on a RuntimeException; anything else halts.
+              .uncaughtExceptionHandler(NodeFatal.HANDLER)
               .start(
                   () ->
                       com.zw3rk.bean.network.protocols.leios.demo.LeiosOfferIntake.run(
@@ -670,6 +676,8 @@ final class LeiosBootWiring {
     LeiosCommitteeRefresher refresher = new LeiosCommitteeRefresher(producer);
     Thread.ofVirtual()
         .name("leios-committee-refresh")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               while (running.getAsBoolean()) {

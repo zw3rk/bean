@@ -16,6 +16,8 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
+
 /**
  * The <b>consensus carrier-isolation seam</b> (#20). bean runs its hundreds of network
  * mini-protocols — ChainSync, BlockFetch, KeepAlive, N2C serve and, above all, the best-effort
@@ -88,6 +90,13 @@ final class ConsensusScheduler {
    *     shutdown just as it did the former virtual-thread ticker
    */
   static Thread startDedicatedLoop(String name, Runnable loopBody) {
-    return Thread.ofPlatform().name(name).daemon().start(loopBody);
+    // WS78: a consensus loop is node-wide. Whatever its body does not handle (an Error, or an
+    // exception its contract does not catch) halts the node rather than leaving it running without
+    // the loop (WS77: chain-select died silently on a StackOverflowError).
+    return Thread.ofPlatform()
+        .name(name)
+        .daemon()
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
+        .start(loopBody);
   }
 }

@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxConsumer;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxProvider;
@@ -109,6 +110,8 @@ public final class N2nDuplex {
               mux.channel(MiniProtocolId.TX_SUBMISSION2), transactions.provider(), eraIndex);
       Thread.ofVirtual()
           .name("tx-diffuse")
+          // WS78: the body ends on a RuntimeException (below); an Error ends the connection.
+          .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("tx-diffuse", mux))
           .start(
               () -> {
                 // TD-1 (#181): per-peer isolation — a failure diffusing to THIS peer must never

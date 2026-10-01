@@ -31,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.network.protocols.relay.RelayServer;
@@ -146,6 +147,8 @@ final class BootServices {
     // while the mmap'd UTxO (in rss) grows.
     Thread.ofVirtual()
         .name("mem-report")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               while (running.get()) {
@@ -192,6 +195,9 @@ final class BootServices {
     if (overlayForCheckpoint != null) {
       Thread.ofVirtual()
           .name("overlay-checkpoint")
+          // WS78: node-wide (the checkpointer): a RuntimeException is retried next tick; anything
+          // else halts.
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () -> {
                 while (running.get()) {
@@ -365,6 +371,8 @@ final class BootServices {
       final LiveUtxo utxoForCheck = snapshotUtxo;
       Thread.ofVirtual()
           .name("stake-consistency-check")
+          // WS78: node-wide: an unhandled failure halts.
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () -> {
                 // Also keyed on the shutdown flag (TRANCHE-3 note): nothing ever interrupts this
@@ -803,6 +811,8 @@ final class BootServices {
           poolKeysDirs.isEmpty() ? List.of(Path.of("wallet", network)) : poolKeysDirs;
       Thread.ofVirtual()
           .name("relay-selfcheck")
+          // WS78: node-wide: an unhandled failure halts.
+          .uncaughtExceptionHandler(NodeFatal.HANDLER)
           .start(
               () -> {
                 try {

@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.consensus;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.time.Duration;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
@@ -66,7 +67,13 @@ public final class AsyncForgeTelemetry implements ForgeTelemetrySink, AutoClosea
       throw new IllegalArgumentException("capacity must be positive: " + capacity);
     }
     this.queue = new ArrayBlockingQueue<>(capacity);
-    this.drain = Thread.ofVirtual().name("forge-telemetry-drain").start(this::drainLoop);
+    // WS78: node-wide. A task's RuntimeException is logged (runSafely); anything else halts the
+    // node (NodeFatal) instead of silently ending all forge telemetry.
+    this.drain =
+        Thread.ofVirtual()
+            .name("forge-telemetry-drain")
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
+            .start(this::drainLoop);
   }
 
   @Override

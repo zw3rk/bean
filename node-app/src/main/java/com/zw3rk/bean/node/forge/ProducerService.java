@@ -25,6 +25,7 @@ import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.crypto.Vrf;
 import com.zw3rk.bean.ledger.conway.PraosNonces;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.ForgeAdoptionLedger;
 import com.zw3rk.bean.node.perf.jfr.ForgeEvents;
 import com.zw3rk.bean.storage.ChainDb;
@@ -982,6 +983,8 @@ public final class ProducerService {
     // it out).
     Thread.ofVirtual()
         .name("kes-warmup-" + poolId.substring(0, Math.min(8, poolId.length())))
+        // WS78: node-wide: an unhandled failure in the KES warm-up halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               try {
@@ -1153,6 +1156,8 @@ public final class ProducerService {
     }
     return Thread.ofPlatform()
         .name("block-producer")
+        // WS78: node-wide (the forge loop): an unhandled failure halts the node.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         // BEAN-AR-20260818-22: DAEMON, like every other worker this node starts
         // (ConsensusScheduler, LeadershipScheduleEmitter, LeadershipScheduleProvider). This was the
         // only non-daemon thread in the node, and that is what turned a main-thread death into an

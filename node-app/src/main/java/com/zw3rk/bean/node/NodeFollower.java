@@ -29,6 +29,7 @@ import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.ledger.conway.ValidationException;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.Tip;
@@ -406,6 +407,7 @@ public final class NodeFollower {
           // lifecycle as the tx-diffuse thread below.
           Thread.ofVirtual()
               .name("keepalive")
+              .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("keepalive-client", mux))
               .start(() -> periodicKeepAlive(keepAlive, running, rttTracker, peerId, mux::close));
           // #124: producer-grade single-peer stall watchdog. The follow loop below BLOCKS in
           // chainSync.receiveNext(); a keepalive-masked ChainSync freeze (this peer keeps the mux
@@ -421,6 +423,8 @@ public final class NodeFollower {
           followWatchdog =
               Thread.ofVirtual()
                   .name("follow-stall-watchdog")
+                  .uncaughtExceptionHandler(
+                      PeerThreadFailures.endsConnection("follow-stall-watchdog", mux))
                   .start(
                       () ->
                           runFollowStallWatchdog(
@@ -488,18 +492,24 @@ public final class NodeFollower {
           if (leiosStore != null) {
             Thread.ofVirtual()
                 .name("serve-leios-notify")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
                 .start(
                     new LeiosBlockNotifyServer(
                             mux.responderChannel(MiniProtocolId.LEIOS_BLOCK_NOTIFY), leiosStore)
                         ::run);
             Thread.ofVirtual()
                 .name("serve-leios-fetch")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
                 .start(
                     new LeiosFetchServer(
                             mux.responderChannel(MiniProtocolId.LEIOS_FETCH), leiosStore)
                         ::run);
             Thread.ofVirtual()
                 .name("serve-leios-votes")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnectionOnError("leios-votes-server", mux))
                 .start(
                     new LeiosVotesServer(
                             mux.responderChannel(MiniProtocolId.LEIOS_VOTES),
@@ -518,6 +528,8 @@ public final class NodeFollower {
           if (followBearerOpensDemoLeios(demoLeiosStore)) {
             Thread.ofVirtual()
                 .name("serve-demo-leios-notify")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
                 .start(
                     () ->
                         new DemoLeiosNotifyServer(
@@ -526,6 +538,8 @@ public final class NodeFollower {
                             .serve(running));
             Thread.ofVirtual()
                 .name("serve-demo-leios-fetch")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
                 .start(
                     () ->
                         new DemoLeiosFetchServer(
@@ -546,6 +560,8 @@ public final class NodeFollower {
             // receiveItem throw).
             Thread.ofVirtual()
                 .name("consume-demo-leios-eb")
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection("consume-demo-leios-eb", mux))
                 .start(
                     () -> {
                       try {

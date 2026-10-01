@@ -324,6 +324,32 @@ public final class ChainDb implements AutoCloseable {
     this(
         immutable,
         k,
+        volatileFragmentFile,
+        volatileRecoveryValidator,
+        verifiedRecoveryParent,
+        enforceExactChainExtensions,
+        null);
+  }
+
+  /**
+   * As above, with the uncaught-exception handler of the two background threads ({@code
+   * chaindb-settler}, {@code chaindb-syncer}). Each loop retries a {@link RuntimeException} itself
+   * (LOWLVL-3, ADR-0034); anything else ends the thread and reaches {@code backgroundFailure}. The
+   * node passes its halt-the-node handler (WS78): without the settler the volatile fragment grows
+   * until every {@code addBlock} parks, and without the syncer nothing forces the settled appends.
+   * {@code null} keeps the JVM default handler.
+   */
+  public ChainDb(
+      ImmutableDb immutable,
+      int k,
+      Path volatileFragmentFile,
+      VolatileRecoveryValidator volatileRecoveryValidator,
+      ChainExtension.Parent verifiedRecoveryParent,
+      boolean enforceExactChainExtensions,
+      Thread.UncaughtExceptionHandler backgroundFailure) {
+    this(
+        immutable,
+        k,
         null,
         volatileFragmentFile,
         java.util.Objects.requireNonNull(volatileRecoveryValidator, "volatileRecoveryValidator"),
@@ -331,7 +357,8 @@ public final class ChainDb implements AutoCloseable {
         SYNC_INTERVAL_MS,
         enforceExactChainExtensions ? verifiedRecoveryParent : null,
         java.util.Objects.requireNonNull(verifiedRecoveryParent, "verifiedRecoveryParent"),
-        enforceExactChainExtensions);
+        enforceExactChainExtensions,
+        backgroundFailure);
   }
 
   /**
@@ -340,6 +367,28 @@ public final class ChainDb implements AutoCloseable {
    */
   ChainDb(ImmutableDb immutable, int k, SettleAppender settleAppender) {
     this(immutable, k, settleAppender, (Path) null, null);
+  }
+
+  /** WS78 test seam: the settle and durability seams plus the background-failure handler. */
+  ChainDb(
+      ImmutableDb immutable,
+      int k,
+      SettleAppender settleAppender,
+      DurabilitySync durabilitySync,
+      long syncIntervalMillis,
+      Thread.UncaughtExceptionHandler backgroundFailure) {
+    this(
+        immutable,
+        k,
+        settleAppender,
+        null,
+        null,
+        durabilitySync,
+        syncIntervalMillis,
+        null,
+        null,
+        false,
+        backgroundFailure);
   }
 
   /**
@@ -430,7 +479,8 @@ public final class ChainDb implements AutoCloseable {
         syncIntervalMillis,
         bootstrapParent,
         bootstrapParent,
-        enforceExactChainExtensions);
+        enforceExactChainExtensions,
+        null);
   }
 
   private ChainDb(
@@ -443,7 +493,8 @@ public final class ChainDb implements AutoCloseable {
       long syncIntervalMillis,
       ChainExtension.Parent bootstrapParent,
       ChainExtension.Parent volatileRecoveryParent,
-      boolean enforceExactChainExtensions) {
+      boolean enforceExactChainExtensions,
+      Thread.UncaughtExceptionHandler backgroundFailure) {
     if (syncIntervalMillis <= 0) {
       throw new IllegalArgumentException("syncIntervalMillis must be positive");
     }
@@ -467,8 +518,12 @@ public final class ChainDb implements AutoCloseable {
     reloadVolatileFragment();
     this.settler =
         Thread.ofPlatform().name("chaindb-settler").daemon(true).unstarted(this::settleLoop);
-    this.settler.start();
     this.syncer = Thread.ofPlatform().name("chaindb-syncer").daemon(true).unstarted(this::syncLoop);
+    if (backgroundFailure != null) { // WS78: both loops are node-wide
+      this.settler.setUncaughtExceptionHandler(backgroundFailure);
+      this.syncer.setUncaughtExceptionHandler(backgroundFailure);
+    }
+    this.settler.start();
     this.syncer.start();
   }
 

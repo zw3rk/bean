@@ -17,6 +17,7 @@
 package com.zw3rk.bean.node.leios;
 
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.EbFoldingBlockSink;
 import java.util.HexFormat;
 import java.util.Map;
@@ -116,6 +117,8 @@ public final class LeiosClosureRepair
     worker =
         Thread.ofVirtual()
             .name("leios-closure-repair")
+            // WS78: node-wide: an unhandled failure halts.
+            .uncaughtExceptionHandler(NodeFatal.HANDLER)
             .start(
                 () -> {
                   while (!closed && running.getAsBoolean()) {

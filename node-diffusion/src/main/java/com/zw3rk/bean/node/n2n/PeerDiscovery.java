@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.n2n;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.peerselection.PublicAddressFilter;
@@ -138,6 +139,11 @@ public final class PeerDiscovery {
         probes.add(
             Thread.ofVirtual()
                 .name("peer-discovery-" + peer)
+                // WS78: a per-peer probe; the query owns (and closes) its connection, so an Error
+                // is counted and logged, and this peer simply gives no reply.
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection(
+                        "peer-discovery-probe", String.valueOf(peer), () -> {}))
                 .start(
                     () -> {
                       try {

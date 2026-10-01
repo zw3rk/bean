@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.n2n;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockFetchClient;
@@ -142,8 +143,10 @@ public final class N2nFollowSessions {
       mux.close();
       throw failed;
     }
+    // WS78: both helpers are per-connection — an Error ends this session's bearer and is counted.
     Thread.ofVirtual()
         .name("n2n-follow-keepalive-" + endpoint)
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("n2n-follow-keepalive", mux))
         .start(
             () ->
                 KeepAliveRunner.runPeriodic(
@@ -155,6 +158,7 @@ public final class N2nFollowSessions {
     if (txForward != null) {
       Thread.ofVirtual()
           .name("n2n-follow-tx-forward-" + endpoint)
+          .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("n2n-follow-tx-forward", mux))
           .start(
               () -> {
                 try {

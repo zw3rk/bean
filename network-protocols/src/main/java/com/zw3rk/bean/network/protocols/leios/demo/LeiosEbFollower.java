@@ -20,6 +20,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -588,6 +589,9 @@ public final class LeiosEbFollower {
             keepAlive.probe(KEEP_ALIVE_COOKIE);
             Thread.ofVirtual()
                 .name("leios-eb-keepalive")
+                // WS78: this connection's helpers are per-connection; an Error ends it.
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection("leios-eb-keepalive", mux))
                 .start(
                     () ->
                         KeepAliveRunner.runPeriodic(
@@ -616,6 +620,8 @@ public final class LeiosEbFollower {
                   Math.min(KEEP_ALIVE_PERIOD_MILLIS, tuning.notifyInactivityMillis());
               Thread.ofVirtual()
                   .name("leios-eb-inactivity")
+                  .uncaughtExceptionHandler(
+                      PeerThreadFailures.endsConnection("leios-eb-inactivity", mux))
                   .start(
                       () -> {
                         long deadlineNanos = tuning.notifyInactivityMillis() * 1_000_000L;
@@ -802,6 +808,8 @@ public final class LeiosEbFollower {
       Thread notify =
           Thread.ofVirtual()
               .name("leios-eb-serve-notify")
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
               .start(
                   () ->
                       new DemoLeiosNotifyServer(
@@ -813,6 +821,8 @@ public final class LeiosEbFollower {
       Thread fetch =
           Thread.ofVirtual()
               .name("leios-eb-serve-fetch")
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
               .start(
                   () ->
                       new DemoLeiosFetchServer(

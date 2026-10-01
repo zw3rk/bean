@@ -41,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.TxObserver;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.blockfetch.FetchedBlockVerifier;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -349,6 +350,10 @@ public final class FullNodeMain {
     // Timestamp every line FIRST, before anything can print (see StdioTimestamps: node.log had
     // none, so it could not be correlated with the relays' fly logs).
     StdioTimestamps.install();
+    // WS78: arm the process halt. From here an unhandled failure on a node-wide thread logs one
+    // FATAL line and halts the JVM with NodeFatal.EXIT_CODE, so the supervisor restarts the node.
+    // Only main() arms it: run() is also driven in-process by the boot-harness tests.
+    NodeFatal.arm(Runtime.getRuntime()::halt);
     run(args, BootHooks.PRODUCTION);
   }
 
@@ -452,15 +457,38 @@ public final class FullNodeMain {
           production,
           hooks);
       hooks.onStage("follow");
-      FollowStage.follow(
-          bootConfig,
-          bootStorage,
-          localServices,
-          ledgerContext,
-          peerSelection,
-          foldSinks,
-          followSinks,
-          production);
+      followOnMain(
+          () ->
+              FollowStage.follow(
+                  bootConfig,
+                  bootStorage,
+                  localServices,
+                  ledgerContext,
+                  peerSelection,
+                  foldSinks,
+                  followSinks,
+                  production));
+    }
+  }
+
+  /** The follow loop, run on {@code main} until the node stops. */
+  @FunctionalInterface
+  interface FollowLoop {
+    void run() throws Exception;
+  }
+
+  /**
+   * WS78: the follow is node-wide (multi-peer: the reconcile loop; single-peer: the only chain
+   * source, which also applies blocks). It returns when the node stops; anything that escapes it
+   * otherwise is unhandled by its contract, so it halts the node (NodeFatal) instead of ending
+   * {@code main} while the other threads — the metrics server among them — keep the JVM up.
+   */
+  static void followOnMain(FollowLoop follow) throws Exception {
+    try {
+      follow.run();
+    } catch (Throwable unhandled) {
+      NodeFatal.fail(Thread.currentThread().getName() + " (follow)", unhandled);
+      throw unhandled;
     }
   }
 
@@ -722,7 +750,8 @@ public final class FullNodeMain {
         dbDir.resolve("volatile-fragment"),
         FullNodeMain::validateRecoveredVolatileBlock,
         bootstrapParent,
-        enforceExactChainExtensions);
+        enforceExactChainExtensions,
+        NodeFatal.HANDLER); // WS78: the settler and the syncer are node-wide
   }
 
   /**

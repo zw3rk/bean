@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.forge;
 
 import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -253,6 +254,9 @@ public final class LeadershipSchedule {
       if (cause instanceof RuntimeException re) {
         throw re;
       }
+      if (cause instanceof Error fatal) {
+        throw fatal; // WS78: not a sweep failure to defer — the caller's thread halts the node
+      }
       throw new IllegalStateException("leadership schedule sweep failed for epoch " + epoch, cause);
     }
     return new LeadershipSchedule(
@@ -363,6 +367,9 @@ public final class LeadershipSchedule {
     return r -> {
       Thread t = new Thread(r, "leadership-sweep-" + n.incrementAndGet());
       t.setDaemon(true);
+      // WS78: a sweep task's failure comes back through its Future (below); only a failure of the
+      // pool machinery itself reaches this node-wide handler.
+      t.setUncaughtExceptionHandler(NodeFatal.HANDLER);
       return t;
     };
   }

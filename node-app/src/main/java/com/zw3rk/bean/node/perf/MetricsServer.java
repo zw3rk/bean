@@ -18,6 +18,8 @@ package com.zw3rk.bean.node.perf;
 
 import com.sun.net.httpserver.HttpServer;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.txsubmission2.TxIngestActivity;
 import com.zw3rk.bean.node.MultiPeerBranchLedgerGate;
 import com.zw3rk.bean.node.perf.LiveMetrics.Snapshot;
@@ -30,6 +32,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.Executor;
 import java.util.function.Supplier;
 
 /**
@@ -377,8 +380,27 @@ public final class MetricsServer implements AutoCloseable {
             exchange.close();
           }
         });
-    server.setExecutor(null); // a small default executor is fine for scrape traffic
+    // WS78: the JDK's default executor, plus a halt on an Error (see NODE_FATAL_ON_ERROR).
+    server.setExecutor(NODE_FATAL_ON_ERROR);
   }
+
+  /**
+   * WS78: runs each exchange on the dispatcher thread, as the JDK's default executor does, and
+   * halts the node (NodeFatal) on an {@link Error}. Without it the JDK logs a handler's Error at
+   * TRACE and goes on serving (JDK 25 {@code sun.net.httpserver.ServerImpl}: {@code
+   * DefaultExecutor} {@code :202-205}; {@code Exchange.run} rethrows any {@code Throwable} {@code
+   * :899-902}; {@code Dispatcher.handle} catches it {@code :616-618}). A handler's {@link
+   * RuntimeException} keeps its 500 response above.
+   */
+  static final Executor NODE_FATAL_ON_ERROR =
+      task -> {
+        try {
+          task.run();
+        } catch (Error fatal) {
+          NodeFatal.fail(Thread.currentThread().getName() + " (metrics server)", fatal);
+          throw fatal;
+        }
+      };
 
   /** The bound port (useful when constructed with port 0). */
   public int port() {
@@ -480,7 +502,30 @@ public final class MetricsServer implements AutoCloseable {
     txIngest(b, ingest);
     branchLedgerGate(b, gate == null ? GateGauges.EMPTY : gate);
     blockRejections(b, rejections == null ? RejectionGauges.EMPTY : rejections);
+    peerThreadFailures(b, PeerThreadFailures.shared().counts());
     return b.toString();
+  }
+
+  /**
+   * WS78: per-connection threads that died on a failure their body did not handle, by thread role —
+   * each one ended that peer's connection (or, for a non-essential responder's exception, only its
+   * mini-protocol). The HELP/TYPE header is emitted even with no series, as {@link #txIngest} does,
+   * so the family reads as present and zero rather than missing.
+   */
+  static void peerThreadFailures(StringBuilder b, Map<String, Long> byRole) {
+    String name = "bean_peer_thread_failures_total";
+    b.append("# HELP ")
+        .append(name)
+        .append(" Per-connection threads ended by an unhandled failure, by thread role\n");
+    b.append("# TYPE ").append(name).append(" counter\n");
+    for (Map.Entry<String, Long> e : byRole.entrySet()) {
+      b.append(name)
+          .append("{thread=\"")
+          .append(escapeLabel(e.getKey()))
+          .append("\"} ")
+          .append(e.getValue())
+          .append('\n');
+    }
   }
 
   /**

@@ -26,6 +26,7 @@ import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.Mempool;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver;
 import com.zw3rk.bean.network.protocols.leios.EndorserBlock;
 import com.zw3rk.bean.network.protocols.leios.LeiosAnnounce;
@@ -2644,6 +2645,8 @@ public final class LeiosProducerService {
     }
     Thread.ofVirtual()
         .name("leios-vote-pulse")
+        // WS78: node-wide: a pulse's exception is logged and the pulse goes on; an Error halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               try {
@@ -2670,8 +2673,12 @@ public final class LeiosProducerService {
                     }
                   } catch (Throwable t) {
                     // WP8: NOTHING may kill the pulse silently — a dead pulse froze all voting on
-                    // the live node while every other counter kept moving. Log and keep pulsing
-                    // (a VM-level Error will take down more than this thread anyway).
+                    // the live node while every other counter kept moving. Log and keep pulsing.
+                    // WS78: an Error is not survivable here (it is node-wide): the thread's
+                    // NodeFatal handler halts the node instead, loudly.
+                    if (t instanceof Error fatal) {
+                      throw fatal;
+                    }
                     LOG.log(
                         System.Logger.Level.WARNING,
                         "🗳 vote pulse tick failed (continuing): " + t);

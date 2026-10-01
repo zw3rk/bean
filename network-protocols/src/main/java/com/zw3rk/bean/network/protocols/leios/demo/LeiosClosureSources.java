@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.leios.demo;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -520,6 +521,8 @@ public final class LeiosClosureSources {
       Thread t =
           Thread.ofVirtual()
               .name("leios-closure-race-" + point.slot() + "-" + a.source.host())
+              // WS78: part of the node-wide closure puller: an Error halts the node.
+              .uncaughtExceptionHandler(NodeFatal.HANDLER)
               .unstarted(
                   () ->
                       runAttempt(

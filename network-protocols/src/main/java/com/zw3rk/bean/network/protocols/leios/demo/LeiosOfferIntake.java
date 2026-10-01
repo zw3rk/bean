@@ -19,6 +19,7 @@ package com.zw3rk.bean.network.protocols.leios.demo;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxChannel;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
 import com.zw3rk.bean.network.protocols.keepalive.KeepAliveClient;
@@ -159,6 +160,9 @@ public final class LeiosOfferIntake {
           keepAlive.probe(KEEP_ALIVE_COOKIE);
           Thread.ofVirtual()
               .name("leios-offer-intake-keepalive-" + peerLabel)
+              // WS78: per-connection — an Error ends this intake connection; the loop redials.
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnection("leios-offer-intake-keepalive", mux))
               .start(
                   () ->
                       KeepAliveRunner.runPeriodic(
@@ -302,6 +306,8 @@ public final class LeiosOfferIntake {
     long sleepMillis = Math.min(KEEP_ALIVE_PERIOD_MILLIS, tuning.inactivityMillis());
     Thread.ofVirtual()
         .name("leios-offer-intake-inactivity-" + peerLabel)
+        .uncaughtExceptionHandler(
+            PeerThreadFailures.endsConnection("leios-offer-intake-inactivity", mux))
         .start(
             () -> {
               long deadlineNanos = tuning.inactivityMillis() * 1_000_000L;

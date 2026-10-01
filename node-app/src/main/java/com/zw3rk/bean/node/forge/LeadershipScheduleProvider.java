@@ -20,6 +20,7 @@ import com.zw3rk.bean.consensus.BlockForge;
 import com.zw3rk.bean.consensus.ForgeLoop;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.LeadershipScheduleEmitter;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -316,6 +317,8 @@ public final class LeadershipScheduleProvider {
     Thread.ofPlatform()
         .daemon(true)
         .name("leadership-schedule-" + epoch)
+        // WS78: node-wide: an unhandled failure in the schedule build halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               // WP2: time the build off the forge path and emit one telemetry record for it

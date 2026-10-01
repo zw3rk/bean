@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.relay;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.Responders;
@@ -76,6 +77,8 @@ public final class N2nResponders {
     if (advertisedPeers != null) {
       Thread.ofVirtual()
           .name("serve-peer-sharing")
+          .uncaughtExceptionHandler(
+              PeerThreadFailures.endsConnectionOnError("peersharing-server", mux))
           .start(
               new PeerSharingServer(
                       mux.responderChannel(MiniProtocolId.PEER_SHARING),
@@ -127,6 +130,8 @@ public final class N2nResponders {
     Thread fetch =
         Thread.ofVirtual()
             .name("serve-leios-fetch")
+            .uncaughtExceptionHandler(
+                PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
             .start(
                 () ->
                     new DemoLeiosFetchServer(
@@ -138,6 +143,8 @@ public final class N2nResponders {
     Thread notify =
         Thread.ofVirtual()
             .name("serve-leios-notify")
+            .uncaughtExceptionHandler(
+                PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
             .start(
                 () ->
                     new DemoLeiosNotifyServer(
@@ -168,6 +175,7 @@ public final class N2nResponders {
   public static void startKeepAlive(Mux mux) {
     Thread.ofVirtual()
         .name("serve-keepalive")
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError("keepalive-server", mux))
         .start(
             new KeepAliveServer(
                     mux.responderChannel(MiniProtocolId.KEEP_ALIVE),
@@ -241,20 +249,30 @@ public final class N2nResponders {
     ChainSyncServer chainSync =
         new ChainSyncServer(
             mux.responderChannel(MiniProtocolId.CHAIN_SYNC), reader, peer, violations);
-    Thread.ofVirtual().name("serve-chainsync").start(collapsingOnExit(mux, chainSync::run));
+    // WS78: essential — any Throwable the responder does not handle ends the connection (the
+    // collapse below) and is counted; the non-essential responders end it only on an Error.
+    Thread.ofVirtual()
+        .name("serve-chainsync")
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("chainsync-server", mux))
+        .start(collapsingOnExit(mux, chainSync::run));
     BlockFetchServer blockFetch =
         new BlockFetchServer(
             mux.responderChannel(MiniProtocolId.BLOCK_FETCH), reader, peer, violations);
-    Thread.ofVirtual().name("serve-blockfetch").start(collapsingOnExit(mux, blockFetch::run));
+    Thread.ofVirtual()
+        .name("serve-blockfetch")
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("blockfetch-server", mux))
+        .start(collapsingOnExit(mux, blockFetch::run));
     // Always answer the peer's KeepAlive probes so it does not drop us as dead.
     Thread.ofVirtual()
         .name("serve-keepalive")
+        .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError("keepalive-server", mux))
         .start(
             new KeepAliveServer(mux.responderChannel(MiniProtocolId.KEEP_ALIVE), peer, violations)
                 ::run);
     if (txConsumer != null) {
       Thread.ofVirtual()
           .name("serve-txsub")
+          .uncaughtExceptionHandler(PeerThreadFailures.endsConnectionOnError("txsub2-server", mux))
           .start(
               new TxSubmission2Server(
                       mux.responderChannel(MiniProtocolId.TX_SUBMISSION2),
@@ -278,6 +296,8 @@ public final class N2nResponders {
     if (leiosStore != null) {
       Thread.ofVirtual()
           .name("serve-leios-fetch")
+          .uncaughtExceptionHandler(
+              PeerThreadFailures.endsConnectionOnError("leios-fetch-server", mux))
           .start(
               () ->
                   new DemoLeiosFetchServer(
@@ -288,6 +308,8 @@ public final class N2nResponders {
                       .serve(() -> true));
       Thread.ofVirtual()
           .name("serve-leios-notify")
+          .uncaughtExceptionHandler(
+              PeerThreadFailures.endsConnectionOnError("leios-notify-server", mux))
           .start(
               () ->
                   new DemoLeiosNotifyServer(

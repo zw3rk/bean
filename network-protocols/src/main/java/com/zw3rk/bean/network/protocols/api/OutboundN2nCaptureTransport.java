@@ -18,6 +18,7 @@ package com.zw3rk.bean.network.protocols.api;
 
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
@@ -1008,6 +1009,9 @@ public final class OutboundN2nCaptureTransport
     private Thread task(String name, Runnable body) {
       return Thread.ofVirtual()
           .name("outbound-n2n-" + name)
+          // WS78: per-connection — the finally below closes the connection on any exit; an Error
+          // is also counted and logged.
+          .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("outbound-n2n-" + name, mux))
           .unstarted(
               () -> {
                 try {

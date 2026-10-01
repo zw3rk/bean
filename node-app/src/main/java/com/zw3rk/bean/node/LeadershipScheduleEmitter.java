@@ -22,6 +22,7 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.ledger.conway.Ratio;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -139,7 +140,12 @@ public final class LeadershipScheduleEmitter {
    * never blocks node shutdown. The caller starts it.
    */
   public static Thread emitterLoopThread(Runnable loop) {
-    return Thread.ofPlatform().name("leadership-ical").daemon().unstarted(loop);
+    // WS78: node-wide: an unhandled failure in the emitter halts the node (NodeFatal).
+    return Thread.ofPlatform()
+        .name("leadership-ical")
+        .daemon()
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
+        .unstarted(loop);
   }
 
   /**

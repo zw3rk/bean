@@ -20,6 +20,7 @@ import com.zw3rk.bean.cbor.CborException;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
 import com.zw3rk.bean.network.mux.MuxException;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeClient;
 import com.zw3rk.bean.network.protocols.handshake.HandshakeResult;
@@ -470,6 +471,10 @@ public final class LeiosObservationSession implements AutoCloseable {
       Thread notifyTask =
           Thread.ofVirtual()
               .name("leios-observation-notify")
+              // WS78: per-connection — a RuntimeException fails the session below; an Error ends
+              // the connection and is counted.
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnection("leios-observation-notify", mux))
               .unstarted(
                   () -> {
                     try {
@@ -482,6 +487,8 @@ public final class LeiosObservationSession implements AutoCloseable {
       Thread fetchTask =
           Thread.ofVirtual()
               .name("leios-observation-fetch")
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnection("leios-observation-fetch", mux))
               .unstarted(
                   () -> {
                     try {
@@ -495,6 +502,8 @@ public final class LeiosObservationSession implements AutoCloseable {
       Thread voteTask =
           Thread.ofVirtual()
               .name("leios-observation-votes")
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnection("leios-observation-votes", mux))
               .unstarted(
                   () -> {
                     try {

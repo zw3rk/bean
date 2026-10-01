@@ -38,6 +38,7 @@ import com.zw3rk.bean.ledger.conway.RawTx;
 import com.zw3rk.bean.ledger.conway.RewardAccountView;
 import com.zw3rk.bean.ledger.conway.SnapshotLoader;
 import com.zw3rk.bean.ledger.conway.Transaction;
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.BlockProducer;
@@ -1777,6 +1778,8 @@ final class ProducerWiring {
     // node.
     Thread.ofVirtual()
         .name("latency-reporter")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               while (running.getAsBoolean()) {
@@ -2719,6 +2722,8 @@ final class ProducerWiring {
     }
     Thread.ofVirtual()
         .name("sigma-drift-monitor")
+        // WS78: node-wide: an unhandled failure halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               java.util.Map<String, Long> last = new java.util.HashMap<>();

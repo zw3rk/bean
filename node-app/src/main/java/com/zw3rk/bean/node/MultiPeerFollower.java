@@ -23,6 +23,8 @@ import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.mux.MiniProtocolId;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.ProtocolException;
@@ -328,6 +330,8 @@ public final class MultiPeerFollower {
       KeepAliveRtt.probeAndRecord(keepAlive, rttTracker, address, KEEP_ALIVE_COOKIE);
       Thread.ofVirtual()
           .name("keepalive-" + address)
+          // WS78: per-connection: an Error ends this connection.
+          .uncaughtExceptionHandler(PeerThreadFailures.endsConnection("keepalive-client", mux))
           .start(
               () -> {
                 int[] cookie = {KEEP_ALIVE_COOKIE};
@@ -2871,6 +2875,12 @@ public final class MultiPeerFollower {
           peer,
           Thread.ofVirtual()
               .name("peer-" + peer)
+              // WS78: per-connection. runPeer reconnects on a RuntimeException; an Error ends
+              // this peer thread, and its try-with-resources closes the session. Fork selection and
+              // the sink apply on this thread halt the node on an Error instead (see
+              // selectAndMaybeSwitch, ReorgCoordinator).
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnection("peer-follow", peer, () -> {}))
               .start(() -> runPeer(peer, () -> running.getAsBoolean() && w.get(), h::get)));
     }
     // Re-arm every still-desired peer already present (it may have been signalled to stop on a
@@ -4581,11 +4591,28 @@ public final class MultiPeerFollower {
   }
 
   /**
+   * WS78: fork selection is node-wide work wherever it runs — on the {@code chain-select} ticker or
+   * on a peer's thread at the end of its flush. It may leave the chain store and the sinks
+   * half-switched, so an {@link Error} inside it halts the node (NodeFatal) instead of ending only
+   * the thread it happened to run on. Every exception keeps its existing handling: the ticker
+   * counts it ({@link #runSelectionTick}), a peer thread reconnects ({@link #runPeer}), and the
+   * reorg rolls the store and the sinks back first ({@link ReorgCoordinator}).
+   */
+  void selectAndMaybeSwitch() {
+    try {
+      selectAndMaybeSwitchUnguarded();
+    } catch (Error fatal) {
+      NodeFatal.fail(Thread.currentThread().getName() + " (fork selection)", fatal);
+      throw fatal;
+    }
+  }
+
+  /**
    * The single cross-peer decision: pick the best candidate over all peers, and if it beats our
    * chain, fetch its branch from that peer and reorg. Synchronized so only one switch happens at a
    * time (peers maintain fragments concurrently; the chain mutates serially).
    */
-  void selectAndMaybeSwitch() {
+  private void selectAndMaybeSwitchUnguarded() {
     // INVARIANT (DEF-6a/#125): no unbudgeted network read may run inside selectionMonitor — route
     // any fetch through budgetedSessionFetch (4s budget, abandon-on-expiry -> CANNOT_FETCH, retry
     // next tick). A bare fetch here lets one hung peer freeze the adopted tip for the full mux
@@ -5271,6 +5298,16 @@ public final class MultiPeerFollower {
     fetchSlotRelease = hook == null ? Runnable::run : hook;
   }
 
+  /** The peer a live session belongs to, for a log line ({@code "?"} once it has been dropped). */
+  private String peerLabelOf(PeerSession session) {
+    for (Map.Entry<String, PeerSession> e : sessions.entrySet()) {
+      if (e.getValue() == session) {
+        return e.getKey();
+      }
+    }
+    return "?";
+  }
+
   /**
    * FOLLOW-1 (2026-07-13 review §A): run a session body fetch under the reorg budget, releasing the
    * session's single-flight slot ({@link #fetchInFlight}) only when THIS attempt's fetch TRULY
@@ -5330,6 +5367,12 @@ public final class MultiPeerFollower {
     } catch (java.util.concurrent.ExecutionException ee) {
       // The fetch threw — but it definitely finished, unlike a timeout's still-live reader.
       removeThisSlot.run();
+      if (ee.getCause() instanceof Error fetchError) {
+        // WS78: the body fetch reads from one peer's session — per-connection work. An Error in
+        // it ends that peer's connection (counted, logged) instead of reading as a quiet timeout.
+        PeerThreadFailures.connectionFailed(
+            "reorg-body-fetch", peerLabelOf(session), fetchError, session);
+      }
       return Optional.empty();
     }
   }

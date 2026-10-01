@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.observability.tip.TipEventSinkV1;
 import com.zw3rk.bean.observability.tip.TipEventV1;
 import java.util.List;
@@ -61,6 +62,8 @@ final class TipEventSinkWiring {
     }
     Thread.ofVirtual()
         .name("tip-event-sinks")
+        // WS78: node-wide: a sink's RuntimeException is logged per sink; anything else halts.
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
         .start(
             () -> {
               TipEvents.Snapshot observed = tipEvents.snapshot();

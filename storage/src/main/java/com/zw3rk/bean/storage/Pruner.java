@@ -118,7 +118,20 @@ public final class Pruner {
    * continues — pruning is best-effort and must never take the node down.
    */
   public Thread start(BooleanSupplier running) {
+    return start(running, null);
+  }
+
+  /**
+   * As {@link #start(BooleanSupplier)}, with the thread's uncaught-exception handler. The loop logs
+   * a failing tick's {@link RuntimeException} and continues; anything else ends the thread and
+   * reaches {@code onFailure}. The node passes its halt-the-node handler (WS78); {@code null} keeps
+   * the JVM default handler.
+   */
+  public Thread start(BooleanSupplier running, Thread.UncaughtExceptionHandler onFailure) {
     Thread t = Thread.ofVirtual().name("history-pruner").unstarted(() -> loop(running));
+    if (onFailure != null) {
+      t.setUncaughtExceptionHandler(onFailure);
+    }
     t.start();
     return t;
   }

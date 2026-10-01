@@ -20,6 +20,8 @@ import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.ledger.conway.HardForkApplyTxErrCodec;
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.mux.Mux;
+import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.network.mux.PeerThreadFailures;
 import com.zw3rk.bean.network.mux.StreamBearer;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.handshake.NodeToClientHandshake;
@@ -172,7 +174,12 @@ public final class NodeToClientServer implements AutoCloseable {
 
   /** Begin accepting local-client connections on a virtual thread. */
   public void start() {
-    Thread.ofVirtual().name("n2c-accept").start(this::acceptLoop);
+    // WS78: node-wide. The loop keeps listening through an IOException; anything else halts the
+    // node (NodeFatal), as a dead accept loop would silently refuse every local client.
+    Thread.ofVirtual()
+        .name("n2c-accept")
+        .uncaughtExceptionHandler(NodeFatal.HANDLER)
+        .start(this::acceptLoop);
   }
 
   private void acceptLoop() {
@@ -199,7 +206,12 @@ public final class NodeToClientServer implements AutoCloseable {
         }
         continue;
       }
-      Thread.ofVirtual().start(() -> serve(channel));
+      // WS78: per-connection. serve() drops this client on a RuntimeException; an Error is counted
+      // and logged, and the connection is closed.
+      Thread.ofVirtual()
+          .uncaughtExceptionHandler(
+              PeerThreadFailures.endsConnection("n2c-connection", "n2c:" + socketPath, channel))
+          .start(() -> serve(channel));
     }
   }
 
@@ -223,6 +235,9 @@ public final class NodeToClientServer implements AutoCloseable {
           new java.util.concurrent.atomic.AtomicBoolean(false);
       Thread handshakeWatchdog =
           Thread.ofVirtual()
+              .uncaughtExceptionHandler(
+                  PeerThreadFailures.endsConnection(
+                      "n2c-handshake-watchdog", "n2c:" + socketPath, channel))
               .start(
                   () -> {
                     try {
@@ -253,18 +268,24 @@ public final class NodeToClientServer implements AutoCloseable {
         Mux ready = mux;
         Thread submission =
             Thread.ofVirtual()
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection("local-txsubmission-server", ready))
                 .start(
                     new LocalTxSubmissionServer(
                             ready.responderChannel(LOCAL_TX_SUBMISSION), this::admit)
                         ::run);
         Thread stateQuery =
             Thread.ofVirtual()
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection("local-statequery-server", ready))
                 .start(
                     new LocalStateQueryServer(
                             ready.responderChannel(LOCAL_STATE_QUERY), queryHandler)
                         ::run);
         Thread txMonitor =
             Thread.ofVirtual()
+                .uncaughtExceptionHandler(
+                    PeerThreadFailures.endsConnection("local-txmonitor-server", ready))
                 .start(
                     new LocalTxMonitorServer(
                             ready.responderChannel(LOCAL_TX_MONITOR), new MempoolTxMonitor(mempool))
@@ -274,6 +295,8 @@ public final class NodeToClientServer implements AutoCloseable {
             chainReader == null
                 ? null
                 : Thread.ofVirtual()
+                    .uncaughtExceptionHandler(
+                        PeerThreadFailures.endsConnection("local-chainsync-server", ready))
                     .start(
                         new LocalChainSyncServer(
                                 ready.responderChannel(LOCAL_CHAIN_SYNC), chainReader)

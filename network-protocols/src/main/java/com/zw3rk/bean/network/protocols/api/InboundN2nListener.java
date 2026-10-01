@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.network.protocols.api;
 
+import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ProtocolViolationLog;
 import com.zw3rk.bean.network.protocols.leios.demo.DemoLeiosFetch;
@@ -772,6 +773,8 @@ public final class InboundN2nListener {
             Thread task =
                 Thread.ofVirtual()
                     .name("inbound-n2n-close")
+                    // WS78: the listener's own shutdown: an Error in it is node-wide.
+                    .uncaughtExceptionHandler(NodeFatal.HANDLER)
                     .unstarted(this::finishCloseWithoutThrowing);
             closeTask = task;
             task.start();
