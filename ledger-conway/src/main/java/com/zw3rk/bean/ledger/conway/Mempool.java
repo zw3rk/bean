@@ -2441,7 +2441,13 @@ public final class Mempool {
     // that envelope raise a protocol violation against this node (V7). The body is the first part
     // and is untouched, so the txid (Blake2b256(body)) and every witness stay valid; validation
     // below is driven by the decoded parts, never the envelope. A validation-only tx is untouched.
-    tx = tx.asCanonicalShape(dijkstra);
+    // (asCanonicalShape spelled out: this Conway-decode-then-Dijkstra-reshape route is the M-06
+    // release gate's pinned admission site, Regression_adversarial_m06_m07_dijkstra_codec_gate.)
+    if (dijkstra) {
+      tx = tx.asDijkstraShape();
+    } else {
+      tx = tx.asConwayShape();
+    }
     // Finding 2: pin the withdrawal amount test NOW, while the reference scripts this transaction
     // draws on are still resolvable. See Tx.withWithdrawalRule for why it cannot be recomputed at
     // re-check time.
