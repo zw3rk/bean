@@ -48,8 +48,8 @@ import org.junit.jupiter.api.Test;
 
 /**
  * <b>ISVALID-GAPS item 2</b>: {@code validateWithdrawalsDelegated} was not implemented.
- * cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Ledger.hs:390-398}, on the Phase2Valid
- * arm of LEDGER:
+ * cardano-ledger {@code a8202cd7f3}, {@code Conway/Rules/Ledger.hs:390-398}, on the Phase2Valid arm
+ * of LEDGER:
  *
  * <pre>{@code
  * unless (hardforkConwayBootstrapPhase (pp ^. ppProtocolVersionL)) $
@@ -117,7 +117,11 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
 
   @Test
   void theBlockPathCountsAChainValidViolationAndAppliesTheTx() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): WITHDRAWALS_DELEGATED now enforces by
+    // default (MonitoredRule.DEFAULT_ENFORCED); this test's own intent is the count-only path, so
+    // it selects that explicitly instead of relying on the old implicit default.
     LedgerValidator v = validator(10);
+    v.setBlockEnforce(MonitoredRule.WITHDRAWALS_DELEGATED, false);
     assertDoesNotThrow(
         () -> v.applyBlockTransaction(blockTx(tx(0x61, FIRST, KEY, Certificates.NONE), true)));
     assertEquals(1, v.monitoredDivergenceCount(MonitoredRule.WITHDRAWALS_DELEGATED));
@@ -157,7 +161,10 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
 
   @Test
   void anEarlierTransactionsDeregistrationRemovesTheDelegation() {
+    // Owner approval 2026-10-01 (WS65 pinned defaults): WITHDRAWALS_DELEGATED now enforces by
+    // default; this test's own intent is the count-only path, so it selects that explicitly.
     LedgerValidator v = validator(10);
+    v.setBlockEnforce(MonitoredRule.WITHDRAWALS_DELEGATED, false);
     Certificates unreg =
         new Certificates(
             0, 0, false, 0, 0, List.of(new Cert.UnRegStaking(DELEGATED, OptionalLong.empty())));
@@ -199,8 +206,7 @@ final class Regression_isvalid_gaps_withdrawals_delegated {
         0,
         0,
         List.of(
-            new Cert.DelegStaking(
-                staker, new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain()))));
+            new Cert.DelegStaking(staker, new Cert.Delegatee.Vote(new Cert.DRep.AlwaysAbstain()))));
   }
 
   /** Spends {@code in}, withdraws 0 from {@code account}'s reward account, pays it all out. */
