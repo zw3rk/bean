@@ -17,9 +17,18 @@
 package com.zw3rk.bean.node.genesis;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
+import com.zw3rk.bean.ledger.conway.Credential;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
+import com.zw3rk.bean.ledger.conway.Ratio;
+import java.math.BigDecimal;
+import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 /**
  * The three <em>injected</em> blocks of a {@code shelley-genesis.json} — the pre-funded outputs and
@@ -39,8 +48,8 @@ import java.util.Map;
  * </ul>
  *
  * <p>The injection layout is what upstream {@code input-output-hk/ouroboros-leios} re-pinned the
- * magic-164 genesis to in commit {@code 91b9a643f} (2026-08-11): the top-level blocks are
- * emptied to {@code {}} / {@code {"pools":{},"stake":{}}} and the real data moves under {@code
+ * magic-164 genesis to in commit {@code 91b9a643f} (2026-08-11): the top-level blocks are emptied
+ * to {@code {}} / {@code {"pools":{},"stake":{}}} and the real data moves under {@code
  * extraConfig}. bean previously read only the top level and had no else-branch, so such a file gave
  * a silent 0-entry genesis UTxO, an empty σ, and {@code reserves = maxLovelaceSupply − 0}.
  *
@@ -130,8 +139,108 @@ public record ShelleyGenesisInjection(
   }
 
   /**
-   * Total lovelace this genesis puts into circulation — {@code maxLovelaceSupply} minus the
-   * genesis reserves.
+   * WS92: the {@link PoolParameters} of every genesis stake pool, from whichever layout the
+   * document uses ({@code staking.pools} or {@code extraConfig.stakePools.data}). Upstream
+   * registers these pools in {@code psStakePools} and its genesis snapshots carry them, so the
+   * first reward updates pay them like any other pool (cardano-ledger {@code d93c6546} {@code
+   * Shelley/Genesis.hs} {@code sgsPools :: ListMap (KeyHash StakePool) StakePoolParams}; the w38a
+   * oracle's epoch-0 {@code stakePoolsSnapShot}). Without them {@code RewardsCalculator} skips the
+   * pool and its members.
+   *
+   * <p>Lenient per pool: an entry without a readable {@code pledge}, {@code cost}, {@code margin}
+   * and reward account ({@code accountAddress}, or the older {@code rewardAccount}, each {@code
+   * {credential: {keyHash | "key hash" | scriptHash | "script hash": hex}}}) is left out — it
+   * cannot be paid, and the reward calculation then skips it exactly as before. {@code owners}
+   * defaults to none.
+   */
+  public static Map<String, PoolParameters> stakePoolParameters(String shelleyGenesisJson) {
+    Object root = DiagnosticsJson.parse(shelleyGenesisJson);
+    if (!(root instanceof Map<?, ?> genesis)) {
+      throw new IllegalArgumentException("shelley-genesis must be a JSON object");
+    }
+    Map<?, ?> staking = objectOrEmpty(genesis, "staking", "staking");
+    Map<?, ?> pools =
+        resolve(
+            optionalObject(genesis, "extraConfig", "extraConfig"),
+            "stakePools",
+            objectOrEmpty(staking, "pools", "staking.pools"),
+            "staking.pools");
+    Map<String, PoolParameters> out = new LinkedHashMap<>(pools.size());
+    for (Map.Entry<?, ?> e : pools.entrySet()) {
+      if (e.getValue() instanceof Map<?, ?> params) {
+        poolParameters(params).ifPresent(pp -> out.put(String.valueOf(e.getKey()), pp));
+      }
+    }
+    return Collections.unmodifiableMap(out);
+  }
+
+  private static Optional<PoolParameters> poolParameters(Map<?, ?> params) {
+    if (!(params.get("pledge") instanceof Long pledge)
+        || !(params.get("cost") instanceof Long cost)) {
+      return Optional.empty();
+    }
+    Ratio margin;
+    if (params.get("margin") instanceof Long whole) {
+      margin = Ratio.of(whole, 1);
+    } else if (params.get("margin") instanceof Double fraction) {
+      BigDecimal d = BigDecimal.valueOf(fraction); // the decimal the JSON wrote, not the double
+      margin =
+          Ratio.of(
+              d.unscaledValue().longValueExact(), BigInteger.TEN.pow(d.scale()).longValueExact());
+    } else {
+      return Optional.empty();
+    }
+    Object account = params.get("accountAddress");
+    if (account == null) {
+      account = params.get("rewardAccount");
+    }
+    Optional<Credential> rewardAccount = credentialOf(account);
+    if (rewardAccount.isEmpty()) {
+      return Optional.empty();
+    }
+    List<Credential> owners = new ArrayList<>();
+    if (params.get("owners") instanceof List<?> list) {
+      for (Object owner : list) {
+        if (!(owner instanceof String hex)) {
+          return Optional.empty();
+        }
+        owners.add(Credential.keyHash(HexFormat.of().parseHex(hex)));
+      }
+    }
+    return Optional.of(
+        new PoolParameters(
+            pledge,
+            cost,
+            margin,
+            rewardAccount.orElseThrow(),
+            owners,
+            List.of(),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.empty()));
+  }
+
+  /** {@code {credential: {keyHash: hex}}} (or the spaced / script spellings), else empty. */
+  private static Optional<Credential> credentialOf(Object account) {
+    if (!(account instanceof Map<?, ?> a) || !(a.get("credential") instanceof Map<?, ?> c)) {
+      return Optional.empty();
+    }
+    for (String key : List.of("keyHash", "key hash")) {
+      if (c.get(key) instanceof String hex) {
+        return Optional.of(Credential.keyHash(HexFormat.of().parseHex(hex)));
+      }
+    }
+    for (String key : List.of("scriptHash", "script hash")) {
+      if (c.get(key) instanceof String hex) {
+        return Optional.of(Credential.scriptHash(HexFormat.of().parseHex(hex)));
+      }
+    }
+    return Optional.empty();
+  }
+
+  /**
+   * Total lovelace this genesis puts into circulation — {@code maxLovelaceSupply} minus the genesis
+   * reserves.
    */
   public long totalInitialFunds() {
     long total = 0L;

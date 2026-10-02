@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.genesis;
 import com.zw3rk.bean.ledger.conway.Addresses;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.PoolParameters;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
@@ -38,21 +39,18 @@ import java.util.Map;
  *
  * <ul>
  *   <li>{@code staking.pools} / {@code extraConfig.stakePools} — {@code {poolIdHex => PoolParams}};
- *       the {@code vrf} field is the
- *       pool's VRF key hash (Blake2b-256 of its VRF vkey), needed so {@code StakeSnapshots
- *       .distributionOf} keeps the pool (a pool with no known VRF key is dropped from leader
- *       election). The map key is the pool id ({@code Blake2b-224(cold vkey)}).
+ *       the {@code vrf} field is the pool's VRF key hash (Blake2b-256 of its VRF vkey), needed so
+ *       {@code StakeSnapshots .distributionOf} keeps the pool (a pool with no known VRF key is
+ *       dropped from leader election). The map key is the pool id ({@code Blake2b-224(cold vkey)}).
  *   <li>{@code staking.stake} / {@code extraConfig.stakeCredentials} — {@code {stakeCredHashHex =>
- *       poolIdHex}}; each staking <em>key</em>
- *       hash credential delegates its stake to a pool (cardano-ledger {@code sgsStake}: raw key
- *       hashes only, no script/pointer credentials).
+ *       poolIdHex}}; each staking <em>key</em> hash credential delegates its stake to a pool
+ *       (cardano-ledger {@code sgsStake}: raw key hashes only, no script/pointer credentials).
  *   <li>{@code initialFunds} / {@code extraConfig.initialFunds} — {@code {addressHex => coin}}; the
- *       funding UTxO. A <em>base</em>
- *       address embeds a stake credential (bytes [29,57)); summing each base address's coin under
- *       its embedded stake credential gives the per-credential active stake. An enterprise address
- *       (no stake half) contributes to no pool — exactly the ledger's view (its UTxO stake is
- *       undelegated). This mirrors the recipe (§B): base addresses embed the staking cred = the
- *       stake backing the pool.
+ *       funding UTxO. A <em>base</em> address embeds a stake credential (bytes [29,57)); summing
+ *       each base address's coin under its embedded stake credential gives the per-credential
+ *       active stake. An enterprise address (no stake half) contributes to no pool — exactly the
+ *       ledger's view (its UTxO stake is undelegated). This mirrors the recipe (§B): base addresses
+ *       embed the staking cred = the stake backing the pool.
  * </ul>
  *
  * <p>The resulting {@link StakeSnapshot} (credential → coin, credential → pool) is seeded as the
@@ -112,12 +110,22 @@ public final class GenesisStakeDistribution {
    */
   public static void seedInto(LedgerState ledgerState, String shelleyGenesisJson) {
     GenesisStaking staking = parse(shelleyGenesisJson);
-    StakeSnapshot snapshot = new StakeSnapshot(staking.stakeByCredential, staking.delegations);
+    // WS92: the genesis pools' parameters freeze with the genesis snapshot (upstream's genesis
+    // ssPoolParams) and are the live registration state, so the first reward updates — whose go
+    // snapshot IS this genesis snapshot — pay them. Left out, RewardsCalculator skipped the pool:
+    // magic-164's genesis pool fd32267b forged every block of epochs 0-1 and upstream paid its
+    // member 816,923 + 806,977 lovelace that bean kept in its reserves.
+    Map<String, PoolParameters> poolParams =
+        ShelleyGenesisInjection.stakePoolParameters(shelleyGenesisJson);
+    StakeSnapshot snapshot =
+        new StakeSnapshot(staking.stakeByCredential, staking.delegations, null, poolParams);
     // Genesis operates in epoch 0; set == the genesis snapshot governs this epoch's leadership.
     ledgerState.seedSnapshots(snapshot, snapshot, snapshot, 0L);
     // Register each pool's VRF key so distributionOf keeps it (a pool with no known VRF key — and
     // hence not leader-validatable — would be dropped from the distribution).
     ledgerState.seedPoolVrfKeys(staking.poolVrfKeyHash);
+    ledgerState.seedPoolParams(poolParams);
+    ledgerState.seedCurrentPoolParams(poolParams);
     // Seed the LIVE delegation map (cred → pool) and register the delegating credentials, so the
     // per-boundary freeze (freezeLiveSnapshot) reproduces the genesis delegation rather than an
     // empty one — and so the σ-watch live views are non-zero. Mirrors the snapshot path's
@@ -133,12 +141,13 @@ public final class GenesisStakeDistribution {
   }
 
   /**
-   * Seed the genesis money pots + reward parameters so the from-genesis epoch-boundary tick runs the
-   * <b>real reward update</b> (each credential's active stake = UTxO + accrued rewards), not the
-   * {@code maxSupply==0} no-reward rotation. At genesis treasury and fees are 0 and the reserves hold
-   * everything not yet in circulation: {@code reserves = maxLovelaceSupply − Σ initialFunds} (the
-   * Shelley analogue of {@code GenesisStakingReplayMain}'s {@code maxSupply − byron.totalGenesisLovelace}).
-   * Without this the from-genesis σ omits the reward half, drifting below the node's byte-exact σ.
+   * Seed the genesis money pots + reward parameters so the from-genesis epoch-boundary tick runs
+   * the <b>real reward update</b> (each credential's active stake = UTxO + accrued rewards), not
+   * the {@code maxSupply==0} no-reward rotation. At genesis treasury and fees are 0 and the
+   * reserves hold everything not yet in circulation: {@code reserves = maxLovelaceSupply − Σ
+   * initialFunds} (the Shelley analogue of {@code GenesisStakingReplayMain}'s {@code maxSupply −
+   * byron.totalGenesisLovelace}). Without this the from-genesis σ omits the reward half, drifting
+   * below the node's byte-exact σ.
    */
   public static void seedRewards(
       LedgerState ledgerState,
