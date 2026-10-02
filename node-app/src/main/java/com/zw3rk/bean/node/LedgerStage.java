@@ -124,9 +124,40 @@ final class LedgerStage {
       EpochSchedule govEpochs,
       java.util.function.LongSupplier liveGovActionLifetime,
       Optional<java.util.Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys) {
+    return settledGovernance(
+        resume,
+        govSeed,
+        seedVoteDelegation,
+        govEpochs,
+        liveGovActionLifetime,
+        resumedCommitteeHotKeys,
+        null);
+  }
+
+  /**
+   * As above, also seeding the snapshot DRep pulser ({@code GovernanceTracker#seedSnapshotPulser},
+   * WS87 supervisor review 2026-10-02) — the settled checkpointer's own, independent tracker is a
+   * SEPARATE instance from the live one {@code GovernanceBoot.buildGovernance} seeds, so it must be
+   * given the same pulser data directly rather than reading it off that other tracker. {@code
+   * snapshotStateBytes} is the fresh-boot source (null on a TRUST resume, where the checkpoint's
+   * own format-3 fields are carried forward instead, exactly as the live tracker's are).
+   */
+  static GovernanceTracker settledGovernance(
+      Optional<LedgerCheckpointResume.Validated> resume,
+      SnapshotLedgerStateFactory.GovernanceSeed govSeed,
+      VoteDelegationState seedVoteDelegation,
+      EpochSchedule govEpochs,
+      java.util.function.LongSupplier liveGovActionLifetime,
+      Optional<java.util.Map<Credential, Optional<Credential>>> resumedCommitteeHotKeys,
+      byte[] snapshotStateBytes) {
     GovernanceTracker settled =
         settledGovernanceTracker(
-            resume, govSeed, seedVoteDelegation, govEpochs, liveGovActionLifetime);
+            resume,
+            govSeed,
+            seedVoteDelegation,
+            govEpochs,
+            liveGovActionLifetime,
+            snapshotStateBytes);
     GovernanceBoot.seedCommitteeHotKeys(settled, resumedCommitteeHotKeys, govSeed);
     return settled;
   }
@@ -136,14 +167,38 @@ final class LedgerStage {
       SnapshotLedgerStateFactory.GovernanceSeed govSeed,
       VoteDelegationState seedVoteDelegation,
       EpochSchedule govEpochs,
-      java.util.function.LongSupplier liveGovActionLifetime) {
+      java.util.function.LongSupplier liveGovActionLifetime,
+      byte[] snapshotStateBytes) {
     if (resume.isPresent()) {
       var gc = LedgerCheckpointResume.restoreGovernance(resume.get());
-      return new GovernanceTracker(
-          gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+      GovernanceTracker settled =
+          new GovernanceTracker(
+              gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+      gc.snapshotEpoch()
+          .ifPresent(epoch -> settled.seedSnapshotPulser(epoch, gc.snapshotPulserRaw()));
+      return settled;
     } else if (govSeed != null) {
-      return new GovernanceTracker(
-          govSeed.seed().govState(), seedVoteDelegation, govEpochs::epochOf, liveGovActionLifetime);
+      GovernanceTracker settled =
+          new GovernanceTracker(
+              govSeed.seed().govState(),
+              seedVoteDelegation,
+              govEpochs::epochOf,
+              liveGovActionLifetime);
+      if (snapshotStateBytes != null) {
+        try {
+          settled.seedSnapshotPulser(
+              com.zw3rk.bean.ledger.conway.SnapshotLoader.loadEpoch(snapshotStateBytes),
+              com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.loadPulserGovActionStatesRaw(
+                  com.zw3rk.bean.ledger.conway.SnapshotLoader.rawConwayGovState(
+                      snapshotStateBytes)));
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "settled checkpointer: snapshot pulser unavailable (format-3 fields stay empty): "
+                  + e);
+        }
+      }
+      return settled;
     } else {
       // As GovernanceBoot builds the live tracker without a seed: with the meta capture, so a
       // proposal tabled after the snapshot carries the same gasProposedIn / gasExpiresAfter.
@@ -433,7 +488,8 @@ final class LedgerStage {
                 seedVoteDelegation,
                 govEpochs,
                 liveGovActionLifetime,
-                resumedCommitteeHotKeys);
+                resumedCommitteeHotKeys,
+                snapshotStateBytes); // WS87: seeds the snapshot pulser (format-3 persistence)
         LedgerPoint settledSeedPoint = sigmaResume ? ledgerResume.get().settledPoint() : basePoint;
         if (settledSigma != null && settledSeedPoint != null) {
           SettledArm settled =

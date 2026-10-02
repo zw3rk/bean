@@ -261,8 +261,16 @@ public final class SettledLedgerCheckpointer {
       }
 
       byte[] sigma = LedgerStateCheckpointCodec.encode(settledTracker.ledgerState().snapshot());
+      // WS87 (supervisor review 2026-10-02): this IS the production checkpoint a TRUST resume
+      // reads (LedgerCheckpointResume.restoreGovernance) — persist the snapshot pulser the settled
+      // tracker was seeded with (LedgerStage.settledGovernance), so a later TRUST resume can serve
+      // GetProposals while still in the snapshot's own epoch without re-reading snapshotStateBytes.
       byte[] gov =
-          GovStateCheckpointCodec.encode(settledGov.govState(), settledGov.delegationState());
+          GovStateCheckpointCodec.encode(
+              settledGov.govState(),
+              settledGov.delegationState(),
+              settledGov.snapshotPulserEpoch(),
+              settledGov.snapshotPulserRaw());
       LedgerCheckpointStore.write(dbDir, new LedgerCheckpoint(settledPoint, sigma, gov));
       try {
         Optional<byte[]> pulser = pulserSidecar.apply(settledPoint);

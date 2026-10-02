@@ -245,6 +245,22 @@ public final class GovernanceTracker implements BlockSink {
   private com.zw3rk.bean.ledger.conway.SnapshotGovStateLoader.DecodedRatifyState
       snapshotRatify;
 
+  /**
+   * WS87 (supervisor review 2026-10-02): the snapshot DRep pulser's own epoch + verbatim {@code
+   * GovActionState} map — the two values {@link GovState}'s {@code proposalMeta} alone cannot stand
+   * in for, needed to serve {@code GetProposals} while the chain is still in the snapshot's own
+   * epoch (before any RATIFY boundary; see {@code GovStateCheckpointCodec}'s format-3 javadoc).
+   * {@code -1} means none seeded. Not part of {@link GovState} itself (which has no notion of "the
+   * snapshot"): kept here so EVERY tracker instance — the live one {@code GovernanceBoot} builds
+   * and the independent settled-lag one {@code LedgerStage.settledGovernance} builds — can carry it
+   * forward from whichever source seeded it (a fresh snapshot boot's {@code snapshotStateBytes}, or
+   * a TRUST-resumed checkpoint's own format-3 fields) to whatever LATER re-checkpoints that same
+   * tracker, without each writer re-deriving it independently.
+   */
+  private long snapshotPulserEpoch = -1;
+
+  private java.util.Map<Governance.GovActionId, byte[]> snapshotPulserRaw = java.util.Map.of();
+
   /** Start from empty governance state (e.g. a fresh chain). */
   public GovernanceTracker() {
     this(GovState.EMPTY, VoteDelegationState.EMPTY);
@@ -1175,6 +1191,51 @@ public final class GovernanceTracker implements BlockSink {
   /** The vote-delegation state (staker → DRep, registered DReps) as of the last applied block. */
   public synchronized VoteDelegationState delegationState() {
     return delegationState;
+  }
+
+  /**
+   * WS87: install the snapshot DRep pulser's own epoch + verbatim {@code GovActionState} map (keyed
+   * by gov-action id) this tracker should carry — from a fresh snapshot boot ({@code
+   * SnapshotGovStateLoader#loadPulserGovActionStatesRaw}) or a TRUST-resumed checkpoint's own
+   * format-3 fields, carrying it forward. A no-op for an empty map (nothing to carry — a
+   * from-genesis boot, or a checkpoint written with no pulser).
+   */
+  public synchronized void seedSnapshotPulser(
+      long epoch, java.util.Map<Governance.GovActionId, byte[]> raw) {
+    if (raw.isEmpty()) {
+      return;
+    }
+    this.snapshotPulserEpoch = epoch;
+    this.snapshotPulserRaw = java.util.Map.copyOf(raw);
+  }
+
+  /**
+   * The seeded snapshot pulser's own epoch, while this tracker's current epoch has not yet moved
+   * past it — empty once it has (the pulser is then stale: a stock node's own pulser has since
+   * moved on too, per {@code GovStateCheckpointCodec}'s format-3 javadoc), or if none was ever
+   * seeded. {@link #currentPoint} is null right after seeding (before the first {@link
+   * #applyBlock}), which counts as "still at the seeded epoch" — the common case, since seeding
+   * happens at construction, before any fold.
+   */
+  public synchronized java.util.OptionalLong snapshotPulserEpoch() {
+    if (snapshotPulserEpoch < 0) {
+      return java.util.OptionalLong.empty();
+    }
+    long at =
+        currentPoint == null || slotToEpoch == null
+            ? snapshotPulserEpoch
+            : slotToEpoch.applyAsLong(currentPoint.slot());
+    return at <= snapshotPulserEpoch
+        ? java.util.OptionalLong.of(snapshotPulserEpoch)
+        : java.util.OptionalLong.empty();
+  }
+
+  /**
+   * The seeded snapshot pulser's raw map, or empty under the same condition as {@link
+   * #snapshotPulserEpoch()}.
+   */
+  public synchronized java.util.Map<Governance.GovActionId, byte[]> snapshotPulserRaw() {
+    return snapshotPulserEpoch().isPresent() ? snapshotPulserRaw : java.util.Map.of();
   }
 
   /**

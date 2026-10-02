@@ -718,34 +718,40 @@ final class GovernanceBoot {
       governanceTracker =
           new GovernanceTracker(
               gc.gov(), gc.voteDelegation(), govEpochs::epochOf, liveGovActionLifetime);
+      // WS87 (supervisor review 2026-10-02): carry the checkpoint's own format-3 snapshot-pulser
+      // fields forward onto the resumed tracker — the single source every consumer (this boot's
+      // own query binding below, and any later re-checkpoint of THIS tracker) reads, rather than
+      // each re-deriving it from gc independently. seedSnapshotPulser's own "past the epoch"
+      // check means a checkpoint written long after the snapshot epoch (nothing left to carry)
+      // behaves identically to one with no pulser at all.
+      gc.snapshotEpoch()
+          .ifPresent(epoch -> governanceTracker.seedSnapshotPulser(epoch, gc.snapshotPulserRaw()));
       LOG.log(
           System.Logger.Level.INFO,
           String.format(
               "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
                   + " proposals, %d vote-delegations)",
               gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
-      // WS87 (supervisor review 2026-10-02): a TRUST resume has no snapshotStateBytes, so
-      // bindLiveLedgerIntoQueries's own `if (snapshotStateBytes != null)` proposals wiring never
-      // runs for it — GetProposals (31) would otherwise serve nothing for a proposal tabled purely
-      // by the snapshot while the tip is still in the snapshot's own epoch (before any RATIFY
-      // boundary; SnapshotNodeQueryState#pulserView's first branch, the one window neither the
-      // RATIFY freeze nor the live GovState fallback covers). Bind from the checkpoint's own
-      // format-3
-      // fields (GovStateCheckpointCodec, WS87) instead of re-reading the snapshot: the live
-      // GovState
-      // fallback (every tabled id, any origin) and — when this checkpoint carries one — the
-      // snapshot's own pulser raw bytes, exactly as the non-resume path binds them from
-      // snapshotStateBytes.
+      // A TRUST resume has no snapshotStateBytes, so bindLiveLedgerIntoQueries's own `if
+      // (snapshotStateBytes != null)` proposals wiring never runs for it — GetProposals (31)
+      // would otherwise serve nothing for a proposal tabled purely by the snapshot while the tip
+      // is still in the snapshot's own epoch (before any RATIFY boundary;
+      // SnapshotNodeQueryState#pulserView's first branch, the one window neither the RATIFY
+      // freeze nor the live GovState fallback covers). Bind from the tracker just seeded above
+      // instead of re-reading the snapshot: the live GovState fallback (every tabled id, any
+      // origin) and — while still in the snapshot's own epoch — its carried-forward pulser.
       if (snapshotQueryState != null) {
         final GovernanceTracker gtForResumedQueries = governanceTracker;
         snapshotQueryState.bindProposals(
             Map.of(),
             () -> gtForResumedQueries.govState().tabledProposals().keySet(),
             gtForResumedQueries::govState);
-        if (gc.snapshotEpoch().isPresent() && !gc.snapshotPulserRaw().isEmpty()) {
-          snapshotQueryState.bindSnapshotPulser(
-              gc.snapshotEpoch().getAsLong(), gc.snapshotPulserRaw());
-        }
+        gtForResumedQueries
+            .snapshotPulserEpoch()
+            .ifPresent(
+                epoch ->
+                    snapshotQueryState.bindSnapshotPulser(
+                        epoch, gtForResumedQueries.snapshotPulserRaw()));
       }
     } else {
       governanceTracker =
@@ -766,6 +772,23 @@ final class GovernanceBoot {
                       govEpochs::epochOf,
                       liveGovActionLifetime))
               : null;
+      // WS87: seed the fresh-boot tracker with the snapshot's own pulser too (mirrors the
+      // bindSnapshotPulser computation in bindLiveLedgerIntoQueries below), so a LATER
+      // re-checkpoint of this SAME tracker (not just the settled one, see LedgerStage's own
+      // seeding of its separate tracker) also carries it. Best-effort: unreadable leaves the
+      // tracker with no pulser seeded, same as today.
+      if (governanceTracker != null && snapshotStateBytes != null) {
+        try {
+          governanceTracker.seedSnapshotPulser(
+              SnapshotLoader.loadEpoch(snapshotStateBytes),
+              SnapshotGovStateLoader.loadPulserGovActionStatesRaw(
+                  SnapshotLoader.rawConwayGovState(snapshotStateBytes)));
+        } catch (RuntimeException e) {
+          LOG.log(
+              System.Logger.Level.WARNING,
+              "snapshot pulser unavailable (checkpoint format-3 fields stay empty): " + e);
+        }
+      }
     }
     seedCommitteeHotKeys(governanceTracker, resumedCommitteeHotKeys, govSeed);
 
