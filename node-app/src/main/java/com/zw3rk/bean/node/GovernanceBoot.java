@@ -724,6 +724,29 @@ final class GovernanceBoot {
               "↻ #157 TRUST resume: governance state restored from the checkpoint (%d tabled"
                   + " proposals, %d vote-delegations)",
               gc.gov().tabledProposals().size(), gc.voteDelegation().delegations().size()));
+      // WS87 (supervisor review 2026-10-02): a TRUST resume has no snapshotStateBytes, so
+      // bindLiveLedgerIntoQueries's own `if (snapshotStateBytes != null)` proposals wiring never
+      // runs for it — GetProposals (31) would otherwise serve nothing for a proposal tabled purely
+      // by the snapshot while the tip is still in the snapshot's own epoch (before any RATIFY
+      // boundary; SnapshotNodeQueryState#pulserView's first branch, the one window neither the
+      // RATIFY freeze nor the live GovState fallback covers). Bind from the checkpoint's own
+      // format-3
+      // fields (GovStateCheckpointCodec, WS87) instead of re-reading the snapshot: the live
+      // GovState
+      // fallback (every tabled id, any origin) and — when this checkpoint carries one — the
+      // snapshot's own pulser raw bytes, exactly as the non-resume path binds them from
+      // snapshotStateBytes.
+      if (snapshotQueryState != null) {
+        final GovernanceTracker gtForResumedQueries = governanceTracker;
+        snapshotQueryState.bindProposals(
+            Map.of(),
+            () -> gtForResumedQueries.govState().tabledProposals().keySet(),
+            gtForResumedQueries::govState);
+        if (gc.snapshotEpoch().isPresent() && !gc.snapshotPulserRaw().isEmpty()) {
+          snapshotQueryState.bindSnapshotPulser(
+              gc.snapshotEpoch().getAsLong(), gc.snapshotPulserRaw());
+        }
+      }
     } else {
       governanceTracker =
           snapshotUtxo != null

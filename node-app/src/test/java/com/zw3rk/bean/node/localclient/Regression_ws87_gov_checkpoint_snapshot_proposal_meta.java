@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborWriter;
@@ -32,28 +33,44 @@ import com.zw3rk.bean.network.protocols.ChainReader;
 import com.zw3rk.bean.network.protocols.ChainReader.ServedHeader;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.Tip;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import org.junit.jupiter.api.Test;
 
 /**
- * WS87(a) — the governance-checkpoint gap from {@code reports/WS82.md} (d): {@code GetProposals}
- * could not serve a snapshot-tabled proposal's procedure after a TRUST resume that does not re-read
- * the snapshot's raw bytes ({@code snapshotStateBytes == null}), because {@link GovState#seeded}
- * attaches no {@link GovState.ProposalMeta} to a snapshot-tabled proposal and the checkpoint
- * ({@code GovStateCheckpointCodec}) only ever persisted meta for a followed-block-tabled one.
+ * WS87 — the governance-checkpoint gap from {@code reports/WS82.md} (d): {@code GetProposals} could
+ * not serve a snapshot-tabled proposal's procedure after a TRUST resume that does not re-read the
+ * snapshot's raw bytes ({@code snapshotStateBytes == null}).
  *
- * <p>Fix (additive, no wire-format version bump needed — see {@code
- * GovState#withProposalMeta}/{@code postSnapshotProposalIds}' widened javadoc): at boot, attach
- * each snapshot-tabled proposal's own byte-exact meta via {@link GovState#withProposalMeta}
- * (sourced from {@link SnapshotGovStateLoader#decodeProposalMeta}); the EXISTING {@code
- * GovStateCheckpointCodec} then persists it like any other tabled proposal's meta, since {@link
- * GovState#postSnapshotProposalIds()} already generalises to "every meta-carrying tabled id", not
- * only followed-block ones. {@link SnapshotNodeQueryState#proposalsCbor}'s {@code build} already
- * tries {@code gov.proposalMeta(id)} first (falling back to the snapshot's in-memory bytes only
- * when that is empty), so once the checkpoint carries the meta, {@code GetProposals} needs no
- * snapshot bytes at all after a TRUST resume.
+ * <p><b>Two distinct windows, two distinct fixes (supervisor review 2026-10-02).</b> {@code
+ * SnapshotNodeQueryState#pulserView} has three sources, tried in order: (1) the snapshot's own DRep
+ * pulser, served <em>only</em> while the tip is still in the snapshot's own epoch; (2) the RATIFY
+ * monitor's pulser freeze, served after the first boundary; (3) the live {@link GovState} as a
+ * fallback, each proposal looked up via {@code gov.proposalMeta(id)} (falling back to the
+ * snapshot's raw bytes only when that is empty).
+ *
+ * <ul>
+ *   <li><b>WS87(a)</b> ({@link GovState#withProposalMeta}, kept — see below) closes window (3):
+ *       once a RATIFY boundary has passed, a snapshot-tabled proposal's {@link
+ *       GovState.ProposalMeta} is attached at boot (from {@link
+ *       SnapshotGovStateLoader#decodeProposalMeta}) and the checkpoint persists it like any other
+ *       tabled proposal's meta ({@code GovStateCheckpointCodec#metaMapOf} iterates every tabled id,
+ *       not only followed-block ones).
+ *   <li><b>This fix (format 3, WS87 supervisor review)</b> closes window (1), which (a) could not:
+ *       {@code GovState.proposalMeta}/{@code ProposalMeta} carries a procedure, not a verbatim,
+ *       already-voted {@code GovActionState} — and critically, window (1) is reached only when
+ *       <em>no</em> RATIFY boundary has yet occurred under this process, so neither the freeze (2)
+ *       nor meta attached for the live-fallback (3) is even consulted; {@code pulserView}'s
+ *       window-1 branch is the <em>only</em> correct source, and a TRUST resume without {@code
+ *       snapshotStateBytes} previously had nothing to feed it. {@link GovStateCheckpointCodec}
+ *       format 3 persists the snapshot pulser's own epoch and verbatim {@code GovActionState} map
+ *       in the checkpoint itself, so {@code SnapshotNodeQueryState#bindSnapshotPulser} can be
+ *       rebound from the checkpoint on a TRUST resume ({@code GovernanceBoot}'s {@code sigmaResume}
+ *       branch).
+ * </ul>
  */
 final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
 
@@ -190,11 +207,12 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
   }
 
   @Test
-  void aTrustResumeWithoutSnapshotBytesStillServesTheSnapshotProposalByteExact() {
-    // End-to-end: the proposal is tabled ONLY by the snapshot (never a followed block). Model a
-    // TRUST resume: decode a checkpoint written with the WS87 fix, then serve GetProposals from
-    // ONLY the restored GovState — no snapshotProposalsRaw / snapshotPulserRaw bound at all (the
-    // exact condition a TRUST resume without snapshotStateBytes is in).
+  void aTrustResumeAfterARatifyBoundaryServesTheSnapshotProposalViaTheFreeze() {
+    // Window (3)/(2): a RATIFY boundary HAS occurred (a freeze exists for the queried epoch, via
+    // bindPulserProposals), so pulserView's build() looks the id up through gov.proposalMeta —
+    // WS87(a)'s mechanism, kept for exactly this window. No snapshotProposalsRaw /
+    // snapshotPulserRaw
+    // bound at all (the exact condition a TRUST resume without snapshotStateBytes is in).
     GovActionId id = new GovActionId(h28(0xaa), 0);
     byte[] procedure = stockProcedure(2_000_000L);
     ProposalProcedure typed =
@@ -207,9 +225,9 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
 
     SnapshotNodeQueryState s = new SnapshotNodeQueryState(null, null, stubReader());
     // No bindProposals/bindSnapshotPulser at all: snapshotProposalsRaw and snapshotPulserRaw stay
-    // null, exactly as a TRUST resume without snapshotStateBytes leaves them (GovernanceBoot.java,
-    // the `if (snapshotStateBytes != null)` guard around that wiring). Only the RATIFY monitor's
-    // pulser freeze — restored from the SAME checkpoint on every real TRUST resume — is bound.
+    // null, exactly as a TRUST resume without snapshotStateBytes leaves them. Only the RATIFY
+    // monitor's pulser freeze — restored from its own sidecar on every real TRUST resume — is
+    // bound.
     s.bindPulserProposals(epoch -> Optional.of(resumedGov), slot -> 1L);
 
     byte[] cbor = s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
@@ -223,6 +241,121 @@ final class Regression_ws87_gov_checkpoint_snapshot_proposal_meta {
         expected,
         cbor,
         "GetProposals serves the snapshot-tabled proposal's procedure byte-exact after a TRUST"
-            + " resume with no snapshot bytes available");
+            + " resume with no snapshot bytes available, once a RATIFY freeze exists");
+  }
+
+  /**
+   * Window (1) — the gap WS87(a) alone left open (supervisor review 2026-10-02): a TRUST resume
+   * without {@code snapshotStateBytes} <em>while still in the snapshot's own epoch</em> (no RATIFY
+   * boundary has ever been crossed under this process, so {@code bindPulserProposals}'s freeze
+   * source has nothing for this epoch either). {@code pulserView}'s only correct source here is its
+   * first branch ({@code epoch == snapshotEpoch && snapshotPulser != null}) — neither the freeze
+   * nor the live-{@link GovState} fallback (which deliberately excludes any id whose {@code
+   * proposedIn} is not before the tip's epoch) ever serves it. This is the end-to-end regression
+   * the v3 format exists to make pass: it <b>fails on pre-format-3 {@code
+   * GovStateCheckpointCodec}</b> (the two-arg {@link GovStateCheckpointCodec#encode(GovState,
+   * VoteDelegationState)} persists no pulser at all) and passes once the checkpoint carries {@code
+   * snapshotEpoch}/the pulser's raw map.
+   */
+  @Test
+  void aTrustResumeStillInTheSnapshotEpochServesItOnlyWhenTheCheckpointCarriesThePulser() {
+    GovActionId id = new GovActionId(h28(0xaa), 0);
+    byte[] procedure = stockProcedure(3_000_000L);
+    long snapshotEpoch = 300;
+    byte[] gas = snapshotGovActionState(id, procedure, snapshotEpoch, snapshotEpoch + 60);
+    Map<GovActionId, byte[]> pulserRaw = Map.of(id, gas);
+    // GovState.seeded's real shape: a snapshot-tabled proposal, no meta attached (WS87(a)'s
+    // withProposalMeta is a SEPARATE, complementary mechanism for window (3); omitting it here is
+    // deliberate, to isolate this test to the window-(1) mechanism alone).
+    GovState seeded =
+        GovState.seeded(
+            Map.of(id, new ProposalProcedure(3_000_000L, new byte[29], new GovAction.InfoAction())),
+            Map.of());
+
+    // The ORIGINAL bootstrap boot (real snapshotStateBytes available) writes the checkpoint WITH
+    // the snapshot pulser — exactly as GovernanceBoot's fresh-boot path now also persists it.
+    byte[] cpWithPulser =
+        GovStateCheckpointCodec.encode(
+            seeded, VoteDelegationState.EMPTY, OptionalLong.of(snapshotEpoch), pulserRaw);
+    // Characterizes the pre-fix gap still present for a checkpoint that carries no pulser (e.g. one
+    // written by the plain two-arg encode every other caller still uses, or by pre-v3 code).
+    byte[] cpWithoutPulser = GovStateCheckpointCodec.encode(seeded, VoteDelegationState.EMPTY);
+
+    byte[] expected = StakingQueryCodec.encodeProposals(List.of(gas));
+
+    assertArrayEquals(
+        expected,
+        serveProposalsAfterATrustResume(cpWithPulser, snapshotEpoch),
+        "GetProposals serves the snapshot-tabled proposal byte-exact after a TRUST resume with no"
+            + " snapshot bytes, while still in the snapshot's own epoch, when the checkpoint"
+            + " carries the pulser (format 3)");
+    assertFalse(
+        Arrays.equals(expected, serveProposalsAfterATrustResume(cpWithoutPulser, snapshotEpoch)),
+        "characterizes the gap: a checkpoint with no persisted pulser cannot serve it in this"
+            + " window — neither the freeze (none crossed yet) nor the live fallback (excludes"
+            + " proposedIn >= the tip's own epoch) can stand in for it");
+  }
+
+  /**
+   * A TRUST resume, modelled exactly as {@code GovernanceBoot}'s {@code sigmaResume} branch now
+   * wires it: decode the checkpoint, bind the live {@link GovState} fallback from it (no
+   * snapshotProposalsRaw — no snapshot bytes), no RATIFY freeze for {@code snapshotEpoch} (none has
+   * ever been crossed under this process), and — only when the checkpoint carries one — the
+   * snapshot's own pulser.
+   */
+  private static byte[] serveProposalsAfterATrustResume(byte[] checkpoint, long snapshotEpoch) {
+    GovStateCheckpointCodec.GovStateCheckpoint decoded = GovStateCheckpointCodec.decode(checkpoint);
+    SnapshotNodeQueryState s = new SnapshotNodeQueryState(null, null, stubReader());
+    s.bindProposals(Map.of(), () -> decoded.gov().tabledProposals().keySet(), decoded::gov);
+    s.bindPulserProposals(epoch -> Optional.empty(), slot -> snapshotEpoch);
+    if (decoded.snapshotEpoch().isPresent() && !decoded.snapshotPulserRaw().isEmpty()) {
+      s.bindSnapshotPulser(decoded.snapshotEpoch().getAsLong(), decoded.snapshotPulserRaw());
+    }
+    return s.proposalsCbor(new CborWriter().writeArrayHeader(0).toByteArray());
+  }
+
+  @Test
+  void formatThreeRoundTripsTheSnapshotEpochAndPulserRaw() {
+    GovActionId id = new GovActionId(h28(0xbb), 1);
+    byte[] gas = snapshotGovActionState(id, stockProcedure(500_000L), 42, 102);
+    byte[] cp =
+        GovStateCheckpointCodec.encode(
+            GovState.EMPTY, VoteDelegationState.EMPTY, OptionalLong.of(42), Map.of(id, gas));
+    GovStateCheckpointCodec.GovStateCheckpoint decoded = GovStateCheckpointCodec.decode(cp);
+    assertEquals(3, GovStateCheckpointCodec.FORMAT_VERSION);
+    assertTrue(decoded.snapshotEpoch().isPresent());
+    assertEquals(42, decoded.snapshotEpoch().getAsLong());
+    assertEquals(1, decoded.snapshotPulserRaw().size());
+    assertArrayEquals(gas, decoded.snapshotPulserRaw().get(id));
+  }
+
+  @Test
+  void theTwoArgEncodeStillWritesFormatThreeWithNoSnapshotPulser() {
+    // Every OTHER checkpoint writer (the settled-lag checkpointer, the diagnostics soak engines,
+    // the
+    // #157 accounting codecs) calls the plain two-arg encode and has no snapshot pulser to persist.
+    byte[] cp = GovStateCheckpointCodec.encode(GovState.EMPTY, VoteDelegationState.EMPTY);
+    GovStateCheckpointCodec.GovStateCheckpoint decoded = GovStateCheckpointCodec.decode(cp);
+    assertTrue(decoded.snapshotEpoch().isEmpty());
+    assertTrue(decoded.snapshotPulserRaw().isEmpty());
+    assertFalse(decoded.legacyWithoutMajor());
+  }
+
+  @Test
+  void formatOneAndTwoStillDecodeWithNoSnapshotPulser() {
+    // Format 1 (7-arity, GovCheckpointFormat2Test#formatOneStillDecodesAndIsMarkedLegacy's own
+    // fixture shape) and format 2 (today's GovCheckpointFormat2Test coverage) both predate the
+    // pulser fields; decode must still accept them, unchanged, with the new accessors empty.
+    CborWriter w = new CborWriter();
+    w.writeArrayHeader(7).writeText("bean-gov-checkpoint").writeUInt(1);
+    w.writeMapHeader(0);
+    w.writeMapHeader(0);
+    w.writeMapHeader(0);
+    w.writeMapHeader(0);
+    w.writeArrayHeader(0);
+    GovStateCheckpointCodec.GovStateCheckpoint v1 = GovStateCheckpointCodec.decode(w.toByteArray());
+    assertTrue(v1.legacyWithoutMajor());
+    assertTrue(v1.snapshotEpoch().isEmpty());
+    assertTrue(v1.snapshotPulserRaw().isEmpty());
   }
 }

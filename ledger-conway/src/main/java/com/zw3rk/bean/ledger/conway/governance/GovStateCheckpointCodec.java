@@ -35,6 +35,7 @@ import com.zw3rk.bean.ledger.conway.Governance.Vote;
 import com.zw3rk.bean.ledger.conway.Governance.Voter;
 import com.zw3rk.bean.ledger.conway.VoteDelegationState;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,6 +46,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 
 /**
@@ -85,18 +87,31 @@ public final class GovStateCheckpointCodec {
   private static final String MAGIC = "bean-gov-checkpoint";
 
   /**
-   * Current wire version. Version 2 appends the enacted protocol major and {@code drepDelegs}.
-   * Version 1 still decodes. A version-1 blob has no major, so TRUST resume is refused.
+   * Current wire version. Version 3 (WS87) appends {@code snapshotEpoch} and the snapshot DRep
+   * pulser's verbatim {@code GovActionState} map, so a TRUST resume that does not re-read the
+   * Mithril snapshot can still serve a snapshot-tabled proposal while the chain is still in the
+   * snapshot's own epoch (before any RATIFY boundary) — the one window {@link
+   * GovState#proposalMeta} alone cannot cover (see {@code SnapshotNodeQueryState#pulserView}'s
+   * first branch). Version 2 appends the enacted protocol major and {@code drepDelegs}. Version 1
+   * still decodes. A version-1 blob has no major, so TRUST resume is refused.
    */
-  public static final int FORMAT_VERSION = 2;
+  public static final int FORMAT_VERSION = 3;
 
   private static final int FORMAT_VERSION_V1 = 1;
+
+  /** Version 2's own current-at-the-time constant, kept as a named historical version. */
+  private static final int FORMAT_VERSION_V2 = 2;
+
+  private static final int FORMAT_VERSION_V3 = 3;
+
+  /** Version 1: {@code [magic, version, tabled, votes, meta, delegations, dReps]}. */
+  private static final int TOP_ARITY_V1 = 7;
 
   /** Version 2: version 1's seven fields, then the major, then {@code drepDelegs}. */
   private static final int TOP_ARITY_V2 = 9;
 
-  /** Version 1: {@code [magic, version, tabled, votes, meta, delegations, dReps]}. */
-  private static final int TOP_ARITY_V1 = 7;
+  /** Version 3: version 2's nine fields, then {@code snapshotEpoch}, then the pulser's raw map. */
+  private static final int TOP_ARITY_V3 = TOP_ARITY_V2 + 2;
 
   /** Total order over gov-action ids: unsigned-lexicographic txId first, then the action index. */
   private static final Comparator<GovActionId> GOV_ACTION_ORDER =
@@ -120,18 +135,51 @@ public final class GovStateCheckpointCodec {
   /**
    * The decoded checkpoint. {@code legacyWithoutMajor} is true for format 1, which cannot say
    * whether the chain was still below major 10. TRUST resume must refuse that blob.
+   *
+   * <p>{@code snapshotEpoch}/{@code snapshotPulserRaw} (WS87, format 3 only) are the snapshot DRep
+   * pulser's own epoch and verbatim {@code GovActionState} map, persisted so a TRUST resume can
+   * {@code SnapshotNodeQueryState#bindSnapshotPulser} from the checkpoint instead of needing {@code
+   * snapshotStateBytes}. Empty for format 1/2, and for a format-3 blob written when the node never
+   * had a snapshot pulser to persist (from-genesis) or had already moved past its epoch.
    */
   public record GovStateCheckpoint(
-      GovState gov, VoteDelegationState voteDelegation, boolean legacyWithoutMajor) {}
+      GovState gov,
+      VoteDelegationState voteDelegation,
+      boolean legacyWithoutMajor,
+      OptionalLong snapshotEpoch,
+      Map<GovActionId, byte[]> snapshotPulserRaw) {
+    public GovStateCheckpoint {
+      snapshotPulserRaw = Map.copyOf(snapshotPulserRaw);
+    }
+  }
 
   // ---- encode ---------------------------------------------------------------------------------
 
   /**
-   * Serialize a governance checkpoint to a self-describing, deterministically-ordered CBOR blob.
+   * Serialize a governance checkpoint with no snapshot pulser to persist — the common case for
+   * every caller that does not itself source the snapshot's DRep pulser (the settled-lag
+   * checkpointer, the diagnostics soak engines, the #157 accounting codecs). Equivalent to {@link
+   * #encode(GovState, VoteDelegationState, OptionalLong, Map)} with {@link OptionalLong#empty()}
+   * and an empty pulser map.
    */
   public static byte[] encode(GovState gov, VoteDelegationState voteDelegation) {
+    return encode(gov, voteDelegation, OptionalLong.empty(), Map.of());
+  }
+
+  /**
+   * Serialize a governance checkpoint to a self-describing, deterministically-ordered CBOR blob
+   * (format 3, WS87). {@code snapshotEpoch}/{@code snapshotPulserRaw} are the live boot's own
+   * {@code SnapshotNodeQueryState#bindSnapshotPulser} values when it bound them from a freshly-read
+   * Mithril snapshot (empty otherwise) — the one thing a later TRUST resume cannot re-derive on its
+   * own, since it does not re-read {@code snapshotStateBytes}.
+   */
+  public static byte[] encode(
+      GovState gov,
+      VoteDelegationState voteDelegation,
+      OptionalLong snapshotEpoch,
+      Map<GovActionId, byte[]> snapshotPulserRaw) {
     CborWriter w = new CborWriter();
-    w.writeArrayHeader(TOP_ARITY_V2).writeText(MAGIC).writeUInt(FORMAT_VERSION);
+    w.writeArrayHeader(TOP_ARITY_V3).writeText(MAGIC).writeUInt(FORMAT_VERSION);
     writeTabledMap(w, gov.tabledProposals());
     writeVotesMap(w, gov.tabledProposals().keySet(), gov);
     writeMetaMap(w, metaMapOf(gov));
@@ -139,25 +187,50 @@ public final class GovStateCheckpointCodec {
     writeCredentialSet(w, voteDelegation.registeredDReps());
     w.writeUInt(voteDelegation.enactedMajor());
     writeDrepDelegs(w, voteDelegation.drepDelegs());
+    writeOptLong(w, snapshotEpoch);
+    writeRawGovActionStateMap(w, snapshotPulserRaw);
     return w.toByteArray();
   }
 
   /**
-   * The complete {@code gov-action-id -> ProposalMeta} map. {@link
-   * GovState#postSnapshotProposalIds} already restricts to ids that carry meta <em>and</em> remain
-   * tabled — the invariant {@link GovState#applyAll} maintains (meta is added only alongside
-   * tabling, and {@link GovState#removeProposals} drops both together), so this is exhaustive.
-   * Since WS87 this also persists meta for a snapshot-tabled proposal when the boot path attached
-   * it via {@link GovState#withProposalMeta} — no change needed here, {@code
-   * postSnapshotProposalIds} already generalises to "every meta-carrying tabled id", not only
-   * followed-block ones.
+   * The complete {@code gov-action-id -> ProposalMeta} map, over every currently-tabled id (a
+   * superset of the old {@code postSnapshotProposalIds}-restricted domain — WS87 supervisor review
+   * 2026-10-02: iterating every tabled id and filtering on presence here, rather than trusting
+   * {@link GovState#postSnapshotProposalIds} to already be that exact set, does not depend on that
+   * accessor's own invariant holding). A tabled id with no recorded meta (no followed-block
+   * tabling, and no {@link GovState#withProposalMeta} attached) is simply absent from the output,
+   * as before.
    */
   private static Map<GovActionId, ProposalMeta> metaMapOf(GovState gov) {
     Map<GovActionId, ProposalMeta> out = new LinkedHashMap<>();
-    for (GovActionId id : gov.postSnapshotProposalIds()) {
+    for (GovActionId id : gov.tabledProposals().keySet()) {
       gov.proposalMeta(id).ifPresent(m -> out.put(id, m));
     }
     return out;
+  }
+
+  private static void writeOptLong(CborWriter w, OptionalLong v) {
+    if (v.isEmpty()) {
+      w.writeNull();
+    } else {
+      w.writeUInt(v.getAsLong());
+    }
+  }
+
+  /**
+   * The snapshot pulser's raw {@code GovActionState} map, keyed by gov-action id (sorted for a
+   * deterministic byte-exact encoding) — each value spliced in verbatim ({@link
+   * CborWriter#writeEncoded}), since it is already a self-contained 7-field {@code GovActionState}
+   * array ({@code SnapshotGovStateLoader#loadPulserGovActionStatesRaw}), not a typed record this
+   * codec would otherwise reconstruct.
+   */
+  private static void writeRawGovActionStateMap(CborWriter w, Map<GovActionId, byte[]> raw) {
+    List<GovActionId> keys = sortedGovActionIds(raw.keySet());
+    w.writeMapHeader(keys.size());
+    for (GovActionId id : keys) {
+      writeGovActionId(w, id);
+      w.writeEncoded(raw.get(id));
+    }
   }
 
   /**
@@ -430,12 +503,14 @@ public final class GovStateCheckpointCodec {
   public static GovStateCheckpoint decode(byte[] bytes) {
     CborReader r = new CborReader(MemorySegment.ofArray(bytes));
     long arity = requireArrayNonNeg(r, "gov state checkpoint");
-    if (arity != TOP_ARITY_V1 && arity != TOP_ARITY_V2) {
+    if (arity != TOP_ARITY_V1 && arity != TOP_ARITY_V2 && arity != TOP_ARITY_V3) {
       throw new IllegalStateException(
           "gov state checkpoint expected "
               + TOP_ARITY_V1
-              + " or "
+              + ", "
               + TOP_ARITY_V2
+              + " or "
+              + TOP_ARITY_V3
               + " entries but found "
               + arity);
     }
@@ -445,8 +520,11 @@ public final class GovStateCheckpointCodec {
     }
     int version = Math.toIntExact(r.readUInt());
     if ((version == FORMAT_VERSION_V1 && arity != TOP_ARITY_V1)
-        || (version == FORMAT_VERSION && arity != TOP_ARITY_V2)
-        || (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION)) {
+        || (version == FORMAT_VERSION_V2 && arity != TOP_ARITY_V2)
+        || (version == FORMAT_VERSION_V3 && arity != TOP_ARITY_V3)
+        || (version != FORMAT_VERSION_V1
+            && version != FORMAT_VERSION_V2
+            && version != FORMAT_VERSION_V3)) {
       throw new IllegalStateException("unsupported gov checkpoint version: " + version);
     }
     Map<GovActionId, ProposalProcedure> tabled = readTabledMap(r);
@@ -460,15 +538,25 @@ public final class GovStateCheckpointCodec {
       // Format 1 has no major and no multi-sets. Rebuild the post-migration shape. Resume refuses
       // it: the major might have been below 10, and a 1:1 index would drop stale membership.
       return new GovStateCheckpoint(
-          gov, VoteDelegationState.restore(delegations, registeredDReps), true);
+          gov,
+          VoteDelegationState.restore(delegations, registeredDReps),
+          true,
+          OptionalLong.empty(),
+          Map.of());
     }
     int major = Math.toIntExact(r.readUInt());
     Map<Credential, Set<Credential>> drepDelegs = readDrepDelegs(r);
+    VoteDelegationState voteDelegation =
+        VoteDelegationState.restore(delegations, registeredDReps, drepDelegs, major);
+    if (version == FORMAT_VERSION_V2) {
+      requireConsumed(r);
+      return new GovStateCheckpoint(gov, voteDelegation, false, OptionalLong.empty(), Map.of());
+    }
+    // WS87, format 3: the snapshot pulser's own epoch + verbatim GovActionState map.
+    OptionalLong snapshotEpoch = readOptLong(r);
+    Map<GovActionId, byte[]> snapshotPulserRaw = readRawGovActionStateMap(r);
     requireConsumed(r);
-    return new GovStateCheckpoint(
-        gov,
-        VoteDelegationState.restore(delegations, registeredDReps, drepDelegs, major),
-        false);
+    return new GovStateCheckpoint(gov, voteDelegation, false, snapshotEpoch, snapshotPulserRaw);
   }
 
   /**
@@ -761,6 +849,24 @@ public final class GovStateCheckpointCodec {
       throw new IllegalStateException("expected positive-bignum tag 2, got " + tag);
     }
     return new BigInteger(1, readBytes(r));
+  }
+
+  private static OptionalLong readOptLong(CborReader r) {
+    if (readNullIfPresent(r)) {
+      return OptionalLong.empty();
+    }
+    return OptionalLong.of(r.readUInt());
+  }
+
+  /** The inverse of {@link #writeRawGovActionStateMap}: each value read back as raw CBOR bytes. */
+  private static Map<GovActionId, byte[]> readRawGovActionStateMap(CborReader r) {
+    long n = requireMap(r, "snapshot pulser raw GovActionState map");
+    Map<GovActionId, byte[]> out = new LinkedHashMap<>(Math.max(16, (int) (n * 2)));
+    for (long i = 0; i < n; i++) {
+      GovActionId id = readGovActionId(r);
+      out.put(id, r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+    }
+    return out;
   }
 
   private static boolean readNullIfPresent(CborReader r) {
