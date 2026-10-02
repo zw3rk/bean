@@ -295,6 +295,24 @@ public final class EbFoldingBlockSink implements BlockSink {
     default CertVerdict verify(byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
       return verify(certBytes, parentAnnounceHash);
     }
+
+    /**
+     * Verify with the certifying block's slot too (WS93): a verifier that keeps network evidence
+     * about its committee records when the certificate was adopted, so it can count it only once
+     * the certifying block is immutable. The sink always calls this form.
+     *
+     * @param certifyingSlot the slot of the block carrying the certificate
+     */
+    default CertVerdict verify(
+        byte[] certBytes, byte[] parentAnnounceHash, long parentSlot, long certifyingSlot) {
+      return verify(certBytes, parentAnnounceHash, parentSlot);
+    }
+
+    /**
+     * The sink rolled back to {@code slot}: certificates in blocks after it are no longer on the
+     * chain (WS93: they stop being network evidence). Stateless verifiers ignore it.
+     */
+    default void rollbackTo(long slot) {}
   }
 
   @FunctionalInterface
@@ -926,7 +944,7 @@ public final class EbFoldingBlockSink implements BlockSink {
               if (certJournal != null) {
                 certJournal.certBlock(point.hash(), point.slot(), parentHash);
               }
-              return certVerifier.verify(certBytes, parentHash, parentSlot);
+              return certVerifier.verify(certBytes, parentHash, parentSlot, point.slot());
             });
     if (certEnforce && verdict != CertVerdict.VALID) {
       throw new LeiosCertValidationException(
@@ -1179,6 +1197,8 @@ public final class EbFoldingBlockSink implements BlockSink {
     // branch changed, and so may the peers holding the closure — so it must dial again rather than
     // inherit an answer computed on a chain that no longer exists.
     closureFetcher.rollbackTo(point.slot());
+    // WS93: a certificate in a rolled-back block is no longer network evidence about the committee.
+    certVerifier.rollbackTo(point.slot());
     delegate.rollbackTo(point);
   }
 

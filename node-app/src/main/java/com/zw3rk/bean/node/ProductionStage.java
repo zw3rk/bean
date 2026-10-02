@@ -207,6 +207,11 @@ final class ProductionStage {
       // announcing RB — wire the ChainDb tip hash as the selected-tip source.
       leiosProducer.setSelectedTipSupplier(
           () -> chainDb.tip().map(com.zw3rk.bean.storage.ImmutableDb.StoredBlock::hash));
+      // WS93: certify only bits that network-adopted certificates in IMMUTABLE blocks prove (the
+      // own-bit fix of L-VOTEID). Without a certificate verifier there is no evidence, so this
+      // node certifies nothing rather than embed a bean-local bitfield.
+      leiosProducer.setSeatEvidenceSource(
+          seatEvidenceSource(foldSinks.seatEvidenceBook(), chainDb));
       LOG.log(
           System.Logger.Level.INFO,
           "🌿 --leios-produce: live Leios EB/vote/cert production ENABLED — "
@@ -425,5 +430,26 @@ final class ProductionStage {
               : bootStorage.blockValidator()::rulesForSlot));
     }
     return new Production(demoLeiosStore, leiosProducer, liveEpochNonce, tipEvents);
+  }
+
+  /**
+   * WS93: the producer's evidence source over {@code book}, counting a certificate once its block
+   * is in the immutable store (k deep). Empty for every committee when {@code book} is {@code null}.
+   */
+  static LeiosProducerService.SeatEvidenceSource seatEvidenceSource(
+      com.zw3rk.bean.node.leios.LeiosSeatEvidenceBook book, ChainDb chainDb) {
+    if (book == null) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "🌿 Leios: no certificate verifier, so no network evidence — this node assembles no"
+              + " certificate");
+      return (epoch, keys) -> Optional.empty();
+    }
+    return (epoch, keys) ->
+        Optional.of(
+            book.evidenceFor(
+                epoch,
+                keys,
+                chainDb.immutable().tip().map(ImmutableDb.StoredBlock::slotNo).orElse(-1L)));
   }
 }

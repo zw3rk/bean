@@ -22,6 +22,7 @@ import com.zw3rk.bean.consensus.leios.LeiosBlsStakeDistribution;
 import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosParams;
 import com.zw3rk.bean.consensus.leios.LeiosSeatCommittee;
+import com.zw3rk.bean.consensus.leios.LeiosSeatEvidence;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.crypto.BlsVote;
 import com.zw3rk.bean.ledger.conway.LeiosPrototype;
@@ -358,6 +359,26 @@ public final class LeiosProducerService {
    * means the tip is unknown and no vote is cast.
    */
   private volatile java.util.function.Supplier<Optional<byte[]>> selectedTipHash = Optional::empty;
+
+  /**
+   * WS93 — the network evidence about a committee, which the certificate this node embeds is
+   * restricted to ({@link LeiosVoteTally#certificate(LeiosSeatEvidence)}).
+   */
+  @FunctionalInterface
+  public interface SeatEvidenceSource {
+    /**
+     * The evidence about the committee for {@code epoch} whose seat keys are {@code committeeKeys},
+     * or empty when there is none (then this node certifies nothing).
+     */
+    Optional<LeiosSeatEvidence> evidenceFor(long epoch, List<byte[]> committeeKeys);
+  }
+
+  /**
+   * WS93: the evidence source, or {@code null} (unwired: the bean-local {@link
+   * LeiosVoteTally#certificate()}, the composition every unit test of this class uses). A node that
+   * embeds certificates wires it ({@code ProductionStage}).
+   */
+  private volatile SeatEvidenceSource seatEvidence;
 
   /**
    * How many EBs the two retention maps below keep, newest-first. Both are fed by <b>remote</b>
@@ -1076,14 +1097,19 @@ public final class LeiosProducerService {
         byte[] ebHash,
         CommitteeState state,
         long tauNum,
-        long tauDen) {
+        long tauDen,
+        SeatEvidenceSource seatEvidence) {
       this.announceSlot = announceSlot;
       this.rbHash = rbHash;
       this.ebHash = ebHash;
       this.tauNum = tauNum;
       this.tauDen = tauDen;
+      this.seatEvidence = seatEvidence;
       this.gen = GenerationTally.freshFor(state, rbHash, tauNum, tauDen);
     }
+
+    /** WS93: the network evidence the certificate is restricted to; {@code null} = bean-local. */
+    private final SeatEvidenceSource seatEvidence;
 
     /** The committee generation this context's tally, certificate and vote guard belong to. */
     synchronized long generation() {
@@ -1294,7 +1320,14 @@ public final class LeiosProducerService {
       if (!accepted || gen.certificate() != null || !gen.tally().hasQuorum()) {
         return false;
       }
-      Optional<LeiosCert> assembled = gen.tally().certificate();
+      // WS93: with the evidence source wired, only bits network-adopted certificates prove — the
+      // own bit sits at this node's LOCAL seat and is network-valid only where proven.
+      Optional<LeiosCert> assembled =
+          seatEvidence == null
+              ? gen.tally().certificate()
+              : seatEvidence
+                  .evidenceFor(gen.state().sourceEpoch(), gen.state().committeeKeys())
+                  .flatMap(gen.tally()::certificate);
       if (assembled.isEmpty()) {
         return false; // the tally declined to stand behind its own bitfield — fail closed
       }
@@ -2426,6 +2459,15 @@ public final class LeiosProducerService {
   }
 
   /**
+   * WS93: restrict every certificate this node assembles to the bits {@code source}'s network
+   * evidence proves. Call once at wiring, before any announcement; contexts created earlier keep
+   * the source they were created with.
+   */
+  public void setSeatEvidenceSource(SeatEvidenceSource source) {
+    this.seatEvidence = source;
+  }
+
+  /**
    * Attach the per-EB vote-ledger accounting observer ({@code null} restores the no-op). Call once
    * at wiring, BEFORE the follow starts, so every announcement intake is ledgered.
    */
@@ -2497,7 +2539,8 @@ public final class LeiosProducerService {
                     announcedEbHash.clone(),
                     state,
                     paramsAt(rbSlot).tauNum(), // L-GOVPARAM: τ in force in the RB's epoch
-                    paramsAt(rbSlot).tauDen()));
+                    paramsAt(rbSlot).tauDen(),
+                    seatEvidence));
           });
     } finally {
       committeeLifecycle.readLock().unlock();

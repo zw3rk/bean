@@ -97,6 +97,9 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   private final LongFunction<Optional<EpochCommittee>> committeeForEpoch;
   private final Map<Long, EpochCommittee> cache = new LinkedHashMap<>();
 
+  /** WS93: the network evidence VALID certificates are recorded into, or {@code null}. */
+  private volatile LeiosSeatEvidenceBook seatEvidence;
+
   /** WS72 diagnostic, default off: see {@link LeiosCertJournal}. */
   private volatile LeiosCertJournal journal = LeiosCertJournal.fromProperty();
 
@@ -119,6 +122,17 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
   @Override
   public EbFoldingBlockSink.CertVerdict verify(
       byte[] certBytes, byte[] parentAnnounceHash, long parentSlot) {
+    return verify(certBytes, parentAnnounceHash, parentSlot, -1);
+  }
+
+  /**
+   * As {@link #verify(byte[], byte[], long)}; a VALID certificate is also recorded as network
+   * evidence about the committee (WS93, {@link #setSeatEvidenceBook}) when the certifying block's
+   * slot is known.
+   */
+  @Override
+  public EbFoldingBlockSink.CertVerdict verify(
+      byte[] certBytes, byte[] parentAnnounceHash, long parentSlot, long certifyingSlot) {
     if (parentSlot < 0) {
       return EbFoldingBlockSink.CertVerdict.UNVERIFIABLE;
     }
@@ -134,16 +148,48 @@ public final class LeiosLedgerCertVerifier implements EbFoldingBlockSink.CertVer
           EbFoldingBlockSink.CertVerdict.UNVERIFIABLE);
     }
     EpochCommittee c = committee.get();
+    boolean valid =
+        LeiosCertVerifier.verify(
+            certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen());
+    LeiosSeatEvidenceBook book = seatEvidence;
+    if (valid && book != null && certifyingSlot >= 0) {
+      try {
+        book.record(
+            epoch,
+            com.zw3rk.bean.consensus.leios.LeiosSeatEvidence.fingerprint(c.keys()),
+            certifyingSlot,
+            parentAnnounceHash,
+            com.zw3rk.bean.network.protocols.leios.LeiosCert.decode(certBytes)
+                .voterIds(c.committee().size()));
+      } catch (RuntimeException e) {
+        // A VALID certificate decodes; a failure here only costs one piece of evidence.
+        LOG.log(System.Logger.Level.WARNING, "🌿 Leios seat evidence not recorded: " + e);
+      }
+    }
     return journaled(
         epoch,
         parentSlot,
         parentAnnounceHash,
         certBytes,
         c,
-        LeiosCertVerifier.verify(
-                certBytes, parentAnnounceHash, c.committee(), c.keys(), c.tauNum(), c.tauDen())
-            ? EbFoldingBlockSink.CertVerdict.VALID
-            : EbFoldingBlockSink.CertVerdict.INVALID);
+        valid ? EbFoldingBlockSink.CertVerdict.VALID : EbFoldingBlockSink.CertVerdict.INVALID);
+  }
+
+  /** WS93: forget the evidence from certificates in blocks after {@code slot}. */
+  @Override
+  public void rollbackTo(long slot) {
+    LeiosSeatEvidenceBook book = seatEvidence;
+    if (book != null) {
+      book.rollbackTo(slot);
+    }
+  }
+
+  /**
+   * WS93: record every VALID certificate (with its certifying slot) into {@code book}, the network
+   * evidence a producer certifies against ({@code null} turns it off).
+   */
+  public void setSeatEvidenceBook(LeiosSeatEvidenceBook book) {
+    this.seatEvidence = book;
   }
 
   /** Attach a journal ({@code null} turns it off). Observation only: verdicts do not change. */
