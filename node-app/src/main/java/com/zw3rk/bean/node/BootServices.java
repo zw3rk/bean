@@ -402,10 +402,21 @@ final class BootServices {
                 while (running.get() && !Thread.currentThread().isInterrupted()) {
                   try {
                     Thread.sleep(java.time.Duration.ofSeconds(60));
-                    var result =
-                        StakeConsistencyCheck.check(
-                            utxoForCheck, lstForCheck.incrementalStakeByCredential());
+                    // WS94: compare only when σ and the UTxO stand at one block. A boot replay of
+                    // the UTxO overlay behind an already-rebuilt σ otherwise logs every output
+                    // between the two blocks as DRIFT (WS92's key:42b60e04… Δ=12000000000000).
+                    var aligned = StakeConsistencyCheck.checkAligned(utxoForCheck, lstForCheck);
                     long epoch = lstForCheck.currentEpoch();
+                    if (aligned.result().isEmpty()) {
+                      LOG.log(
+                          System.Logger.Level.INFO,
+                          String.format(
+                              "[stake-check] epoch %d: not compared — UTxO at %s, σ at %s (not one"
+                                  + " block; a replay or the follow is between them)",
+                              epoch, aligned.utxoPoint(), aligned.sigmaPoint()));
+                      continue;
+                    }
+                    var result = aligned.result().get();
                     if (result.exact()) {
                       LOG.log(
                           System.Logger.Level.INFO,

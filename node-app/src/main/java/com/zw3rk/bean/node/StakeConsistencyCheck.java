@@ -16,13 +16,16 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.IncrementalStake;
+import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -106,5 +109,37 @@ public final class StakeConsistencyCheck {
    */
   public static Result check(LiveUtxo utxo, Map<Credential, Long> liveIncrementalStake) {
     return diff(liveIncrementalStake, scanDerivedStake(utxo));
+  }
+
+  /**
+   * The outcome of {@link #checkAligned}: the diff when σ and the UTxO stood at one block for the
+   * whole check, otherwise empty, with the two points it saw.
+   */
+  public record Aligned(Optional<Result> result, LedgerPoint utxoPoint, LedgerPoint sigmaPoint) {}
+
+  /**
+   * Run the check only when it compares one block (WS94). The incremental stake describes σ's
+   * applied block and the re-scan the UTxO's current block; when they differ — the boot replaying
+   * the UTxO overlay behind an already-rebuilt σ, or the follow between the two sinks — every
+   * output created or spent between the two blocks shows up as "drift". WS92's pre-fix refold
+   * logged {@code key:42b60e04… Δ=12000000000000} that way: σ at slot 1112334, the UTxO replay
+   * below slot 631817, and the credential's 3M output spent at 668331 and a 15M output created at
+   * 668815. σ's point is read before and after its stake copy and the UTxO's before and after the
+   * scan; all four must be the same point.
+   */
+  public static Aligned checkAligned(LiveUtxo utxo, LedgerStateTracker sigma) {
+    LedgerPoint sigmaBefore = sigma.appliedPoint().orElse(null);
+    Map<Credential, Long> live = sigma.incrementalStakeByCredential();
+    LedgerPoint sigmaPoint = sigma.appliedPoint().orElse(null);
+    LedgerPoint utxoPoint = utxo.currentPoint();
+    if (sigmaPoint == null || !sigmaPoint.equals(sigmaBefore) || !sigmaPoint.equals(utxoPoint)) {
+      return new Aligned(Optional.empty(), utxoPoint, sigmaPoint);
+    }
+    Map<Credential, Long> scan = scanDerivedStake(utxo);
+    LedgerPoint utxoAfter = utxo.currentPoint();
+    if (!utxoPoint.equals(utxoAfter)) {
+      return new Aligned(Optional.empty(), utxoAfter, sigmaPoint);
+    }
+    return new Aligned(Optional.of(diff(live, scan)), utxoPoint, sigmaPoint);
   }
 }
