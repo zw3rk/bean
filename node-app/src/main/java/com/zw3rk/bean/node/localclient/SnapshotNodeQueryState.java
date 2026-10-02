@@ -521,13 +521,20 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
 
   @Override
   public byte[] stakeDistributionCbor() {
+    return stakeDistributionCbor(false); // Conway-only, 3-field form (pre-WS87 behaviour)
+  }
+
+  @Override
+  public byte[] stakeDistributionCbor(boolean dijkstra) {
     LedgerReadGate gate = ledgerGate;
     if (gate == null) {
       return null; // unsynced → [{}, 0]
     }
     long supply = maxLovelaceSupply;
     StakeDistribution d = gate.read(ls -> stakeDistribution(ls, supply));
-    return d == null ? null : StakingQueryCodec.encodePoolDistr(d.pools(), d.circulation());
+    return d == null
+        ? null
+        : StakingQueryCodec.encodePoolDistr(d.pools(), d.circulation(), dijkstra);
   }
 
   /**
@@ -562,7 +569,8 @@ public final class SnapshotNodeQueryState implements NodeQueryState {
     List<StakingQueryCodec.IndividualPoolStake> pools = new java.util.ArrayList<>(distr.size());
     for (LedgerState.TotalStakePool p : distr) {
       pools.add(
-          new StakingQueryCodec.IndividualPoolStake(p.poolId(), p.activeStake(), p.vrfKeyHash()));
+          new StakingQueryCodec.IndividualPoolStake(
+              p.poolId(), p.activeStake(), p.vrfKeyHash(), p.rawBlsKey()));
     }
     return new StakeDistribution(pools, circulation);
   }

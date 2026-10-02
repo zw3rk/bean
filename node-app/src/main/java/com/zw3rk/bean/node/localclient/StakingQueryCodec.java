@@ -512,19 +512,44 @@ final class StakingQueryCodec {
   /**
    * One {@code IndividualPoolStake} for the {@code GetStakeDistribution2} result: the pool id, its
    * absolute active stake (the {@code individualTotalPoolStake} field <em>and</em> the ratio
-   * numerator), and its 32-byte VRF key hash. The relative stake the reply carries is {@code
-   * activeStake / circulation}, reduced to lowest terms by {@link #encodePoolDistr} (the
-   * denominator — the network circulation — is shared by every pool, so it is passed once to the
-   * encoder).
+   * numerator), its 32-byte VRF key hash, and (WS87) its registered BLS/Leios key, if any — the raw
+   * {@code [bstr96, bstr48]} pair {@code PoolParameters#rawLeiosKey()} already holds. The relative
+   * stake the reply carries is {@code activeStake / circulation}, reduced to lowest terms by {@link
+   * #encodePoolDistr} (the denominator — the network circulation — is shared by every pool, so it
+   * is passed once to the encoder).
    */
-  record IndividualPoolStake(byte[] poolId, long activeStake, byte[] vrf) {}
+  record IndividualPoolStake(
+      byte[] poolId, long activeStake, byte[] vrf, java.util.Optional<byte[]> blsKey) {
+
+    /** Conway-only convenience (no registered BLS key known/needed): kept for existing callers. */
+    IndividualPoolStake(byte[] poolId, long activeStake, byte[] vrf) {
+      this(poolId, activeStake, vrf, java.util.Optional.empty());
+    }
+  }
 
   /**
    * {@code GetStakeDistribution2} result = {@code PoolDistr = [ map<poolId,IndividualPoolStake>,
    * pdTotalActiveStake ]} (cardano-ledger {@code PoolDistr}, current 2-field form), where {@code
    * IndividualPoolStake = [ individualPoolStake(#6.30([num,den])), individualTotalPoolStake(coin),
-   * individualPoolStakeVrf(b32) ]} (current 3-field form). Pool-id keys in unsigned lexicographic
-   * ({@code Ord}) order.
+   * individualPoolStakeVrf(b32), ?individualPoolStakeBls(StrictMaybe BlsKey) ]}. The trailing BLS
+   * field exists only at decoder version ≥ 12 (Dijkstra) — cardano-ledger {@code a8202cd7f3 libs/
+   * cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:89-96}:
+   *
+   * <pre>
+   *   encCBOR (IndividualPoolStake stake stakeCoin vrf blsKey) =
+   *     mconcat
+   *       [ ifEncodingVersionAtLeast (natVersion @12) (encodeListLen 4) (encodeListLen 3)
+   *       , encCBOR stake, encCBOR stakeCoin, encCBOR vrf
+   *       , ifEncodingVersionAtLeast (natVersion @12) (encCBOR blsKey) mempty ]
+   * </pre>
+   *
+   * Below version 12 the record is always 3 elements, whatever a pool registered. At version ≥ 12
+   * the 4th field is {@code StrictMaybe BlsKey}'s own {@code EncCBOR} ({@code encodeStrictMaybe},
+   * {@code libs/cardano-ledger-binary/.../Encoder.hs:331-333}): {@code SNothing -> encodeListLen 0}
+   * (the empty array {@code 0x80}), {@code SJust x -> encodeListLen 1 <> encCBOR x} (a one-element
+   * array wrapping {@code x}) — a different wrapping from {@code StakePoolParams}'s own {@code
+   * leios_key}, which is a bare CDDL optional field (simply omitted, never wrapped). Pool-id keys
+   * in unsigned lexicographic ({@code Ord}) order.
    *
    * <p>This is cardano-ledger {@code poolsByTotalStakeFraction}: each pool's relative stake is
    * {@code activeStake / circulation} (a Haskell {@code Rational}, hence reduced to lowest terms by
@@ -536,6 +561,18 @@ final class StakingQueryCodec {
    * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
    */
   static byte[] encodePoolDistr(List<IndividualPoolStake> pools, long circulation) {
+    return encodePoolDistr(pools, circulation, false);
+  }
+
+  /**
+   * As {@link #encodePoolDistr(List, long)}, with the decoder-version-gated BLS field (WS87).
+   *
+   * @param circulation {@code maxLovelaceSupply − reserves} — the shared ratio denominator
+   * @param dijkstra whether the tip's decoder version is ≥ 12 (the query's own era arm, WS87) — the
+   *     4-vs-3-field decision; never derived from a pool's own BLS-key presence
+   */
+  static byte[] encodePoolDistr(
+      List<IndividualPoolStake> pools, long circulation, boolean dijkstra) {
     List<IndividualPoolStake> sorted = new ArrayList<>(pools);
     sorted.sort(Comparator.comparing(IndividualPoolStake::poolId, UNSIGNED_BYTES));
     long pdTotalActiveStake = 0;
@@ -553,9 +590,18 @@ final class StakingQueryCodec {
         num /= g;
         den /= g;
       }
-      w.writeBytes(p.poolId()).writeArrayHeader(3); // [ratio, totalStake, vrf]
+      w.writeBytes(p.poolId()).writeArrayHeader(dijkstra ? 4 : 3);
       w.writeTag(30).writeArrayHeader(2).writeUInt(num).writeUInt(den); // #6.30([num, den])
       w.writeUInt(p.activeStake()).writeBytes(p.vrf());
+      if (dijkstra) {
+        // StrictMaybe BlsKey: SNothing = [] (0x80), SJust x = [x] (a 1-element array around the
+        // raw [bstr96, bstr48] BlsKey bytes already held, verbatim — never re-derived).
+        if (p.blsKey().isPresent()) {
+          w.writeArrayHeader(1).writeEncoded(p.blsKey().get());
+        } else {
+          w.writeArrayHeader(0);
+        }
+      }
     }
     finishVarLen(w, sorted.size());
     w.writeUInt(pdTotalActiveStake);

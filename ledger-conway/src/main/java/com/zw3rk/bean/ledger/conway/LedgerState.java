@@ -3566,13 +3566,19 @@ public final class LedgerState implements RewardAccountView {
   /**
    * One registered pool's absolute <b>active stake</b> in the live total-stake-fraction
    * distribution ({@code GetStakeDistribution2}): its 28-byte id, the live sum of its delegators'
-   * UTxO + reward stake, and its 32-byte VRF key hash. The relative stake the query reports is
-   * {@code activeStake / circulation} (computed by the caller from {@link #circulation}).
+   * UTxO + reward stake, its 32-byte VRF key hash, and (WS87) its registered BLS/Leios key, if any
+   * — cardano-ledger {@code a8202cd7f3} {@code
+   * libs/cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:68-81} added {@code
+   * individualPoolStakeBls :: StrictMaybe BlsKey} to {@code IndividualPoolStake} for Dijkstra. The
+   * relative stake the query reports is {@code activeStake / circulation} (computed by the caller
+   * from {@link #circulation}).
    */
-  public record TotalStakePool(byte[] poolId, long activeStake, byte[] vrfKeyHash) {
+  public record TotalStakePool(
+      byte[] poolId, long activeStake, byte[] vrfKeyHash, Optional<byte[]> rawBlsKey) {
     public TotalStakePool {
       poolId = poolId.clone();
       vrfKeyHash = vrfKeyHash.clone();
+      rawBlsKey = rawBlsKey == null ? Optional.empty() : rawBlsKey.map(byte[]::clone);
     }
   }
 
@@ -3628,7 +3634,9 @@ public final class LedgerState implements RewardAccountView {
     List<TotalStakePool> out = new ArrayList<>(perPool.size());
     for (Map.Entry<String, Long> e : perPool.entrySet()) {
       byte[] vrf = registeredPools.get(e.getKey());
-      out.add(new TotalStakePool(HEX.parseHex(e.getKey()), e.getValue(), vrf));
+      Optional<byte[]> blsKey =
+          currentPoolParametersOf(e.getKey()).flatMap(PoolParameters::rawLeiosKey);
+      out.add(new TotalStakePool(HEX.parseHex(e.getKey()), e.getValue(), vrf, blsKey));
     }
     return out;
   }

@@ -152,6 +152,18 @@ public interface NodeQueryState {
   }
 
   /**
+   * As {@link #stakeDistributionCbor()}, with the decoder-version-gated BLS-key field (WS87) each
+   * {@code IndividualPoolStake} carries at decoder version ≥ 12 (Dijkstra) — cardano-ledger {@code
+   * a8202cd7f3 libs/cardano-ledger-core/src/Cardano/Ledger/State/PoolDistr.hs:89-96}. {@code
+   * dijkstra} is the query's own era arm (the caller's {@code QueryIfCurrent} envelope), not a
+   * tracked tip era. The default delegates to {@link #stakeDistributionCbor()} (the Conway-only,
+   * 3-field form) for an implementation that has not been updated for Dijkstra.
+   */
+  default byte[] stakeDistributionCbor(boolean dijkstra) {
+    return stakeDistributionCbor();
+  }
+
+  /**
    * The {@code GetFilteredVoteDelegatees} result ({@code map<credential, DRep>} CBOR) — the DRep
    * each queried stake credential delegates its voting power to, or {@code null} to answer an
    * <em>empty</em> map. {@code stakeCredSetCbor} is the query argument (a set of credentials)

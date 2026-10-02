@@ -16,10 +16,10 @@
  */
 package com.zw3rk.bean.node.localclient;
 
-import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.ledger.conway.ConwayProtocolParams;
 import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.network.protocols.Tip;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -262,8 +262,11 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
           case 17 -> poolParamsOrEmpty(state.poolParamsCbor(arg));
           // GetStakeDistribution2 — `query stake-distribution` (modern; tag 5 deprecated). Result
           // is
-          // PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake].
-          case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor());
+          // PoolDistr = [map<poolId, IndividualPoolStake>, totalActiveStake]. WS87: each
+          // IndividualPoolStake carries a trailing BLS-key field at decoder version >= 12
+          // (Dijkstra) — eraIndex is this query's OWN envelope arm (not the tracked tip era),
+          // exactly the signal cardano-ledger's own per-era encoder is selected by.
+          case 37 -> poolDistrOrEmpty(state.stakeDistributionCbor(eraIndex == DIJKSTRA_ERA_INDEX));
           // GetFilteredVoteDelegatees — the 3rd query `query stake-address-info` fires (Conway).
           // The
           // result is map<credential, DRep> (the vote delegatee per stake cred); empty means none
