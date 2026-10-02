@@ -465,9 +465,10 @@ public final class LedgerStateTracker
 
   /**
    * #167 — apply a rolled-forward ranking block <em>together with</em> the transaction bodies of
-   * the Endorser Block(s) it anchors (Linear Leios). Folds the RB's own txs first, then each EB tx
-   * body, all inside the SAME undo frame — so an EB-carried stake / pool / delegation cert counts
-   * toward σ exactly like an RB-carried one, and a reorg reverses both together.
+   * the Endorser Block(s) it anchors (Linear Leios). Folds each EB tx body, then the RB (its epoch
+   * tick, then its own txs), all inside the SAME undo frame — so an EB-carried stake / pool /
+   * delegation cert counts toward σ exactly like an RB-carried one, and a reorg reverses both
+   * together.
    *
    * <p>Without this override the tracker inherited the {@link BlockSink} default 3-arg (which drops
    * the EB txs, RB-only), so an EB-carried delegation was invisible to leadership σ — the CertState
@@ -478,8 +479,10 @@ public final class LedgerStateTracker
    * <p>Each EB tx body is folded through {@link #applyTxBody} — the same defensive, best-effort
    * path as an RB tx (a decode failure is caught + skipped, never stalling the follow); the demo
    * wire's synthetic EB payloads simply do not decode as Conway txs and are skipped. Order is
-   * RB-then-EB, matching the UTxO sink's adopt-time fold ({@code UtxoBlockDiff.of(body,
-   * ebTxBodies)}).
+   * upstream's (WS92): the EB txs onto the unticked parent state, THEN the epoch tick, THEN the
+   * RB's own txs — so a closure certified by the first block of an epoch lands in the epoch that
+   * ends, as in ouroboros-consensus {@code Forker.hs:651-662}. (An upstream CertRB carries no RB
+   * txs, {@code Shelley/Ledger/Forge.hs:132-142}, so the RB/EB order only matters at the tick.)
    */
   @Override
   public synchronized void applyBlock(
@@ -559,8 +562,8 @@ public final class LedgerStateTracker
    * already-decoded {@link ConwayShapedBody} body (the parallel-replay fast path); when {@code
    * null} the body is derived here via {@code ConwayShapedBody.of(block)} <em>inside</em> the undo
    * frame, byte-for-byte as the pre-part-3 code did (so a malformed body still rolls the frame back
-   * precisely). Every step — the parse guard, per-point idempotency, epoch-boundary tick, per-tx
-   * fold, EB fold, commit — is identical whichever way the body arrives.
+   * precisely). Every step — the parse guard, per-point idempotency, EB fold, epoch-boundary tick,
+   * per-tx fold, commit — is identical whichever way the body arrives.
    */
   private synchronized void applyDecodedBlock(
       LedgerPoint point,
@@ -629,12 +632,29 @@ public final class LedgerStateTracker
     // decode/mutation failure leaves the state bit-for-bit at the parent and currentPoint
     // untouched.
     final LedgerPoint priorPoint = currentPoint;
-    // Open this block's undo frame, then cross any epoch boundary it passes BEFORE folding it (the
-    // new mark is frozen from the prior epoch's final state, matching the ledger's TICK), then fold
-    // the transactions — all recorded into the frame so a reorg undoes the whole block precisely.
+    // Open this block's undo frame, fold a certified EB's closure onto the UNTICKED parent state,
+    // then cross any epoch boundary the block passes BEFORE folding its own transactions (the new
+    // mark is frozen from the prior epoch's final state, matching the ledger's TICK) — all recorded
+    // into the frame so a reorg undoes the whole block precisely.
     ledgerState.beginBlock(point);
     foldingPoint = point;
     try {
+      // WS92: the closure of the EB this block certifies (or anchors) belongs to the epoch of the
+      // block that ANNOUNCED it, not to this block's. Upstream applies it onto the parent's
+      // unticked ledger state and only then tickThenApply-s the CertRB (ouroboros-consensus
+      // 27fa649 Storage/LedgerDB/Forker.hs:651-662, reapply :574-594, V2/LedgerSeq.hs:298-311;
+      // Shelley/Ledger/Leios.hs:150-159), so when the CertRB opens a new epoch the boundary's
+      // SNAP freezes the closure's stake flow into the mark and its fees into ssFee (cardano-ledger
+      // a8202cd7f3 Shelley/Rules/Snap.hs:80,96,101). Folding it after the tick put it in the next
+      // epoch: magic-164 epoch 33, pool 0505176e's two delegators 10,398,843 lovelace high each.
+      // Each EB tx body is folded like an RB tx via applyTxBody — its stake certs into
+      // CertState/σ, its input/output flow into the incremental stake, its fee into the reward pot
+      // (#167). Empty off the Leios path (leios-wire NONE), so this loop is inert there.
+      if (endorserBlockTxBodies != null) {
+        for (byte[] ebBody : endorserBlockTxBodies) {
+          applyTxBody(ebBody, "EB tx", authority);
+        }
+      }
       advanceEpochTo(point.slot());
       // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
       // so
@@ -678,17 +698,6 @@ public final class LedgerStateTracker
           // incremental stake (σ's UTxO half) must mirror that or it drifts from the UTxO — the
           // valid-only fold dropped the stake-bearing collateral returns, under-counting σ.
           applyInvalidCollateral(point, bt.bodyBytes(), authority);
-        }
-      }
-      // #167: fold the certs carried by this RB's anchored Endorser Block(s), AFTER the RB's own
-      // txs
-      // and INSIDE the same undo frame (so a reorg reverses them too). Each EB tx body is folded
-      // like a normal RB tx via applyTxBody — its stake certs into CertState/σ, its input/output
-      // flow into the incremental stake, its fee into the reward pot — mirroring the UTxO sink's EB
-      // fold. Empty off the Leios path (leios-wire NONE), so this loop is inert and RB-only there.
-      if (endorserBlockTxBodies != null) {
-        for (byte[] ebBody : endorserBlockTxBodies) {
-          applyTxBody(ebBody, "EB tx", authority);
         }
       }
       ledgerState.commitBlock();
