@@ -262,11 +262,10 @@ final class NodeBootstrap {
     }
     sinks.add(utxoSlot);
     if (governance != null) {
-      // Freeze the pulser before this sink folds the block. The monitor itself stays last.
-      sinks.add(
-          ratifyMonitor == null
-              ? governance
-              : new PreFoldGovernanceSink(ratifyMonitor, governance));
+      // Freeze the pulser at this block's epoch tick, while this sink folds the block. The monitor
+      // itself stays last. Without a monitor the wrapper still marks the tick, so an Endorser Block
+      // closure folds in its parent's epoch (WS94).
+      sinks.add(new PreFoldGovernanceSink(ratifyMonitor, governance));
     }
     if (govEnactor != null) {
       sinks.add(govEnactor);

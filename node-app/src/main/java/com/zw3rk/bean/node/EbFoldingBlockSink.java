@@ -716,6 +716,11 @@ public final class EbFoldingBlockSink implements BlockSink {
     this(delegate, ebClosure, null, 0, ClosureFetcher.NONE);
   }
 
+  /** The sink this decorator folds into (WS94: {@code PreFoldGovernanceSink} finds the tracker). */
+  BlockSink delegate() {
+    return delegate;
+  }
+
   /**
    * Share ONE {@link LeiosClosureDivergence} across the two fold sinks (UTxO + σ), so a certified
    * RB both of them see counts once. Set at wiring time, before any block flows; {@code null} is

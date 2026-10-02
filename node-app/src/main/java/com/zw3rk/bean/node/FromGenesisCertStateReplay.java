@@ -173,7 +173,7 @@ public final class FromGenesisCertStateReplay {
       return sigma;
     }
     List<BlockSink> sinks = new ArrayList<>();
-    sinks.add(monitor == null ? governance : new PreFoldGovernanceSink(monitor, governance));
+    sinks.add(new PreFoldGovernanceSink(monitor, governance)); // WS94: the tick, monitor or not
     sinks.add(sigma);
     if (monitor != null) {
       sinks.add(monitor);

@@ -17,50 +17,79 @@
 package com.zw3rk.bean.node;
 
 import com.zw3rk.bean.consensus.runtime.BlockSink;
+import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.PreDecodedBlock;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import java.util.List;
 import java.util.Optional;
 
 /**
- * Snapshots the ratify pulser, then folds governance. Upstream runs TICK before BBODY, so the
- * freeze for the epoch this block enters must not include the block. Stake is not read here: the
- * UTxO sink has already folded the block, and the ledger mark is not frozen until the tracker
- * ticks.
+ * Snapshots the ratify pulser at the block's epoch tick while governance folds the block. Upstream
+ * runs TICK before BBODY, so the freeze for the epoch this block enters must not include the
+ * block's own transactions. It must include the closure of an Endorser Block the block certifies:
+ * upstream applies that closure to the parent's unticked state, before the tick (WS94, {@link
+ * GovernanceTracker#foldAtTick}). When the governance sink is a {@link GovernanceTracker}, or the
+ * certified-EB decorator around one, the tracker runs the snapshot between the closure and the
+ * block's own transactions; any other sink is snapshotted before it folds anything, as before. With
+ * no monitor ({@code null}) there is nothing to snapshot, and the tick still places the closure.
+ * Stake is not read here: the UTxO sink has already folded the block, and the ledger mark is not
+ * frozen until the tracker ticks.
  */
 final class PreFoldGovernanceSink implements BlockSink {
 
   private final RatifyMonitor monitor;
   private final BlockSink governance;
 
+  /** The tracker behind {@link #governance}, or {@code null} when there is none. */
+  private final GovernanceTracker tracker;
+
   PreFoldGovernanceSink(RatifyMonitor monitor, BlockSink governance) {
     this.monitor = monitor;
     this.governance = governance;
+    this.tracker = trackerOf(governance);
+  }
+
+  /** The governance tracker {@code sink} folds into: itself, or a certified-EB decorator's. */
+  static GovernanceTracker trackerOf(BlockSink sink) {
+    if (sink instanceof GovernanceTracker t) {
+      return t;
+    }
+    if (sink instanceof EbFoldingBlockSink eb) {
+      return trackerOf(eb.delegate());
+    }
+    return null;
   }
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock) {
-    monitor.captureGovernanceBeforeCrossingBlock(point);
-    governance.applyBlock(point, rawBlock);
+    fold(point, () -> governance.applyBlock(point, rawBlock));
   }
 
   @Override
   public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
-    monitor.captureGovernanceBeforeCrossingBlock(point);
-    governance.applyBlock(point, rawBlock, endorserBlockTxBodies);
+    fold(point, () -> governance.applyBlock(point, rawBlock, endorserBlockTxBodies));
   }
 
   @Override
   public void applyCertifiedBlock(
       LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
-    monitor.captureGovernanceBeforeCrossingBlock(point);
-    governance.applyCertifiedBlock(point, rawBlock, certifiedClosure);
+    fold(point, () -> governance.applyCertifiedBlock(point, rawBlock, certifiedClosure));
   }
 
   @Override
   public void applyDecoded(PreDecodedBlock pre) {
-    monitor.captureGovernanceBeforeCrossingBlock(pre.point());
-    governance.applyDecoded(pre);
+    fold(pre.point(), () -> governance.applyDecoded(pre));
+  }
+
+  private void fold(LedgerPoint point, Runnable apply) {
+    Runnable capture =
+        monitor == null ? () -> {} : () -> monitor.captureGovernanceBeforeCrossingBlock(point);
+    if (tracker == null) {
+      capture.run();
+      apply.run();
+    } else {
+      tracker.foldAtTick(capture, apply);
+    }
   }
 
   @Override

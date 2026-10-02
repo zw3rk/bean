@@ -365,10 +365,11 @@ public final class GovernanceTracker implements BlockSink {
   /**
    * Fold a ranking block's governance <b>together with the transaction closure of the Endorser
    * Block it anchors</b> (Linear Leios) — the governance twin of the UTxO and σ EB folds (#167).
-   * The EB entries are folded AFTER the RB's own transactions and INSIDE the same checkpoint, so
-   * {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled governance as one unit, exactly
-   * as the UTxO sink's undo frame does. Empty off the Leios path, so this is the RB-only fold
-   * there.
+   * The EB entries are folded INSIDE the same checkpoint as the RB's own transactions — before
+   * them, in the parent's epoch, when the caller armed the epoch tick (WS94, {@link #foldAtTick}),
+   * otherwise after them — so {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled
+   * governance as one unit, exactly as the UTxO sink's undo frame does. Empty off the Leios path,
+   * so this is the RB-only fold there.
    *
    * <p>The default {@link BlockSink#applyCertifiedBlock} routes a quorum-certified closure here
    * unchanged, which is right for this sink: the governance fold owns no local verdict that could
@@ -394,8 +395,76 @@ public final class GovernanceTracker implements BlockSink {
   @Override
   public synchronized void applyBlock(
       LedgerPoint point, byte[] rawBlock, java.util.List<byte[]> endorserBlockTxBodies) {
+    Runnable tick = armedTick;
+    armedTick = null;
+    fold(point, rawBlock, endorserBlockTxBodies, tick);
+  }
+
+  /**
+   * The epoch tick of the next block this tracker folds, armed by {@link #foldAtTick}; {@code null}
+   * when no caller marked the tick.
+   */
+  private Runnable armedTick;
+
+  /**
+   * Run {@code fold} (which reaches this tracker's {@link #applyBlock(LedgerPoint, byte[],
+   * java.util.List)} through any decorator, e.g. the certified-EB one that resolves the closure)
+   * with {@code tick} armed for that block: the tracker runs it after the Endorser Block closure
+   * and before the block's own transactions, where upstream ticks. If the fold never reaches the
+   * tracker, or throws first, {@code tick} runs afterwards, so it runs exactly once.
+   *
+   * <p><b>WS94 (the governance twin of WS92 A).</b> Upstream applies the closure of the EB a CertRB
+   * certifies onto the parent's UNTICKED ledger state, then {@code tickThenApply}s the CertRB
+   * (ouroboros-consensus {@code 27fa649} {@code Storage/LedgerDB/Forker.hs:651-662}). The closure
+   * runs the LEDGER rule under {@code mkMempoolEnv nes (tip slot of the parent)} ({@code
+   * Shelley/Ledger/Leios.hs:160-197}): {@code ledgerEpochNo = Nothing} and the unticked {@code
+   * curPParams} (cardano-ledger {@code d93c6546} {@code Shelley/API/Mempool.hs:363-376}), so the
+   * epoch is the parent slot's ({@code Dijkstra/Rules/Ledger.hs:416}) and GOV stamps a closure
+   * proposal with that epoch and that epoch's {@code govActionLifetime} ({@code
+   * Conway/Rules/Gov.hs:401-417,561-563}). When the CertRB opens an epoch, the closure therefore
+   * belongs to the epoch that ends, and its proposals, votes and delegations are in the state the
+   * boundary's EPOCH rule starts the new DRep pulser from. The follow composite arms the RATIFY
+   * monitor's pre-block capture as {@code tick} ({@code PreFoldGovernanceSink}); that capture also
+   * puts the new epoch's lifetime in force (WS68), so the closure must fold before it.
+   *
+   * <p>A fold with no armed tick (a caller that drives this tracker directly) keeps the block as
+   * one unit in its own epoch, as before: without the tick there is no boundary to place the
+   * closure before.
+   */
+  public void foldAtTick(Runnable tick, Runnable fold) {
+    synchronized (this) {
+      armedTick = java.util.Objects.requireNonNull(tick, "tick");
+    }
+    try {
+      fold.run();
+    } finally {
+      Runnable unrun;
+      synchronized (this) {
+        unrun = armedTick;
+        armedTick = null;
+      }
+      if (unrun != null) {
+        unrun.run();
+      }
+    }
+  }
+
+  /**
+   * Fold one block. {@code tick} (nullable) is the armed epoch tick: when present, the EB closure
+   * folds first, in the parent's epoch under the lifetime in force before the tick, then {@code
+   * tick} runs, then the RB's own transactions fold in this block's epoch (see {@link
+   * #foldAtTick}). When absent, the RB's transactions and then the closure fold together in this
+   * block's epoch.
+   */
+  private void fold(
+      LedgerPoint point,
+      byte[] rawBlock,
+      java.util.List<byte[]> endorserBlockTxBodies,
+      Runnable tick) {
+    Runnable atTick = tick != null ? tick : () -> {};
     BlockView block = BlockView.decode(rawBlock);
     if (!block.isParsed()) {
+      atTick.run();
       return; // skip eras bean does not parse; fold Conway AND Dijkstra (the Leios RB era)
     }
     // Idempotent per point: ignore a block at or before the point we've already folded. This also
@@ -413,6 +482,7 @@ public final class GovernanceTracker implements BlockSink {
       // exactly this corner; all three see the same point stream, so all three must agree.
       // Earlier slots and the same point re-delivered (catch-up→live overlap / batch re-fetch)
       // remain legitimate and are skipped — that tolerance is load-bearing (G1).
+      atTick.run();
       if (point.slot() == currentPoint.slot() && !point.equals(currentPoint)) {
         throw new IllegalStateException(
             "applyBlock: a different block at the current slot ("
@@ -424,15 +494,26 @@ public final class GovernanceTracker implements BlockSink {
       return;
     }
     ConwayBlockBody body = ConwayShapedBody.of(block);
-    // Collect the block's valid-tx governance + delegations, then fold each in a SINGLE batched
-    // copy
-    // of its backing maps (GovState/VoteDelegationState.applyAll) rather than one copy per tx. The
-    // per-tx copy is O(map) per tx → O(map·txs) per epoch, which OOMs the from-genesis replay via
-    // floating garbage in a gov/delegation-surge epoch (the retained state is tiny — the cost is
-    // churn). Batching is result-identical (tx order preserved) and cuts the allocation by the
-    // transactions-per-block factor.
+    // Collect the valid-tx governance + delegations, then fold them in a SINGLE batched copy of the
+    // backing maps (GovState/VoteDelegationState.applyAll) rather than one copy per tx — once per
+    // side of the tick. The per-tx copy is O(map) per tx → O(map·txs) per epoch, which OOMs the
+    // from-genesis replay via floating garbage in a gov/delegation-surge epoch (the retained state
+    // is tiny — the cost is churn). Batching is result-identical (tx order preserved) and cuts the
+    // allocation by the transactions-per-block factor.
     java.util.List<GovState.TxGov> govs = new java.util.ArrayList<>();
     java.util.List<DelegationCerts.TxDelegations> dels = new java.util.ArrayList<>();
+    if (tick != null) {
+      // WS94: the closure before the tick, in the PARENT's epoch (this tracker's current point;
+      // with none yet — the first fold after a seed — the block's own epoch stands in).
+      long parentSlot = currentPoint != null ? currentPoint.slot() : point.slot();
+      long ebLifetime = govActionLifetime.getAsLong();
+      collectClosure(
+          govs, dels, point, endorserBlockTxBodies, metaEpoch(parentSlot, ebLifetime), ebLifetime);
+      foldPending(govs, dels);
+      govs.clear();
+      dels.clear();
+      tick.run();
+    }
     // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
     // proposal this block tables. Read the CURRENTLY-ENACTED govActionLifetime now (this block's
     // epoch), so a ParameterChange that has already enacted a new lifetime is reflected in the
@@ -442,8 +523,7 @@ public final class GovernanceTracker implements BlockSink {
     if (decisionLog != null) {
       decisionLog.govLifetime(point, lifetime);
     }
-    long epoch =
-        (slotToEpoch != null && lifetime >= 0) ? slotToEpoch.applyAsLong(point.slot()) : -1;
+    long epoch = metaEpoch(point.slot(), lifetime);
     for (ConwayBlockBody.BlockTransaction bt : body.transactions()) {
       if (!bt.valid()) {
         continue;
@@ -464,37 +544,67 @@ public final class GovernanceTracker implements BlockSink {
       collectTxGovernance(
           govs, dels, bt.bodyBytes(), "RB tx at slot " + point.slot(), epoch, lifetime);
     }
-    // #167 twin: the governance carried by this RB's anchored / certified Endorser Block(s), folded
-    // AFTER the RB's own transactions and BEFORE this block's checkpoint is sealed. An EB entry
-    // arrives either as a bare transaction_body map (bean's own forge, the #167 vectors) or as a
-    // standalone Conway transaction array — StandaloneTxEnvelope is the same structural opener the
-    // σ fold uses, so the two folds can never disagree about what an EB entry is.
-    if (endorserBlockTxBodies != null) {
-      for (byte[] payload : endorserBlockTxBodies) {
-        byte[] ebBody;
-        boolean valid;
-        try {
-          ebBody = StandaloneTxEnvelope.body(payload);
-          valid = ebBody != null && StandaloneTxEnvelope.isValid(payload);
-        } catch (RuntimeException e) {
-          recordDrop("EB tx envelope", "slot " + point.slot(), e);
-          continue;
-        }
-        if (ebBody == null) {
-          recordDrop(
-              "EB tx envelope",
-              "slot " + point.slot(),
-              new IllegalStateException("payload is neither a transaction body nor a transaction"));
-          continue;
-        }
-        if (!valid) {
-          continue; // phase-2-invalid: collateral moves, the body's governance does not
-        }
-        collectTxGovernance(govs, dels, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
-      }
+    if (tick == null) {
+      // No tick marked: the closure folds after the RB's own transactions, in the block's epoch.
+      collectClosure(govs, dels, point, endorserBlockTxBodies, epoch, lifetime);
     }
-    // Capture the undo delta (#28) BEFORE folding — every touched id/staker/DRep's value as of
-    // right now (the pre-block state), merged into the pending checkpoint.
+    foldPending(govs, dels);
+    commitCheckpoint(point);
+  }
+
+  /**
+   * #167 twin: collect the governance carried by the Endorser Block(s) this RB anchors / certifies.
+   * An EB entry arrives either as a bare transaction_body map (bean's own forge, the #167 vectors)
+   * or as a standalone Conway transaction array — StandaloneTxEnvelope is the same structural
+   * opener the σ fold uses, so the two folds can never disagree about what an EB entry is.
+   */
+  private void collectClosure(
+      java.util.List<GovState.TxGov> govs,
+      java.util.List<DelegationCerts.TxDelegations> dels,
+      LedgerPoint point,
+      java.util.List<byte[]> endorserBlockTxBodies,
+      long epoch,
+      long lifetime) {
+    if (endorserBlockTxBodies == null) {
+      return;
+    }
+    for (byte[] payload : endorserBlockTxBodies) {
+      byte[] ebBody;
+      boolean valid;
+      try {
+        ebBody = StandaloneTxEnvelope.body(payload);
+        valid = ebBody != null && StandaloneTxEnvelope.isValid(payload);
+      } catch (RuntimeException e) {
+        recordDrop("EB tx envelope", "slot " + point.slot(), e);
+        continue;
+      }
+      if (ebBody == null) {
+        recordDrop(
+            "EB tx envelope",
+            "slot " + point.slot(),
+            new IllegalStateException("payload is neither a transaction body nor a transaction"));
+        continue;
+      }
+      if (!valid) {
+        continue; // phase-2-invalid: collateral moves, the body's governance does not
+      }
+      collectTxGovernance(govs, dels, ebBody, "EB tx at slot " + point.slot(), epoch, lifetime);
+    }
+  }
+
+  /** The epoch of {@code slot} for proposal meta, or -1 when meta capture is off. */
+  private long metaEpoch(long slot, long lifetime) {
+    return (slotToEpoch != null && lifetime >= 0) ? slotToEpoch.applyAsLong(slot) : -1;
+  }
+
+  /**
+   * Fold one batch into the open checkpoint window. The undo delta (#28) is captured BEFORE the
+   * fold — every touched id/staker/DRep's value as of right now — and merged into the pending
+   * checkpoint ({@code computeIfAbsent}, so a second batch in the same block keeps the pre-block
+   * value).
+   */
+  private void foldPending(
+      java.util.List<GovState.TxGov> govs, java.util.List<DelegationCerts.TxDelegations> dels) {
     for (GovState.TxGov t : govs) {
       recordPendingGovTouches(t.txId(), t.gov());
     }
@@ -506,7 +616,6 @@ public final class GovernanceTracker implements BlockSink {
     for (DelegationCerts.TxDelegations d : dels) {
       applyCommitteeCerts(d); // K-ENACTSEED: the live cold → hot committee authorizations
     }
-    commitCheckpoint(point);
   }
 
   /**
