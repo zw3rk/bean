@@ -366,8 +366,8 @@ public final class GovernanceTracker implements BlockSink {
    * Fold a ranking block's governance <b>together with the transaction closure of the Endorser
    * Block it anchors</b> (Linear Leios) — the governance twin of the UTxO and σ EB folds (#167).
    * The EB entries are folded INSIDE the same checkpoint as the RB's own transactions — before
-   * them, in the parent's epoch, when the caller armed the epoch tick (WS94, {@link #foldAtTick}),
-   * otherwise after them — so {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled
+   * them and before the block's epoch tick, in the parent's epoch (WS94, WS95; {@link
+   * #foldAtTick}) — so {@link #rollbackTo} unwinds a block's RB-tabled and EB-tabled
    * governance as one unit, exactly as the UTxO sink's undo frame does. Empty off the Leios path,
    * so this is the RB-only fold there.
    *
@@ -427,9 +427,9 @@ public final class GovernanceTracker implements BlockSink {
    * monitor's pre-block capture as {@code tick} ({@code PreFoldGovernanceSink}); that capture also
    * puts the new epoch's lifetime in force (WS68), so the closure must fold before it.
    *
-   * <p>A fold with no armed tick (a caller that drives this tracker directly) keeps the block as
-   * one unit in its own epoch, as before: without the tick there is no boundary to place the
-   * closure before.
+   * <p>WS95 (owner approval 2026-10-02): the placement does not depend on the tick. A fold with no
+   * armed tick (a caller that drives this tracker directly) also folds the closure first, in the
+   * parent's epoch; it only has no tick to run.
    */
   public void foldAtTick(Runnable tick, Runnable fold) {
     synchronized (this) {
@@ -450,11 +450,9 @@ public final class GovernanceTracker implements BlockSink {
   }
 
   /**
-   * Fold one block. {@code tick} (nullable) is the armed epoch tick: when present, the EB closure
-   * folds first, in the parent's epoch under the lifetime in force before the tick, then {@code
-   * tick} runs, then the RB's own transactions fold in this block's epoch (see {@link
-   * #foldAtTick}). When absent, the RB's transactions and then the closure fold together in this
-   * block's epoch.
+   * Fold one block: the EB closure first, in the parent's epoch under the lifetime in force before
+   * the tick, then {@code tick} (nullable: the armed epoch tick, see {@link #foldAtTick}), then the
+   * RB's own transactions in this block's epoch.
    */
   private void fold(
       LedgerPoint point,
@@ -502,9 +500,9 @@ public final class GovernanceTracker implements BlockSink {
     // allocation by the transactions-per-block factor.
     java.util.List<GovState.TxGov> govs = new java.util.ArrayList<>();
     java.util.List<DelegationCerts.TxDelegations> dels = new java.util.ArrayList<>();
-    if (tick != null) {
-      // WS94: the closure before the tick, in the PARENT's epoch (this tracker's current point;
-      // with none yet — the first fold after a seed — the block's own epoch stands in).
+    if (endorserBlockTxBodies != null && !endorserBlockTxBodies.isEmpty()) {
+      // WS94/WS95: the closure before the tick, in the PARENT's epoch (this tracker's current
+      // point; with none yet — the first fold after a seed — the block's own epoch stands in).
       long parentSlot = currentPoint != null ? currentPoint.slot() : point.slot();
       long ebLifetime = govActionLifetime.getAsLong();
       collectClosure(
@@ -512,8 +510,8 @@ public final class GovernanceTracker implements BlockSink {
       foldPending(govs, dels);
       govs.clear();
       dels.clear();
-      tick.run();
     }
+    atTick.run();
     // The epoch this block is in (gasProposedIn) — for the byte-exact GovActionState meta of a
     // proposal this block tables. Read the CURRENTLY-ENACTED govActionLifetime now (this block's
     // epoch), so a ParameterChange that has already enacted a new lifetime is reflected in the
@@ -543,10 +541,6 @@ public final class GovernanceTracker implements BlockSink {
       }
       collectTxGovernance(
           govs, dels, bt.bodyBytes(), "RB tx at slot " + point.slot(), epoch, lifetime);
-    }
-    if (tick == null) {
-      // No tick marked: the closure folds after the RB's own transactions, in the block's epoch.
-      collectClosure(govs, dels, point, endorserBlockTxBodies, epoch, lifetime);
     }
     foldPending(govs, dels);
     commitCheckpoint(point);

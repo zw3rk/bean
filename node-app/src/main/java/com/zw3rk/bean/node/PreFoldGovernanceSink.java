@@ -31,9 +31,9 @@ import java.util.Optional;
  * GovernanceTracker#foldAtTick}). When the governance sink is a {@link GovernanceTracker}, or the
  * certified-EB decorator around one, the tracker runs the snapshot between the closure and the
  * block's own transactions; any other sink is snapshotted before it folds anything, as before. With
- * no monitor ({@code null}) there is nothing to snapshot, and the tick still places the closure.
- * Stake is not read here: the UTxO sink has already folded the block, and the ledger mark is not
- * frozen until the tracker ticks.
+ * no monitor ({@code null}) there is nothing to snapshot; the tracker places the closure before the
+ * tick either way (WS95). Stake is not read here: the UTxO sink has already folded the block, and
+ * the ledger mark is not frozen until the tracker ticks.
  */
 final class PreFoldGovernanceSink implements BlockSink {
 
