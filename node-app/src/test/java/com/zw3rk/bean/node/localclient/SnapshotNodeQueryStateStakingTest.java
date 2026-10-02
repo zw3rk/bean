@@ -19,7 +19,6 @@ package com.zw3rk.bean.node.localclient;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
@@ -265,10 +264,15 @@ final class SnapshotNodeQueryStateStakingTest {
   }
 
   @Test
-  void depositsEmptyForEmptyCredSet() {
-    assertTrue(
-        queryState(populatedLedger()).stakeDelegDepositsCbor(credSet()).length == 1,
-        "empty cred set → empty map (single 0xa0 byte)");
+  void depositsEmptyCredSetServesEveryRegisteredCredsDeposit() {
+    // WS82 (owner approval 2026-10-02): cardano-ledger a8202cd7f3 queryAccountsDeposits ("Empty Set
+    // returns all registered credentials", Account.hs:20-34) — an empty queried set answers every
+    // registered credential's deposit, not the empty map.
+    byte[] cbor = queryState(populatedLedger()).stakeDelegDepositsCbor(credSet());
+    CborReader r = new CborReader(MemorySegment.ofArray(cbor));
+    assertEquals(1, r.readMapHeader());
+    readCredential(r);
+    assertEquals(KEY_DEPOSIT, r.readUInt(), "the only registered credential's deposit");
   }
 
   // ---- I3: GetStakePoolParams + GetPoolState ------------------------------------------------
