@@ -607,6 +607,19 @@ final class LedgerStage {
     RatifyMonitor fromGenesisRatifyMonitor = null;
     boolean ratifyMonitorArmed = false;
     if (snapshotStateBytes == null && shelleyGenesis.isPresent() && ledgerStateTracker != null) {
+      // WS93 diagnostic (default off): with the certificate journal on, the replay consults a
+      // ledger certificate verifier on this tracker, warmed in-fold at each boundary, so every
+      // historical certificate is journaled with a real verdict. Cleared after the replay; the
+      // live verifier (FoldSinkStage) replaces the boundary observer it installs.
+      if (com.zw3rk.bean.node.leios.LeiosCertJournal.fromProperty() != null) {
+        FromGenesisCertStateReplay.setReplayCertObserver(
+            LeiosBootWiring.ledgerCertVerifier(
+                ledgerStateTracker,
+                true,
+                shelleyGenesis,
+                network,
+                bootConfig.leiosParamsForEpoch()));
+      }
       fromGenesisRatifyMonitor =
           rebuildFromGenesis(
               chainDb,
@@ -629,6 +642,7 @@ final class LedgerStage {
               bootStorage.rawUtxo(),
               networkId,
               dbDir.resolve("collateral-fee-backfill.tmp"));
+      FromGenesisCertStateReplay.setReplayCertObserver(null);
       ratifyMonitorArmed = true;
     }
 

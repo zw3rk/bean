@@ -92,6 +92,19 @@ public final class FromGenesisCertStateReplay {
   private FromGenesisCertStateReplay() {}
 
   /**
+   * WS93 diagnostic (default off): a verifier the replay CONSULTS for every certificate it walks,
+   * in the fold, while the tracker is in the certificate's epoch, so a journaling verifier records
+   * a real verdict for each historical certificate. Observation only: the replay's posture stays
+   * accept-all whatever this returns. {@code null} (the default) consults nothing.
+   */
+  private static volatile EbFoldingBlockSink.CertVerifier replayCertObserver;
+
+  /** Install (or clear, with {@code null}) the {@link #replayCertObserver}. */
+  static void setReplayCertObserver(EbFoldingBlockSink.CertVerifier observer) {
+    replayCertObserver = observer;
+  }
+
+  /**
    * Fold every locally-stored block (oldest → tip) through {@code tracker}, rebuilding the cert /
    * stake / pool state the resuming follow would otherwise miss. Returns the number of blocks
    * folded (0 when the store is empty — a cold from-genesis boot).
@@ -237,7 +250,24 @@ public final class FromGenesisCertStateReplay {
     // began verifying were never checked, so a chain built by an older binary carries that gap
     // forward across a rebuild. And this trusts the settled store's integrity, which is S-IMM-CRC
     // (open: no block-hash/body verification in the settled block store).
-    certGated.setCertVerifier(EbFoldingBlockSink.CertVerifier.ACCEPT_ALL);
+    final EbFoldingBlockSink.CertVerifier observer = replayCertObserver;
+    certGated.setCertVerifier(
+        observer == null
+            ? EbFoldingBlockSink.CertVerifier.ACCEPT_ALL
+            : new EbFoldingBlockSink.CertVerifier() {
+              // WS93 diagnostic: consult (journal) the observer, keep the accept-all posture.
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(byte[] cert, byte[] parent) {
+                return verify(cert, parent, -1);
+              }
+
+              @Override
+              public EbFoldingBlockSink.CertVerdict verify(
+                  byte[] cert, byte[] parent, long parentSlot) {
+                observer.verify(cert, parent, parentSlot);
+                return EbFoldingBlockSink.CertVerdict.VALID;
+              }
+            });
     // next(null) yields the oldest block we hold (settled store first, else the volatile fragment);
     // then walk forward by contiguous block number.
     Optional<StoredBlock> cursor = chainDb.next(null);
