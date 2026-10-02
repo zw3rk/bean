@@ -2972,12 +2972,13 @@ public final class LedgerState implements RewardAccountView {
    * error than the one the reorder fixes.
    *
    * <p><b>Gate scope.</b> The upstream discriminator is the ERA (Dijkstra has its own EPOCH; Conway
-   * does not), but {@code tickEpoch} has no era input and a prototype generation exists only on the
-   * Leios testnets. Gating on {@code == W36} is exact provided a W36-line network has no
-   * non-degenerate pre-Dijkstra boundary — true for magic-164, whose era hard-forks all sit at
-   * epoch 0. Should a future W36-line network ever carry a real Conway prefix, this gate has to
-   * grow an era term. The comparison is {@code == W36} and never {@code != W35}, so a future W37
-   * derived against its own revision cannot inherit this behaviour by accident.
+   * does not). This overload has no era input and gates on {@code == W36} alone, which is exact
+   * only for a W36 boundary into a Dijkstra-era epoch. WS92: magic-164 (systemStart 2026-09-07) is
+   * Conway for epochs 0-3 — its first Dijkstra block is block 4255, slot 86463 — so the era term
+   * this note once anticipated is real: the consensus fold names the rule through {@link
+   * #tickEpoch(RewardsCalculator.Result, Map, java.util.Collection, boolean)}. The comparison is
+   * {@code == W36} and never {@code != W35}, so a future W37 derived against its own revision
+   * cannot inherit this behaviour by accident.
    *
    * @param rewardUpdate the epoch's reward update, or {@code null} when none is available
    * @param enactedGovActionIds the gov actions removed by ratification at this boundary; empty for
@@ -3001,6 +3002,32 @@ public final class LedgerState implements RewardAccountView {
       RewardsCalculator.Result rewardUpdate,
       Map<Credential, Long> enactedWithdrawals,
       java.util.Collection<Governance.GovActionId> enactedGovActionIds) {
+    tickEpoch(
+        rewardUpdate,
+        enactedWithdrawals,
+        enactedGovActionIds,
+        leiosPrototype() == LeiosPrototype.W36);
+  }
+
+  /**
+   * As {@link #tickEpoch(RewardsCalculator.Result, Map, java.util.Collection)}, with the EPOCH rule
+   * named by the caller rather than inferred from the prototype generation alone (WS92). Upstream
+   * the rule is the ERA's: a boundary into a Conway-era epoch runs Conway's EPOCH (SNAP first, on
+   * the pre-boundary state, cardano-ledger {@code d93c6546} {@code Conway/Rules/Epoch.hs:290}, the
+   * deposit returns after it at {@code :333}), a boundary into a Dijkstra-era epoch runs Dijkstra's
+   * (returns at {@code Dijkstra/Rules/Epoch.hs:194-195}, SNAP last at {@code :233-239}). magic-164
+   * is Conway for epochs 0-3 and Dijkstra from epoch 4, so a W36 network does carry Conway
+   * boundaries; {@code LedgerStateTracker} knows the era of the block that crosses the boundary and
+   * passes {@code dijkstraEpochRule = W36 && that block is a Dijkstra block}.
+   *
+   * @param dijkstraEpochRule {@code true} for Dijkstra's own EPOCH order (the W36 arm), {@code
+   *     false} for Conway's (the W35 arm, which also serves W35 Dijkstra)
+   */
+  public void tickEpoch(
+      RewardsCalculator.Result rewardUpdate,
+      Map<Credential, Long> enactedWithdrawals,
+      java.util.Collection<Governance.GovActionId> enactedGovActionIds,
+      boolean dijkstraEpochRule) {
     if (snapshots == null) {
       throw new IllegalStateException("snapshots not seeded; cannot tick the epoch");
     }
@@ -3035,7 +3062,7 @@ public final class LedgerState implements RewardAccountView {
     // L-RWPP: NEWEPOCH-level like the reward application — the update just applied was the last
     // one that could need parameters staged at or before the epoch that just ended.
     promoteStagedRewardParams(snapshots.currentEpoch() + 1);
-    if (leiosPrototype() == LeiosPrototype.W36) {
+    if (dijkstraEpochRule) {
       tickEpochW36(enactedWithdrawals, enactedGovActionIds);
     } else {
       tickEpochW35(enactedGovActionIds);

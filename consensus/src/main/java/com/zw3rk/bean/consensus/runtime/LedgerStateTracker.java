@@ -655,7 +655,7 @@ public final class LedgerStateTracker
           applyTxBody(ebBody, "EB tx", authority);
         }
       }
-      advanceEpochTo(point.slot());
+      advanceEpochTo(point.slot(), block.isDijkstra());
       // Count this block toward its producer's per-epoch tally (nesBcur), after any boundary tick
       // so
       // it lands in the epoch it belongs to. The producer's pool id is hash224(issuer cold vkey).
@@ -1098,6 +1098,20 @@ public final class LedgerStateTracker
   private static final long MAX_EPOCH_ADVANCE = 100_000L;
 
   synchronized void advanceEpochTo(long slot) {
+    advanceEpochTo(slot, true);
+  }
+
+  /**
+   * As {@link #advanceEpochTo(long)}, knowing whether the block that crosses the boundary is a
+   * Dijkstra block (WS92). Upstream the EPOCH rule is the era's (cardano-ledger {@code d93c6546}
+   * {@code Conway/Rules/Epoch.hs:290,333} vs {@code Dijkstra/Rules/Epoch.hs:194-195,233-239}), and
+   * the first block of an epoch is in that epoch's era, so Dijkstra's order applies only when the
+   * network is W36 AND this block is a Dijkstra block; a Conway block on a W36 network (magic-164
+   * epochs 0-3) crosses with Conway's order. {@code dijkstraBlock = true} (the one-argument form)
+   * leaves the generation alone to decide, as before WS92. A multi-epoch gap crosses every
+   * intermediate boundary with this block's era — exact unless the gap spans the hard fork itself.
+   */
+  synchronized void advanceEpochTo(long slot, boolean dijkstraBlock) {
     if (epochs == null || ledgerState.currentEpoch() < 0) {
       return;
     }
@@ -1154,7 +1168,7 @@ public final class LedgerStateTracker
       // the two halves of one boundary can never disagree: a state folding W36 while this call site
       // read W35 would return the enacted deposits on the far side of the freeze from every other
       // boundary effect. In production the state carries no override and the two are identical.
-      if (ledgerState.leiosPrototype() == LeiosPrototype.W36) {
+      if (ledgerState.leiosPrototype() == LeiosPrototype.W36 && dijkstraBlock) {
         // Dijkstra Epoch.hs:191-214 — return enacted ∪ removedDueToEnactment before SNAP.
         // Dropping the tracked entry is bean's deposit-obligation update, and it happens in
         // that return, so the obligation moves before the freeze too.
@@ -1162,14 +1176,16 @@ public final class LedgerStateTracker
         // and the deposit returns, so the tick takes them too.
         long entering = ledgerState.currentEpoch() + 1;
         Collection<Governance.GovActionId> returned = depositsReturnedAtBoundary(entering);
-        ledgerState.tickEpoch(update, withdrawalsAtBoundary(entering), returned);
+        ledgerState.tickEpoch(update, withdrawalsAtBoundary(entering), returned, true);
         // WS58: the pparams the boundary put in force (Dijkstra Epoch.hs:187). No stake moves.
         applyEnactedParameterUpdates(ledgerState.currentEpoch());
         // SNAP just froze the mark from the pre-body ledger. Stake in the pulser for this epoch
         // is that mark; the enacted ids above already came from the previous pulser.
         afterEpochTick.accept(ledgerState.currentEpoch());
       } else {
-        ledgerState.tickEpoch(update);
+        // WS92: Conway's order, named explicitly — on a W36 network the generation alone would
+        // pick Dijkstra's, which is wrong for a Conway-era boundary.
+        ledgerState.tickEpoch(update, Map.of(), List.of(), false);
         // WS58: Conway Epoch.hs:303-304 — applyEnactedWithdrawals, after SNAP and POOLREAP and
         // before returnProposalDeposits (:332-333), so the pulser below sees the credits.
         ledgerState.applyEnactedWithdrawals(withdrawalsAtBoundary(ledgerState.currentEpoch()));
