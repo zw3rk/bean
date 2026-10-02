@@ -30,6 +30,7 @@ import com.zw3rk.bean.ledger.conway.GovernanceEnactment.CommitteeState;
 import com.zw3rk.bean.ledger.conway.GovernanceEnactment.Inputs;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.LeiosPrototype;
 import com.zw3rk.bean.ledger.conway.LiveRatifyInputs;
 import com.zw3rk.bean.ledger.conway.PoolDistribution;
 import com.zw3rk.bean.ledger.conway.Pots;
@@ -40,6 +41,7 @@ import com.zw3rk.bean.ledger.conway.RewardParams;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.VoteTally;
+import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.node.RatifyMonitor;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import java.util.ArrayList;
@@ -224,7 +226,7 @@ public final class GenesisStakingReplay {
     // drains the pending pre-Conway updates, so learning "this is a Conway block" afterwards is too
     // late — the update the hard fork should have dropped has already been applied.
     observeConwayTransition(point, rawBlock);
-    advanceEpochTo(point.slot());
+    advanceEpochTo(point.slot(), crossingBlockIsDijkstra(point, rawBlock));
     MultiEraStakingReplay.applyBlock(ledgerState, rawBlock, committeeAuthSink());
     governance.applyBlock(point, rawBlock);
     recordProposalTabling(point.slot());
@@ -467,9 +469,24 @@ public final class GenesisStakingReplay {
    * reward-bearing tick.)
    */
   void advanceEpochTo(long slot) {
+    advanceEpochTo(slot, true);
+  }
+
+  /**
+   * As {@link #advanceEpochTo(long)}, knowing whether the block that crosses the boundary is a
+   * Dijkstra block — WS94, the twin of {@code LedgerStateTracker.advanceEpochTo(long, boolean)}
+   * (WS92 C). Upstream the EPOCH rule is the era's (cardano-ledger {@code d93c6546} {@code
+   * Conway/Rules/Epoch.hs:290,333} vs {@code Dijkstra/Rules/Epoch.hs:194-195,233-239}) and the
+   * first block of an epoch is in that epoch's era, so Dijkstra's order applies only on a W36
+   * network AND for a Dijkstra block; magic-164 crosses its Conway epochs 0-3 with Conway's order.
+   * {@code dijkstraBlock = true} (the one-argument form) leaves the prototype generation alone to
+   * decide, as before.
+   */
+  void advanceEpochTo(long slot, boolean dijkstraBlock) {
     if (epochs == null || ledgerState.currentEpoch() < 0) {
       return;
     }
+    boolean dijkstraEpochRule = ledgerState.leiosPrototype() == LeiosPrototype.W36 && dijkstraBlock;
     long target = epochs.epochOf(slot);
     while (ledgerState.currentEpoch() < target) {
       if (rewardMaxSupply > 0) {
@@ -480,9 +497,10 @@ public final class GenesisStakingReplay {
             ledgerState
                 .computeRewardUpdate(rewardSlotCoeffInverse, rewardEpochLength, rewardMaxSupply)
                 .orElse(null);
-        ledgerState.tickEpoch(update);
+        ledgerState.tickEpoch(update, Map.of(), List.of(), dijkstraEpochRule);
       } else {
-        ledgerState.tickEpoch(); // no-reward rotation (snapshots only)
+        // no-reward rotation (snapshots only)
+        ledgerState.tickEpoch(null, Map.of(), List.of(), dijkstraEpochRule);
       }
       applyPreConwayUpdatesAt(ledgerState.currentEpoch());
       if (servedPParams != null && ledgerState.currentEpoch() >= firstRatifyEpoch) {
@@ -516,6 +534,24 @@ public final class GenesisStakingReplay {
    * configuration and cannot be confused with an operator's arming choice. Cheap: only consulted
    * until the first Conway block is seen.
    */
+  /**
+   * Whether {@code rawBlock}, about to cross an epoch boundary on a W36 network, is a Dijkstra
+   * block. Decoded only there (elsewhere the answer cannot change the order); an undecodable block
+   * answers {@code true}, the generation-only choice of before.
+   */
+  private boolean crossingBlockIsDijkstra(LedgerPoint point, byte[] rawBlock) {
+    if (epochs == null
+        || ledgerState.leiosPrototype() != LeiosPrototype.W36
+        || epochs.epochOf(point.slot()) <= ledgerState.currentEpoch()) {
+      return true;
+    }
+    try {
+      return BlockView.decode(rawBlock).isDijkstra();
+    } catch (RuntimeException undecodable) {
+      return true;
+    }
+  }
+
   private void observeConwayTransition(LedgerPoint point, byte[] rawBlock) {
     if (conwayFirstEpoch != Long.MAX_VALUE || epochs == null) {
       return;
