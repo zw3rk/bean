@@ -505,6 +505,10 @@ public final class GovernanceTracker implements BlockSink {
       // point; with none yet — the first fold after a seed — the block's own epoch stands in).
       long parentSlot = currentPoint != null ? currentPoint.slot() : point.slot();
       long ebLifetime = govActionLifetime.getAsLong();
+      if (decisionLog != null) {
+        // WS95: the settled governance folds the same closure under the same lifetime.
+        decisionLog.govClosure(point, endorserBlockTxBodies, ebLifetime);
+      }
       collectClosure(
           govs, dels, point, endorserBlockTxBodies, metaEpoch(parentSlot, ebLifetime), ebLifetime);
       foldPending(govs, dels);

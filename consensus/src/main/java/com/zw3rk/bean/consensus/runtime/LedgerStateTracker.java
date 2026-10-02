@@ -651,6 +651,9 @@ public final class LedgerStateTracker
       // CertState/σ, its input/output flow into the incremental stake, its fee into the reward pot
       // (#167). Empty off the Leios path (leios-wire NONE), so this loop is inert there.
       if (endorserBlockTxBodies != null) {
+        if (decisionLog != null && !endorserBlockTxBodies.isEmpty()) {
+          decisionLog.sigmaClosure(point, endorserBlockTxBodies); // WS95: the settled σ checks it
+        }
         for (byte[] ebBody : endorserBlockTxBodies) {
           applyTxBody(ebBody, "EB tx", authority);
         }

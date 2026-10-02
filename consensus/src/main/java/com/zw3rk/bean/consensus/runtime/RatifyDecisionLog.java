@@ -100,6 +100,17 @@ public final class RatifyDecisionLog {
     /** WS58: the treasury withdrawals σ applied entering each epoch at this block. */
     final Map<Long, Map<Credential, Long>> withdrawals = new HashMap<>();
 
+    /**
+     * WS95: the digest of the certified Endorser Block closure each live tracker folded at this
+     * block ({@link #closureDigest}); null when it folded none.
+     */
+    byte[] sigmaClosure;
+
+    byte[] govClosure;
+
+    /** WS95: the {@code govActionLifetime} the live governance read for that closure. */
+    Long closureLifetime;
+
     Decisions(LedgerPoint block) {
       this.block = block;
     }
@@ -133,6 +144,12 @@ public final class RatifyDecisionLog {
 
   /** The record the settled σ is folding; read by its answer suppliers on the same thread. */
   private volatile Decisions settledFolding;
+
+  /**
+   * WS95: true while the settled governance folds a block's closure, before the block's epoch tick;
+   * {@link #settledLifetime} then answers what the live fold read for that closure.
+   */
+  private volatile boolean settledBeforeTick;
 
   // ---- live side: the trackers ------------------------------------------------------------------
   // Every entry point runs guarded: what the log cannot record taints it (the settled checkpointer
@@ -293,6 +310,62 @@ public final class RatifyDecisionLog {
             lifetimeBySlot.put(folding.slot(), lifetime);
           }
         });
+  }
+
+  /**
+   * WS95: σ, folding {@code folding}, folded this certified Endorser Block closure (non-empty). The
+   * settled σ must fold the same closure at the same block.
+   */
+  synchronized void sigmaClosure(LedgerPoint folding, List<byte[]> closure) {
+    guarded(
+        () -> {
+          Decisions d = closureRecord("σ", folding);
+          if (d != null) {
+            d.sigmaClosure = closureDigest(closure);
+          }
+        });
+  }
+
+  /**
+   * WS95: governance, folding {@code folding}, folded this certified Endorser Block closure
+   * (non-empty) under {@code lifetime}, the {@code govActionLifetime} in force before the block's
+   * epoch tick.
+   */
+  synchronized void govClosure(LedgerPoint folding, List<byte[]> closure, long lifetime) {
+    guarded(
+        () -> {
+          Decisions d = closureRecord("governance", folding);
+          if (d != null) {
+            d.govClosure = closureDigest(closure);
+            d.closureLifetime = lifetime;
+          }
+        });
+  }
+
+  /** The record of the block in flight for a closure {@code who} folds at {@code folding}. */
+  private Decisions closureRecord(String who, LedgerPoint folding) {
+    if (open == null || folding == null || !folding.equals(open)) {
+      taint(who + " folded a closure at " + folding + " outside the block in flight " + open);
+      return null;
+    }
+    return current();
+  }
+
+  /**
+   * WS95: a digest of a closure's entries, in order. The settled pair compares it instead of
+   * holding up to {@link #MAX_PENDING} closures.
+   */
+  static byte[] closureDigest(List<byte[]> closure) {
+    try {
+      java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+      for (byte[] entry : closure) {
+        md.update(java.nio.ByteBuffer.allocate(Integer.BYTES).putInt(entry.length).array());
+        md.update(entry);
+      }
+      return md.digest();
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 unavailable", e);
+    }
   }
 
   /** Governance, at {@code govAt}, was told the enacted major. */
@@ -469,6 +542,9 @@ public final class RatifyDecisionLog {
 
   private long settledLifetime() {
     Decisions d = settledFolding;
+    if (settledBeforeTick && d != null && d.closureLifetime != null) {
+      return d.closureLifetime;
+    }
     synchronized (this) {
       Map.Entry<Long, Long> at = d == null ? null : lifetimeBySlot.floorEntry(d.block.slot());
       if (at == null) {
@@ -537,12 +613,41 @@ public final class RatifyDecisionLog {
   }
 
   /**
+   * WS95: whether {@link #foldSettled} may fold {@code point} now: the log vouches for parity and
+   * the live composite has finished that block. A caller that resolves a block's closure before it
+   * folds asks first, so a block that must wait leaves nothing resolved behind.
+   */
+  public synchronized boolean settledReady(LedgerPoint point) {
+    return taint == null && finished != null && finished.slot() >= point.slot();
+  }
+
+  /**
    * Fold one settled block into the settled pair, together with every decision the live pair got at
    * that block, in the live order. Returns {@code false}, and folds nothing, while the live
    * composite has not finished this block or once the log is tainted.
    */
   public boolean foldSettled(
       LedgerPoint point, byte[] rawBlock, LedgerStateTracker sigma, GovernanceTracker gov) {
+    return foldSettled(point, rawBlock, null, sigma, gov);
+  }
+
+  /**
+   * As above, with the certified Endorser Block closure the block certifies ({@code null}: none, an
+   * RB-only fold). WS95: the live pair folds that closure onto the parent's unticked state, then
+   * ticks, then folds the block's own transactions (ouroboros-consensus {@code 27fa649} {@code
+   * Storage/LedgerDB/Forker.hs:651-662}; the replay of a stored block resolves and applies it the
+   * same way, {@code :574-594}). The settled pair folds the same closure in the same place. It must
+   * be the closure the live pair folded: a different one (a closure the live fold conceded
+   * body-only and the store holds now, or the reverse) taints the log, and nothing is folded.
+   */
+  public boolean foldSettled(
+      LedgerPoint point,
+      byte[] rawBlock,
+      List<byte[]> certifiedClosure,
+      LedgerStateTracker sigma,
+      GovernanceTracker gov) {
+    List<byte[]> closure = certifiedClosure == null ? List.of() : certifiedClosure;
+    byte[] settledClosure = closure.isEmpty() ? null : closureDigest(closure);
     Decisions d;
     synchronized (this) {
       if (taint != null || finished == null || finished.slot() < point.slot()) {
@@ -556,16 +661,34 @@ public final class RatifyDecisionLog {
       if (d == null) {
         d = new Decisions(point); // the live pair was told nothing beyond this block
       }
+      if (!java.util.Arrays.equals(settledClosure, d.sigmaClosure)
+          || !java.util.Arrays.equals(settledClosure, d.govClosure)) {
+        taint("the settled block " + point + " carries another closure than the live pair folded");
+        return false;
+      }
     }
-    settledFolding = d;
+    Decisions folding = d;
+    settledFolding = folding;
     try {
-      replay(d.sigmaBefore, sigma, gov);
-      sigma.applyBlock(point, rawBlock);
-      replay(d.sigmaAfter, sigma, gov);
-      replay(d.govBefore, sigma, gov);
-      gov.applyBlock(point, rawBlock);
-      replay(d.govAfter, sigma, gov);
+      replay(folding.sigmaBefore, sigma, gov);
+      if (certifiedClosure == null) {
+        sigma.applyBlock(point, rawBlock);
+      } else {
+        sigma.applyCertifiedBlock(point, rawBlock, certifiedClosure);
+      }
+      replay(folding.sigmaAfter, sigma, gov);
+      // Governance's "before" decisions arrive while it still sits at the parent, i.e. at its
+      // epoch tick, which follows the closure (GovernanceTracker#foldAtTick).
+      settledBeforeTick = true;
+      gov.foldAtTick(
+          () -> {
+            settledBeforeTick = false;
+            replay(folding.govBefore, sigma, gov);
+          },
+          () -> gov.applyBlock(point, rawBlock, closure));
+      replay(folding.govAfter, sigma, gov);
     } finally {
+      settledBeforeTick = false;
       settledFolding = null;
     }
     synchronized (this) {

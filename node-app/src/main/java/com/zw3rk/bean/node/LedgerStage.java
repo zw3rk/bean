@@ -220,6 +220,32 @@ final class LedgerStage {
       java.util.OptionalInt drepMajor,
       Path dbDir,
       LedgerPoint seedPoint) {
+    return armSettledPair(
+        liveSigma,
+        liveGov,
+        settledSigma,
+        settledGov,
+        drepMajor,
+        dbDir,
+        seedPoint,
+        java.util.function.UnaryOperator.identity());
+  }
+
+  /**
+   * As above, with the certified-EB fold the settled pair goes through ({@link
+   * #settledClosureFold}; identity off the Leios path). WS95: the live pair folds every certified
+   * closure; a settled pair that does not writes a checkpoint without them.
+   */
+  static SettledArm armSettledPair(
+      LedgerStateTracker liveSigma,
+      GovernanceTracker liveGov,
+      LedgerStateTracker settledSigma,
+      GovernanceTracker settledGov,
+      java.util.OptionalInt drepMajor,
+      Path dbDir,
+      LedgerPoint seedPoint,
+      java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
+          certifiedClosureFold) {
     // WS37 H1: the live pair gets this major from StatefulValidationWiring, and σ follows through
     // the listener ValidationStage attaches. Give the settled pair the same two calls, before its
     // first fold. Unseeded it folded vote delegations at major 9 on PV10 chains.
@@ -242,12 +268,41 @@ final class LedgerStage {
     // get directly.
     RatifyDecisionLog decisions = new RatifyDecisionLog();
     return new SettledArm(
-        new SettledLedgerCheckpointer(settledSigma, settledGov, dbDir, seedPoint, decisions),
+        new SettledLedgerCheckpointer(
+            settledSigma, settledGov, dbDir, seedPoint, decisions, certifiedClosureFold),
         composite -> {
           liveSigma.recordDecisionsInto(decisions);
           liveGov.recordDecisionsInto(decisions);
           return decisions.bracket(composite);
         });
+  }
+
+  /**
+   * WS95: the certified-EB fold for the settled pair — the decorator the live σ and governance
+   * folds go through ({@code FoldSinkStage}), over the closures {@code closures} holds. Upstream
+   * resolves and applies a CertRB's closure whenever it applies the block, also when it replays a
+   * stored one (ouroboros-consensus {@code 27fa649} {@code Storage/LedgerDB/Forker.hs:574-594,
+   * 651-662}). As in the from-genesis rebuild ({@code FromGenesisCertStateReplay#rebuildThrough}),
+   * the settled chain is bean's own, already accepted on the follow path, so the certificate is
+   * accepted and nothing is fetched: a closure the store does not hold folds body-only, and the
+   * decision log then refuses the block because the live pair folded a closure there.
+   */
+  static java.util.function.UnaryOperator<com.zw3rk.bean.consensus.runtime.BlockSink>
+      settledClosureFold(
+          EbFoldingBlockSink.ClosureResolver closures,
+          java.util.function.Function<byte[], Optional<EbFoldingBlockSink.Announced>>
+              parentAnnouncement) {
+    return pair -> {
+      EbFoldingBlockSink fold =
+          new EbFoldingBlockSink(
+              pair,
+              closures,
+              parentAnnouncement,
+              /* closureWaitMillis= */ 0,
+              EbFoldingBlockSink.ClosureFetcher.NONE);
+      fold.setCertVerifier(EbFoldingBlockSink.CertVerifier.ACCEPT_ALL);
+      return fold;
+    };
   }
 
   /**
@@ -501,7 +556,13 @@ final class LedgerStage {
                   StatefulValidationWiring.drepMajorAtBoot(
                       sigmaResume, settledGov, snapshotQueryState),
                   dbDir,
-                  settledSeedPoint);
+                  settledSeedPoint,
+                  ebTxStore == null
+                      ? java.util.function.UnaryOperator.identity()
+                      : settledClosureFold(
+                          (slot, ebHash) ->
+                              ebTxStore.get(slot, ebHash).filter(txs -> !txs.isEmpty()),
+                          FoldSinkStage.parentAnnouncement(chainDb)));
           settledBracket = settled.bracket();
           ledgerCheckpointerRef.set(settled.checkpointer());
           LOG.log(

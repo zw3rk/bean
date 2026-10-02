@@ -17,6 +17,7 @@
 package com.zw3rk.bean.diagnostics.checkpoint;
 
 import com.zw3rk.bean.consensus.praos.PraosNonceCheckpoint;
+import com.zw3rk.bean.consensus.runtime.BlockSink;
 import com.zw3rk.bean.consensus.runtime.GovernanceTracker;
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
 import com.zw3rk.bean.consensus.runtime.RatifyDecisionLog;
@@ -28,7 +29,9 @@ import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
 import java.nio.file.Path;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Optional;
+import java.util.function.UnaryOperator;
 
 /**
  * The <b>write side</b> of the #157 consistent-checkpoint resume (WP-D): maintains a {@link
@@ -79,6 +82,19 @@ public final class SettledLedgerCheckpointer {
 
   private final Path
       dbDir; // holds both the ledger-checkpoint bundle and the #78 praos-nonce sidecar
+
+  /**
+   * WS95: wraps the settled pair in the certified-EB fold the live pair goes through, so a CertRB
+   * reaches the pair with the closure it certifies (identity off the Leios path). See {@link
+   * #foldTo}.
+   */
+  private final UnaryOperator<BlockSink> certifiedClosureFold;
+
+  /** The settled pair behind {@link #certifiedClosureFold}, built on first use. */
+  private BlockSink settledSink;
+
+  /** Whether the last block handed to {@link #settledSink} was folded. */
+  private boolean lastFolded;
 
   // The fold cursor: the last settled point folded into the trackers. Initially the seed point
   // (which may be the unstored snapshot base); after the first advance it is a stored settled
@@ -171,6 +187,26 @@ public final class SettledLedgerCheckpointer {
       Path dbDir,
       LedgerPoint seedPoint,
       RatifyDecisionLog decisions) {
+    this(settledTracker, settledGov, dbDir, seedPoint, decisions, UnaryOperator.identity());
+  }
+
+  /**
+   * As above, folding each settled CertRB with the Endorser Block closure it certifies (WS95).
+   * {@code certifiedClosureFold} wraps the settled pair in the same certified-EB fold the live pair
+   * goes through, over the same EB store: upstream applies that closure whenever it applies the
+   * block, fresh or replayed from disk (ouroboros-consensus {@code 27fa649} {@code
+   * Storage/LedgerDB/Forker.hs:651-662}, {@code :574-594}). Without it a checkpoint on a Leios net
+   * holds none of the certified closures.
+   */
+  public SettledLedgerCheckpointer(
+      LedgerStateTracker settledTracker,
+      GovernanceTracker settledGov,
+      Path dbDir,
+      LedgerPoint seedPoint,
+      RatifyDecisionLog decisions,
+      UnaryOperator<BlockSink> certifiedClosureFold) {
+    this.certifiedClosureFold =
+        certifiedClosureFold == null ? UnaryOperator.identity() : certifiedClosureFold;
     this.settledTracker = settledTracker;
     this.settledGov = settledGov;
     this.decisions = decisions;
@@ -319,21 +355,68 @@ public final class SettledLedgerCheckpointer {
       // b.body() is the bare cardanoBlock arm — the exact bytes the follow / boot replay feed the
       // sinks. Fold σ then gov; each is fold-only (settled blocks are trusted) + idempotent per
       // point.
-      if (decisions != null) {
-        // WS39: with the live decisions at this block. Not yet known (the live pair has not
-        // finished it, or rolled it back) or no longer vouched for: stop BEFORE it. The cursor
-        // then falls short of the settled tip and advance writes nothing past this block.
-        if (!decisions.foldSettled(p, b.body(), settledTracker, settledGov)) {
-          return;
-        }
-      } else {
-        settledTracker.applyBlock(p, b.body());
-        settledGov.applyBlock(p, b.body());
+      // WS39: with the live decisions at this block. Not yet known (the live pair has not finished
+      // it, or rolled it back) or no longer vouched for: stop BEFORE it. The cursor then falls
+      // short of the settled tip and advance writes nothing past this block. Asked before the
+      // certified-EB fold resolves anything, so a block that waits leaves no state behind there.
+      if (decisions != null && !decisions.settledReady(p)) {
+        return;
+      }
+      if (settledSink == null) {
+        settledSink = certifiedClosureFold.apply(new SettledPair());
+      }
+      lastFolded = false;
+      settledSink.applyBlock(p, b.body());
+      if (!lastFolded) {
+        settledSink = null; // the fold may have marked state it did not fold: start afresh
+        return;
       }
       cursorHash = b.hash();
       cursorSlot = b.slotNo();
       cursorBlockNo = b.blockNo();
       cur = chainDb.next(b.hash());
+    }
+  }
+
+  /**
+   * The settled σ + governance pair as one sink: a block folds both trackers, with the live
+   * decisions when there are any, and with the certified closure the certified-EB fold resolved.
+   * The settled chain is immutable, so nothing ever rolls it back.
+   */
+  private final class SettledPair implements BlockSink {
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock) {
+      fold(point, rawBlock, null);
+    }
+
+    @Override
+    public void applyBlock(LedgerPoint point, byte[] rawBlock, List<byte[]> endorserBlockTxBodies) {
+      fold(point, rawBlock, endorserBlockTxBodies);
+    }
+
+    @Override
+    public void applyCertifiedBlock(
+        LedgerPoint point, byte[] rawBlock, List<byte[]> certifiedClosure) {
+      fold(point, rawBlock, certifiedClosure);
+    }
+
+    private void fold(LedgerPoint point, byte[] rawBlock, List<byte[]> closure) {
+      if (decisions != null) {
+        lastFolded = decisions.foldSettled(point, rawBlock, closure, settledTracker, settledGov);
+        return;
+      }
+      if (closure == null) {
+        settledTracker.applyBlock(point, rawBlock);
+      } else {
+        settledTracker.applyCertifiedBlock(point, rawBlock, closure);
+      }
+      settledGov.applyBlock(point, rawBlock, closure == null ? List.of() : closure);
+      lastFolded = true;
+    }
+
+    @Override
+    public void rollbackTo(LedgerPoint point) {
+      throw new UnsupportedOperationException("the settled pair never rolls back");
     }
   }
 

@@ -195,34 +195,7 @@ final class FoldSinkStage {
     // announcement resolves from the sink's own registry, else the ChainDb header lookup (a
     // resume right at a cert block).
     java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
-        parentAnnouncement =
-            hash ->
-                chainDb
-                    .get(hash)
-                    .flatMap(
-                        b -> {
-                          try {
-                            BlockHeader bh = BlockHeader.decode(b.header());
-                            if (!bh.isDijkstra()) {
-                              return java.util.Optional.empty();
-                            }
-                            var praosHeader =
-                                com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader());
-                            return praosHeader
-                                .leiosAnnouncement()
-                                .map(
-                                    ann -> {
-                                      var r =
-                                          new com.zw3rk.bean.cbor.CborReader(
-                                              java.lang.foreign.MemorySegment.ofArray(ann));
-                                      r.readArrayHeader();
-                                      return new EbFoldingBlockSink.Announced(
-                                          b.slotNo(), CborSegments.bytes(r.readByteString()));
-                                    });
-                          } catch (RuntimeException undecodable) {
-                            return java.util.Optional.empty();
-                          }
-                        });
+        parentAnnouncement = parentAnnouncement(chainDb);
     // WP9: the targeted on-demand closure fetch — a CertRB whose parent's announced closure is
     // not held pulls the EB + txs from the target relay on a short-lived connection, depositing
     // at the standard populate point (demo store → #193 persist → the closure resolver).
@@ -531,5 +504,42 @@ final class FoldSinkStage {
         leiosProducerRef,
         multiForkSink,
         parentAnnouncement);
+  }
+
+  /**
+   * The announcement of a stored block's PARENT, read from that block's header in {@code chainDb}
+   * (empty when not stored, not Dijkstra, or not announcing). The certified-EB folds use it when a
+   * CertRB's announcing parent did not pass through their own registry (a resume right at a cert
+   * block). WS95: the settled pair resolves the same way.
+   */
+  static java.util.function.Function<byte[], java.util.Optional<EbFoldingBlockSink.Announced>>
+      parentAnnouncement(ChainDb chainDb) {
+    return hash ->
+        chainDb
+            .get(hash)
+            .flatMap(
+                b -> {
+                  try {
+                    BlockHeader bh = BlockHeader.decode(b.header());
+                    if (!bh.isDijkstra()) {
+                      return java.util.Optional.empty();
+                    }
+                    var praosHeader =
+                        com.zw3rk.bean.consensus.PraosHeader.decode(bh.rawHeader());
+                    return praosHeader
+                        .leiosAnnouncement()
+                        .map(
+                            ann -> {
+                              var r =
+                                  new com.zw3rk.bean.cbor.CborReader(
+                                      java.lang.foreign.MemorySegment.ofArray(ann));
+                              r.readArrayHeader();
+                              return new EbFoldingBlockSink.Announced(
+                                  b.slotNo(), CborSegments.bytes(r.readByteString()));
+                            });
+                  } catch (RuntimeException undecodable) {
+                    return java.util.Optional.empty();
+                  }
+                });
   }
 }
