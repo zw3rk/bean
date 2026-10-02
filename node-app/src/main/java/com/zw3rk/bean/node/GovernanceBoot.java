@@ -642,7 +642,22 @@ final class GovernanceBoot {
     // frozen snapshot value, and not a parallel pparams source). cardano-ledger Gov.addAction:
     // gasExpiresAfter = currentEpoch + (pp ^. ppGovActionLifetimeL), where pp is the CURRENT
     // enacted params at the action.
-    final EpochSchedule govEpochs = EpochSchedule.forNetwork(network);
+    // WS90: the same genesis-derived seam the follow path's header validators, the forge seed and
+    // the leadership emitter already use (FullNodeMain#followEpochSchedule, fixed for the
+    // 2026-08-07 magic-164 respin by 958ec1fd6 / Regression_follow_epoch_schedule_from_shelley_
+    // genesis) — this call site was never updated to match. EpochSchedule.forNetwork(network)'s
+    // "leios" entry hard-codes epochLength 86400; the respun magic-164 genesis is 21600. Left
+    // unconditional, RatifyMonitor's own boundary (seed.epochs(), threaded through
+    // GovernanceWiring.govEpochs()) ticks 4x slower than sigma's LedgerStateTracker (which already
+    // derives its schedule from this same shelleyGenesis): every LedgerStateTracker.advanceEpochTo
+    // boundary calls RatifyMonitor.enactedIdsForEpoch/candidateForEpoch at sigma's real cadence,
+    // overwriting the monitor's 2-slot pulser-freeze cache between every one of applyBlock's own
+    // (4x rarer) boundary checks, so missingPriorPulser is permanently true from the second
+    // monitored boundary on — "RATIFY-monitor epoch N: no pulser frozen for N-1; enacting nothing"
+    // never stops (proven offline against the real magic-164 chain, reports/WS90.md).
+    final EpochSchedule govEpochs =
+        FullNodeMain.followEpochSchedule(
+            snapshotStateBytes == null && shelleyGenesis.isPresent(), shelleyGenesis, network);
     // K-ENACTSEED: from genesis there is no served pparams, so the authoritative Conway parameters
     // are the genesis ones threaded forward by the monitor's own ratification chain. The holder is
     // seeded with conway-genesis + the shelley-genesis protocol version and advanced by the
