@@ -93,6 +93,13 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   private final Long systemStartMs;
 
+  /**
+   * WS91: the epoch schedule for a magic {@link EpochSchedule#forMagic} does not name — see {@link
+   * #epochSchedule()}. {@code null} for the named public networks (and for a caller that has no
+   * genesis to offer), where the per-magic table is authoritative.
+   */
+  private final EpochSchedule epochScheduleOverride;
+
   /** A stub node (genesis tip, empty UTxO, default pparams). */
   public LocalStateQueryDispatcher(long networkMagic) {
     this(networkMagic, NodeQueryState.GENESIS);
@@ -123,10 +130,38 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    */
   public LocalStateQueryDispatcher(
       long networkMagic, NodeQueryState state, Supplier<Era> currentEra, Long systemStartMs) {
+    this(networkMagic, state, currentEra, systemStartMs, null);
+  }
+
+  /**
+   * As above, with an explicit genesis-derived {@code epochScheduleOverride} (WS91) for a magic
+   * {@link EpochSchedule#forMagic} does not name — {@code forMagic} → {@code networkName} only
+   * names preprod/mainnet/preview and silently falls back to preview's table entry for every other
+   * magic (a from-genesis devnet like magic-164 respins roughly every two weeks, so that fallback
+   * goes stale the moment the net is re-created — the same bug class WS90 found at {@code
+   * GovernanceBoot}, applied here to every reply this dispatcher derives from an epoch schedule:
+   * {@code GetEpochNo}, {@code GetGenesisConfig}'s {@code sgEpochLength}, and {@code
+   * GetEraHistory}'s era {@code epochSize}). Pass {@code null} for the named public networks (and
+   * when the caller has no genesis to offer), where the per-magic table is authoritative.
+   */
+  public LocalStateQueryDispatcher(
+      long networkMagic,
+      NodeQueryState state,
+      Supplier<Era> currentEra,
+      Long systemStartMs,
+      EpochSchedule epochScheduleOverride) {
     this.networkMagic = networkMagic;
     this.state = state;
     this.currentEra = currentEra;
     this.systemStartMs = systemStartMs;
+    this.epochScheduleOverride = epochScheduleOverride;
+  }
+
+  /** The epoch schedule this dispatcher derives GetEpochNo/GetGenesisConfig/GetEraHistory from. */
+  private EpochSchedule epochSchedule() {
+    return epochScheduleOverride != null
+        ? epochScheduleOverride
+        : EpochSchedule.forMagic(networkMagic);
   }
 
   @Override
@@ -417,7 +452,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
   /** {@code EpochNo} (bare uint) — the epoch of the current tip, or {@code 0} at genesis. */
   private byte[] epochNo() {
     long slot = state.tip().map(t -> t.point().slotNo()).orElse(0L);
-    long epoch = EpochSchedule.forMagic(networkMagic).epochOf(slot);
+    long epoch = epochSchedule().epochOf(slot);
     return new CborWriter().writeUInt(epoch).toByteArray();
   }
 
@@ -491,7 +526,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
     w.writeUInt(net.networkId());
     w.writeArrayHeader(2).writeUInt(1).writeUInt(20); // activeSlotsCoeff = 1/20 (no CBOR tag)
     w.writeUInt(net.securityParam());
-    w.writeUInt(EpochSchedule.forMagic(networkMagic).shelleyEpochLength());
+    w.writeUInt(epochSchedule().shelleyEpochLength());
     w.writeUInt(SLOTS_PER_KES_PERIOD);
     w.writeUInt(MAX_KES_EVOLUTIONS);
     w.writeUInt(SLOT_LENGTH_MICROS);
@@ -751,7 +786,7 @@ public final class LocalStateQueryDispatcher implements LocalStateQueryHandler {
    * lode/research/ledger/n2c-syncprogress-rca.md}.
    */
   private byte[] interpreter() {
-    EpochSchedule s = EpochSchedule.forMagic(networkMagic);
+    EpochSchedule s = epochSchedule();
     CborWriter w = new CborWriter();
     if (!s.hasByronPrefix()) {
       // Preview: a single open-ended Praos era from genesis.

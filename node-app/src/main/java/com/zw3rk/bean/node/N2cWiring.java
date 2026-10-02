@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
 import com.zw3rk.bean.consensus.utxo.LiveUtxo;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
@@ -78,6 +79,24 @@ final class N2cWiring {
       long magic,
       ChainDb chainDb,
       Long systemStartMs) {
+    return buildQueryDispatch(
+        snapshotStateBytes, snapshotUtxo, reader, magic, chainDb, systemStartMs, null);
+  }
+
+  /**
+   * WS91: as above, with an explicit genesis-derived {@code epochSchedule} override for a magic
+   * {@link EpochSchedule#forMagic} does not name — see {@link
+   * BootServices#n2cEpochSchedule}. {@code null} for the named public networks, where the per-magic
+   * table is authoritative.
+   */
+  static QueryDispatch buildQueryDispatch(
+      byte[] snapshotStateBytes,
+      LiveUtxo snapshotUtxo,
+      ChainDbChainReader reader,
+      long magic,
+      ChainDb chainDb,
+      Long systemStartMs,
+      EpochSchedule epochSchedule) {
     SnapshotNodeQueryState snapshotQueryState =
         snapshotStateBytes != null
             ? new SnapshotNodeQueryState(snapshotStateBytes, snapshotUtxo, reader)
@@ -109,7 +128,10 @@ final class N2cWiring {
                     .orElse(Era.CONWAY),
             // The genesis systemStart for a magic SlotTime's table does not name (magic-164
             // leios); null for the named public networks, where that table is authoritative.
-            systemStartMs);
+            systemStartMs,
+            // WS91: likewise the genesis-derived epoch schedule for a magic EpochSchedule's table
+            // does not name; null for the named public networks.
+            epochSchedule);
     return new QueryDispatch(snapshotQueryState, chainQueryState, queries);
   }
 }

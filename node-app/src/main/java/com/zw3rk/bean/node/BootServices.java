@@ -133,6 +133,27 @@ final class BootServices {
   }
 
   /**
+   * WS91: the N2C dispatcher's {@code EpochSchedule} override for exactly the magics {@link
+   * EpochSchedule#forMagic} does not name — the same gap {@link #n2cSystemStartMillis} already
+   * closed for {@code GetSystemStart}, applied to {@code GetEpochNo} / {@code GetGenesisConfig}'s
+   * {@code sgEpochLength} / {@code GetEraHistory}'s era {@code epochSize}. {@code forMagic} →
+   * {@code networkName} names only preprod(1)/mainnet(764824073)/preview(2) and silently falls back
+   * to <b>preview</b>'s {@code epochLength 86400} for every other magic, so a from-genesis devnet
+   * (magic-164 "leios"/musashi, which respins roughly every two weeks with a new {@code
+   * epochLength}) was served a schedule that disagreed with the node's own σ/follow schedule the
+   * moment it diverged from 86400 — the WS90 {@code GovernanceBoot} bug class, here on the N2C
+   * reply path. {@code null} for the named public networks (table authoritative) and for a caller
+   * with no genesis to offer (the historical fallback).
+   */
+  static EpochSchedule n2cEpochSchedule(
+      NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
+    return switch ((int) target.magic()) {
+      case 1, 2, 764_824_073 -> null;
+      default -> shelleyGenesis.map(g -> EpochSchedule.fromGenesis(g.epochLength())).orElse(null);
+    };
+  }
+
+  /**
    * Boot stage: the always-on 30s memory self-report, which also re-prints the σ-fold census
    * alarm once a tracker is published. Extracted verbatim from {@link FullNodeMain#run}.
    */

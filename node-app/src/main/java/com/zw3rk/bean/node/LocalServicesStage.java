@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node;
 
+import static com.zw3rk.bean.node.BootServices.n2cEpochSchedule;
 import static com.zw3rk.bean.node.BootServices.n2cSystemStartMillis;
 import static com.zw3rk.bean.node.BootServices.startMemoryReportLoop;
 import static com.zw3rk.bean.node.BootServices.startOverlayCheckpointLoop;
@@ -95,9 +96,17 @@ final class LocalServicesStage {
     // NodeToClientServer
     // socket lifecycle stays below in the try-with-resources.
     Long n2cSystemStartMs = n2cSystemStartMillis(target, shelleyGenesis);
+    com.zw3rk.bean.consensus.runtime.EpochSchedule n2cEpochSchedule =
+        n2cEpochSchedule(target, shelleyGenesis);
     N2cWiring.QueryDispatch n2c =
         N2cWiring.buildQueryDispatch(
-            snapshotStateBytes, snapshotUtxo, reader, target.magic(), chainDb, n2cSystemStartMs);
+            snapshotStateBytes,
+            snapshotUtxo,
+            reader,
+            target.magic(),
+            chainDb,
+            n2cSystemStartMs,
+            n2cEpochSchedule);
     SnapshotNodeQueryState snapshotQueryState = n2c.snapshotQueryState();
     ChainNodeQueryState chainQueryState = n2c.chainQueryState();
     LocalStateQueryDispatcher queries = n2c.queries();
