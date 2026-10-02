@@ -1467,6 +1467,20 @@ final class ProducerWiring {
   }
 
   /**
+   * WS91: the forge's own epoch schedule, routed through the ONE genesis-derived seam ({@link
+   * FullNodeMain#followEpochSchedule}) the follow path, the Leios producer and (via {@link
+   * BootServices#scheduleEpochsFor}) the leadership emitter already use, instead of reimplementing
+   * its fromGenesis/forNetwork guard inline without the Byron-prefix fail-closed check
+   * (BEAN-ADR-20260817-18): before this fix a from-genesis forge boot on a Byron-prefixed named
+   * network silently forged against {@code EpochSchedule.fromGenesis(epochLength)} instead of
+   * refusing — the same class of wrong-epoch-boundary bug WS90 found at {@code GovernanceBoot}.
+   */
+  static EpochSchedule forgeEpochsFor(
+      boolean fromGenesis, Optional<ShelleyGenesis> shelleyGenesis, String network) {
+    return FullNodeMain.followEpochSchedule(fromGenesis, shelleyGenesis, network);
+  }
+
+  /**
    * The producer's epoch-nonce (η) source, by follow topology. The three cases — and why a
    * snapshot-less devnet MUST self-maintain:
    *
@@ -2238,10 +2252,7 @@ final class ProducerWiring {
     //    a null snapshot). The producer self-maintains η from here (followEpochNonce null on the
     //    sole/all-bean devnet path — set above by resolveFollowEpochNonce), folding only its own
     //    blocks — exact for an all-bean chain.
-    EpochSchedule forgeEpochs =
-        fromGenesis
-            ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
-            : EpochSchedule.forNetwork(network);
+    EpochSchedule forgeEpochs = forgeEpochsFor(fromGenesis, shelleyGenesis, network);
     // K-FPARAM: ONE f for the whole process. It used to be Ratio.fromDouble(genesis f) here on a
     // from-genesis net — the binary double nearest 0.05, not 1/20 — and the compiled 1/20 on the
     // snapshot path, while the follow validators used 1/20 everywhere. Now the forge, the schedule

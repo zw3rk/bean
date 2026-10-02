@@ -631,6 +631,20 @@ final class BootServices {
   }
 
   /**
+   * WS91: the leadership emitter's own epoch schedule, routed through the ONE genesis-derived seam
+   * ({@link FullNodeMain#followEpochSchedule}) the follow path, the Leios producer and the forge
+   * schedule ({@link ProducerWiring#forgeEpochsFor}) already use, instead of reimplementing its
+   * fromGenesis/forNetwork guard inline without the Byron-prefix fail-closed check
+   * (BEAN-ADR-20260817-18): before this fix a from-genesis boot on a Byron-prefixed named network
+   * (preprod/mainnet) silently computed {@code EpochSchedule.fromGenesis(epochLength)} instead of
+   * refusing — the same class of wrong-epoch-boundary bug WS90 found at {@code GovernanceBoot}.
+   */
+  static EpochSchedule scheduleEpochsFor(
+      boolean fromGenesisSeed, Optional<ShelleyGenesis> shelleyGenesis, String network) {
+    return FullNodeMain.followEpochSchedule(fromGenesisSeed, shelleyGenesis, network);
+  }
+
+  /**
    * Boot stage: the --leadership-ical per-epoch schedule emitter. Extracted verbatim from
    * {@link FullNodeMain#run}; the η source it runs on is resolved by the caller.
    */
@@ -663,9 +677,7 @@ final class BootServices {
         // the randomness window are the node's one PraosParams (K-FPARAM), the instance the forge
         // uses, so the emitter's leader test is bit-identical to the producer's forge.
         final EpochSchedule scheduleEpochs =
-            fromGenesisSeed
-                ? EpochSchedule.fromGenesis(shelleyGenesis.get().epochLength())
-                : EpochSchedule.forNetwork(network);
+            scheduleEpochsFor(fromGenesisSeed, shelleyGenesis, network);
         final Ratio asc = praos.activeSlotCoeff();
         final Instant start = sysStart.get();
         // The next epoch's η is not final until the chain passes the randomness-stabilisation
