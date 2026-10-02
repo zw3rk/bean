@@ -372,8 +372,9 @@ public final class LedgerStateTracker
 
   /**
    * One sample per epoch this tracker crosses, taken after the boundary tick and before the
-   * triggering block's transactions. Null unless a soak installs it. The callback runs on the fold
-   * thread, inside this monitor, and must only read.
+   * triggering block's transactions. Null unless installed. The callback runs on the fold thread,
+   * inside this monitor, and must only read this tracker's ledger state (it may still mutate its
+   * OWN private state, as WS89's cert-committee warmer does — see below).
    */
   @FunctionalInterface
   public interface EpochBoundaryObserver {
@@ -382,7 +383,15 @@ public final class LedgerStateTracker
 
   private EpochBoundaryObserver epochBoundaryObserver;
 
-  /** Install or clear the boundary observer. Production leaves it null. */
+  /**
+   * Install or clear the boundary observer. {@code null} unless a soak installs one, or — in
+   * production — {@code LeiosBootWiring#ledgerCertVerifier} warms the Leios certificate committee's
+   * cache here (WS89): that cache can only ever be built while this tracker is in the committee's
+   * epoch or the one before, so a from-genesis refold that crosses epochs far faster than the
+   * node's periodic wall-clock warmer must catch each one synchronously, in-fold, right here. One
+   * slot only — a caller that needs a second observer on the same tracker must compose both into
+   * one.
+   */
   public synchronized void setEpochBoundaryObserver(EpochBoundaryObserver observer) {
     this.epochBoundaryObserver = observer;
   }

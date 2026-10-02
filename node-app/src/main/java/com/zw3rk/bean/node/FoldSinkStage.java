@@ -442,6 +442,12 @@ final class FoldSinkStage {
               ? EbFoldingBlockSink.CertVerifier.NOT_WIRED
               : ledgerCertVerifier;
       if (ledgerCertVerifier != null && ledgerStateTracker != null) {
+        // Belt and braces alongside the synchronous, in-fold warming WS89 added inside
+        // ledgerCertVerifier (LeiosBootWiring#ledgerCertVerifier's setEpochBoundaryObserver): this
+        // 30s wall-clock loop (BootServices#startMemoryReportLoop) catches the one case the
+        // boundary hook cannot — the current epoch before this tracker has crossed its first
+        // boundary. It is no longer the only thing standing between a fast refold and a starved
+        // cache.
         final LedgerStateTracker warmTracker = ledgerStateTracker;
         certCommitteeWarmer.set(() -> ledgerCertVerifier.warm(warmTracker.currentEpoch()));
       }

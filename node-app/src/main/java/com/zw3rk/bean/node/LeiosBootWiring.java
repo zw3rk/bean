@@ -46,7 +46,6 @@ import com.zw3rk.bean.node.leios.LeiosPoolCredentials;
 import com.zw3rk.bean.node.leios.LeiosProducerService;
 import com.zw3rk.bean.node.leios.LeiosVoteClosureCheck;
 import com.zw3rk.bean.storage.EbTxStore;
-import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -68,8 +67,8 @@ final class LeiosBootWiring {
   private LeiosBootWiring() {}
 
   /**
-   * Boot stage: vote-time EB closure validation, wired onto the producer through Gate B's
-   * memo-free entry point. Extracted verbatim from {@link FullNodeMain#run}.
+   * Boot stage: vote-time EB closure validation, wired onto the producer through Gate B's memo-free
+   * entry point. Extracted verbatim from {@link FullNodeMain#run}.
    */
   static void wireVoteClosureCheck(
       LeiosProducerService leiosProducer, LeiosEbValidatingGate concreteEbGate) {
@@ -118,8 +117,8 @@ final class LeiosBootWiring {
 
   /**
    * Boot stage: the EB tx-body observers — the #193 durable sidecar persist and the vote-ledger
-   * closure-arrival tap — attached to both populate points. Extracted verbatim from
-   * {@link FullNodeMain#run}.
+   * closure-arrival tap — attached to both populate points. Extracted verbatim from {@link
+   * FullNodeMain#run}.
    */
   static void wireEbTxObservers(
       EbTxStore ebTxStore,
@@ -171,10 +170,7 @@ final class LeiosBootWiring {
               } catch (RuntimeException accountingFailed) {
                 LOG.log(
                     System.Logger.Level.WARNING,
-                    "🗳 vote-ledger closure tap failed at slot "
-                        + slot
-                        + ": "
-                        + accountingFailed);
+                    "🗳 vote-ledger closure tap failed at slot " + slot + ": " + accountingFailed);
               }
             };
     final com.zw3rk.bean.network.protocols.leios.EbTxSlotObserver persistTap = ebPersist;
@@ -401,7 +397,8 @@ final class LeiosBootWiring {
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
       long slotLengthMs,
       long maxRankingBlockBodySize) {
-    if (prototype != LeiosPrototype.W36 || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
+    if (prototype != LeiosPrototype.W36
+        || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
       return devnetLeiosParams();
     }
     if (slotLengthMs <= 0) {
@@ -424,7 +421,8 @@ final class LeiosBootWiring {
       Optional<com.zw3rk.bean.node.genesis.DijkstraGenesis> dijkstraGenesis,
       long slotLengthMs,
       long maxRankingBlockBodySize) {
-    if (prototype != LeiosPrototype.W36 || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
+    if (prototype != LeiosPrototype.W36
+        || dijkstraGenesis.map(g -> g.leios().isEmpty()).orElse(true)) {
       return null;
     }
     return new com.zw3rk.bean.node.leios.LeiosParamsSchedule(
@@ -512,7 +510,8 @@ final class LeiosBootWiring {
                   w32Input.get(),
                   credentials.operatorSecretsByPoolIdHex(),
                   credentials.localPoolIds(),
-                  // C3: seat with the size captured on the mark. τ stays epoch E's (seatingParamsFor).
+                  // C3: seat with the size captured on the mark. τ stays epoch E's
+                  // (seatingParamsFor).
                   LeiosProducerService.seatingParamsFor(leiosParamsForEpoch, epoch),
                   mempool,
                   new LeiosProducerStore())
@@ -571,24 +570,38 @@ final class LeiosBootWiring {
       return null;
     }
     long maxKeyAge = leiosMaxKeyAgeEpochs(shelleyGenesis);
-    return new LeiosLedgerCertVerifier(
-        epochs::epochOf,
-        LeiosLedgerCertVerifier.fromLedger(
-            tracker::currentEpoch,
-            epoch -> {
-              // Under the tracker's fold monitor: the status loop warms the cache off the follow
-              // thread, and the join reads several ledger maps that must describe one state.
-              // L-CERT-SEATS: the committee candidate set, not nesPd — every registered pool,
-              // zero stake included (see LedgerState#leiosCommitteeDistributionForEpoch).
-              synchronized (tracker) {
-                return tracker
-                    .leiosCommitteeDistributionForEpoch(epoch)
-                    .filter(pd -> !pd.pools().isEmpty())
-                    .flatMap(pd -> leiosCertCommitteeDistribution(tracker, pd, epoch, maxKeyAge));
-              }
-            },
-            leiosParamsForEpoch,
-            com.zw3rk.bean.ledger.conway.LeiosPrototype.active()));
+    LeiosLedgerCertVerifier verifier =
+        new LeiosLedgerCertVerifier(
+            epochs::epochOf,
+            LeiosLedgerCertVerifier.fromLedger(
+                tracker::currentEpoch,
+                epoch -> {
+                  // Under the tracker's fold monitor: the status loop warms the cache off the
+                  // follow thread, and the join reads several ledger maps that must describe one
+                  // state. L-CERT-SEATS: the committee candidate set, not nesPd — every registered
+                  // pool, zero stake included (see LedgerState#leiosCommitteeDistributionForEpoch).
+                  synchronized (tracker) {
+                    return tracker
+                        .leiosCommitteeDistributionForEpoch(epoch)
+                        .filter(pd -> !pd.pools().isEmpty())
+                        .flatMap(
+                            pd -> leiosCertCommitteeDistribution(tracker, pd, epoch, maxKeyAge));
+                  }
+                },
+                leiosParamsForEpoch,
+                com.zw3rk.bean.ledger.conway.LeiosPrototype.active()));
+    // WS89: leiosCommitteeDistributionForEpoch(E) answers only while the ledger is IN E-1
+    // (preview, the mark) or E itself (the set) — once the fold moves past E that epoch's
+    // committee is gone for good, not merely stale. The periodic 30s warmer
+    // (BootServices#startMemoryReportLoop, via certCommitteeWarmer) cannot be relied on alone: a
+    // from-genesis refold reading the local chain store can cross dozens of epochs in under two
+    // minutes (reports/WS86.md §6 measured it directly — every certificate of a 51-epoch replay
+    // came back UNVERIFIABLE except the one epoch at the tip, where the fold idled long enough for
+    // the wall-clock loop to catch up). Warm synchronously at every boundary THIS tracker crosses,
+    // in-fold, under the fold's own lock — the one point that cannot race the fold because it runs
+    // ON the fold, once per epoch, however fast the fold moves (LedgerStateTracker#advanceEpochTo).
+    tracker.setEpochBoundaryObserver((enteredEpoch, slot, update) -> verifier.warm(enteredEpoch));
+    return verifier;
   }
 
   /**
@@ -622,8 +635,7 @@ final class LeiosBootWiring {
     } catch (RuntimeException e) {
       LOG.log(
           System.Logger.Level.WARNING,
-          "🌿 Leios committee: could not join frozen leios_keys with the stake distribution: "
-              + e);
+          "🌿 Leios committee: could not join frozen leios_keys with the stake distribution: " + e);
       return Optional.empty();
     }
   }
