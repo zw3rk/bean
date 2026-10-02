@@ -248,6 +248,7 @@ final class Regression_expired_parent_descendant_deposit {
             2, EPOCH_LENGTH + 5, block1.headerHash(), null, false, null, List.of());
     LedgerPoint at2 = new LedgerPoint(EPOCH_LENGTH + 5, block2.headerHash());
     monitor.captureGovernanceBeforeCrossingBlock(1L);
+    wiring.governanceTracker().applyBlock(at2, block2.block());
     tracker.applyBlock(at2, block2.block());
     monitor.applyBlock(at2, block2.block());
 
