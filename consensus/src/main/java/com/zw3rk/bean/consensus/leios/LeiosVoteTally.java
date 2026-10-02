@@ -592,9 +592,9 @@ public final class LeiosVoteTally {
    * individually under the key of the seat it is charged to ({@link #offer}), and the aggregate is
    * their plain point-sum.
    *
-   * <p>Still open, and an owner decision (L-VOTEID): a peer may sign honestly and claim another
-   * seat's {@code voter_id}; recovery accepts the vote and the bitfield names the claimed seat.
-   * {@code oneMislabelledPeerVotePoisonsTheCertificate} pins that exposure.
+   * <p><b>Bean-local.</b> With L-VOTEID (fail-closed) every bit is in THIS committee's seat space,
+   * the own bit included, so this certificate is network-valid only while this committee's seat
+   * order equals the network's. A producer must embed {@link #certificate(LeiosSeatEvidence)}.
    */
   public Optional<LeiosCert> certificate() {
     if (!hasQuorum()) {
@@ -647,6 +647,80 @@ public final class LeiosVoteTally {
     }
     byte[] aggregate = BlsVote.aggregateSignatures(sigs);
     return Optional.of(new LeiosCert(bitfield, aggregate));
+  }
+
+  /**
+   * WS93 — the certificate a PRODUCER may embed: {@link #certificate()} restricted to the bits that
+   * network-adopted certificates prove ({@link LeiosSeatEvidence#provable}), with quorum re-checked
+   * on what remains. Empty when the evidence is about a different committee, or when the provable
+   * bits miss τ.
+   *
+   * <p>Why this is enough: under fail-closed every bit holds a signature that verified under THIS
+   * committee's key at that seat (peers at the seat they claim, this node at its local seat). On
+   * provable bits the network's committee holds the same set of keys, so the aggregate verifies
+   * under the network's committee, whatever this node's own seat order is (proof: {@link
+   * LeiosSeatEvidence}). Quorum is checked under this node's stake.
+   */
+  public Optional<LeiosCert> certificate(LeiosSeatEvidence evidence) {
+    java.util.Objects.requireNonNull(evidence, "evidence");
+    if (!hasQuorum()) {
+      return Optional.empty();
+    }
+    if (!evidence.describes(committeeKeys)) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🚫 [leios] declining to certify RB %s: the network evidence is about a different"
+                  + " committee than this tally's",
+              java.util.HexFormat.of().formatHex(rbHash).substring(0, 8)));
+      return Optional.empty();
+    }
+    java.util.Set<Integer> provable = evidence.provable(signatures.keySet());
+    TreeMap<Integer, Accepted> bits = new TreeMap<>();
+    java.util.List<Integer> weighed = new ArrayList<>();
+    for (java.util.Map.Entry<Integer, Accepted> e : signatures.entrySet()) {
+      if (provable.contains(e.getKey())) {
+        bits.put(e.getKey(), e.getValue());
+        weighed.add(e.getValue().signerSeat());
+      }
+    }
+    if (bits.isEmpty() || !committee.reachesQuorum(weighed, tauNum, tauDen)) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "🚫 [leios] declining to certify RB %s: %d of %d bit(s) are proven by %d network"
+                  + " certificate(s)%s; the proven bits miss τ",
+              java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+              bits.size(),
+              signatures.size(),
+              evidence.certificateCount(),
+              ownSeat >= 0 && !bits.containsKey(ownSeat)
+                  ? " (this node's own seat " + ownSeat + " is not proven)"
+                  : ""));
+      return Optional.empty();
+    }
+    if (bits.size() < signatures.size()) {
+      LOG.log(
+          System.Logger.Level.INFO,
+          String.format(
+              "⚠ [leios] RB %s: certifying with %d of %d bit(s) — the rest are not proven by the"
+                  + " %d network certificate(s)%s",
+              java.util.HexFormat.of().formatHex(rbHash).substring(0, 8),
+              bits.size(),
+              signatures.size(),
+              evidence.certificateCount(),
+              ownSeat >= 0 && !bits.containsKey(ownSeat)
+                  ? " (this node's own seat " + ownSeat + " is dropped)"
+                  : ""));
+    }
+    List<byte[]> sigs = new ArrayList<>(bits.size());
+    for (Accepted a : bits.values()) {
+      sigs.add(a.signature());
+    }
+    return Optional.of(
+        new LeiosCert(
+            LeiosCert.bitfield(committee.size(), bits.keySet()),
+            BlsVote.aggregateSignatures(sigs)));
   }
 
   /**
