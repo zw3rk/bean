@@ -20,6 +20,8 @@ import com.zw3rk.bean.cbor.CborReader;
 import com.zw3rk.bean.cbor.CborWriter;
 import com.zw3rk.bean.network.protocols.ProtocolException;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Wire codec for {@link LocalTxMonitorMessage} (local-tx-monitor.cddl). */
 public final class LocalTxMonitor {
@@ -88,6 +90,33 @@ public final class LocalTxMonitor {
         .toByteArray();
   }
 
+  /** {@code [11]} — get the multi-dimensional mempool measures (WS87). */
+  public static byte[] getMeasures() {
+    return new CborWriter().writeArrayHeader(1).writeUInt(11).toByteArray();
+  }
+
+  /**
+   * {@code [12, txCount, measuresMap]} (WS87). {@code measuresMap} is a plain (unversioned) CBOR
+   * map {@code {text => [size, capacity]}} — ouroboros-network 1.2.0.0 {@code
+   * LocalTxMonitor/Codec.hs:183-189} ({@code encodeMeasureMap}): {@code CBOR.encodeMapLen (Map.size
+   * m) <> Map.foldMapWithKey f m}, always definite (no version-gated variable-length rule — this is
+   * {@code cborg}'s own {@code encodeMapLen}, not cardano-ledger's {@code EncCBOR}), entries in
+   * {@code MeasureName}'s {@code Ord} (ascending, plain string order for these ASCII identifiers).
+   * Each entry is {@code name => [size, capacity]} ({@code encodeSizeAndCapacity}, {@code
+   * :207-211}: a definite 2-element array of plain (non-negative) integers).
+   */
+  public static byte[] replyGetMeasures(
+      long txCount, List<LocalTxMonitorMessage.Measure> measures) {
+    List<LocalTxMonitorMessage.Measure> sorted = new ArrayList<>(measures);
+    sorted.sort(java.util.Comparator.comparing(LocalTxMonitorMessage.Measure::name));
+    CborWriter w = new CborWriter().writeArrayHeader(3).writeUInt(12).writeUInt(txCount);
+    w.writeMapHeader(sorted.size());
+    for (LocalTxMonitorMessage.Measure m : sorted) {
+      w.writeText(m.name()).writeArrayHeader(2).writeUInt(m.size()).writeUInt(m.capacity());
+    }
+    return w.toByteArray();
+  }
+
   /** Decode one message. */
   public static LocalTxMonitorMessage decode(CborReader r) {
     long len = r.readArrayHeader();
@@ -114,11 +143,11 @@ public final class LocalTxMonitor {
         yield new LocalTxMonitorMessage.NextTx();
       }
       case 6 -> {
-        if (len != 1 && len != 2) throw new ProtocolException("ReplyNextTx expected arity 1 or 2, got " + len);
+        if (len != 1 && len != 2)
+          throw new ProtocolException("ReplyNextTx expected arity 1 or 2, got " + len);
         yield len == 1
             ? new LocalTxMonitorMessage.ReplyNextTx(null) // [6] = snapshot exhausted
-            : new LocalTxMonitorMessage.ReplyNextTx(
-                r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
+            : new LocalTxMonitorMessage.ReplyNextTx(r.readRawItem().toArray(ValueLayout.JAVA_BYTE));
       }
       case 7 -> {
         if (len != 2) throw new ProtocolException("HasTx expected arity 2, got " + len);
@@ -136,6 +165,23 @@ public final class LocalTxMonitor {
         if (len != 2) throw new ProtocolException("ReplyGetSizes expected arity 2, got " + len);
         r.readArrayHeader(); // [capacity, size, numberOfTxs]
         yield new LocalTxMonitorMessage.ReplyGetSizes(r.readUInt(), r.readUInt(), r.readUInt());
+      }
+      case 11 -> {
+        if (len != 1) throw new ProtocolException("GetMeasures expected arity 1, got " + len);
+        yield new LocalTxMonitorMessage.GetMeasures();
+      }
+      case 12 -> {
+        if (len != 3) throw new ProtocolException("ReplyGetMeasures expected arity 3, got " + len);
+        long txCount = r.readUInt();
+        long n = r.readMapHeader();
+        boolean indef = n < 0;
+        List<LocalTxMonitorMessage.Measure> measures = new ArrayList<>();
+        for (long i = 0; indef ? !r.tryReadBreak() : i < n; i++) {
+          String name = r.readTextString();
+          r.readArrayHeader(); // [size, capacity]
+          measures.add(new LocalTxMonitorMessage.Measure(name, r.readUInt(), r.readUInt()));
+        }
+        yield new LocalTxMonitorMessage.ReplyGetMeasures(txCount, measures);
       }
       default -> throw new ProtocolException("unknown LocalTxMonitor message tag " + tag);
     };

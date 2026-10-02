@@ -84,6 +84,10 @@ public final class LocalTxMonitorServer {
               LocalTxMonitor.replyGetSizes(
                   snapshot.capacityBytes(), snapshot.sizeBytes(), snapshot.txs().size()));
         }
+        case LocalTxMonitorMessage.GetMeasures ignored -> {
+          requireAcquired(snapshot);
+          channel.send(LocalTxMonitor.replyGetMeasures(snapshot.txs().size(), snapshot.measures()));
+        }
         case LocalTxMonitorMessage.Release ignored -> {
           snapshot = null; // back to idle
           cursor = 0;

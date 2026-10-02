@@ -16,25 +16,33 @@
  */
 package com.zw3rk.bean.network.protocols.localtxmonitor;
 
+import java.util.List;
+
 /**
  * The Node-to-Client LocalTxMonitor messages (mini-protocol 9), per {@code local-tx-monitor.cddl} —
  * a client snapshots the mempool and inspects it ({@code cardano-cli query tx-mempool}):
  *
  * <pre>
- *   msgDone          = [0]                              ; client: close
- *   msgAcquire       = [1]                              ; client: snapshot the current mempool
- *   msgAcquired      = [2, slotNo]                      ; server: acquired at slot
- *   msgRelease       = [3]                              ; client: release the snapshot
- *   msgNextTx        = [5]                              ; client: next tx in the snapshot
- *   msgReplyNextTx   = [6] / [6, transaction]          ; server: a tx, or [6] when exhausted
- *   msgHasTx         = [7, txId]                        ; client: is this txId present?
- *   msgReplyHasTx    = [8, bool]                        ; server: presence
- *   msgGetSizes      = [9]                              ; client: mempool sizes
- *   msgReplyGetSizes = [10, [capacity, size, numberOfTxs]] ; server: u32 triple
+ *   msgDone             = [0]                              ; client: close
+ *   msgAcquire          = [1]                              ; client: snapshot the current mempool
+ *   msgAcquired         = [2, slotNo]                      ; server: acquired at slot
+ *   msgRelease          = [3]                              ; client: release the snapshot
+ *   msgNextTx           = [5]                              ; client: next tx in the snapshot
+ *   msgReplyNextTx      = [6] / [6, transaction]          ; server: a tx, or [6] when exhausted
+ *   msgHasTx            = [7, txId]                        ; client: is this txId present?
+ *   msgReplyHasTx       = [8, bool]                        ; server: presence
+ *   msgGetSizes         = [9]                              ; client: mempool sizes
+ *   msgReplyGetSizes    = [10, [capacity, size, numberOfTxs]] ; server: u32 triple
+ *   msgGetMeasures      = [11]                              ; client: multi-dimensional measures
+ *   msgReplyGetMeasures = [12, txCount, measuresMap]       ; server: txCount + {name: [size, cap]}
  * </pre>
  *
  * <p>{@code transaction} is the era-wrapped GenTx and {@code txId} the era-wrapped GenTxId — opaque
- * CBOR at the protocol level (the node's handler interprets them against its mempool).
+ * CBOR at the protocol level (the node's handler interprets them against its mempool). {@code
+ * msgGetMeasures}/{@code msgReplyGetMeasures} (WS87) are only sent once the negotiated N2C version
+ * is ≥ v20 (ouroboros-network 1.2.0.0 {@code LocalTxMonitor/Codec.hs:78-111}, {@code
+ * canHandleMeasures = version >= LocalTxMonitor_V2}); below that this node never offers them and a
+ * client never sends them.
  */
 public sealed interface LocalTxMonitorMessage {
 
@@ -76,4 +84,26 @@ public sealed interface LocalTxMonitorMessage {
   /** {@code [10, [capacity, size, numberOfTxs]]} — mempool sizes (bytes, bytes, count). */
   record ReplyGetSizes(long capacityBytes, long sizeBytes, long numberOfTxs)
       implements LocalTxMonitorMessage {}
+
+  /** {@code [11]} — request the multi-dimensional mempool measures (WS87, N2C ≥ v20). */
+  record GetMeasures() implements LocalTxMonitorMessage {}
+
+  /**
+   * One named measure's {@code size}/{@code capacity} pair (ouroboros-network 1.2.0.0 {@code
+   * LocalTxMonitor/Type.hs:168-180}, {@code SizeAndCapacity}). {@code name} is a stable identifier
+   * (e.g. {@code "transaction_bytes"}, {@code "ex_units_steps"}) — {@code MeasureName}'s wire form
+   * is a bare CBOR text string.
+   */
+  record Measure(String name, long size, long capacity) {}
+
+  /**
+   * {@code [12, txCount, measuresMap]} — the acquired snapshot's multi-dimensional measures: the
+   * held transaction count ({@code u32}) and a map of named {@link Measure}s (capacity being the
+   * mempool's own budget per dimension, size the sum over held transactions).
+   */
+  record ReplyGetMeasures(long txCount, List<Measure> measures) implements LocalTxMonitorMessage {
+    public ReplyGetMeasures {
+      measures = List.copyOf(measures);
+    }
+  }
 }

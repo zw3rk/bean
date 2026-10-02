@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.localclient;
 
 import com.zw3rk.bean.ledger.conway.Mempool;
 import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorHandler;
+import com.zw3rk.bean.network.protocols.localtxmonitor.LocalTxMonitorMessage;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -81,6 +82,13 @@ public final class MempoolTxMonitor implements LocalTxMonitorHandler {
               + " visible="
               + genTxs.size());
     }
-    return new Snapshot(slot, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize());
+    // WS87: GetMeasures' multi-dimensional measures, over the SAME held-tx snapshot above (not a
+    // second mempool.snapshot() call, so both answers describe one consistent point in time).
+    List<LocalTxMonitorMessage.Measure> measures = new ArrayList<>(4);
+    for (Mempool.MeasureAggregate m : mempool.measures(txs)) {
+      measures.add(new LocalTxMonitorMessage.Measure(m.name(), m.size(), m.capacity()));
+    }
+    return new Snapshot(
+        slot, genTxs, genTxIds, mempool.capacityBytes(), mempool.byteSize(), measures);
   }
 }

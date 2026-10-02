@@ -5046,6 +5046,65 @@ public final class Mempool {
   }
 
   /**
+   * One named WS87 LocalTxMonitor measure: the sum over the held transactions ({@code size}) and
+   * the mempool's own budget for that dimension ({@code capacity}) — the node-neutral form {@code
+   * LocalTxMonitorMessage.Measure} is built from. Era-neutral so {@code ledger-conway} need not
+   * depend on {@code network-protocols}.
+   */
+  public record MeasureAggregate(String name, long size, long capacity) {}
+
+  /**
+   * WS87: the multi-dimensional LocalTxMonitor measures (ouroboros-network 1.2.0.0 {@code
+   * LocalTxMonitor/Type.hs:178-180}, {@code MempoolMeasures}/{@code SizeAndCapacity}) over an
+   * already-taken {@code txs} snapshot (so the caller controls the hold, exactly as {@link
+   * #snapshot()}'s own caller does — this method takes no lock and reads only {@code txs} plus the
+   * mempool's own already-volatile-safe {@link #pparams}/{@link #validator}).
+   *
+   * <p>Measure names from the stock node's own construction (ouroboros-consensus {@code 0ce94ef21
+   * ouroboros-consensus/src/ouroboros-consensus/Ouroboros/Consensus/MiniProtocol/LocalTxMonitor/
+   * Server.hs:108-155}, {@code mkMeasuresMap}): {@code "transaction_bytes"} (this mempool's own
+   * byte accounting, identical to {@code GetSizes}), {@code "ex_units_memory"}/{@code
+   * "ex_units_steps"} (summed over every held transaction's redeemers, against {@link
+   * ProtocolParams#maxBlockExUnitsMem()}/{@link ProtocolParams#maxBlockExUnitsSteps()}), and {@code
+   * "reference_scripts_bytes"} (summed via the SAME {@link LedgerValidator#referenceScriptsSize}
+   * admission already uses per transaction, against {@link LedgerValidator#refScriptSizeCapPerBlock
+   * (int, ProtocolParams)}).
+   *
+   * <p><b>Capacity caveat.</b> A real cardano-node's mempool capacity for each non-byte dimension
+   * is whatever {@code --mempool-capacity-override} configures (a multiple of the per-block maximum
+   * by default); bean has no such per-dimension override, so these three capacities are the
+   * per-BLOCK maximum directly — correct for an unconfigured stock node, but it will not byte-match
+   * a node whose operator customised the override. {@code transaction_bytes} has no such gap:
+   * {@link #capacityBytes()} already IS bean's own configured mempool byte budget (the same value
+   * {@code GetSizes} reports), set at construction exactly as a real node's byte capacity is.
+   */
+  public synchronized List<MeasureAggregate> measures(List<Tx> txs) {
+    long exMem = 0;
+    long exSteps = 0;
+    long refScriptBytes = 0;
+    for (Tx tx : txs) {
+      for (WitnessSet.Redeemer r : tx.witnessSet().redeemers()) {
+        exMem += r.exUnitsMem();
+        exSteps += r.exUnitsSteps();
+      }
+      if (validator != null) {
+        refScriptBytes += validator.referenceScriptsSize(tx.transaction());
+      }
+    }
+    long maxMem = pparams == null ? 0 : pparams.maxBlockExUnitsMem();
+    long maxSteps = pparams == null ? 0 : pparams.maxBlockExUnitsSteps();
+    long refCap =
+        pparams == null
+            ? 0
+            : LedgerValidator.refScriptSizeCapPerBlock(effectiveProtocolMajor(), pparams);
+    return List.of(
+        new MeasureAggregate("transaction_bytes", byteSize(), capacityBytes()),
+        new MeasureAggregate("ex_units_memory", exMem, maxMem),
+        new MeasureAggregate("ex_units_steps", exSteps, maxSteps),
+        new MeasureAggregate("reference_scripts_bytes", refScriptBytes, refCap));
+  }
+
+  /**
    * T22: the accepted transactions, in arrival order, read <b>lock-free</b> — the block forge's
    * build-read ({@code ProducerWiring.forgeableMempoolSnapshot}). It returns the {@code volatile}
    * {@link #cachedSnapshot} the writers publish copy-on-write (see {@link #refreshForgeSnapshot()}

@@ -30,8 +30,25 @@ public interface LocalTxMonitorHandler {
   /**
    * An immutable mempool snapshot: the slot it was taken at, the held transactions as era-wrapped
    * GenTx CBOR and (in parallel) their era-wrapped GenTxId CBOR (for {@code HasTx} byte-matching),
-   * and the mempool capacity / used bytes.
+   * the mempool capacity / used bytes, and (WS87) the multi-dimensional measures {@code
+   * GetMeasures} serves.
    */
   record Snapshot(
-      long slotNo, List<byte[]> txs, List<byte[]> txIds, long capacityBytes, long sizeBytes) {}
+      long slotNo,
+      List<byte[]> txs,
+      List<byte[]> txIds,
+      long capacityBytes,
+      long sizeBytes,
+      List<LocalTxMonitorMessage.Measure> measures) {
+
+    public Snapshot {
+      measures = measures == null ? List.of() : List.copyOf(measures);
+    }
+
+    /** Compat: no measures supplied (pre-WS87 construction sites). */
+    public Snapshot(
+        long slotNo, List<byte[]> txs, List<byte[]> txIds, long capacityBytes, long sizeBytes) {
+      this(slotNo, txs, txIds, capacityBytes, sizeBytes, List.of());
+    }
+  }
 }

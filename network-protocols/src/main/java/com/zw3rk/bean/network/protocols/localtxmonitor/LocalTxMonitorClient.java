@@ -50,6 +50,16 @@ public final class LocalTxMonitorClient {
   }
 
   /**
+   * The acquired snapshot's multi-dimensional measures (WS87, N2C ≥ v20): the held transaction
+   * count and each named {@link LocalTxMonitorMessage.Measure} (size held / capacity).
+   */
+  public Measures getMeasures() {
+    channel.send(LocalTxMonitor.getMeasures());
+    LocalTxMonitorMessage.ReplyGetMeasures r = expect(LocalTxMonitorMessage.ReplyGetMeasures.class);
+    return new Measures(r.txCount(), r.measures());
+  }
+
+  /**
    * The next transaction in the acquired snapshot (era-wrapped GenTx CBOR), or empty once the
    * snapshot is exhausted. Call repeatedly to stream the whole mempool.
    */
@@ -80,4 +90,7 @@ public final class LocalTxMonitorClient {
 
   /** Mempool size info from {@link #getSizes}. */
   public record Sizes(long capacityBytes, long sizeBytes, long numberOfTxs) {}
+
+  /** Mempool measures info from {@link #getMeasures}. */
+  public record Measures(long txCount, java.util.List<LocalTxMonitorMessage.Measure> measures) {}
 }
