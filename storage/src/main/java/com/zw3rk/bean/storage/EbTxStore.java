@@ -238,7 +238,7 @@ public final class EbTxStore implements AutoCloseable {
       // So: reopen and retry exactly once. The trigger does not need to be known to make the
       // recovery correct — whatever closed the channel, a store that heals is strictly better than
       // one that wedges a consensus path. A second failure is real and propagates.
-      reopenAfterClose(channelDied, slot);
+      reopenAfterClose(snapshot, channelDied, slot);
       try {
         append(record, slot, hash);
       } catch (IOException stillBroken) {
@@ -281,13 +281,26 @@ public final class EbTxStore implements AutoCloseable {
 
   /**
    * Replace a closed channel with a freshly opened one over the same file, re-deriving the append
-   * cursor and index by scanning what is durably on disk.
+   * cursor and index by scanning what is durably on disk. {@code synchronized} so a concurrent
+   * {@link #put} / {@link #retainAll} self-heal and a {@link #read} self-heal (WS96 b) can never
+   * reopen the file at the same time; reentrant, so {@link #put}'s own (already-synchronized) call
+   * site is unaffected.
    *
    * <p>Scanning rather than trusting {@link #writeOffset} is deliberate: the channel died mid-write
    * for all we know, so the last record may be torn. {@link #scan} stops at the last intact record,
    * which is precisely the cursor a fresh open would have produced.
+   *
+   * @param observed the {@link Snapshot} the caller saw die (from {@link #read}, the value it read
+   *     before the failing operation; from {@link #put}, the current field — equivalent, since
+   *     {@code put} holds this monitor for the whole call). If {@link #snapshot} has already moved
+   *     past it by the time this acquires the monitor, another thread's self-heal (or a prune)
+   *     already republished a fresh one — nothing to redo.
    */
-  private void reopenAfterClose(ClosedChannelException cause, long slot) {
+  private synchronized void reopenAfterClose(
+      Snapshot observed, ClosedChannelException cause, long slot) {
+    if (snapshot != observed) {
+      return;
+    }
     try {
       FileChannel reopened =
           FileChannel.open(
@@ -358,13 +371,27 @@ public final class EbTxStore implements AutoCloseable {
         }
         return Optional.of(decode(buf, key.ebHashHex(), slot));
       } catch (java.nio.channels.ClosedChannelException replaced) {
-        // A concurrent pruneBelow published a rewritten file and closed this one; retry against the
-        // fresh snapshot, which carries the surviving records at their new offsets. An unchanged
-        // snapshot means the STORE was closed, not the file replaced — nothing to retry against.
-        if (current == snapshot || attempt >= 16) {
+        // WS96 (b): a dead channel does not always mean a concurrent pruneBelow already published
+        // a fresh snapshot to retry against — e.g. this reader's OWN thread was interrupted while
+        // blocked on this InterruptibleChannel, which closes it for every caller, and a read-only
+        // boot replay (SettledSinkReplay#rebuild) never calls put(), so nothing else was ever going
+        // to self-heal it the way put() already does (the documented 2026-09-03 fix, "a store that
+        // heals is strictly better than one that wedges a consensus path"). An unchanged snapshot
+        // (current == snapshot) used to be read as "the store itself was closed" and refuse
+        // immediately; it actually just means nobody has reopened it YET — so reopen it here,
+        // exactly as put() would, before giving up. Proven: a WS92 refold's fast-restart replay hit
+        // this exact StorageException for an EB body an independent out-of-band scan showed was
+        // present, complete and CRC-valid on disk (7346 records, clean EOF, no torn tail) — data
+        // this bug refused to serve back.
+        if (attempt >= 16) {
           throw new StorageException(
               "reading EB tx bodies at slot " + slot + " from " + dir, replaced);
         }
+        if (current == snapshot) {
+          reopenAfterClose(current, replaced, slot);
+        }
+        // else: a concurrent self-heal/prune already republished a fresh snapshot; the next loop
+        // iteration re-reads `snapshot` and retries against it.
       } catch (IOException e) {
         throw new StorageException("reading EB tx bodies at slot " + slot + " from " + dir, e);
       }
