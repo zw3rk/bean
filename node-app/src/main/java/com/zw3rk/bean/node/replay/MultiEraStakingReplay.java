@@ -18,8 +18,10 @@ package com.zw3rk.bean.node.replay;
 
 import com.zw3rk.bean.consensus.SegwitBlock;
 import com.zw3rk.bean.consensus.TPraosHeader;
+import com.zw3rk.bean.consensus.leios.LeiosSpecPin;
 import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.Cert;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
@@ -29,6 +31,7 @@ import com.zw3rk.bean.ledger.conway.TxLevelProjection;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
 import com.zw3rk.bean.network.protocols.era.Era;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
@@ -180,11 +183,37 @@ public final class MultiEraStakingReplay {
     // regular flow — not nothing (A-HIGH/A-MED-08 below). One decode per body, via the era's value
     // domain — no era-specific body decoder needed.
     List<byte[]> segments = block.segments();
-    List<byte[]> bodies = block.transactionBodies();
-    Set<Integer> invalid =
-        segments.size() > INVALID_TX_SEGMENT
-            ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))
-            : Set.of();
+    List<byte[]> bodies;
+    Set<Integer> invalid;
+    if (segments.size() == 1) {
+      // WS96 (a): a CIP-176 non-segregated Dijkstra body (exactly one segment — the same test
+      // BlockView.isNonSegregatedDijkstra() uses) is NOT an array of transaction_body items; it is
+      // the whole block_body array ([[* block_transaction], leios_certificate/nil,
+      // peras_certificate/nil] under w36). SegwitBlock.transactionBodies() fed that array through
+      // TxPartGrammar.items as if its top-level fields WERE transaction bodies, so every real block
+      // refused with "expected major type 5 but found major type 4/7" (the transactions array and
+      // the two nil certificate slots) and folded none of its actual transactions. Reuse the same
+      // reader the live follow path uses for this shape (ConwayShapedBody.of ->
+      // ConwayBlockBody#decodeNonSegregated, Dijkstra decoder version 12 — WS75 + WS84) so this
+      // offline replay and production can never disagree on what a Dijkstra body contains.
+      ConwayBlockBody nonSegregated =
+          ConwayBlockBody.decodeNonSegregated(segments.get(0), LeiosSpecPin.ERA_PROTOCOL_MAJOR);
+      List<ConwayBlockBody.BlockTransaction> txs = nonSegregated.transactions();
+      bodies = new ArrayList<>(txs.size());
+      invalid = new HashSet<>();
+      for (int i = 0; i < txs.size(); i++) {
+        bodies.add(txs.get(i).bodyBytes());
+        if (!txs.get(i).valid()) {
+          invalid.add(i);
+        }
+      }
+    } else {
+      bodies = block.transactionBodies();
+      invalid =
+          segments.size() > INVALID_TX_SEGMENT
+              ? ConwayTx.decodeInvalidTransactions(segments.get(INVALID_TX_SEGMENT))
+              : Set.of();
+    }
     // A pre-Conway body cannot carry sub_transactions (body key 23 arrived with Dijkstra), so the
     // projection is not consulted at all there — the pre-Conway path stays exactly as it is.
     TxLevelProjection levelsHere = preConway ? TxLevelProjection.CONWAY : levels;
