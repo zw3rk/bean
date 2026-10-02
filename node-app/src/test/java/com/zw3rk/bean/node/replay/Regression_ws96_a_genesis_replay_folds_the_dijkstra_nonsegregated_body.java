@@ -29,8 +29,8 @@ import org.junit.jupiter.api.Test;
  * [[*block_transaction], leios_certificate/nil, peras_certificate/nil]}) through {@code
  * TxPartGrammar.items} as if it were an array of {@code transaction_body} items: each of its 3
  * top-level fields was then handed to {@code ConwayTx#decodeBody} as a "transaction body" and
- * refused ("expected major type 5 but found major type 4" for the {@code transactions} array,
- * "... 7" for the two {@code nil} certificate slots) — so a real Dijkstra block folded ZERO of its
+ * refused ("expected major type 5 but found major type 4" for the {@code transactions} array, "...
+ * 7" for the two {@code nil} certificate slots) — so a real Dijkstra block folded ZERO of its
  * actual transactions and recorded 3 σ-fold drops instead of the block's real stake effects (WS94
  * report §2, the three {@code σ DIVERGENCE: staking-replay dropped a transaction} lines logged for
  * block 86463).
@@ -44,9 +44,9 @@ import org.junit.jupiter.api.Test;
  * path.
  *
  * <p>Real magic-164 data: block 4255 (slot 86463), the first Dijkstra block — the same fixture
- * {@link Regression_ws94_genesis_replay_uses_the_eras_epoch_order} already folds. That test does not
- * catch this: none of its assertions depend on block 86463's transactions (OWNER is untouched by
- * them), so it passed green with every one of them silently dropped.
+ * {@link Regression_ws94_genesis_replay_uses_the_eras_epoch_order} already folds. That test does
+ * not catch this: none of its assertions depend on block 86463's transactions (OWNER is untouched
+ * by them), so it passed green with every one of them silently dropped.
  */
 final class Regression_ws96_a_genesis_replay_folds_the_dijkstra_nonsegregated_body {
 
