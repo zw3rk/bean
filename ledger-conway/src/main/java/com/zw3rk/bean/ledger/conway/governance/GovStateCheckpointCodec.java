@@ -147,6 +147,10 @@ public final class GovStateCheckpointCodec {
    * GovState#postSnapshotProposalIds} already restricts to ids that carry meta <em>and</em> remain
    * tabled — the invariant {@link GovState#applyAll} maintains (meta is added only alongside
    * tabling, and {@link GovState#removeProposals} drops both together), so this is exhaustive.
+   * Since WS87 this also persists meta for a snapshot-tabled proposal when the boot path attached
+   * it via {@link GovState#withProposalMeta} — no change needed here, {@code
+   * postSnapshotProposalIds} already generalises to "every meta-carrying tabled id", not only
+   * followed-block ones.
    */
   private static Map<GovActionId, ProposalMeta> metaMapOf(GovState gov) {
     Map<GovActionId, ProposalMeta> out = new LinkedHashMap<>();

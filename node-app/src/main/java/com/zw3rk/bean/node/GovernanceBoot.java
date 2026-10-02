@@ -729,7 +729,7 @@ final class GovernanceBoot {
           snapshotUtxo != null
               ? (govSeed != null
                   ? new GovernanceTracker(
-                      govSeed.seed().govState(),
+                      withSnapshotProposalMeta(govSeed.seed().govState(), snapshotStateBytes),
                       seedVoteDelegation,
                       govEpochs::epochOf,
                       liveGovActionLifetime)
@@ -864,6 +864,34 @@ final class GovernanceBoot {
             govEpochs,
             basePoint,
             treasury));
+  }
+
+  /**
+   * WS87: attach each snapshot-tabled proposal's byte-exact {@link GovState.ProposalMeta} to the
+   * freshly-{@link GovState#seeded} governance state, so a later checkpoint ({@code
+   * GovStateCheckpointCodec}) persists it like any followed-block proposal's meta — closing the gap
+   * where a TRUST resume that does not re-read the snapshot's raw bytes could not serve a
+   * snapshot-tabled proposal's procedure in {@code GetProposals} (reports/WS82.md (d)).
+   * Best-effort, like the sibling {@code bindProposals}/{@code bindSnapshotPulser} wiring this
+   * mirrors: a decode hiccup leaves {@code gov} unchanged (the prior, pre-WS87 behaviour for that
+   * boot), never stalls the node.
+   */
+  private static GovState withSnapshotProposalMeta(GovState gov, byte[] snapshotStateBytes) {
+    if (snapshotStateBytes == null) {
+      return gov;
+    }
+    try {
+      return gov.withProposalMeta(
+          SnapshotGovStateLoader.decodeProposalMeta(
+              SnapshotLoader.rawConwayGovState(snapshotStateBytes)));
+    } catch (RuntimeException e) {
+      LOG.log(
+          System.Logger.Level.WARNING,
+          "snapshot proposal meta unavailable (a TRUST resume without the snapshot state would not"
+              + " serve these proposals' procedures): "
+              + e);
+      return gov;
+    }
   }
 
   /**

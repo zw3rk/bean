@@ -51,10 +51,13 @@ public final class GovState {
    * gasExpiresAfter} = {@code gasProposedIn + govActionLifetime}, cardano-ledger {@code
    * Gov.addAction}), and the <b>verbatim</b> {@code proposal_procedure} CBOR captured from the
    * tabling tx body (byte-exact, including the anchor the typed {@link ProposalProcedure} drops).
-   * Recorded only for proposals tabled by a <em>followed</em> block (a snapshot-tabled proposal is
-   * served verbatim from the snapshot, so it needs no meta here) — this is what lets the N2C {@code
-   * GetProposals} reply re-serialise a byte-exact GovActionState for a post-snapshot proposal,
-   * closing residual 2.
+   * {@link #applyAll} records it only for proposals tabled by a <em>followed</em> block (a
+   * snapshot-tabled proposal served from an in-memory snapshot needs no meta — it is served
+   * verbatim from that snapshot instead); {@link #withProposalMeta} (WS87) additively attaches it
+   * for a snapshot-tabled proposal too, once at boot, so a TRUST resume that lacks the in-memory
+   * snapshot can still serve it. This is what lets the N2C {@code GetProposals} reply re-serialise
+   * a byte-exact GovActionState for a post-snapshot proposal (closing residual 2) and, after WS87,
+   * for a snapshot-tabled one surviving a TRUST resume.
    */
   public record ProposalMeta(long proposedIn, long expiresAfter, byte[] rawProcedure) {
     public ProposalMeta {
@@ -89,8 +92,10 @@ public final class GovState {
       Map<GovActionId, ProposalProcedure> tabled, Map<GovActionId, Map<Voter, Vote>> votes) {
     Map<GovActionId, VoteTable> copied = new LinkedHashMap<>();
     votes.forEach((id, perVoter) -> copied.put(id, VoteTable.flat(perVoter)));
-    // Snapshot-seeded proposals carry no per-proposal meta — they are served verbatim from the
-    // snapshot's GovActionState bytes, not re-serialised from this state.
+    // Snapshot-seeded proposals carry no per-proposal meta by default — they are served verbatim
+    // from the snapshot's GovActionState bytes, not re-serialised from this state. The caller may
+    // attach it anyway via withProposalMeta (WS87), so it survives a checkpoint even when the
+    // snapshot's own bytes are not re-read (a TRUST resume).
     return new GovState(new LinkedHashMap<>(tabled), copied, Map.of());
   }
 
@@ -98,10 +103,11 @@ public final class GovState {
    * Restore a governance state from its fully-decomposed checkpoint fields — the inverse of {@link
    * #tabledProposals()} / {@link #votes()} / {@link #proposalMeta(GovActionId)} — used by {@code
    * GovStateCheckpointCodec} (#157 WP-A, {@code lode/plan/157-ledger-checkpoint-resume.md}) to
-   * reconstruct an exact {@code GovState} on node restart. Unlike {@link #seeded}, this also
-   * restores the per-proposal {@link ProposalMeta} a followed-block-tabled proposal carries — the
-   * gap {@link #seeded} deliberately leaves empty (a snapshot-tabled proposal has no meta by
-   * construction). Defensive copies are taken of every input collection.
+   * reconstruct an exact {@code GovState} on node restart. Unlike {@link #seeded}, this restores
+   * whatever {@link ProposalMeta} the checkpoint recorded for each tabled id — a followed-block
+   * proposal always had it; a snapshot-tabled one has it only if {@link #withProposalMeta} (WS87)
+   * attached it before the checkpoint was written (an older checkpoint has none, same as {@link
+   * #seeded}). Defensive copies are taken of every input collection.
    */
   public static GovState restore(
       Map<GovActionId, ProposalProcedure> tabled,
@@ -111,6 +117,33 @@ public final class GovState {
     votes.forEach((id, perVoter) -> copiedVotes.put(id, VoteTable.flat(perVoter)));
     return new GovState(
         new LinkedHashMap<>(tabled), copiedVotes, new LinkedHashMap<>(proposalMeta));
+  }
+
+  /**
+   * A new {@code GovState} with {@code meta} attached for already-tabled ids (WS87) — closes the
+   * gap {@link #seeded}'s own javadoc names: a snapshot-tabled proposal is normally served verbatim
+   * from the snapshot held in memory at boot, but that source is unavailable on a TRUST resume that
+   * does not re-read the snapshot. Called once at boot, right after {@link #seeded}, with each
+   * snapshot-tabled proposal's own byte-exact meta (its {@code gasProposedIn}/{@code
+   * gasExpiresAfter}/verbatim procedure, {@code SnapshotGovStateLoader.decodeProposalMeta}), so
+   * {@link #proposalMeta(GovActionId)} is populated uniformly for every tabled proposal regardless
+   * of origin — which {@link com.zw3rk.bean.ledger.conway.governance.GovStateCheckpointCodec}
+   * then persists for every tabled id, not only followed-block ones, closing the TRUST-resume gap.
+   * An id in {@code meta} that is not (or no longer) tabled is ignored (defensive: the normal
+   * caller only ever supplies ids this same boot step just tabled via {@link #seeded}).
+   */
+  public GovState withProposalMeta(Map<GovActionId, ProposalMeta> meta) {
+    if (meta.isEmpty()) {
+      return this;
+    }
+    Map<GovActionId, ProposalMeta> newMeta = new LinkedHashMap<>(proposalMeta);
+    meta.forEach(
+        (id, m) -> {
+          if (tabled.containsKey(id)) {
+            newMeta.put(id, m);
+          }
+        });
+    return new GovState(tabled, votes, newMeta);
   }
 
   /**
@@ -339,9 +372,11 @@ public final class GovState {
   }
 
   /**
-   * The gov-action ids of proposals tabled by a followed block that carry byte-exact {@link
-   * ProposalMeta}, in tabling (insertion) order — so the served {@code GetProposals} Seq appends them
-   * after the snapshot proposals in {@code proposalsActions} order. Only ids still tabled are
+   * The gov-action ids that carry byte-exact {@link ProposalMeta}, in insertion order. Historically
+   * only a followed-block-tabled proposal carried meta (hence the name) — so the served {@code
+   * GetProposals} Seq appended these after the snapshot proposals in {@code proposalsActions}
+   * order; since WS87 a snapshot-tabled proposal can carry meta too ({@link #withProposalMeta},
+   * attached once at boot), so this may also include snapshot-origin ids. Only ids still tabled are
    * included (an enacted/expired one was dropped by {@link #removeProposals}).
    */
   public java.util.List<GovActionId> postSnapshotProposalIds() {

@@ -621,6 +621,34 @@ public final class SnapshotGovStateLoader {
   }
 
   /**
+   * WS87: each snapshot-tabled proposal's full byte-exact {@link GovState.ProposalMeta} — {@code
+   * gasProposedIn}/{@code gasExpiresAfter}/the verbatim {@code gasProposalProcedure} — the same
+   * three fields {@link #decodeProposedIn} and {@link #loadProposalGovActionStatesRaw} individually
+   * expose from the same verbatim {@code GovActionState}, combined so {@link
+   * GovState#withProposalMeta} can attach them at boot. Closes the governance-checkpoint gap
+   * (reports/WS82.md (d)): without this, a TRUST resume that does not re-read the snapshot's raw
+   * bytes cannot serve a snapshot-tabled proposal's procedure in {@code GetProposals} at all.
+   */
+  public static Map<GovActionId, GovState.ProposalMeta> decodeProposalMeta(
+      byte[] rawConwayGovState) {
+    Map<GovActionId, GovState.ProposalMeta> out = new LinkedHashMap<>();
+    loadProposalGovActionStatesRaw(rawConwayGovState)
+        .forEach(
+            (id, raw) -> {
+              CborReader g = new CborReader(MemorySegment.ofArray(raw));
+              g.readArrayHeader(); // [gasId, cc votes, drep votes, spo votes, procedure, in, after]
+              for (int i = 0; i < 4; i++) {
+                g.skipValue();
+              }
+              byte[] procedure = g.readRawItem().toArray(ValueLayout.JAVA_BYTE);
+              long proposedIn = g.readUInt();
+              long expiresAfter = g.readUInt();
+              out.put(id, new GovState.ProposalMeta(proposedIn, expiresAfter, procedure));
+            });
+    return out;
+  }
+
+  /**
    * Assemble the per-epoch RATIFY inputs ({@link Inputs}) from the decoded snapshot seed + the
    * committee hot-credential authorisations + the epoch being entered — the bridge from the
    * snapshot decoders to {@link GovernanceEnactment#enactForEpoch}. Pure and unit/real-data
