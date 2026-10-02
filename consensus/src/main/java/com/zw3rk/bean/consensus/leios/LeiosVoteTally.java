@@ -308,12 +308,12 @@ public final class LeiosVoteTally {
     for (int seat = 0; seat < committeeKeys.size(); seat++) {
       if (seat != voterId && verifiesUnder(prepared.get(), seat)) {
         long signerStake = committee.member(seat).map(LeiosCommittee.Member::stake).orElse(0L);
-        // Same predicate, same verdict as before — the seat now rides out either way so the drop
-        // line can name the pool that signed (observability only; nothing about acceptance moves).
-        int verdict =
-            withinDriftTolerance(claimedStake, signerStake)
-                ? seat // recovered: a near-equal-weight σ-drift permutation of this seat
-                : RESOLVE_UNRECOVERABLE; // verified but implausibly distant — inconsistent, reject
+        // L-VOTEID: fail closed on the CLAIM. The voter_id is not signed (upstream signLeiosVote
+        // signs the RB hash only), so a signature that verifies only under ANOTHER seat is never
+        // accepted for the claimed one — upstream validateLeiosVote checks the claimed seat's key
+        // alone (ouroboros-consensus 27fa649f LeiosDemoTypes.hs:1206-1226). The verifying seat
+        // still rides out, so the drop line names the pool that signed.
+        int verdict = RESOLVE_UNRECOVERABLE;
         return new Resolution(verdict, seat);
       }
     }
@@ -572,9 +572,9 @@ public final class LeiosVoteTally {
    * names the NETWORK seats (the {@code voter_id}s the votes asserted) so a verifier resolves each
    * bit against ITS committee back to the signing pool (WP16).
    *
-   * <p><b>This node's own seat.</b> bean emitted an invalid certificate onto the testnet respin
-   * net (block 98458, slot 2802185) and every honest node rejected it. Every PEER vote is keyed by
-   * its wire {@code voter_id} — the network's seat — so its bit resolves correctly against any
+   * <p><b>This node's own seat.</b> bean emitted an invalid certificate onto the testnet respin net
+   * (block 98458, slot 2802185) and every honest node rejected it. Every PEER vote is keyed by its
+   * wire {@code voter_id} — the network's seat — so its bit resolves correctly against any
    * verifier's committee. This node's own vote ({@link #offerOwn}) is the one exception: it is
    * stamped with this node's LOCAL seat, because a node cannot learn its own seat in the network's
    * ordering. When recovery has fired (recovered or unrecoverable votes present), the two orderings
@@ -601,7 +601,11 @@ public final class LeiosVoteTally {
       return Optional.empty();
     }
     java.util.NavigableMap<Integer, Accepted> bits = signatures;
-    if (ownSeat >= 0 && (recoveredVotes > 0 || unrecoverableVotes > 0)) {
+    // L-VOTEID: the unrecoverable count no longer drops the own bit — any peer can raise it with
+    // one re-stamped vote and so suppress this node's certification. With recovery retired,
+    // recoveredVotes stays 0 and this guard never fires: the own bit is safe only while this
+    // node's seat order equals the network's (exact σ; WS60 §5, WS72).
+    if (ownSeat >= 0 && recoveredVotes > 0) {
       // This node's own seat is the ONE bit not in network space, and recovery firing is direct
       // evidence that the two spaces differ here. Drop it and re-check quorum on what remains.
       bits = new TreeMap<>(signatures);
