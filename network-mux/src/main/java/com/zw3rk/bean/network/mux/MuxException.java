@@ -19,22 +19,51 @@ package com.zw3rk.bean.network.mux;
 /** Signals a mux/bearer transport failure (I/O error, EOF, or a closed channel). */
 public final class MuxException extends RuntimeException {
 
-  /** The protocol/channel id whose CLEAN close produced this, or -1 for any other transport fault. */
+  /**
+   * The protocol/channel id whose CLEAN close produced this, or -1 for any other transport fault.
+   */
   private final int closedChannelId;
+
+  /**
+   * Whether this is a peer EOF that landed exactly on an SDU frame boundary — see {@link
+   * #peerClosed}.
+   */
+  private final boolean idlePeerClose;
 
   public MuxException(String message) {
     super(message);
     this.closedChannelId = -1;
+    this.idlePeerClose = false;
   }
 
   public MuxException(String message, Throwable cause) {
     super(message, cause);
     this.closedChannelId = -1;
+    this.idlePeerClose = false;
   }
 
   private MuxException(String message, int closedChannelId) {
     super(message);
     this.closedChannelId = closedChannelId;
+    this.idlePeerClose = false;
+  }
+
+  private MuxException(String message, boolean idlePeerClose) {
+    super(message);
+    this.closedChannelId = -1;
+    this.idlePeerClose = idlePeerClose;
+  }
+
+  /**
+   * A peer EOF during an SDU read, carrying the same typed-marker discipline as {@link
+   * #channelClosed}: {@code read == 0} means the FIN landed exactly on a frame boundary — the peer
+   * finished what it was saying and hung up — while {@code read > 0} is a truncated SDU, which is
+   * abnormal. Consumers must not re-derive that from the message text.
+   */
+  public static MuxException peerClosed(int read, int len) {
+    return new MuxException(
+        "bearer reached end of stream (peer closed) after " + read + "/" + len + " bytes",
+        read == 0);
   }
 
   /**
@@ -49,5 +78,15 @@ public final class MuxException extends RuntimeException {
   /** The cleanly-closed channel id, or -1 if this is not a channel-close. */
   public int closedChannelId() {
     return closedChannelId;
+  }
+
+  /**
+   * True iff this is a peer EOF that arrived on an SDU frame boundary (nothing half-read). On a
+   * bearer whose clients are one-shot — an N2C tool that queries and exits — that is the normal end
+   * of every session, not a fault. Walks nothing: see {@link Mux#idlePeerClose} for the cause-chain
+   * search a caller needs when the throw may have been wrapped.
+   */
+  public boolean idlePeerClose() {
+    return idlePeerClose;
   }
 }

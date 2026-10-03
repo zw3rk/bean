@@ -84,8 +84,7 @@ public final class StreamBearer implements MuxBearer {
         if (n < 0) {
           // Clean peer close (FIN): EOF mid-read. `read`/`len` show whether it landed on a frame
           // boundary (read==0, an idle close) or mid-frame (a truncated SDU — abnormal).
-          throw new MuxException(
-              "bearer reached end of stream (peer closed) after " + read + "/" + len + " bytes");
+          throw MuxException.peerClosed(read, len);
         }
         if (n == 0) {
           zeroReads++;

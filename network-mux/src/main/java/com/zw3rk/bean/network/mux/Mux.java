@@ -64,8 +64,8 @@ public final class Mux implements AutoCloseable {
    * refuses an SDU naming any id outside {@code 0..MAX_KNOWN_PROTOCOL} and outside the Leios range
    * (see {@link #N2N_PROTOCOLS} / {@link #N2C_PROTOCOLS} for the per-bearer allow-list) rather than
    * allocating a channel for it — otherwise a peer could name tens of thousands of distinct
-   * protocol ids and force us to allocate (and buffer into) a channel for each, a pre-authentication
-   * heap-exhaustion DoS (MUX-1).
+   * protocol ids and force us to allocate (and buffer into) a channel for each, a
+   * pre-authentication heap-exhaustion DoS (MUX-1).
    */
   private static final int MAX_KNOWN_PROTOCOL = 10;
 
@@ -178,6 +178,14 @@ public final class Mux implements AutoCloseable {
   // Diagnostic only: a human label for the remote end + direction (e.g. "out 1.2.3.4:3001" /
   // "in 5.6.7.8:54xxx"), surfaced in the ingress-termination log so a drop names WHO + which way.
   private volatile String peerLabel = "?";
+
+  /**
+   * Whether this bearer serves LOCAL one-shot clients (the N2C server). Such a client connects,
+   * runs one query, and closes — so a peer EOF on a frame boundary is the normal end of every
+   * session here, not a fault worth a WARNING. See {@link #quietTermination}.
+   */
+  private volatile boolean localClient;
+
   // The owning socket when built by connectTcp — lets a caller retune the read timeout after
   // construction (e.g. a short handshake gate raised to the steady-state timeout once connected).
   private volatile Socket socket;
@@ -342,6 +350,16 @@ public final class Mux implements AutoCloseable {
   /** The current peer label ({@code "?"} until {@link #peerLabel(String)} is set). */
   public String peerLabel() {
     return peerLabel;
+  }
+
+  /**
+   * Mark this bearer as serving local one-shot clients (the N2C server), so a routine
+   * end-of-session close is not logged as a connection fault. Fluent, like {@link
+   * #peerLabel(String)}; N2N bearers never set it and are unaffected.
+   */
+  public Mux localClient() {
+    this.localClient = true;
+    return this;
   }
 
   /**
@@ -696,7 +714,7 @@ public final class Mux implements AutoCloseable {
       // REFUSAL itself is still recorded in the ProtocolViolationLog (#53), so adversary
       // observability is unaffected — this only drops the redundant per-connection churn line.
       // Everything that DID converse (sdus > 1, or a peer-initiated drop) still logs the one-liner.
-      if (!quietTermination(sdus, closedLocally)) {
+      if (!quietTermination(sdus, closedLocally, localClient, idlePeerClose(terminated))) {
         // who closed it (local churn vs peer reset/EOF) + a per-channel activity summary naming
         // which
         // mini-protocols were live (and which never spoke) when it dropped.
@@ -852,8 +870,34 @@ public final class Mux implements AutoCloseable {
    * the predicate is unit-tested without driving a live bearer. The refusal itself is still counted
    * in the ProtocolViolationLog (#53); this governs only the redundant connection-churn one-liner.
    */
-  static boolean quietTermination(long sdus, boolean closedLocally) {
-    return sdus == 0 || (sdus == 1 && closedLocally);
+  static boolean quietTermination(
+      long sdus, boolean closedLocally, boolean localClient, boolean idlePeerClose) {
+    return sdus == 0
+        || (sdus == 1 && closedLocally)
+        // A local one-shot client that finished its exchange and hung up on a frame boundary. This
+        // is how EVERY N2C session ends, so warning per connection buried the log: one tool
+        // polling the node at 33 queries/s produced 238k of the 264k lines in a two-hour window,
+        // i.e. ~720 MB/day, and left the line anonymous ("mux[?]") because the N2C accept path set
+        // no peer label either. A TRUNCATED close (read > 0 ⇒ idlePeerClose false) still warns, so
+        // a client dying mid-frame is as visible as before, and N2N is untouched.
+        || (localClient && idlePeerClose);
+  }
+
+  /**
+   * Whether {@code terminated} is — anywhere in its cause chain — a peer EOF on an SDU frame
+   * boundary ({@link MuxException#idlePeerClose}). Walked rather than tested on the head because
+   * the bearer wraps an {@link java.io.IOException} cause around some throws.
+   */
+  private static boolean idlePeerClose(Throwable terminated) {
+    for (Throwable c = terminated; c != null; c = c.getCause()) {
+      if (c instanceof MuxException mux && mux.idlePeerClose()) {
+        return true;
+      }
+      if (c.getCause() == c) {
+        break; // guard a self-referential cause
+      }
+    }
+    return false;
   }
 
   /**

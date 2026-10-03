@@ -42,6 +42,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.HexFormat;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * The Node-to-Client server: a local node socket (a Unix domain socket) that a local client such as
@@ -56,8 +57,7 @@ import java.util.concurrent.Semaphore;
  */
 public final class NodeToClientServer implements AutoCloseable {
 
-  private static final System.Logger LOG =
-      System.getLogger(NodeToClientServer.class.getName());
+  private static final System.Logger LOG = System.getLogger(NodeToClientServer.class.getName());
 
   /** N2C mini-protocol ids. */
   private static final int HANDSHAKE = 0;
@@ -84,6 +84,9 @@ public final class NodeToClientServer implements AutoCloseable {
    * SocketChannel}-derived streams don't honour {@code setSoTimeout}, so a watchdog enforces it.
    */
   private volatile int handshakeTimeoutMillis = 10_000;
+
+  /** Monotonic per-connection ordinal — the identity in a unix socket's mux peer label. */
+  private final AtomicLong sessions = new AtomicLong();
 
   /** Shorten the handshake timeout (ms) — package-private, for tests. */
   void handshakeTimeoutMillis(int ms) {
@@ -161,7 +164,9 @@ public final class NodeToClientServer implements AutoCloseable {
         e.addSuppressed(cleanup);
       }
       throw new IOException(
-          "n2c: could not restrict the N2C socket to 0600 on " + socketPath + " — refusing to"
+          "n2c: could not restrict the N2C socket to 0600 on "
+              + socketPath
+              + " — refusing to"
               + " serve an unauthenticated socket world-accessible",
           e);
     }
@@ -225,6 +230,11 @@ public final class NodeToClientServer implements AutoCloseable {
               new StreamBearer(Channels.newInputStream(channel), Channels.newOutputStream(channel)),
               Mux.DEFAULT_WRITE_TIMEOUT_MILLIS,
               Mux.N2C_PROTOCOLS);
+      // Every other Mux names its peer (the dialer "out host:port", RelayServer "in <remote>");
+      // this one did not, so an N2C connection logged as the anonymous "mux[?]" and could not be
+      // attributed to a client at all. A unix socket has no useful remote address, so the ordinal
+      // IS the identity: it correlates the accept, the session, and the termination line.
+      mux.peerLabel("n2c#" + sessions.incrementAndGet()).localClient();
       mux.start();
       // HS-1: bound the handshake — a watchdog closes the channel if the client does not complete
       // it
