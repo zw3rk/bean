@@ -88,18 +88,23 @@ final class Regression_ws87_stakedistribution2_dijkstra_bls_key {
         new StakingQueryCodec.IndividualPoolStake(
             h28(0x07), 250, h32(0x99), Optional.of(rawBlsKey()));
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000, false);
-    // Identical to the Conway-only convenience constructor's output: the BLS key is ignored.
+    // d93c6546 PoolDistr.hs:89-91 has NO era gate at all (the shape is blsKey-presence only, see
+    // Regression_ws101_pooldistr_d93c6546_form); this is bean's OWN, additional back-compat gate:
+    // a dijkstra=false caller always gets the 3-field form, even if a BLS key somehow ended up on
+    // a pre-Dijkstra pool's record (no real Conway-era pool can register one). Identical to the
+    // Conway-only convenience constructor's output.
     var withoutKey = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 250, h32(0x99));
     assertArrayEquals(
         StakingQueryCodec.encodePoolDistr(List.of(withoutKey), 1000),
         out,
-        "a registered BLS key must not leak into the Conway (version < 12) form");
+        "dijkstra=false must force the 3-field form regardless of a registered BLS key"
+            + " (bean's own back-compat gate, WS101)");
     com.zw3rk.bean.cbor.CborReader r =
         new com.zw3rk.bean.cbor.CborReader(java.lang.foreign.MemorySegment.ofArray(out));
     r.readArrayHeader(); // [map, total]
     r.readMapHeader();
     r.readByteString(); // pool id
-    assertEquals(3, r.readArrayHeader(), "Conway (dijkstra=false): 3-element IndividualPoolStake");
+    assertEquals(3, r.readArrayHeader(), "dijkstra=false: 3-element IndividualPoolStake");
   }
 
   @Test
@@ -119,16 +124,19 @@ final class Regression_ws87_stakedistribution2_dijkstra_bls_key {
   }
 
   @Test
-  void dijkstraWithNoRegisteredKeyIsTheEmptyArray() {
+  void dijkstraWithNoRegisteredKeyIsTheThreeFieldForm() {
+    // owner approval 2026-10-03 (WS101: PoolDistr d93c6546 form): d93c6546 PoolDistr.hs:89-91 has
+    // no era gate — SNothing contributes NO 4th item at all, not even an empty array. The previous
+    // 4-field-with-0x80 expectation matched a8202cd7f3/the stale 27fa649f golden, not the deployed
+    // d93c6546 ledger both w38a and w39 run (reports/WS100.md P1).
     var ips = new StakingQueryCodec.IndividualPoolStake(h28(0x07), 250, h32(0x99));
     byte[] out = StakingQueryCodec.encodePoolDistr(List.of(ips), 1000, true);
     String pool = "581c" + "07".repeat(28);
     String ratio = "d81e82 01 04";
     String total = "18fa";
     String vrf = "5820" + "99".repeat(32);
-    String bls = "80"; // StrictMaybe BlsKey: SNothing = [] (0x80)
     String activeTotal = "18fa";
-    assertArrayEquals(hex("82 a1" + pool + "84" + ratio + total + vrf + bls + activeTotal), out);
+    assertArrayEquals(hex("82 a1" + pool + "83" + ratio + total + vrf + activeTotal), out);
   }
 
   // ---- end-to-end through SnapshotNodeQueryState ----------------------------------------------
