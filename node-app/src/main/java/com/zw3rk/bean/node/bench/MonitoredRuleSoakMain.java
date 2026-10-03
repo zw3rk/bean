@@ -26,6 +26,7 @@ import com.zw3rk.bean.diagnostics.checkpoint.LedgerCheckpointResume;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotLedgerStateFactory;
 import com.zw3rk.bean.diagnostics.snapshot.SnapshotUtxoStores;
 import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Enact;
 import com.zw3rk.bean.ledger.conway.LedgerPoint;
 import com.zw3rk.bean.ledger.conway.MonitoredRule;
@@ -73,6 +74,9 @@ import java.util.Optional;
  *   --network &lt;name&gt;   preview | preprod | mainnet
  *   --out &lt;file&gt;       JSON report
  *   --work &lt;dir&gt;       optional UTxO cache (a legacy utxo.idx pair is rebuilt, not reopened)
+ *   --sigma-out &lt;file&gt; optional per-boundary sigma dump ({@link SigmaOracleCapture})
+ *   --sigma-watch &lt;file&gt; optional credentials ({@code key:<hex>} / {@code script:<hex>}, one
+ *                       per line) whose credit and balance each sigma row records
  * </pre>
  */
 public final class MonitoredRuleSoakMain {
@@ -89,6 +93,7 @@ public final class MonitoredRuleSoakMain {
     Path out = null;
     Path work = null;
     Path sigmaOut = null;
+    Path sigmaWatch = null;
     String network = "preview";
     for (int i = 0; i + 1 < args.length; i += 2) {
       switch (args[i]) {
@@ -98,6 +103,7 @@ public final class MonitoredRuleSoakMain {
         case "--work" -> work = Path.of(args[i + 1]);
         case "--network" -> network = args[i + 1];
         case "--sigma-out" -> sigmaOut = Path.of(args[i + 1]);
+        case "--sigma-watch" -> sigmaWatch = Path.of(args[i + 1]);
         default -> throw new IllegalArgumentException("unknown argument: " + args[i]);
       }
     }
@@ -105,7 +111,7 @@ public final class MonitoredRuleSoakMain {
       LOG.log(
           System.Logger.Level.WARNING,
           "usage: monitoredSoak --snapshot <dir> --chunks <dir> --network <net> --out <report.json>"
-              + " [--work <dir>] [--sigma-out <sigma.json>]");
+              + " [--work <dir>] [--sigma-out <sigma.json>] [--sigma-watch <credentials>]");
       System.exit(2);
       return;
     }
@@ -115,7 +121,8 @@ public final class MonitoredRuleSoakMain {
     }
     NativeCrypto.requireLibsodiumEd25519();
     NativeCrypto.installLibsodiumBlake2b();
-    int code = run(snapshot, chunks, network, out, work, sigmaOut);
+    List<Credential> watch = sigmaWatch == null ? List.of() : watchList(sigmaWatch);
+    int code = run(snapshot, chunks, network, out, work, sigmaOut, watch);
     System.exit(code);
   }
 
@@ -125,6 +132,29 @@ public final class MonitoredRuleSoakMain {
   }
 
   static int run(Path snapshot, Path chunks, String network, Path out, Path work, Path sigmaOut)
+      throws IOException {
+    return run(snapshot, chunks, network, out, work, sigmaOut, List.of());
+  }
+
+  /** The {@code --sigma-watch} file: one credential per line, blank lines and {@code #} skipped. */
+  static List<Credential> watchList(Path file) throws IOException {
+    List<Credential> watch = new ArrayList<>();
+    for (String line : Files.readAllLines(file)) {
+      if (!line.isBlank() && !line.strip().startsWith("#")) {
+        watch.add(SigmaOracleCapture.parseCredential(line));
+      }
+    }
+    return watch;
+  }
+
+  static int run(
+      Path snapshot,
+      Path chunks,
+      String network,
+      Path out,
+      Path work,
+      Path sigmaOut,
+      List<Credential> sigmaWatch)
       throws IOException {
     Path ledgerDir = ledgerDir(snapshot);
     byte[] stateBytes = Files.readAllBytes(ledgerDir.resolve("state"));
@@ -177,6 +207,7 @@ public final class MonitoredRuleSoakMain {
       SigmaOracleCapture.Recorder sigma = null;
       if (sigmaOut != null) {
         sigma = new SigmaOracleCapture.Recorder(ledger);
+        sigma.watchCredentials(sigmaWatch);
         ledger.setEpochBoundaryObserver(sigma);
       }
       // WS44: the production shape — the UTxO slot records each phase-2-invalid transaction's

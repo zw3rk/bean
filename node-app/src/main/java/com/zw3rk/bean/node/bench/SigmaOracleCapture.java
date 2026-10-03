@@ -17,15 +17,21 @@
 package com.zw3rk.bean.node.bench;
 
 import com.zw3rk.bean.consensus.runtime.LedgerStateTracker;
+import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -59,6 +65,23 @@ public final class SigmaOracleCapture {
       Pots pots,
       RewardsCalculator.Result update,
       long proposalDeposits) {
+    return boundary(enteredEpoch, slot, mark, set, go, pots, update, proposalDeposits, null);
+  }
+
+  /**
+   * Same row as the 8-argument form. When {@code registeredAtApply} is non-null, {@code
+   * totalRewards} counts only those credentials. Null keeps the pre-filter sum.
+   */
+  public static Map<String, Object> boundary(
+      long enteredEpoch,
+      long slot,
+      StakeSnapshot mark,
+      StakeSnapshot set,
+      StakeSnapshot go,
+      Pots pots,
+      RewardsCalculator.Result update,
+      long proposalDeposits,
+      Set<Credential> registeredAtApply) {
     Map<String, Object> row = new LinkedHashMap<>();
     row.put("enteredEpoch", enteredEpoch);
     row.put("slot", slot);
@@ -68,7 +91,7 @@ public final class SigmaOracleCapture {
     potView.put("reserves", pots.reserves());
     potView.put("fees", pots.fees());
     row.put("pots", potView);
-    row.put("rewardUpdate", rewardView(update));
+    row.put("rewardUpdate", rewardView(update, registeredAtApply));
     Map<String, Object> snaps = new LinkedHashMap<>();
     snaps.put("mark", snapshotView(mark));
     snaps.put("set", snapshotView(set));
@@ -86,13 +109,33 @@ public final class SigmaOracleCapture {
     return (Long) set.get("totalActiveStake");
   }
 
-  private static Object rewardView(RewardsCalculator.Result update) {
+  /**
+   * {@code registeredAtApply == null} keeps the pre-filter sum. A non-null set is the credentials
+   * still registered when the update is applied. {@code totalRewards} is then the paid sum, which
+   * is what Koios {@code epoch_info.total_rewards} counts. Unpaid lovelace stays in {@code
+   * unregisteredRewards}; the treasury pot already received it in {@code applyRewardUpdate}.
+   */
+  static Object rewardView(RewardsCalculator.Result update, Set<Credential> registeredAtApply) {
     if (update == null) {
       return null;
     }
-    long total = update.effectiveRewards();
+    long gross = update.effectiveRewards();
+    long total = gross;
+    long unpaid = 0L;
+    if (registeredAtApply != null) {
+      total = 0L;
+      for (Map.Entry<Credential, Long> entry : update.rewards().entrySet()) {
+        if (registeredAtApply.contains(entry.getKey())) {
+          total = Math.addExact(total, entry.getValue());
+        } else {
+          unpaid = Math.addExact(unpaid, entry.getValue());
+        }
+      }
+    }
     Map<String, Object> reward = new LinkedHashMap<>();
     reward.put("totalRewards", total);
+    reward.put("grossRewards", gross);
+    reward.put("unregisteredRewards", unpaid);
     reward.put("dT", update.deltaTreasury());
     reward.put("dR", -update.deltaReserves());
     reward.put("dF", -update.feesConsumed());
@@ -123,13 +166,40 @@ public final class SigmaOracleCapture {
     return view;
   }
 
+  /**
+   * One watch-file line: {@code key:<56 hex>} or {@code script:<56 hex>}, the form {@link
+   * Credential#toString} prints. Blank lines and {@code #} comments are skipped by the caller.
+   */
+  public static Credential parseCredential(String line) {
+    String text = line.strip();
+    int colon = text.indexOf(':');
+    if (colon < 0) {
+      throw new IllegalArgumentException("expected key:<hex> or script:<hex>: " + line);
+    }
+    byte[] hash = HexFormat.of().parseHex(text.substring(colon + 1));
+    return switch (text.substring(0, colon)) {
+      case "key" -> Credential.keyHash(hash);
+      case "script" -> Credential.scriptHash(hash);
+      default -> throw new IllegalArgumentException("unknown credential kind: " + line);
+    };
+  }
+
   /** Collects one row per boundary the tracker crosses. */
   public static final class Recorder implements LedgerStateTracker.EpochBoundaryObserver {
     private final LedgerStateTracker tracker;
     private final List<Map<String, Object>> rows = new ArrayList<>();
+    private final Set<Credential> watch = new LinkedHashSet<>();
 
     public Recorder(LedgerStateTracker tracker) {
       this.tracker = tracker;
+    }
+
+    /**
+     * Credentials whose credit is recorded on every boundary. Order is kept. {@code amount} is the
+     * update's credit, {@code balance} the account after the update was applied.
+     */
+    public void watchCredentials(Collection<Credential> credentials) {
+      watch.addAll(credentials);
     }
 
     @Override
@@ -142,9 +212,38 @@ public final class SigmaOracleCapture {
       }
       StakeSnapshots snaps =
           state.stakeSnapshots().orElseThrow(() -> new IllegalStateException("no snapshots"));
+      Set<Credential> registeredAtApply = null;
+      if (update != null) {
+        registeredAtApply = new HashSet<>();
+        for (Credential credential : update.rewards().keySet()) {
+          if (state.isRegistered(credential)) {
+            registeredAtApply.add(credential);
+          }
+        }
+      }
       Map<String, Object> row =
           boundary(
-              enteredEpoch, slot, snaps.mark(), snaps.set(), snaps.go(), pots, update, deposits);
+              enteredEpoch,
+              slot,
+              snaps.mark(),
+              snaps.set(),
+              snaps.go(),
+              pots,
+              update,
+              deposits,
+              registeredAtApply);
+      if (update != null && !watch.isEmpty()) {
+        List<Map<String, Object>> credits = new ArrayList<>();
+        for (Credential credential : watch) {
+          Map<String, Object> one = new LinkedHashMap<>();
+          one.put("credential", credential.toString());
+          one.put("amount", update.rewards().getOrDefault(credential, 0L));
+          one.put("registered", state.isRegistered(credential));
+          one.put("balance", state.rewardBalanceOf(credential));
+          credits.add(one);
+        }
+        row.put("watchedCredits", credits);
+      }
       rows.add(row);
       LOG.log(
           System.Logger.Level.INFO,
@@ -176,6 +275,10 @@ public final class SigmaOracleCapture {
           "rewardSigns",
           "dT = Haskell deltaT; dR = Haskell deltaR = -deltaReservesOutflow; "
               + "dF = Haskell deltaF = -feesConsumed");
+      root.put(
+          "totalRewards",
+          "paid sum: rewards whose credential is registered at apply. "
+              + "grossRewards is the pre-filter sum. unregisteredRewards goes to the treasury.");
       root.put("boundaries", rows.size());
       root.put("rows", rows);
       return root;

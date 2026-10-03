@@ -18,13 +18,16 @@ package com.zw3rk.bean.node.bench;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.Pots;
 import com.zw3rk.bean.ledger.conway.RewardsCalculator;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -81,6 +84,36 @@ final class SigmaOracleCaptureTest {
     assertEquals(5L, map(map(snaps.get("set")).get("pools")).get(hex(poolA)));
     assertEquals(9L, map(snaps.get("go")).get("totalActiveStake"));
     assertEquals(5L, SigmaOracleCapture.activeStake(row));
+  }
+
+  /**
+   * Koios {@code total_rewards} is what was paid. A credential absent from the apply-time
+   * registration set must not be part of the compared total. Its lovelace stays visible as {@code
+   * unregisteredRewards}.
+   */
+  @Test
+  void comparedTotalCountsOnlyRewardsRegisteredAtApply() {
+    RewardsCalculator.Result update =
+        new RewardsCalculator.Result(Map.of(staker(1), 4L, staker(2), 6L), 11L, 40L, 30L, Map.of());
+    Map<String, Object> reward = map(SigmaOracleCapture.rewardView(update, Set.of(staker(1))));
+    assertEquals(4L, reward.get("totalRewards"));
+    assertEquals(10L, reward.get("grossRewards"));
+    assertEquals(6L, reward.get("unregisteredRewards"));
+  }
+
+  /** A watch-file line is the form {@code Credential.toString} prints, key or script. */
+  @Test
+  void watchLineParsesBothCredentialKinds() {
+    String hex = "075bcbd44c0d938a3a604e52a16f45cad6b51a373267851dc3297fe2";
+    assertEquals(
+        Credential.scriptHash(HexFormat.of().parseHex(hex)),
+        SigmaOracleCapture.parseCredential(" script:" + hex + " "));
+    assertEquals(
+        Credential.keyHash(HexFormat.of().parseHex(hex)),
+        SigmaOracleCapture.parseCredential("key:" + hex));
+    assertEquals("key:" + hex, SigmaOracleCapture.parseCredential("key:" + hex).toString());
+    assertThrows(
+        IllegalArgumentException.class, () -> SigmaOracleCapture.parseCredential("stake:" + hex));
   }
 
   @Test
