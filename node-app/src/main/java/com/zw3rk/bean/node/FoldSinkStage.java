@@ -247,6 +247,33 @@ final class FoldSinkStage {
             return false;
           }
         };
+    // WS85: bounded parallel closure prefetch — spend the announce→certify gap on a background,
+    // bounded-concurrency fetch instead of leaving every closure's full dial time serialized onto
+    // the certifying RB (WS72 measured 2.5-13 s per closure, serially, on a from-genesis follow).
+    // targetDial (NOT the shared budget) is used on purpose, same reason as the repair queue below:
+    // a prefetch's dial must never spend a certified EB's shared-budget round. Primary peer key
+    // only (see LeiosClosurePrefetchPool's class doc) — exact for the common single-source case.
+    // Constructed BEFORE the shared budget below (WS97): the certifying fetch needs to ask it
+    // whether an EB's prefetch is already in flight before dialling.
+    final String prefetchPrimaryPeerKey =
+        closureSources.all().isEmpty()
+            ? null
+            : closureSources.all().get(0).host() + ":" + closureSources.all().get(0).port();
+    final com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool =
+        new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
+            targetDial::fetch, ebClosure, prefetchPrimaryPeerKey);
+    // WS97 — the certifying fetch JOINS an in-flight prefetch for the same EB instead of dialling a
+    // second connection for it (WS93 measured both the prefetch's own dial AND the certifying
+    // fetch's redundant re-dial being SERVED for the same EB). A round that finds a live prefetch
+    // returns a miss for THIS round without dialling; obtainClosure's own bounded poll
+    // (awaitClosure) already runs after every fetch round regardless of its result, and picks up
+    // the deposit once the prefetch lands — exactly as it already does after any other missed
+    // round, so no new waiting is introduced here. Only the certifying path (via the shared budget
+    // below) joins; the repair sweep keeps dialling targetDial directly — by the time repair runs
+    // (long after the certifying application is over) any prefetch for this EB is long since done.
+    EbFoldingBlockSink.ClosureFetcher targetDialJoiningPrefetch =
+        (announceSlot, ebHash) ->
+            !closurePrefetchPool.joinInFlight(ebHash) && targetDial.fetch(announceSlot, ebHash);
     // ONE budget per certified EB, spent across BOTH fold sinks. The UTxO and σ folds are
     // separate
     // EbFoldingBlockSink instances that each ran their own 3-round obtain loop, so a certified EB
@@ -254,12 +281,14 @@ final class FoldSinkStage {
     // UTxO sink gave up and folded body-only while σ obtained the same closure moments later, so
     // σ
     // folded transactions the UTxO half never saw. The dial itself is unchanged (the same single
-    // --target connection above); only the redundant SECOND campaign is suppressed, and the first
-    // sink keeps all of its own retries.
-    EbFoldingBlockSink.ClosureFetcher closureFetcher = new LeiosSharedClosureBudget(targetDial);
+    // --target connection above, now join-aware per WS97); only the redundant SECOND campaign is
+    // suppressed, and the first sink keeps all of its own retries.
+    EbFoldingBlockSink.ClosureFetcher closureFetcher =
+        new LeiosSharedClosureBudget(targetDialJoiningPrefetch);
     // REPAIR (2026-08-26): a conceded closure is no longer terminal. targetDial (NOT the shared
-    // budget) is used here on purpose — the budget exists to stop the two fold sinks dialing
-    // twice for ONE application, and the repair loop runs long after that application is over.
+    // budget, and NOT the join-aware wrapper above) is used here on purpose — the budget exists to
+    // stop the two fold sinks dialing twice for ONE application, and the repair loop runs long
+    // after that application is over, when nothing is in flight to join.
     final com.zw3rk.bean.node.leios.LeiosClosureRepair closureRepair =
         new com.zw3rk.bean.node.leios.LeiosClosureRepair(
             targetDial,
@@ -274,19 +303,6 @@ final class FoldSinkStage {
                         + announceSlot
                         + ") became obtainable again after a body-only fold"));
     closureRepair.start(running::get);
-    // WS85: bounded parallel closure prefetch — spend the announce→certify gap on a background,
-    // bounded-concurrency fetch instead of leaving every closure's full dial time serialized onto
-    // the certifying RB (WS72 measured 2.5-13 s per closure, serially, on a from-genesis follow).
-    // targetDial (NOT the shared budget) is used on purpose, same reason as the repair queue above:
-    // a prefetch's dial must never spend a certified EB's shared-budget round. Primary peer key
-    // only (see LeiosClosurePrefetchPool's class doc) — exact for the common single-source case.
-    final String prefetchPrimaryPeerKey =
-        closureSources.all().isEmpty()
-            ? null
-            : closureSources.all().get(0).host() + ":" + closureSources.all().get(0).port();
-    final com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool closurePrefetchPool =
-        new com.zw3rk.bean.node.leios.LeiosClosurePrefetchPool(
-            targetDial::fetch, ebClosure, prefetchPrimaryPeerKey);
     // How long a live fold holds rather than conceding a closure. Following latency is
     // recoverable in seconds; a body-only fold is not recoverable without a rebuild.
     final long liveClosureStallMillis =
