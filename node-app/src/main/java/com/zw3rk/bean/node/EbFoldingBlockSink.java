@@ -413,6 +413,43 @@ public final class EbFoldingBlockSink implements BlockSink {
   /** A registered announcement: the announcing RB's slot and the announced EB's hash. */
   public record Announced(long announceSlot, byte[] ebHash) {}
 
+  /**
+   * WS97 — decode an announcement straight from a Praos header's CBOR ({@code [header_body,
+   * body_signature]}, the verbatim bytes {@code
+   * com.zw3rk.bean.network.protocols.chainsync.BlockHeader#rawHeader()} captures off
+   * ChainSync's {@code RollForward}), without needing the block body at all. The {@code
+   * leios_announcement} field lives entirely inside the KES-signed header, so the announcement is
+   * known the instant the header is validated — well before BlockFetch retrieves the body, let
+   * alone before the block is folded. This is the <b>earliest safe point</b> to start a closure
+   * prefetch ({@link ClosurePrefetcher#schedule}): on a fast catch-up the announcing and certifying
+   * RBs can be adopted back to back (WS93), leaving the apply-time trigger in {@link
+   * #applyBlock(LedgerPoint, byte[])} almost no head start — the whole point of spending the
+   * announce→certify gap (WS85).
+   *
+   * <p>Returns {@code null} for a non-announcing header, a header this decoder cannot parse, or any
+   * other decode failure — never throws, since a prefetch-trigger failure must never cost the
+   * caller anything beyond "no head start" (exactly {@link ClosurePrefetcher}'s own contract).
+   * Idempotent with the later registration in {@link #applyBlock(LedgerPoint, byte[])}: both paths
+   * may fire for the same announcing RB (the prefetch pool dedupes per EB hash), and neither
+   * replaces the announcer registry {@link #applyBlock(LedgerPoint, byte[])} still populates at
+   * apply time — this method only ever feeds a prefetcher, never the fold.
+   */
+  public static Announced decodeHeaderAnnouncement(byte[] praosHeaderCbor) {
+    try {
+      PraosHeader header = PraosHeader.decode(praosHeaderCbor);
+      if (header.leiosAnnouncement().isEmpty()) {
+        return null; // a plain (non-announcing) RB, or a pre-Leios 10-field header
+      }
+      com.zw3rk.bean.cbor.CborReader ann =
+          new com.zw3rk.bean.cbor.CborReader(
+              MemorySegment.ofArray(header.leiosAnnouncement().get()));
+      ann.readArrayHeader();
+      return new Announced(header.slot(), CborSegments.bytes(ann.readByteString()));
+    } catch (RuntimeException undecodable) {
+      return null;
+    }
+  }
+
   private static final System.Logger LOG = System.getLogger(EbFoldingBlockSink.class.getName());
 
   /** How long a registered announcer is retained (slots) before pruning. */

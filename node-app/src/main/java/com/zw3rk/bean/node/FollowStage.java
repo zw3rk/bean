@@ -289,6 +289,11 @@ final class FollowStage {
               // #168 (LX2): observe each canonical adopt's Dijkstra Leios header format for the
               // auto-detect forge switch (single-peer --target path — the live magic-164 follow).
               .withLeiosHeaderDetector(leiosHeaderDetector)
+              // WS97: start the closure prefetch at ChainSync header-receipt time (the earliest
+              // safe point), not only when the announcing RB is later applied — the SAME pool
+              // FoldSinkStage already wired onto the fold sinks (schedule() is dedup'd per EB
+              // hash, so calling it twice for one announcement is harmless).
+              .withClosurePrefetcher(foldSinks.closurePrefetchPool())
               // CLEAN-3: a corrupt-block dump must honour --db-dir, not always land in a
               // cwd-relative db/ that may not exist.
               .withDumpDir(dbDir)

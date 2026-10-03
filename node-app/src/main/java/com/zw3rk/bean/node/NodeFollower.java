@@ -311,6 +311,12 @@ public final class NodeFollower {
     SinglePeerForkReorg sharedForkReorg = p.sharedForkReorg().orElse(null);
     SinglePeerValidationWindow forkValidationWindow = p.forkValidationWindow().orElse(null);
     LeiosHeaderFormatDetector leiosHeaderDetector = p.leiosHeaderDetector().orElse(null);
+    // WS97: the earliest safe point to start a closure prefetch — the instant a ChainSync header
+    // decodes an EB announcement, well before the announcing RB's body is even fetched. NONE
+    // (never wired) is the historical behaviour, where only the apply-time trigger inside
+    // EbFoldingBlockSink's fold runs.
+    EbFoldingBlockSink.ClosurePrefetcher closurePrefetcher =
+        p.closurePrefetcher().orElse(EbFoldingBlockSink.ClosurePrefetcher.NONE);
     Path dumpDir = p.dumpDir(); // CLEAN-3: bad-block dump directory, honours --db-dir
     // WS64: wedge forensics for an enforced block-path rejection (phase-1/phase-2/L-SDH/header) —
     // one structured log line, a bounded on-disk capture under dumpDir/rejected-blocks (dumpDir is
@@ -809,6 +815,29 @@ public final class NodeFollower {
                   header,
                   rollForward.header().length); // bean.block.Noticed (live timeline)
               com.zw3rk.bean.node.leios.LeiosIngestProbe.noticed(header); // off by default
+              // WS97: the earliest safe point to start a closure prefetch — this header is
+              // validated+extended but its BODY is not fetched until the buffered run flushes
+              // (possibly many headers later), so a background prefetch started here beats the
+              // apply-time trigger by the whole batching gap. hasLeiosHeaderExtension() is a cheap
+              // two-array-header re-read; decodeHeaderAnnouncement then re-decodes the (small)
+              // header fully only for a Dijkstra header that actually carries the 12-field
+              // extension. Never throws; a miss here only ever costs "no head start" (the
+              // apply-time trigger inside EbFoldingBlockSink's fold is unaffected either way).
+              if (header.isDijkstra() && header.hasLeiosHeaderExtension()) {
+                try {
+                  EbFoldingBlockSink.Announced announced =
+                      EbFoldingBlockSink.decodeHeaderAnnouncement(header.rawHeader());
+                  if (announced != null) {
+                    closurePrefetcher.schedule(announced.announceSlot(), announced.ebHash());
+                  }
+                } catch (RuntimeException prefetchBug) {
+                  LOG.log(
+                      System.Logger.Level.WARNING,
+                      "⚠️ Leios header-time closure prefetch scheduling threw (ignored — the"
+                          + " apply-time trigger still runs): "
+                          + prefetchBug);
+                }
+              }
               // PERF-1: flush the moment this header reaches the peer's advertised tip, not on the
               // NEXT reply. At the live edge there is no batching benefit, and deferring the fetch
               // to

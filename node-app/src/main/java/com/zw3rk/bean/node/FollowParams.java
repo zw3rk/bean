@@ -70,6 +70,10 @@ import java.util.function.BooleanSupplier;
  *     without validation wiring)
  * @param leiosHeaderDetector #168 (LX2) canonical-adopt header-format observer ({@code empty} ⇒
  *     none)
+ * @param closurePrefetcher WS97: told about an EB announcement the instant its ChainSync header is
+ *     decoded — the earliest safe point, well before the announcing RB's body is even fetched
+ *     ({@code empty} ⇒ no header-time prefetch trigger; the apply-time trigger inside {@link
+ *     EbFoldingBlockSink}'s fold is unaffected either way)
  * @param dumpDir directory a corrupt-block dump is written under (CLEAN-3); defaults to {@code
  *     Path.of("db")} — the historical cwd-relative behaviour — so an un-migrated caller is
  *     byte-identical
@@ -97,6 +101,7 @@ public record FollowParams(
     Optional<SinglePeerForkReorg> sharedForkReorg,
     Optional<SinglePeerValidationWindow> forkValidationWindow,
     Optional<LeiosHeaderFormatDetector> leiosHeaderDetector,
+    Optional<EbFoldingBlockSink.ClosurePrefetcher> closurePrefetcher,
     Path dumpDir,
     Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>> forensicsRef) {
 
@@ -117,6 +122,7 @@ public record FollowParams(
     Objects.requireNonNull(sharedForkReorg, "sharedForkReorg");
     Objects.requireNonNull(forkValidationWindow, "forkValidationWindow");
     Objects.requireNonNull(leiosHeaderDetector, "leiosHeaderDetector");
+    Objects.requireNonNull(closurePrefetcher, "closurePrefetcher");
     Objects.requireNonNull(dumpDir, "dumpDir");
     Objects.requireNonNull(forensicsRef, "forensicsRef");
   }
@@ -160,6 +166,7 @@ public record FollowParams(
     private Optional<SinglePeerForkReorg> sharedForkReorg = Optional.empty();
     private Optional<SinglePeerValidationWindow> forkValidationWindow = Optional.empty();
     private Optional<LeiosHeaderFormatDetector> leiosHeaderDetector = Optional.empty();
+    private Optional<EbFoldingBlockSink.ClosurePrefetcher> closurePrefetcher = Optional.empty();
     private Path dumpDir = Path.of("db");
     private Optional<java.util.concurrent.atomic.AtomicReference<RejectedBlockForensics>>
         forensicsRef = Optional.empty();
@@ -240,6 +247,17 @@ public record FollowParams(
     }
 
     /**
+     * WS97: schedule a closure prefetch the instant an EB announcement is decoded from a ChainSync
+     * header — before the announcing RB's body is even fetched. {@code null} (never called) leaves
+     * this header-time trigger off; the apply-time trigger inside {@code EbFoldingBlockSink}'s fold
+     * runs regardless.
+     */
+    public Builder withClosurePrefetcher(EbFoldingBlockSink.ClosurePrefetcher closurePrefetcher) {
+      this.closurePrefetcher = Optional.ofNullable(closurePrefetcher);
+      return this;
+    }
+
+    /**
      * CLEAN-3: directory a corrupt-block dump is written under. Defaults to {@code Path.of("db")}
      * (the historical cwd-relative behaviour) when never called.
      */
@@ -280,6 +298,7 @@ public record FollowParams(
           sharedForkReorg,
           forkValidationWindow,
           leiosHeaderDetector,
+          closurePrefetcher,
           dumpDir,
           forensicsRef);
     }
