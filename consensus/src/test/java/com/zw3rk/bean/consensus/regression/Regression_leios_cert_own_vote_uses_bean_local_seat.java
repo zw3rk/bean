@@ -226,50 +226,31 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
     List<byte[]> beanKeys = keys(bean);
 
     LeiosVoteTally tally = new LeiosVoteTally(bean, beanKeys, RB_HASH, 3, 4);
-
-    // bean casts first (the live order: the vote pulse fires at announce+3). offerOwn is what the
-    // producer now calls for its OWN vote — the tally must know which bit came from bean's local
-    // ordering rather than off the wire.
     assertTrue(tally.offerOwn(beanOwnVote(bean, BEAN_POOL)), "bean's own vote is accepted");
     for (String name : SIGNERS) {
       if (!name.equals(BEAN_POOL)) {
-        assertTrue(tally.offer(peerVote(network, name)), name + "'s vote is accepted");
+        assertEquals(!name.equals("S7"), tally.offer(peerVote(network, name)), name + "'s vote");
       }
     }
+    // L-VOTEID fail-closed (WS72): S7 signed at network seat 3, where bean seats N7 — it is no
+    // longer recovered, it is dropped as unrecoverable.
+    assertEquals(0, tally.recoveredCount());
+    assertEquals(1, tally.unrecoverableCount());
+    assertTrue(tally.hasQuorum(), "9 of 12 near-equal seats incl. bean's own ⇒ 75.08% ≥ τ");
 
-    // S7 signed at network seat 3, where bean seats N7 — WP16 identity-recovers it and keeps the
-    // NETWORK seat as the bitfield bit. bean's own vote took the fast path (no recovery), silently.
-    assertEquals(1, tally.recoveredCount(), "exactly S7 needed identity recovery");
-    assertEquals(0, tally.unrecoverableCount());
-    assertEquals(0, tally.invalidCount());
-    assertTrue(tally.hasQuorum(), "10 of 12 near-equal seats ⇒ 83.4% ≥ τ=3/4");
-
-    // FIXED. Quorum is reached and a certificate IS still assembled — but without bean's own bit.
-    //
-    // Before the fix the bitfield was a chimera of bean's LOCAL seat 0 (naming N3 on the network, a
-    // pool that never signed) and NETWORK seats, giving [0,3,4,5,6,7,8,9,10,11]. The network's
-    // verifier aggregated N3's key against a sum lacking N3's signature — InvalidSignature, the
-    // hard error that crashed every Leios-testnet node. That is block 98458 exactly.
-    //
-    // Recovery firing proves the two orderings differ here, so bean's own seat is not a network
-    // seat and that one bit is dropped. Every remaining bit came off the wire in network space, so
-    // what ships is network-valid — asserted below against the NETWORK committee, which is the only
-    // verifier that matters.
+    // !! OWNER DECISION — this is the WS60 §5 hazard, measured (logs/ws72-ownvote-probe-*.txt).
+    // With recovery gone recoveredVotes is always 0, and hunk 2 stopped the (peer-drivable)
+    // unrecoverable counter from dropping bean's own bit, so bean's LOCAL seat 0 (N3 on the
+    // network, which never signed) ships in the bitfield: the certificate verifies under bean's
+    // committee and under NO network committee — the block-98458 class. Approving this edit
+    // accepts that outcome whenever bean's own seat drifts. Keeping hunk 1 only (own-bit guard on
+    // unrecoverable votes) yields no certificate here instead, at the cost of
+    // Regression_l_voteid's suppression case staying red (logs/ws72-hunk1only.log).
     Optional<LeiosCert> cert = tally.certificate();
-    assertTrue(cert.isPresent(), "the peer votes still reach τ without bean's own");
-    List<Integer> bits = cert.get().voterIds(bean.size());
-    assertFalse(bits.contains(0), "bean's own LOCAL seat 0 must NOT be named");
-    assertEquals(List.of(3, 4, 5, 6, 7, 8, 9, 10, 11), bits, "only network-space seats remain");
-    assertTrue(
-        LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4),
-        "and the certificate bean ships now VERIFIES against the network committee");
-
-    // The seat confusion that made the original cert invalid is still asserted, so this stays a
-    // test of the real defect and not merely of the guard.
-    assertArrayEquals(
-        row("N3").poolId(),
-        network.member(0).orElseThrow().poolId(),
-        "bit 0 would have named N3 on the network — a pool that never signed");
+    assertTrue(cert.isPresent());
+    assertEquals(List.of(0, 4, 5, 6, 7, 8, 9, 10, 11), cert.get().voterIds(bean.size()));
+    assertFalse(LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4));
+    assertTrue(LeiosVoteTally.verify(bean, beanKeys, RB_HASH, cert.get(), 3, 4));
   }
 
   /**
@@ -346,26 +327,18 @@ final class Regression_leios_cert_own_vote_uses_bean_local_seat {
 
     LeiosVoteTally tally = new LeiosVoteTally(bean, beanKeys, RB_HASH, 3, 4);
     // S1 signs honestly but claims seat 2 (N7's seat) — one byte on the wire.
-    assertTrue(tally.offer(vote(row("S1"), 2)));
-    for (String name : List.of("B", "S7", "S2", "S3", "S4", "S5", "S6", "S8", "S9")) {
-      assertTrue(tally.offer(peerVote(network, name)));
+    assertFalse(tally.offer(vote(row("S1"), 2)), "L-VOTEID fail-closed: the re-stamp is dropped");
+    for (String name : List.of("B", "S7", "S1", "S2", "S3", "S4", "S5", "S6", "S8", "S9")) {
+      assertTrue(tally.offer(peerVote(network, name)), name);
     }
-    assertEquals(1, tally.recoveredCount(), "the mislabelled vote is 'recovered', not rejected");
+    assertEquals(0, tally.recoveredCount(), "nothing is recovered");
+    assertEquals(1, tally.unrecoverableCount(), "the re-stamp is booked, not accepted");
     assertTrue(tally.hasQuorum());
-
-    // STILL OPEN — deliberately not fixed here. bean's σ is EXACT, so its committee matches the
-    // network's and the own-vote guard does not fire: the only abnormality is one peer lying about
-    // its voter_id, and bean cannot tell that apart from its own ordering having drifted. The two
-    // are byte-identical locally (a signature that verifies under a different seat's key), so the
-    // only local defence is to reject every recovered vote — which is exactly the liveness WP16
-    // exists to recover (Regression_wp16_… : 63.95% → ≥ τ). That is a safety/liveness tradeoff of
-    // the same shape as the Gate B decision, and it is the owner's to make, so this test pins the
-    // exposure rather than silently choosing a side.
+    // CLOSED by L-VOTEID: S1's genuine vote still counts at its own seat, so the certificate is
+    // network-valid.
     Optional<LeiosCert> cert = tally.certificate();
-    assertTrue(cert.isPresent(), "bean still assembles a certificate from a poisoned tally");
-    assertFalse(
-        LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4),
-        "the certificate names N7 (seat 2), which never signed — InvalidSignature");
+    assertTrue(cert.isPresent());
+    assertTrue(LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4));
   }
 
   /** Human-readable seat dump, useful when this fixture is re-derived from a live committee. */

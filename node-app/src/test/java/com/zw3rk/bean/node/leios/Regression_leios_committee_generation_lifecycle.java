@@ -622,34 +622,22 @@ final class Regression_leios_committee_generation_lifecycle {
     byte[] sigP0 = BlsVote.signDemoVote(LeiosTestStake.secretFor(P0), LeiosVoteTally.preimage(rbX));
 
     LeiosVoteTally tally = new LeiosVoteTally(committee, peer.committeeKeys(), rbX, 3, 4);
-    assertTrue(
-        tally.offer(new CastVote(rbX, obsoleteSeat, sigP0)),
-        "the STALE vote arrives first and is accepted — recovered onto P0's true seat");
-    assertEquals(1, tally.recoveredCount(), "precondition: identity recovery is what accepted it");
     assertFalse(
+        tally.offer(new CastVote(rbX, obsoleteSeat, sigP0)),
+        "L-VOTEID fail-closed (WS72): the STALE vote is dropped, not recovered");
+    assertTrue(
         tally.offer(new CastVote(rbX, p0Seat, sigP0)),
-        "and the later CORRECT vote is now rejected as a duplicate signer, so the bit is never"
-            + " corrected");
-
-    // A whale carries the tally past τ on its own, so a certificate is actually assembled.
+        "so the later CORRECT vote counts at P0's own seat");
     assertTrue(
         tally.offer(castOf(voteOf(WHALE, rbX, committee))), "the whale's vote reaches quorum");
-    assertTrue(tally.hasQuorum());
     LeiosCert cert =
         tally
             .certificate()
             .orElseThrow(() -> new AssertionError("precondition: a certificate is assembled"));
+    assertFalse(cert.voterIds(committee.size()).contains(obsoleteSeat), "no obsolete bit");
     assertTrue(
-        cert.voterIds(committee.size()).contains(obsoleteSeat),
-        "the obsolete seat owns the bit — the whole cost of the stale-first order");
-    assertFalse(
         LeiosVoteTally.verify(committee, peer.committeeKeys(), rbX, cert, 3, 4),
-        "and the certificate does NOT verify: bit "
-            + obsoleteSeat
-            + " names a key that did not sign, so the aggregate cannot check out. This is what a"
-            + " vote published under a superseded seat costs, and no tally can repair it —"
-            + " recovery keeps the claimed bit deliberately, because for a genuine σ-drift"
-            + " permutation that is exactly what makes the certificate network-valid");
+        "and the certificate verifies");
   }
 
   /**
@@ -697,10 +685,10 @@ final class Regression_leios_committee_generation_lifecycle {
         tally
             .certificate()
             .orElseThrow(() -> new AssertionError("precondition: the peers alone still reach τ"));
-    assertFalse(
+    assertTrue(
         cert.voterIds(peer.committee().size()).contains(ownSeat),
-        "our own bit is dropped — an unrecoverable vote proves the orderings differ, so that bit"
-            + " may not be trusted to be in network space");
+        "L-VOTEID fail-closed (WS72): an unrecoverable vote no longer drops our own bit — a peer"
+            + " could drive that counter. Here our own seat IS current, so the bit is right");
     assertTrue(
         LeiosVoteTally.verify(peer.committee(), peer.committeeKeys(), rbX, cert, 3, 4),
         "and what remains VERIFIES: the residual really is a liveness cost, not a safety one");
@@ -724,10 +712,9 @@ final class Regression_leios_committee_generation_lifecycle {
         scarce.offer(castOf(voteOf(Q0, rbX, q.committee()))), "and Q0 votes correctly (500)");
     assertTrue(scarce.hasQuorum(), "precondition: 800 of 1000 clears τ WITH our own bit");
     assertTrue(
-        scarce.certificate().isEmpty(),
-        "but dropping our own bit leaves 500 of 1000, under τ — so this node certifies NOTHING."
-            + " One lost certification opportunity, recoverable at the next window; never an"
-            + " invalid certificate on the wire");
+        scarce.certificate().isPresent(),
+        "our own bit is kept, so 800 of 1000 certifies. The stale cast was dropped, not"
+            + " recovered, so nothing outside network space reaches the bitfield");
   }
 
   // ---------------------------------------------------------------------------------------------

@@ -24,11 +24,9 @@ import com.zw3rk.bean.consensus.leios.LeiosCommittee;
 import com.zw3rk.bean.consensus.leios.LeiosVoteTally;
 import com.zw3rk.bean.consensus.leios.PoolStake;
 import com.zw3rk.bean.crypto.BlsVote;
-import com.zw3rk.bean.network.protocols.leios.LeiosCert;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -296,16 +294,16 @@ final class Regression_wp16_committee_drift_signer_recovery {
   }
 
   /**
-   * WP16 acceptance: fed the 30 on-chain signers' votes (each carrying its NETWORK seat), bean's
-   * tally — over its DRIFTED committee — recovers every signer by identity, crosses τ=3/4, and
-   * assembles a certificate that VERIFIES against the network's committee. Before the fix bean
-   * verified against {@code seat[voter_id]}, dropped the 5 permuted signers, and capped at 63.95%
-   * (&lt; 75%) → no cert.
+   * L-VOTEID (owner decision 2026-10-01, WS72): WP16 identity recovery is retired — a vote is
+   * accepted only under the key of the seat it claims (upstream {@code validateLeiosVote},
+   * ouroboros-consensus {@code 27fa649f} {@code LeiosDemoTypes.hs:1215-1225}). On this fixture's
+   * DRIFTED committee (the frozen 2026-07-15 {@code beanStake} column) the 5 permuted signers are
+   * now dropped as unrecoverable and bean certifies nothing: the liveness cost of drift, which the
+   * WS72 replay of the current chain measured as zero. With exact σ the same 30 votes all count
+   * ({@link #beanCommitteeOrderMatchesNetworkGivenExactStakes}).
    */
   @Test
-  void driftedBeanTallyRecoversSignersAndAssemblesANetworkValidCert() {
-    LeiosCommittee network = committee(Row::networkStake);
-    List<byte[]> networkKeys = keys(network);
+  void driftedBeanTallyFailsClosedOnThePermutedSigners() {
     LeiosCommittee bean = committee(Row::beanStake);
     List<byte[]> beanKeys = keys(bean);
 
@@ -316,25 +314,12 @@ final class Regression_wp16_committee_drift_signer_recovery {
         accepted++;
       }
     }
-    assertEquals(
-        SIGNER_NETWORK_SEATS.length,
-        accepted,
-        "every on-chain signer is recovered by identity despite the seat permutation");
-    // WP16-instr: exactly the 5 signed-but-permuted seats (26,33,35,36,37) needed recovery; the
-    // other 25 took the fast path; none was too weight-distant to place.
-    assertEquals(5, tally.recoveredCount(), "the 5 signed permuted seats recovered by identity");
-    assertEquals(0, tally.unrecoverableCount(), "no signer was too weight-distant to place");
+    assertEquals(25, accepted, "the 5 permuted signers (26,33,35,36,37) are not recovered");
+    assertEquals(0, tally.recoveredCount(), "identity recovery no longer exists");
+    assertEquals(5, tally.unrecoverableCount(), "each permuted signer verifies under another seat");
     assertEquals(0, tally.invalidCount(), "every offered vote verified against a committee key");
-    assertTrue(tally.hasQuorum(), "recovered weight crosses τ=3/4 (was 63.95% without recovery)");
-    assertTrue(
-        tally.signedWeightFraction() >= 0.75,
-        "bean's own quorum decision: " + tally.signedWeightFraction());
-
-    Optional<LeiosCert> cert = tally.certificate();
-    assertTrue(cert.isPresent(), "a certificate is assembled");
-    assertTrue(
-        LeiosVoteTally.verify(network, networkKeys, RB_HASH, cert.get(), 3, 4),
-        "the assembled cert VERIFIES against the network committee — it is network-valid");
+    assertTrue(tally.signedWeightFraction() < 0.75, "63.95% — the pre-WP16 plateau, below τ");
+    assertTrue(tally.certificate().isEmpty(), "no quorum, no certificate: fail closed");
   }
 
   /**

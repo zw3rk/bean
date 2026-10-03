@@ -32,8 +32,8 @@ import org.junit.jupiter.api.Test;
  * WP16 recovery scan, which ran one full BLS verification per committee seat — O(committee)
  * pairings per junk vote, on the drain thread under the RB monitor, 65 536 votes per message. The
  * scan now goes through a per-tally keyring: one pairing per scanned signature plus one per seat
- * per TALLY. The acceptance rule is untouched (L-VOTEID is owner-blocked): the same seats are
- * tried in the same order under an equivalent predicate.
+ * per TALLY. The acceptance rule is untouched (L-VOTEID is owner-blocked): the same seats are tried
+ * in the same order under an equivalent predicate.
  *
  * <p>The cost is asserted on {@link LeiosVoteTally#signatureCheckCount()}, a machine-independent
  * pairing count, driven far past the bound (many junk votes against a sizeable committee) so the
@@ -104,7 +104,8 @@ final class Regression_LVFLOOD_recovery_cost_bounded {
   }
 
   @Test
-  @DisplayName("(+) a full legitimate committee — fast-path AND drift-recovered votes — all count")
+  @DisplayName(
+      "(+) a full committee counts on the fast path; drift-permuted votes fail closed (L-VOTEID)")
   void legitimateFullCommitteeStillCounts() {
     System.setProperty("cardano.bean.leios.recovery.log", "false");
     LeiosCommittee c = committee();
@@ -115,14 +116,16 @@ final class Regression_LVFLOOD_recovery_cost_bounded {
     int permuted = 10;
     for (int s = 0; s < N; s++) {
       int signer = s < permuted ? s ^ 1 : s;
-      assertTrue(tally.offer(new CastVote(rb, s, sign(c, signer, rb))), "seat " + s + " counts");
+      assertEquals(
+          s >= permuted,
+          tally.offer(new CastVote(rb, s, sign(c, signer, rb))),
+          "seat " + s + (s < permuted ? " is permuted: dropped" : " counts"));
     }
-    assertEquals(N, tally.collectedCount(), "every legitimate vote was counted");
-    assertEquals(permuted, tally.recoveredCount(), "the permuted seats were recovered by identity");
+    assertEquals(N - permuted, tally.collectedCount(), "the fast-path votes were counted");
+    assertEquals(0, tally.recoveredCount(), "identity recovery no longer exists");
     assertEquals(0, tally.invalidCount());
-    assertEquals(0, tally.unrecoverableCount());
-    assertEquals(1.0, tally.signedWeightFraction(), 1e-12, "the full committee's weight counted");
-    assertTrue(tally.hasQuorum());
+    assertEquals(permuted, tally.unrecoverableCount(), "each permuted vote verified elsewhere");
+    assertTrue(tally.hasQuorum(), "30 of 40 near-equal seats still clear τ");
   }
 
   @Test
