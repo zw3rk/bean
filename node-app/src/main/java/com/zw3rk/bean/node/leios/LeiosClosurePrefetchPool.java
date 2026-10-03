@@ -109,6 +109,9 @@ public final class LeiosClosurePrefetchPool
   private final AtomicLong started = new AtomicLong();
   private final AtomicLong succeeded = new AtomicLong();
   private final AtomicLong failed = new AtomicLong();
+  // WS97: how many times the certifying fetch found a live prefetch and joined it instead of
+  // dialling a second connection for the same EB.
+  private final AtomicLong joined = new AtomicLong();
   private volatile boolean closed;
 
   public LeiosClosurePrefetchPool(
@@ -214,6 +217,38 @@ public final class LeiosClosurePrefetchPool
             ok ? "OK" : "MISS", shortHex(ebHash), announceSlot, elapsedMillis, statusLine()));
   }
 
+  /**
+   * WS97 — <b>join an in-flight prefetch instead of dialling a second connection for it.</b>
+   *
+   * <p>WS93 measured the certifying fetch re-dialling an EB whose WS85 prefetch was still running
+   * ("both attempt #1 and attempt #2 SERVED for the same EB" — the same closure fetched twice, on
+   * two independent connections, for one certified block). The certifying path ({@code
+   * EbFoldingBlockSink#obtainClosure}) calls this before it dials: a {@code true} here means a
+   * prefetch for this EXACT EB hash is already running, so the caller must return a miss for THIS
+   * round <b>without dialling</b> — {@code obtainClosure}'s own bounded poll ({@code awaitClosure})
+   * already runs after every fetch round regardless of its result, and picks up the deposit once
+   * the prefetch lands, exactly as it already does after any other missed round. No new blocking
+   * wait is introduced: the existing poll loop IS the join.
+   *
+   * <p>If the prefetch is NOT in flight (never scheduled, already finished — landed or missed — and
+   * removed, or skipped at the global bound), this returns {@code false} and the caller dials
+   * exactly as it did before WS97: a spent or absent prefetch must not cost the certifying fetch a
+   * dial it would otherwise have made.
+   *
+   * <p>Side-effecting: a {@code true} answer is counted ({@link #joined()}), so the status line can
+   * report how many certifying-time dials this avoided.
+   */
+  public boolean joinInFlight(byte[] ebHash) {
+    if (ebHash == null) {
+      return false;
+    }
+    boolean inFlight = inFlightOrDone.containsKey(HexFormat.of().formatHex(ebHash));
+    if (inFlight) {
+      joined.incrementAndGet();
+    }
+    return inFlight;
+  }
+
   private boolean tryAcquirePeerSlot() {
     if (peerSlots == null) {
       return false;
@@ -256,6 +291,11 @@ public final class LeiosClosurePrefetchPool
     return failed.get();
   }
 
+  /** WS97: certifying-time dials avoided by joining an in-flight prefetch instead. */
+  public long joined() {
+    return joined.get();
+  }
+
   /** A fragment for a periodic status line. */
   public String statusLine() {
     return "closure-prefetch: scheduled="
@@ -269,7 +309,9 @@ public final class LeiosClosurePrefetchPool
         + " alreadyHeld="
         + alreadyHeld.get()
         + " atBound="
-        + skippedAtBound.get();
+        + skippedAtBound.get()
+        + " joined="
+        + joined.get();
   }
 
   /**

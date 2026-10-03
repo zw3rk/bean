@@ -81,42 +81,79 @@ public final class LeiosClosurePrefetchMain {
 
     // Scenario 1: BEFORE — the pre-WS85 behaviour, one closure at a time.
     long baselineMs;
+    int baselineDials;
     try (Upstream upstream = new Upstream(delayMillis)) {
       List<DemoPoint> points = buildPoints(upstream, n);
       baselineMs = runSerialBaseline(upstream, points);
+      baselineDials = upstream.accepted();
     }
     System.out.printf(
-        "before (serial, pre-WS85)         total=%6d ms  (%.0f ms/EB)%n",
-        baselineMs, baselineMs / (double) n);
+        "before (serial, pre-WS85)         total=%6d ms  (%.0f ms/EB)  dials=%d%n",
+        baselineMs, baselineMs / (double) n, baselineDials);
 
     // Scenario 2: AFTER, shipped defaults, WORST case — all N EBs announced in one burst (zero
     // announce->certify gap, the least favourable case for a prefetcher) and the bound (default 4)
     // is smaller than N=12, so most EBs fall back to the ordinary synchronous fetch.
+    //
+    // WS97 instrumentation (`dials`): this is also the exact shape of the WS93 finding — the
+    // certifying fetch re-dials an EB whose prefetch is still in flight ("both attempt #1 and
+    // attempt #2 SERVED for the same EB"). `dials` > n here is that duplication made visible as a
+    // number: every EB whose prefetch had not yet landed by the time the fallback loop below
+    // checks it pays for TWO connections (the background prefetch's own, plus the fallback's),
+    // not one.
     long boundedBurstMs;
+    int boundedBurstDials;
     try (Upstream upstream = new Upstream(delayMillis)) {
       List<DemoPoint> points = buildPoints(upstream, n);
       boundedBurstMs = runBoundedParallelWithFallback(upstream, points, parallelism, perPeer);
+      boundedBurstDials = upstream.accepted();
     }
     System.out.printf(
-        "after  (bounded, default=%d, burst)  total=%6d ms  (%.0f ms/EB)  speedup=%.2fx%n",
+        "after  (bounded, default=%d, burst)  total=%6d ms  (%.0f ms/EB)  speedup=%.2fx "
+            + " dials=%d%n",
         parallelism,
         boundedBurstMs,
         boundedBurstMs / (double) n,
-        baselineMs / (double) Math.max(1, boundedBurstMs));
+        baselineMs / (double) Math.max(1, boundedBurstMs),
+        boundedBurstDials);
 
     // Scenario 3: AFTER, bound sized to the batch — demonstrates the mechanism cleanly (N
     // independent dials, bounded only by a parallelism that is not the limiting factor here).
     long fullyParallelMs;
+    int fullyParallelDials;
     try (Upstream upstream = new Upstream(delayMillis)) {
       List<DemoPoint> points = buildPoints(upstream, n);
       fullyParallelMs = runBoundedParallelWaitOnly(upstream, points, n, n);
+      fullyParallelDials = upstream.accepted();
     }
     System.out.printf(
-        "after  (bounded, sized to n=%d)      total=%6d ms  (%.0f ms/EB)  speedup=%.2fx%n",
+        "after  (bounded, sized to n=%d)      total=%6d ms  (%.0f ms/EB)  speedup=%.2fx "
+            + " dials=%d%n",
         n,
         fullyParallelMs,
         fullyParallelMs / (double) n,
-        baselineMs / (double) Math.max(1, fullyParallelMs));
+        baselineMs / (double) Math.max(1, fullyParallelMs),
+        fullyParallelDials);
+
+    // Scenario 4: WS97 — burst, exactly like scenario 2, but the certifying ("fallback") ask JOINS
+    // an in-flight prefetch instead of re-dialling it. Same n/delay/parallelism/perPeer as scenario
+    // 2, so the `dials` column is the direct before/after comparison for the WS93 duplicate-dial
+    // finding.
+    long joinedBurstMs;
+    int joinedBurstDials;
+    try (Upstream upstream = new Upstream(delayMillis)) {
+      List<DemoPoint> points = buildPoints(upstream, n);
+      joinedBurstMs = runBoundedParallelJoiningInFlight(upstream, points, parallelism, perPeer);
+      joinedBurstDials = upstream.accepted();
+    }
+    System.out.printf(
+        "after  (bounded, default=%d, burst, WS97 join) total=%6d ms  (%.0f ms/EB)  speedup=%.2fx"
+            + "  dials=%d%n",
+        parallelism,
+        joinedBurstMs,
+        joinedBurstMs / (double) n,
+        baselineMs / (double) Math.max(1, joinedBurstMs),
+        joinedBurstDials);
   }
 
   /** The pre-WS85 behaviour: one closure at a time, each its own connection. */
@@ -176,6 +213,61 @@ public final class LeiosClosurePrefetchMain {
       long totalMs = (System.nanoTime() - t0) / 1_000_000L;
       System.out.println("  " + pool.statusLine());
       return totalMs;
+    }
+  }
+
+  /**
+   * WS97 — exactly {@link #runBoundedParallelWithFallback} (same burst, same bound), except the
+   * certifying ("fallback") ask JOINS an in-flight prefetch — {@link
+   * LeiosClosurePrefetchPool#joinInFlight} — instead of dialling a second connection for it. This
+   * is the production fix: a round that finds a live prefetch does not dial at all; it just polls
+   * the store (mirroring {@code EbFoldingBlockSink#awaitClosure}, which already runs after every
+   * fetch round) until the prefetch's own dial lands it.
+   */
+  private static long runBoundedParallelJoiningInFlight(
+      Upstream upstream, List<DemoPoint> points, int parallelism, int perPeer) {
+    LeiosRelayStore client = new LeiosRelayStore();
+    try (LeiosClosurePrefetchPool pool = openPool(upstream, client, parallelism, perPeer)) {
+      long t0 = System.nanoTime();
+      for (DemoPoint p : points) {
+        pool.schedule(p.slot(), p.ebHash());
+      }
+      for (DemoPoint p : points) {
+        if (client.txsFor(p.slot(), p.ebHash()).isEmpty()) {
+          boolean held;
+          if (pool.joinInFlight(p.ebHash())) {
+            // Joined: no dial here — poll the store (bounded) like obtainClosure's awaitClosure.
+            held = awaitHeld(client, p, 15_000);
+          } else {
+            held = LeiosEbFollower.fetchClosure(upstream.host(), upstream.port(), MAGIC, p, client);
+          }
+          if (!held) {
+            throw new IllegalStateException("joined/fallback fetch did not land for " + p);
+          }
+        }
+      }
+      long totalMs = (System.nanoTime() - t0) / 1_000_000L;
+      System.out.println("  " + pool.statusLine());
+      return totalMs;
+    }
+  }
+
+  private static boolean awaitHeld(LeiosRelayStore client, DemoPoint p, long timeoutMillis) {
+    long deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
+    while (System.nanoTime() < deadline) {
+      if (!client.txsFor(p.slot(), p.ebHash()).isEmpty()) {
+        return true;
+      }
+      sleepQuiet(20);
+    }
+    return !client.txsFor(p.slot(), p.ebHash()).isEmpty();
+  }
+
+  private static void sleepQuiet(long millis) {
+    try {
+      Thread.sleep(millis);
+    } catch (InterruptedException interrupted) {
+      Thread.currentThread().interrupt();
     }
   }
 
@@ -257,6 +349,12 @@ public final class LeiosClosurePrefetchMain {
     private final LeiosRelayStore backing = new LeiosRelayStore();
     private final long delayMillis;
     private volatile boolean running = true;
+    // WS97 instrumentation: every accepted connection is one real dial. WS93 measured both a
+    // prefetch's own dial AND the certifying fetch's redundant re-dial being SERVED for the same
+    // EB ("both attempt #1 and attempt #2 SERVED"); this counter makes that duplication visible as
+    // a number (connections > n) instead of only as a log line to grep for.
+    private final java.util.concurrent.atomic.AtomicInteger accepted =
+        new java.util.concurrent.atomic.AtomicInteger();
 
     Upstream(long delayMillis) throws IOException {
       this.delayMillis = delayMillis;
@@ -268,12 +366,18 @@ public final class LeiosClosurePrefetchMain {
                 while (running) {
                   try {
                     Socket s = listener.accept();
+                    accepted.incrementAndGet();
                     Thread.ofVirtual().start(() -> serveOne(s));
                   } catch (IOException closed) {
                     return;
                   }
                 }
               });
+    }
+
+    /** Total connections this upstream has accepted — one per real dial. */
+    int accepted() {
+      return accepted.get();
     }
 
     void seed(DemoPoint point, DemoLeiosFetch.Block eb, List<byte[]> txs) {
