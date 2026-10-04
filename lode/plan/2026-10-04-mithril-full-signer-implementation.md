@@ -224,3 +224,28 @@ Rulings on carried questions:
 
 S3 (real runs: the off-box backfill — its seed must include `chunkNoOfSlot(db.firstSlot())` inclusive —, preprod and
 mainnet shadow, then signing) stays owner-gated.
+
+## 10. S2 status and rulings (2026-10-05)
+
+S2a (`550b284c2`: `SettledRangeAppender`, `CdbCacheExtender`) and S2c (`6185cbfd9`: the S1 follow-ups) are merged. S2b
+(loop integration) passed its first implementation and one supervisor round; the Supervisor's suite at `40a4f38ba`
+is green (11,356 tests, 0 failures). Rulings on S2b's open questions:
+
+1. **CDB `OFF`** keeps today's legacy CardanoDatabase path in the loop unchanged (default behaviour stays as deployed).
+   The legacy path is removed in the S3 cleanup, once the cache-backed entity signs on mainnet.
+2. **Lottery / local seed part** prefer `protocol-configuration`, with the `/epoch-settings` value as a logged fallback
+   (a 404 is logged once per epoch at WARNING). Accepted: identical on mainnet unless a parameter change is scheduled.
+3. **/metrics export**: the entity counters, response buckets, shadow verdicts, hold counters and timer quantiles are
+   exported on Prometheus `/metrics` (additive registration; S2b owns that wiring). The rollout gates read them.
+4. **Makefile**: `make sigma-oracle-soak` forwards `CSD_VECTOR=` / `CSD_ROOT=` to `--csd-vector` / `--csd-root`.
+5. **`CtxArm.cachedSeedParts`** is removed; its three `CtxArmTest` cases change through the Fable test-edit review.
+6. **Errors in the entity worker**: an `OutOfMemoryError` (or other `VirtualMachineError` except `StackOverflowError`)
+   follows the node-wide policy (WS78, halt). Any other `Throwable` in opt-in entity code disables the non-MSD
+   entities (persisted, loud ERROR) and never touches MSD or forging.
+7. **SIGN-mode post-seal check**: after a beacon bean signed is sealed, bean compares its own signed message with the
+   sealed certificate's; a MISMATCH auto-disables that entity exactly like a shadow MISMATCH (a wrong message that is
+   answered 202 and silently dropped must not stay invisible).
+8. **Test runtime (S2d)**: local-only real-data tests are strictly opt-in via an explicit property with no default
+   path (one took 202 s per suite on the development machine and pointed at a session scratchpad by default);
+   `TxRangeRootStoreFileCheckpointCrossCheckTest` is brought under ~5 s. Agents start the ~9-minute suite detached
+   and poll it (a blocked agent is killed after 10 minutes without progress — the cause of the S2b interruption).
