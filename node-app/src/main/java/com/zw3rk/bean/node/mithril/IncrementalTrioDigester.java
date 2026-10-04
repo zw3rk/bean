@@ -138,7 +138,9 @@ public final class IncrementalTrioDigester {
       ImmutableFileReconstructor.Trio raw =
           blocks.isEmpty()
               ? new ImmutableFileReconstructor.Trio(
-                  new byte[0], ImmutableFileReconstructor.primaryBytes(List.of(), info, true), new byte[0])
+                  new byte[0],
+                  ImmutableFileReconstructor.primaryBytes(List.of(), info, true),
+                  new byte[0])
               : digester.reconstructChunk(next, blocks, true);
       cache.append(next, toCacheTrio(raw));
       lastExtendNanos = System.nanoTime() - start;
@@ -174,13 +176,13 @@ public final class IncrementalTrioDigester {
    *
    * @return the chunk's blocks; EMPTY when no block landed in {@code chunkNo}, and only when the
    *     store positively holds the range around it (else {@link IllegalStateException}). That is a
-   *     valid
-   *     chunk, not a gap: the node writes an empty-file trio for a skipped chunk (ouroboros-consensus
-   *     {@code Storage/ImmutableDB/Impl.hs:530-536} "possibly skipping some chunks" and {@code
-   *     :625-670}, read at 259e00754b), and real preprod has 164 of them (00166..00489: {@code
-   *     .chunk}/{@code .secondary} 0 B, {@code .primary} 86,409 B), whose digests the public
-   *     aggregator publishes (00169.chunk = 00169.secondary = sha256 of empty). Proven by {@link
-   *     IncrementalTrioDigesterEmptyChunkTest} on vendored real preprod chunks 167, 168 and 170.
+   *     valid chunk, not a gap: the node writes an empty-file trio for a skipped chunk
+   *     (ouroboros-consensus {@code Storage/ImmutableDB/Impl.hs:530-536} "possibly skipping some
+   *     chunks" and {@code :625-670}, read at 259e00754b), and real preprod has 164 of them
+   *     (00166..00489: {@code .chunk}/{@code .secondary} 0 B, {@code .primary} 86,409 B), whose
+   *     digests the public aggregator publishes (00169.chunk = 00169.secondary = sha256 of empty).
+   *     Proven by {@link IncrementalTrioDigesterEmptyChunkTest} on vendored real preprod chunks
+   *     167, 168 and 170.
    */
   List<ImmutableBlock> collectChunkBlocks(ImmutableDb db, long chunkNo) {
     Optional<ImmutableDb.StoredBlock> first = db.next(null);

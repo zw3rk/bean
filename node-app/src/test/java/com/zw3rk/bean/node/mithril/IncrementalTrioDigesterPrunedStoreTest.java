@@ -27,8 +27,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * An empty result from {@link IncrementalTrioDigester#collectChunkBlocks} must never be read as
- * "an empty chunk" unless the store positively holds the range around it. A store being pruned
+ * An empty result from {@link IncrementalTrioDigester#collectChunkBlocks} must never be read as "an
+ * empty chunk" unless the store positively holds the range around it. A store being pruned
  * concurrently (HistoryRetention's Pruner thread) can look empty or start past the chunk; caching
  * the empty-file trio then would commit a wrong digest with a valid CRC on a node that cannot
  * rebuild it (plan section 8 item 4: fail closed).

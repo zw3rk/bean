@@ -30,8 +30,7 @@ import org.junit.jupiter.api.io.TempDir;
 final class FileImmutableDigestCacheMissingDataFileTest {
 
   @Test
-  void sidecarWithoutDataFileIsRefusedWithTheRecoveryMessage(@TempDir Path dir)
-      throws IOException {
+  void sidecarWithoutDataFileIsRefusedWithTheRecoveryMessage(@TempDir Path dir) throws IOException {
     Path mithril = dir.resolve("mithril");
     try (FileImmutableDigestCache c = FileImmutableDigestCache.open(mithril, 1)) {
       byte[] d = new byte[32];

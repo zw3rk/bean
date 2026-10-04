@@ -19,9 +19,9 @@ package com.zw3rk.bean.node.mithril;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-import com.zw3rk.bean.crypto.Blake2b;
-import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
 import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.consensus.runtime.ImmutableChunk;
+import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,9 +36,9 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * An EMPTY chunk (no block landed in it) is an empty-file trio, not a gap. Evidence: real preprod
  * has 164 such chunks (00166..00489: {@code .chunk} and {@code .secondary} 0 B, {@code .primary}
- * 86,409 B = version byte then zeros), and the public preprod aggregator publishes digests for
- * them (00169.chunk = 00169.secondary = sha256 of empty, 00169.primary = f54a36e2...). Upstream
- * writes files for skipped chunks: ouroboros-consensus {@code Storage/ImmutableDB/Impl.hs:530-536}
+ * 86,409 B = version byte then zeros), and the public preprod aggregator publishes digests for them
+ * (00169.chunk = 00169.secondary = sha256 of empty, 00169.primary = f54a36e2...). Upstream writes
+ * files for skipped chunks: ouroboros-consensus {@code Storage/ImmutableDB/Impl.hs:530-536}
  * ("possibly skipping some chunks", {@code replicateM_ startNewChunk}) and {@code :625-670}, read
  * at 259e00754b.
  *
@@ -77,9 +77,9 @@ final class IncrementalTrioDigesterEmptyChunkTest {
   }
 
   /**
-   * Append one real Babbage block (arm 6, {@code [6, [header, ...]]}); slot and identity are decoded
-   * here directly from the real bytes: header = {@code [headerBody, sig]}, headerBody = {@code
-   * [blockNo, slot, ...]}, identity = blake2b-256 of the header's own CBOR.
+   * Append one real Babbage block (arm 6, {@code [6, [header, ...]]}); slot and identity are
+   * decoded here directly from the real bytes: header = {@code [headerBody, sig]}, headerBody =
+   * {@code [blockNo, slot, ...]}, identity = blake2b-256 of the header's own CBOR.
    */
   private static void appendReal(ImmutableDb db, long blockNo, byte[] chunk) {
     byte[] raw = ImmutableChunk.blocks(chunk).get(0).raw();
@@ -120,17 +120,31 @@ final class IncrementalTrioDigesterEmptyChunkTest {
       assertEquals(170L, cache.contiguousFrom0());
 
       assertEquals(
-          C168_CHUNK, HexFormat.of().formatHex(cache.digest(168, ImmutableDigestCache.DigestKind.CHUNK).orElseThrow()));
+          C168_CHUNK,
+          HexFormat.of()
+              .formatHex(cache.digest(168, ImmutableDigestCache.DigestKind.CHUNK).orElseThrow()));
       assertEquals(
-          C168_PRIMARY, HexFormat.of().formatHex(cache.digest(168, ImmutableDigestCache.DigestKind.PRIMARY).orElseThrow()));
+          C168_PRIMARY,
+          HexFormat.of()
+              .formatHex(cache.digest(168, ImmutableDigestCache.DigestKind.PRIMARY).orElseThrow()));
       assertEquals(
-          C168_SECONDARY, HexFormat.of().formatHex(cache.digest(168, ImmutableDigestCache.DigestKind.SECONDARY).orElseThrow()));
+          C168_SECONDARY,
+          HexFormat.of()
+              .formatHex(
+                  cache.digest(168, ImmutableDigestCache.DigestKind.SECONDARY).orElseThrow()));
       assertEquals(
-          EMPTY_SHA256, HexFormat.of().formatHex(cache.digest(169, ImmutableDigestCache.DigestKind.CHUNK).orElseThrow()));
+          EMPTY_SHA256,
+          HexFormat.of()
+              .formatHex(cache.digest(169, ImmutableDigestCache.DigestKind.CHUNK).orElseThrow()));
       assertEquals(
-          EMPTY_PRIMARY_SHA256, HexFormat.of().formatHex(cache.digest(169, ImmutableDigestCache.DigestKind.PRIMARY).orElseThrow()));
+          EMPTY_PRIMARY_SHA256,
+          HexFormat.of()
+              .formatHex(cache.digest(169, ImmutableDigestCache.DigestKind.PRIMARY).orElseThrow()));
       assertEquals(
-          EMPTY_SHA256, HexFormat.of().formatHex(cache.digest(169, ImmutableDigestCache.DigestKind.SECONDARY).orElseThrow()));
+          EMPTY_SHA256,
+          HexFormat.of()
+              .formatHex(
+                  cache.digest(169, ImmutableDigestCache.DigestKind.SECONDARY).orElseThrow()));
     }
   }
 
@@ -143,7 +157,10 @@ final class IncrementalTrioDigesterEmptyChunkTest {
       byte[] h = new byte[32];
       Arrays.fill(h, (byte) (0x40 + i));
       db.append(
-          i, slots[i], h, new byte[] {0},
+          i,
+          slots[i],
+          h,
+          new byte[] {0},
           new byte[] {(byte) 0x82, 0x06, (byte) 0x82, 0x43, (byte) i, 1, 2, 0x40});
     }
     try (FileImmutableDigestCache c =
@@ -151,7 +168,8 @@ final class IncrementalTrioDigesterEmptyChunkTest {
             dir.resolve("mithril"), 1, db, new IncrementalTrioDigester(TINY), 3)) {
       assertEquals(3L, c.contiguousFrom0());
       assertArrayEquals(
-          MessageDigest.getInstance("SHA-256").digest(new byte[0]), c.digest(1, ImmutableDigestCache.DigestKind.CHUNK).orElseThrow());
+          MessageDigest.getInstance("SHA-256").digest(new byte[0]),
+          c.digest(1, ImmutableDigestCache.DigestKind.CHUNK).orElseThrow());
     } catch (java.security.NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }
