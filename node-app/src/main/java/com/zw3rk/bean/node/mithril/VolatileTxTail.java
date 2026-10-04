@@ -61,8 +61,30 @@ import java.util.Optional;
  * (REVIEW L3: pallas enumerates every transaction body including {@code is_valid=false} ones, and
  * so does {@link ConwayBlockBody#transactions()} — this class never filters on {@link
  * ConwayBlockBody.BlockTransaction#valid()}).
+ *
+ * <h2>Bounded walk, bounded retention (round-2 findings, Medium)</h2>
+ *
+ * <p>{@link #tail} refuses rather than walk an unbounded span: if the settled frontier is more than
+ * {@link #MAX_TAIL_BLOCKS} behind the beacon's top block, the in-node settled-range appender this
+ * plan's §5.3 describes is evidently not running (or the chain stalled), and materialising days' or
+ * weeks' worth of blocks on a producer node is never the right response — the caller (via {@link
+ * CtxMessageBuilder}) reports "not ready" for this tick instead. Within that bound, the walk itself
+ * retains only each visited block's number and transaction hashes (an internal, lightweight record),
+ * never the full {@link BlockSource} — in particular never its cloned {@code rawBlock} — so memory
+ * is bounded by hash count, not by {@code (bn - settledEnd) × block size}; only the single current
+ * {@link BlockSource} being decoded at each step is ever live at once.
  */
 final class VolatileTxTail {
+
+  /**
+   * Round-2 findings (Medium): an upper bound on how far behind the beacon's top block the settled
+   * frontier may be before {@link #tail} refuses rather than walk and retain an ever-growing span.
+   * The plan's own resource bound (§6) puts the expected tail at ≈2,060 blocks (bean's {@code k} =
+   * 2,160 minus the beacon's {@code security_parameter} = 100); this is twice that as a safety
+   * margin against transient settlement lag, not a claim that a larger tail is ever expected in
+   * normal operation.
+   */
+  static final long MAX_TAIL_BLOCKS = 4320;
 
   private VolatileTxTail() {}
 
@@ -130,6 +152,19 @@ final class VolatileTxTail {
       return List.of(); // the store already covers everything up to and including bn
     }
     long topBlockNo = lastRangeStart + TxRangeRootStore.BLOCK_RANGE_LENGTH - 1;
+    if (topBlockNo - settledEnd > MAX_TAIL_BLOCKS) {
+      throw new IOException(
+          "VolatileTxTail: the settled frontier ("
+              + settledEnd
+              + ") is "
+              + (topBlockNo - settledEnd)
+              + " blocks behind the beacon's top block ("
+              + topBlockNo
+              + "), exceeding the "
+              + MAX_TAIL_BLOCKS
+              + "-block bound — refusing rather than materialising an unbounded tail (round-2"
+              + " findings, Medium: the in-node settled-range appender may not be running)");
+    }
 
     Optional<StoredBlock> tipOpt = chainDb.tip();
     if (tipOpt.isEmpty()) {
@@ -147,11 +182,15 @@ final class VolatileTxTail {
     while (cursor.blockNo() > topBlockNo) {
       cursor = ancestorOf(chainDb, cursor);
     }
-    // Walk down from topBlockNo through settledEnd, retaining every block (fork-consistent by
-    // construction: each step follows the previous block's own prevHash).
-    Map<Long, BlockSource> byNumber = new HashMap<>();
+    // Walk down from topBlockNo through settledEnd, fork-consistent by construction (each step
+    // follows the previous block's own prevHash). Retains only (blockNo, txHashes) per block, never
+    // the full BlockSource — in particular never its cloned rawBlock (round-2 findings, Medium: the
+    // old shape retained O((bn - settledEnd) x block size) of raw bytes for the whole walk). Only
+    // the single current BlockSource `cursor` is ever live at once; the previous one becomes
+    // garbage the moment ancestorOf decodes its replacement.
+    Map<Long, TailBlock> byNumber = new HashMap<>();
     while (true) {
-      byNumber.put(cursor.blockNo(), cursor);
+      byNumber.put(cursor.blockNo(), new TailBlock(cursor.blockNo(), cursor.txHashes()));
       if (cursor.blockNo() <= settledEnd) {
         break;
       }
@@ -160,14 +199,14 @@ final class VolatileTxTail {
 
     List<TxRangeRootStore.RangeRoot> result = new ArrayList<>();
     for (long s = settledEnd; s <= lastRangeStart; s += TxRangeRootStore.BLOCK_RANGE_LENGTH) {
-      List<BlockSource> inRange = new ArrayList<>();
+      List<TailBlock> inRange = new ArrayList<>();
       for (long b = s; b < s + TxRangeRootStore.BLOCK_RANGE_LENGTH; b++) {
-        BlockSource bs = byNumber.get(b);
-        if (bs != null) {
-          inRange.add(bs);
+        TailBlock tb = byNumber.get(b);
+        if (tb != null) {
+          inRange.add(tb);
         }
       }
-      List<byte[]> leaves = leavesFor(inRange);
+      List<byte[]> leaves = leavesForBlocks(inRange);
       if (leaves.isEmpty()) {
         continue; // an empty range produces no record (draft §5.3)
       }
@@ -175,6 +214,13 @@ final class VolatileTxTail {
     }
     return result;
   }
+
+  /**
+   * The lightweight shape {@link #tail}'s walk retains per visited block — {@code blockNo} plus
+   * {@code txHashes} only, never the full {@link BlockSource} (round-2 findings, Medium: bounded
+   * retention).
+   */
+  private record TailBlock(long blockNo, List<byte[]> txHashes) {}
 
   private static BlockSource ancestorOf(ChainDb chainDb, BlockSource block) throws IOException {
     byte[] prevHash = block.prevHash();
@@ -205,10 +251,19 @@ final class VolatileTxTail {
    * CtxRealDataVectorTest}).
    */
   static List<byte[]> leavesFor(List<BlockSource> blocksInRange) {
+    List<TailBlock> converted = new ArrayList<>(blocksInRange.size());
+    for (BlockSource b : blocksInRange) {
+      converted.add(new TailBlock(b.blockNo(), b.txHashes()));
+    }
+    return leavesForBlocks(converted);
+  }
+
+  /** As {@link #leavesFor}, over the lightweight {@link TailBlock} shape {@link #tail} retains. */
+  private static List<byte[]> leavesForBlocks(List<TailBlock> blocksInRange) {
     record Keyed(long blockNo, String hex) {}
     List<Keyed> keyed = new ArrayList<>();
     HexFormat hex = HexFormat.of();
-    for (BlockSource b : blocksInRange) {
+    for (TailBlock b : blocksInRange) {
       for (byte[] txHash : b.txHashes()) {
         keyed.add(new Keyed(b.blockNo(), hex.formatHex(txHash)));
       }

@@ -346,6 +346,21 @@ final class VolatileTxTailTest {
   }
 
   @Test
+  void tailRefusesRatherThanWalkAnUnboundedSpan(@TempDir java.nio.file.Path dir) throws IOException {
+    // Round-2 findings (Medium): a settled frontier stuck far behind the beacon must never be
+    // walked/retained without bound. The cap check happens before any chain access, so an empty
+    // chain is enough to exercise it.
+    ChainDb chainDb = newChainDb(dir);
+    try {
+      long bn = VolatileTxTail.MAX_TAIL_BLOCKS + 100; // comfortably over the bound either way
+      IOException e = assertThrows(IOException.class, () -> VolatileTxTail.tail(chainDb, 0, bn));
+      assertTrue(e.getMessage().contains("exceeding"), e.getMessage());
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
   void tailFollowsTheNewForkAfterASwitch(@TempDir java.nio.file.Path dir) throws IOException {
     ChainDb chainDb = newChainDb(dir);
     try {
