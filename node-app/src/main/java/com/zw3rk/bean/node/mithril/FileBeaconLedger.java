@@ -49,11 +49,15 @@ import java.util.concurrent.ConcurrentHashMap;
  * <h2>Recovery</h2>
  *
  * The full log is replayed into an in-memory map at construction. Only the <b>last</b> line may be
- * torn by a crash mid-{@link OutputStream#write}; a parse failure there is logged and the line
- * dropped (the record it would have added is simply missing — safe, since the caller that was
- * mid-{@link #record} will see {@link #attempts} as if that call never happened and retry). A parse
- * failure anywhere <b>other</b> than the last line is a corrupt file, not an in-flight write, and
- * is loud ({@link IllegalStateException}) rather than silently losing history.
+ * torn by a crash mid-{@link OutputStream#write}; a parse failure there is logged, the line dropped
+ * (the record it would have added is simply missing — safe, since the caller that was mid-{@link
+ * #record} will see {@link #attempts} as if that call never happened and retry), and the file
+ * itself truncated to the last complete line (REVIEW round-2: without this, the next {@link
+ * #appendLine} — opened in {@link StandardOpenOption#APPEND} — lands on the same physical line as
+ * the torn fragment, which either silently loses that next record, if it ends up the new last line,
+ * or turns it into a loud {@link IllegalStateException} on the reopen after that). A parse failure
+ * anywhere <b>other</b> than the last line is a corrupt file, not an in-flight write, and is loud
+ * ({@link IllegalStateException}) rather than silently losing history.
  *
  * <h2>Terminal classification (this class's own policy decision)</h2>
  *
@@ -121,13 +125,38 @@ public final class FileBeaconLedger implements BeaconLedger {
         if (i == lines.size() - 1) {
           LOG.log(
               Level.WARNING,
-              "mithril: ignoring a truncated final beacon-ledger line (crash mid-write): "
+              "mithril: discarding a truncated final beacon-ledger line (crash mid-write): "
                   + e.getMessage());
+          truncateTornTail(lines, i);
         } else {
           throw new IllegalStateException(
               "corrupt Mithril beacon ledger at " + logFile + " line " + (i + 1) + ": " + line, e);
         }
       }
+    }
+  }
+
+  /**
+   * Rewrite {@link #logFile} to drop its unparsable final line at {@code lines.get(tornIndex)}
+   * (REVIEW round-2: see the class javadoc "Recovery" section for why leaving it in place corrupts
+   * or silently loses the very next record). Every surviving line at index {@code < tornIndex} was
+   * originally written by {@link #appendLine}, which always terminates a line with {@link
+   * System#lineSeparator()}, so reconstructing with the same separator reproduces those lines'
+   * original bytes exactly — this never rewrites anything but the torn tail itself.
+   */
+  private void truncateTornTail(List<String> lines, int tornIndex) throws IOException {
+    StringBuilder rebuilt = new StringBuilder();
+    for (int i = 0; i < tornIndex; i++) {
+      rebuilt.append(lines.get(i)).append(System.lineSeparator());
+    }
+    synchronized (writeLock) {
+      Files.writeString(
+          logFile,
+          rebuilt,
+          StandardCharsets.UTF_8,
+          StandardOpenOption.CREATE,
+          StandardOpenOption.TRUNCATE_EXISTING,
+          StandardOpenOption.WRITE);
     }
   }
 

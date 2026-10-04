@@ -161,4 +161,38 @@ final class FileBeaconLedgerTest {
     assertEquals(1, reopened.attempts(beacon.kind(), BeaconLedger.beaconKey(beacon)));
     assertFalse(reopened.handled(beacon.kind(), BeaconLedger.beaconKey(beacon)));
   }
+
+  @Test
+  void aTornFinalLineIsTruncatedSoANextAppendAndASecondReopenBothSucceed() throws IOException {
+    // Supervisor review (this round): load() dropped a torn final line in memory but never
+    // truncated it from the FILE, so the next appendLine (APPEND mode) landed on the same physical
+    // line as the torn fragment — a merged line that fails to parse on the NEXT reopen (loud
+    // IllegalStateException, or a silently lost record if it happened to be the new last line).
+    // This extends toleratesATornFinalLineFromACrashMidAppend (which never appends again) through
+    // exactly that second append and second reopen.
+    Path dir = ledgerDir();
+    Files.createDirectories(dir);
+    Beacon firstBeacon = new Beacon.MithrilStakeDistribution(659);
+    Beacon secondBeacon = new Beacon.MithrilStakeDistribution(660);
+    {
+      BeaconLedger first = new FileBeaconLedger(dir);
+      first.record(firstBeacon.kind(), BeaconLedger.beaconKey(firstBeacon), TickOutcome.ERROR, 1);
+    }
+    // Simulate a crash mid-write: append a truncated, unparsable fragment after the last good line.
+    Files.writeString(
+        dir.resolve("entries.log"),
+        "MithrilStakeDistribution SIG",
+        java.nio.file.StandardOpenOption.APPEND);
+
+    BeaconLedger reopened = new FileBeaconLedger(dir);
+    reopened.record(
+        secondBeacon.kind(), BeaconLedger.beaconKey(secondBeacon), TickOutcome.ERROR, 1);
+
+    // The real assertion: a SECOND reopen must see both records and must not throw.
+    BeaconLedger reopenedAgain = new FileBeaconLedger(dir);
+    assertEquals(
+        1, reopenedAgain.attempts(firstBeacon.kind(), BeaconLedger.beaconKey(firstBeacon)));
+    assertEquals(
+        1, reopenedAgain.attempts(secondBeacon.kind(), BeaconLedger.beaconKey(secondBeacon)));
+  }
 }
