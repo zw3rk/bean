@@ -40,9 +40,9 @@ import org.junit.jupiter.api.io.TempDir;
  * {@link TxRangeRootStore} (plan §5 MW3). Cross-checks every fold against an independent
  * reimplementation of the exact algorithm the class Javadoc specifies (append-merge then
  * right-to-left bag, {@code Blake2s256(right||left)}), and exercises the fail-closed open rule the
- * frozen interface's class Javadoc requires (refuse on any inconsistency; tolerate and discard
- * only an uncommitted tail of at most one complete-or-partial record beyond the checkpoint's
- * committed prefix, never reading it).
+ * frozen interface's class Javadoc requires (refuse on any inconsistency; tolerate and discard only
+ * an uncommitted tail of at most one complete-or-partial record beyond the checkpoint's committed
+ * prefix, never reading it).
  */
 final class TxRangeRootStoreFileTest {
 

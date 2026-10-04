@@ -335,17 +335,17 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
    * certificate, not this method.
    *
    * <p>A corrupt but grid-aligned {@code start} is also accepted: it moves {@code settledEnd}
-   *     forward and every later genuine record is discarded as the undecodable span (probe: a
-   *     10-record store with record 3's start set to 15000000 rebuilds to records=4,
-   *     settledEnd=15000015, 246 bytes discarded).
+   * forward and every later genuine record is discarded as the undecodable span (probe: a 10-record
+   * store with record 3's start set to 15000000 rebuilds to records=4, settledEnd=15000015, 246
+   * bytes discarded).
    *
-   * <p>A data file shorter than the header is an interrupted creation (it holds no record): a
-   * fresh header and the empty checkpoint are written, with a {@code WARNING}.
+   * <p>A data file shorter than the header is an interrupted creation (it holds no record): a fresh
+   * header and the empty checkpoint are written, with a {@code WARNING}.
    *
    * @throws IOException if {@code ctx-ranges.bin} does not exist, or a full-length header fails to
    *     validate (v1 or bad magic, cause chained, nothing rewritten) — rebuild recovers a
-   *     corrupt/missing checkpoint, an over-long uncommitted tail or an interrupted creation, not
-   *     a missing data file or a foreign header
+   *     corrupt/missing checkpoint, an over-long uncommitted tail or an interrupted creation, not a
+   *     missing data file or a foreign header
    */
   public static TxRangeRootStoreFile rebuild(Path dir, int networkMagic) throws IOException {
     Path dataPath = dir.resolve(DATA_FILE);
@@ -370,8 +370,7 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
         writeFully(
             dataCh,
             0,
-            new Header(networkMagic, BLOCK_RANGE_LENGTH, LEAF_KIND_CARDANO_TRANSACTIONS)
-                .encode());
+            new Header(networkMagic, BLOCK_RANGE_LENGTH, LEAF_KIND_CARDANO_TRANSACTIONS).encode());
         dataCh.force(true);
         atomicWriteCheckpoint(checkpointPath, new Checkpoint(0, 0, List.of()));
         return new TxRangeRootStoreFile(

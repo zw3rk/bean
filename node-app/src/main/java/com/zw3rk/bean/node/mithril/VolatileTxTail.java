@@ -70,15 +70,15 @@ import java.util.Optional;
  * weeks' worth of blocks on a producer node is never the right response — it throws {@link
  * IOException}, which {@link CtxMessageBuilder#entityParts} rethrows as an {@link
  * java.io.UncheckedIOException}; S2 (the signer loop) must map that exception to {@code
- * CARDANO_TRANSACTIONS_UNAVAILABLE} for this tick. Within that bound, the walk itself
- * retains only each visited block's number and transaction hashes (an internal, lightweight
- * record), never the full {@link BlockSource} — in particular never its cloned {@code rawBlock} —
- * so memory is bounded by hash count, not by {@code (bn - settledEnd) × block size}; only the
- * single current {@link BlockSource} being decoded at each step is ever live at once. The same
- * {@link #MAX_TAIL_BLOCKS} bound also applies to the preliminary walk from the live tip down to the
- * beacon's top block (supervisor review): that span is never retained either, so an unbounded one
- * is a CPU cost only, not a memory one — but it is still unbounded, and paid in full on every
- * attempt for an old shadow beacon replayed while the live tip has moved far ahead of it.
+ * CARDANO_TRANSACTIONS_UNAVAILABLE} for this tick. Within that bound, the walk itself retains only
+ * each visited block's number and transaction hashes (an internal, lightweight record), never the
+ * full {@link BlockSource} — in particular never its cloned {@code rawBlock} — so memory is bounded
+ * by hash count, not by {@code (bn - settledEnd) × block size}; only the single current {@link
+ * BlockSource} being decoded at each step is ever live at once. The same {@link #MAX_TAIL_BLOCKS}
+ * bound also applies to the preliminary walk from the live tip down to the beacon's top block
+ * (supervisor review): that span is never retained either, so an unbounded one is a CPU cost only,
+ * not a memory one — but it is still unbounded, and paid in full on every attempt for an old shadow
+ * beacon replayed while the live tip has moved far ahead of it.
  */
 final class VolatileTxTail {
 
@@ -139,8 +139,8 @@ final class VolatileTxTail {
    * @throws IOException if the chain is empty, has not yet reached a block numbered {@code
    *     settledEnd + BLOCK_RANGE_LENGTH - 1} or higher, or the backward hash-chain walk cannot
    *     resolve an ancestor (a reorg deeper than this store retains, or external corruption).
-   *     {@link CtxMessageBuilder#entityParts} wraps it in an {@link java.io.UncheckedIOException}, it
-   *     is NOT turned into "no beacon right now"; S2 must map that exception to {@code
+   *     {@link CtxMessageBuilder#entityParts} wraps it in an {@link java.io.UncheckedIOException},
+   *     it is NOT turned into "no beacon right now"; S2 must map that exception to {@code
    *     CARDANO_TRANSACTIONS_UNAVAILABLE}
    * @throws IllegalArgumentException if {@code settledEnd} is not {@code
    *     BLOCK_RANGE_LENGTH}-aligned
