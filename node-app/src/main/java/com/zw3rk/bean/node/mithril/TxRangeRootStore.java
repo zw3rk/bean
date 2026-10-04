@@ -60,10 +60,20 @@ import java.util.zip.CRC32;
  * root)} ({@code mktree_node_key + mktree_node_value} in {@code insert_unchecked}, {@code
  * internal/mithril-merkle-tree/src/merkle_map.rs:94-103}; the key's {@code "{start}-{end}"} byte
  * encoding is {@code impl From<BlockRange> for MKTreeNode}, {@code
- * mithril-common/src/entities/block_range.rs:137-145}), interior nodes merge as {@code
+ * mithril-common/src/entities/block_range.rs:137-145}), and interior nodes merge as {@code
  * Blake2s256(left || right)} ({@code impl Add for &MKTreeNode}, {@code
- * internal/mithril-merkle-tree/src/merkle_tree.rs:107-117}), and {@link #peaks()} bags the
- * resulting Merkle-mountain-range peaks the same way (all @ {@code 3f6cb73f}).
+ * internal/mithril-merkle-tree/src/merkle_tree.rs:107-117}).
+ *
+ * <p><b>REVIEW round-4 — correction: {@link #peaks()} does not bag anything</b> (it returns the
+ * per-mountain peaks left-to-right, unbagged — its own Javadoc below). {@link #rootWithTail} is
+ * where the final bagging happens, and it is <b>not</b> "the same way" as the interior-node merge
+ * above: it folds the right-most two peaks first, each combine as {@code Blake2s256(right || left)}
+ * — operands swapped from the node-merge rule — matching {@code ckb-merkle-mountain-range} v0.6.1's
+ * {@code bag_rhs_peaks} (the dependency {@link MithrilMmr} already reproduces bit-for-bit in its
+ * own bagging loop, {@link MithrilMmr#computeRoot}). This store's final root must fold the same
+ * way: continue the running peak stack {@link #peaks()} returns by appending each tail leaf
+ * (merging equal-height peaks exactly as building {@link #peaks()} itself does), then bag whatever
+ * peaks remain, right-to-left, each as {@code Blake2s256(right || left)}.
  */
 public interface TxRangeRootStore {
 
@@ -272,9 +282,24 @@ public interface TxRangeRootStore {
 
   /**
    * {@code ctx-ranges.ckpt}: how many records {@code ctx-ranges.bin} should hold (truncate beyond
-   * this on open — an interrupted append leaves a torn tail record), the settled-chain block number
-   * this checkpoint covers, and the current MMR peaks (left-to-right, as {@link MithrilMmr} would
-   * bag them).
+   * this on open — an interrupted append leaves a torn tail record), the persisted processing
+   * frontier (REVIEW round-4 — see {@link #settledEnd} below; this is the one authoritative
+   * definition {@link TxRangeRootStore#settledEnd()} must return verbatim, never re-derive from the
+   * records themselves), and the current MMR peaks (left-to-right, as {@link MithrilMmr} would bag
+   * them).
+   *
+   * @param settledEnd the highest block number this store has <b>processed</b> through, whether or
+   *     not every 15-block range below it has a record: a window {@code [start, start +
+   *     BLOCK_RANGE_LENGTH)} with {@code start + BLOCK_RANGE_LENGTH - 1 <= settledEnd} has already
+   *     been either appended (its root is in {@code ctx-ranges.bin}) or determined to contain zero
+   *     transactions and so deliberately skipped (draft §5.3; upstream's own importer takes the
+   *     same empty-range shortcut, {@code block_ranges_importer.rs:127-129} @ {@code 3f6cb73f}).
+   *     <b>An implementation must persist this as its own explicit cursor and must never compute it
+   *     as "the last record's end"</b> — those two diverge exactly when the newest processed
+   *     range(s) were empty, and upstream's own resume logic (which re-derives its cursor from the
+   *     highest stored record every run, {@code block_ranges_importer.rs:35-46}) tolerates that
+   *     only by cheaply re-scanning the gap on every call; this store's checkpoint exists precisely
+   *     so MW3 does not have to.
    */
   record Checkpoint(long recordCount, long settledEnd, List<Peak> peaks) {
 
@@ -371,21 +396,48 @@ public interface TxRangeRootStore {
   /** The current MMR peaks over every appended range root, left-to-right. */
   List<Peak> peaks();
 
-  /** The highest settled block number this store's ranges cover (0 if empty). */
+  /**
+   * The persisted processing frontier (0 if empty) — <b>exactly</b> {@link Checkpoint#settledEnd},
+   * never re-derived from {@link #peaks()} or from the last appended {@code start} (REVIEW round-4;
+   * see {@link Checkpoint#settledEnd}'s full contract, which this method returns verbatim). Every
+   * 15-block window below this point has already been either appended or determined empty; nothing
+   * below it is ever revisited.
+   */
   long settledEnd();
 
   /**
-   * The full CardanoTransactions map root: this store's settled {@link #peaks()} bagged together
-   * with {@code tail} (the volatile ranges beyond {@link #settledEnd()}, supplied by {@code
-   * VolatileTxTail} — draft §5.2, never persisted here).
+   * The full CardanoTransactions map root: this store's settled {@link #peaks()} continued with
+   * {@code tail} (the volatile ranges beyond {@link #settledEnd()}, supplied by {@code
+   * VolatileTxTail} — draft §5.2, never persisted here) and the result bagged into one root — see
+   * the class Javadoc's REVIEW round-4 note for the exact fold (append-then-bag, right-to-left,
+   * {@code Blake2s256(right || left)}; not the interior-node merge order).
+   *
+   * <p><b>REVIEW round-4 — {@code tail}'s contract</b> (this method has no block-number parameter
+   * of its own to bound it against, so the caller, not this store, owns the upper bound): every
+   * element must have {@code start > settledEnd()}; elements must be strictly ascending by {@code
+   * start} with no duplicate and no gap other than {@link #BLOCK_RANGE_LENGTH}-aligned empty ranges
+   * the caller has already decided to omit (matching this store's own append contract); and no
+   * element may be one this store has already appended — that is a caller bug (a stale {@code
+   * VolatileTxTail} snapshot taken before {@link #settledEnd()} advanced), since it would
+   * double-count a range into the root twice. An implementation must validate this and throw {@link
+   * IllegalArgumentException} rather than silently produce a wrong root; it is never this store's
+   * job to know the beacon's own block number (upstream's analogous bound is {@code start <
+   * up_to_beacon}, {@code GetBlockRangeRootQuery::contains_or_below_block_number}, {@code
+   * internal/mithril-persistence/src/database/query/block_range_root/get_block_range_root.rs:20-27} @
+   * {@code 3f6cb73f}) — that bound is the caller's to enforce when it builds {@code tail}.
    */
   byte[] rootWithTail(List<RangeRoot> tail);
 
   /**
-   * Recompute and return what the peaks were when the store held exactly the ranges up to {@code
-   * prefixEnd} (inclusive), without mutating the store — M5: lets the shadow comparator verify any
-   * past certificate by re-folding a prefix of the table (draft/REVIEW M5, "≤927k leaves,
-   * seconds").
+   * Recompute and return what the peaks were when the store held exactly the ranges with {@code
+   * start < prefixEnd} — <b>not</b> "inclusive" of a range starting exactly at {@code prefixEnd}
+   * (REVIEW round-4 correction; {@code prefixEnd} is a beacon block number, matching upstream's own
+   * bound exactly, {@code contains_or_below_block_number}'s {@code start < ?} in the citation above
+   * — the two readings coincide for every real CTx beacon, since {@code prefixEnd + 1} is always a
+   * multiple of {@link #BLOCK_RANGE_LENGTH} and so never equals a range's {@code start}, but an
+   * implementation must apply the strict inequality, not an inclusive one, to match upstream for
+   * every input). Never mutates the store — M5: lets the shadow comparator verify any past
+   * certificate by re-folding a prefix of the table (draft/REVIEW M5, "≤927k leaves, seconds").
    */
   List<Peak> rebuildPeaksAt(long prefixEnd);
 

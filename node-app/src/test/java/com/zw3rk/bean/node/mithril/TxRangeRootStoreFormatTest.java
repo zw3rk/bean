@@ -209,4 +209,32 @@ final class TxRangeRootStoreFormatTest {
     assertThrows(IOException.class, () -> store.append(0, hash(1)));
     assertThrows(RuntimeException.class, () -> store.rootWithTail(List.of()));
   }
+
+  @Test
+  void rootWithTailRejectsEveryInputBecauseItIsWhollyUnimplemented() {
+    // REVIEW round-4: TxRangeRootStore#rootWithTail's frozen contract requires every tail element
+    // to satisfy start > settledEnd(), strictly ascending, with no element already covered by an
+    // appended range — violations must throw IllegalArgumentException. The S0 placeholder has
+    // nothing settled to validate against, so it throws unconditionally, for a tail that already
+    // satisfies that contract too; MW3 inherits the interface's stricter, input-dependent contract,
+    // not this placeholder's blanket refusal.
+    TxRangeRootStore store = TxRangeRootStore.unavailable();
+    List<TxRangeRootStore.RangeRoot> wellFormedTail =
+        List.of(
+            new TxRangeRootStore.RangeRoot(0, hash(1)),
+            new TxRangeRootStore.RangeRoot(TxRangeRootStore.BLOCK_RANGE_LENGTH, hash(2)));
+    assertThrows(RuntimeException.class, () -> store.rootWithTail(wellFormedTail));
+  }
+
+  @Test
+  void rebuildPeaksAtIsEmptyForEveryPrefixEndOnTheEmptyPlaceholder() {
+    // REVIEW round-4: TxRangeRootStore#rebuildPeaksAt's frozen contract is "ranges with
+    // start < prefixEnd" (strict, matching upstream's contains_or_below_block_number) — on the
+    // empty S0 placeholder that holds for every prefixEnd, including one landing exactly on a
+    // BLOCK_RANGE_LENGTH boundary.
+    TxRangeRootStore store = TxRangeRootStore.unavailable();
+    assertTrue(store.rebuildPeaksAt(0).isEmpty());
+    assertTrue(store.rebuildPeaksAt(TxRangeRootStore.BLOCK_RANGE_LENGTH).isEmpty());
+    assertTrue(store.rebuildPeaksAt(Long.MAX_VALUE).isEmpty());
+  }
 }
