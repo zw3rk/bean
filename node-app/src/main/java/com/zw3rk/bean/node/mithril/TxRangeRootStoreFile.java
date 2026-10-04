@@ -344,11 +344,17 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
           }
         }
         if (record == null) {
+          // A record is at most 73 bytes (9-byte prefix + 64-byte root): a shorter span is a torn
+          // trailing record; a longer one is an undecodable span (mid-file corruption discards
+          // every later record too).
           LOG.log(
               System.Logger.Level.WARNING,
-              "rebuild: discarding a final "
+              "rebuild: discarding "
+                  + (remaining <= MAX_RECORD_SIZE
+                      ? "a torn trailing record of "
+                      : "an undecodable span of ")
                   + remaining
-                  + "-byte torn record at offset "
+                  + " bytes at offset "
                   + offset
                   + " (ctx-ranges.bin)");
           break;
@@ -359,8 +365,19 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
         settledEndRebuilt = record.start() + BLOCK_RANGE_LENGTH;
         offset += total;
       }
+      long discardedBytes = fileSize - offset;
       dataCh.truncate(offset);
       dataCh.force(true);
+      LOG.log(
+          System.Logger.Level.INFO,
+          "rebuild: dir="
+              + dir
+              + " records="
+              + recordCount
+              + " settledEnd="
+              + settledEndRebuilt
+              + " discardedBytes="
+              + discardedBytes);
       Checkpoint rebuiltCheckpoint =
           new Checkpoint(recordCount, settledEndRebuilt, toStorePeaks(rebuiltPeaks));
       atomicWriteCheckpoint(checkpointPath, rebuiltCheckpoint);
