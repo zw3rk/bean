@@ -85,6 +85,9 @@ final class HttpSignerAggregatorClientNewMethodsTest {
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         "/protocol-configuration/659", ex -> respond(ex, 200, PROTOCOL_CONFIGURATION_659));
+    server.createContext(
+        "/protocol-configuration/661",
+        ex -> respond(ex, 404, "{\"error\":\"protocol configuration not found\"}"));
     server.createContext("/certificates", ex -> respond(ex, 200, "[" + CERTIFICATE_JSON + "]"));
     server.createContext(
         "/certificate/",
@@ -127,22 +130,38 @@ final class HttpSignerAggregatorClientNewMethodsTest {
   }
 
   @Test
-  void certificatesFetchesTheList() throws IOException {
+  void protocolConfigurationIsEmptyOn404RatherThanThrowing() throws IOException {
+    // upstream openapi.yaml @3f6cb73f declares 404 "protocol configuration not found"; the live
+    // release-mainnet aggregator answers 404 for an epoch outside its history (verified 2026-10-04,
+    // GET /protocol-configuration/661 and /999999, read-only). This must read as Optional.empty(),
+    // not an IOException (SignerAggregatorClient#protocolConfiguration Javadoc).
     HttpSignerAggregatorClient client = new HttpSignerAggregatorClient(base);
-    var certs = client.certificates();
-    assertEquals(1, certs.size());
-    MithrilCertificate cert = certs.get(0);
-    assertEquals(659L, cert.epoch());
-    assertEquals("69a21a264c7e57bbe5324484de643e18ebbf18315cf3db555f1f06a5fd02989e", cert.hash());
+    assertEquals(Optional.empty(), client.protocolConfiguration(661));
   }
 
   @Test
-  void certificateByHashReturnsItWhenFound() throws IOException {
+  void certificatesFetchesTheListWithItsBeacon() throws IOException {
     HttpSignerAggregatorClient client = new HttpSignerAggregatorClient(base);
-    Optional<MithrilCertificate> cert =
+    var certs = client.certificates();
+    assertEquals(1, certs.size());
+    SignerAggregatorClient.CertificateEntry entry = certs.get(0);
+    MithrilCertificate cert = entry.certificate();
+    assertEquals(659L, cert.epoch());
+    assertEquals("69a21a264c7e57bbe5324484de643e18ebbf18315cf3db555f1f06a5fd02989e", cert.hash());
+    // the certificate's signed_entity_type is {"CardanoStakeDistribution":658} (CERTIFICATE_JSON
+    // above) — MithrilCertificate.fromJson drops this beacon (it only retains CardanoDatabase's),
+    // so CertificateEntry must carry it alongside, recovered independently via Beacon.parse.
+    assertEquals(Optional.of(new Beacon.CardanoStakeDistribution(658)), entry.beacon());
+  }
+
+  @Test
+  void certificateByHashReturnsItWithItsBeaconWhenFound() throws IOException {
+    HttpSignerAggregatorClient client = new HttpSignerAggregatorClient(base);
+    Optional<SignerAggregatorClient.CertificateEntry> entry =
         client.certificate("69a21a264c7e57bbe5324484de643e18ebbf18315cf3db555f1f06a5fd02989e");
-    assertTrue(cert.isPresent());
-    assertEquals(659L, cert.get().epoch());
+    assertTrue(entry.isPresent());
+    assertEquals(659L, entry.get().certificate().epoch());
+    assertEquals(Optional.of(new Beacon.CardanoStakeDistribution(658)), entry.get().beacon());
   }
 
   @Test

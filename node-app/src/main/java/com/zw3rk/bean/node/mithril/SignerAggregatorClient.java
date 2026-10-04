@@ -86,10 +86,29 @@ interface SignerAggregatorClient {
    * <em>registration</em> config for {@code epoch + 2}, one epoch too far ahead). Default empty —
    * the offline mock has no protocol-configuration history; {@link HttpSignerAggregatorClient}
    * implements the real call. Not wired into the loop by this interface freeze (S2 does that).
+   *
+   * <p><b>A 404 is empty, not an error</b> (REVIEW, consistent with {@link #certificate(String)}):
+   * upstream {@code openapi.yaml} declares 404 "protocol configuration not found" for this
+   * endpoint, and the live aggregator answers it for an epoch outside its history — a caller must
+   * get the same clean {@link Optional#empty()} branch it gets from {@link #certificate(String)},
+   * never an {@link IOException} that would surface as a tick {@code ERROR} (log-and-retry) for
+   * what is simply "not available yet".
    */
   default Optional<ProtocolConfiguration> protocolConfiguration(long epoch) throws IOException {
     return Optional.empty();
   }
+
+  /**
+   * One certificate the aggregator holds, paired with the {@link Beacon} {@link Beacon#parse}
+   * recovers from its {@code signed_entity_type} JSON (interface freeze S0, REVIEW gap fix): {@link
+   * MithrilCertificate} itself retains only the {@code CardanoDatabase} beacon (it predates this
+   * freeze and drops every other kind's beacon in {@code fromJson}), so {@link #certificates()} and
+   * {@link #certificate(String)} hand the shadow comparator (MW1) the beacon alongside the
+   * certificate rather than forcing it to re-derive one from JSON it never sees. {@link #beacon()}
+   * is {@link Optional#empty()} only when the certificate's {@code signed_entity_type} is a kind
+   * {@link Beacon#parse} does not recognise.
+   */
+  record CertificateEntry(MithrilCertificate certificate, Optional<Beacon> beacon) {}
 
   /**
    * {@code GET /certificates} — every certificate the aggregator currently holds, newest first
@@ -97,7 +116,7 @@ interface SignerAggregatorClient {
    * #latestCertificateMessage}. Default empty; {@link HttpSignerAggregatorClient} implements the
    * real call.
    */
-  default List<MithrilCertificate> certificates() throws IOException {
+  default List<CertificateEntry> certificates() throws IOException {
     return List.of();
   }
 
@@ -106,7 +125,7 @@ interface SignerAggregatorClient {
    * aggregator does not have it (a 404, not an error — plan §4 I4). Default empty; {@link
    * HttpSignerAggregatorClient} implements the real call.
    */
-  default Optional<MithrilCertificate> certificate(String hash) throws IOException {
+  default Optional<CertificateEntry> certificate(String hash) throws IOException {
     return Optional.empty();
   }
 

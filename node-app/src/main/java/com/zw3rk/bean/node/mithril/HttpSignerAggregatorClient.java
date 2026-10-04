@@ -101,21 +101,52 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
   @Override
   public java.util.Optional<SignerAggregatorClient.ProtocolConfiguration> protocolConfiguration(
       long epoch) throws IOException {
+    // Built directly (not via getJson()), matching certificate(String)'s 404-is-empty shape:
+    // upstream openapi.yaml declares 404 "protocol configuration not found" for this endpoint, and
+    // the live aggregator answers 404 for an epoch it has no configuration for (e.g. too far in the
+    // future) — getJson() throws IOException on every non-200, which would turn that into a tick
+    // ERROR instead of the clean "not available" branch this interface promises (SignerAggregator-
+    // Client#protocolConfiguration Javadoc).
+    HttpRequest req =
+        HttpRequest.newBuilder(URI.create(base + "/protocol-configuration/" + epoch))
+            .timeout(REQUEST_TIMEOUT)
+            .header("Accept", "application/json")
+            .GET()
+            .build();
+    HttpResponse<String> r = send(req);
+    if (r.statusCode() == 404) {
+      return java.util.Optional.empty();
+    }
+    if (r.statusCode() != 200) {
+      throw new IOException(
+          "GET /protocol-configuration/"
+              + epoch
+              + " -> HTTP "
+              + r.statusCode()
+              + " : "
+              + snippet(r.body()));
+    }
+    if (r.body().length() > MAX_BODY) {
+      throw new IOException(
+          "GET /protocol-configuration/" + epoch + " response exceeds " + MAX_BODY + " bytes");
+    }
     return java.util.Optional.of(
-        SignerAggregatorClient.ProtocolConfiguration.parse(
-            getJson("/protocol-configuration/" + epoch)));
+        SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(r.body())));
   }
 
   @Override
-  public java.util.List<MithrilCertificate> certificates() throws IOException {
+  public java.util.List<SignerAggregatorClient.CertificateEntry> certificates() throws IOException {
     Object json = getJson("/certificates");
     if (!(json instanceof java.util.List<?> list)) {
       return java.util.List.of();
     }
-    java.util.List<MithrilCertificate> out = new java.util.ArrayList<>(list.size());
+    java.util.List<SignerAggregatorClient.CertificateEntry> out =
+        new java.util.ArrayList<>(list.size());
     for (Object item : list) {
       try {
-        out.add(MithrilCertificate.fromJson(item));
+        out.add(
+            new SignerAggregatorClient.CertificateEntry(
+                MithrilCertificate.fromJson(item), beaconOf(item)));
       } catch (RuntimeException skip) {
         // a malformed/other-shaped list entry — skip it, never fail the whole listing for one bad
         // item
@@ -125,7 +156,8 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
   }
 
   @Override
-  public java.util.Optional<MithrilCertificate> certificate(String hash) throws IOException {
+  public java.util.Optional<SignerAggregatorClient.CertificateEntry> certificate(String hash)
+      throws IOException {
     HttpRequest req =
         HttpRequest.newBuilder(URI.create(base + "/certificate/" + hash))
             .timeout(REQUEST_TIMEOUT)
@@ -144,7 +176,25 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
       throw new IOException(
           "GET /certificate/" + hash + " response exceeds " + MAX_BODY + " bytes");
     }
-    return java.util.Optional.of(MithrilCertificate.fromJson(DiagnosticsJson.parse(r.body())));
+    Object json = DiagnosticsJson.parse(r.body());
+    return java.util.Optional.of(
+        new SignerAggregatorClient.CertificateEntry(
+            MithrilCertificate.fromJson(json), beaconOf(json)));
+  }
+
+  /**
+   * {@link Beacon#parse} over a certificate JSON item's {@code signed_entity_type} field — {@link
+   * MithrilCertificate} itself retains only the {@code CardanoDatabase} beacon (it predates this
+   * interface freeze), so {@link #certificates()}/{@link #certificate(String)} recover the beacon
+   * here, from the same parsed JSON, rather than forcing {@link
+   * SignerAggregatorClient.CertificateEntry}'s caller (the shadow comparator, MW1) to re-derive
+   * one.
+   */
+  private static java.util.Optional<Beacon> beaconOf(Object certificateJson) {
+    if (certificateJson instanceof java.util.Map<?, ?> m) {
+      return Beacon.parse(m.get("signed_entity_type"));
+    }
+    return java.util.Optional.empty();
   }
 
   @Override
