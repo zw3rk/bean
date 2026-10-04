@@ -148,8 +148,7 @@ final class HttpSignerAggregatorClient implements SignerAggregatorClient {
             new SignerAggregatorClient.CertificateEntry(
                 MithrilCertificate.fromJson(item), beaconOf(item)));
       } catch (RuntimeException skip) {
-        // a malformed/other-shaped list entry — skip it, never fail the whole listing for one bad
-        // item
+        // a malformed/other-shaped entry — skip it rather than fail the whole listing for one item
       }
     }
     return java.util.List.copyOf(out);

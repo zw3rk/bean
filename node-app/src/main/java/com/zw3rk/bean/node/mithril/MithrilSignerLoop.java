@@ -571,9 +571,8 @@ public final class MithrilSignerLoop {
       // durable keystore (MithrilSignerKeyStore) means a restart mid-round re-POSTs the IDENTICAL
       // registration it already submitted, and that must not be loud. Deliberately narrow: every
       // OTHER 4xx (and every 5xx) stays loud and propagates — that is how the 2026-07-20
-      // wrong-epoch
-      // bug (aggregator: "unexpected signer registration round epoch") was caught, and a broader
-      // "any 4xx means already-registered" rule would have silently swallowed it.
+      // wrong-epoch bug (aggregator: "unexpected signer registration round epoch") was caught, and
+      // a broader "any 4xx means already-registered" rule would have silently swallowed it.
       if (e.statusCode() != 409) {
         throw e;
       }

@@ -35,8 +35,7 @@ final class SignedEntityKindTest {
     // Upstream: MithrilStakeDistribution < CardanoStakeDistribution < CardanoDatabase <
     // CardanoTransactions — this is the order the stock signer iterates for its "first remaining
     // allowed/open/unsigned type" tie-break (draft §2 item 1). A future loop depends on this
-    // ordinal
-    // order; this test is the guard against an accidental reorder.
+    // ordinal order; this test is the guard against an accidental reorder.
     assertEquals(
         List.of(
             SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION,
