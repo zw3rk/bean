@@ -42,6 +42,10 @@ import java.util.function.Consumer;
  *   <li>a window with none: {@link TxRangeRootStore#appendEmpty} (not a leaf, as upstream).
  * </ul>
  *
+ * <p>Upstream citations (mithril 3f6cb73f): an empty legacy range is skipped, not a leaf, at {@code
+ * block_ranges_importer.rs:127-129}; the leaf order is {@code ORDER BY block_number,
+ * transaction_hash} at {@code get_cardano_transaction.rs:81}.
+ *
  * <p>A volatile window is never touched: only blocks the {@link SettledBlocks} source reports at or
  * below its settled tip are read. A window whose blocks the source cannot supply (pruned, or the
  * store starts after {@code settledEnd}) is NEVER treated as empty: the tick stops and reports
