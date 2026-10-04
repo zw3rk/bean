@@ -1,5 +1,5 @@
 {
- "_provenance": "bean's own mark entering mainnet epoch 659, from an offline replay of the build at the commit that added this file (make sigma-oracle-soak: snapshot mainnet e658 immutable 9223, public Mithril chunks 9219-9229, boundary slot 199324800). Compared with mainnet-csd-658.json: 2673 pools, 0 differences. Only a digest plus a sample is kept; the full distribution is csd-658-stake-distribution.json.",
+ "_provenance": "bean's own mark entering mainnet epoch 659, from an offline replay run at bb2b569a6 (production code equal to integration dea206394, before a63920228 and 9c5d4bf32) (make sigma-oracle-soak: snapshot mainnet e658 immutable 9223, public Mithril chunks 9219-9229, boundary slot 199324800). Compared with mainnet-csd-658.json: 2673 pools, 0 differences. Only a digest plus a sample is kept; the full distribution is csd-658-stake-distribution.json.",
  "entering_epoch": 659,
  "pools_in_mark_including_zero": 2824,
  "pools_positive": 2673,
