@@ -168,19 +168,55 @@ final class CdbMessageBuilderTest {
     }
   }
 
+  /** Delegates to a real cache and counts the calls entityParts makes. */
+  private static final class CountingCache implements ImmutableDigestCache {
+    final ImmutableDigestCache delegate;
+    int merkleRoots;
+    int digests;
+    int appends;
+
+    CountingCache(ImmutableDigestCache delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public Optional<byte[]> digest(long fileNo, DigestKind kind) {
+      digests++;
+      return delegate.digest(fileNo, kind);
+    }
+
+    @Override
+    public void append(long chunkNo, Trio trio) throws IOException {
+      appends++;
+      delegate.append(chunkNo, trio);
+    }
+
+    @Override
+    public long contiguousFrom0() {
+      return delegate.contiguousFrom0();
+    }
+
+    @Override
+    public byte[] merkleRoot(long upTo) {
+      merkleRoots++;
+      return delegate.merkleRoot(upTo);
+    }
+  }
+
   @Test
-  void aLargerCachedHistoryDoesNotMakeEntityPartsSlower(@TempDir Path dir) throws IOException {
-    // H2's point made concrete: entityParts must stay a cache lookup, never an O(history) re-hash
-    // (H2's contrast: 232.8 GB per attempt, tens of minutes). A few seconds for 500 cached files
-    // still proves that by orders of magnitude. A tighter millisecond bound flaked under this
-    // suite's shared, heavily-loaded hardware (CLAUDE-AGENT-RULES.md: "load ~90" on 10 CPUs; 563ms
-    // observed here, 2026-10-04 rework round) without the fix being wrong, so the bound is widened.
-    try (FileImmutableDigestCache cache = cacheWith(dir, 500)) {
-      CdbMessageBuilder builder = new CdbMessageBuilder(cache);
-      builder.entityParts(new Beacon.CardanoDatabase(659, 499));
-      assertTrue(
-          builder.lastAttemptNanos() < 5_000_000_000L, // 5s — vs the tens of MINUTES H2 contrasts
-          "entityParts took " + builder.lastAttemptNanos() + "ns for 500 cached files");
+  void entityPartsIsOneCacheRootReadAndNeverAppendsOrHashesAtAnyHistorySize(@TempDir Path dir)
+      throws IOException {
+    // H2 as a structural fact, not a timing: the builder holds only the cache, so its whole cost
+    // is one merkleRoot read of cached digests, whatever the history length. No wall-clock bound
+    // (those flake on the shared machine and say nothing about structure).
+    for (int n : new int[] {5, 500}) {
+      try (FileImmutableDigestCache real = cacheWith(dir.resolve("n" + n), n)) {
+        CountingCache cache = new CountingCache(real);
+        new CdbMessageBuilder(cache).entityParts(new Beacon.CardanoDatabase(659, n - 1));
+        assertEquals(1, cache.merkleRoots, "exactly one root read for " + n + " files");
+        assertEquals(0, cache.appends, "entityParts must never write the cache");
+        assertEquals(0, cache.digests, "entityParts must not read per-file digests itself");
+      }
     }
   }
 

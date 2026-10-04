@@ -109,11 +109,11 @@ public final class CdbMessageBuilder implements EntityMessageBuilder {
 
   /**
    * The wall-clock cost, in nanoseconds, of the most recent {@link #entityParts} call — the
-   * per-attempt cost timer (plan §5 MW5 gate). {@code -1} before the first call. Because {@link
-   * #entityParts} only reads already-cached digests (never re-hashes history, H2), this stays a
-   * cache lookup's cost regardless of how much history the beacon covers — the opposite of what an
-   * uncached from-scratch digest over the whole database would cost (H2's "232.8 GB... per
-   * attempt").
+   * per-attempt cost timer (plan §5 MW5 gate). {@code -1} before the first call. The cost is
+   * <b>not</b> independent of history: {@link ImmutableDigestCache#merkleRoot} reads every cached
+   * trio in {@code [0, upTo]} and hashes 3 x (upTo + 1) leaves on each call (about 28 000 leaves on
+   * mainnet today). What it never does is touch immutable files or the chain store: it reads 96
+   * bytes per file number from the cache, where an uncached digest would re-hash 232.8 GB (H2).
    */
   public long lastAttemptNanos() {
     return lastAttemptNanos;
