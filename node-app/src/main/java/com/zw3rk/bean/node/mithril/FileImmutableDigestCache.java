@@ -113,6 +113,17 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
         FileChannel.open(
             binPath, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
     try {
+      // Round-2 review finding (Low): a crash between this channel's CREATE and the very first
+      // writeHeader below leaves a 0-byte (or otherwise shorter-than-a-header) file on disk.
+      // `fresh`
+      // above is decided purely by Files.exists, so a LATER open() of that same half-created file
+      // would see "existing", try to readHeader() a full header out of fewer bytes than that needs,
+      // and fail forever with "unexpected EOF" until someone deletes the file by hand — the
+      // opposite
+      // of this class's crash-safety claim. Treat it exactly like "no file at all" instead.
+      if (!fresh && channel.size() < HEADER_SIZE) {
+        fresh = true;
+      }
       if (fresh) {
         writeHeader(channel, networkMagic, 0);
         channel.force(true);

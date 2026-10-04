@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -209,6 +210,27 @@ final class FileImmutableDigestCacheTest {
           "the two prior, checkpoint-proven records must survive a torn trailing write");
       reopened.append(2, trio(20)); // overwrites the torn bytes with a real record
       assertEquals(3L, reopened.contiguousFrom0());
+    }
+  }
+
+  @Test
+  void aZeroByteFileFromACrashBetweenCreateAndTheFirstHeaderWriteIsTreatedAsFresh(@TempDir Path dir)
+      throws IOException {
+    // Round-2 review finding (Low): FileChannel.open(..., CREATE, ...) can leave a 0-byte
+    // cdb-digests.bin if the process crashes before writeHeader's first write ever lands. `fresh`
+    // is decided purely by Files.exists(binPath), so a later open() sees an EXISTING-but-empty
+    // file, tries to read a full header from it, and fails forever with "unexpected EOF" until
+    // someone deletes the file by hand — contrary to this class's crash-safety claim.
+    Path bin = dir.resolve("cdb-digests.bin");
+    Files.createFile(bin);
+    assertEquals(
+        0L, Files.size(bin), "precondition: a genuinely empty file, as a crashed create leaves");
+
+    try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(dir, MAGIC)) {
+      assertEquals(
+          0L, cache.contiguousFrom0(), "a 0-byte file must open exactly like no file at all");
+      cache.append(0, trio(1));
+      assertEquals(1L, cache.contiguousFrom0());
     }
   }
 }
