@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.lang.System.Logger.Level;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -58,8 +59,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * #appendLine} — opened in {@link StandardOpenOption#APPEND} — lands on the same physical line as
  * the torn fragment, which either silently loses that next record, if it ends up the new last line,
  * or turns it into a loud {@link IllegalStateException} on the reopen after that). A parse failure
- * anywhere <b>other</b> than the last line is a corrupt file, not an in-flight write, and is loud
- * ({@link IllegalStateException}) rather than silently losing history.
+ * anywhere <b>other</b> than the last line (or a file that is not valid UTF-8) is a corrupt file,
+ * not an in-flight write: the file is moved aside to {@code entries.log.corrupt-<ts>} at WARNING
+ * and the ledger starts empty, so a bad file never stops the node booting (plan section 2 decision
+ * 5; the evidence is kept, not deleted). A compacted-away or lost beacon only costs a redundant
+ * attempt, which the aggregator tolerates (insert-or-replace, 410).
  *
  * <p><b>REVIEW round-3 (blocking #1) — a crash can tear the write exactly before the trailing
  * separator byte, leaving a last line whose content is complete and parses cleanly.</b> Round-2's
@@ -87,14 +91,15 @@ import java.util.concurrent.ConcurrentHashMap;
  *
  * <h2>Concurrency</h2>
  *
- * <p><b>REVIEW round-4 (Medium) / plan §8 item 7 — {@link #record} is one critical
- * section.</b> The existing-beacon check, the file append, and the in-memory {@link #state} update
- * all happen inside the same {@code synchronized (writeLock)} block, so two threads racing {@link
- * #record} for the same {@code (kind, beaconKey)} can never interleave a terminal write from one
- * with a stale {@link #state} entry from the other — {@link #handled} stays consistent with the
- * file without needing a restart to reconcile them. {@link #appendLine} keeps its own inner {@code
- * synchronized(writeLock)} (Java monitors are reentrant), and every other writer of {@link #logFile}
- * ({@link #terminateLastLine}, {@link #truncateTornTail}) already serializes on the same lock.
+ * <p><b>REVIEW round-4 (Medium) / plan §8 item 7 — {@link #record} is one critical section.</b> The
+ * existing-beacon check, the file append, and the in-memory {@link #state} update all happen inside
+ * the same {@code synchronized (writeLock)} block, so two threads racing {@link #record} for the
+ * same {@code (kind, beaconKey)} can never interleave a terminal write from one with a stale {@link
+ * #state} entry from the other — {@link #handled} stays consistent with the file without needing a
+ * restart to reconcile them. {@link #appendLine} keeps its own inner {@code
+ * synchronized(writeLock)} (Java monitors are reentrant), and every other writer of {@link
+ * #logFile} ({@link #terminateLastLine}, {@link #truncateTornTail}) already serializes on the same
+ * lock.
  *
  * <h2>Terminal classification (this class's own policy decision)</h2>
  *
@@ -134,25 +139,92 @@ public final class FileBeaconLedger implements BeaconLedger {
           MithrilSignerLoop.TickOutcome.LOTTERY_LOST,
           MithrilSignerLoop.TickOutcome.SHADOW_ONLY);
 
-  private record Entry(MithrilSignerLoop.TickOutcome outcome, int attempt) {}
+  /** Entries whose beacon epoch is below {@code newest - (KEEP_EPOCHS - 1)} are compacted away. */
+  static final int KEEP_EPOCHS = 2;
+
+  /** Records appended between automatic compactions (about a week of CTx beacons). */
+  static final int DEFAULT_COMPACT_EVERY_RECORDS = 1024;
+
+  /** {@code epoch} is {@link Long#MAX_VALUE} for a key that is not a parsable beacon (kept). */
+  private record Entry(
+      SignedEntityKind kind,
+      String beaconKey,
+      MithrilSignerLoop.TickOutcome outcome,
+      int attempt,
+      long epoch) {}
 
   private final Path logFile;
   private final Object writeLock = new Object();
   private final ConcurrentHashMap<String, Entry> state = new ConcurrentHashMap<>();
+  private final int compactEveryRecords;
+  private long newestEpoch = Long.MIN_VALUE; // guarded by writeLock (and the constructor)
+  private int recordsSinceCompaction; // guarded by writeLock (and the constructor)
 
   /**
    * Open (creating if absent) the ledger persisted under {@code ledgerDir} (plan §4 I1: {@code
    * <db>/mithril/ledger}), replaying any existing log into memory.
    */
   public FileBeaconLedger(Path ledgerDir) {
+    this(ledgerDir, DEFAULT_COMPACT_EVERY_RECORDS);
+  }
+
+  /** Package-visible so tests can compact after a handful of records. */
+  FileBeaconLedger(Path ledgerDir, int compactEveryRecords) {
+    if (compactEveryRecords < 1) {
+      throw new IllegalArgumentException("compactEveryRecords must be >= 1");
+    }
+    this.compactEveryRecords = compactEveryRecords;
     this.logFile = ledgerDir.resolve(LOG_FILE_NAME);
     try {
       Files.createDirectories(ledgerDir);
-      load();
+      try {
+        load();
+      } catch (IllegalStateException | CharacterCodingException e) {
+        // Corrupt beyond a torn tail: keep the evidence, start empty, never stop the node booting
+        // (plan section 2 decision 5).
+        state.clear();
+        newestEpoch = Long.MIN_VALUE;
+        CorruptFiles.quarantine(LOG, logFile, e);
+        recordsSinceCompaction = 0;
+      }
     } catch (IOException e) {
       throw new UncheckedIOException(
           "failed to initialise the Mithril beacon ledger at " + ledgerDir, e);
     }
+  }
+
+  /**
+   * Drops every entry whose beacon epoch is below {@code currentEpoch - (KEEP_EPOCHS - 1)} (about
+   * two epochs are kept) and rewrites the log atomically. Entries whose key is not a parsable
+   * beacon are kept. A compacted beacon reads as never recorded; it is long past its open window.
+   */
+  void compact(long currentEpoch) {
+    synchronized (writeLock) {
+      try {
+        compactLocked(currentEpoch);
+      } catch (IOException e) {
+        throw new UncheckedIOException(
+            "failed to compact the Mithril beacon ledger at " + logFile, e);
+      }
+    }
+  }
+
+  private void compactLocked(long currentEpoch) throws IOException {
+    long keepFrom = currentEpoch - (KEEP_EPOCHS - 1);
+    List<Entry> kept =
+        state.values().stream()
+            .filter(e -> e.epoch() >= keepFrom)
+            .sorted(
+                java.util.Comparator.comparing((Entry e) -> e.kind().wireTag())
+                    .thenComparing(Entry::beaconKey))
+            .toList();
+    StringBuilder rebuilt = new StringBuilder();
+    for (Entry e : kept) {
+      rebuilt.append(formatLine(e.kind(), e.beaconKey(), e.outcome(), e.attempt()));
+    }
+    replaceLogFile(rebuilt);
+    state.values().removeIf(e -> e.epoch() < keepFrom);
+    recordsSinceCompaction = 0;
   }
 
   private void load() throws IOException {
@@ -230,10 +302,10 @@ public final class FileBeaconLedger implements BeaconLedger {
    * original bytes exactly — this never rewrites anything but the torn tail itself.
    *
    * <p><b>REVIEW round-4 (Low) — written via a temp file + atomic move, not in place.</b> The
-   * previous {@link StandardOpenOption#TRUNCATE_EXISTING} write rewrote {@link #logFile} in place: a
-   * crash between the truncate and the completed write would lose the <b>whole</b> ledger (every
-   * handled beacon forgotten — tolerated by the aggregator's insert-or-replace + 410, but needless).
-   * Writing the rebuilt content to a sibling {@code .tmp} file (still {@link
+   * previous {@link StandardOpenOption#TRUNCATE_EXISTING} write rewrote {@link #logFile} in place:
+   * a crash between the truncate and the completed write would lose the <b>whole</b> ledger (every
+   * handled beacon forgotten — tolerated by the aggregator's insert-or-replace + 410, but
+   * needless). Writing the rebuilt content to a sibling {@code .tmp} file (still {@link
    * StandardOpenOption#DSYNC}) and {@linkplain Files#move atomically} renaming it over {@link
    * #logFile} means every instant has either the old, fully-intact file or the new, fully-written
    * one — never a partial truncate.
@@ -243,11 +315,16 @@ public final class FileBeaconLedger implements BeaconLedger {
     for (int i = 0; i < tornIndex; i++) {
       rebuilt.append(lines.get(i)).append(System.lineSeparator());
     }
+    replaceLogFile(rebuilt);
+  }
+
+  /** Atomically replaces the log with {@code content}: temp file (DSYNC) then rename. */
+  private void replaceLogFile(CharSequence content) throws IOException {
     synchronized (writeLock) {
       Path tmp = logFile.resolveSibling(LOG_FILE_NAME + ".tmp");
       Files.writeString(
           tmp,
-          rebuilt,
+          content,
           StandardCharsets.UTF_8,
           StandardOpenOption.CREATE,
           StandardOpenOption.TRUNCATE_EXISTING,
@@ -281,11 +358,35 @@ public final class FileBeaconLedger implements BeaconLedger {
     // fragment that happens to still be syntactically valid JSON -- Beacon#parse returns empty),
     // and either way this throws, so the caller's existing last-line handling (load()) treats it
     // exactly like any other torn fragment: truncated, not repaired.
-    if (Beacon.parse(DiagnosticsJson.parse(beaconKey)).isEmpty()) {
-      throw new IllegalArgumentException(
-          "beaconKey does not round-trip through Beacon.parse: " + beaconKey);
+    Beacon beacon =
+        Beacon.parse(DiagnosticsJson.parse(beaconKey))
+            .orElseThrow(
+                () ->
+                    new IllegalArgumentException(
+                        "beaconKey does not round-trip through Beacon.parse: " + beaconKey));
+    long epoch = epochOf(beacon);
+    newestEpoch = Math.max(newestEpoch, epoch);
+    state.put(stateKey(kind, beaconKey), new Entry(kind, beaconKey, outcome, attempt, epoch));
+  }
+
+  private static long epochOf(Beacon beacon) {
+    return switch (beacon) {
+      case Beacon.MithrilStakeDistribution b -> b.epoch();
+      case Beacon.CardanoStakeDistribution b -> b.epoch();
+      case Beacon.CardanoDatabase b -> b.epoch();
+      case Beacon.CardanoTransactions b -> b.epoch();
+    };
+  }
+
+  /** The beacon's epoch, or {@link Long#MAX_VALUE} (never compacted) for an unparsable key. */
+  private static long epochOfKey(String beaconKey) {
+    try {
+      return Beacon.parse(DiagnosticsJson.parse(beaconKey))
+          .map(FileBeaconLedger::epochOf)
+          .orElse(Long.MAX_VALUE);
+    } catch (RuntimeException e) {
+      return Long.MAX_VALUE;
     }
-    state.put(stateKey(kind, beaconKey), new Entry(outcome, attempt));
   }
 
   private static String stateKey(SignedEntityKind kind, String beaconKey) {
@@ -335,21 +436,37 @@ public final class FileBeaconLedger implements BeaconLedger {
         return;
       }
       appendLine(kind, beaconKey, outcome, attempt);
-      state.put(key, new Entry(outcome, attempt));
+      long epoch = epochOfKey(beaconKey);
+      state.put(key, new Entry(kind, beaconKey, outcome, attempt, epoch));
+      if (epoch != Long.MAX_VALUE) {
+        newestEpoch = Math.max(newestEpoch, epoch);
+      }
+      if (++recordsSinceCompaction >= compactEveryRecords && newestEpoch != Long.MIN_VALUE) {
+        try {
+          compactLocked(newestEpoch);
+        } catch (IOException e) {
+          // The record above is already durable; a failed compaction only leaves the log longer.
+          LOG.log(Level.WARNING, "mithril: beacon ledger compaction failed: " + e);
+        }
+      }
     }
+  }
+
+  private static String formatLine(
+      SignedEntityKind kind, String beaconKey, MithrilSignerLoop.TickOutcome outcome, int attempt) {
+    return kind.wireTag()
+        + FIELD_SEPARATOR
+        + outcome.name()
+        + FIELD_SEPARATOR
+        + attempt
+        + FIELD_SEPARATOR
+        + Base64.getEncoder().encodeToString(beaconKey.getBytes(StandardCharsets.UTF_8))
+        + System.lineSeparator();
   }
 
   private void appendLine(
       SignedEntityKind kind, String beaconKey, MithrilSignerLoop.TickOutcome outcome, int attempt) {
-    String line =
-        kind.wireTag()
-            + FIELD_SEPARATOR
-            + outcome.name()
-            + FIELD_SEPARATOR
-            + attempt
-            + FIELD_SEPARATOR
-            + Base64.getEncoder().encodeToString(beaconKey.getBytes(StandardCharsets.UTF_8))
-            + System.lineSeparator();
+    String line = formatLine(kind, beaconKey, outcome, attempt);
     // Called only from inside record()'s synchronized(writeLock) block -- synchronized is
     // reentrant, so this re-acquisition is free, and every writer of logFile (this, plus load()'s
     // own terminateLastLine/truncateTornTail repairs, each independently synchronized on the same
