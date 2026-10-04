@@ -120,6 +120,13 @@ interface SignerAggregatorClient {
    * certificate rather than forcing it to re-derive one from JSON it never sees. {@link #beacon()}
    * is {@link Optional#empty()} only when the certificate's {@code signed_entity_type} is a kind
    * {@link Beacon#parse} does not recognise.
+   *
+   * <p><b>REVIEW round-2 Low — {@code certificate().multiSignatureHex()} on a {@link
+   * #certificates()} row is the {@code ""} sentinel, never the real signature</b> (the real {@code
+   * GET /certificates} listing carries no {@code multi_signature} field at all — round-2 item 6,
+   * {@link HttpSignerAggregatorClient}). A caller that needs the actual STM multi-signature, e.g.
+   * to verify it, must resolve the certificate's {@code hash} through {@link #certificate(String)}
+   * first.
    */
   record CertificateEntry(MithrilCertificate certificate, Optional<Beacon> beacon) {}
 
@@ -134,9 +141,12 @@ interface SignerAggregatorClient {
    * CardanoStakeDistribution} — CTx's ≈30-block cadence crowds every other kind off this list
    * within hours). <b>This method is therefore not a way to locate an MSD or CSD certificate</b>: a
    * caller that needs one must go through {@link #artifacts(SignedEntityKind)} for that kind's
-   * {@code certificate_hash}, then {@link #certificate(String)}. Used by the shadow comparator
-   * (MW1) and by {@link #latestCertificateMessage}. Default empty; {@link
-   * HttpSignerAggregatorClient} implements the real call.
+   * {@code certificate_hash}, then {@link #certificate(String)}. Every row's {@code
+   * certificate().multiSignatureHex()} is the {@code ""} sentinel, never the real signature ({@link
+   * CertificateEntry}'s own Javadoc) — resolve through {@link #certificate(String)} when the real
+   * signature is needed. Used by the shadow comparator (MW1) and by {@link
+   * #latestCertificateMessage}. Default empty; {@link HttpSignerAggregatorClient} implements the
+   * real call.
    */
   default List<CertificateEntry> certificates() throws IOException {
     return List.of();
