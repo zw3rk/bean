@@ -181,7 +181,9 @@ final class MithrilEntityWiring {
                   builders.containsKey(SignedEntityKind.CARDANO_TRANSACTIONS) ? chainDb : null,
                   resources,
                   false,
-                  System::nanoTime)));
+                  System::nanoTime,
+                  dir.resolve("held"),
+                  System::currentTimeMillis)));
     } catch (RuntimeException e) {
       closeAll(closers);
       LOG.log(

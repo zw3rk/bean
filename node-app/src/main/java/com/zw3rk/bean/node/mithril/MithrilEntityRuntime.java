@@ -20,16 +20,23 @@ import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
 import com.zw3rk.bean.node.mithril.MithrilSignerLoop.TickOutcome;
+import com.zw3rk.bean.observability.Cdf;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
 import java.lang.System.Logger.Level;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Semaphore;
@@ -77,6 +84,21 @@ import java.util.function.LongSupplier;
  * ever sent twice, across restarts too ({@link FileBeaconLedger}). A 5xx or network failure records
  * an attempt; two consecutive 500s auto-disable the kind ({@link EntityPolicy}).
  *
+ * <h2>Upstream behaviour mirrored (all at mithril 3f6cb73f)</h2>
+ *
+ * <ul>
+ *   <li>One entity is signed per cycle: mithril-signer/src/services/certifier.rs:109-122.
+ *   <li>POST answers 201/202/410/404/500: mithril-aggregator/src/http_server/routes/
+ *       signatures_routes.rs:113-148.
+ *   <li>The buffered 202 is replaced by a later one of the same (type, party): mithril-aggregator/
+ *       src/database/query/buffered_single_signature/
+ *       insert_or_replace_buffered_single_signature.rs:45.
+ *   <li>Allowed entity types of epoch E come from protocol-configuration(E-1) ({@code
+ *       configuration_for_aggregation}): mithril-signer/src/services/epoch_service.rs:217-223.
+ *   <li>A signer whose epoch differs from the aggregator's waits: mithril-signer/src/runtime/
+ *       state_machine.rs:237-259 (see {@link #settingsAdvertising}).
+ * </ul>
+ *
  * <h2>M7 (never two beacons ahead)</h2>
  *
  * The aggregator buffers a 202 with {@code insert or replace} per (type, party), so a second beacon
@@ -97,11 +119,16 @@ final class MithrilEntityRuntime implements AutoCloseable {
   /** Wall-clock budget for the maintainers per full run. */
   static final long MAINTENANCE_BUDGET_NANOS = Duration.ofSeconds(2).toNanos();
 
+  /** How long a signer set without bean's own key stays cached before it is read again. */
+  static final long NOT_ELIGIBLE_RETRY_NANOS = Duration.ofSeconds(60).toNanos();
+
   /** How often the counters are summarised at INFO. */
   static final long SUMMARY_INTERVAL_NANOS = Duration.ofMinutes(5).toNanos();
 
   /** Sealed artifacts examined per shadow poll. */
   private static final int SHADOW_EXAMINE = 3;
+
+  private static final int MAX_NOT_COMPARABLE = 256;
 
   private static final SignedEntityKind[] SIGNING_ORDER = {
     SignedEntityKind.CARDANO_STAKE_DISTRIBUTION,
@@ -130,7 +157,57 @@ final class MithrilEntityRuntime implements AutoCloseable {
       ChainDb armChainDb,
       AutoCloseable resources,
       boolean inline,
-      LongSupplier nanoClock) {}
+      LongSupplier nanoClock,
+      Path heldDir,
+      LongSupplier wallClockMillis) {
+
+    /** Without a persisted M7 hold (the in-memory behaviour). */
+    Wiring(
+        MithrilEntityFlags flags,
+        Map<SignedEntityKind, EntityMessageBuilder> builders,
+        BeaconLedger ledger,
+        EntityPolicy policy,
+        MithrilMetrics metrics,
+        MithrilChainObserver observer,
+        SignerAggregatorClient aggregator,
+        MithrilSignerKeyCustody custody,
+        MithrilSignerLoop.SignerContext context,
+        LotteryParamsSource lottery,
+        LongPredicate registeredAtRecordingEpoch,
+        LongSupplier volatileTipBlockNo,
+        LongPredicate csdBoundarySettled,
+        boolean requireEntityAdvertised,
+        SettledRangeAppender appender,
+        CdbCacheExtender extender,
+        ChainDb armChainDb,
+        AutoCloseable resources,
+        boolean inline,
+        LongSupplier nanoClock) {
+      this(
+          flags,
+          builders,
+          ledger,
+          policy,
+          metrics,
+          observer,
+          aggregator,
+          custody,
+          context,
+          lottery,
+          registeredAtRecordingEpoch,
+          volatileTipBlockNo,
+          csdBoundarySettled,
+          requireEntityAdvertised,
+          appender,
+          extender,
+          armChainDb,
+          resources,
+          inline,
+          nanoClock,
+          null,
+          System::currentTimeMillis);
+    }
+  }
 
   private final Wiring w;
   private final Map<SignedEntityKind, EntityMessageBuilder> builders;
@@ -142,6 +219,10 @@ final class MithrilEntityRuntime implements AutoCloseable {
   // Worker-confined state (the worker, or the one caller in inline mode).
   private final Map<SignedEntityKind, Long> lastArtifactPoll =
       new EnumMap<>(SignedEntityKind.class);
+
+  /** Sealed artifacts that could not be compared (in memory only): not re-fetched every poll. */
+  private final Set<String> notComparable = new HashSet<>();
+
   private final Map<SignedEntityKind, Held> held = new EnumMap<>(SignedEntityKind.class);
   private final Map<String, MithrilMetrics.Timing> visibleSince = new ConcurrentHashMap<>();
   private SignerAggregatorClient.EpochSettings settings;
@@ -153,6 +234,8 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private long configurationFailedAt;
   private long configurationFailedEpoch = Long.MIN_VALUE;
   private long signerSetEpoch = Long.MIN_VALUE;
+  private long signerSetAt;
+  private boolean signerSetEligible;
   private List<MithrilAvk.Party> signerSet = List.of();
   private long seedEpoch = Long.MIN_VALUE;
   private long seedAt;
@@ -166,7 +249,70 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private volatile CtxArm arm;
   private volatile boolean stopping;
 
-  private record Held(Beacon beacon, long atNanos) {}
+  private record Held(String key, long atNanos) {}
+
+  // ------------------------------------------------------------------------------ held file
+
+  private Path heldFile(SignedEntityKind kind) {
+    return w.heldDir() == null ? null : w.heldDir().resolve(kind.wireTag() + ".held");
+  }
+
+  /** Remember the queued beacon across a restart: its key, then the wall-clock millis (atomic). */
+  private void persistHeld(SignedEntityKind kind, Held h) {
+    Path f = heldFile(kind);
+    if (f == null) {
+      return;
+    }
+    try {
+      Files.createDirectories(f.getParent());
+      Path tmp = f.resolveSibling(f.getFileName() + ".tmp");
+      Files.writeString(tmp, h.key() + "\n" + w.wallClockMillis().getAsLong());
+      Files.move(tmp, f, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    } catch (IOException | RuntimeException e) {
+      count("held_persist_errors");
+      LOG.log(
+          Level.WARNING,
+          () -> "mithril: cannot persist the M7 hold of " + kind.wireTag() + ": " + e);
+    }
+  }
+
+  private void clearHeld(SignedEntityKind kind) {
+    held.remove(kind);
+    Path f = heldFile(kind);
+    if (f != null) {
+      try {
+        Files.deleteIfExists(f);
+      } catch (IOException e) {
+        LOG.log(
+            Level.WARNING,
+            () -> "mithril: cannot clear the M7 hold of " + kind.wireTag() + ": " + e);
+      }
+    }
+  }
+
+  /** Reload the holds a previous run left (an unreadable file is ignored: no hold, as before). */
+  private void loadHeld() {
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      Path f = heldFile(kind);
+      try {
+        if (f == null || !Files.isRegularFile(f)) {
+          continue;
+        }
+        String text = Files.readString(f);
+        int nl = text.lastIndexOf('\n');
+        long ageNanos =
+            Math.max(
+                    0,
+                    w.wallClockMillis().getAsLong() - Long.parseLong(text.substring(nl + 1).trim()))
+                * 1_000_000L;
+        held.put(kind, new Held(text.substring(0, nl), w.nanoClock().getAsLong() - ageNanos));
+      } catch (IOException | RuntimeException e) {
+        LOG.log(
+            Level.WARNING,
+            () -> "mithril: ignoring an unreadable M7 hold of " + kind.wireTag() + ": " + e);
+      }
+    }
+  }
 
   MithrilEntityRuntime(Wiring wiring) {
     this.w = wiring;
@@ -177,6 +323,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
           SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION, new MsdShadowBuilder());
     }
     this.lastSummaryAt = wiring.nanoClock().getAsLong();
+    loadHeld();
   }
 
   /** MSD has no entity part (upstream's message is the seed parts alone), so shadow is trivial. */
@@ -254,17 +401,20 @@ final class MithrilEntityRuntime implements AutoCloseable {
    * @return whether no worker is running when this returns
    */
   boolean stopAndJoin(Duration timeout) {
+    long deadline = System.nanoTime() + timeout.toNanos(); // arm and worker share one bound
     stopping = true;
+    Thread t = worker;
+    if (t != null) {
+      t.interrupt(); // both threads are told to stop before either is awaited
+    }
     CtxArm a = arm;
     if (a != null) {
-      a.close();
+      a.close(timeout);
     }
-    Thread t = worker;
     boolean exited = true;
     if (t != null) {
-      t.interrupt();
       try {
-        exited = t.join(timeout);
+        exited = t.join(Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
         exited = !t.isAlive();
@@ -364,7 +514,31 @@ final class MithrilEntityRuntime implements AutoCloseable {
         }
       }
     }
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      for (MithrilMetrics.TimerName t : MithrilMetrics.TimerName.values()) {
+        Cdf c = w.metrics().timerSnapshot(kind, t);
+        if (c.count() > 0) {
+          sb.append(' ')
+              .append(kind.wireTag())
+              .append('.')
+              .append(t)
+              .append("{n=")
+              .append(c.count())
+              .append(" p50=")
+              .append(ms(c.p50()))
+              .append(" p95=")
+              .append(ms(c.percentile(0.95)))
+              .append(" max=")
+              .append(ms(c.max()))
+              .append('}');
+        }
+      }
+    }
     LOG.log(Level.INFO, sb.toString());
+  }
+
+  private static String ms(double nanos) {
+    return String.format(Locale.ROOT, "%.2fms", nanos / 1_000_000.0);
   }
 
   // ------------------------------------------------------------------------------ one run
@@ -516,7 +690,15 @@ final class MithrilEntityRuntime implements AutoCloseable {
     if (holdForPriorBeacon(kind, key)) {
       return TickOutcome.NO_OPEN_MESSAGE;
     }
-    long aggregatorEpoch = settings().epoch();
+    SignerAggregatorClient.EpochSettings current = settingsAdvertising(epoch);
+    if (current == null) {
+      // The aggregator has not moved to this epoch (or is ahead of bean): its live signer set and
+      // seed parts are not fixed yet. Upstream waits this window out: mithril-signer
+      // src/runtime/state_machine.rs:237-259 @3f6cb73f ("its epoch is behind the known epoch").
+      count("epoch_skew_waits");
+      return TickOutcome.NO_OPEN_MESSAGE;
+    }
+    long aggregatorEpoch = current.epoch();
     if (!w.registeredAtRecordingEpoch().test(MithrilSignerLoop.recordingEpoch(aggregatorEpoch))) {
       return TickOutcome.NO_OPEN_MESSAGE; // the loop has not registered this round yet
     }
@@ -526,7 +708,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
       return TickOutcome.NOT_ELIGIBLE;
     }
     byte[] ownVk = ownVkOpt.get();
-    List<MithrilAvk.Party> parties = signerSetFor(epoch);
+    List<MithrilAvk.Party> parties = signerSetFor(epoch, ownVk);
     if (parties.stream().noneMatch(p -> Arrays.equals(p.vk96(), ownVk))) {
       return TickOutcome.NOT_ELIGIBLE;
     }
@@ -642,9 +824,11 @@ final class MithrilEntityRuntime implements AutoCloseable {
     w.policy().onHttpStatus(kind, status);
     w.ledger().record(kind, key, TickOutcome.SIGNED, attempt);
     if (queued) {
-      held.put(kind, new Held(beacon, w.nanoClock().getAsLong()));
+      Held h = new Held(BeaconLedger.beaconKey(beacon), w.nanoClock().getAsLong());
+      held.put(kind, h);
+      persistHeld(kind, h);
     } else {
-      held.remove(kind);
+      clearHeld(kind);
     }
     LOG.log(
         Level.INFO,
@@ -672,7 +856,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
     int examined = 0;
     for (SignerAggregatorClient.ArtifactEntry art : w.aggregator().artifacts(kind)) {
       String key = BeaconLedger.beaconKey(art.beacon());
-      if (w.ledger().handled(kind, key)) {
+      if (w.ledger().handled(kind, key) || notComparable.contains(visibleKey(kind, key))) {
         continue;
       }
       if (++examined > SHADOW_EXAMINE) {
@@ -686,8 +870,12 @@ final class MithrilEntityRuntime implements AutoCloseable {
       ShadowComparator.Result r;
       try {
         r = ShadowComparator.compare(sealed.get(), builder);
-      } catch (RuntimeException notComparable) {
+      } catch (RuntimeException cannotCompare) {
         count("shadow_unavailable_" + kind.wireTag());
+        if (notComparable.size() >= MAX_NOT_COMPARABLE) {
+          notComparable.clear(); // bounded; at worst a few artifacts are fetched again
+        }
+        notComparable.add(visibleKey(kind, key)); // e.g. a CSD epoch whose mark is gone
         LOG.log(
             Level.DEBUG,
             () ->
@@ -696,7 +884,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
                     + " "
                     + key
                     + " not comparable: "
-                    + notComparable);
+                    + cannotCompare);
         continue;
       }
       w.metrics().recordShadowResult(kind, r.verdict());
@@ -736,12 +924,12 @@ final class MithrilEntityRuntime implements AutoCloseable {
    */
   private boolean holdForPriorBeacon(SignedEntityKind kind, String key) throws IOException {
     Held h = held.get(kind);
-    if (h == null || BeaconLedger.beaconKey(h.beacon()).equals(key)) {
+    if (h == null || h.key().equals(key)) {
       return false;
     }
     long now = w.nanoClock().getAsLong();
     if (now - h.atNanos() >= holdWindowNanos(kind)) {
-      held.remove(kind);
+      clearHeld(kind);
       count("m7_window_expired_" + kind.wireTag());
       return false;
     }
@@ -749,8 +937,8 @@ final class MithrilEntityRuntime implements AutoCloseable {
     if (last == null || now - last >= ARTIFACT_POLL_NANOS) {
       lastArtifactPoll.put(kind, now);
       for (SignerAggregatorClient.ArtifactEntry a : w.aggregator().artifacts(kind)) {
-        if (a.beacon().equals(h.beacon())) {
-          held.remove(kind);
+        if (BeaconLedger.beaconKey(a.beacon()).equals(h.key())) {
+          clearHeld(kind);
           return false;
         }
       }
@@ -768,6 +956,20 @@ final class MithrilEntityRuntime implements AutoCloseable {
       settingsAt = now;
     }
     return settings;
+  }
+
+  /**
+   * The aggregator's {@code /epoch-settings} when it advertises exactly {@code epoch} (its {@code
+   * epoch_of_current_data}, mithril-aggregator src/services/message.rs:177), else null. A cached
+   * answer for another epoch is never trusted: the aggregator is asked again.
+   */
+  private SignerAggregatorClient.EpochSettings settingsAdvertising(long epoch) throws IOException {
+    SignerAggregatorClient.EpochSettings s = settings();
+    if (s.epoch() != epoch) {
+      settings = null;
+      s = settings();
+    }
+    return s.epoch() == epoch ? s : null;
   }
 
   private SignerAggregatorClient.AggregatorFeatures features() throws IOException {
@@ -809,10 +1011,21 @@ final class MithrilEntityRuntime implements AutoCloseable {
     return pc;
   }
 
-  private List<MithrilAvk.Party> signerSetFor(long epoch) {
-    if (signerSetEpoch != epoch) {
-      signerSet = w.context().registeredSignerSet(epoch); // fixed within an epoch
+  /**
+   * The signer set of {@code epoch}. Only a set that contains bean's own key is memoised for the
+   * epoch (it is then fixed); a set without it is re-read after {@link #NOT_ELIGIBLE_RETRY_NANOS}.
+   * The caller has already required the aggregator to advertise {@code epoch}.
+   */
+  private List<MithrilAvk.Party> signerSetFor(long epoch, byte[] ownVk) {
+    long now = w.nanoClock().getAsLong();
+    boolean fresh =
+        signerSetEpoch == epoch
+            && (signerSetEligible || now - signerSetAt < NOT_ELIGIBLE_RETRY_NANOS);
+    if (!fresh) {
+      signerSet = w.context().registeredSignerSet(epoch);
       signerSetEpoch = epoch;
+      signerSetAt = now;
+      signerSetEligible = signerSet.stream().anyMatch(p -> Arrays.equals(p.vk96(), ownVk));
     }
     return signerSet;
   }

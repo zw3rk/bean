@@ -126,11 +126,18 @@ final class CtxArm implements AutoCloseable {
   /** Stop the arm thread and wait for it to exit. Safe to call more than once. */
   @Override
   public void close() {
+    close(Duration.ofSeconds(5));
+  }
+
+  /**
+   * Stop the arm thread and wait up to {@code timeout} for it (the shutdown path's shared bound).
+   */
+  void close(Duration timeout) {
     running = false;
     thread.interrupt();
     if (thread != Thread.currentThread()) {
       try {
-        thread.join(Duration.ofSeconds(5).toMillis());
+        thread.join(timeout);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
       }

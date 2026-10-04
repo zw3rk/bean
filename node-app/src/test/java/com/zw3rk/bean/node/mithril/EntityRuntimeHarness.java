@@ -58,7 +58,11 @@ final class EntityRuntimeHarness {
   final FakeAggregator aggregator = new FakeAggregator();
   final MutableClock policyClock = new MutableClock();
   final long[] nanos = {0};
-  final MithrilMetrics metrics = new MithrilMetrics(false);
+  MithrilMetrics metrics = new MithrilMetrics(false);
+
+  /** Calls of the context's registeredSignerSet (the runtime memoises it per epoch). */
+  int signerSetCalls;
+
   final Map<SignedEntityKind, EntityMessageBuilder> builders =
       new EnumMap<>(SignedEntityKind.class);
   boolean csdGuardOpen = true;
@@ -133,6 +137,13 @@ final class EntityRuntimeHarness {
 
       @Override
       public List<MithrilAvk.Party> registeredSignerSet(long epoch) {
+        signerSetCalls++;
+        if (aggregator.settingsEpoch != epoch) {
+          // Like LiveSignerContext: current_signers is the aggregator's LIVE set, so a lagging
+          // aggregator lists the previous epoch's signer (bean mints a fresh key per epoch).
+          byte[] previous = custody.verificationKey(MithrilSignerLoop.signingKeyLabel(epoch - 1));
+          return List.of(new MithrilAvk.Party(previous, 1000L));
+        }
         return List.of(new MithrilAvk.Party(ownVk, 1000L));
       }
 
@@ -163,6 +174,19 @@ final class EntityRuntimeHarness {
             "CardanoStakeDistribution",
             "CardanoDatabase",
             "CardanoTransactions");
+
+    /** Per-epoch protocol-configuration allowed types; an absent epoch answers {@link #allowed}. */
+    final Map<Long, List<String>> allowedByEpoch = new HashMap<>();
+
+    /** The certificate hashes fetched, in order. */
+    final List<String> certificatesAsked = new ArrayList<>();
+
+    /** The epochs protocolConfiguration was asked for, in order. */
+    final List<Long> configurationEpochsAsked = new ArrayList<>();
+
+    /** The epoch /epoch-settings advertises (the aggregator's epoch_of_current_data). */
+    long settingsEpoch = EPOCH;
+
     boolean configurationKnown = true;
     ProtocolParams settingsParams = PARAMS;
     int calls;
@@ -170,7 +194,7 @@ final class EntityRuntimeHarness {
     @Override
     public EpochSettings epochSettings() {
       calls++;
-      return new EpochSettings(EPOCH, settingsParams, List.of(), List.of());
+      return new EpochSettings(settingsEpoch, settingsParams, List.of(), List.of());
     }
 
     @Override
@@ -204,6 +228,7 @@ final class EntityRuntimeHarness {
     @Override
     public Optional<ProtocolConfiguration> protocolConfiguration(long epoch) {
       calls++;
+      configurationEpochsAsked.add(epoch);
       if (!configurationKnown) {
         return Optional.empty();
       }
@@ -212,7 +237,7 @@ final class EntityRuntimeHarness {
               PARAMS,
               Optional.of(new ProtocolConfiguration.SigningConfig(100, 30)),
               Optional.empty(),
-              allowed));
+              allowedByEpoch.getOrDefault(epoch, allowed)));
     }
 
     @Override
@@ -224,6 +249,7 @@ final class EntityRuntimeHarness {
     @Override
     public Optional<CertificateEntry> certificate(String hash) {
       calls++;
+      certificatesAsked.add(hash);
       return Optional.ofNullable(certificates.get(hash));
     }
   }
@@ -390,6 +416,8 @@ final class EntityRuntimeHarness {
             null,
             null,
             inline,
-            () -> nanos[0]));
+            () -> nanos[0],
+            dir.resolve("held"),
+            () -> policyClock.now.toEpochMilli()));
   }
 }

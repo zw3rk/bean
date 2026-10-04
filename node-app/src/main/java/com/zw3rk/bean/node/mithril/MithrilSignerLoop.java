@@ -485,6 +485,7 @@ public final class MithrilSignerLoop {
    *     signal that a later store close may still race it.
    */
   public boolean stopAndJoin(Duration timeout) {
+    long deadline = System.nanoTime() + timeout.toNanos(); // one bound for loop + entity worker
     Thread running;
     synchronized (this) {
       running = thread;
@@ -504,7 +505,7 @@ public final class MithrilSignerLoop {
     if (entities != null) {
       // The entity worker is separate from the tick thread; it stops on the same bound and closes
       // its stores only once it is gone, so a late store close can never race a digest read.
-      exited &= entities.stopAndJoin(timeout);
+      exited &= entities.stopAndJoin(Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
     }
     if (exited) {
       // Only now is the loop really stopped; leaving the field set on a timeout keeps start() from
