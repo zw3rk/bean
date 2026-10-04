@@ -19,6 +19,7 @@ package com.zw3rk.bean.node.mithril.history;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -193,14 +194,19 @@ public record BackfillCursor(
   /** Persist this cursor to {@code path}, atomically (write-temp-then-move). */
   public void save(Path path) throws IOException {
     Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
-    try (var out =
-        Files.newOutputStream(
+    // fsync the temp file before the atomic move: after a power loss the renamed file must not be
+    // empty (an empty cursor fails closed and needs a manual repair).
+    try (FileChannel ch =
+        FileChannel.open(
             tmp,
             StandardOpenOption.CREATE,
             StandardOpenOption.WRITE,
             StandardOpenOption.TRUNCATE_EXISTING)) {
-      out.write(encode());
-      out.flush();
+      ByteBuffer buf = ByteBuffer.wrap(encode());
+      while (buf.hasRemaining()) {
+        ch.write(buf);
+      }
+      ch.force(true);
     }
     Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
   }
