@@ -17,8 +17,10 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.ledger.conway.LedgerState;
+import com.zw3rk.bean.ledger.conway.StakeSnapshot;
 import com.zw3rk.bean.ledger.conway.StakeSnapshots;
 import com.zw3rk.bean.node.localclient.LedgerReadGate;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -62,7 +64,17 @@ public interface CsdStakeSource {
    * position (A-MED-24: the snapshots are mutated in place and rotate at the boundary).
    */
   static CsdStakeSource ofLedger(LedgerReadGate gate) {
+    return ofLedger(gate, new MithrilMetrics(false));
+  }
+
+  /**
+   * As {@link #ofLedger(LedgerReadGate)}, and records the time the fold monitor is held by {@link
+   * #markSnapshot} under {@link MithrilMetrics.TimerName#MARK_READ} (default-off timer, {@link
+   * MithrilMetrics#TIMERS_ENABLED_PROPERTY}).
+   */
+  static CsdStakeSource ofLedger(LedgerReadGate gate, MithrilMetrics metrics) {
     Objects.requireNonNull(gate, "gate");
+    Objects.requireNonNull(metrics, "metrics");
     return new CsdStakeSource() {
       @Override
       public boolean markReady(long enteringEpoch) {
@@ -71,7 +83,19 @@ public interface CsdStakeSource {
 
       @Override
       public Optional<Map<String, Long>> markSnapshot(long enteringEpoch) {
-        return Optional.ofNullable(gate.read(ls -> markOf(ls, enteringEpoch)));
+        MithrilMetrics.Timing hold =
+            metrics.startTimer(
+                SignedEntityKind.CARDANO_STAKE_DISTRIBUTION, MithrilMetrics.TimerName.MARK_READ);
+        StakeSnapshot mark;
+        try {
+          mark = gate.read(ls -> markOf(ls, enteringEpoch));
+        } finally {
+          hold.stop();
+        }
+        // The record is captured under the gate; its maps are fresh copies made at the boundary
+        // and rotate/restore re-point the record rather than mutate it (StakeSnapshots), so the
+        // per-credential pass runs outside the fold monitor.
+        return Optional.ofNullable(mark).map(CsdStakeSource::positivePools);
       }
     };
   }
@@ -86,7 +110,8 @@ public interface CsdStakeSource {
         && !snaps.get().mark().stake().isEmpty();
   }
 
-  private static Map<String, Long> markOf(LedgerState ls, long enteringEpoch) {
+  /** Under the gate: the epoch check and the mark record, taken at ONE fold position. */
+  private static StakeSnapshot markOf(LedgerState ls, long enteringEpoch) {
     if (ls == null) {
       return null;
     }
@@ -94,11 +119,13 @@ public interface CsdStakeSource {
     if (snaps.isEmpty() || snaps.get().currentEpoch() != enteringEpoch) {
       return null;
     }
-    Map<String, Long> positive = new java.util.HashMap<>();
-    snaps
-        .get()
-        .mark()
-        .stakeByPool()
+    return snaps.get().mark();
+  }
+
+  /** Outside the gate: per-pool aggregation, {@code > 0} only, as an immutable copy. */
+  private static Map<String, Long> positivePools(StakeSnapshot mark) {
+    Map<String, Long> positive = new HashMap<>();
+    mark.stakeByPool()
         .forEach(
             (pool, stake) -> {
               if (stake > 0) {
