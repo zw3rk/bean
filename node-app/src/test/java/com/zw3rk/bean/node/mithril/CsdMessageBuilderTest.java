@@ -22,7 +22,6 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
-import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage.PartKey;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
@@ -120,8 +119,11 @@ final class CsdMessageBuilderTest {
     ProtocolMessage parts =
         new CsdMessageBuilder(src).entityParts(new Beacon.CardanoStakeDistribution(658));
     assertEquals(659, asked.get(), "CSD(e) is bean's mark entering epoch e+1");
-    assertEquals(Optional.of("658"), parts.part(PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH));
-    assertEquals(Optional.of(ROOT_658), parts.part(PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT));
+    assertEquals(
+        Optional.of("658"), parts.part(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH));
+    assertEquals(
+        Optional.of(ROOT_658),
+        parts.part(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT));
     assertEquals(2, parts.parts().size(), "entity parts only; seed parts are merged by the loop");
   }
 
@@ -134,26 +136,32 @@ final class CsdMessageBuilderTest {
     ProtocolMessage parts =
         new CsdMessageBuilder(sourceReadyFor(659, reversed))
             .entityParts(new Beacon.CardanoStakeDistribution(658));
-    assertEquals(Optional.of(ROOT_658), parts.part(PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT));
+    assertEquals(
+        Optional.of(ROOT_658),
+        parts.part(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT));
   }
 
   @Test
   void entityPartsPlusTheRealSeedPartsHashToTheRealSignedMessage() {
     MithrilTestVectors.SignedMessageVector real =
         MithrilTestVectors.signedMessages22().stream()
-            .filter(v -> v.message().part(PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH).isPresent())
+            .filter(
+                v ->
+                    v.message()
+                        .part(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH)
+                        .isPresent())
             .findFirst()
             .orElseThrow();
-    EnumMap<PartKey, String> merged = new EnumMap<>(PartKey.class);
+    EnumMap<ProtocolMessage.PartKey, String> merged = new EnumMap<>(ProtocolMessage.PartKey.class);
     merged.putAll(
         new CsdMessageBuilder(sourceReadyFor(659, beanKeyed()))
             .entityParts(new Beacon.CardanoStakeDistribution(658))
             .parts());
-    for (PartKey seed :
+    for (ProtocolMessage.PartKey seed :
         List.of(
-            PartKey.NEXT_AGGREGATE_VERIFICATION_KEY,
-            PartKey.NEXT_PROTOCOL_PARAMETERS,
-            PartKey.CURRENT_EPOCH)) {
+            ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY,
+            ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS,
+            ProtocolMessage.PartKey.CURRENT_EPOCH)) {
       merged.put(seed, real.message().part(seed).orElseThrow());
     }
     assertEquals(real.expectedSignedMessageHex(), new ProtocolMessage(merged).computeHash());

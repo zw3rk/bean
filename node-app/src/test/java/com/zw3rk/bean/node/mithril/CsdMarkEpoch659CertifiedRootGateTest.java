@@ -44,14 +44,16 @@ import org.junit.jupiter.api.Test;
  *
  * <pre>{@code
  * make sigma-oracle-soak NETWORK=mainnet \
- *   SNAPSHOT=<data>/mainnet-e658-i9223 \
+ *   SNAPSHOT=<data>/mainnet-e658-i9223/ancillary \
  *   CHUNKS=<data>/chunks-09219-09229 \
  *   OUT=<data>/out/h1-report.json SIGMA=<data>/out/h1-sigma.json
  * }</pre>
  *
- * where {@code SNAPSHOT} is the public Mithril mainnet snapshot taken at epoch 658, immutable 9223
- * ({@code mainnet-e658-i9223}), and {@code CHUNKS} holds the public immutable chunks 09219 to 09229
- * (the range crosses slot 199324800, the 658 to 659 boundary). Then run:
+ * where {@code SNAPSHOT} is the EXTRACTED ancillary directory {@code
+ * <data>/mainnet-e658-i9223/ancillary} (it holds {@code ledger/199151949} and {@code
+ * ancillary_manifest.json}). The two public inputs are the Mithril release-mainnet ancillary
+ * archive for e658 i9223 and the immutable files 09219-09229; {@code CHUNKS} holds those immutable
+ * files (the range crosses slot 199324800, the 658 to 659 boundary). Then run:
  *
  * <pre>{@code
  * BEAN_H1_SIGMA=<data>/out/h1-sigma.json \

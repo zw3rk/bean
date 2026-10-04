@@ -30,12 +30,15 @@ import java.util.Optional;
  * <p>Upstream signs {@code CardanoStakeDistribution(e)} during epoch {@code e+1} over the
  * distribution the signer observed then: {@code GetStakeSnapshots}, {@code snapshot_mark_pool} per
  * pool, only pools with {@code mark > 0} ({@code
- * internal/cardano-node/mithril-cardano-node-chain/src/ chain_observer/pallas_observer.rs:213-235}
- * at mithril {@code 3f6cb73f}); the store offset is {@code
- * CARDANO_STAKE_DISTRIBUTION_SNAPSHOT_OFFSET = 2} ({@code mithril-common/src/entities/epoch.rs:
- * 42-44,94-97}). So CSD(e) is bean's mark entering epoch {@code e+1}. The offline replay of mainnet
- * epoch 658 to 659 proved bean's mark equal to the published CSD(658) for all 2,673 pools (H1, plan
- * §8 item 10).
+ * internal/cardano-node/mithril-cardano-node-chain/src/chain_observer/pallas_observer.rs:213-235}
+ * at mithril {@code 3f6cb73f}). The signer records the observed distribution under epoch+1 ({@code
+ * mithril-signer/src/runtime/runner.rs:267-272} and {@code
+ * mithril-common/src/entities/epoch.rs:80-82}, {@code offset_to_recording_epoch}). The store offset
+ * on retrieval is {@code CARDANO_STAKE_DISTRIBUTION_SNAPSHOT_OFFSET = 2} ({@code
+ * mithril-common/src/entities/epoch.rs:42-44,94-97}). Only with the recording step does the +2
+ * retrieval offset give: CSD(e) is the mark observed during epoch {@code e+1}, that is bean's mark
+ * entering epoch {@code e+1}. The offline replay of mainnet epoch 658 to 659 proved bean's mark
+ * equal to the published CSD(658) for all 2,673 pools (H1, plan §8 item 10).
  */
 public interface CsdStakeSource {
 

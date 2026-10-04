@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.zw3rk.bean.diagnostics.json.DiagnosticsJson;
-import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage.PartKey;
+import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.ledger.conway.Credential;
 import com.zw3rk.bean.ledger.conway.LedgerState;
 import com.zw3rk.bean.ledger.conway.StakeSnapshot;
@@ -129,7 +129,9 @@ final class CsdH1RealMarkRegressionTest {
     assertEquals(new Beacon.CardanoStakeDistribution(658), beacon);
     assertEquals(
         Optional.of(ROOT_658),
-        builder.entityParts(beacon).part(PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT));
+        builder
+            .entityParts(beacon)
+            .part(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT));
   }
 
   private static Credential cred(int i) {

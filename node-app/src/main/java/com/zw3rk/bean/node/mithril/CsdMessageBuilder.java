@@ -17,7 +17,6 @@
 package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
-import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage.PartKey;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumMap;
@@ -91,9 +90,9 @@ public final class CsdMessageBuilder implements EntityMessageBuilder {
       throw new IllegalStateException(
           "bean's mark entering epoch " + enteringEpoch + " has no pool with positive stake");
     }
-    EnumMap<PartKey, String> parts = new EnumMap<>(PartKey.class);
-    parts.put(PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH, Long.toString(csd.epoch()));
-    parts.put(PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT, rootHex(mark));
+    EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
+    parts.put(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_EPOCH, Long.toString(csd.epoch()));
+    parts.put(ProtocolMessage.PartKey.CARDANO_STAKE_DISTRIBUTION_MERKLE_ROOT, rootHex(mark));
     return new ProtocolMessage(parts);
   }
 
