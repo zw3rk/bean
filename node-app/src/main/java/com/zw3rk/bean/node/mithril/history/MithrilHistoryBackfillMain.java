@@ -175,9 +175,10 @@ public final class MithrilHistoryBackfillMain {
 
       HistoryBackfillRunner.Result result = runner.run(a.fromChunk(), a.toChunk());
       report(result, rangeStore, digestCache);
-    } catch (IllegalStateException e) {
-      // An invariant this tool enforces (digest or hash-chain mismatch, store contradiction)
-      // surfaces here: report it plainly, since a human must act on it.
+    } catch (IllegalStateException | IOException e) {
+      // An invariant this tool enforces (digest mismatch, store contradiction) or an I/O failure
+      // (CDN, hash-chain break, reconstruction) surfaces here: report it plainly, since a human
+      // must act on it.
       System.err.println("backfill stopped: " + e.getMessage());
       throw e;
     }
