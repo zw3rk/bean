@@ -315,12 +315,14 @@ public final class MetricsServer implements AutoCloseable {
           // its own timeout on every scrape.
           try {
             byte[] body =
-                renderPrometheus(
-                        snapshot.get(),
-                        ingest,
-                        this.mempool.get(),
-                        this.gate.get(),
-                        this.rejections.get())
+                (renderPrometheus(
+                            snapshot.get(),
+                            ingest,
+                            this.mempool.get(),
+                            this.gate.get(),
+                            this.rejections.get())
+                        // Late-registered sections (the Mithril signer starts after this server).
+                        + MetricsSections.shared().render())
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/plain; version=0.0.4");
             exchange.sendResponseHeaders(200, body.length);

@@ -20,6 +20,7 @@ import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
 import com.zw3rk.bean.node.mithril.MithrilSignerLoop.TickOutcome;
+import com.zw3rk.bean.node.perf.MetricsSections;
 import com.zw3rk.bean.observability.Cdf;
 import com.zw3rk.bean.storage.ChainDb;
 import java.io.IOException;
@@ -256,6 +257,7 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private volatile Thread worker;
   private volatile CtxArm arm;
   private volatile boolean stopping;
+  private volatile MetricsSections.Registration metricsRegistration;
 
   /** Set once a non-fatal Throwable escaped opt-in entity code: no non-MSD code runs again. */
   private volatile boolean faulted;
@@ -368,6 +370,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
 
   /** Start the worker and, for CTx, the tip-armed wake-up. A no-op for an inline runtime. */
   synchronized void start() {
+    if (metricsRegistration == null) {
+      metricsRegistration = MetricsSections.shared().register("mithril-entities", this::prometheus);
+    }
     if (w.inline() || worker != null) {
       return;
     }
@@ -437,8 +442,17 @@ final class MithrilEntityRuntime implements AutoCloseable {
     return exited;
   }
 
+  /** The {@code /metrics} text of this runtime (see {@link MithrilPrometheus}). */
+  String prometheus() {
+    return MithrilPrometheus.render(counters(), w.metrics(), w.policy()::isEnabled);
+  }
+
   @Override
   public void close() {
+    MetricsSections.Registration reg = metricsRegistration;
+    if (reg != null) {
+      reg.close();
+    }
     try {
       if (w.resources() != null) {
         w.resources().close();
