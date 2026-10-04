@@ -82,6 +82,9 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
 
   private static final System.Logger LOG = System.getLogger(LiveSignerContext.class.getName());
 
+  /** The epoch whose protocol-configuration 404 fallback was already logged (once per epoch). */
+  private volatile long warnedFallbackEpoch = Long.MIN_VALUE;
+
   private final BeanMithrilChainObserver observer;
   private final SignerAggregatorClient aggregator;
   private final ImmutableDb immutableDb;
@@ -316,6 +319,15 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
       Optional<String> fromConfiguration = seedPartsProvider.nextProtocolParametersHex(epoch);
       if (fromConfiguration.isPresent()) {
         return fromConfiguration.get();
+      }
+      if (warnedFallbackEpoch != epoch) {
+        warnedFallbackEpoch = epoch;
+        LOG.log(
+            Level.WARNING,
+            () ->
+                "mithril: no protocol-configuration("
+                    + epoch
+                    + ") (404) — seed part from /epoch-settings");
       }
     } catch (RuntimeException unavailable) {
       LOG.log(

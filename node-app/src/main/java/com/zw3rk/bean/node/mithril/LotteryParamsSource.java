@@ -47,6 +47,7 @@ final class LotteryParamsSource {
   private final LongSupplier nanoClock;
   private volatile Hit hit;
   private volatile Miss miss;
+  private volatile long warnedEpoch = Long.MIN_VALUE;
 
   LotteryParamsSource(SeedPartsProvider provider) {
     this(provider, System::nanoTime);
@@ -78,6 +79,15 @@ final class LotteryParamsSource {
         hit = new Hit(signingEpoch, p.get());
         miss = null;
         return p.get();
+      }
+      if (warnedEpoch != signingEpoch) {
+        warnedEpoch = signingEpoch;
+        LOG.log(
+            Level.WARNING,
+            () ->
+                "mithril: no protocol-configuration("
+                    + (signingEpoch - 1)
+                    + ") (404) — using the /epoch-settings parameters for the lottery");
       }
     } catch (RuntimeException e) {
       LOG.log(
