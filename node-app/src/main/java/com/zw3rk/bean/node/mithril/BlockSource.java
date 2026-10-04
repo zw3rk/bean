@@ -16,6 +16,9 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 
 /**
@@ -73,14 +76,81 @@ public record BlockSource(
                 + (txHash == null ? "null" : txHash.length));
       }
     }
-    txHashes = List.copyOf(txHashes); // defensive + immutable
     if (rawBlock == null) {
       throw new IllegalArgumentException("rawBlock must not be null");
     }
+    // byte[]-copy rule: a record must not alias its caller's arrays, at any depth — clone the
+    // scalar fields and every element of the tx-hash list before freezing it.
+    hash = hash.clone();
+    prevHash = prevHash.clone();
+    rawBlock = rawBlock.clone();
+    List<byte[]> copiedTxHashes = new ArrayList<>(txHashes.size());
+    for (byte[] txHash : txHashes) {
+      copiedTxHashes.add(txHash.clone());
+    }
+    txHashes = List.copyOf(copiedTxHashes); // defensive + immutable
   }
 
   /** True for the first block a {@link BlockSourceStream} can produce (no known predecessor). */
   public boolean isGenesisOrAnchor() {
     return prevHash.length == 0;
+  }
+
+  /**
+   * Value equality over every field, with {@link Arrays#equals(byte[], byte[])} for {@code hash},
+   * {@code prevHash} and {@code rawBlock}, and element-wise {@link Arrays#equals(byte[], byte[])}
+   * for {@code txHashes} (the record's default would compare every {@code byte[]} — direct or
+   * inside the list — by reference, per the byte[]-copy rule).
+   */
+  @Override
+  public boolean equals(Object o) {
+    if (!(o instanceof BlockSource b)) {
+      return false;
+    }
+    if (blockNo != b.blockNo
+        || slot != b.slot
+        || !Arrays.equals(hash, b.hash)
+        || !Arrays.equals(prevHash, b.prevHash)
+        || !Arrays.equals(rawBlock, b.rawBlock)
+        || txHashes.size() != b.txHashes.size()) {
+      return false;
+    }
+    for (int i = 0; i < txHashes.size(); i++) {
+      if (!Arrays.equals(txHashes.get(i), b.txHashes.get(i))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  @Override
+  public int hashCode() {
+    int h = Long.hashCode(blockNo);
+    h = 31 * h + Long.hashCode(slot);
+    h = 31 * h + Arrays.hashCode(hash);
+    h = 31 * h + Arrays.hashCode(prevHash);
+    for (byte[] txHash : txHashes) {
+      h = 31 * h + Arrays.hashCode(txHash);
+    }
+    h = 31 * h + Arrays.hashCode(rawBlock);
+    return h;
+  }
+
+  @Override
+  public String toString() {
+    HexFormat hex = HexFormat.of();
+    return "BlockSource[blockNo="
+        + blockNo
+        + ", slot="
+        + slot
+        + ", hash="
+        + hex.formatHex(hash)
+        + ", prevHash="
+        + (prevHash.length == 0 ? "(none)" : hex.formatHex(prevHash))
+        + ", txHashes="
+        + txHashes.size()
+        + ", rawBlock="
+        + rawBlock.length
+        + "B]";
   }
 }

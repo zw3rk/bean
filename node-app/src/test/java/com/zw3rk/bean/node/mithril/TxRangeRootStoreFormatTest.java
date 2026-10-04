@@ -80,6 +80,44 @@ final class TxRangeRootStoreFormatTest {
   }
 
   @Test
+  void rangeRootAndPeakHaveValueEqualityNotReferenceEquality() {
+    // REVIEW (byte[]-copy rule): two instances built from distinct-but-equal-content root arrays
+    // must be .equals() — the record default would compare `root` by reference and always say
+    // "not equal" here, since hash(0x42) allocates a fresh array each call.
+    assertEquals(
+        new TxRangeRootStore.RangeRoot(14022495, hash(0x42)),
+        new TxRangeRootStore.RangeRoot(14022495, hash(0x42)));
+    assertEquals(
+        new TxRangeRootStore.RangeRoot(14022495, hash(0x42)).hashCode(),
+        new TxRangeRootStore.RangeRoot(14022495, hash(0x42)).hashCode());
+    assertEquals(new TxRangeRootStore.Peak(3, hash(1)), new TxRangeRootStore.Peak(3, hash(1)));
+    assertEquals(
+        new TxRangeRootStore.Peak(3, hash(1)).hashCode(),
+        new TxRangeRootStore.Peak(3, hash(1)).hashCode());
+
+    // Checkpoint's own (record-default) equals depends on Peak's: two checkpoints built from
+    // separately-constructed-but-equal-content peak lists must compare equal too.
+    assertEquals(
+        new TxRangeRootStore.Checkpoint(5, 100, List.of(new TxRangeRootStore.Peak(0, hash(9)))),
+        new TxRangeRootStore.Checkpoint(5, 100, List.of(new TxRangeRootStore.Peak(0, hash(9)))));
+  }
+
+  @Test
+  void rangeRootAndPeakDoNotAliasTheCallersArray() {
+    // byte[]-copy rule: the compact constructor must clone, so mutating the caller's array after
+    // construction must not be visible through the record.
+    byte[] mutable = hash(5);
+    TxRangeRootStore.RangeRoot r = new TxRangeRootStore.RangeRoot(1, mutable);
+    mutable[0] = (byte) 0xFF;
+    assertArrayEquals(hash(5), r.root());
+
+    byte[] mutablePeak = hash(6);
+    TxRangeRootStore.Peak p = new TxRangeRootStore.Peak(0, mutablePeak);
+    mutablePeak[0] = (byte) 0xFF;
+    assertArrayEquals(hash(6), p.root());
+  }
+
+  @Test
   void checkpointRoundTripsWithPeaks() {
     List<TxRangeRootStore.Peak> peaks =
         List.of(new TxRangeRootStore.Peak(3, hash(1)), new TxRangeRootStore.Peak(1, hash(2)));
@@ -108,6 +146,31 @@ final class TxRangeRootStoreFormatTest {
     byte[] encoded = ckpt.encode();
     encoded[10] ^= 0x01; // corrupt one body byte; the trailing CRC32 must catch it
     assertThrows(IllegalArgumentException.class, () -> TxRangeRootStore.Checkpoint.decode(encoded));
+  }
+
+  @Test
+  void checkpointDecodeRejectsAPeakCountThatDoesNotMatchLength() {
+    // A CRC32-valid checkpoint whose peakCount field was then corrupted to Integer.MAX_VALUE: the
+    // CRC only proves the bytes were not altered after this corruption, not that recordCount is
+    // sane, so decode must bounds-check it against the body's actual remaining length BEFORE
+    // allocating `new ArrayList<>(peakCount)` — otherwise this throws NegativeArraySizeException /
+    // OutOfMemoryError instead of the documented IllegalArgumentException.
+    TxRangeRootStore.Checkpoint ckpt = new TxRangeRootStore.Checkpoint(5, 100, List.of());
+    byte[] encoded = ckpt.encode();
+    byte[] body = java.util.Arrays.copyOfRange(encoded, 0, encoded.length - 4);
+    // peakCount sits right after magic(8) + version(4) + recordCount(8) + settledEnd(8) = offset
+    // 28.
+    java.nio.ByteBuffer.wrap(body)
+        .order(java.nio.ByteOrder.BIG_ENDIAN)
+        .putInt(28, Integer.MAX_VALUE);
+    java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+    crc.update(body);
+    byte[] corrupted = java.util.Arrays.copyOf(body, body.length + 4);
+    java.nio.ByteBuffer.wrap(corrupted)
+        .order(java.nio.ByteOrder.BIG_ENDIAN)
+        .putInt(body.length, (int) crc.getValue());
+    assertThrows(
+        IllegalArgumentException.class, () -> TxRangeRootStore.Checkpoint.decode(corrupted));
   }
 
   @Test

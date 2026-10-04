@@ -79,6 +79,34 @@ final class BlockSourceTest {
   }
 
   @Test
+  void blockSourceHasValueEqualityNotReferenceEquality() {
+    // REVIEW (byte[]-copy rule): two BlockSources built from distinct-but-equal-content arrays —
+    // including distinct-but-equal-content txHashes list entries — must be .equals(); the record
+    // default would compare hash/prevHash/rawBlock by reference and txHashes element-wise by
+    // List.equals(), which itself compares each byte[] element by reference.
+    BlockSource a =
+        new BlockSource(1, 100, hash(2), hash(1), List.of(hash(9)), new byte[] {1, 2, 3});
+    BlockSource b =
+        new BlockSource(1, 100, hash(2), hash(1), List.of(hash(9)), new byte[] {1, 2, 3});
+    assertEquals(a, b);
+    assertEquals(a.hashCode(), b.hashCode());
+  }
+
+  @Test
+  void blockSourceDoesNotAliasTheCallersArrays() {
+    byte[] mutableHash = hash(2);
+    byte[] mutablePrev = hash(1);
+    byte[] mutableRaw = new byte[] {1, 2, 3};
+    BlockSource b = new BlockSource(1, 100, mutableHash, mutablePrev, List.of(hash(9)), mutableRaw);
+    mutableHash[0] = (byte) 0xFF;
+    mutablePrev[0] = (byte) 0xFF;
+    mutableRaw[0] = (byte) 0xFF;
+    org.junit.jupiter.api.Assertions.assertArrayEquals(hash(2), b.hash());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(hash(1), b.prevHash());
+    org.junit.jupiter.api.Assertions.assertArrayEquals(new byte[] {1, 2, 3}, b.rawBlock());
+  }
+
+  @Test
   void negativeBlockNoOrSlotIsRejected() {
     assertThrows(
         IllegalArgumentException.class,

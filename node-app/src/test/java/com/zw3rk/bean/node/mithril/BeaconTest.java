@@ -35,7 +35,13 @@ final class BeaconTest {
 
   // The real shapes, verbatim (interface freeze S0 reads the saved aggregator responses directly;
   // MW6 owns the committed shared vectors under src/test/resources/mithril/vectors/*, plan §5).
-  private static final String MSD_WIRE = "{\"MithrilStakeDistribution\":246}";
+  // MSD's signed_entity_type is pinned against a real mainnet certificate (REVIEW fix: the saved
+  // mainnet-certificates.json listing carries no MithrilStakeDistribution entry — only CSD/CDB/CTx
+  // — so this is NOT one of those; it is GET /certificate/{hash} for the certificate_hash the
+  // mainnet-artifact_mithril-stake-distributions.json listing's epoch-659 entry names, fetched
+  // read-only 2026-10-04 and saved at data/mithril/mainnet-cert-msd-659.json: {"epoch":659,
+  // "hash":"5baac7b9f...","signed_entity_type":{"MithrilStakeDistribution":659}}).
+  private static final String MSD_WIRE = "{\"MithrilStakeDistribution\":659}";
   private static final String CSD_WIRE = "{\"CardanoStakeDistribution\":658}";
   private static final String CTX_WIRE = "{\"CardanoTransactions\":[659,14022599]}";
   private static final String CDB_WIRE =
@@ -43,7 +49,7 @@ final class BeaconTest {
 
   @Test
   void mithrilStakeDistributionWireShape() {
-    Beacon b = new Beacon.MithrilStakeDistribution(246);
+    Beacon b = new Beacon.MithrilStakeDistribution(659);
     assertEquals(SignedEntityKind.MITHRIL_STAKE_DISTRIBUTION, b.kind());
     assertEquals(MSD_WIRE, b.entityTypeJson());
   }
@@ -72,7 +78,7 @@ final class BeaconTest {
   @Test
   void parseIsTheInverseOfEntityTypeJsonForAllFourRealShapes() {
     assertEquals(
-        Optional.of(new Beacon.MithrilStakeDistribution(246)),
+        Optional.of(new Beacon.MithrilStakeDistribution(659)),
         Beacon.parse(DiagnosticsJson.parse(MSD_WIRE)));
     assertEquals(
         Optional.of(new Beacon.CardanoStakeDistribution(658)),
@@ -89,7 +95,7 @@ final class BeaconTest {
   void roundTripEveryVariantThroughItsOwnWireShape() {
     for (Beacon b :
         new Beacon[] {
-          new Beacon.MithrilStakeDistribution(246),
+          new Beacon.MithrilStakeDistribution(659),
           new Beacon.CardanoStakeDistribution(658),
           new Beacon.CardanoTransactions(659, 14022599),
           new Beacon.CardanoDatabase(659, 9233)

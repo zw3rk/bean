@@ -35,12 +35,15 @@ import java.util.Optional;
  * wire value (serde external tagging, compact, no whitespace — matching {@link MithrilSignerWire}'s
  * existing {@code entityTypeMithrilStakeDistributionJson}/{@code entityTypeCardanoDatabaseJson};
  * CSD and CTx are new here). {@link #parse(Object)} is the inverse, used to read a beacon back out
- * of a certificate's or an open message's JSON. Both directions are pinned against the four real
- * shapes observed on the mainnet aggregator (research draft §2 item 6, {@code
- * data/mithril/mainnet-certificates.json}, fetched 2026-10-04):
+ * of a certificate's or an open message's JSON. Both directions are pinned against four real shapes
+ * observed on the mainnet aggregator, fetched read-only 2026-10-04: CSD/CDB/CTx from {@code
+ * data/mithril/mainnet-certificates.json} (research draft §2 item 6), and MSD — absent from that
+ * listing — from {@code GET /certificate/{hash}} for the hash the {@code
+ * mainnet-artifact_mithril-stake-distributions.json} listing's epoch-659 entry names, saved at
+ * {@code data/mithril/mainnet-cert-msd-659.json}:
  *
  * <pre>{@code
- * {"MithrilStakeDistribution":246}
+ * {"MithrilStakeDistribution":659}
  * {"CardanoStakeDistribution":658}
  * {"CardanoTransactions":[659,14022599]}
  * {"CardanoDatabase":{"epoch":659,"immutable_file_number":9233}}

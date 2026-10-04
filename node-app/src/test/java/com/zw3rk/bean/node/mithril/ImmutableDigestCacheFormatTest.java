@@ -105,6 +105,26 @@ final class ImmutableDigestCacheFormatTest {
   }
 
   @Test
+  void trioHasValueEqualityNotReferenceEquality() {
+    // REVIEW (byte[]-copy rule): two Trios built from distinct-but-equal-content digest arrays
+    // must be .equals() — the record default would compare each digest by reference.
+    assertEquals(
+        new ImmutableDigestCache.Trio(digest(1), digest(2), digest(3)),
+        new ImmutableDigestCache.Trio(digest(1), digest(2), digest(3)));
+    assertEquals(
+        new ImmutableDigestCache.Trio(digest(1), digest(2), digest(3)).hashCode(),
+        new ImmutableDigestCache.Trio(digest(1), digest(2), digest(3)).hashCode());
+  }
+
+  @Test
+  void trioDoesNotAliasTheCallersArrays() {
+    byte[] chunk = digest(1);
+    ImmutableDigestCache.Trio t = new ImmutableDigestCache.Trio(chunk, digest(2), digest(3));
+    chunk[0] = (byte) 0xFF; // mutate the caller's array after construction
+    assertArrayEquals(digest(1), t.chunk());
+  }
+
+  @Test
   void unavailableCacheReportsEmptyAndRefusesMutation() {
     ImmutableDigestCache cache = ImmutableDigestCache.unavailable();
     assertEquals(0L, cache.contiguousFrom0());

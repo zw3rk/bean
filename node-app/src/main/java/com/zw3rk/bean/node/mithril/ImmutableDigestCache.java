@@ -79,9 +79,9 @@ public interface ImmutableDigestCache {
   record Trio(byte[] chunk, byte[] primary, byte[] secondary) {
 
     public Trio {
-      chunk = requireDigest(chunk, "chunk");
-      primary = requireDigest(primary, "primary");
-      secondary = requireDigest(secondary, "secondary");
+      chunk = requireDigest(chunk, "chunk").clone(); // byte[]-copy rule: don't alias the caller
+      primary = requireDigest(primary, "primary").clone();
+      secondary = requireDigest(secondary, "secondary").clone();
     }
 
     private static byte[] requireDigest(byte[] b, String name) {
@@ -135,6 +135,38 @@ public interface ImmutableDigestCache {
       return java.util.HexFormat.of()
           .formatHex(digest)
           .getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    }
+
+    /**
+     * Value equality over all three digests via {@link java.util.Arrays#equals(byte[], byte[])}
+     * (the record's default would compare each by reference, per the byte[]-copy rule).
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Trio t
+          && java.util.Arrays.equals(chunk, t.chunk)
+          && java.util.Arrays.equals(primary, t.primary)
+          && java.util.Arrays.equals(secondary, t.secondary);
+    }
+
+    @Override
+    public int hashCode() {
+      int h = java.util.Arrays.hashCode(chunk);
+      h = 31 * h + java.util.Arrays.hashCode(primary);
+      h = 31 * h + java.util.Arrays.hashCode(secondary);
+      return h;
+    }
+
+    @Override
+    public String toString() {
+      java.util.HexFormat hex = java.util.HexFormat.of();
+      return "Trio[chunk="
+          + hex.formatHex(chunk)
+          + ", primary="
+          + hex.formatHex(primary)
+          + ", secondary="
+          + hex.formatHex(secondary)
+          + "]";
     }
   }
 

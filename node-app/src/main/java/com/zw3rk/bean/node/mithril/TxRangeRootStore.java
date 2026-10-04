@@ -153,6 +153,7 @@ public interface TxRangeRootStore {
                 + " bytes, got "
                 + (root == null ? "null" : root.length));
       }
+      root = root.clone(); // byte[]-copy rule: a record must not alias its caller's array
     }
 
     /** Encode as the {@link #RECORD_SIZE}-byte on-disk record. */
@@ -175,6 +176,30 @@ public interface TxRangeRootStore {
       buf.get(root);
       return new RangeRoot(start, root);
     }
+
+    /**
+     * Value equality: {@code start} plus {@link java.util.Arrays#equals(byte[], byte[])} over
+     * {@code root} (the record's default would compare {@code root} by reference, per the
+     * byte[]-copy rule).
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof RangeRoot r && start == r.start && java.util.Arrays.equals(root, r.root);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Long.hashCode(start) + java.util.Arrays.hashCode(root);
+    }
+
+    @Override
+    public String toString() {
+      return "RangeRoot[start="
+          + start
+          + ", root="
+          + java.util.HexFormat.of().formatHex(root)
+          + "]";
+    }
   }
 
   /** One MMR peak over the range-root sequence: {@code height} (0 = leaf) and its node bytes. */
@@ -191,6 +216,27 @@ public interface TxRangeRootStore {
                 + " bytes, got "
                 + (root == null ? "null" : root.length));
       }
+      root = root.clone(); // byte[]-copy rule: a record must not alias its caller's array
+    }
+
+    /**
+     * Value equality: {@code height} plus {@link java.util.Arrays#equals(byte[], byte[])} over
+     * {@code root} — {@link Checkpoint}'s own {@code equals} (via its {@code List<Peak>} component)
+     * depends on this being structural, not reference, equality.
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Peak p && height == p.height && java.util.Arrays.equals(root, p.root);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Integer.hashCode(height) + java.util.Arrays.hashCode(root);
+    }
+
+    @Override
+    public String toString() {
+      return "Peak[height=" + height + ", root=" + java.util.HexFormat.of().formatHex(root) + "]";
     }
   }
 
@@ -266,6 +312,15 @@ public interface TxRangeRootStore {
       long recordCount = buf.getLong();
       long settledEnd = buf.getLong();
       int peakCount = buf.getInt();
+      // peakCount is untrusted until checked against the body it was decoded from — the CRC32 only
+      // proves the bytes were not altered, not that a crafted-but-consistent file has a sane count.
+      // Checking it against the actual remaining length before allocating turns a corrupt-but-
+      // CRC-valid (or deliberately hostile) count into the documented IllegalArgumentException
+      // instead of NegativeArraySizeException / OutOfMemoryError.
+      int peakBytes = bodyLen - (8 + 4 + 8 + 8 + 4);
+      if (peakBytes % PEAK_SIZE != 0 || peakCount != peakBytes / PEAK_SIZE) {
+        throw new IllegalArgumentException("ctx-ranges.ckpt: peak count does not match length");
+      }
       List<Peak> peaks = new ArrayList<>(peakCount);
       for (int i = 0; i < peakCount; i++) {
         int height = buf.getInt();
