@@ -234,6 +234,25 @@ public final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseab
                 + " policy (round-2 architect decision item 4) rather than guessing how much to"
                 + " discard");
       }
+      if (trailing >= 9) {
+        // A complete record plus any further byte is two records (one complete, one partial), which
+        // one interrupted append can never produce: the exact frozen rule refuses it. The span's
+        // own rootLen byte says how long its first record would be.
+        int firstRootLen = readFully(dataCh, committedEnd + 8, 1)[0] & 0xFF;
+        if ((firstRootLen == HASH_SIZE || firstRootLen == RAW_SINGLE_LEAF_SIZE)
+            && trailing > 9L + firstRootLen) {
+          throw new IOException(
+              "ctx-ranges.bin has "
+                  + trailing
+                  + " bytes beyond its committed "
+                  + checkpoint.recordCount()
+                  + " records -- a complete record ("
+                  + (9 + firstRootLen)
+                  + " bytes) followed by more bytes is more than one record (complete or partial)"
+                  + " beyond the committed prefix, refusing per the fail-closed corruption policy;"
+                  + " nothing was truncated. Run the explicit rebuild operation to recover.");
+        }
+      }
       if (trailing > 0) {
         // At most one append is ever in flight at a time (append/appendEmpty are both
         // synchronized, and each append's own fsync completes before the next call starts), so
