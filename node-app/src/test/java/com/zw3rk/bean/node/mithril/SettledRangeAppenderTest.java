@@ -272,6 +272,38 @@ final class SettledRangeAppenderTest {
   }
 
   @Test
+  void anyRuntimeFailureOfTheSourceBlocksWithoutAppendingOrFlooding() throws IOException {
+    for (RuntimeException failure :
+        new RuntimeException[] {
+          new com.zw3rk.bean.storage.StorageException("content check failed"),
+          new IllegalStateException("corrupt block")
+        }) {
+      SettledBlocks bad =
+          new SettledBlocks() {
+            public OptionalLong tipBlockNo() {
+              return OptionalLong.of(100);
+            }
+
+            public Optional<BlockSource> block(long n) {
+              throw failure;
+            }
+          };
+      FakeStore store = new FakeStore(15);
+      List<String> warnings = new ArrayList<>();
+      SettledRangeAppender a = new SettledRangeAppender(store, bad, 5, warnings::add);
+      Result r = a.tick();
+      assertEquals(State.BLOCKED, r.state());
+      String reason = r.reason().orElseThrow();
+      assertTrue(reason.contains(failure.getClass().getSimpleName()), reason);
+      assertTrue(reason.contains(failure.getMessage()), reason);
+      assertTrue(store.calls.isEmpty());
+      assertEquals(15, store.settledEnd());
+      a.tick();
+      assertEquals(1, warnings.size(), "logged once: " + warnings);
+    }
+  }
+
+  @Test
   void constructorRejectsNonPositiveBudget() {
     assertThrows(
         IllegalArgumentException.class,
