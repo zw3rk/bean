@@ -88,6 +88,7 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
   private final ImmutableChunkInfo chunkInfo;
   private final LongSupplier currentSlot;
   private final String signingPoolIdHex;
+  private final SeedPartsProvider seedPartsProvider;
 
   /**
    * @param observer bean's σ + epoch + beacon source (S3).
@@ -111,6 +112,7 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
     this.chunkInfo = chunkInfo;
     this.currentSlot = currentSlot;
     this.signingPoolIdHex = signingPoolIdHex;
+    this.seedPartsProvider = new SeedPartsProvider(aggregator);
   }
 
   @Override
@@ -291,9 +293,7 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
       return Optional.empty();
     }
     String nextAvkHex = MithrilSeedParts.nextAggregateVerificationKeyHex(parties);
-    SignerAggregatorClient.ProtocolParams params = settings.params();
-    String nextParamsHex =
-        MithrilSeedParts.protocolParametersHashHex(params.k(), params.m(), params.phiF());
+    String nextParamsHex = nextProtocolParametersHex(epoch, settings);
     LOG.log(
         Level.INFO,
         () ->
@@ -301,6 +301,34 @@ final class LiveSignerContext implements MithrilSignerLoop.SignerContext {
                 + epoch
                 + "'s seed parts locally (no certificate sealed yet)");
     return Optional.of(new MithrilSignerLoop.SeedParts(nextAvkHex, nextParamsHex));
+  }
+
+  /**
+   * The local {@code next_protocol_parameters} seed part: {@link SeedPartsProvider} is the one
+   * source (plan §3 M2, §9 — {@code protocol-configuration(epoch)}, one epoch past the lottery
+   * index), the legacy {@code /epoch-settings} value only when the aggregator has none. They are
+   * equal on mainnet; they differ only when a parameter change is scheduled, when the legacy source
+   * is the wrong one.
+   */
+  private String nextProtocolParametersHex(
+      long epoch, SignerAggregatorClient.EpochSettings settings) {
+    try {
+      Optional<String> fromConfiguration = seedPartsProvider.nextProtocolParametersHex(epoch);
+      if (fromConfiguration.isPresent()) {
+        return fromConfiguration.get();
+      }
+    } catch (RuntimeException unavailable) {
+      LOG.log(
+          Level.WARNING,
+          () ->
+              "mithril: protocol-configuration("
+                  + epoch
+                  + ") unavailable ("
+                  + unavailable
+                  + ") — seed part from /epoch-settings");
+    }
+    SignerAggregatorClient.ProtocolParams params = settings.params();
+    return MithrilSeedParts.protocolParametersHashHex(params.k(), params.m(), params.phiF());
   }
 
   @Override
