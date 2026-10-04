@@ -35,8 +35,16 @@ import java.util.Optional;
  * until a real source is wired (S2).
  *
  * @param epoch the signer's current epoch
- * @param immutableFileNumber the highest immutable file bean has settled (CardanoDatabase beacon
- *     input; draft §3.3)
+ * @param immutableFileNumber the last fully sealed immutable file number — the chunk containing
+ *     bean's settled tip minus one, exactly {@link LiveSignerContext#signableBeacon}'s value (not
+ *     the chunk containing the settled tip itself); the {@link Beacon.CardanoDatabase} beacon uses
+ *     it unchanged, as upstream does ({@code CardanoDbBeacon::new(*time_point.epoch,
+ *     time_point.immutable_file_number)}, {@code
+ *     mithril-common/src/entities/signed_entity_config.rs:93-95}), whose {@code
+ *     immutable_file_number} is itself the last <em>completed</em> file ({@code f.number <
+ *     last_number} in {@code list_completed_in_dir}, {@code
+ *     internal/cardano-node/mithril-cardano-node-internal-database/src/entities/immutable_file.rs:156-167})
+ *     — both @ {@code 3f6cb73f}
  * @param volatileTipBlockNumber the volatile chain's tip block number ({@code GetChainBlockNo}),
  *     used to derive the CardanoTransactions beacon (draft §3.2); empty when no source is wired
  */
