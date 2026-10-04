@@ -202,7 +202,7 @@ final class VolatileTxTail {
    * string</b> within a block, not by in-block position (verified against the real range
    * [14022495,14022510): {@code U:…/query/cardano_transaction/get_cardano_transaction.rs:47-58,81},
    * and reproduced byte-exactly against the published sub-proof root by {@code
-   * TxRangeRootStoreRealDataTest}).
+   * CtxRealDataVectorTest}).
    */
   static List<byte[]> leavesFor(List<BlockSource> blocksInRange) {
     record Keyed(long blockNo, String hex) {}
