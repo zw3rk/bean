@@ -59,9 +59,21 @@ import java.util.Optional;
  * beacon (the store has since appended ranges past it — exactly the shadow comparator's own use case,
  * replaying a sealed certificate from before the live frontier), bagging the CURRENT peaks with an
  * empty tail would silently include ranges beyond {@code bn} and produce a wrong root with no error.
- * {@link #entityParts} therefore checks {@code bn} against {@link TxRangeRootStore#settledEnd()}
- * first: strictly below it, the root comes from {@link TxRangeRootStore#rebuildPeaksAt} (M5) bagged
- * via {@link TxRangeRootStoreFile#bag} instead of {@link TxRangeRootStore#rootWithTail}.
+ * {@link #rootFor} therefore checks {@code bn} against {@link TxRangeRootStore#settledEnd()} first:
+ * strictly below it, the root comes from {@link TxRangeRootStore#rebuildPeaksAt} (M5) bagged via
+ * {@link TxRangeRootStoreFile#bag} instead of {@link TxRangeRootStore#rootWithTail}.
+ *
+ * <h2>{@code rootFor} is optimistic and fully re-entrant (supervisor review, Low)</h2>
+ *
+ * <p>An earlier fix retried {@link TxRangeRootStore#rootWithTail} exactly once, only when it threw
+ * {@link IllegalArgumentException} — but a concurrent {@link TxRangeRootStore#append} racing {@link
+ * #rootFor} can also produce a silently WRONG root with <em>no</em> exception at all (an empty tail
+ * has nothing of its own to validate), and the one bare retry never re-checked which branch above was
+ * actually correct for the new {@code settledEnd()}. {@link #rootFor} now reads {@code settledEnd()}
+ * before and after computing the whole branch decision and only trusts the result when neither read
+ * nor a racing {@link IllegalArgumentException} shows the frontier moved underneath it; otherwise it
+ * re-derives the entire decision, bounded to a few attempts, before giving up with {@link
+ * IOException}. See {@link #rootFor}'s own Javadoc for the two concrete races this closes.
  */
 final class CtxMessageBuilder implements EntityMessageBuilder {
 
@@ -153,33 +165,78 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
   }
 
   /**
-   * The CardanoTransactions map root for beacon block number {@code bn} (round-2 findings, Medium):
-   * below the live settled frontier, re-fold the exact historical prefix via {@link
-   * TxRangeRootStore#rebuildPeaksAt} rather than bag today's (too-far-advanced) {@link
-   * TxRangeRootStore#peaks()}; otherwise the normal settled-peaks-plus-volatile-tail path. {@code
-   * bn + 1 == settledEnd()} (the boundary) takes the tail path deliberately: {@link
-   * VolatileTxTail#tail} returns an empty tail for it, and the store's current peaks ARE exactly the
-   * ranges up to {@code bn} in that exact case — equivalent to, not merely close to, {@code
-   * rebuildPeaksAt(bn)}.
+   * How many times {@link #rootFor} re-derives the whole root for a given {@code bn} against a
+   * fresh {@link TxRangeRootStore#settledEnd()} before giving up (supervisor review — the prior
+   * single retry was not enough: see {@link #rootFor}).
+   */
+  private static final int ROOT_FOR_MAX_ATTEMPTS = 3;
+
+  /**
+   * The CardanoTransactions map root for beacon block number {@code bn}, re-entrant against a
+   * concurrently-advancing {@link TxRangeRootStore#settledEnd()} (supervisor review — the prior
+   * "retry once on {@link IllegalArgumentException}" fix was incomplete and could still silently
+   * return a WRONG root with no error):
+   *
+   * <ul>
+   *   <li><b>Case A.</b> {@code bn + 1 == settledEnd()} takes the tail path with an <em>empty</em>
+   *       tail ({@link VolatileTxTail#tail}'s own "already fully settled" shortcut). An empty tail
+   *       has nothing of its own for {@link TxRangeRootStore#rootWithTail} to validate, so a
+   *       concurrent {@link TxRangeRootStore#append} landing between reading {@code settledEnd()}
+   *       and bagging that empty tail never throws — it silently bags one range too many.
+   *   <li><b>Case B.</b> The old fix's catch block re-fetched the tail against a fresh {@code
+   *       settledEnd()} and called {@link TxRangeRootStore#rootWithTail} exactly once more, without
+   *       re-checking which branch ({@link TxRangeRootStore#rebuildPeaksAt} vs. the tail path) is
+   *       now the correct one — if a SECOND concurrent append landed in the meantime (fresh {@code
+   *       settledEnd()} now strictly greater than {@code bn + 1}), that retry gets an empty tail
+   *       (the store "already covers" {@code bn}) and bags the same too-far-advanced peaks, again
+   *       silently.
+   * </ul>
+   *
+   * <p>Both cases share one root cause: neither ever re-derives the branch decision itself. The fix
+   * is optimistic and fully re-entrant: read {@code settledEnd()} ({@code s1}), compute the root
+   * through the <em>whole</em> branch ({@link TxRangeRootStore#rebuildPeaksAt} below the frontier,
+   * the tail path at or above it) against that one value, read {@code settledEnd()} again ({@code
+   * s2}), and return only if {@code s1 == s2} — otherwise {@code settledEnd()} moved during the
+   * computation, so the branch taken may now be the wrong one and the whole decision is re-derived
+   * from scratch, bounded to {@link #ROOT_FOR_MAX_ATTEMPTS} attempts. A benign {@link
+   * IllegalArgumentException} from {@link TxRangeRootStore#rootWithTail} (the tail's own start fell
+   * below a concurrently-advanced {@code settledEnd()}) is one more signal to retry the same way,
+   * not a special case.
    */
   private byte[] rootFor(long bn) throws IOException {
-    long settled = store.settledEnd();
+    IllegalArgumentException lastRace = null;
+    for (int attempt = 0; attempt < ROOT_FOR_MAX_ATTEMPTS; attempt++) {
+      long s1 = store.settledEnd();
+      byte[] root;
+      try {
+        root = rootForSettledEnd(bn, s1);
+      } catch (IllegalArgumentException racingAppend) {
+        lastRace = racingAppend;
+        continue; // settledEnd() moved mid-computation; the next iteration re-reads it fresh
+      }
+      long s2 = store.settledEnd();
+      if (s1 == s2) {
+        return root;
+      }
+      // settledEnd() advanced between s1 and s2: the branch taken above may now be the wrong one
+      // for the NEW settledEnd() -- re-derive the whole decision rather than trust this result.
+    }
+    throw new IOException(
+        "CtxMessageBuilder: settledEnd() kept advancing while building the root for bn="
+            + bn
+            + " ("
+            + ROOT_FOR_MAX_ATTEMPTS
+            + " attempts, concurrent appends) -- could not produce a stable root",
+        lastRace);
+  }
+
+  /** One attempt at {@link #rootFor}'s branch decision, fixed against the given {@code settled}. */
+  private byte[] rootForSettledEnd(long bn, long settled) throws IOException {
     if (bn + 1 < settled) {
       return TxRangeRootStoreFile.bag(store.rebuildPeaksAt(bn));
     }
     List<TxRangeRootStore.RangeRoot> tail = VolatileTxTail.tail(chainDb, settled, bn);
-    try {
-      return store.rootWithTail(tail);
-    } catch (IllegalArgumentException racingAppend) {
-      // Low finding: settledEnd() and rootWithTail() are two separate synchronized calls: a
-      // concurrent append between them can make the tail's own start fall below the NEW
-      // settledEnd(), which rootWithTail rejects as "already appended, would double-count" (a
-      // caller-bug signal, by the interface's own contract). Retry once against a fresh
-      // settledEnd() rather than letting a benign race surface as a thrown tick failure.
-      long freshSettled = store.settledEnd();
-      List<TxRangeRootStore.RangeRoot> freshTail = VolatileTxTail.tail(chainDb, freshSettled, bn);
-      return store.rootWithTail(freshTail);
-    }
+    return store.rootWithTail(tail);
   }
 
   /** {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3). */

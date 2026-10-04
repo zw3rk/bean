@@ -474,4 +474,186 @@ final class CtxMessageBuilderTest {
       chainDb.close();
     }
   }
+
+  // ---- rootFor's optimistic retry (supervisor review: the prior TOCTOU 'fix' was incomplete) --
+
+  /**
+   * A {@link TxRangeRootStore} wrapper that lands one or more real {@code append()} calls on the
+   * SAME underlying store the first time {@link #rootWithTail} is called — reproduces the two
+   * residual TOCTOU gaps the supervisor review found in the earlier "retry once on {@link
+   * IllegalArgumentException}" fix: neither case ever throws from {@code rootWithTail} itself when
+   * the tail it is finally called with happens to be empty, so that exception-only retry never
+   * noticed either one.
+   */
+  private static final class RacingStore implements TxRangeRootStore {
+    private final TxRangeRootStoreFile delegate;
+    private List<TxRangeRootStore.RangeRoot> pendingInjection = List.of();
+
+    RacingStore(TxRangeRootStoreFile delegate) {
+      this.delegate = delegate;
+    }
+
+    /** Append every one of {@code toAppend} to the real delegate the next time rootWithTail runs. */
+    void injectBeforeNextRootWithTail(List<TxRangeRootStore.RangeRoot> toAppend) {
+      this.pendingInjection = toAppend;
+    }
+
+    @Override
+    public void append(long start, byte[] root) throws IOException {
+      delegate.append(start, root);
+    }
+
+    @Override
+    public void appendEmpty(long windowStart) throws IOException {
+      delegate.appendEmpty(windowStart);
+    }
+
+    @Override
+    public List<Peak> peaks() {
+      return delegate.peaks();
+    }
+
+    @Override
+    public long settledEnd() {
+      return delegate.settledEnd();
+    }
+
+    @Override
+    public byte[] rootWithTail(List<RangeRoot> tail) {
+      if (!pendingInjection.isEmpty()) {
+        List<TxRangeRootStore.RangeRoot> toAppend = pendingInjection;
+        pendingInjection = List.of();
+        for (TxRangeRootStore.RangeRoot r : toAppend) {
+          try {
+            delegate.append(r.start(), r.root());
+          } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+          }
+        }
+      }
+      return delegate.rootWithTail(tail);
+    }
+
+    @Override
+    public List<Peak> rebuildPeaksAt(long prefixEnd) {
+      return delegate.rebuildPeaksAt(prefixEnd);
+    }
+  }
+
+  @Test
+  void entityPartsSurvivesAConcurrentAppendBetweenSettledEndAndAnEmptyTailBag(@TempDir Path dir)
+      throws IOException {
+    // Case A (supervisor review): bn+1 == settledEnd() takes the tail path with an EMPTY tail. If
+    // a concurrent append lands between reading settledEnd() and bagging that empty tail,
+    // rootWithTail never throws (an empty tail has nothing of its own to validate) -- the OLD
+    // "retry only on exception" fix never noticed, and silently bagged the now-too-far-advanced
+    // peaks. The fix must detect this via a SECOND settledEnd() read after computing the root and
+    // recompute the whole decision.
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      byte[] prevHash = new byte[0];
+      for (int i = 0; i < 15; i++) { // one full range [0,15)
+        byte[] body = minimalTxBody(6000 + i);
+        ChainDb.Block block = toChainDbBlock(conwayBlockRaw(i, 100L + i, prevHash, i + 1, body));
+        assertTrue(chainDb.addBlock(block));
+        prevHash = block.hash();
+      }
+      TxRangeRootStore.RangeRoot range0 = VolatileTxTail.tail(chainDb, 0, 14).get(0);
+
+      // Independent reference: a store holding ONLY range0 -- the correct narrow answer.
+      byte[] expectedNarrowRoot;
+      try (TxRangeRootStoreFile reference =
+          TxRangeRootStoreFile.open(dir.resolve("reference"), 764824073)) {
+        reference.append(range0.start(), range0.root());
+        expectedNarrowRoot = reference.rootWithTail(List.of());
+      }
+
+      TxRangeRootStoreFile delegate = TxRangeRootStoreFile.open(dir.resolve("mithril"), 764824073);
+      try {
+        delegate.append(range0.start(), range0.root());
+        assertEquals(15L, delegate.settledEnd());
+
+        RacingStore racing = new RacingStore(delegate);
+        // Simulate range [15,30) settling concurrently, between entityParts' first settledEnd()
+        // read and the empty-tail rootWithTail() call the boundary beacon (bn=14) takes.
+        racing.injectBeforeNextRootWithTail(
+            List.of(new TxRangeRootStore.RangeRoot(15, hash(9))));
+
+        CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, racing, new FakeAggregator());
+        ProtocolMessage parts = builder.entityParts(new Beacon.CardanoTransactions(1, 14));
+        String actualRootHex =
+            parts.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).orElseThrow();
+
+        assertEquals(HexFormat.of().formatHex(expectedNarrowRoot), actualRootHex);
+        // Non-vacuous: the race really landed (settledEnd moved past range0 + the injected range).
+        assertEquals(30L, delegate.settledEnd());
+        assertFalse(
+            HexFormat.of().formatHex(delegate.rootWithTail(List.of())).equals(actualRootHex));
+      } finally {
+        delegate.close();
+      }
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  private static byte[] hash(int fill) {
+    byte[] h = new byte[TxRangeRootStore.HASH_SIZE];
+    java.util.Arrays.fill(h, (byte) fill);
+    return h;
+  }
+
+  @Test
+  void entityPartsRetriesTheWholeDecisionNotJustTheTailWhenTheRaceRepeats(@TempDir Path dir)
+      throws IOException {
+    // Case B (supervisor review): entityParts' FIRST settledEnd() read is 0 (nothing settled), so
+    // it builds a 2-element tail for ranges [0,15) and [15,30) (bn=29, so lastRangeStart=15). If,
+    // before rootWithTail(tail) actually runs, a concurrent appender settles ALL THREE ranges
+    // [0,15) [15,30) [30,45) at once (freshSettled=45, strictly > bn+1=30), rootWithTail(tail)
+    // throws (the tail's own start now lies below the new settledEnd()) -- but the OLD fix's
+    // single retry re-fetched the tail against freshSettled=45 and got an EMPTY tail (the store
+    // "already covers" bn), then bagged the store's CURRENT (too-far-advanced, 3-range) peaks with
+    // no error: the same silent-wrong-root bug as Case A, just reached via the exception branch.
+    // The fix must recognise bn+1 < freshSettled and use rebuildPeaksAt, never retry the tail path.
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      byte[] prevHash = new byte[0];
+      for (int i = 0; i < 45; i++) { // THREE full ranges [0,15) [15,30) [30,45)
+        byte[] body = minimalTxBody(7000 + i);
+        ChainDb.Block block = toChainDbBlock(conwayBlockRaw(i, 100L + i, prevHash, i + 1, body));
+        assertTrue(chainDb.addBlock(block));
+        prevHash = block.hash();
+      }
+      List<TxRangeRootStore.RangeRoot> allThree = VolatileTxTail.tail(chainDb, 0, 44);
+      assertEquals(3, allThree.size());
+
+      byte[] expectedNarrowRoot;
+      try (TxRangeRootStoreFile reference =
+          TxRangeRootStoreFile.open(dir.resolve("reference"), 764824073)) {
+        reference.append(allThree.get(0).start(), allThree.get(0).root());
+        reference.append(allThree.get(1).start(), allThree.get(1).root());
+        expectedNarrowRoot = reference.rootWithTail(List.of());
+      }
+
+      TxRangeRootStoreFile delegate = TxRangeRootStoreFile.open(dir.resolve("mithril"), 764824073);
+      try {
+        RacingStore racing = new RacingStore(delegate);
+        racing.injectBeforeNextRootWithTail(allThree); // all 3 land before rootWithTail runs
+
+        CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, racing, new FakeAggregator());
+        ProtocolMessage parts = builder.entityParts(new Beacon.CardanoTransactions(1, 29));
+        String actualRootHex =
+            parts.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).orElseThrow();
+
+        assertEquals(HexFormat.of().formatHex(expectedNarrowRoot), actualRootHex);
+        assertEquals(45L, delegate.settledEnd());
+        assertFalse(
+            HexFormat.of().formatHex(delegate.rootWithTail(List.of())).equals(actualRootHex));
+      } finally {
+        delegate.close();
+      }
+    } finally {
+      chainDb.close();
+    }
+  }
 }
