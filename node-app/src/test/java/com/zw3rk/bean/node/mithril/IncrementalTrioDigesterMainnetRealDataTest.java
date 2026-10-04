@@ -30,6 +30,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -72,6 +73,17 @@ import org.junit.jupiter.api.io.TempDir;
  * plan's "real-data evidence (read-only)": skips (does not fail) when the scratchpad fixtures are
  * not present on this machine, exactly as {@link FileImmutableDigestCacheMainnetRealDataTest} does.
  *
+ * <p><b>Local-only gate (round-2 review finding, Low).</b> Unlike {@link
+ * FileImmutableDigestCacheMainnetRealDataTest} (vector-backed, committed, runs everywhere), this
+ * test still reads ~36 MB of real {@code .chunk} bytes from a per-machine directory — not vendored
+ * into the repo (plan §8 item 9: "no large real-data blobs in the repo... larger real-data checks
+ * may run as additional local-only gates, never as the only gate"). The directory is the system
+ * property {@code -Dcardano.bean.mithril.realdata.dir}, defaulting to the scratchpad path this
+ * workstream fetched the data into — a per-machine constant, not a hard-coded one, so another
+ * machine (or a future vendored-fixture location) can point here without editing this file. It
+ * {@code assumeTrue}-skips (reports {@code skipped}, never {@code failed}) wherever that
+ * directory's fixtures are absent, including CI.
+ *
  * <h2>Upstream citations (verified against the pinned Mithril clone, commit {@code 3f6cb73f})</h2>
  *
  * <ul>
@@ -88,10 +100,13 @@ import org.junit.jupiter.api.io.TempDir;
  */
 final class IncrementalTrioDigesterMainnetRealDataTest {
 
+  private static final String REALDATA_DIR_PROPERTY = "cardano.bean.mithril.realdata.dir";
   private static final Path SCRATCHPAD_MITHRIL_DATA =
       Path.of(
-          "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean"
-              + "/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/mithril");
+          System.getProperty(
+              REALDATA_DIR_PROPERTY,
+              "/private/tmp/claude-501/-Users-angerman-Projects-iohk-cardano-bean"
+                  + "/5a269f82-f076-47d7-b2e0-64e2ec9c5f3e/scratchpad/grok/data/mithril"));
   private static final Path DIGESTS_JSON =
       SCRATCHPAD_MITHRIL_DATA.resolve("mainnet-cdb-digests-latest.json");
   private static final Path ARTIFACT_JSON =
@@ -116,7 +131,11 @@ final class IncrementalTrioDigesterMainnetRealDataTest {
       @TempDir Path dir) throws IOException {
     assumeTrue(
         Files.exists(DIGESTS_JSON) && Files.exists(ARTIFACT_JSON) && realImmutableFilesPresent(),
-        "scratchpad real-data fixtures not present on this machine — see class javadoc");
+        "real-data fixtures not present under "
+            + SCRATCHPAD_MITHRIL_DATA
+            + " — see class javadoc (-D"
+            + REALDATA_DIR_PROPERTY
+            + " to point elsewhere)");
 
     Map<Long, byte[][]> publishedByNumber = loadPublishedDigests();
     assertTrue(
@@ -127,13 +146,17 @@ final class IncrementalTrioDigesterMainnetRealDataTest {
         FileImmutableDigestCache.open(dir.resolve("cache"), MAGIC)) {
       // Seed with the saved published digests for [0, 9231] inclusive — what an off-box backfill
       // would have handed this node (plan §2 decision 2) before incremental digesting takes over.
+      // appendAll (round-2 review, Low): one force/checkpoint-write for the whole 9,232-trio seed
+      // instead of one per trio — see FileImmutableDigestCache#appendAll's javadoc.
+      List<ImmutableDigestCache.Trio> seed = new ArrayList<>();
       for (long fileNo = 0; fileNo <= PRECEDING_CHUNK; fileNo++) {
         byte[][] slot = publishedByNumber.get(fileNo);
         if (slot == null) {
           continue; // tolerate a gap below the window we actually need (defensive, not expected)
         }
-        cache.append(fileNo, new ImmutableDigestCache.Trio(slot[0], slot[1], slot[2]));
+        seed.add(new ImmutableDigestCache.Trio(slot[0], slot[1], slot[2]));
       }
+      cache.appendAll(seed);
       assertEquals(
           TARGET_CHUNK,
           cache.contiguousFrom0(),
