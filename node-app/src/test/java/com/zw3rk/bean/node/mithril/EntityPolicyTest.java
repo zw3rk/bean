@@ -178,6 +178,28 @@ final class EntityPolicyTest {
   }
 
   @Test
+  void cleanMatchesBankedBeforeAFiveHundredDisableDoNotCarryOverTheReenable() {
+    // Supervisor review (this round): 5 MATCHes, then 2 consecutive 5xx (entity disabled), then 1
+    // MATCH must NOT re-enable — the clean-match count banked before the 5xx disable must not carry
+    // over, the same way a MISMATCH already resets it. Only disable() resetting the counter (not
+    // just the MISMATCH branch) makes this true for every path that can disable an entity.
+    EntityPolicy policy = new EntityPolicy(ledger(), Clock.systemUTC(), a -> 30, 3);
+    SignedEntityKind kind = SignedEntityKind.CARDANO_TRANSACTIONS;
+    for (int i = 0; i < 5; i++) {
+      policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    }
+    assertTrue(policy.isEnabled(kind), "5 matches alone must never disable an entity");
+    policy.onHttpStatus(kind, 500);
+    policy.onHttpStatus(kind, 503);
+    assertFalse(policy.isEnabled(kind), "two consecutive 5xx must disable the entity");
+    policy.onShadowResult(kind, ShadowComparator.Verdict.MATCH);
+    assertFalse(
+        policy.isEnabled(kind),
+        "1 fresh match after a 5xx disable must not re-enable; banked pre-disable matches must not"
+            + " carry over");
+  }
+
+  @Test
   void disablingOneEntityNeverAffectsAnother() {
     EntityPolicy policy = new EntityPolicy(ledger());
     policy.onShadowResult(SignedEntityKind.CARDANO_DATABASE, ShadowComparator.Verdict.MISMATCH);

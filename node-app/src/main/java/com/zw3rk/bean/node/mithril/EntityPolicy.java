@@ -225,7 +225,7 @@ public final class EntityPolicy {
   public void onShadowResult(SignedEntityKind kind, ShadowComparator.Verdict verdict) {
     EntityState state = entities.get(kind);
     if (verdict == ShadowComparator.Verdict.MISMATCH) {
-      state.cleanShadowMatches.set(0);
+      // disable() itself resets cleanShadowMatches (see its javadoc) — no need to do it here too.
       disable(kind, "shadow MISMATCH (REVIEW M8)");
     } else {
       int clean = state.cleanShadowMatches.incrementAndGet();
@@ -235,12 +235,20 @@ public final class EntityPolicy {
     }
   }
 
-  /** Disable {@code kind} (auto or manual) with {@code reason}, logged once per transition. */
+  /**
+   * Disable {@code kind} (auto or manual) with {@code reason}, logged once per transition.
+   *
+   * <p>Resets {@link EntityState#cleanShadowMatches} to 0 regardless of which path disabled the
+   * entity (supervisor round-this-review: a 5xx-triggered or manual disable must demand {@code N}
+   * <b>fresh</b> matches afterward, the same as a MISMATCH-triggered one — otherwise matches banked
+   * before the disable silently carry over and the entity can re-enable on the very next match).
+   */
   public void disable(SignedEntityKind kind, String reason) {
     EntityState state = entities.get(kind);
     boolean wasEnabled = !state.disabled;
     state.disabled = true;
     state.disabledReason = reason;
+    state.cleanShadowMatches.set(0);
     if (wasEnabled) {
       LOG.log(Level.WARNING, "mithril: auto-disabling " + kind.wireTag() + ": " + reason);
     }
