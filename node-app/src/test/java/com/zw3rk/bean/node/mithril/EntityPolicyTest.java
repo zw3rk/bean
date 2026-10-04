@@ -25,6 +25,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -47,6 +48,39 @@ final class EntityPolicyTest {
 
   private static Clock fixedClock(Instant at) {
     return Clock.fixed(at, ZoneOffset.UTC);
+  }
+
+  /**
+   * A {@link Clock} whose {@link #instant()} can be advanced mid-test — unlike {@link
+   * Clock#fixed}, this lets one test exercise {@link EntityPolicy#admit} both before and after a
+   * backoff window elapses on the SAME {@link EntityPolicy} instance (review round-4, Low: see
+   * {@link #admitProceedsOnceBackoffActuallyElapsesOnTheSameInstance}).
+   */
+  private static final class MutableClock extends Clock {
+    private volatile Instant now;
+
+    MutableClock(Instant now) {
+      this.now = now;
+    }
+
+    void advanceTo(Instant at) {
+      this.now = at;
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      throw new UnsupportedOperationException("not needed by this test");
+    }
+
+    @Override
+    public Instant instant() {
+      return now;
+    }
   }
 
   @Test
@@ -103,6 +137,34 @@ final class EntityPolicyTest {
     EntityPolicy afterRestart =
         new EntityPolicy(ledger, fixedClock(t0.plus(Duration.ofSeconds(31))), attempt -> 30, 3);
     assertEquals(EntityPolicy.Admission.PROCEED, afterRestart.admit(beacon));
+  }
+
+  @Test
+  void admitProceedsOnceBackoffActuallyElapsesOnTheSameInstance() {
+    // Review round-4 (Low): admitProceedsOnceBackoffElapses (above) builds a FRESH EntityPolicy
+    // with no memory of recordAttemptStarted, so lastAttemptAt is empty there regardless of the
+    // clock value -- its PROCEED result does not exercise admit()'s "clock.instant().isBefore
+    // (eligibleAt) == false" branch at all; an implementation that returned BACKOFF whenever ANY
+    // timestamp existed, ignoring elapsed time entirely, would still pass every pre-existing test.
+    // This test keeps ONE EntityPolicy instance, a real recordAttemptStarted call, and a clock that
+    // actually advances, to exercise that branch for real: BACKOFF before 30s, BACKOFF at 29s,
+    // PROCEED at exactly 30s.
+    BeaconLedger ledger = ledger();
+    Instant t0 = Instant.parse("2026-10-04T00:00:00Z");
+    MutableClock clock = new MutableClock(t0);
+    Beacon beacon = new Beacon.CardanoStakeDistribution(658);
+    String key = BeaconLedger.beaconKey(beacon);
+    ledger.record(beacon.kind(), key, TickOutcome.ERROR, 1);
+    EntityPolicy policy = new EntityPolicy(ledger, clock, attempt -> 30, 3);
+    policy.recordAttemptStarted(beacon);
+    assertEquals(
+        EntityPolicy.Admission.BACKOFF, policy.admit(beacon), "t0: backoff not yet elapsed");
+    clock.advanceTo(t0.plusSeconds(29));
+    assertEquals(
+        EntityPolicy.Admission.BACKOFF, policy.admit(beacon), "t0+29s: still not elapsed");
+    clock.advanceTo(t0.plusSeconds(30));
+    assertEquals(
+        EntityPolicy.Admission.PROCEED, policy.admit(beacon), "t0+30s: backoff has elapsed");
   }
 
   @Test
