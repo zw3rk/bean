@@ -20,6 +20,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.zw3rk.bean.consensus.runtime.ConwayShapedBody;
+import com.zw3rk.bean.ledger.conway.ConwayBlockBody;
 import com.zw3rk.bean.ledger.conway.ConwayTx;
 import com.zw3rk.bean.network.protocols.blockfetch.BlockView;
 import com.zw3rk.bean.network.protocols.chainsync.BlockHeader;
@@ -124,19 +126,28 @@ final class VolatileTxTailRealBlockPhase2InvalidTest {
         hashesHex.contains(REAL_INVALID_TX_2),
         "the block's second real phase-2-invalid tx's hash must also be present");
 
-    // Cross-check: bean's own ConwayTx decoder, reading the standalone envelope's own `is_valid`
-    // bool, agrees these two (and only these two) transaction ids are phase-2-invalid -- this test
-    // doesn't merely trust that decodeBlockSource happens to include everything; it also confirms
-    // the two hashes above really do correspond to invalid transactions in bean's own model, not
-    // just to some two arbitrary hashes that happened to be in the block.
-    int invalidCount = 0;
-    for (byte[] txHash : decoded.txHashes()) {
-      String h = hex.formatHex(txHash);
-      if (h.equals(REAL_INVALID_TX_1) || h.equals(REAL_INVALID_TX_2)) {
-        invalidCount++;
-      }
-    }
-    assertEquals(2, invalidCount);
-    assertFalse(decoded.txHashes().isEmpty());
+    // Cross-check (supervisor round 3): decode the same raw block directly through
+    // ConwayShapedBody -- independently of VolatileTxTail.decodeBlockSource -- and confirm that
+    // bean's own decoder marks exactly transactions 0 and 2 phase-2-invalid, and that those two
+    // transactions' own ids (via ConwayTx.txId on their body bytes) are the two hashes above. This
+    // proves the included hashes really do belong to invalid transactions in bean's own model,
+    // rather than merely re-counting the same two constants against decoded.txHashes() (the
+    // original version of this check did not establish that, and so proved nothing beyond the
+    // `contains` assertions above it).
+    List<ConwayBlockBody.BlockTransaction> transactions =
+        ConwayShapedBody.of(BlockView.decode(raw)).transactions();
+    assertEquals(29, transactions.size());
+    assertFalse(transactions.get(0).valid(), "transaction 0 must be phase-2-invalid");
+    assertFalse(transactions.get(2).valid(), "transaction 2 must be phase-2-invalid");
+    assertEquals(
+        REAL_INVALID_TX_1,
+        hex.formatHex(ConwayTx.txId(transactions.get(0).bodyBytes())),
+        "transaction 0's own id must be the first real phase-2-invalid hash");
+    assertEquals(
+        REAL_INVALID_TX_2,
+        hex.formatHex(ConwayTx.txId(transactions.get(2).bodyBytes())),
+        "transaction 2's own id must be the second real phase-2-invalid hash");
+    long invalidCount = transactions.stream().filter(bt -> !bt.valid()).count();
+    assertEquals(2, invalidCount, "exactly two transactions in this block are phase-2-invalid");
   }
 }
