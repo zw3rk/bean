@@ -32,7 +32,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * {@link FileImmutableDigestCache} — the real {@code cdb-digests.bin}/{@code cdb-digests.ckpt}
+ * {@link FileImmutableDigestCache} — the real {@code cdb-digests.bin}/{@code cdb-digests.bin.crc}
  * implementation of {@link ImmutableDigestCache} (plan §5 S1 MW5, H2). Pins the on-disk round trip,
  * the sequential-append gate, {@link ImmutableDigestCache#merkleRoot} against an independently
  * computed MMR, persistence across a close/reopen, and the fail-closed integrity behaviour the
@@ -163,14 +163,14 @@ final class FileImmutableDigestCacheTest {
   }
 
   @Test
-  void aBitFlipInAnAlreadyCommittedRecordIsDetectedAndTheCacheFailsClosed(@TempDir Path dir)
+  void aBitFlipInAnAlreadyCommittedRecordIsDetectedAndOpenRefusesWithoutRewriting(@TempDir Path dir)
       throws IOException {
     try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(dir, MAGIC)) {
       cache.append(0, trio(1));
       cache.append(1, trio(10));
     }
-    // Flip one bit inside file 0's already-checkpointed trio record, bypassing the cache's own
-    // write path entirely (simulates silent on-disk corruption, not a torn write).
+    // Flip one bit inside file 0's already-committed trio record, bypassing the cache's own write
+    // path entirely (simulates silent on-disk corruption, not a torn write).
     Path bin = dir.resolve("cdb-digests.bin");
     try (RandomAccessFile raf = new RandomAccessFile(bin.toFile(), "rw")) {
       long offset = ImmutableDigestCache.HEADER_SIZE; // first byte of file 0's trio
@@ -179,35 +179,43 @@ final class FileImmutableDigestCacheTest {
       raf.seek(offset);
       raf.write(b ^ 0x01);
     }
-    try (FileImmutableDigestCache reopened = FileImmutableDigestCache.open(dir, MAGIC)) {
-      // H2: never serve a digest this implementation cannot itself prove is intact — fail-closed
-      // to "nothing cached" rather than silently returning the flipped byte.
-      assertEquals(0L, reopened.contiguousFrom0());
-      assertEquals(Optional.empty(), reopened.digest(0, ImmutableDigestCache.DigestKind.CHUNK));
-      // And it must still accept fresh appends from scratch afterwards (not wedged).
-      reopened.append(0, trio(99));
-      assertEquals(1L, reopened.contiguousFrom0());
-    }
+    byte[] before = Files.readAllBytes(bin);
+    // Contract (ImmutableDigestCache class javadoc, plan 8.4): refuse, never self-heal. A
+    // snapshot-booted node cannot rebuild a backfilled prefix, so open() must not delete it.
+    assertThrows(IOException.class, () -> FileImmutableDigestCache.open(dir, MAGIC));
+    assertArrayEquals(before, Files.readAllBytes(bin), "a refused open must not rewrite the file");
   }
 
   @Test
-  void aTornWriteAtTheTailIsDiscardedButThePriorPrefixIsKept(@TempDir Path dir) throws IOException {
+  void aTornWriteAtTheTailIsIgnoredWithAWarningAndThePriorPrefixIsKept(@TempDir Path dir)
+      throws IOException {
     try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(dir, MAGIC)) {
       cache.append(0, trio(1));
       cache.append(1, trio(10));
     }
     // Simulate a crash mid-write of a third record: a few extra, partial bytes appended past the
-    // last checkpointed/full record, with neither the header count nor the checkpoint updated.
+    // last committed record, with neither the header count nor the sidecar updated. That is
+    // within the one-trio uncommitted-tail rule: logged at WARNING, never read, overwritten.
     Path bin = dir.resolve("cdb-digests.bin");
     try (RandomAccessFile raf = new RandomAccessFile(bin.toFile(), "rw")) {
       raf.seek(raf.length());
       raf.write(new byte[] {1, 2, 3}); // a torn, sub-record-sized tail
     }
-    try (FileImmutableDigestCache reopened = FileImmutableDigestCache.open(dir, MAGIC)) {
+    java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+    java.io.PrintStream savedErr = System.err;
+    FileImmutableDigestCache reopened;
+    try {
+      System.setErr(new java.io.PrintStream(err, true));
+      reopened = FileImmutableDigestCache.open(dir, MAGIC);
+    } finally {
+      System.setErr(savedErr);
+    }
+    try (reopened) {
+      assertTrue(err.toString().contains("uncommitted"), "expected a WARNING:\n" + err);
       assertEquals(2L, reopened.contiguousFrom0());
       assertTrue(
           reopened.digest(0, ImmutableDigestCache.DigestKind.CHUNK).isPresent(),
-          "the two prior, checkpoint-proven records must survive a torn trailing write");
+          "the two prior, committed records must survive a torn trailing write");
       reopened.append(2, trio(20)); // overwrites the torn bytes with a real record
       assertEquals(3L, reopened.contiguousFrom0());
     }
