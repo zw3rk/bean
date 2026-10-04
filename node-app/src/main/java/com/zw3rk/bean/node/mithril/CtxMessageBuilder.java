@@ -96,7 +96,24 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
   // Per-aggregation-epoch cache (H3): protocol-configuration is fetched at most once per epoch.
   private volatile SigningConfigCache cachedSigningConfig;
 
+  /** How long a failed or empty signing-config fetch suppresses a re-ask for the same epoch. */
+  static final long CONFIG_RETRY_BACKOFF_NANOS = 60_000_000_000L;
+
+  private record FailedFetch(long aggregationEpoch, long atNanos) {}
+
+  private volatile FailedFetch lastFailedFetch;
+  private final java.util.function.LongSupplier nanoClock;
+
   CtxMessageBuilder(ChainDb chainDb, TxRangeRootStore store, SignerAggregatorClient aggregator) {
+    this(chainDb, store, aggregator, System::nanoTime);
+  }
+
+  CtxMessageBuilder(
+      ChainDb chainDb,
+      TxRangeRootStore store,
+      SignerAggregatorClient aggregator,
+      java.util.function.LongSupplier nanoClock) {
+    this.nanoClock = java.util.Objects.requireNonNull(nanoClock, "nanoClock");
     this.chainDb = java.util.Objects.requireNonNull(chainDb, "chainDb");
     this.store = java.util.Objects.requireNonNull(store, "store");
     this.aggregator = java.util.Objects.requireNonNull(aggregator, "aggregator");
@@ -253,7 +270,8 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
   }
 
   /**
-   * {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3).
+   * {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3); a
+   * failed or empty fetch is not repeated for {@link #CONFIG_RETRY_BACKOFF_NANOS} (60 s).
    *
    * <p>The request epoch is {@code epoch - 1} (the signer-retrieval offset), upstream @ {@code
    * 3f6cb73f}: {@code internal/mithril-protocol-config/src/http.rs:67} ({@code aggregation_epoch =
@@ -269,11 +287,25 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
     if (cached != null && cached.aggregationEpoch() == aggregationEpoch) {
       return Optional.of(cached.config());
     }
-    Optional<SignerAggregatorClient.ProtocolConfiguration> pc =
-        aggregator.protocolConfiguration(aggregationEpoch);
+    FailedFetch failed = lastFailedFetch;
+    long now = nanoClock.getAsLong();
+    if (failed != null
+        && failed.aggregationEpoch() == aggregationEpoch
+        && now - failed.atNanos() < CONFIG_RETRY_BACKOFF_NANOS) {
+      return Optional.empty(); // asked and failed moments ago: do not hammer the aggregator
+    }
+    Optional<SignerAggregatorClient.ProtocolConfiguration> pc;
+    try {
+      pc = aggregator.protocolConfiguration(aggregationEpoch);
+    } catch (IOException e) {
+      lastFailedFetch = new FailedFetch(aggregationEpoch, now);
+      throw e;
+    }
     if (pc.isEmpty() || pc.get().cardanoTransactionsSigningConfig().isEmpty()) {
+      lastFailedFetch = new FailedFetch(aggregationEpoch, now);
       return Optional.empty();
     }
+    lastFailedFetch = null;
     SignerAggregatorClient.ProtocolConfiguration.SigningConfig sc =
         pc.get().cardanoTransactionsSigningConfig().get();
     cachedSigningConfig = new SigningConfigCache(aggregationEpoch, sc); // one atomic publish
