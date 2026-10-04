@@ -20,7 +20,6 @@ import static com.zw3rk.bean.node.mithril.history.HistoryFixtures.MAINNET;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.fail;
 
 import com.zw3rk.bean.crypto.Blake2s;
 import com.zw3rk.bean.node.mithril.FileImmutableDigestCache;
@@ -224,25 +223,25 @@ final class HistoryBackfillRunnerTest {
   }
 
   @Test
-  void diskPreflightAbortsBeforeDownloadingAnythingForAnUnreasonablyLargeSpan(@TempDir Path dir)
+  void aHugeSpanIsNotRefusedByThePreflightBecauseOneArchiveIsHeldAtATime(@TempDir Path dir)
       throws Exception {
-    ImmutableChunkSource neverCalled =
+    ImmutableChunkSource reached =
         chunkNo -> {
-          fail("disk pre-flight must abort before any fetch is attempted");
-          throw new IOException("unreachable");
+          throw new IOException("reached the source");
         };
     try (TxRangeRootStoreFile ranges = TxRangeRootStoreFile.open(dir, MAGIC);
         FileImmutableDigestCache digests = FileImmutableDigestCache.open(dir, MAGIC)) {
       HistoryBackfillRunner runner =
           new HistoryBackfillRunner(
-              neverCalled,
+              reached,
               Map.of(),
               ranges,
               digests,
               dir.resolve("backfill.cursor"),
               new byte[32],
               MAINNET);
-      assertThrows(IOException.class, () -> runner.run(0, 1_000_000));
+      IOException e = assertThrows(IOException.class, () -> runner.run(0, 1_000_000));
+      assertEquals("reached the source", e.getMessage());
     }
   }
 }

@@ -23,7 +23,6 @@ import com.zw3rk.bean.node.mithril.ImmutableDigestCache;
 import com.zw3rk.bean.node.mithril.ImmutableFileReconstructor;
 import com.zw3rk.bean.node.mithril.TxRangeRootStore;
 import java.io.IOException;
-import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -276,40 +275,49 @@ public final class HistoryBackfillRunner {
     }
   }
 
+  /** Free space the work filesystem needs for the stores and the cursor (they are small). */
+  private static final long WORK_FLOOR_BYTES = 64L * 1024 * 1024;
+
   /**
-   * Abort before downloading anything if the cursor directory's filesystem does not have room for
-   * the requested span (draft §7.5 "Pre-flight free-space check before backfill. Abort below a
-   * floor."). Estimated at mainnet's own average uncompressed chunk size plus a safety margin for
-   * the temporary extraction directory that exists briefly alongside the permanent (tiny) stores.
+   * What the tool holds at once: one archive extracted on the temporary filesystem (mainnet's own
+   * average chunk plus a margin). It does not scale with the span, because one archive is held at a
+   * time and is deleted before the next download.
+   */
+  static long requiredTempBytes() {
+    return (long) (AVERAGE_CHUNK_BYTES * DISK_PREFLIGHT_SAFETY_FACTOR);
+  }
+
+  static void requireSpace(Path dir, long usable, long needed, String what) throws IOException {
+    if (usable < needed) {
+      throw new IOException(
+          "disk pre-flight failed: "
+              + what
+              + " filesystem of "
+              + dir
+              + " has "
+              + usable
+              + " usable bytes, needs "
+              + needed
+              + " — aborting before downloading anything");
+    }
+  }
+
+  /**
+   * Abort before downloading anything if the filesystems the tool writes to are too small (draft
+   * §7.5 "Pre-flight free-space check before backfill. Abort below a floor."): the temporary
+   * directory (one archive's extraction, {@link MithrilCdnClient}) and the cursor directory (the
+   * small stores).
    */
   private void diskPreflight(long chunksToProcess) throws IOException {
     if (chunksToProcess <= 0) {
       return;
     }
-    long estimatedBytes =
-        (long) (chunksToProcess * AVERAGE_CHUNK_BYTES * DISK_PREFLIGHT_SAFETY_FACTOR);
     Path dir = cursorPath.toAbsolutePath().getParent();
-    if (dir == null) {
-      return;
+    if (dir != null) {
+      Files.createDirectories(dir);
+      requireSpace(dir, Files.getFileStore(dir).getUsableSpace(), WORK_FLOOR_BYTES, "work");
     }
-    Files.createDirectories(dir);
-    FileStore store = Files.getFileStore(dir);
-    long usable = store.getUsableSpace();
-    if (usable < estimatedBytes) {
-      throw new IOException(
-          "disk pre-flight failed: "
-              + dir
-              + " has "
-              + usable
-              + " usable bytes, estimated "
-              + estimatedBytes
-              + " needed for "
-              + chunksToProcess
-              + " chunk(s) (average "
-              + AVERAGE_CHUNK_BYTES
-              + " B/chunk x "
-              + DISK_PREFLIGHT_SAFETY_FACTOR
-              + " safety factor) — aborting before downloading anything");
-    }
+    Path tmp = Path.of(System.getProperty("java.io.tmpdir")).toAbsolutePath();
+    requireSpace(tmp, Files.getFileStore(tmp).getUsableSpace(), requiredTempBytes(), "temporary");
   }
 }
