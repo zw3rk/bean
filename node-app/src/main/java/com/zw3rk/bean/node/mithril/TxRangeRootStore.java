@@ -611,8 +611,23 @@ public interface TxRangeRootStore {
   }
 
   /**
-   * Append one settled range's root. {@code start} must be strictly greater than every
-   * previously-appended {@code start} (ascending, append-only — draft §7.3).
+   * Append one settled range's root — the window {@code [start, start + BLOCK_RANGE_LENGTH)}
+   * (ascending, append-only — draft §7.3).
+   *
+   * <p><b>REVIEW round-2 (Low, non-blocking) — {@code start} vs {@link #settledEnd()} stated
+   * explicitly.</b> {@code start} must equal {@link #settledEnd()} <i>exactly</i> at the time of
+   * the call: grid-aligned ({@code start % BLOCK_RANGE_LENGTH == 0}) and in strict order, the same
+   * contract {@link #appendEmpty} enforces on its own {@code windowStart} via the identical check.
+   * A caller cannot skip ahead over an unrecorded window this way — a window with zero transactions
+   * is advanced past with {@link #appendEmpty}, never silently skipped by an {@code append} whose
+   * {@code start} is merely "strictly greater than every previously-appended {@code start}" (a
+   * weaker, now-superseded reading of this contract). After this call returns, {@link
+   * #settledEnd()} {@code == start + BLOCK_RANGE_LENGTH}, exactly as {@link #appendEmpty} advances
+   * it — the two methods differ only in whether a {@link RangeRoot} record (and MMR leaf) is
+   * written, never in how they move the frontier.
+   *
+   * @throws IllegalArgumentException if {@code start != settledEnd()} or is not a multiple of
+   *     {@link #BLOCK_RANGE_LENGTH}
    */
   void append(long start, byte[] root) throws IOException;
 
