@@ -205,6 +205,40 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
   }
 
   /**
+   * Append every trio in {@code trios}, in order, starting at the cache's current {@link
+   * #contiguousFrom0()}, with exactly ONE {@code force}/header-rewrite/checkpoint-write at the end
+   * instead of one per record (round-2 review finding, Low: a real-mainnet-digest-list seeding gate
+   * appending 9,234+ trios one at a time via {@link #append} each pays three {@code force(true)}
+   * calls plus an atomic checkpoint rename — tens of seconds to a few minutes added to every {@code
+   * node-app:test} run for what is otherwise a pure format round-trip).
+   *
+   * <p><b>Package-private, bulk-seed only — not a production durability trade-off.</b> Production
+   * code (the live signer path) only ever appends one newly-sealed chunk at a time ({@link
+   * IncrementalTrioDigester}) and must keep using {@link #append}, whose crash window is one
+   * record. A crash mid-{@code appendAll} call loses every record this call wrote, not just a torn
+   * tail — acceptable only for seeding a cache from an already-trusted, re-derivable source (a test
+   * fixture, or an off-box backfill run that can simply restart).
+   */
+  synchronized void appendAll(List<Trio> trios) throws IOException {
+    if (trios.isEmpty()) {
+      return;
+    }
+    long chunkNo = contiguousFrom0;
+    for (Trio trio : trios) {
+      byte[] record = trio.encode();
+      long offset = HEADER_SIZE + chunkNo * (long) CHUNK_RECORD_SIZE;
+      writeFully(channel, offset, record);
+      runningCrc.update(record);
+      chunkNo++;
+    }
+    channel.force(true);
+    writeHeader(channel, networkMagic, chunkNo);
+    channel.force(true);
+    contiguousFrom0 = chunkNo;
+    writeCheckpoint();
+  }
+
+  /**
    * The {@code CardanoDatabaseMerkleRoot} over every cached file {@code [0, upTo]} — upstream
    * {@code compute_merkle_tree} folds exactly this set, "every immutable file ≤ {@code
    * beacon.immutable_file_number}" ({@code

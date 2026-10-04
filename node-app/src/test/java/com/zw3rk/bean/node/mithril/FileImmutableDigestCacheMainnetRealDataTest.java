@@ -20,6 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -72,15 +73,20 @@ final class FileImmutableDigestCacheMainnetRealDataTest {
 
     try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(dir, MAGIC)) {
       HexFormat hex = HexFormat.of();
+      // appendAll (round-2 review, Low): one force/header-rewrite/checkpoint-write for the whole
+      // 9,234-trio seed instead of one per trio — this gate's own durability needs nothing stronger
+      // than "the whole seed is there or the test fails" (see FileImmutableDigestCache#appendAll's
+      // javadoc for why this bulk path is test/seed-only, never for the live signer path).
+      List<ImmutableDigestCache.Trio> trios = new ArrayList<>();
       for (long fileNo = 0; fileNo <= v.immutableFileNumber(); fileNo++) {
         int base = (int) (fileNo * 3); // the vector is already (number, path) ordered — see javadoc
-        cache.append(
-            fileNo,
+        trios.add(
             new ImmutableDigestCache.Trio(
                 hex.parseHex(digests.get(base)),
                 hex.parseHex(digests.get(base + 1)),
                 hex.parseHex(digests.get(base + 2))));
       }
+      cache.appendAll(trios);
       assertEquals(v.immutableFileNumber() + 1, cache.contiguousFrom0());
 
       byte[] root = cache.merkleRoot(v.immutableFileNumber());
