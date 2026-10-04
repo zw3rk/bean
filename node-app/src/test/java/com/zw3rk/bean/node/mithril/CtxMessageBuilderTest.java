@@ -375,4 +375,103 @@ final class CtxMessageBuilderTest {
       chainDb.close();
     }
   }
+
+  // ---- a beacon below the live settled frontier uses rebuildPeaksAt (round-2 findings, Medium) --
+
+  @Test
+  void entityPartsForABeaconBelowTheSettledFrontierUsesThePrefixNotTheLivePeaks(
+      @TempDir Path dir) throws IOException {
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      byte[] prevHash = new byte[0];
+      List<byte[]> txBodies = new ArrayList<>();
+      for (int i = 0; i < 45; i++) { // blocks 0..44, THREE full ranges: [0,15) [15,30) [30,45)
+        byte[] body = minimalTxBody(3000 + i);
+        txBodies.add(body);
+        ChainDb.Block block = toChainDbBlock(conwayBlockRaw(i, 100L + i, prevHash, i + 1, body));
+        assertTrue(chainDb.addBlock(block));
+        prevHash = block.hash();
+      }
+
+      TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir.resolve("mithril"), 764824073);
+      try {
+        // Settle all three ranges into the store (as the in-node appender eventually would),
+        // advancing settledEnd to 45 -- STRICTLY past the OLD beacon this test asks for below.
+        for (TxRangeRootStore.RangeRoot r : VolatileTxTail.tail(chainDb, 0, 44)) {
+          store.append(r.start(), r.root());
+        }
+        assertEquals(45L, store.settledEnd());
+
+        CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, store, new FakeAggregator());
+        // An OLD beacon: bn=14 (the end of range [0,15) only), replayed well after the store moved
+        // on to settledEnd=45 -- exactly the shadow comparator's own use case (REPLAY M5).
+        Beacon.CardanoTransactions oldBeacon = new Beacon.CardanoTransactions(1, 14);
+
+        ProtocolMessage parts = builder.entityParts(oldBeacon);
+        String actualRootHex =
+            parts.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).orElseThrow();
+
+        // Expected: the root over range [0,15) ALONE (one leaf -> MithrilMmr.bag of one peak
+        // returns it unmerged -- the map leaf itself).
+        HexFormat hex = HexFormat.of();
+        record Keyed(long blockNo, String h) {}
+        List<Keyed> keyed = new ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+          keyed.add(new Keyed(i, hex.formatHex(ConwayTx.txId(txBodies.get(i)))));
+        }
+        keyed.sort(Comparator.comparingLong(Keyed::blockNo).thenComparing(Keyed::h));
+        List<byte[]> leaves = new ArrayList<>();
+        for (Keyed k : keyed) {
+          leaves.add(k.h().getBytes(StandardCharsets.US_ASCII));
+        }
+        byte[] subRoot = MithrilMmr.computeRoot(leaves);
+        byte[] expectedMapLeaf = Blake2s.hash256("0-15".getBytes(StandardCharsets.US_ASCII), subRoot);
+
+        assertEquals(hex.formatHex(expectedMapLeaf), actualRootHex);
+        // Non-vacuous: the WRONG answer (bagging today's three live peaks, what rootWithTail(empty)
+        // would give) must differ from the correct single-range answer.
+        assertFalse(hex.formatHex(store.rootWithTail(List.of())).equals(actualRootHex));
+      } finally {
+        store.close();
+      }
+    } finally {
+      chainDb.close();
+    }
+  }
+
+  @Test
+  void entityPartsAtExactlyTheSettledFrontierBoundaryUsesTheTailPath(@TempDir Path dir)
+      throws IOException {
+    // bn+1 == settledEnd() exactly: the tail path (VolatileTxTail.tail returns an empty tail, and
+    // the store's CURRENT peaks are exactly the ranges up to bn in this one exact case) must give
+    // the same answer as the rebuildPeaksAt path would -- both are exercised, neither throws.
+    ChainDb chainDb = newEmptyChainDb(dir);
+    try {
+      byte[] prevHash = new byte[0];
+      for (int i = 0; i < 15; i++) {
+        byte[] body = minimalTxBody(4000 + i);
+        ChainDb.Block block = toChainDbBlock(conwayBlockRaw(i, 100L + i, prevHash, i + 1, body));
+        assertTrue(chainDb.addBlock(block));
+        prevHash = block.hash();
+      }
+      TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir.resolve("mithril"), 764824073);
+      try {
+        for (TxRangeRootStore.RangeRoot r : VolatileTxTail.tail(chainDb, 0, 14)) {
+          store.append(r.start(), r.root());
+        }
+        assertEquals(15L, store.settledEnd());
+        CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, store, new FakeAggregator());
+
+        ProtocolMessage parts = builder.entityParts(new Beacon.CardanoTransactions(1, 14));
+
+        assertEquals(
+            HexFormat.of().formatHex(store.rootWithTail(List.of())),
+            parts.part(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT).orElseThrow());
+      } finally {
+        store.close();
+      }
+    } finally {
+      chainDb.close();
+    }
+  }
 }

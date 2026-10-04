@@ -47,12 +47,21 @@ import java.util.Optional;
  *
  * <p>{@link #entityParts} never re-derives the beacon's {@code bn}: it trusts the {@link
  * Beacon.CardanoTransactions} it is given (built by {@link #beaconFor}, or replayed by the shadow
- * comparator for a past certificate) and asks {@link TxRangeRootStore#rootWithTail} for the root
- * over the settled peaks plus the {@link VolatileTxTail#tail} between {@link
- * TxRangeRootStore#settledEnd()} and that {@code bn}; the two {@link ProtocolMessage} parts it
- * emits ({@code CardanoTransactionsMerkleRoot}, {@code LatestBlockNumber}) match upstream's own
- * pair, pinned at {@code mithril-common/src/signable_builder/cardano_transactions.rs:80-88 @
- * 3f6cb73f}.
+ * comparator for a past certificate). The two {@link ProtocolMessage} parts it emits ({@code
+ * CardanoTransactionsMerkleRoot}, {@code LatestBlockNumber}) match upstream's own pair, pinned at
+ * {@code mithril-common/src/signable_builder/cardano_transactions.rs:80-88 @ 3f6cb73f}.
+ *
+ * <h2>A past beacon uses {@code rebuildPeaksAt}, never the live peaks (round-2 findings, Medium)</h2>
+ *
+ * <p>{@link VolatileTxTail#tail} returns an empty list whenever the beacon's range is already fully
+ * settled (its own "the store already covers everything up to and including {@code bn}" shortcut) —
+ * which is correct only when {@code bn} is the <em>most recently</em> settled range. For an OLDER
+ * beacon (the store has since appended ranges past it — exactly the shadow comparator's own use case,
+ * replaying a sealed certificate from before the live frontier), bagging the CURRENT peaks with an
+ * empty tail would silently include ranges beyond {@code bn} and produce a wrong root with no error.
+ * {@link #entityParts} therefore checks {@code bn} against {@link TxRangeRootStore#settledEnd()}
+ * first: strictly below it, the root comes from {@link TxRangeRootStore#rebuildPeaksAt} (M5) bagged
+ * via {@link TxRangeRootStoreFile#bag} instead of {@link TxRangeRootStore#rootWithTail}.
  */
 final class CtxMessageBuilder implements EntityMessageBuilder {
 
@@ -128,9 +137,7 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
           "CtxMessageBuilder only builds CardanoTransactions messages, got " + beacon);
     }
     try {
-      List<TxRangeRootStore.RangeRoot> tail =
-          VolatileTxTail.tail(chainDb, store.settledEnd(), ctx.blockNumber());
-      byte[] root = store.rootWithTail(tail);
+      byte[] root = rootFor(ctx.blockNumber());
       EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
       parts.put(
           ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT, HexFormat.of().formatHex(root));
@@ -142,6 +149,36 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
       // condition the per-entity tick isolation (MithrilSignerLoop, S2) catches — not a "not ready"
       // state this interface's contract asks beaconFor-callers to expect silently.
       throw new UncheckedIOException("CtxMessageBuilder: failed to build the CTx tail", e);
+    }
+  }
+
+  /**
+   * The CardanoTransactions map root for beacon block number {@code bn} (round-2 findings, Medium):
+   * below the live settled frontier, re-fold the exact historical prefix via {@link
+   * TxRangeRootStore#rebuildPeaksAt} rather than bag today's (too-far-advanced) {@link
+   * TxRangeRootStore#peaks()}; otherwise the normal settled-peaks-plus-volatile-tail path. {@code
+   * bn + 1 == settledEnd()} (the boundary) takes the tail path deliberately: {@link
+   * VolatileTxTail#tail} returns an empty tail for it, and the store's current peaks ARE exactly the
+   * ranges up to {@code bn} in that exact case — equivalent to, not merely close to, {@code
+   * rebuildPeaksAt(bn)}.
+   */
+  private byte[] rootFor(long bn) throws IOException {
+    long settled = store.settledEnd();
+    if (bn + 1 < settled) {
+      return TxRangeRootStoreFile.bag(store.rebuildPeaksAt(bn));
+    }
+    List<TxRangeRootStore.RangeRoot> tail = VolatileTxTail.tail(chainDb, settled, bn);
+    try {
+      return store.rootWithTail(tail);
+    } catch (IllegalArgumentException racingAppend) {
+      // Low finding: settledEnd() and rootWithTail() are two separate synchronized calls: a
+      // concurrent append between them can make the tail's own start fall below the NEW
+      // settledEnd(), which rootWithTail rejects as "already appended, would double-count" (a
+      // caller-bug signal, by the interface's own contract). Retry once against a fresh
+      // settledEnd() rather than letting a benign race surface as a thrown tick failure.
+      long freshSettled = store.settledEnd();
+      List<TxRangeRootStore.RangeRoot> freshTail = VolatileTxTail.tail(chainDb, freshSettled, bn);
+      return store.rootWithTail(freshTail);
     }
   }
 
