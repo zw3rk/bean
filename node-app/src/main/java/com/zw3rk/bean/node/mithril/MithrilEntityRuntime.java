@@ -130,6 +130,8 @@ final class MithrilEntityRuntime implements AutoCloseable {
 
   private static final int MAX_NOT_COMPARABLE = 256;
 
+  private static final int MAX_AWAITING_SEAL = 16;
+
   private static final SignedEntityKind[] SIGNING_ORDER = {
     SignedEntityKind.CARDANO_STAKE_DISTRIBUTION,
     SignedEntityKind.CARDANO_DATABASE,
@@ -224,6 +226,12 @@ final class MithrilEntityRuntime implements AutoCloseable {
   private final Set<String> notComparable = new HashSet<>();
 
   private final Map<SignedEntityKind, Held> held = new EnumMap<>(SignedEntityKind.class);
+
+  /** Beacons bean signed (201/202) and not yet compared with their sealed certificate. */
+  private final Map<SignedEntityKind, Map<String, Beacon>> awaitingSeal =
+      new EnumMap<>(SignedEntityKind.class);
+
+  private final Map<SignedEntityKind, Long> lastSealPoll = new EnumMap<>(SignedEntityKind.class);
   private final Map<String, MithrilMetrics.Timing> visibleSince = new ConcurrentHashMap<>();
   private SignerAggregatorClient.EpochSettings settings;
   private long settingsAt;
@@ -691,6 +699,9 @@ final class MithrilEntityRuntime implements AutoCloseable {
         return TickOutcome.ENTITY_NOT_ADVERTISED;
       }
     }
+    if (mode == Mode.SIGN) {
+      postSealCheck(kind, builder);
+    }
     boolean enabled = w.policy().isEnabled(kind);
     if (mode == Mode.SHADOW || !enabled) {
       TickOutcome shadow = shadow(kind, builder);
@@ -869,6 +880,12 @@ final class MithrilEntityRuntime implements AutoCloseable {
     w.metrics().recordResponse(kind, status);
     w.policy().onHttpStatus(kind, status);
     w.ledger().record(kind, key, TickOutcome.SIGNED, attempt);
+    Map<String, Beacon> awaiting =
+        awaitingSeal.computeIfAbsent(kind, k -> new java.util.LinkedHashMap<>());
+    awaiting.put(key, beacon);
+    while (awaiting.size() > MAX_AWAITING_SEAL) {
+      awaiting.remove(awaiting.keySet().iterator().next()); // bounded: the oldest is dropped
+    }
     if (queued) {
       Held h = new Held(BeaconLedger.beaconKey(beacon), w.nanoClock().getAsLong());
       held.put(kind, h);
@@ -952,6 +969,72 @@ final class MithrilEntityRuntime implements AutoCloseable {
       return TickOutcome.SHADOW_ONLY;
     }
     return TickOutcome.NO_OPEN_MESSAGE;
+  }
+
+  // ------------------------------------------------------------------------------ post-seal
+
+  /**
+   * Plan section 10 item 7. Once a beacon bean signed appears among the sealed artifacts, compare
+   * bean's own message for it with the sealed certificate's. A MISMATCH disables the kind like a
+   * shadow MISMATCH ({@link EntityPolicy#onShadowResult}). Held in memory only: a beacon signed
+   * before a restart is not checked. At most one artifact listing per kind per {@link
+   * #ARTIFACT_POLL_NANOS}, and only while something is awaited; an aggregator failure here never
+   * blocks signing.
+   */
+  private void postSealCheck(SignedEntityKind kind, EntityMessageBuilder builder) {
+    Map<String, Beacon> awaiting = awaitingSeal.get(kind);
+    if (awaiting == null || awaiting.isEmpty()) {
+      return;
+    }
+    long now = w.nanoClock().getAsLong();
+    Long last = lastSealPoll.get(kind);
+    if (last != null && now - last < ARTIFACT_POLL_NANOS) {
+      return;
+    }
+    lastSealPoll.put(kind, now);
+    try {
+      for (SignerAggregatorClient.ArtifactEntry art : w.aggregator().artifacts(kind)) {
+        String key = BeaconLedger.beaconKey(art.beacon());
+        if (!awaiting.containsKey(key)) {
+          continue;
+        }
+        Optional<SignerAggregatorClient.CertificateEntry> sealed =
+            w.aggregator().certificate(art.certificateHash());
+        if (sealed.isEmpty() || sealed.get().beacon().isEmpty()) {
+          continue; // not readable yet: asked again next poll
+        }
+        awaiting.remove(key);
+        ShadowComparator.Result r;
+        try {
+          r = ShadowComparator.compare(sealed.get(), builder);
+        } catch (RuntimeException cannotCompare) {
+          count("post_seal_unavailable_" + kind.wireTag());
+          continue;
+        }
+        w.metrics().recordShadowResult(kind, r.verdict());
+        w.policy().onShadowResult(kind, r.verdict());
+        if (r.isMatch()) {
+          count("post_seal_match_" + kind.wireTag());
+          LOG.log(Level.INFO, () -> "mithril: post-seal MATCH " + kind.wireTag() + " " + key);
+        } else {
+          count("post_seal_mismatch_" + kind.wireTag());
+          LOG.log(
+              Level.ERROR,
+              () ->
+                  "mithril: post-seal MISMATCH "
+                      + kind.wireTag()
+                      + " "
+                      + key
+                      + " — what bean signed differs from the sealed certificate (first differing"
+                      + " part: "
+                      + r.firstDifferingPart().orElse(null)
+                      + "); the entity is disabled");
+        }
+      }
+    } catch (IOException e) {
+      count("post_seal_errors");
+      LOG.log(Level.DEBUG, () -> "mithril: post-seal check of " + kind.wireTag() + ": " + e);
+    }
   }
 
   // ------------------------------------------------------------------------------ M7 hold

@@ -351,9 +351,15 @@ final class EntityRuntimeHarness {
 
   /** A sealed CTx artifact whose certificate message is exactly the builder's parts plus seeds. */
   void sealedCtx(long blockNumber, String hash) {
+    sealedCtx(blockNumber, hash, "ab".repeat(32));
+  }
+
+  /** As above with the sealed certificate carrying {@code merkleRoot} (a differing one = wrong). */
+  void sealedCtx(long blockNumber, String hash, String merkleRoot) {
     Beacon beacon = new Beacon.CardanoTransactions(EPOCH, blockNumber);
     EnumMap<ProtocolMessage.PartKey, String> parts = new EnumMap<>(ProtocolMessage.PartKey.class);
     parts.putAll(ctxParts(blockNumber));
+    parts.put(ProtocolMessage.PartKey.CARDANO_TRANSACTIONS_MERKLE_ROOT, merkleRoot);
     parts.put(ProtocolMessage.PartKey.NEXT_AGGREGATE_VERIFICATION_KEY, "avk");
     parts.put(ProtocolMessage.PartKey.NEXT_PROTOCOL_PARAMETERS, "params");
     parts.put(ProtocolMessage.PartKey.CURRENT_EPOCH, Long.toString(EPOCH));
