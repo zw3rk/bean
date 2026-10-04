@@ -108,6 +108,67 @@ final class SignerAggregatorClientProtocolConfigurationTest {
   }
 
   @Test
+  void parseThrowsWhenAvailableSignedEntityTypesIsEmptyOrNonString() {
+    // REVIEW round-4: the round-3 fix above closed the MISSING-field case but left two siblings
+    // that fail the exact same way (allows() silently false for every entity, no signal why) —
+    // upstream declares this array minItems:1 (openapi.yaml:1150 @ 3f6cb73f) and every element a
+    // SignedEntityTypes string (openapi.yaml:1148-1149 @ 3f6cb73f).
+    String emptyList =
+        "{\"protocol_parameters\":{\"k\":1,\"m\":2,\"phi_f\":0.5},"
+            + "\"available_signed_entity_types\":[]}";
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> SignerAggregatorClient.ProtocolConfiguration.parse(DiagnosticsJson.parse(emptyList)));
+
+    String nonStringElement =
+        "{\"protocol_parameters\":{\"k\":1,\"m\":2,\"phi_f\":0.5},"
+            + "\"available_signed_entity_types\":[\"MithrilStakeDistribution\",1]}";
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            SignerAggregatorClient.ProtocolConfiguration.parse(
+                DiagnosticsJson.parse(nonStringElement)));
+  }
+
+  @Test
+  void artifactsDefaultsToEmptyUnlessOverridden() throws Exception {
+    // REVIEW round-4 gap fix (plan §4 I4): artifacts(SignedEntityKind) joins the other three I4
+    // additions as a default interface method — same compile-time guarantee as
+    // defaultInterfaceMethodsAreEmptyUnlessOverridden below, kept as a separate test rather than
+    // editing that one.
+    SignerAggregatorClient minimal =
+        new SignerAggregatorClient() {
+          @Override
+          public EpochSettings epochSettings() {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public AggregatorFeatures features() {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public void registerSigner(String jsonBody) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public SignatureOutcome registerSignatures(String jsonBody) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public RegistrationRound registeredSigners(long epoch) {
+            throw new UnsupportedOperationException();
+          }
+        };
+    for (SignedEntityKind kind : SignedEntityKind.values()) {
+      assertTrue(minimal.artifacts(kind).isEmpty());
+    }
+  }
+
+  @Test
   void defaultInterfaceMethodsAreEmptyUnlessOverridden() throws Exception {
     // Any pre-existing test double implementing SignerAggregatorClient (none of which this S0
     // change may edit) must keep compiling untouched — these three methods MUST be default.

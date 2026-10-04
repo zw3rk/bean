@@ -262,11 +262,25 @@ interface SignerAggregatorClient {
         throw new IllegalArgumentException(
             "protocol-configuration has no available_signed_entity_types list");
       }
+      // REVIEW round-4: the round-3 fix above closed the MISSING case but left two others that fail
+      // the identical way (allows() silently false for every entity, no signal why) — upstream
+      // declares this array minItems:1 (openapi.yaml:1150 @ 3f6cb73f) and every element a
+      // SignedEntityTypes string (openapi.yaml:1148-1149), so an empty array or a non-string
+      // element
+      // is exactly as malformed as a missing array and must be exactly as loud.
+      if (rawTypes.isEmpty()) {
+        throw new IllegalArgumentException(
+            "protocol-configuration's available_signed_entity_types is empty"
+                + " (upstream openapi.yaml:1150 requires minItems: 1)");
+      }
       List<String> types = new ArrayList<>();
       for (Object o : rawTypes) {
-        if (o instanceof String t) {
-          types.add(t);
+        if (!(o instanceof String t)) {
+          throw new IllegalArgumentException(
+              "protocol-configuration's available_signed_entity_types has a non-string element: "
+                  + o);
         }
+        types.add(t);
       }
       return new ProtocolConfiguration(params, ctx, cbt, List.copyOf(types));
     }
