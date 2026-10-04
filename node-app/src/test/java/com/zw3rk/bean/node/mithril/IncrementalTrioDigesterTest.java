@@ -33,16 +33,15 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * {@link IncrementalTrioDigester} — the "reconstruct each newly sealed chunk from bean's own blocks
  * and append it" orchestration (plan §5 S1 MW5), exercised against a synthetic {@link ImmutableDb}
- * exactly as {@link MithrilImmutableDigesterTest} does for the digester it wraps. No real post-9233
- * mainnet block bytes are available in this environment to cross-check an incremental append
- * against a published digest for a <em>following</em> file (plan §5 MW5 gate, "where available") —
- * the real preview {@code 27201} fixture ({@link MithrilImmutableTrioByteExactTest}) is a different
- * network and is the still-open tip chunk, not a sealed one, so it does not fit this gate either.
- * What <em>is</em> available and is exercised here: {@link
- * #appendsMatchAnIndependentDigestOfTheSameRange} proves this class's output is byte-identical to
- * {@link MithrilImmutableDigester}'s already real-data-proven digest for the same chunks (reuse,
- * not re-derivation — see class javadoc), and {@link FileImmutableDigestCacheMainnetRealDataTest}
- * proves the cache format itself reproduces a real certified root from real digests.
+ * exactly as {@link MithrilImmutableDigesterTest} does for the digester it wraps. Real-data gates
+ * live beside it: {@link IncrementalTrioDigesterMainnetRealDataTest} (local-only, real mainnet
+ * chunks against the certified root), {@link IncrementalTrioDigesterByronEbbRealDataTest} and
+ * {@link IncrementalTrioDigesterMainnetByronEbbLocalTest} (real Byron EBB chunks), and {@link
+ * IncrementalTrioDigesterEmptyChunkTest} (committed real preprod chunks around an empty one). What
+ * this class adds: {@link #appendsMatchAnIndependentDigestOfTheSameRange} proves the output is
+ * byte-identical to {@link MithrilImmutableDigester}'s already real-data-proven digest for the same
+ * chunks (reuse, not re-derivation), and {@link FileImmutableDigestCacheMainnetRealDataTest} proves
+ * the cache format itself reproduces a real certified root from real digests.
  */
 final class IncrementalTrioDigesterTest {
 

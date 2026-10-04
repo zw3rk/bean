@@ -71,7 +71,8 @@ import org.junit.jupiter.api.io.TempDir;
  * this class's orchestration agrees with {@link MithrilImmutableDigester} on synthetic data — it
  * never touched real block bytes or a real certified root. Per {@code CLAUDE-AGENT-RULES.md} /
  * plan's "real-data evidence (read-only)": skips (does not fail) when the scratchpad fixtures are
- * not present on this machine, exactly as {@link FileImmutableDigestCacheMainnetRealDataTest} does.
+ * not present on this machine. ({@link FileImmutableDigestCacheMainnetRealDataTest} no longer
+ * skips: it runs on committed vectors.)
  *
  * <p><b>Local-only gate (round-2 review finding, Low).</b> Unlike {@link
  * FileImmutableDigestCacheMainnetRealDataTest} (vector-backed, committed, runs everywhere), this
@@ -146,7 +147,7 @@ final class IncrementalTrioDigesterMainnetRealDataTest {
         FileImmutableDigestCache.open(dir.resolve("cache"), MAGIC)) {
       // Seed with the saved published digests for [0, 9231] inclusive — what an off-box backfill
       // would have handed this node (plan §2 decision 2) before incremental digesting takes over.
-      // appendAll (round-2 review, Low): one force/checkpoint-write for the whole 9,232-trio seed
+      // appendAll (round-2 review, Low): one force/sidecar-write for the whole 9,232-trio seed
       // instead of one per trio — see FileImmutableDigestCache#appendAll's javadoc.
       List<ImmutableDigestCache.Trio> seed = new ArrayList<>();
       for (long fileNo = 0; fileNo <= PRECEDING_CHUNK; fileNo++) {

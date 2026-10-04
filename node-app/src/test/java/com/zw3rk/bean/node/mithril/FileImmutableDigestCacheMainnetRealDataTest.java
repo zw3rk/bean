@@ -73,7 +73,7 @@ final class FileImmutableDigestCacheMainnetRealDataTest {
 
     try (FileImmutableDigestCache cache = FileImmutableDigestCache.open(dir, MAGIC)) {
       HexFormat hex = HexFormat.of();
-      // appendAll (round-2 review, Low): one force/header-rewrite/checkpoint-write for the whole
+      // appendAll (round-2 review, Low): one force/header-rewrite/sidecar-write for the whole
       // 9,234-trio seed instead of one per trio — this gate's own durability needs nothing stronger
       // than "the whole seed is there or the test fails" (see FileImmutableDigestCache#appendAll's
       // javadoc for why this bulk path is test/seed-only, never for the live signer path).
