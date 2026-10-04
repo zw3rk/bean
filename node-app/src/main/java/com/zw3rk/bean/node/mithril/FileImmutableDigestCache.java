@@ -16,6 +16,7 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -200,6 +201,85 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
       channel.close();
       throw e;
     }
+  }
+
+  /**
+   * The explicit recovery after {@link #open} refuses (interface javadoc "Explicit rebuild"; never
+   * called automatically). Re-hashes chunks {@code [0, count)} from {@code db} through {@code
+   * digester} into a scratch cache, and only when that holds at least {@code count} chunks replaces
+   * {@code cdb-digests.bin} and its sidecar. The old files are not touched until then.
+   *
+   * <p><b>Cost:</b> every immutable file in the range is re-read and re-hashed; on a from-genesis
+   * mainnet store that is 232.8 GB (H2). Logged at WARNING before it starts.
+   *
+   * @param count how many chunks the refused cache claimed (the caller knows it from the chain
+   *     tip's beacon or from the old sidecar)
+   * @throws IOException if {@code db} cannot reconstruct all of {@code [0, count)} (a
+   *     snapshot-booted node: recovery there is a re-copy of the backfilled store), or on I/O
+   *     failure
+   */
+  public static FileImmutableDigestCache rebuild(
+      Path mithrilDir,
+      int networkMagic,
+      ImmutableDb db,
+      IncrementalTrioDigester digester,
+      long count)
+      throws IOException {
+    LOG.log(
+        System.Logger.Level.WARNING,
+        "mithril: explicit rebuild of "
+            + BIN_FILE_NAME
+            + ": re-hashing chunks [0,"
+            + count
+            + ") from the chain store (every immutable file is re-read; 232.8 GB on a mainnet"
+            + " store)");
+    Files.createDirectories(mithrilDir);
+    Path scratch = mithrilDir.resolve("rebuild.tmp");
+    deleteTree(scratch);
+    try {
+      long built;
+      try (FileImmutableDigestCache fresh = open(scratch, networkMagic)) {
+        digester.extend(db, fresh);
+        built = fresh.contiguousFrom0();
+      }
+      if (built < count) {
+        throw new IOException(
+            "cannot rebuild "
+                + BIN_FILE_NAME
+                + ": the chain store reconstructs only "
+                + built
+                + " of the "
+                + count
+                + " chunks the cache claimed (it does not hold the history, e.g. a snapshot-booted"
+                + " node). Recovery is a re-copy of the backfilled store. The existing files were"
+                + " not modified.");
+      }
+      Files.deleteIfExists(mithrilDir.resolve(SIDECAR_FILE_NAME));
+      Files.move(
+          scratch.resolve(BIN_FILE_NAME),
+          mithrilDir.resolve(BIN_FILE_NAME),
+          StandardCopyOption.ATOMIC_MOVE,
+          StandardCopyOption.REPLACE_EXISTING);
+      Files.move(
+          scratch.resolve(SIDECAR_FILE_NAME),
+          mithrilDir.resolve(SIDECAR_FILE_NAME),
+          StandardCopyOption.ATOMIC_MOVE);
+    } finally {
+      deleteTree(scratch);
+    }
+    return open(mithrilDir, networkMagic);
+  }
+
+  private static void deleteTree(Path dir) throws IOException {
+    if (!Files.exists(dir)) {
+      return;
+    }
+    try (var files = Files.list(dir)) {
+      for (Path f : (Iterable<Path>) files::iterator) {
+        Files.deleteIfExists(f);
+      }
+    }
+    Files.deleteIfExists(dir);
   }
 
   private static IOException refuse(Path file, String why) {
