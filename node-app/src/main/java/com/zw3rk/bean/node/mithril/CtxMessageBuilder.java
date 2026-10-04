@@ -251,7 +251,16 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
     return store.rootWithTail(tail);
   }
 
-  /** {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3). */
+  /**
+   * {@code GET /protocol-configuration/{epoch-1}}'s CTx signing config, cached per epoch (H3).
+   *
+   * <p>The request epoch is {@code epoch - 1} (the signer-retrieval offset), upstream @ {@code
+   * 3f6cb73f}: {@code internal/mithril-protocol-config/src/http.rs:67} ({@code aggregation_epoch =
+   * epoch.offset_to_signer_retrieval_epoch_saturating()}), {@code
+   * mithril-common/src/entities/epoch.rs:26} ({@code SIGNER_RETRIEVAL_OFFSET = -1}), and {@code
+   * mithril-signer/src/services/epoch_service.rs:222-227} (the CardanoTransactions signing config
+   * is taken from that configuration). Pinned by {@code CtxMessageBuilderSigningConfigEpochTest}.
+   */
   private Optional<SignerAggregatorClient.ProtocolConfiguration.SigningConfig> signingConfig(
       long epoch) throws IOException {
     long aggregationEpoch = epoch - 1;
