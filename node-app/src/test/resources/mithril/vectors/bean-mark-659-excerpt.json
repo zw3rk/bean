@@ -1,0 +1,32 @@
+{
+ "_provenance": "bean's own mark entering mainnet epoch 659, from an offline replay of the build at the commit that added this file (make sigma-oracle-soak: snapshot mainnet e658 immutable 9223, public Mithril chunks 9219-9229, boundary slot 199324800). Compared with mainnet-csd-658.json: 2673 pools, 0 differences. Only a digest plus a sample is kept; the full distribution is csd-658-stake-distribution.json.",
+ "entering_epoch": 659,
+ "pools_in_mark_including_zero": 2824,
+ "pools_positive": 2673,
+ "total_positive_lovelace": 21266994047499493,
+ "sha256_of_sorted_lines_bech32_space_stake_newline": "d112b925968c88d5015e914c2a82373bdb50614436f78da83ef2d6c3538a29d6",
+ "sample_positive": {
+  "pool1lu2luhmkyayq9njh848kfknn6evwzmn3gzsxar7z3sttg7grxcm": 123563871098649,
+  "pool1gaztx97t53k47fr7282d70tje8323vvzx8pshgts30t9krw62tm": 113500120080519,
+  "pool19yzqr3meksnvzdxh5xf6aknfhldyqdj7eaquxgcjva4mzt5kg3v": 91111658286780,
+  "pool1f2wfjqkf2wx6jq93pdck6hgmy9zgw32lmvrq9zejl7scqxjqfze": 83404128285593,
+  "pool10d6mmw3mn9ku3r7uqqye672dz3sv76lh5kvh5rdpr9l5ug5yknr": 81378432062495,
+  "pool1f3qeehc4htjqpwv248kf5lfaumd0e84jtze379ev3ywa2w69aam": 92325906887,
+  "pool1tf73xqv234ye2crduemjpreuu4efrdfmpna3l9dwqy2uycvee9y": 92097519332,
+  "pool1mltwh4elef39dkuuz058lgfuvx79c5wcnz3szau3arhsyq22ace": 90738500126,
+  "pool1arx4x8ecnxu46xrpfj88hwm25j9gcy8080szvf62a0avke556v5": 89169507901,
+  "pool1scnq7w9rxgt2c4lax0y0ch0el2t9pjcyffhhzs2dfgt75u2zcq4": 89110172361,
+  "pool190vx20f4ptv93u8em69pl74y6kux0mgl6kpzwmq6xvx8qvza429": 686450,
+  "pool1jp3wtdhgpeu6qf53upw5rupaqwtl7pzvcuuyyn0f8u3xgx5755y": 65868,
+  "pool15l8p8v8yzdjvl3vml6qafx0wgy4k6t938jl0qy24wslgw7xlhc2": 47069,
+  "pool1yydna77k2j8yq4fw08d202z664g3fvavfvqjg5g4lxmwzsa9k9u": 13127,
+  "pool12rruj0mjqzaf8ryg7ny0x77y80lpdxd7zh4kgg5zyy0r2rzue0q": 11118
+ },
+ "zero_stake_pools_hex": [
+  "025ee4af86029ecae1f981e20427935e6bc36426f4b3021e781184a7",
+  "035c763a2bb29f9afd186972c69795b9a47166cd42801dcc4db1e2dc",
+  "046139b9d5423a419eedd21a78902629d44bbbf723bf8cbbc4302ba9",
+  "0757fd012a14ba7ec6e4bceaae8e9da56e5b3db38ddaa9578660a9b0",
+  "09284af01cb4bdef764fe99ed0e3cbc5f1f8d1bd350660878e4c9eeb"
+ ]
+}
