@@ -1,0 +1,140 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import com.zw3rk.bean.node.mithril.IncrementalTrioDigester.GateState;
+import com.zw3rk.bean.storage.ImmutableDb;
+import java.io.IOException;
+import java.nio.channels.ClosedChannelException;
+import java.util.function.Consumer;
+
+/**
+ * Keeps the {@link ImmutableDigestCache} up to date as bean seals immutable chunks (plan §9, S2a).
+ *
+ * <p>Each {@link #tick()} appends at most {@code maxChunksPerTick} (1..2) newly sealed chunks via
+ * {@link IncrementalTrioDigester#extend(ImmutableDb, ImmutableDigestCache, long)}, so a tick never
+ * reconstructs a backlog. A closed channel (an interrupt delivered during cache I/O closes the
+ * {@code FileChannel} for good) is recovered by reopening the cache through the {@link CacheOpener}
+ * and retrying once, unless the thread is still interrupted, in which case the stale cache is
+ * dropped and the next tick reopens it. Any other I/O failure, and any refusal on reopen,
+ * propagates unchanged (fail closed).
+ *
+ * <p>A permanent wedge ({@link GateState#STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK}) is logged once at
+ * WARNING with {@link IncrementalTrioDigester#gateClosedReason}; the one-shot re-arms when the gate
+ * opens again. The class owns no thread and keeps no committed state beyond the cache itself.
+ */
+public final class CdbCacheExtender {
+
+  private static final System.Logger LOG = System.getLogger(CdbCacheExtender.class.getName());
+
+  /** Opens (or reopens) the persistent cache, e.g. {@code FileImmutableDigestCache.open}. */
+  @FunctionalInterface
+  public interface CacheOpener {
+    ImmutableDigestCache open() throws IOException;
+  }
+
+  /**
+   * @param appended chunks appended by this tick
+   * @param gate the M6 gate state for the cache's next chunk after the tick
+   */
+  public record Result(int appended, GateState gate) {}
+
+  private final ImmutableDb db;
+  private final IncrementalTrioDigester digester;
+  private final CacheOpener opener;
+  private final int maxChunksPerTick;
+  private final Consumer<String> warningSink;
+  private ImmutableDigestCache cache;
+  private boolean wedgeLogged;
+
+  public CdbCacheExtender(
+      ImmutableDb db, IncrementalTrioDigester digester, CacheOpener opener, int maxChunksPerTick) {
+    this(db, digester, opener, maxChunksPerTick, msg -> LOG.log(System.Logger.Level.WARNING, msg));
+  }
+
+  CdbCacheExtender(
+      ImmutableDb db,
+      IncrementalTrioDigester digester,
+      CacheOpener opener,
+      int maxChunksPerTick,
+      Consumer<String> warningSink) {
+    if (db == null || digester == null || opener == null || warningSink == null) {
+      throw new IllegalArgumentException("db, digester, opener and warningSink must not be null");
+    }
+    if (maxChunksPerTick < 1 || maxChunksPerTick > 2) {
+      throw new IllegalArgumentException("maxChunksPerTick must be 1..2: " + maxChunksPerTick);
+    }
+    this.db = db;
+    this.digester = digester;
+    this.opener = opener;
+    this.maxChunksPerTick = maxChunksPerTick;
+    this.warningSink = warningSink;
+  }
+
+  /** One bounded extension step; see the class comment. */
+  public synchronized Result tick() throws IOException {
+    if (cache == null) {
+      cache = opener.open();
+    }
+    int appended;
+    try {
+      appended = digester.extend(db, cache, maxChunksPerTick);
+    } catch (IOException e) {
+      if (!isClosedChannel(e)) {
+        throw e;
+      }
+      discardCache();
+      if (Thread.currentThread().isInterrupted()) {
+        throw e; // a retry would close the fresh channel again; the next tick reopens
+      }
+      cache = opener.open();
+      appended = digester.extend(db, cache, maxChunksPerTick);
+    }
+    GateState gate = digester.gateState(db, cache);
+    if (gate == GateState.STORE_STARTS_AT_OR_AFTER_NEXT_CHUNK) {
+      if (!wedgeLogged) {
+        wedgeLogged = true;
+        warningSink.accept(
+            "cdb-cache-extender: " + digester.gateClosedReason(db, cache).orElse("gate closed"));
+      }
+    } else {
+      wedgeLogged = false;
+    }
+    return new Result(appended, gate);
+  }
+
+  private void discardCache() {
+    ImmutableDigestCache old = cache;
+    cache = null;
+    if (old instanceof AutoCloseable c) {
+      try {
+        c.close();
+      } catch (Exception ignored) {
+        // already unusable; reopening below is the recovery
+      }
+    }
+  }
+
+  private static boolean isClosedChannel(Throwable t) {
+    for (Throwable c = t; c != null; c = c.getCause()) {
+      if (c instanceof ClosedChannelException) {
+        return true;
+      }
+    }
+    return false;
+  }
+}
