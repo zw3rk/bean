@@ -387,13 +387,24 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
     writeFully(data, dataEndOffset, encoded);
     data.force(true); // the record's bytes are durable before anything observes the new state
 
+    // Supervisor review: compute the NEW state in locals and commit the checkpoint BEFORE
+    // publishing any of it to the fields -- matching the field comment's own stated contract
+    // ("advanced only after a successful checkpoint commit"). If atomicWriteCheckpoint throws
+    // (e.g. ENOSPC), the fields below must be untouched, so a caller's retry of this exact same
+    // append() is accepted (start == settledEnd()) rather than rejected, and writes its record at
+    // the same dataEndOffset rather than past it.
     byte[] leaf = mapLeaf(start, record.root());
-    peaks = MithrilMmr.appendLeaves(peaks, List.of(leaf)); // round-2 item 5: the shared MMR seam
-    recordCount++;
-    dataEndOffset += encoded.length;
-    settledEnd = start + BLOCK_RANGE_LENGTH;
+    List<MithrilMmr.Peak> newPeaks =
+        MithrilMmr.appendLeaves(peaks, List.of(leaf)); // round-2 item 5: the shared MMR seam
+    long newRecordCount = recordCount + 1;
+    long newDataEndOffset = dataEndOffset + encoded.length;
+    long newSettledEnd = start + BLOCK_RANGE_LENGTH;
     atomicWriteCheckpoint(
-        checkpointPath, new Checkpoint(recordCount, settledEnd, toStorePeaks(peaks)));
+        checkpointPath, new Checkpoint(newRecordCount, newSettledEnd, toStorePeaks(newPeaks)));
+    peaks = newPeaks;
+    recordCount = newRecordCount;
+    dataEndOffset = newDataEndOffset;
+    settledEnd = newSettledEnd;
   }
 
   @Override
@@ -416,10 +427,12 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
     }
     // No RangeRoot record and no MMR leaf (round-2 item 2): an empty window is not a leaf, matching
     // upstream's own empty-range skip. Only settledEnd advances; the data file is untouched, so a
-    // crash before the checkpoint commit is trivially idempotent on retry.
-    settledEnd = windowStart + BLOCK_RANGE_LENGTH;
+    // crash before the checkpoint commit is trivially idempotent on retry. Supervisor review: the
+    // field is published only AFTER the checkpoint write succeeds, same reasoning as append().
+    long newSettledEnd = windowStart + BLOCK_RANGE_LENGTH;
     atomicWriteCheckpoint(
-        checkpointPath, new Checkpoint(recordCount, settledEnd, toStorePeaks(peaks)));
+        checkpointPath, new Checkpoint(recordCount, newSettledEnd, toStorePeaks(peaks)));
+    settledEnd = newSettledEnd;
   }
 
   @Override

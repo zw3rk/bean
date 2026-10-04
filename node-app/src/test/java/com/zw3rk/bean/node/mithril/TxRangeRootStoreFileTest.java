@@ -29,7 +29,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -540,6 +542,134 @@ final class TxRangeRootStoreFileTest {
       assertEquals(1, rebuilt.peaks().size());
       rebuilt.append(30, hash(3)); // writable again, right after the recovered position
       assertEquals(45L, rebuilt.settledEnd());
+    }
+  }
+
+  // ---- a failed checkpoint write must not advance in-memory state (supervisor review) -------
+
+  @Test
+  void aFailedCheckpointWriteDoesNotAdvanceSettledEndAndARetrySucceeds(@TempDir Path dir)
+      throws IOException {
+    // Supervisor review: the field comment above recordCount/settledEnd says this state is
+    // "advanced only after a successful checkpoint commit" -- but append()/appendEmpty() used to
+    // update it BEFORE calling atomicWriteCheckpoint. Simulate a checkpoint-write failure by
+    // putting a DIRECTORY at the exact path atomicWriteCheckpoint writes its temp file to
+    // (ctx-ranges.ckpt.tmp): FileChannel.open(CREATE, WRITE, TRUNCATE_EXISTING) on an existing
+    // directory throws IOException.
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      Path tmpCheckpoint = dir.resolve("ctx-ranges.ckpt.tmp");
+      Files.createDirectory(tmpCheckpoint);
+      try {
+        assertThrows(IOException.class, () -> store.append(0, hash(1)));
+      } finally {
+        Files.delete(tmpCheckpoint);
+      }
+      // The checkpoint write failed -- settledEnd()/peaks()/recordCount must read exactly as they
+      // did before the call, not as if the append had already landed.
+      assertEquals(0L, store.settledEnd());
+      assertTrue(store.peaks().isEmpty());
+
+      // Once the fault is removed, a retry of the EXACT same append succeeds (it must not be
+      // rejected as "start != settledEnd()", and must not leave a second record past the
+      // committed prefix).
+      store.append(0, hash(1));
+      assertEquals(15L, store.settledEnd());
+      assertEquals(1, store.peaks().size());
+    }
+    // And the store survives a reopen with exactly that one record (no duplicate/torn record left
+    // behind by the failed-then-retried append).
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertEquals(15L, reopened.settledEnd());
+      assertEquals(1, reopened.peaks().size());
+    }
+  }
+
+  @Test
+  void aFailedCheckpointWriteOnAppendEmptyDoesNotAdvanceSettledEnd(@TempDir Path dir)
+      throws IOException {
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      Path tmpCheckpoint = dir.resolve("ctx-ranges.ckpt.tmp");
+      Files.createDirectory(tmpCheckpoint);
+      try {
+        assertThrows(IOException.class, () -> store.appendEmpty(0));
+      } finally {
+        Files.delete(tmpCheckpoint);
+      }
+      assertEquals(0L, store.settledEnd());
+      store.appendEmpty(0); // retry succeeds once the fault is removed
+      assertEquals(15L, store.settledEnd());
+    }
+  }
+
+  // ---- real single-tx range [3300,3315) through the CANONICAL store (supervisor review) -----
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> ctxSingleLeafVector() {
+    try (var in =
+        TxRangeRootStoreFileTest.class.getResourceAsStream(
+            "/mithril/vectors/ctx-range-single-leaf-3300-3315.json")) {
+      if (in == null) {
+        throw new java.io.IOException("missing test vector resource");
+      }
+      return (Map<String, Object>)
+          com.zw3rk.bean.diagnostics.json.DiagnosticsJson.parse(
+              new String(in.readAllBytes(), StandardCharsets.UTF_8));
+    } catch (IOException e) {
+      throw new java.io.UncheckedIOException(e);
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> obj(Object o) {
+    return (Map<String, Object>) o;
+  }
+
+  @Test
+  void realMainnetSingleTxRangeThroughTheCanonicalStoreProducesThePublishedMasterLeaf(
+      @TempDir Path dir) throws IOException {
+    // Supervisor review (plan §8 item 1's real-data gate): drive THIS class -- the canonical
+    // TxRangeRootStore -- through the real mainnet single-tx range, both root sizes end to end
+    // (appendEmpty for the 220 real empty windows below block 3300, then append for the real
+    // 64-byte raw leaf), rather than a synthetic 0x61 fill (the test above) or a re-derivation of
+    // the formula that never calls this class at all (S0b's
+    // TxRangeRootStoreV2SingleLeafRealDataTest).
+    Map<String, Object> vector = ctxSingleLeafVector();
+    Map<String, Object> range = obj(vector.get("range"));
+    long start = (Long) range.get("start");
+    long end = (Long) range.get("end");
+    assertEquals(3300L, start);
+    assertEquals(3315L, end);
+    byte[] subRoot = HexFormat.of().parseHex((String) vector.get("expected_sub_root_hex"));
+    assertEquals(TxRangeRootStore.RAW_SINGLE_LEAF_SIZE, subRoot.length);
+    byte[] expectedMasterLeaf =
+        HexFormat.of().parseHex((String) vector.get("expected_master_leaf_hex"));
+
+    try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      // Mainnet blocks 0-3,299 are 220 real consecutive empty windows (the vector's own
+      // provenance; independently confirmed by MW4's chunk-0 backfill) -- replayed here via
+      // appendEmpty exactly as the real in-node importer would, before the one real non-empty
+      // range.
+      for (long s = 0; s < start; s += TxRangeRootStore.BLOCK_RANGE_LENGTH) {
+        store.appendEmpty(s);
+      }
+      assertEquals(start, store.settledEnd());
+
+      store.append(start, subRoot);
+
+      assertEquals(end, store.settledEnd());
+      List<TxRangeRootStore.Peak> peaks = store.peaks();
+      assertEquals(1, peaks.size());
+      assertArrayEquals(expectedMasterLeaf, peaks.get(0).root());
+      assertArrayEquals(expectedMasterLeaf, store.rootWithTail(List.of()));
+    }
+
+    // Survives a close and reopen: the variable-length 73-byte record round-trips through the
+    // checkpoint/data-file machinery, not just the open in-memory path above.
+    try (TxRangeRootStoreFile reopened = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
+      assertEquals(end, reopened.settledEnd());
+      List<TxRangeRootStore.Peak> peaks = reopened.peaks();
+      assertEquals(1, peaks.size());
+      assertArrayEquals(expectedMasterLeaf, peaks.get(0).root());
     }
   }
 }
