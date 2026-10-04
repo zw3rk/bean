@@ -59,6 +59,20 @@ import java.util.concurrent.ConcurrentHashMap;
  * anywhere <b>other</b> than the last line is a corrupt file, not an in-flight write, and is loud
  * ({@link IllegalStateException}) rather than silently losing history.
  *
+ * <p><b>REVIEW round-3 (blocking #1) — a crash can tear the write exactly before the trailing
+ * separator byte, leaving a last line whose content is complete and parses cleanly.</b> Round-2's
+ * fix above only truncates a last line that fails to <em>parse</em>; it left a well-formed but
+ * unterminated last line untouched. The next {@link #appendLine} then lands on that same physical
+ * line (no separator between the two records), producing one merged line that a <em>later</em>
+ * reopen fails to parse — and, because that merge makes it the new last line, the existing
+ * torn-tail path above silently discards it whole, losing <b>both</b> the earlier terminal record
+ * and the new one (or, if further records follow before that reopen, a loud {@link
+ * IllegalStateException} instead). Unlike an unparsable last line, this one carries real,
+ * successfully-decoded information, so {@link #load} does <b>not</b> discard it: it keeps the
+ * record (already applied to {@link #state} the same as any other line) and instead repairs the
+ * <em>file</em> by appending the single missing separator byte before returning, so the next {@link
+ * #appendLine} is guaranteed to start a fresh physical line.
+ *
  * <h2>Terminal classification (this class's own policy decision)</h2>
  *
  * {@link BeaconLedger#handled}'s javadoc leaves "which outcomes are terminal" to the
@@ -113,16 +127,27 @@ public final class FileBeaconLedger implements BeaconLedger {
     if (!Files.exists(logFile)) {
       return;
     }
+    String raw = Files.readString(logFile, StandardCharsets.UTF_8);
+    if (raw.isEmpty()) {
+      return;
+    }
+    // REVIEW round-3 (blocking #1): readAllLines (below) cannot tell "a complete line followed by
+    // its separator" from "a complete line whose separator was never written" -- both produce the
+    // same final list entry. Checking the raw bytes is the only way to know which one this is.
+    boolean lastLineUnterminated = !raw.endsWith(System.lineSeparator());
     List<String> lines = Files.readAllLines(logFile, StandardCharsets.UTF_8);
+    boolean lastLineKept = false;
     for (int i = 0; i < lines.size(); i++) {
       String line = lines.get(i);
+      boolean isLastLine = i == lines.size() - 1;
       if (line.isBlank()) {
         continue;
       }
       try {
         applyLine(line);
+        lastLineKept = isLastLine;
       } catch (RuntimeException e) {
-        if (i == lines.size() - 1) {
+        if (isLastLine) {
           LOG.log(
               Level.WARNING,
               "mithril: discarding a truncated final beacon-ledger line (crash mid-write): "
@@ -133,6 +158,34 @@ public final class FileBeaconLedger implements BeaconLedger {
               "corrupt Mithril beacon ledger at " + logFile + " line " + (i + 1) + ": " + line, e);
         }
       }
+    }
+    if (lastLineKept && lastLineUnterminated) {
+      // The last line parsed and was applied above, so it is real data, not a torn fragment -- only
+      // its trailing separator byte was lost to a crash. Repair the file now (append just the
+      // missing separator) rather than discarding the record: see the class javadoc "Recovery"
+      // section's round-3 paragraph.
+      LOG.log(
+          Level.WARNING,
+          "mithril: a beacon-ledger line was missing its trailing separator (crash mid-write after"
+              + " the content, before the separator byte); terminating it rather than discarding"
+              + " it, since it parsed successfully: "
+              + lines.get(lines.size() - 1));
+      terminateLastLine();
+    }
+  }
+
+  /**
+   * Append just the missing {@link System#lineSeparator()} to {@link #logFile} — see {@link
+   * #load}'s round-3 repair path. This never rewrites the line's own bytes, only appends after
+   * them, so it is safe even though the line it terminates was already applied to {@link #state}.
+   */
+  private void terminateLastLine() throws IOException {
+    synchronized (writeLock) {
+      Files.write(
+          logFile,
+          System.lineSeparator().getBytes(StandardCharsets.UTF_8),
+          StandardOpenOption.APPEND,
+          StandardOpenOption.DSYNC);
     }
   }
 

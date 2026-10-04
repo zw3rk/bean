@@ -195,4 +195,46 @@ final class FileBeaconLedgerTest {
     assertEquals(
         1, reopenedAgain.attempts(secondBeacon.kind(), BeaconLedger.beaconKey(secondBeacon)));
   }
+
+  @Test
+  void aLineMissingOnlyItsTrailingSeparatorIsNotSafeToAppendAfter() throws IOException {
+    // Supervisor review (this round, blocking #1): a crash can tear the write exactly BEFORE the
+    // trailing line-separator byte, leaving a last line whose CONTENT is complete and parses fine.
+    // round-2's torn-tail fix only triggers on a PARSE FAILURE, so load() kept this line as-is and
+    // never truncated it. The next appendLine (StandardOpenOption.APPEND) then lands on the same
+    // physical line as this one with no separator between them. A SECOND reopen must see both
+    // records; the pre-fix behaviour instead merges the two lines into one unparsable line, which
+    // the existing torn-tail path then silently drops as a whole -- losing BOTH records.
+    Path dir = ledgerDir();
+    Files.createDirectories(dir);
+    Beacon firstBeacon = new Beacon.MithrilStakeDistribution(659);
+    Beacon secondBeacon = new Beacon.CardanoStakeDistribution(658);
+    {
+      BeaconLedger first = new FileBeaconLedger(dir);
+      first.record(firstBeacon.kind(), BeaconLedger.beaconKey(firstBeacon), TickOutcome.SIGNED, 1);
+    }
+    // Simulate a crash that wrote the full record but never got to write the trailing separator
+    // byte: strip exactly the trailing System.lineSeparator() bytes, leaving the content intact.
+    Path log = dir.resolve("entries.log");
+    String withSeparator = Files.readString(log);
+    assertTrue(
+        withSeparator.endsWith(System.lineSeparator()), "test setup: must end in a separator");
+    String withoutSeparator =
+        withSeparator.substring(0, withSeparator.length() - System.lineSeparator().length());
+    Files.writeString(log, withoutSeparator);
+
+    BeaconLedger reopened = new FileBeaconLedger(dir);
+    reopened.record(
+        secondBeacon.kind(), BeaconLedger.beaconKey(secondBeacon), TickOutcome.ERROR, 1);
+
+    // The real assertion: a SECOND reopen must see both records and must not throw.
+    BeaconLedger reopenedAgain = new FileBeaconLedger(dir);
+    assertTrue(
+        reopenedAgain.handled(firstBeacon.kind(), BeaconLedger.beaconKey(firstBeacon)),
+        "the first (terminal, SIGNED) record must survive a torn-separator reopen+append+reopen");
+    assertEquals(
+        1,
+        reopenedAgain.attempts(secondBeacon.kind(), BeaconLedger.beaconKey(secondBeacon)),
+        "the second record, appended after the torn-separator reopen, must also survive");
+  }
 }
