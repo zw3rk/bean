@@ -35,14 +35,14 @@ import java.util.List;
  * format exactly as its class Javadoc specifies: variable-length {@link RangeRoot} records (32- or
  * 64-byte roots), the {@link #appendEmpty} empty-range primitive, the fail-closed/bounded-
  * uncommitted-tail open policy, and an explicit {@link #rebuild} recovery operation — and builds
- * every peak list exclusively through {@link MithrilMmr#appendLeaves}/{@link MithrilMmr#bag} (round-2
- * item 5), never a duplicated merge/bag loop. One instance owns both files under a given directory
- * (normally {@code <db>/mithril/}) for its whole lifetime.
+ * every peak list exclusively through {@link MithrilMmr#appendLeaves}/{@link MithrilMmr#bag}
+ * (round-2 item 5), never a duplicated merge/bag loop. One instance owns both files under a given
+ * directory (normally {@code <db>/mithril/}) for its whole lifetime.
  *
  * <h2>Crash safety</h2>
  *
- * <p>{@link #append} writes the new {@link RangeRoot} record to {@code ctx-ranges.bin} and forces it
- * to disk <b>before</b> the in-memory state advances or the checkpoint is rewritten; {@link
+ * <p>{@link #append} writes the new {@link RangeRoot} record to {@code ctx-ranges.bin} and forces
+ * it to disk <b>before</b> the in-memory state advances or the checkpoint is rewritten; {@link
  * #appendEmpty} touches only the checkpoint (there is no record to write). The checkpoint itself is
  * written to a sibling temp file, forced, then atomically renamed over {@code ctx-ranges.ckpt}
  * (POSIX {@code rename} is atomic on the same filesystem) — exactly the frozen interface's stated
@@ -51,17 +51,17 @@ import java.util.List;
  * <h2>Open: validate the committed prefix, tolerate at most one uncommitted record</h2>
  *
  * <p>Because v2 records are variable-length, the committed prefix's end byte offset cannot be
- * computed by multiplying a record count by a fixed stride — {@link #open} must walk every committed
- * record once, decoding each via {@link RangeRoot#decode} (cheap: a sequential scan, done once per
- * process lifetime). The frozen interface's refuse/tolerate rule (class Javadoc, "Write order and the
- * bounded uncommitted tail") is applied exactly: refuse when the checkpoint is missing while data
- * exists, or data is missing while the checkpoint exists (either direction of that mismatch is
- * refused — never guessed as "trivially empty"), when any record inside the committed prefix fails to
- * decode, or when more than one record's worth of bytes (more than {@link #MAX_RECORD_SIZE}) lies
- * beyond it; otherwise an uncommitted tail of at most one record is logged once at {@code WARNING},
- * never read, and simply overwritten by the next {@link #append}/{@link #appendEmpty}. {@link
- * #rebuild} is the separate, explicit, operator-invoked recovery path the interface's Javadoc
- * describes for when {@link #open} refuses.
+ * computed by multiplying a record count by a fixed stride — {@link #open} must walk every
+ * committed record once, decoding each via {@link RangeRoot#decode} (cheap: a sequential scan, done
+ * once per process lifetime). The frozen interface's refuse/tolerate rule (class Javadoc, "Write
+ * order and the bounded uncommitted tail") is applied exactly: refuse when the checkpoint is
+ * missing while data exists, or data is missing while the checkpoint exists (either direction of
+ * that mismatch is refused — never guessed as "trivially empty"), when any record inside the
+ * committed prefix fails to decode, or when more than one record's worth of bytes (more than {@link
+ * #MAX_RECORD_SIZE}) lies beyond it; otherwise an uncommitted tail of at most one record is logged
+ * once at {@code WARNING}, never read, and simply overwritten by the next {@link #append}/{@link
+ * #appendEmpty}. {@link #rebuild} is the separate, explicit, operator-invoked recovery path the
+ * interface's Javadoc describes for when {@link #open} refuses.
  */
 final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
 
@@ -69,7 +69,9 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
   private static final String CHECKPOINT_FILE = "ctx-ranges.ckpt";
   private static final System.Logger LOG = System.getLogger(TxRangeRootStoreFile.class.getName());
 
-  /** {@code start(8) + rootLen(1) + root(<= RAW_SINGLE_LEAF_SIZE)} — the largest possible record. */
+  /**
+   * {@code start(8) + rootLen(1) + root(<= RAW_SINGLE_LEAF_SIZE)} — the largest possible record.
+   */
   private static final int MAX_RECORD_SIZE = 8 + 1 + RAW_SINGLE_LEAF_SIZE;
 
   private final java.nio.channels.FileChannel data;
@@ -114,8 +116,9 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
    *     refuses (missing/CRC-invalid checkpoint, a checkpoint/data existence mismatch in either
    *     direction, a record inside the committed prefix that fails to decode, a wrong {@code
    *     networkMagic}, or more than one record's worth of bytes beyond the committed prefix) —
-   *     deliberately loud rather than silently discarding or fabricating history: corruption here is
-   *     an operator event (recoverable via {@link #rebuild}), not an ordinary {@code *_UNAVAILABLE}.
+   *     deliberately loud rather than silently discarding or fabricating history: corruption here
+   *     is an operator event (recoverable via {@link #rebuild}), not an ordinary {@code
+   *     *_UNAVAILABLE}.
    */
   static TxRangeRootStoreFile open(Path dir, int networkMagic) throws IOException {
     Files.createDirectories(dir);
@@ -131,8 +134,8 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
       throw new IOException(
           "ctx-ranges.ckpt is missing but ctx-ranges.bin exists -- refusing per the fail-closed"
               + " corruption policy (round-2 architect decision item 4, plan section 8): a missing"
-              + " checkpoint while data exists is never treated as 'trivially empty', since the data"
-              + " file may hold records this checkpoint's loss would silently discard. Run the"
+              + " checkpoint while data exists is never treated as 'trivially empty', since the"
+              + " data file may hold records this checkpoint's loss would silently discard. Run the"
               + " explicit rebuild operation (TxRangeRootStoreFile#rebuild) to recover.");
     }
     if (!dataExists) {
@@ -208,7 +211,9 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
           RangeRoot.decode(recordBytes);
         } catch (IllegalArgumentException e) {
           throw new IOException(
-              "ctx-ranges.bin: record " + i + " inside the committed prefix fails to decode: "
+              "ctx-ranges.bin: record "
+                  + i
+                  + " inside the committed prefix fails to decode: "
                   + e.getMessage(),
               e);
         }
@@ -260,8 +265,8 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
     }
   }
 
-  private static TxRangeRootStoreFile createFresh(Path dataPath, Path checkpointPath, int networkMagic)
-      throws IOException {
+  private static TxRangeRootStoreFile createFresh(
+      Path dataPath, Path checkpointPath, int networkMagic) throws IOException {
     java.nio.channels.FileChannel dataCh =
         java.nio.channels.FileChannel.open(
             dataPath,
@@ -283,16 +288,16 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
   }
 
   /**
-   * The explicit, operator-invoked recovery operation the frozen interface's class Javadoc describes
-   * ("Explicit rebuild", round-2 architect decision item 4): replays every complete record in {@code
-   * ctx-ranges.bin} from byte 0 — never trusting any existing {@code ctx-ranges.ckpt} — discards only
-   * the single trailing span that fails to decode as a complete record (logged at {@code WARNING}
-   * with its byte count), recomputes {@link #peaks()} exclusively through {@link
-   * MithrilMmr#appendLeaves}, and writes a fresh checkpoint whose {@code settledEnd} is the last
-   * surviving record's {@code end} (0 if none) — a lower bound only, never upward-adjusted (an empty
-   * window beyond the last record is unrecoverable from the data file alone). Not reachable from
-   * {@link #open} and never invoked automatically; a caller runs this only after {@link #open} has
-   * refused.
+   * The explicit, operator-invoked recovery operation the frozen interface's class Javadoc
+   * describes ("Explicit rebuild", round-2 architect decision item 4): replays every complete
+   * record in {@code ctx-ranges.bin} from byte 0 — never trusting any existing {@code
+   * ctx-ranges.ckpt} — discards only the single trailing span that fails to decode as a complete
+   * record (logged at {@code WARNING} with its byte count), recomputes {@link #peaks()} exclusively
+   * through {@link MithrilMmr#appendLeaves}, and writes a fresh checkpoint whose {@code settledEnd}
+   * is the last surviving record's {@code end} (0 if none) — a lower bound only, never
+   * upward-adjusted (an empty window beyond the last record is unrecoverable from the data file
+   * alone). Not reachable from {@link #open} and never invoked automatically; a caller runs this
+   * only after {@link #open} has refused.
    *
    * @throws IOException if {@code ctx-ranges.bin} itself does not exist or its header fails to
    *     validate — rebuild recovers a corrupt/missing checkpoint or an over-long uncommitted tail,
@@ -360,7 +365,13 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
           new Checkpoint(recordCount, settledEndRebuilt, toStorePeaks(rebuiltPeaks));
       atomicWriteCheckpoint(checkpointPath, rebuiltCheckpoint);
       return new TxRangeRootStoreFile(
-          dataCh, checkpointPath, networkMagic, recordCount, settledEndRebuilt, offset, rebuiltPeaks);
+          dataCh,
+          checkpointPath,
+          networkMagic,
+          recordCount,
+          settledEndRebuilt,
+          offset,
+          rebuiltPeaks);
     } catch (IOException | RuntimeException e) {
       closeQuietly(dataCh, e);
       throw e;
@@ -378,7 +389,9 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
     }
     if (start % BLOCK_RANGE_LENGTH != 0) {
       throw new IllegalArgumentException(
-          "append: start " + start + " is not a multiple of BLOCK_RANGE_LENGTH ("
+          "append: start "
+              + start
+              + " is not a multiple of BLOCK_RANGE_LENGTH ("
               + BLOCK_RANGE_LENGTH
               + ")");
     }
@@ -530,12 +543,12 @@ final class TxRangeRootStoreFile implements TxRangeRootStore, AutoCloseable {
   }
 
   /**
-   * The master-map leaf {@link #append} would compute for this range — {@code
-   * Blake2s256(ASCII "{start}-{end}" || root)} — exposed read-only (no store I/O, no state) for
-   * real-data vector tests that check one isolated historical range's leaf against a published
-   * proof without replaying an entire from-genesis history: the frozen interface's exact {@code
-   * start == settledEnd()} append contract (round-2 architect decision item 1) makes driving a real
-   * store to an arbitrary mainnet-scale {@code start} (e.g. block 14,022,495) via actual {@link
+   * The master-map leaf {@link #append} would compute for this range — {@code Blake2s256(ASCII
+   * "{start}-{end}" || root)} — exposed read-only (no store I/O, no state) for real-data vector
+   * tests that check one isolated historical range's leaf against a published proof without
+   * replaying an entire from-genesis history: the frozen interface's exact {@code start ==
+   * settledEnd()} append contract (round-2 architect decision item 1) makes driving a real store to
+   * an arbitrary mainnet-scale {@code start} (e.g. block 14,022,495) via actual {@link
    * #append}/{@link #appendEmpty} calls impractical for a unit test, even though the leaf formula
    * itself — what this method isolates — is exactly what is under test.
    */

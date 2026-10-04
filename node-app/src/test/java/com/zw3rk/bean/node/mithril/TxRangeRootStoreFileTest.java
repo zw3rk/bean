@@ -143,7 +143,8 @@ final class TxRangeRootStoreFileTest {
     // Round-2 item 2: mainnet blocks 0-3,299 are 220 consecutive empty windows; without this
     // primitive settledEnd could never advance past 0 for that whole prefix.
     try (TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, NETWORK_MAGIC)) {
-      for (long s = 0; s < 220 * (long) TxRangeRootStore.BLOCK_RANGE_LENGTH;
+      for (long s = 0;
+          s < 220 * (long) TxRangeRootStore.BLOCK_RANGE_LENGTH;
           s += TxRangeRootStore.BLOCK_RANGE_LENGTH) {
         store.appendEmpty(s);
       }

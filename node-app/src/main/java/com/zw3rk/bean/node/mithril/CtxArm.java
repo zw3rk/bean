@@ -47,7 +47,8 @@ import java.util.Optional;
  * whole signer (very likely {@code SeedPartsProvider}) and either have this class delegate to it or
  * drop {@link #cachedSeedParts} entirely — this class does not decide that here, since doing so
  * would mean constructing this class against a concrete {@code SeedPartsProvider} dependency S2 has
- * not yet wired (out of MW3's scope: this class is self-contained and unwired by design, see below).
+ * not yet wired (out of MW3's scope: this class is self-contained and unwired by design, see
+ * below).
  *
  * <p><b>Self-contained, not wired into the signer loop.</b> This is a standalone, independently
  * testable component (plan §5 MW3's own description) that owns its lifecycle ({@link #start()} /

@@ -346,7 +346,8 @@ final class VolatileTxTailTest {
   }
 
   @Test
-  void tailRefusesRatherThanWalkAnUnboundedSpan(@TempDir java.nio.file.Path dir) throws IOException {
+  void tailRefusesRatherThanWalkAnUnboundedSpan(@TempDir java.nio.file.Path dir)
+      throws IOException {
     // Round-2 findings (Medium): a settled frontier stuck far behind the beacon must never be
     // walked/retained without bound. The cap check happens before any chain access, so an empty
     // chain is enough to exercise it.

@@ -34,7 +34,6 @@ import java.nio.file.Path;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -46,8 +45,8 @@ import org.junit.jupiter.api.io.TempDir;
  * 64-byte root). A real case: mainnet range {@code [3300, 3315)} (block 3314's sole transaction).
  *
  * <p>Reuses the real-data vector {@code mithril/vectors/ctx-range-single-leaf-3300-3315.json}
- * (committed by S0b, fetched fresh and read-only 2026-10-04 — see that test's class Javadoc for full
- * provenance) read-only; this file does not modify it.
+ * (committed by S0b, fetched fresh and read-only 2026-10-04 — see that test's class Javadoc for
+ * full provenance) read-only; this file does not modify it.
  */
 final class VolatileTxTailSingleTxWindowTest {
 

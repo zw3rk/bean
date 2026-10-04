@@ -379,8 +379,8 @@ final class CtxMessageBuilderTest {
   // ---- a beacon below the live settled frontier uses rebuildPeaksAt (round-2 findings, Medium) --
 
   @Test
-  void entityPartsForABeaconBelowTheSettledFrontierUsesThePrefixNotTheLivePeaks(
-      @TempDir Path dir) throws IOException {
+  void entityPartsForABeaconBelowTheSettledFrontierUsesThePrefixNotTheLivePeaks(@TempDir Path dir)
+      throws IOException {
     ChainDb chainDb = newEmptyChainDb(dir);
     try {
       byte[] prevHash = new byte[0];
@@ -425,7 +425,8 @@ final class CtxMessageBuilderTest {
           leaves.add(k.h().getBytes(StandardCharsets.US_ASCII));
         }
         byte[] subRoot = MithrilMmr.computeRoot(leaves);
-        byte[] expectedMapLeaf = Blake2s.hash256("0-15".getBytes(StandardCharsets.US_ASCII), subRoot);
+        byte[] expectedMapLeaf =
+            Blake2s.hash256("0-15".getBytes(StandardCharsets.US_ASCII), subRoot);
 
         assertEquals(hex.formatHex(expectedMapLeaf), actualRootHex);
         // Non-vacuous: the WRONG answer (bagging today's three live peaks, what rootWithTail(empty)
@@ -493,7 +494,9 @@ final class CtxMessageBuilderTest {
       this.delegate = delegate;
     }
 
-    /** Append every one of {@code toAppend} to the real delegate the next time rootWithTail runs. */
+    /**
+     * Append every one of {@code toAppend} to the real delegate the next time rootWithTail runs.
+     */
     void injectBeforeNextRootWithTail(List<TxRangeRootStore.RangeRoot> toAppend) {
       this.pendingInjection = toAppend;
     }
@@ -576,8 +579,7 @@ final class CtxMessageBuilderTest {
         RacingStore racing = new RacingStore(delegate);
         // Simulate range [15,30) settling concurrently, between entityParts' first settledEnd()
         // read and the empty-tail rootWithTail() call the boundary beacon (bn=14) takes.
-        racing.injectBeforeNextRootWithTail(
-            List.of(new TxRangeRootStore.RangeRoot(15, hash(9))));
+        racing.injectBeforeNextRootWithTail(List.of(new TxRangeRootStore.RangeRoot(15, hash(9))));
 
         CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, racing, new FakeAggregator());
         ProtocolMessage parts = builder.entityParts(new Beacon.CardanoTransactions(1, 14));

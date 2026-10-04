@@ -69,14 +69,14 @@ import java.util.Optional;
  * plan's §5.3 describes is evidently not running (or the chain stalled), and materialising days' or
  * weeks' worth of blocks on a producer node is never the right response — the caller (via {@link
  * CtxMessageBuilder}) reports "not ready" for this tick instead. Within that bound, the walk itself
- * retains only each visited block's number and transaction hashes (an internal, lightweight record),
- * never the full {@link BlockSource} — in particular never its cloned {@code rawBlock} — so memory
- * is bounded by hash count, not by {@code (bn - settledEnd) × block size}; only the single current
- * {@link BlockSource} being decoded at each step is ever live at once. The same {@link
- * #MAX_TAIL_BLOCKS} bound also applies to the preliminary walk from the live tip down to the
- * beacon's top block (supervisor review): that span is never retained either, so an unbounded one is
- * a CPU cost only, not a memory one — but it is still unbounded, and paid in full on every attempt
- * for an old shadow beacon replayed while the live tip has moved far ahead of it.
+ * retains only each visited block's number and transaction hashes (an internal, lightweight
+ * record), never the full {@link BlockSource} — in particular never its cloned {@code rawBlock} —
+ * so memory is bounded by hash count, not by {@code (bn - settledEnd) × block size}; only the
+ * single current {@link BlockSource} being decoded at each step is ever live at once. The same
+ * {@link #MAX_TAIL_BLOCKS} bound also applies to the preliminary walk from the live tip down to the
+ * beacon's top block (supervisor review): that span is never retained either, so an unbounded one
+ * is a CPU cost only, not a memory one — but it is still unbounded, and paid in full on every
+ * attempt for an old shadow beacon replayed while the live tip has moved far ahead of it.
  */
 final class VolatileTxTail {
 
