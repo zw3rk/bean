@@ -109,6 +109,105 @@ final class CdbCacheExtenderTest {
   }
 
   @Test
+  void aClosedChannelSeenOnTheReadPathIsDroppedSoTheNextReadReopens(@TempDir Path dir)
+      throws IOException {
+    ImmutableDb db = store(dir.resolve("db"), 0, 0, 5, 12, 15, 22);
+    FileImmutableDigestCache[] first = {null};
+    int[] opens = {0};
+    CdbCacheExtender ex =
+        extender(
+            db,
+            () -> {
+              opens[0]++;
+              FileImmutableDigestCache c = FileImmutableDigestCache.open(dir.resolve("m"), 1);
+              if (first[0] == null) {
+                first[0] = c;
+              }
+              return c;
+            },
+            1,
+            new ArrayList<>());
+    ex.tick();
+    ex.tick();
+    assertEquals(1, opens[0]);
+    first[0].close(); // what an interrupt during a read leaves behind
+    assertThrows(RuntimeException.class, () -> ex.merkleRoot(0));
+    assertEquals(1, opens[0], "the failing read itself does not reopen");
+    assertEquals(32, ex.merkleRoot(0).length);
+    assertEquals(2, opens[0]);
+    assertEquals(2L, ex.contiguousFrom0());
+  }
+
+  @Test
+  void aClosedChannelOnTheDigestReadPathAlsoReopensOnTheNextCall(@TempDir Path dir)
+      throws IOException {
+    ImmutableDb db = store(dir.resolve("db"), 0, 0, 5, 12, 15, 22);
+    FileImmutableDigestCache[] first = {null};
+    int[] opens = {0};
+    CdbCacheExtender ex =
+        extender(
+            db,
+            () -> {
+              opens[0]++;
+              FileImmutableDigestCache c = FileImmutableDigestCache.open(dir.resolve("m"), 1);
+              if (first[0] == null) {
+                first[0] = c;
+              }
+              return c;
+            },
+            1,
+            new ArrayList<>());
+    ex.tick();
+    first[0].close();
+    assertThrows(RuntimeException.class, () -> ex.digest(0, ImmutableDigestCache.DigestKind.CHUNK));
+    assertTrue(ex.digest(0, ImmutableDigestCache.DigestKind.CHUNK).isPresent());
+    assertEquals(2, opens[0]);
+  }
+
+  @Test
+  void anInterruptedTickDoesNotRetryAndTheNextTickReopens(@TempDir Path dir) throws IOException {
+    ImmutableDb db = store(dir.resolve("db"), 0, 0, 5, 12, 15, 22);
+    // an interrupt arrives during the cache write: the thread stays interrupted, the channel dies
+    ImmutableDigestCache dying =
+        new ImmutableDigestCache() {
+          public Optional<byte[]> digest(long fileNo, DigestKind kind) {
+            return Optional.empty();
+          }
+
+          public void append(long chunkNo, Trio trio) throws IOException {
+            Thread.currentThread().interrupt();
+            throw new java.nio.channels.ClosedByInterruptException();
+          }
+
+          public long contiguousFrom0() {
+            return 0;
+          }
+
+          public byte[] merkleRoot(long upTo) {
+            return F;
+          }
+        };
+    int[] opens = {0};
+    CdbCacheExtender ex =
+        extender(
+            db,
+            () -> {
+              opens[0]++;
+              return opens[0] == 1 ? dying : FileImmutableDigestCache.open(dir.resolve("m"), 1);
+            },
+            1,
+            new ArrayList<>());
+    try {
+      assertThrows(IOException.class, ex::tick);
+    } finally {
+      Thread.interrupted();
+    }
+    assertEquals(1, opens[0], "no reopen while the thread is still interrupted");
+    assertEquals(1, ex.tick().appended());
+    assertEquals(2, opens[0]);
+  }
+
+  @Test
   void anOtherIoErrorPropagatesWithoutReopening(@TempDir Path dir) throws IOException {
     ImmutableDb db = store(dir.resolve("db"), 0, 0, 5, 12, 15, 22);
     ImmutableDigestCache failing =

@@ -140,7 +140,11 @@ public final class CdbCacheExtender implements ImmutableDigestCache {
 
   @Override
   public synchronized Optional<byte[]> digest(long fileNo, DigestKind kind) {
-    return live().digest(fileNo, kind);
+    try {
+      return live().digest(fileNo, kind);
+    } catch (RuntimeException e) {
+      throw dropIfClosed(e);
+    }
   }
 
   /** Always refused: only {@link #tick()} appends. */
@@ -156,7 +160,23 @@ public final class CdbCacheExtender implements ImmutableDigestCache {
 
   @Override
   public synchronized byte[] merkleRoot(long upTo) {
-    return live().merkleRoot(upTo);
+    try {
+      return live().merkleRoot(upTo);
+    } catch (RuntimeException e) {
+      throw dropIfClosed(e);
+    }
+  }
+
+  /**
+   * A closed channel on the read path leaves a dead cache that {@link #tick()} would not notice
+   * (with no chunk to append, no cache I/O happens): drop it so the next call reopens. The failure
+   * itself still propagates.
+   */
+  private RuntimeException dropIfClosed(RuntimeException e) {
+    if (isClosedChannel(e)) {
+      discardCache();
+    }
+    return e;
   }
 
   private void discardCache() {
