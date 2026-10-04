@@ -195,7 +195,7 @@ public final class SettledRangeAppender {
                   + "): it was pruned or starts later; the backfill must hand over at a"
                   + " "
                   + len
-                  + "-block boundary at or before the store's first block");
+                  + "-block boundary at or after the store's first block");
         }
         window.add(b.get());
       }

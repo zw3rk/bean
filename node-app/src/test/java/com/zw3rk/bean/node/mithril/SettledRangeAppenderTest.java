@@ -228,6 +228,9 @@ final class SettledRangeAppenderTest {
     Result r = appender(store, blocks, 100, new ArrayList<>()).tick();
     assertEquals(State.BLOCKED, r.state());
     assertTrue(store.calls.isEmpty());
+    // the remedy is a backfill up to 45 (first boundary >= 40), never one "at or before" 40
+    String reason = r.reason().orElseThrow();
+    assertTrue(reason.contains("at or after the store's first block"), reason);
   }
 
   @Test
