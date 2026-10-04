@@ -209,5 +209,13 @@ public record BackfillCursor(
       ch.force(true);
     }
     Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    // Make the rename durable too. A filesystem that cannot force a directory is tolerated: the
+    // stores absorb a cursor one chunk behind idempotently.
+    try (FileChannel dir =
+        FileChannel.open(path.toAbsolutePath().getParent(), StandardOpenOption.READ)) {
+      dir.force(true);
+    } catch (UnsupportedOperationException | java.nio.file.AccessDeniedException ignored) {
+      // not forceable here
+    }
   }
 }
