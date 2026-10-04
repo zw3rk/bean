@@ -107,6 +107,9 @@ public final class FileImmutableDigestCache implements ImmutableDigestCache, Aut
     if (!sidecarExists && (!Files.exists(binPath) || Files.size(binPath) < HEADER_SIZE)) {
       return create(binPath, sidecarPath, networkMagic);
     }
+    if (!Files.exists(binPath)) {
+      throw refuse(binPath, "is missing but " + SIDECAR_FILE_NAME + " exists");
+    }
     FileChannel channel =
         FileChannel.open(binPath, StandardOpenOption.READ, StandardOpenOption.WRITE);
     try {
