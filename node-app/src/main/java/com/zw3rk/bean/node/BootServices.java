@@ -29,16 +29,15 @@ import com.zw3rk.bean.diagnostics.checkpoint.SettledLedgerCheckpointer;
 import com.zw3rk.bean.ledger.conway.Ratio;
 import com.zw3rk.bean.ledger.conway.Relay;
 import com.zw3rk.bean.ledger.conway.ScriptPurposePlan;
-import com.zw3rk.bean.ledger.conway.SlotTime;
 import com.zw3rk.bean.ledger.conway.StrictWireValidation;
 import com.zw3rk.bean.network.mux.NodeFatal;
 import com.zw3rk.bean.network.protocols.Point;
 import com.zw3rk.bean.network.protocols.era.Era;
-import com.zw3rk.bean.network.protocols.relay.RelayServer;
 import com.zw3rk.bean.node.forge.PoolKeys;
 import com.zw3rk.bean.node.forge.ProducerService;
 import com.zw3rk.bean.node.genesis.ShelleyGenesis;
 import com.zw3rk.bean.node.leios.LeiosCertObservation;
+import com.zw3rk.bean.node.localclient.LedgerReadGate;
 import com.zw3rk.bean.node.mithril.MithrilSignerLoop;
 import com.zw3rk.bean.node.mithril.MithrilSignerService;
 import com.zw3rk.bean.node.relay.ChainDbChainReader;
@@ -47,14 +46,12 @@ import com.zw3rk.bean.observability.tip.TipEventSinkContextV1;
 import com.zw3rk.bean.observability.tip.TipEventSinkProviderV1;
 import com.zw3rk.bean.observability.tip.TipEventSinkV1;
 import com.zw3rk.bean.storage.ChainDb;
-import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -80,8 +77,8 @@ final class BootServices {
   private BootServices() {}
 
   /**
-   * Boot stage: the #75 startup health check for the no-gap invariant (overlay point never past
-   * the durable chain-store tip). Extracted verbatim from {@link FullNodeMain#run}.
+   * Boot stage: the #75 startup health check for the no-gap invariant (overlay point never past the
+   * durable chain-store tip). Extracted verbatim from {@link FullNodeMain#run}.
    */
   static void logUtxoOverlayHealth(LiveUtxo snapshotUtxo, ChainDb chainDb) {
     // #75 — startup health check for the no-gap invariant: the UTxO overlay point must never exceed
@@ -109,12 +106,11 @@ final class BootServices {
   }
 
   /**
-   * Boot stage: the GetSystemStart millis the N2C dispatcher replies with — the genesis instant
-   * for exactly the magics SlotTime's table does not name. Extracted verbatim from {@link
+   * Boot stage: the GetSystemStart millis the N2C dispatcher replies with — the genesis instant for
+   * exactly the magics SlotTime's table does not name. Extracted verbatim from {@link
    * FullNodeMain#run}.
    */
-  static Long n2cSystemStartMillis(
-      NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
+  static Long n2cSystemStartMillis(NetworkTarget target, Optional<ShelleyGenesis> shelleyGenesis) {
     // N2C GetSystemStart: SlotTime's magic table names only preprod/mainnet/preview and falls back
     // to preview for anything else, so magic-164 (leios "musashi") used to report preview's
     // 2022-10-25 while the node's own slot clock ran on the genesis instant. Hand the genesis
@@ -154,8 +150,8 @@ final class BootServices {
   }
 
   /**
-   * Boot stage: the always-on 30s memory self-report, which also re-prints the σ-fold census
-   * alarm once a tracker is published. Extracted verbatim from {@link FullNodeMain#run}.
+   * Boot stage: the always-on 30s memory self-report, which also re-prints the σ-fold census alarm
+   * once a tracker is published. Extracted verbatim from {@link FullNodeMain#run}.
    */
   static void startMemoryReportLoop(
       AtomicBoolean running,
@@ -316,8 +312,8 @@ final class BootServices {
   }
 
   /**
-   * Boot stage: the bean-native Mithril signer (--mithril-sign, default OFF), started once the
-   * σ source and the settled store are ready. Extracted verbatim from {@link FullNodeMain#run}.
+   * Boot stage: the bean-native Mithril signer (--mithril-sign, default OFF), started once the σ
+   * source and the settled store are ready. Extracted verbatim from {@link FullNodeMain#run}.
    */
   static void startMithrilSigner(
       NodeConfig cfg,
@@ -360,7 +356,14 @@ final class BootServices {
               target.magic(),
               poolKeysDirs,
               mithrilCurrentSlot,
-              dbDir);
+              dbDir,
+              // S2b: the volatile tip and the live ledger, read-only, for the opt-in entities.
+              new MithrilSignerService.EntityInputs(
+                  chainDb,
+                  ledgerStateTracker == null
+                      ? null
+                      : LedgerReadGate.over(ledgerStateTracker, ledgerStateTracker::ledgerState)),
+              com.zw3rk.bean.node.mithril.MithrilEntityFlags.fromSystemProperties());
       // A-MED-22 (related Low): hand the signer's stop to the ORDERED node-shutdown hook instead
       // of registering a second hook. Independent hooks run concurrently, so a
       // "mithril-signer-shutdown" thread could still be reading the ImmutableDb while
@@ -428,8 +431,7 @@ final class BootServices {
                       String top =
                           result.divergences().stream()
                               .sorted(
-                                  (a, b) ->
-                                      Long.compare(Math.abs(b.delta()), Math.abs(a.delta())))
+                                  (a, b) -> Long.compare(Math.abs(b.delta()), Math.abs(a.delta())))
                               .limit(8)
                               .map(d -> d.credential() + " Δ=" + d.delta())
                               .collect(java.util.stream.Collectors.joining(", "));
@@ -453,14 +455,11 @@ final class BootServices {
                       utxoForCheck.forEachLiveOutput(
                           (in, addr, coin) -> {
                             var c =
-                                com.zw3rk.bean.ledger.conway.Addresses.stakeCredentialOf(
-                                    addr);
+                                com.zw3rk.bean.ledger.conway.Addresses.stakeCredentialOf(addr);
                             if (c != null
                                 && java.util.HexFormat.of().formatHex(c.hash()).equals(watch)) {
                               off.put(
-                                  java.util.HexFormat.of().formatHex(in.txId())
-                                      + "#"
-                                      + in.index(),
+                                  java.util.HexFormat.of().formatHex(in.txId()) + "#" + in.index(),
                                   coin);
                             }
                           });
@@ -492,12 +491,7 @@ final class BootServices {
                           String.format(
                               "[outref-diff] epoch %d cred %s: offheap=%d incr=%d MISSING=%d"
                                   + " EXTRA=%d",
-                              epoch,
-                              watch,
-                              off.size(),
-                              inc.size(),
-                              missing.size(),
-                              extra.size()));
+                              epoch, watch, off.size(), inc.size(), missing.size(), extra.size()));
                       missing.stream()
                           .limit(12)
                           .forEach(
@@ -532,8 +526,8 @@ final class BootServices {
   }
 
   /**
-   * Boot stage: --tip-sink-api-key discovery of the optional external tip-event sinks.
-   * Extracted verbatim from {@link FullNodeMain#run}.
+   * Boot stage: --tip-sink-api-key discovery of the optional external tip-event sinks. Extracted
+   * verbatim from {@link FullNodeMain#run}.
    */
   static void startTipEventSinks(
       NodeConfig cfg,
@@ -579,8 +573,7 @@ final class BootServices {
             LOG.log(
                 System.Logger.Level.INFO,
                 String.format(
-                    "📡 tip-sink: reporting tip health through %d external sink(s)",
-                    sinks.size()));
+                    "📡 tip-sink: reporting tip health through %d external sink(s)", sinks.size()));
           }
         }
       }
@@ -608,8 +601,7 @@ final class BootServices {
     // startup).
     if (producerMode) {
       int runMajor =
-          ProducerWiring.resolveForgeProtocolMajor(
-              cfg.producerProtocolMajor(), snapshotStateBytes);
+          ProducerWiring.resolveForgeProtocolMajor(cfg.producerProtocolMajor(), snapshotStateBytes);
       Optional<Era> runEra = Era.forProtocolMajor(runMajor);
       ProducerService.recordRun(
           producerMode,
@@ -677,8 +669,8 @@ final class BootServices {
   }
 
   /**
-   * Boot stage: the --leadership-ical per-epoch schedule emitter. Extracted verbatim from
-   * {@link FullNodeMain#run}; the η source it runs on is resolved by the caller.
+   * Boot stage: the --leadership-ical per-epoch schedule emitter. Extracted verbatim from {@link
+   * FullNodeMain#run}; the η source it runs on is resolved by the caller.
    */
   static void startLeadershipScheduleEmitter(
       Path leadershipIcal,
@@ -721,12 +713,10 @@ final class BootServices {
         // adoption 693 s during the epoch-302 emission, preprod 2026-07-18).
         LeadershipScheduleEmitter.emitterLoopThread(
                 () -> {
-                  long emittedCur =
-                      Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
+                  long emittedCur = Long.MIN_VALUE; // last epoch whose CURRENT schedule was written
                   long emittedNext =
                       Long.MIN_VALUE; // last epoch whose NEXT (cur+1) schedule went out
-                  long withheldNext =
-                      Long.MIN_VALUE; // last epoch we logged a "next withheld" for
+                  long withheldNext = Long.MIN_VALUE; // last epoch we logged a "next withheld" for
                   while (running.get()) {
                     long cur = nonces.currentEpoch();
                     byte[] curEta = cur != Long.MIN_VALUE ? nonces.forEpoch(cur) : null;
@@ -791,8 +781,7 @@ final class BootServices {
                         if (r == LeadershipScheduleEmitter.Result.EMITTED) {
                           emittedNext = cur;
                         } else if (cur != withheldNext) {
-                          withheldNext =
-                              cur; // log the withholding once per epoch, not every poll
+                          withheldNext = cur; // log the withholding once per epoch, not every poll
                           LOG.log(
                               System.Logger.Level.INFO,
                               String.format(
@@ -830,8 +819,8 @@ final class BootServices {
   }
 
   /**
-   * Boot stage: the producer's periodic registered-relay self-health probe. Extracted verbatim
-   * from {@link FullNodeMain#run}.
+   * Boot stage: the producer's periodic registered-relay self-health probe. Extracted verbatim from
+   * {@link FullNodeMain#run}.
    */
   static void startRelaySelfCheck(
       boolean producerMode,
@@ -878,8 +867,7 @@ final class BootServices {
                         poolId =
                             HexFormat.of()
                                 .formatHex(
-                                    Blake2b.hash224(
-                                        PoolKeys.loadFrom(dir).coldVerificationKey()));
+                                    Blake2b.hash224(PoolKeys.loadFrom(dir).coldVerificationKey()));
                       } catch (Exception e) {
                         continue; // not a pool-key dir
                       }
@@ -960,8 +948,7 @@ final class BootServices {
           blockValidator == null || ledgerGateMode == MultiPeerBranchLedgerGate.Mode.OFF
               ? System.Logger.Level.WARNING
               : System.Logger.Level.INFO,
-          " "
-              + MultiPeerBranchLedgerGate.installReport(ledgerGateMode, blockValidator != null));
+          " " + MultiPeerBranchLedgerGate.installReport(ledgerGateMode, blockValidator != null));
     }
     LOG.log(
         System.Logger.Level.INFO,
@@ -1008,8 +995,7 @@ final class BootServices {
   }
 
   /** Discover one optional destination without coupling this node artifact to its provider. */
-  static List<TipEventSinkV1> loadTipEventSinks(
-      String providerId, TipEventSinkContextV1 context) {
+  static List<TipEventSinkV1> loadTipEventSinks(String providerId, TipEventSinkContextV1 context) {
     List<TipEventSinkV1> sinks = new java.util.ArrayList<>();
     try {
       for (TipEventSinkProviderV1 provider : ServiceLoader.load(TipEventSinkProviderV1.class)) {

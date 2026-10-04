@@ -38,24 +38,19 @@ import java.util.Optional;
  * and these parts are constant within an epoch; {@link #cachedSeedParts} answers from memory once
  * the first fetch for an epoch succeeds.
  *
- * <p><b>Integration hazard, not an MW3 bug (round-2 findings, Low) — flagged for S2.</b> {@link
- * #cachedSeedParts} is a SECOND seed-parts source, parallel to MW6's {@code SeedPartsProvider},
- * which does not share MW6's M2 fix (sourcing {@code next_protocol_parameters} from {@code
- * protocol-configuration(E)} rather than the stale {@code /epoch-settings} reading). If S2 wires
- * this cache into the signer loop instead of {@code SeedPartsProvider}, the M2 regression it fixed
- * could silently return for CTx specifically. S2 must pick exactly one seed-parts source for the
- * whole signer (very likely {@code SeedPartsProvider}) and either have this class delegate to it or
- * drop {@link #cachedSeedParts} entirely — this class does not decide that here, since doing so
- * would mean constructing this class against a concrete {@code SeedPartsProvider} dependency S2 has
- * not yet wired (out of MW3's scope: this class is self-contained and unwired by design, see
- * below).
+ * <p><b>Seed parts (S2b, plan section 9 ruling).</b> {@link #cachedSeedParts} is a SECOND
+ * seed-parts source parallel to {@code SeedPartsProvider} and does not carry its M2 fix, so S2b
+ * does <b>not</b> use it: {@code MithrilEntityRuntime} takes every entity's seed parts from {@code
+ * LiveSignerContext} (certificate first, then the local computation whose {@code
+ * next_protocol_parameters} comes from {@code SeedPartsProvider}). The method stays only because
+ * existing tests pin it; it is deprecated, has no caller in main code, and a later cleanup removes
+ * it together with those tests.
  *
- * <p><b>Self-contained, not wired into the signer loop.</b> This is a standalone, independently
- * testable component (plan §5 MW3's own description) that owns its lifecycle ({@link #start()} /
- * {@link #close()}) and a single daemon thread; S2 is the one that constructs it with a real {@link
- * ChainDb} and {@link SignerAggregatorClient} and connects {@link TipArmedListener#onArm} to the
- * signer loop's tick. It never touches {@link MithrilSignerLoop}, {@link LiveSignerContext}, {@link
- * MithrilSignerService} or {@code BootServices} (out of MW3's scope — those change only in S2).
+ * <p><b>Self-contained.</b> A standalone, independently testable component (plan §5 MW3) that owns
+ * its lifecycle ({@link #start()} / {@link #close()}) and a single daemon thread. {@code
+ * MithrilEntityRuntime} constructs it with the node's {@link ChainDb} and connects {@link
+ * TipArmedListener#onArm} to a non-blocking request for a CTx run, so the arm thread never does
+ * signing work itself.
  */
 final class CtxArm implements AutoCloseable {
 
@@ -167,6 +162,7 @@ final class CtxArm implements AutoCloseable {
    * no certificate for {@code epoch} yet, or is unreachable right now — not an error, just "not
    * cached yet."
    */
+  @Deprecated
   Optional<ProtocolMessage> cachedSeedParts(long epoch) {
     SeedPartsCache cached = cachedSeedParts; // one read of the volatile — atomic snapshot
     if (cached != null && cached.epoch() == epoch) {

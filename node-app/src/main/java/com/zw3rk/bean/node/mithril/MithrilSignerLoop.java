@@ -18,6 +18,7 @@ package com.zw3rk.bean.node.mithril;
 
 import com.zw3rk.bean.diagnostics.mithril.ProtocolMessage;
 import com.zw3rk.bean.network.mux.NodeFatal;
+import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
 import java.lang.System.Logger.Level;
 import java.time.Duration;
 import java.util.Arrays;
@@ -370,6 +371,10 @@ public final class MithrilSignerLoop {
   private final MithrilSignerKeyCustody custody;
   private final SignerContext context;
   private final Config config;
+  private final LotteryParamsSource lottery;
+
+  /** The new entities' runtime, or null when every one is OFF (the default): no new code runs. */
+  private final MithrilEntityRuntime entities;
 
   // Mutable loop state, confined to the single signer thread (never shared). registeredEpoch tracks
   // the last REGISTRATION (recording) epoch we posted for — the aggregator-advertised current epoch
@@ -377,7 +382,9 @@ public final class MithrilSignerLoop {
   // on bean's local ledger epoch. The two lastSigned* markers dedupe re-signing an entity's beacon
   // within a round (CardanoDatabase keys on the immutable file number; MithrilStakeDistribution,
   // whose beacon is only the epoch, keys on the signing epoch itself).
-  private long registeredEpoch = -1;
+  // registeredEpoch is volatile only so the entity worker can read "has the loop registered this
+  // round"; it is still written by the loop thread alone.
+  private volatile long registeredEpoch = -1;
   private long lastSignedImmutableFile = -1;
   private long lastSignedMsdEpoch = -1;
   private volatile Thread thread;
@@ -395,11 +402,36 @@ public final class MithrilSignerLoop {
       MithrilSignerKeyCustody custody,
       SignerContext context,
       Config config) {
+    this(observer, aggregator, custody, context, config, null, null);
+  }
+
+  /**
+   * As the public constructor, with the S2b collaborators: the lottery-parameter source (shared
+   * with the entity runtime; {@code null} builds the default over {@code aggregator}) and the
+   * runtime of the new entities ({@code null} when all are OFF — the loop then behaves exactly as
+   * before S2b).
+   */
+  MithrilSignerLoop(
+      MithrilChainObserver observer,
+      SignerAggregatorClient aggregator,
+      MithrilSignerKeyCustody custody,
+      SignerContext context,
+      Config config,
+      LotteryParamsSource lottery,
+      MithrilEntityRuntime entities) {
     this.observer = observer;
     this.aggregator = aggregator;
     this.custody = custody;
     this.context = context;
     this.config = config;
+    this.lottery =
+        lottery != null ? lottery : new LotteryParamsSource(new SeedPartsProvider(aggregator));
+    this.entities = entities;
+  }
+
+  /** Whether the loop has registered the aggregator's round whose recording epoch is given. */
+  boolean registeredAt(long recordingEpoch) {
+    return registeredEpoch == recordingEpoch;
   }
 
   /**
@@ -409,6 +441,9 @@ public final class MithrilSignerLoop {
   public synchronized void start() {
     if (thread != null) {
       return;
+    }
+    if (entities != null) {
+      entities.start();
     }
     thread =
         Thread.ofVirtual()
@@ -465,6 +500,11 @@ public final class MithrilSignerLoop {
       // The shutdown thread itself was interrupted: give up the wait, keep the flag, report truth.
       Thread.currentThread().interrupt();
       exited = !running.isAlive();
+    }
+    if (entities != null) {
+      // The entity worker is separate from the tick thread; it stops on the same bound and closes
+      // its stores only once it is gone, so a late store close can never race a digest read.
+      exited &= entities.stopAndJoin(timeout);
     }
     if (exited) {
       // Only now is the loop really stopped; leaving the field set on a timeout keeps start() from
@@ -534,10 +574,28 @@ public final class MithrilSignerLoop {
       //    store — so a snapshot node still signs MSD. The params come from the epoch-settings read
       //    above (same k/m/phi_f for every entity), so /epoch-settings is fetched once per tick.
       SignerAggregatorClient.AggregatorFeatures features = aggregator.features();
-      SignerAggregatorClient.ProtocolParams params = epochSettings.params();
+      // S2b (plan §3 M2, §9): the lottery parameters are protocol-configuration(E-1), the legacy
+      // /epoch-settings value only when the aggregator has none (equal on mainnet, so unchanged).
+      SignerAggregatorClient.ProtocolParams params =
+          lottery.forEpoch(signingEpoch, epochSettings.params());
       TickOutcome msd = signMithrilStakeDistribution(signingEpoch, features, params);
-      TickOutcome cdb = signCardanoDatabase(signingEpoch, features, params);
-      return moreSignificant(msd, cdb);
+      // CardanoDatabase: the legacy from-genesis path runs unless the new cache-backed entity is
+      // switched on (SHADOW or SIGN); then the entity runtime owns it.
+      TickOutcome cdb =
+          entities != null && entities.mode(SignedEntityKind.CARDANO_DATABASE) != Mode.OFF
+              ? TickOutcome.NO_OPEN_MESSAGE
+              : signCardanoDatabase(signingEpoch, features, params);
+      TickOutcome result = moreSignificant(msd, cdb);
+      if (entities != null) {
+        // Never blocks: the entity worker runs on its own thread, so nothing it does (a throw, a
+        // hang) can delay this tick's MSD signing or the next one.
+        entities.kick();
+        Optional<TickOutcome> entity = entities.drain();
+        if (entity.isPresent()) {
+          result = moreSignificant(result, entity.get());
+        }
+      }
+      return result;
     } catch (Exception e) {
       // Fail-safe: a signer error is never fatal to the node — log and retry next cycle.
       LOG.log(Level.WARNING, "mithril: signer tick failed (will retry next cycle)", e);
@@ -621,6 +679,9 @@ public final class MithrilSignerLoop {
       throws java.io.IOException {
     if (config.requireEntityAdvertised() && !features.signs(MITHRIL_STAKE_DISTRIBUTION)) {
       return TickOutcome.ENTITY_NOT_ADVERTISED;
+    }
+    if (entities != null && !entities.msdSigns()) {
+      return TickOutcome.SHADOW_ONLY; // msd.mode=shadow: the runtime compares, nothing is posted
     }
     Optional<SeedParts> open = context.openMithrilStakeDistributionMessage(epoch);
     if (open.isEmpty()) {

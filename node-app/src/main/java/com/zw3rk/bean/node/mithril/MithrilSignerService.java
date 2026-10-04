@@ -21,6 +21,8 @@ import com.zw3rk.bean.crypto.Blake2b;
 import com.zw3rk.bean.ledger.conway.PoolDistributionSource;
 import com.zw3rk.bean.network.protocols.era.Era;
 import com.zw3rk.bean.node.forge.PoolKeys;
+import com.zw3rk.bean.node.localclient.LedgerReadGate;
+import com.zw3rk.bean.storage.ChainDb;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.lang.System.Logger.Level;
 import java.nio.file.Path;
@@ -32,19 +34,19 @@ import java.util.function.LongSupplier;
 /**
  * The in-package factory that wires the S4 signer's package-private collaborators into a running
  * {@link MithrilSignerLoop} and starts it on its own virtual thread — the last S4 residual ({@code
- * lode/plan/bean-native-mithril.md} §6.4 item 4). {@link FullNodeMain} calls {@link #startIfEnabled}
- * once, with only the handful of running-node inputs it already holds; everything else (the
- * key custody, the durable keystore, the {@link LiveSignerContext}, the HTTP aggregator client) is
- * assembled here so the node's main path stays free of Mithril detail.
+ * lode/plan/bean-native-mithril.md} §6.4 item 4). {@link FullNodeMain} calls {@link
+ * #startIfEnabled} once, with only the handful of running-node inputs it already holds; everything
+ * else (the key custody, the durable keystore, the {@link LiveSignerContext}, the HTTP aggregator
+ * client) is assembled here so the node's main path stays free of Mithril detail.
  *
  * <h2>Fail-safe by construction</h2>
  *
  * The signer must <b>never</b> destabilise forging/follow ({@code RuntimeError::is_critical}
  * discipline). Two layers guarantee it: (1) any misconfiguration or key-load failure at startup is
- * <b>logged and swallowed</b> — {@link #startIfEnabled} returns {@link Optional#empty()} and the node
- * runs exactly as if {@code --mithril-sign} were off; (2) once running, every loop tick catches its
- * own errors ({@link MithrilSignerLoop.TickOutcome#ERROR}). The loop is opt-in ({@code --mithril-sign}
- * defaults off) and owner-gated like the forge-enforce flip.
+ * <b>logged and swallowed</b> — {@link #startIfEnabled} returns {@link Optional#empty()} and the
+ * node runs exactly as if {@code --mithril-sign} were off; (2) once running, every loop tick
+ * catches its own errors ({@link MithrilSignerLoop.TickOutcome#ERROR}). The loop is opt-in ({@code
+ * --mithril-sign} defaults off) and owner-gated like the forge-enforce flip.
  */
 public final class MithrilSignerService {
 
@@ -54,8 +56,8 @@ public final class MithrilSignerService {
 
   /**
    * Assemble and start the signer loop iff {@code enabled}. On any missing/invalid configuration
-   * (blank aggregator/party-id, no pool keys, a party-id that does not match the loaded opcert's cold
-   * key) this <b>logs the reason and returns empty</b> without starting anything — the node is
+   * (blank aggregator/party-id, no pool keys, a party-id that does not match the loaded opcert's
+   * cold key) this <b>logs the reason and returns empty</b> without starting anything — the node is
    * unaffected. The returned loop, if present, should be {@link
    * MithrilSignerLoop#stopAndJoin(java.time.Duration) stopped and joined} on shutdown, before
    * anything closes the stores a tick reads.
@@ -84,6 +86,45 @@ public final class MithrilSignerService {
       List<Path> poolKeysDirs,
       LongSupplier currentSlot,
       Path dbDir) {
+    return startIfEnabled(
+        enabled,
+        aggregatorBaseUrl,
+        partyId,
+        stakeSource,
+        immutableDb,
+        networkMagic,
+        poolKeysDirs,
+        currentSlot,
+        dbDir,
+        null,
+        MithrilEntityFlags.fromSystemProperties());
+  }
+
+  /**
+   * The node parts the new entities read beyond what MSD needs (plan section 9): the {@link
+   * ChainDb} (volatile tip for CTx and the CSD guard, ancestor walks) and the {@link
+   * LedgerReadGate} over the live ledger (the CSD mark). Both are read-only.
+   */
+  public record EntityInputs(ChainDb chainDb, LedgerReadGate ledgerGate) {}
+
+  /**
+   * As the nine-argument form, plus the S2b entity wiring: {@code entityInputs} and the per-entity
+   * {@code flags}. With every new entity OFF and MSD at SIGN (the defaults) nothing new is built
+   * and no new store is opened. A flag asking for an entity whose inputs are missing is logged at
+   * ERROR and that entity reports UNAVAILABLE; MSD is never affected.
+   */
+  public static Optional<MithrilSignerLoop> startIfEnabled(
+      boolean enabled,
+      String aggregatorBaseUrl,
+      String partyId,
+      PoolDistributionSource stakeSource,
+      ImmutableDb immutableDb,
+      long networkMagic,
+      List<Path> poolKeysDirs,
+      LongSupplier currentSlot,
+      Path dbDir,
+      EntityInputs entityInputs,
+      MithrilEntityFlags flags) {
     if (!enabled) {
       return Optional.empty();
     }
@@ -147,12 +188,10 @@ public final class MithrilSignerService {
       return Optional.empty();
     }
 
-    String signingPoolIdHex =
-        HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
+    String signingPoolIdHex = HexFormat.of().formatHex(Blake2b.hash224(keys.coldVerificationKey()));
 
     try {
-      MithrilSignerKeyStore keyStore =
-          new MithrilSignerKeyStore(dbDir.resolve("mithril-signer"));
+      MithrilSignerKeyStore keyStore = new MithrilSignerKeyStore(dbDir.resolve("mithril-signer"));
       MithrilSignerKeyCustody custody =
           MithrilSignerKeyCustody.forForgeKeys(
               keys.kes(), keys.opcert(), keys.coldVerificationKey(), partyId, keyStore);
@@ -165,9 +204,36 @@ public final class MithrilSignerService {
       LiveSignerContext context =
           new LiveSignerContext(
               observer, aggregator, immutableDb, chunkInfo, currentSlot, signingPoolIdHex);
+      // The new entities, built inside this isolation and only if a flag asks for one. The loop
+      // does not exist yet when the runtime is built, so it asks the holder who has registered.
+      MithrilSignerLoop.Config loopConfig = MithrilSignerLoop.Config.defaults();
+      LotteryParamsSource lottery = new LotteryParamsSource(new SeedPartsProvider(aggregator));
+      java.util.concurrent.atomic.AtomicReference<MithrilSignerLoop> loopRef =
+          new java.util.concurrent.atomic.AtomicReference<>();
+      Optional<MithrilEntityRuntime> entities =
+          MithrilEntityWiring.build(
+              new MithrilEntityWiring.Inputs(
+                  flags,
+                  aggregator,
+                  observer,
+                  custody,
+                  context,
+                  lottery,
+                  recordingEpoch -> {
+                    MithrilSignerLoop l = loopRef.get();
+                    return l != null && l.registeredAt(recordingEpoch);
+                  },
+                  entityInputs == null ? null : entityInputs.chainDb(),
+                  entityInputs == null ? null : entityInputs.ledgerGate(),
+                  immutableDb,
+                  chunkInfo,
+                  networkMagic,
+                  dbDir.resolve("mithril"),
+                  loopConfig.requireEntityAdvertised()));
       MithrilSignerLoop loop =
           new MithrilSignerLoop(
-              observer, aggregator, custody, context, MithrilSignerLoop.Config.defaults());
+              observer, aggregator, custody, context, loopConfig, lottery, entities.orElse(null));
+      loopRef.set(loop);
       loop.start();
       LOG.log(
           Level.INFO,
@@ -188,10 +254,11 @@ public final class MithrilSignerService {
   }
 
   /**
-   * The pool-keys dir whose cold verification key hashes to {@code expectedPoolIdHex} (the party-id's
-   * pool id). A <b>strict</b> match is required — a producer running several pools never signs
-   * Mithril for the wrong one, and a single-pool producer that passed the wrong party-id is refused
-   * rather than silently signing as a mismatched identity. Returns null if none matches / none loads.
+   * The pool-keys dir whose cold verification key hashes to {@code expectedPoolIdHex} (the
+   * party-id's pool id). A <b>strict</b> match is required — a producer running several pools never
+   * signs Mithril for the wrong one, and a single-pool producer that passed the wrong party-id is
+   * refused rather than silently signing as a mismatched identity. Returns null if none matches /
+   * none loads.
    */
   private static PoolKeys loadPoolKeysFor(List<Path> poolKeysDirs, String expectedPoolIdHex) {
     HexFormat hex = HexFormat.of();

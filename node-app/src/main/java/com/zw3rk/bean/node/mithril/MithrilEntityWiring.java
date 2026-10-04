@@ -1,0 +1,217 @@
+/*
+ * Copyright 2026 zw3rk pte. ltd.
+ * Copyright 2026 Moritz Angermann <moritz@zw3rk.com>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.zw3rk.bean.node.mithril;
+
+import com.zw3rk.bean.consensus.runtime.EpochSchedule;
+import com.zw3rk.bean.node.localclient.LedgerReadGate;
+import com.zw3rk.bean.node.mithril.MithrilEntityFlags.Mode;
+import com.zw3rk.bean.storage.ChainDb;
+import com.zw3rk.bean.storage.ImmutableDb;
+import com.zw3rk.bean.storage.ImmutableDb.StoredBlock;
+import java.lang.System.Logger.Level;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.LongPredicate;
+
+/**
+ * Builds the {@link MithrilEntityRuntime} of the new entities from the node's own parts, and ONLY
+ * what the flags ask for: with every new entity {@link Mode#OFF} (the default) and MSD at {@link
+ * Mode#SIGN} nothing is built and no store or file is opened. Every store opens inside its own
+ * try/catch, so a corrupt ledger, policy, range store or digest cache costs that entity (logged at
+ * ERROR) and never the node or MSD (plan section 2 decision 5); {@link MithrilSignerService} calls
+ * this inside its own isolation as well.
+ *
+ * <p>Layout under {@code <db>/mithril}: {@code ledger/} ({@link FileBeaconLedger}), {@code policy/}
+ * ({@link EntityPolicy}), {@code ctx-ranges.*} ({@link TxRangeRootStoreFile}), {@code
+ * cdb-digests.bin*} ({@link FileImmutableDigestCache}).
+ */
+final class MithrilEntityWiring {
+
+  private static final System.Logger LOG = System.getLogger(MithrilEntityWiring.class.getName());
+
+  /** Windows the range appender may take per run (15 block decodes each). */
+  static final int APPENDER_WINDOWS_PER_RUN = 8;
+
+  /** Chunks the digest extender may append per run (the 1..2 the maintainer allows). */
+  static final int EXTENDER_CHUNKS_PER_RUN = 2;
+
+  private MithrilEntityWiring() {}
+
+  /** The node's parts the entities read; the nullable ones are only needed by some entities. */
+  record Inputs(
+      MithrilEntityFlags flags,
+      SignerAggregatorClient aggregator,
+      MithrilChainObserver observer,
+      MithrilSignerKeyCustody custody,
+      MithrilSignerLoop.SignerContext context,
+      LotteryParamsSource lottery,
+      LongPredicate registeredAtRecordingEpoch,
+      ChainDb chainDb,
+      LedgerReadGate ledgerGate,
+      ImmutableDb immutableDb,
+      ImmutableChunkInfo chunkInfo,
+      long networkMagic,
+      Path mithrilDir,
+      boolean requireEntityAdvertised) {}
+
+  /** Whether {@code flags} ask for anything beyond today's MSD-only behaviour. */
+  static boolean wanted(MithrilEntityFlags flags) {
+    return flags.csd() != Mode.OFF
+        || flags.cdb() != Mode.OFF
+        || flags.ctx() != Mode.OFF
+        || flags.msd() == Mode.SHADOW;
+  }
+
+  static Optional<MithrilEntityRuntime> build(Inputs in) {
+    MithrilEntityFlags flags = in.flags();
+    if (!wanted(flags)) {
+      return Optional.empty();
+    }
+    List<AutoCloseable> closers = new ArrayList<>();
+    try {
+      Path dir = in.mithrilDir();
+      MithrilMetrics metrics = new MithrilMetrics();
+      BeaconLedger ledger = new FileBeaconLedger(dir.resolve("ledger"));
+      EntityPolicy policy = new EntityPolicy(ledger, dir.resolve("policy"));
+      Map<SignedEntityKind, EntityMessageBuilder> builders = new EnumMap<>(SignedEntityKind.class);
+      LongPredicate csdGuard = epoch -> true;
+      SettledRangeAppender appender = null;
+      CdbCacheExtender extender = null;
+      int magic = (int) in.networkMagic();
+
+      if (flags.csd() != Mode.OFF) {
+        if (in.ledgerGate() == null || in.chainDb() == null) {
+          notWired(SignedEntityKind.CARDANO_STAKE_DISTRIBUTION, "no ledger gate / chain db given");
+        } else {
+          builders.put(
+              SignedEntityKind.CARDANO_STAKE_DISTRIBUTION,
+              new CsdMessageBuilder(CsdStakeSource.ofLedger(in.ledgerGate(), metrics)));
+          csdGuard =
+              new CsdBoundaryGuard(
+                  in.chainDb(),
+                  EpochSchedule.forMagic(in.networkMagic()),
+                  CsdBoundaryGuard.minBlocksFromProperty(
+                      System.getProperty(CsdBoundaryGuard.MIN_BLOCKS_PROPERTY)));
+        }
+      }
+      if (flags.cdb() != Mode.OFF) {
+        if (in.immutableDb() == null) {
+          notWired(SignedEntityKind.CARDANO_DATABASE, "no immutable db given");
+        } else {
+          try {
+            List<FileImmutableDigestCache> opened = new ArrayList<>();
+            closers.add(() -> closeAll(opened));
+            extender =
+                new CdbCacheExtender(
+                    in.immutableDb(),
+                    new IncrementalTrioDigester(in.chunkInfo()),
+                    () -> {
+                      FileImmutableDigestCache c = FileImmutableDigestCache.open(dir, magic);
+                      opened.add(c);
+                      return c;
+                    },
+                    EXTENDER_CHUNKS_PER_RUN);
+            builders.put(SignedEntityKind.CARDANO_DATABASE, new CdbMessageBuilder(extender));
+          } catch (RuntimeException e) {
+            extender = null;
+            notWired(SignedEntityKind.CARDANO_DATABASE, e.toString());
+          }
+        }
+      }
+      if (flags.ctx() != Mode.OFF) {
+        if (in.chainDb() == null || in.immutableDb() == null) {
+          notWired(SignedEntityKind.CARDANO_TRANSACTIONS, "no chain db given");
+        } else {
+          try {
+            TxRangeRootStoreFile store = TxRangeRootStoreFile.open(dir, magic);
+            closers.add(store);
+            builders.put(
+                SignedEntityKind.CARDANO_TRANSACTIONS,
+                new CtxMessageBuilder(in.chainDb(), store, in.aggregator()));
+            appender =
+                new SettledRangeAppender(
+                    store,
+                    SettledRangeAppender.SettledBlocks.of(in.immutableDb()),
+                    APPENDER_WINDOWS_PER_RUN);
+          } catch (java.io.IOException | RuntimeException e) {
+            appender = null;
+            notWired(SignedEntityKind.CARDANO_TRANSACTIONS, e.toString());
+          }
+        }
+      }
+      ChainDb chainDb = in.chainDb();
+      AutoCloseable resources = () -> closeAll(closers);
+      return Optional.of(
+          new MithrilEntityRuntime(
+              new MithrilEntityRuntime.Wiring(
+                  flags,
+                  builders,
+                  ledger,
+                  policy,
+                  metrics,
+                  in.observer(),
+                  in.aggregator(),
+                  in.custody(),
+                  in.context(),
+                  in.lottery(),
+                  in.registeredAtRecordingEpoch(),
+                  () -> chainDb == null ? -1L : chainDb.tip().map(StoredBlock::blockNo).orElse(-1L),
+                  csdGuard,
+                  in.requireEntityAdvertised(),
+                  appender,
+                  extender,
+                  builders.containsKey(SignedEntityKind.CARDANO_TRANSACTIONS) ? chainDb : null,
+                  resources,
+                  false,
+                  System::nanoTime)));
+    } catch (RuntimeException e) {
+      closeAll(closers);
+      LOG.log(
+          Level.ERROR,
+          "mithril: the new entities could NOT be wired (MithrilStakeDistribution and the node are"
+              + " unaffected)",
+          e);
+      return Optional.empty();
+    }
+  }
+
+  private static void notWired(SignedEntityKind kind, String why) {
+    LOG.log(
+        Level.ERROR,
+        () ->
+            "mithril: "
+                + kind.wireTag()
+                + " is switched on but could NOT be wired ("
+                + why
+                + ") — it will report UNAVAILABLE; MithrilStakeDistribution and the node are"
+                + " unaffected");
+  }
+
+  private static void closeAll(List<? extends AutoCloseable> closers) {
+    for (AutoCloseable c : closers) {
+      try {
+        c.close();
+      } catch (Exception e) {
+        LOG.log(Level.WARNING, "mithril: closing an entity store failed: " + e);
+      }
+    }
+  }
+}
