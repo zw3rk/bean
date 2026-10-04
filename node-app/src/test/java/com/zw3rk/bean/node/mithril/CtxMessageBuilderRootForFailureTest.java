@@ -111,4 +111,35 @@ final class CtxMessageBuilderRootForFailureTest {
       chainDb.close();
     }
   }
+
+  @Test
+  void aStoreOfOnlyEmptyWindowsFailsAtTheFrontierWithAnIoFailureNotARawIllegalState(
+      @TempDir Path dir) throws IOException {
+    SignerAggregatorClient aggregator =
+        (SignerAggregatorClient)
+            Proxy.newProxyInstance(
+                getClass().getClassLoader(),
+                new Class<?>[] {SignerAggregatorClient.class},
+                (p, m, a) -> {
+                  throw new AssertionError("aggregator must not be used: " + m);
+                });
+    ChainDb chainDb = new ChainDb(new ImmutableDb(dir.resolve("immutable")), 2000);
+    try (TxRangeRootStoreFile file = TxRangeRootStoreFile.open(dir.resolve("mithril"), 764824073)) {
+      file.appendEmpty(0);
+      file.appendEmpty(15);
+      CtxMessageBuilder builder = new CtxMessageBuilder(chainDb, file, aggregator);
+
+      // bn=29 == settledEnd-1: the tail path runs with an empty tail and no peaks, so rootWithTail
+      // throws IllegalStateException -- deterministic, so it must surface as the documented
+      // UncheckedIOException with the real cause chained, not as a raw IllegalStateException.
+      UncheckedIOException e =
+          assertThrows(
+              UncheckedIOException.class,
+              () -> builder.entityParts(new Beacon.CardanoTransactions(1, 29)));
+      assertFalse(e.getCause().getCause() == null, "the real cause must be chained");
+      assertFalse(String.valueOf(e.getCause().getMessage()).contains("kept advancing"));
+    } finally {
+      chainDb.close();
+    }
+  }
 }

@@ -202,19 +202,20 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
    * s2}), and return only if {@code s1 == s2} — otherwise {@code settledEnd()} moved during the
    * computation, so the branch taken may now be the wrong one and the whole decision is re-derived
    * from scratch, bounded to {@link #ROOT_FOR_MAX_ATTEMPTS} attempts. An {@link
-   * IllegalArgumentException} is retried only if {@code settledEnd()} moved since {@code s1} (for
-   * instance {@link TxRangeRootStore#rootWithTail} rejecting a tail that fell below a
-   * concurrently-advanced frontier); with {@code settledEnd()} unchanged it is a real failure and
-   * is thrown at once as an {@link IOException} carrying the cause.
+   * IllegalArgumentException} or {@link IllegalStateException} (no peaks and an empty tail) is
+   * retried only if {@code settledEnd()} moved since {@code s1} (for instance {@link
+   * TxRangeRootStore#rootWithTail} rejecting a tail that fell below a concurrently-advanced
+   * frontier); with {@code settledEnd()} unchanged it is a real failure and is thrown at once as an
+   * {@link IOException} carrying the cause.
    */
   private byte[] rootFor(long bn) throws IOException {
-    IllegalArgumentException lastRace = null;
+    RuntimeException lastRace = null;
     for (int attempt = 0; attempt < ROOT_FOR_MAX_ATTEMPTS; attempt++) {
       long s1 = store.settledEnd();
       byte[] root;
       try {
         root = rootForSettledEnd(bn, s1);
-      } catch (IllegalArgumentException failure) {
+      } catch (IllegalArgumentException | IllegalStateException failure) {
         // Only a moved settledEnd() makes this a race worth retrying. If it is unchanged the
         // failure is deterministic (e.g. bagging zero peaks over only-empty windows, or a
         // non-Conway block in the tail): report the real cause at once, not after three walks.
