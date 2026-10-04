@@ -16,8 +16,11 @@
  */
 package com.zw3rk.bean.node.mithril;
 
+import com.zw3rk.bean.cbor.CborReader;
+import com.zw3rk.bean.ledger.byron.ByronBlock;
 import com.zw3rk.bean.storage.ImmutableDb;
 import java.io.IOException;
+import java.lang.foreign.MemorySegment;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
@@ -36,11 +39,19 @@ import java.util.Optional;
  * ImmutableFileReconstructor} for the actual byte-exact reconstruction (proven against real data by
  * {@link MithrilImmutableTrioByteExactTest}) rather than re-deriving chunk-file framing here; this
  * class is only the "which chunk, from where, append it" orchestration around that proven core —
- * plus {@link #collectChunkBlocks}, a round-2 review finding (plan §8 item 3's "fix every finding")
- * the generic digester cannot do on its own: it reads only {@code chunkNo}'s own blocks from {@code
- * db} (binary search + a bounded forward walk), never the whole retained store — the generic
- * digester's db-walking overload starts at the store's first retained block on every call, which is
- * O(history) per sealed chunk on an archival from-genesis node.
+ * plus two things the generic digester cannot do on its own, both round-2 review findings (plan §8
+ * item 3's "fix every finding"):
+ *
+ * <ul>
+ *   <li>{@link #collectChunkBlocks} reads only {@code chunkNo}'s own blocks from {@code db} (binary
+ *       search + a bounded forward walk), never the whole retained store — the generic digester's
+ *       db-walking overload starts at the store's first retained block on every call, which is
+ *       O(history) per sealed chunk on an archival from-genesis node.
+ *   <li>{@link #classify} tells a real Byron epoch-boundary block (EBB) from a regular block by
+ *       decoding its own stored bytes ({@link ByronBlock}), instead of assuming every block is
+ *       regular — true only for the Conway-and-later blocks a snapshot-bootstrapped store holds,
+ *       false the moment this class runs against a from-genesis store spanning the Byron era (M6).
+ * </ul>
  *
  * <h2>The M6 contiguity gate</h2>
  *
@@ -145,10 +156,6 @@ public final class IncrementalTrioDigester {
    * while the block is still inside it (~the chunk's own block count more reads) — never the blocks
    * before it.
    *
-   * <p>Every collected block is adapted via {@link ImmutableBlock#regular} — correct for the
-   * Conway-and-later blocks this orchestration has handled so far; Byron epoch-boundary
-   * classification is a separate, dedicated fix (round-2 review, High finding #2).
-   *
    * @throws IllegalArgumentException if the store holds no block for {@code chunkNo} (a skipped
    *     chunk; the empty-chunk policy is an open follow-up, unchanged by this fix either way)
    */
@@ -182,7 +189,7 @@ public final class IncrementalTrioDigester {
       if (owner > chunkNo) {
         break; // slots are ascending — past the chunk
       }
-      blocks.add(ImmutableBlock.regular(block));
+      blocks.add(classify(block));
     }
     if (blocks.isEmpty()) {
       throw new IllegalArgumentException("no blocks for chunk " + chunkNo + " in the store");
@@ -193,6 +200,34 @@ public final class IncrementalTrioDigester {
   private static ImmutableDb.StoredBlock atNumberOrThrow(ImmutableDb db, long blockNo) {
     return db.atNumber(blockNo)
         .orElseThrow(() -> new IllegalStateException("gap at retained block number " + blockNo));
+  }
+
+  /**
+   * Classify one stored block for chunk reconstruction from its own stored bytes (round-2 review,
+   * High finding #2: the previous code always built {@link ImmutableBlock#regular}, correct only
+   * for the Conway-and-later blocks a snapshot-bootstrapped store holds — silently wrong the moment
+   * this class runs against a from-genesis store spanning the Byron era, M6's "holdsGenesis() or
+   * the digest cache" case). A block's leading on-disk arm (the {@code [arm, eraBlock]} HFC
+   * envelope; {@code 0}/{@code 1} is Byron EBB/main, {@code arm < 2} being {@link
+   * com.zw3rk.bean.node.sync.ChainStore}'s own ingest-time Byron test) decides: a Byron block
+   * decodes via {@link ByronBlock} so a real epoch-boundary block lands at relative slot 0 under
+   * its own epoch (== chunk) number; every later-era block is a regular block.
+   */
+  private static ImmutableBlock classify(ImmutableDb.StoredBlock block) {
+    if (leadingArm(block.body()) < 2) {
+      ByronBlock b = ByronBlock.decode(block.body());
+      return ImmutableBlock.fromStored(block, b.ebb(), b.epoch());
+    }
+    return ImmutableBlock.regular(block);
+  }
+
+  /**
+   * The first element of a stored block's {@code [arm, eraBlock]} body, without decoding either.
+   */
+  private static int leadingArm(byte[] body) {
+    CborReader r = new CborReader(MemorySegment.ofArray(body));
+    r.readArrayHeader();
+    return (int) r.readUInt();
   }
 
   private boolean isSealedAndReconstructable(ImmutableDb db, long chunkNo) {
