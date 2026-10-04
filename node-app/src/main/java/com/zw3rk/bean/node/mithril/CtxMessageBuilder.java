@@ -201,10 +201,11 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
    * the tail path at or above it) against that one value, read {@code settledEnd()} again ({@code
    * s2}), and return only if {@code s1 == s2} — otherwise {@code settledEnd()} moved during the
    * computation, so the branch taken may now be the wrong one and the whole decision is re-derived
-   * from scratch, bounded to {@link #ROOT_FOR_MAX_ATTEMPTS} attempts. A benign {@link
-   * IllegalArgumentException} from {@link TxRangeRootStore#rootWithTail} (the tail's own start fell
-   * below a concurrently-advanced {@code settledEnd()}) is one more signal to retry the same way,
-   * not a special case.
+   * from scratch, bounded to {@link #ROOT_FOR_MAX_ATTEMPTS} attempts. An {@link
+   * IllegalArgumentException} is retried only if {@code settledEnd()} moved since {@code s1} (for
+   * instance {@link TxRangeRootStore#rootWithTail} rejecting a tail that fell below a
+   * concurrently-advanced frontier); with {@code settledEnd()} unchanged it is a real failure and
+   * is thrown at once as an {@link IOException} carrying the cause.
    */
   private byte[] rootFor(long bn) throws IOException {
     IllegalArgumentException lastRace = null;
@@ -213,8 +214,16 @@ final class CtxMessageBuilder implements EntityMessageBuilder {
       byte[] root;
       try {
         root = rootForSettledEnd(bn, s1);
-      } catch (IllegalArgumentException racingAppend) {
-        lastRace = racingAppend;
+      } catch (IllegalArgumentException failure) {
+        // Only a moved settledEnd() makes this a race worth retrying. If it is unchanged the
+        // failure is deterministic (e.g. bagging zero peaks over only-empty windows, or a
+        // non-Conway block in the tail): report the real cause at once, not after three walks.
+        if (store.settledEnd() == s1) {
+          throw new IOException(
+              "CtxMessageBuilder: cannot build the root for bn=" + bn + ": " + failure.getMessage(),
+              failure);
+        }
+        lastRace = failure;
         continue; // settledEnd() moved mid-computation; the next iteration re-reads it fresh
       }
       long s2 = store.settledEnd();
