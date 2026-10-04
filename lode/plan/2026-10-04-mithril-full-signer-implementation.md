@@ -192,3 +192,35 @@ Binding for all round-2 work. Found by MW3, MW4 and the Fable reviews.
     Mithril mainnet snapshot before the 658→659 boundary and replay public Mithril immutable chunks across it (the
     `sigma-oracle-soak` path); bean's mark entering 659 must equal `mainnet-csd-658.json` and its root the certificate's.
     No live system. CSD code only after H1 is green.
+
+## 9. S1 result and S2 scope (2026-10-05)
+
+**S1 is complete and merged (local integration branch, tip `b869f6893`):** S0 `50d99a750`, MW6 `ff19d890b`,
+S0b `0c27d01fe`, MW1 `dea206394`, MW2 `898895d93`, MW3 `4adfe49f9`, MW5 `efb04a7ba`, MW4 `b869f6893`. Each merge was
+gated by a full suite at the merged tree (last: 11,118+ tests, 0 failures, 0 cached), an Opus supervisor check and an
+independent Fable review. **H1 is GREEN (MW2):** an offline replay with the current code across the 658→659 boundary
+gives a mark equal to the published CardanoStakeDistribution 658, pool for pool, and the certificate root.
+Carried Low follow-ups and design notes: `lode/research/mithril/2026-10-05-s1-followups.md`.
+
+Rulings on carried questions:
+- HTTP policy (§8.7): 502/503/504 are inert (neither counted nor resetting); `500, 503, 500` disables. A 500 is the
+  aggregator's verdict on bean's message and an intervening proxy error does not weaken it.
+- The §5 MW1 gate wording "22 MSD certificates" is replaced by MW1's substitute evidence (real MSD-659/652 MATCH,
+  CSD-658 injected-mismatch detection, 22-certificate round-trip).
+- Per-kind retry: 3 attempts per beacon for every kind; backoff CTx 5/10/20 s, CDB 10/20/40 s, CSD and MSD 60/300/900 s
+  (their open windows are 10 min, 10 min, 30 min, 60 min). Only real submission attempts are recorded as attempts.
+- CSD timing: parity with upstream (sign at the tick after the boundary) plus a small guard — the tip must be at least
+  5 blocks past the first block of the new epoch (configurable) — so a shallow rollback across the boundary cannot
+  revise the mark after a signature was posted.
+- Seed parts: `SeedPartsProvider` (MW6) is the ONLY source; `CtxArm.cachedSeedParts` is removed or delegates to it.
+
+**S2 scope (three workstreams):**
+
+| WS | Scope | Owns |
+|---|---|---|
+| **S2a Store maintainers** | (1) `SettledRangeAppender` — the plan gap found in MW3's review: nothing appends to `TxRangeRootStore` as ranges settle, so CTx could never produce a root in production. For each newly settled 15-block window call `append(start, root)` or `appendEmpty(start)` from bean's own settled blocks (`VolatileTxTail.leavesFor` + `MithrilMmr`), in order, crash-safe, resuming from `settledEnd()`; handover from a backfilled store at a 15-block boundary. (2) `CdbCacheExtender` — calls `IncrementalTrioDigester.extend(db, cache, 1..2)` per tick, reopens the cache after a closed-channel error, logs `gateClosedReason()` once at WARNING. Both as standalone components with tests; not wired into the loop. | new files only |
+| **S2c Follow-ups** | The code-level Low follow-ups in the follow-ups file that touch S1-owned files: `TxRangeRootStoreFile` (bulk read on open, checkpoint-vs-records cross-check, directory fsync), `CsdStakeSource` (aggregate outside the fold monitor; measure the hold before/after), `CtxMessageBuilder` (back off after a failed config fetch), history tool (retry transient 5xx, close bodies, plain error reporting, pre-flight sized on the largest chunk, directory fsync), `FileBeaconLedger`/`EntityPolicy` (per-kind backoff per the ruling, compaction, corrupt file quarantined at WARNING instead of failing construction, Javadoc), manifest entry for `bean-mark-659-excerpt.json`, style nits. | the S1 files named |
+| **S2b Loop integration** (after S2a + S2c merge) | Plan §5 S2 as written, plus: wire `SettledRangeAppender` and `CdbCacheExtender`; `SeedPartsProvider` as the only seed source; ledger + policy constructed inside the Mithril service isolation; explicit `TickOutcome` ranks; the CSD 5-block guard; H1 check added to the sigma-oracle soak when it crosses a boundary with a published CSD; MSD byte-for-byte unchanged with every new entity `OFF`; end-to-end tests against a fake aggregator; `make policy-check` green. | `MithrilSignerLoop`, `LiveSignerContext`, `MithrilSignerService`, `BootServices`, `CtxArm` seed parts |
+
+S3 (real runs: the off-box backfill — its seed must include `chunkNoOfSlot(db.firstSlot())` inclusive —, preprod and
+mainnet shadow, then signing) stays owner-gated.
