@@ -41,16 +41,121 @@ import java.util.List;
  * height they merge into the next height (the older/left peak is the left child). At the end, if a
  * single peak remains it is the root; otherwise the peaks (left-to-right) are bagged by repeatedly
  * folding the two right-most as {@code merge(right, left)} — ckb's {@code bag_rhs_peaks}.
+ *
+ * <p><b>Public incremental seam (round-2 architect decision item 5, plan §8).</b> {@link #Peak} and
+ * {@link #appendLeaves} / {@link #bag} are the same build-then-bag primitives {@link #computeRoot}
+ * itself is built from, exposed so {@link TxRangeRootStore} (master-MMR peaks persisted across
+ * restarts, continued with a volatile tail) and {@code ImmutableDigestCache}'s incremental trio
+ * digester (append one newly-sealed chunk's three leaves to an already-built peak list, never
+ * re-fold the whole history) share one merge/bag implementation instead of each re-deriving its own
+ * copy — carried over from S0 round 4's MithrilMmr-ownership gap (no S1 workstream owned it) and
+ * closed here before S1 starts, per the supervisor's own framing of that gap.
  */
 public final class MithrilMmr {
 
   private MithrilMmr() {}
 
-  /** A peak: its height (0 = leaf) and node bytes. */
-  private record Peak(int height, byte[] node) {}
+  /**
+   * A peak: its height (0 = leaf) and node bytes. Public (round-2 architect decision item 5, plan
+   * §8) so a caller can hold an MMR's peak list across calls — e.g. {@link TxRangeRootStore}
+   * persisting it in a checkpoint, or an incremental digester appending one chunk's leaves at a
+   * time — without re-building from the full leaf history on every call.
+   *
+   * @param height 0 for a leaf, incremented by one each time two equal-height peaks merge
+   * @param node this peak's node bytes — a raw leaf at height 0 (whatever length the caller's leaf
+   *     is; {@link TxRangeRootStore} allows 32 or 64 bytes here, round-2 item 1), always exactly 32
+   *     bytes (a {@link Blake2s} digest) at any height ≥ 1, since every merge produces one
+   */
+  public record Peak(int height, byte[] node) {
+
+    public Peak {
+      if (height < 0) {
+        throw new IllegalArgumentException("peak height must be non-negative: " + height);
+      }
+      if (node == null || node.length == 0) {
+        throw new IllegalArgumentException("peak node must be non-empty");
+      }
+      node = node.clone(); // byte[]-copy rule: a record must not alias its caller's array
+    }
+
+    /**
+     * Value equality over {@code node} via {@link java.util.Arrays#equals(byte[], byte[])} (the
+     * record's default would compare it by reference, per the byte[]-copy rule).
+     */
+    @Override
+    public boolean equals(Object o) {
+      return o instanceof Peak p && height == p.height && java.util.Arrays.equals(node, p.node);
+    }
+
+    @Override
+    public int hashCode() {
+      return 31 * Integer.hashCode(height) + java.util.Arrays.hashCode(node);
+    }
+
+    @Override
+    public String toString() {
+      return "Peak[height=" + height + ", node=" + java.util.HexFormat.of().formatHex(node) + "]";
+    }
+  }
 
   /**
-   * The MMR root (32 bytes) over the ordered leaf node-bytes.
+   * Append {@code leaves} (in MMR insertion order) onto an already-built peak list, merging
+   * equal-height right-most peaks exactly as {@link #computeRoot}'s own build loop does (the
+   * existing peak is always the LEFT child of a merge). Pass {@link List#of()} to start a fresh MMR
+   * from nothing — {@code appendLeaves(List.of(), leaves)} then {@link #bag} reproduces {@link
+   * #computeRoot(List)} exactly. The returned list is the new peak stack, left-to-right by
+   * ascending height; it is safe to pass straight back in as {@code peaks} for a later call (the
+   * incremental use this method exists for).
+   *
+   * @param peaks the current peak stack, left-to-right (empty for a fresh MMR)
+   * @param leaves the new leaf node-bytes to append, in order
+   */
+  public static List<Peak> appendLeaves(List<Peak> peaks, List<byte[]> leaves) {
+    Deque<Peak> deque = new ArrayDeque<>(peaks);
+    for (byte[] leaf : leaves) {
+      Peak cur = new Peak(0, leaf);
+      while (!deque.isEmpty() && deque.peekLast().height() == cur.height()) {
+        Peak left = deque.removeLast();
+        cur = new Peak(cur.height() + 1, Blake2s.hash256(left.node(), cur.node()));
+      }
+      deque.addLast(cur);
+    }
+    return List.copyOf(deque);
+  }
+
+  /**
+   * Bag a peak list (left-to-right, as {@link #appendLeaves} returns it) into one root: a single
+   * peak is returned as-is (no merge step — this is the v2 "raw single leaf" case when {@code
+   * peaks} came from exactly one leaf, {@link TxRangeRootStore} round-2 item 1); otherwise the
+   * peaks are folded by repeatedly combining the two right-most as {@code merge(right, left)} —
+   * ckb's {@code bag_rhs_peaks}, operands swapped from the node-merge order above.
+   *
+   * @throws IllegalArgumentException if {@code peaks} is empty (an MMR root of zero leaves is
+   *     undefined, matching {@link #computeRoot}'s own empty-input check)
+   */
+  public static byte[] bag(List<Peak> peaks) {
+    if (peaks.isEmpty()) {
+      throw new IllegalArgumentException("cannot bag zero peaks — MMR root is undefined");
+    }
+    if (peaks.size() == 1) {
+      return peaks.get(0).node();
+    }
+    Deque<byte[]> bagDeque = new ArrayDeque<>();
+    for (Peak p : peaks) {
+      bagDeque.addLast(p.node());
+    }
+    while (bagDeque.size() > 1) {
+      byte[] right = bagDeque.removeLast();
+      byte[] left = bagDeque.removeLast();
+      bagDeque.addLast(Blake2s.hash256(right, left));
+    }
+    return bagDeque.removeLast();
+  }
+
+  /**
+   * The MMR root (32 bytes, or — v2 single-leaf case — the raw leaf's own length) over the ordered
+   * leaf node-bytes. Built from {@link #appendLeaves} + {@link #bag} (round-2 architect decision
+   * item 5): {@code bag(appendLeaves(List.of(), leaves))}.
    *
    * @param leaves the leaf node bytes, in MMR insertion order (for cardano-database: the digest hex
    *     strings ordered by immutable-file number then {@code .chunk < .primary < .secondary})
@@ -59,29 +164,6 @@ public final class MithrilMmr {
     if (leaves.isEmpty()) {
       throw new IllegalArgumentException("MMR root of zero leaves is undefined");
     }
-    // Append leaves, merging equal-height right-most peaks (the existing peak is the LEFT child).
-    Deque<Peak> peaks = new ArrayDeque<>();
-    for (byte[] leaf : leaves) {
-      Peak cur = new Peak(0, leaf);
-      while (!peaks.isEmpty() && peaks.peekLast().height() == cur.height()) {
-        Peak left = peaks.removeLast();
-        cur = new Peak(cur.height() + 1, Blake2s.hash256(left.node(), cur.node()));
-      }
-      peaks.addLast(cur);
-    }
-    if (peaks.size() == 1) {
-      return peaks.peekFirst().node();
-    }
-    // Bag the peaks (left-to-right list) by folding the two right-most as merge(right, left).
-    Deque<byte[]> bag = new ArrayDeque<>();
-    for (Peak p : peaks) {
-      bag.addLast(p.node());
-    }
-    while (bag.size() > 1) {
-      byte[] right = bag.removeLast();
-      byte[] left = bag.removeLast();
-      bag.addLast(Blake2s.hash256(right, left));
-    }
-    return bag.removeLast();
+    return bag(appendLeaves(List.of(), leaves));
   }
 }
